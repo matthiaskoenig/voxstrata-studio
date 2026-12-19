@@ -18,6 +18,9 @@ struct Uniforms {
     params: vec4<f32>,
     // x, y: opacity ramp (normalized), z: step in voxels, w: colormap row
     shading: vec4<f32>,
+    // x: levels added to the one whose voxel is a pixel (the host raises it when the bricks a view
+    // needs outgrow the atlas)
+    lod: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
 };
@@ -33,6 +36,9 @@ struct Uniforms {
 const CORE: f32 = 62.0;
 const BRICK: f32 = 64.0;
 const COLORMAP_ROWS: f32 = 3.0;
+// feedback bits per page
+const MISSING: u32 = 1u;
+const USED: u32 = 2u;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -63,15 +69,6 @@ fn page_of(p: vec3<f32>, level: u32) -> u32 {
     }
     let bu = vec3<u32>(b);
     return u.levels[level].w + bu.x + u.levels[level].x * (bu.y + u.levels[level].y * bu.z);
-}
-
-fn sample_brick(p: vec3<f32>, level: u32, slot: u32) -> f32 {
-    let v = (p - u.origin.xyz) / level_size(level);
-    let b = floor(v / CORE);
-    let n = u.atlas.xyz;
-    let s = vec3<f32>(f32(slot % n.x), f32((slot / n.x) % n.y), f32(slot / (n.x * n.y)));
-    let texel = s * BRICK + (v - b * CORE) + 1.0;
-    return textureSampleLevel(atlas, linear_clamp, texel / (vec3<f32>(n) * BRICK), 0.0).r;
 }
 
 // Distance along the ray from `p` to the exit of the brick holding it at `level`.
@@ -110,56 +107,95 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let levels = u.dims.w;
     let window = u.params.y - u.params.x;
     let transparent_below = u.params.x + u.shading.x * window;
+    let ramp = 1.0 / max(u.shading.y - u.shading.x, 1e-6);
     let row = (u.shading.w + 0.5) / COLORMAP_ROWS;
+    let n = u.atlas.xyz;
+    let inv_atlas = 1.0 / (vec3<f32>(n) * BRICK);
     var acc = vec4<f32>(0.0);
-    var t = max(t_in, 0.0) + hash(in.position.xy) * u.origin.w * u.shading.z;
-    for (var i = 0u; i < 8192u; i = i + 1u) {
+    let jitter = hash(in.position.xy);
+    var t = max(t_in, 0.0);
+    // brick by brick: the level is chosen where the ray enters a brick and kept inside it
+    for (var b = 0u; b < 1024u; b = b + 1u) {
         if t >= t_out || acc.a > 0.99 {
             break;
         }
         let p = ro + rd * t;
         let distance = max(length(p - u.eye.xyz), 1e-3);
         // the level whose voxel is about one pixel here
-        let ideal = log2(distance / (u.origin.w * u.params.w));
+        let ideal = log2(distance / (u.origin.w * u.params.w)) + u.lod.x;
         let want = u32(clamp(ceil(ideal), 0.0, f32(levels - 1u)));
+        // the finest resident level from the wanted one up
         var level = want;
         var slot = 0u;
         var page = 0xffffffffu;
+        var found = false;
         loop {
             page = page_of(p, level);
             if page < u.atlas.w && pages[page] != 0u {
-                slot = pages[page];
+                slot = pages[page] - 1u;
+                found = true;
                 break;
-            }
-            // every missing level on the way down is asked for: the host loads coarse first
-            if page < u.atlas.w {
-                atomicStore(&feedback[page], 1u);
             }
             if level + 1u >= levels {
                 break;
             }
             level = level + 1u;
         }
-        let step = level_size(level) * u.shading.z;
-        if slot == 0u {
-            // nothing resident here, not even the coarsest brick: move on by a coarse step
-            t = t + level_size(levels - 1u) * 0.5;
+        let visible = found && ranges[page].y >= transparent_below;
+        if found {
+            atomicOr(&feedback[page], USED);
+        }
+        // the next finer level is asked for, one level a round: the stand-in's value range tells
+        // whether anything below it is visible before its children are loaded
+        var missing = 0xffffffffu;
+        if !found {
+            missing = page_of(p, levels - 1u);
+        } else if visible && level > want {
+            missing = page_of(p, level - 1u);
+        }
+        if missing < u.atlas.w {
+            atomicOr(&feedback[missing], MISSING);
+        }
+        let size = level_size(level);
+        // to the exit of the wanted brick (a little past it, so the next brick is the one
+        // entered): a coarser stand-in covers only that brick, and the rays ask for every brick
+        // they cross
+        let t_exit = min(t + brick_exit(p, rd, want) + size * 1e-3, t_out);
+        if !visible {
+            // nothing resident here, or nothing visible: on to the next brick
+            t = t_exit;
             continue;
         }
-        let range = ranges[page];
-        if range.y < transparent_below {
-            t = t + brick_exit(p, rd, level) + step * 0.01;
-            continue;
+        // texel = p / size + base, in the brick's slot of the atlas
+        let inv_size = 1.0 / size;
+        let brick = floor((p - u.origin.xyz) * inv_size / CORE);
+        let s = vec3<f32>(f32(slot % n.x), f32((slot / n.x) % n.y), f32(slot / (n.x * n.y)));
+        let base = s * BRICK + 1.0 - brick * CORE - u.origin.xyz * inv_size;
+        let step = size * u.shading.z;
+        // samples on a lattice of the level's step, jittered per pixel
+        var ts = (floor(t / step) + jitter) * step;
+        if ts < t {
+            ts = ts + step;
         }
-        let value = sample_brick(p, level, slot - 1u);
-        if value == value {
-            let norm = clamp((value - u.params.x) / window, 0.0, 1.0);
-            let opacity = clamp((norm - u.shading.x) / max(u.shading.y - u.shading.x, 1e-6), 0.0, 1.0);
-            let alpha = 1.0 - exp(-u.params.z * opacity * step / u.origin.w);
-            let color = textureSampleLevel(colormaps, linear_clamp, vec2<f32>(norm, row), 0.0).rgb;
-            acc = vec4<f32>(acc.rgb + (1.0 - acc.a) * alpha * color, acc.a + (1.0 - acc.a) * alpha);
+        let k = u.params.z * step / u.origin.w;
+        loop {
+            if ts >= t_exit || acc.a > 0.99 {
+                break;
+            }
+            let texel = (ro + rd * ts) * inv_size + base;
+            let value = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            if value == value {
+                let norm = clamp((value - u.params.x) / window, 0.0, 1.0);
+                let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
+                if opacity > 0.0 {
+                    let alpha = 1.0 - exp(-k * opacity);
+                    let color = textureSampleLevel(colormaps, linear_clamp, vec2<f32>(norm, row), 0.0).rgb;
+                    acc = vec4<f32>(acc.rgb + (1.0 - acc.a) * alpha * color, acc.a + (1.0 - acc.a) * alpha);
+                }
+            }
+            ts = ts + step;
         }
-        t = t + step;
+        t = t_exit;
     }
     return acc;
 }

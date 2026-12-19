@@ -69,6 +69,7 @@ fn scene() -> RenderScene {
             camera: Camera::orbit(Vec3::ZERO, 220.0, 0.7, 0.4),
             background: [0.0, 0.0, 0.0, 1.0],
             layers: vec![10],
+            volume_scale: 1.0,
         }],
         layers: vec![Layer {
             id: 10,
@@ -169,4 +170,154 @@ fn an_uploaded_brick_redraws_the_view() {
     let key = all_keys(&g, 1)[0];
     r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
     assert!(r.render_view(&gpu, &scene, 1, (32, 32)).redrawn);
+}
+
+#[test]
+fn a_new_time_asks_for_the_bricks_the_last_time_needed() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    let size = (192, 192);
+    let mut scene = scene();
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+    }
+    r.render_view(&gpu, &scene, 1, size);
+    r.collect_feedback(&gpu, true);
+    let fine: Vec<BrickKey> = r
+        .volume_requests(&gpu, &scene, 1, size)
+        .into_iter()
+        .map(|(_, k)| k)
+        .collect();
+    assert!(fine.iter().any(|k| k.level == 0));
+    // playing on: time 1 has nothing resident; its coarse level and the fine bricks time 0 needed
+    // are asked for before a frame of time 1 was drawn
+    let LayerKind::Volume(v) = &mut scene.layers[0].kind else {
+        unreachable!()
+    };
+    v.time = 1;
+    let next: Vec<BrickKey> = r
+        .volume_requests(&gpu, &scene, 1, size)
+        .into_iter()
+        .map(|(_, k)| k)
+        .collect();
+    for k in all_keys(&g, 1).into_iter().chain(fine) {
+        assert!(
+            next.contains(&BrickKey { time: 1, ..k }),
+            "{k:?} at time 1 in {next:?}"
+        );
+    }
+}
+
+/// Load what the rays ask for, round by round, until they ask for nothing; the rounds taken.
+fn converge(
+    gpu: &voxstrata_render::Gpu,
+    r: &mut Renderer,
+    scene: &RenderScene,
+    g: &VolumeGrid,
+    size: (u32, u32),
+    mut source: impl FnMut(BrickKey) -> Vec<f32>,
+) -> usize {
+    for round in 0..40 {
+        r.render_view(gpu, scene, 1, size);
+        r.collect_feedback(gpu, true);
+        let requests = r.volume_requests(gpu, scene, 1, size);
+        if requests.is_empty() {
+            return round;
+        }
+        for (_, key) in requests {
+            assert_eq!(key.time, 0);
+            assert!(u32::from(key.level) < g.levels);
+            r.upload_brick(gpu, VOLUME, key, &source(key));
+        }
+    }
+    panic!("the requests never stopped");
+}
+
+#[test]
+fn a_view_needing_more_bricks_than_the_atlas_holds_settles_on_coarser_levels() {
+    let gpu = common::gpu();
+    let g = VolumeGrid {
+        dims: [240, 240, 240],
+        levels: 3,
+        voxel_size: 0.5,
+        origin: Vec3::splat(-60.0),
+    };
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 12 * u64::from(BRICK).pow(3) * 2; // 12 slots: far fewer than 64 + 8 + 1
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    r.add_volume(&gpu, VOLUME, g);
+    let scene = scene();
+    let rounds = converge(&gpu, &mut r, &scene, &g, (256, 256), |k| brick(&g, k));
+    assert!(rounds < 40);
+    let img = pollster::block_on(r.capture(&gpu, &scene, 1, (256, 256)));
+    let c = centre(&img);
+    assert!(
+        c[0] as u32 + c[1] as u32 + c[2] as u32 > 200,
+        "the ball shows: {c:?}"
+    );
+}
+
+#[test]
+fn bricks_under_a_transparent_coarse_brick_are_not_asked_for() {
+    let gpu = common::gpu();
+    // the ball fills one octant of a 240^3 grid of half-unit voxels: 3 levels
+    let g = VolumeGrid {
+        dims: [240, 240, 240],
+        levels: 3,
+        voxel_size: 0.5,
+        origin: Vec3::new(-30.0, -30.0, -30.0),
+    };
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 128 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    r.add_volume(&gpu, VOLUME, g);
+    let mut scene = scene();
+    scene.views[0].camera = Camera::orbit(Vec3::splat(30.0), 150.0, 0.7, 0.4);
+    let mut asked = Vec::new();
+    let rounds = converge(&gpu, &mut r, &scene, &g, (256, 256), |k| {
+        asked.push(k);
+        brick(&g, k)
+    });
+    assert!(rounds < 40);
+    let level0: Vec<_> = asked.iter().filter(|k| k.level == 0).collect();
+    assert!(!level0.is_empty(), "the ball is refined");
+    // the ball (radius 50 about the origin) lies in the level-1 bricks touching the low corner
+    for k in &level0 {
+        let (lo, _) = g.brick_bounds(0, k.brick);
+        assert!(lo.min_element() < 50.0, "{k:?} at {lo} is empty space");
+    }
+}
+
+#[test]
+fn an_interactive_view_draws_the_volume_at_a_lower_resolution() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    for level in [1u8, 0] {
+        for key in all_keys(&g, level) {
+            r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        }
+    }
+    let full = pollster::block_on(r.capture(&gpu, &scene(), 1, (192, 192)));
+    let mut fast = scene();
+    fast.views[0].volume_scale = 0.5;
+    let half = pollster::block_on(r.capture(&gpu, &fast, 1, (192, 192)));
+    assert_eq!((half.width(), half.height()), (192, 192));
+    assert_eq!(half.get_pixel(2, 2).0, [0, 0, 0, 255]);
+    let diff: f64 = full
+        .pixels()
+        .zip(half.pixels())
+        .map(|(a, b)| {
+            (0..3)
+                .map(|c| (a.0[c] as f64 - b.0[c] as f64).abs())
+                .sum::<f64>()
+        })
+        .sum::<f64>()
+        / (192.0 * 192.0 * 3.0);
+    assert!(
+        diff < 4.0,
+        "the half-resolution picture is close to the full one: {diff}"
+    );
+    assert_ne!(full, half, "but drawn at half resolution");
 }

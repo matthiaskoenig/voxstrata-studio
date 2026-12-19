@@ -45,6 +45,9 @@ struct ViewTarget {
     depth_view: wgpu::TextureView,
     size: (u32, u32),
     drawn: Option<Drawn>,
+    /// The lower-resolution target volumes are marched into when the view's volume scale is
+    /// below 1.
+    volume: Option<Box<ViewTarget>>,
 }
 
 /// Draws the views of a [`RenderScene`].
@@ -96,7 +99,7 @@ impl Renderer {
 
     /// Read the bricks the rays missed (`wait`: block until the last frame's feedback arrived).
     pub fn collect_feedback(&mut self, gpu: &Gpu, wait: bool) {
-        self.volumes.collect_feedback(gpu, wait);
+        self.volumes.collect_feedback(gpu, wait, self.frame);
     }
 
     /// The bricks `view` needs and the atlas lacks, coarse first, at most a frame's upload budget:
@@ -355,6 +358,7 @@ impl ViewTarget {
             color,
             size,
             drawn: None,
+            volume: None,
         }
     }
 }
@@ -366,7 +370,7 @@ fn draw(
     volumes: &mut Volumes,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
-    target: &ViewTarget,
+    target: &mut ViewTarget,
     drawn: &Drawn,
 ) {
     let aspect = drawn.size.0 as f32 / drawn.size.1.max(1) as f32;
@@ -400,6 +404,53 @@ fn draw(
                 usage: wgpu::BufferUsages::VERTEX,
             })
     });
+    let volume_layers: Vec<_> = drawn
+        .layers
+        .iter()
+        .filter(|l| l.visible)
+        .filter_map(|l| match &l.kind {
+            LayerKind::Volume(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    let scale = drawn.view.volume_scale.clamp(0.05, 1.0);
+    let low_res = !volume_layers.is_empty() && scale < 1.0;
+    if low_res {
+        let size = (
+            ((drawn.size.0 as f32 * scale).round() as u32).max(1),
+            ((drawn.size.1 as f32 * scale).round() as u32).max(1),
+        );
+        if target.volume.as_ref().is_none_or(|v| v.size != size) {
+            target.volume = Some(Box::new(ViewTarget::new(gpu, size)));
+        }
+        let low = target.volume.as_ref().expect("the volume target");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("volumes"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &low.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &low.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        for vol in &volume_layers {
+            volumes.draw(gpu, &mut pass, vol, &drawn.view.camera, size);
+        }
+    }
     let [r, g, b, a] = drawn.view.background.map(f64::from);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("view"),
@@ -424,8 +475,11 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    for layer in drawn.layers.iter().filter(|l| l.visible) {
-        if let LayerKind::Volume(vol) = &layer.kind {
+    if low_res {
+        let low = target.volume.as_ref().expect("the volume target");
+        volumes.blit(gpu, &mut pass, &low.color_view);
+    } else {
+        for vol in &volume_layers {
             volumes.draw(gpu, &mut pass, vol, &drawn.view.camera, drawn.size);
         }
     }

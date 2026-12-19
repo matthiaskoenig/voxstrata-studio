@@ -29,6 +29,9 @@ pub struct View {
     pub background: [f32; 4],
     /// The layers it shows, in order.
     pub layers: Vec<LayerId>,
+    /// The resolution volumes are ray marched at, relative to the view (1 full, 0.5 half per
+    /// axis): the host lowers it while the camera moves and restores it when it rests.
+    pub volume_scale: f32,
 }
 
 /// One layer of the scene.

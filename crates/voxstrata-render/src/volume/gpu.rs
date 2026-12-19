@@ -16,6 +16,10 @@ const BRICK_TEXELS: u64 = (BRICK as u64) * (BRICK as u64) * (BRICK as u64);
 /// Bytes of one brick in the atlas (r16float).
 pub const BRICK_BYTES: u64 = BRICK_TEXELS * 2;
 const MAX_LEVELS: usize = 16;
+/// Feedback bits per page: the rays wanted the brick and it was missing.
+const MISSING: u32 = 1;
+/// Feedback bits per page: the rays sampled the brick.
+const USED: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -27,6 +31,7 @@ struct Uniforms {
     atlas: [u32; 4],
     params: [f32; 4],
     shading: [f32; 4],
+    lod: [f32; 4],
     levels: [[u32; 4]; MAX_LEVELS],
 }
 
@@ -46,11 +51,16 @@ struct VolumeState {
     feedback_written: bool,
     /// The pages the rays wanted but did not find, from the last feedback read.
     misses: Vec<u32>,
+    /// Levels added to the one whose voxel is a pixel, raised while the bricks the view needs
+    /// outgrow the atlas.
+    lod_bias: f32,
 }
 
 /// The atlas, the pipeline and the registered volumes.
 pub(crate) struct Volumes {
     pipeline: wgpu::RenderPipeline,
+    blit: wgpu::RenderPipeline,
+    blit_layout: wgpu::BindGroupLayout,
     layout: wgpu::BindGroupLayout,
     atlas: wgpu::Texture,
     atlas_view: wgpu::TextureView,
@@ -176,8 +186,11 @@ impl Volumes {
             multiview_mask: None,
             cache: None,
         });
+        let (blit, blit_layout) = blit_pipeline(gpu);
         Volumes {
             pipeline,
+            blit,
+            blit_layout,
             layout,
             atlas_view: atlas.create_view(&Default::default()),
             atlas,
@@ -231,6 +244,7 @@ impl Volumes {
             readback_pending: false,
             feedback_written: false,
             misses: Vec::new(),
+            lod_bias: 0.0,
         };
         gpu.queue
             .write_buffer(&state.range_buffer, 0, bytemuck::cast_slice(&state.ranges));
@@ -364,7 +378,7 @@ impl Volumes {
                 v.ranges[page] = self.brick_ranges[&(vid, key)];
             }
         }
-        v.misses.clear();
+        // the misses stay: what the view needed at the last time predicts what it needs now
         gpu.queue
             .write_buffer(&v.page_buffer, 0, bytemuck::cast_slice(&v.pages));
         gpu.queue
@@ -410,6 +424,7 @@ impl Volumes {
                 0.5,
                 colormap_row(layer.colormap),
             ],
+            lod: [v.lod_bias, 0.0, 0.0, 0.0],
             levels,
         };
         let uniform_buffer = wgpu::util::DeviceExt::create_buffer_init(
@@ -460,6 +475,32 @@ impl Volumes {
         encoder_pass.draw(0..3, 0..1);
     }
 
+    /// Draw `source` (volumes marched at a lower resolution) over the view.
+    pub(crate) fn blit(
+        &self,
+        gpu: &Gpu,
+        pass: &mut wgpu::RenderPass<'_>,
+        source: &wgpu::TextureView,
+    ) {
+        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("volume blit"),
+            layout: &self.blit_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        pass.set_pipeline(&self.blit);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     /// Before a frame: clear the feedback of the volumes whose last feedback was read.
     pub(crate) fn begin_frame(&mut self, encoder: &mut wgpu::CommandEncoder) {
         for v in self.volumes.values_mut() {
@@ -497,7 +538,7 @@ impl Volumes {
     }
 
     /// Read the feedback that has arrived (`wait`: block until it has).
-    pub(crate) fn collect_feedback(&mut self, gpu: &Gpu, wait: bool) {
+    pub(crate) fn collect_feedback(&mut self, gpu: &Gpu, wait: bool, frame: u64) {
         if !self.volumes.values().any(|v| v.readback_pending) {
             return;
         }
@@ -510,7 +551,8 @@ impl Volumes {
             wgpu::PollType::Poll
         };
         let _ = gpu.device.poll(poll);
-        for v in self.volumes.values_mut() {
+        let capacity = self.allocator.capacity() as usize;
+        for (&id, v) in self.volumes.iter_mut() {
             if v.readback_pending && v.readback_ready.swap(false, Ordering::Acquire) {
                 let data = v
                     .readback
@@ -518,18 +560,97 @@ impl Volumes {
                     .get_mapped_range()
                     .expect("the feedback is mapped");
                 let flags: &[u32] = bytemuck::cast_slice(&data);
-                v.misses = flags
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| **f != 0)
-                    .map(|(i, _)| i as u32)
-                    .collect();
+                v.misses.clear();
+                let mut used = 0;
+                for (page, &f) in flags.iter().enumerate() {
+                    if f & MISSING != 0 {
+                        v.misses.push(page as u32);
+                    }
+                    if f & USED != 0 {
+                        used += 1;
+                        if let Some(key) = key_of_page(&v.grid, v.page_time, page as u32) {
+                            self.allocator.touch((id, key), frame);
+                        }
+                    }
+                }
+                // the bricks the view needs must fit the atlas: coarser while they do not,
+                // finer again once they fit with room to spare
+                let needed = used + v.misses.len();
+                if needed * 100 > capacity * 85 {
+                    v.lod_bias = (v.lod_bias + 0.5).min(v.grid.levels as f32);
+                } else if needed * 100 < capacity * 40 && v.lod_bias > 0.0 {
+                    v.lod_bias = (v.lod_bias - 0.25).max(0.0);
+                }
                 drop(data);
                 v.readback.unmap();
                 v.readback_pending = false;
             }
         }
     }
+}
+
+/// The pipeline drawing a texture over a view, premultiplied, under the view's depth test.
+fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
+    let device = &gpu.device;
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("volume blit"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("volume blit"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::include_wgsl!("../shaders/blit.wgsl"));
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("volume blit"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::renderer::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOR_FORMAT,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    (pipeline, layout)
 }
 
 /// Bricks per axis of an atlas of at most `bytes` whose edges are at most `max_edge` texels: a

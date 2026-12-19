@@ -78,6 +78,7 @@ fn scene_with_box(background: [f32; 4]) -> RenderScene {
             },
             background,
             layers: vec![7],
+            volume_scale: 1.0,
         }],
         layers: vec![Layer {
             id: 7,
