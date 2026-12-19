@@ -250,12 +250,13 @@ impl StudioApp {
     /// What keeps the window from settling, for a test that waited too long.
     pub fn unsettled(&self) -> String {
         format!(
-            "requests {}, opening {:?}, loader pending {}, renderer settled {}, atlas {}/{}, \
+            "requests {}, opening {:?}, loader pending {}, renderer settled {} ({}), atlas {}/{}, \
              playing {}, spinning {}, adapter {}",
             self.s.requests,
             self.s.opening,
             self.s.loader.pending(),
             self.s.renderer.settled(),
+            self.s.renderer.settle_report(),
             self.s.renderer.atlas_used(),
             self.s.renderer.atlas_slots(),
             self.s.playing,

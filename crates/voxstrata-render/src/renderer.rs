@@ -79,6 +79,17 @@ impl Renderer {
         self.budgets
     }
 
+    /// Why the renderer is not settled: the upload generation drawn and the state of the
+    /// feedback of each volume (for diagnostics).
+    pub fn settle_report(&self) -> String {
+        format!(
+            "generation {} drawn {}; {}",
+            self.generation,
+            self.drawn_generation,
+            self.volumes.feedback_report()
+        )
+    }
+
     /// The number of bricks the atlas holds.
     pub fn atlas_slots(&self) -> u32 {
         self.volumes.capacity()

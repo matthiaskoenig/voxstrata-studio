@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
@@ -45,7 +45,8 @@ struct VolumeState {
     range_buffer: wgpu::Buffer,
     feedback: wgpu::Buffer,
     readback: wgpu::Buffer,
-    readback_ready: Arc<AtomicBool>,
+    /// Set by the map callback: [`MAP_WAITING`], [`MAP_READY`] or [`MAP_FAILED`].
+    readback_ready: Arc<AtomicU8>,
     readback_pending: bool,
     feedback_written: bool,
     /// The upload generation of the last frame written into the feedback, of the frames being
@@ -73,6 +74,8 @@ pub(crate) struct Volumes {
     /// Bricks per atlas axis.
     slots: [u32; 3],
     allocator: SlotAllocator<(VolumeId, BrickKey)>,
+    /// Feedback mappings the device refused (each is asked for again).
+    failed_maps: u64,
     /// The value range of every resident brick (for skipping transparent bricks).
     brick_ranges: HashMap<(VolumeId, BrickKey), [f32; 2]>,
     volumes: HashMap<VolumeId, VolumeState>,
@@ -204,6 +207,7 @@ impl Volumes {
             colormaps,
             slots,
             allocator: SlotAllocator::new(slots.iter().product()),
+            failed_maps: 0,
             brick_ranges: HashMap::new(),
             volumes: HashMap::new(),
             generation: 0,
@@ -264,7 +268,7 @@ impl Volumes {
                 pages * 4,
                 wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             ),
-            readback_ready: Arc::new(AtomicBool::new(false)),
+            readback_ready: Arc::new(AtomicU8::new(MAP_WAITING)),
             readback_pending: false,
             feedback_written: false,
             written_generation: 0,
@@ -565,14 +569,7 @@ impl Volumes {
                 v.feedback_written = false;
                 v.readback_pending = true;
                 v.readback_generation = v.written_generation;
-                let ready = v.readback_ready.clone();
-                v.readback
-                    .slice(..)
-                    .map_async(wgpu::MapMode::Read, move |r| {
-                        if r.is_ok() {
-                            ready.store(true, Ordering::Release);
-                        }
-                    });
+                map_readback(v);
             }
         }
     }
@@ -593,39 +590,50 @@ impl Volumes {
         let _ = gpu.device.poll(poll);
         let capacity = self.allocator.capacity() as usize;
         for (&id, v) in self.volumes.iter_mut() {
-            if v.readback_pending && v.readback_ready.swap(false, Ordering::Acquire) {
-                let data = v
-                    .readback
-                    .slice(..)
-                    .get_mapped_range()
-                    .expect("the feedback is mapped");
-                let flags: &[u32] = bytemuck::cast_slice(&data);
-                v.misses.clear();
-                let mut used = 0;
-                for (page, &f) in flags.iter().enumerate() {
-                    if f & MISSING != 0 {
-                        v.misses.push(page as u32);
-                    }
-                    if f & USED != 0 {
-                        used += 1;
-                        if let Some(key) = key_of_page(&v.grid, v.page_time, page as u32) {
-                            self.allocator.touch((id, key), frame);
-                        }
-                    }
-                }
-                // the bricks the view needs must fit the atlas: coarser while they do not,
-                // finer again once they fit with room to spare
-                let needed = used + v.misses.len();
-                if needed * 100 > capacity * 85 {
-                    v.lod_bias = (v.lod_bias + 0.5).min(v.grid.levels as f32);
-                } else if needed * 100 < capacity * 40 && v.lod_bias > 0.0 {
-                    v.lod_bias = (v.lod_bias - 0.25).max(0.0);
-                }
-                drop(data);
-                v.readback.unmap();
-                v.readback_pending = false;
-                v.read_generation = v.readback_generation;
+            if !v.readback_pending {
+                continue;
             }
+            match v.readback_ready.swap(MAP_WAITING, Ordering::Acquire) {
+                MAP_READY => {}
+                MAP_FAILED => {
+                    // the mapping was refused: the copy is still in the buffer, ask again
+                    self.failed_maps += 1;
+                    map_readback(v);
+                    continue;
+                }
+                _ => continue,
+            }
+            let data = v
+                .readback
+                .slice(..)
+                .get_mapped_range()
+                .expect("the feedback is mapped");
+            let flags: &[u32] = bytemuck::cast_slice(&data);
+            v.misses.clear();
+            let mut used = 0;
+            for (page, &f) in flags.iter().enumerate() {
+                if f & MISSING != 0 {
+                    v.misses.push(page as u32);
+                }
+                if f & USED != 0 {
+                    used += 1;
+                    if let Some(key) = key_of_page(&v.grid, v.page_time, page as u32) {
+                        self.allocator.touch((id, key), frame);
+                    }
+                }
+            }
+            // the bricks the view needs must fit the atlas: coarser while they do not,
+            // finer again once they fit with room to spare
+            let needed = used + v.misses.len();
+            if needed * 100 > capacity * 85 {
+                v.lod_bias = (v.lod_bias + 0.5).min(v.grid.levels as f32);
+            } else if needed * 100 < capacity * 40 && v.lod_bias > 0.0 {
+                v.lod_bias = (v.lod_bias - 0.25).max(0.0);
+            }
+            drop(data);
+            v.readback.unmap();
+            v.readback_pending = false;
+            v.read_generation = v.readback_generation;
         }
         // feedback written while the last was read (another view of the frame) is sent now:
         // nothing may be drawn again to send it
@@ -641,12 +649,46 @@ impl Volumes {
         }
     }
 
+    /// What the feedback of each volume waits for, for a report of why a view is not settled.
+    pub(crate) fn feedback_report(&self) -> String {
+        let mut out: Vec<String> = self
+            .volumes
+            .iter()
+            .map(|(id, v)| {
+                format!(
+                    "volume {id}: pending {}, written {}, generations written {} read {}",
+                    v.readback_pending, v.feedback_written, v.written_generation, v.read_generation
+                )
+            })
+            .collect();
+        out.push(format!("refused maps {}", self.failed_maps));
+        out.join("; ")
+    }
+
     /// Whether all feedback written has been read.
     pub(crate) fn feedback_idle(&self) -> bool {
         self.volumes.values().all(|v| {
             !v.readback_pending && !v.feedback_written && v.read_generation >= v.written_generation
         })
     }
+}
+
+/// The feedback copy has not been mapped yet.
+const MAP_WAITING: u8 = 0;
+/// The feedback copy is mapped and can be read.
+const MAP_READY: u8 = 1;
+/// The mapping was refused (it is asked for again).
+const MAP_FAILED: u8 = 2;
+
+/// Map the feedback copy of `v` for reading; the callback sets `v.readback_ready`.
+fn map_readback(v: &VolumeState) {
+    let ready = v.readback_ready.clone();
+    v.readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |r| {
+            let state = if r.is_ok() { MAP_READY } else { MAP_FAILED };
+            ready.store(state, Ordering::Release);
+        });
 }
 
 /// The pipeline drawing a texture over a view, premultiplied, under the view's depth test.
