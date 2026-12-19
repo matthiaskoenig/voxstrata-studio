@@ -85,3 +85,9 @@ full-resolution refine after a pause < 4 s):
    normalisation at upload (offset/scale per volume) or an r32float atlas; to decide in M1.
 6. Lines are drawn over volumes without depth compositing; M1 needs the volume pass to write a
    depth of first opacity, or lines composited into the march.
+
+## Headless
+
+Every number above was measured headless: no window, no surface, an offscreen target read back
+or waited on. CI runs the same code on lavapipe. Nothing in the renderer or the sources needs a
+display, so the `voxstrata-batch` binary (design, Deployment modes) builds on it as it is.
