@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
 use voxstrata_render::VolumeMode;
 use voxstrata_studio::{Dataset, StudioApp};
@@ -117,4 +117,53 @@ fn a_result_store() {
     let image = h.render().expect("a picture");
     let out = std::env::var("VOXSTRATA_SHOT").unwrap_or_else(|_| "studio_store.png".to_owned());
     image.save(&out).expect("the picture saved");
+}
+
+/// Two fields, the second opened by the dataset's opener (as a store's other field is).
+fn two_fields(field: &str) -> Dataset {
+    use std::sync::Arc;
+    use voxstrata_data::volume::FieldInfo;
+    let fields = vec![
+        FieldInfo {
+            name: "a".to_owned(),
+            units: "mM".to_owned(),
+        },
+        FieldInfo {
+            name: "b".to_owned(),
+            units: String::new(),
+        },
+    ];
+    let source = Dataset::synthetic(64, 2, 6).source;
+    let opener: voxstrata_studio::FieldOpener = Arc::new(|name, sender| {
+        let _ = sender.send(Ok(two_fields(&name)));
+    });
+    Dataset::new("two", "result/5", fields, field, source, Some(opener))
+}
+
+#[test]
+fn a_click_on_another_field_shows_it_with_its_own_units() {
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, two_fields("a")).expect("the window"));
+    settle(&mut h);
+    // the units tag only the field they belong to
+    let units = |h: &Harness<'static, StudioApp>, field: &str| {
+        h.get_by_role_and_label(Role::ListItem, field)
+            .accesskit_node()
+            .description()
+            .map(|d| d.to_string())
+    };
+    assert_eq!(
+        (units(&h, "a"), units(&h, "b")),
+        (Some("mM".to_owned()), None)
+    );
+    h.get_by_role_and_label(Role::ListItem, "b").click();
+    settle(&mut h);
+    assert_eq!(h.state().field(), "b");
+    assert_eq!(
+        (units(&h, "a"), units(&h, "b")),
+        (Some("mM".to_owned()), None)
+    );
 }

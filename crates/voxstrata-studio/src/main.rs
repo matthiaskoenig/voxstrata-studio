@@ -2,6 +2,7 @@
 //! `--synthetic <edge>` (the default without a store); `--screenshot <png>` saves the window once
 //! every brick arrived and closes it.
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut synthetic: u32 = 512;
@@ -60,3 +61,7 @@ fn main() -> eframe::Result {
         }),
     )
 }
+
+/// The browser starts Studio from `voxstrata-studio-web`.
+#[cfg(target_arch = "wasm32")]
+fn main() {}

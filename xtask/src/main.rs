@@ -1,6 +1,8 @@
-//! `cargo xtask <task>`: checks of the workspace that are not tests of one crate.
+//! `cargo xtask <task>`: checks of the workspace that are not tests of one crate, and the web
+//! build.
 
 mod deps;
+mod web;
 
 use std::process::{Command, ExitCode};
 
@@ -8,8 +10,9 @@ fn main() -> ExitCode {
     let task = std::env::args().nth(1).unwrap_or_default();
     match task.as_str() {
         "check-deps" => check_deps(),
+        "web" => web::web(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
-            eprintln!("usage: cargo xtask check-deps");
+            eprintln!("usage: cargo xtask check-deps | web [--serve <port>]");
             ExitCode::from(2)
         }
     }

@@ -10,7 +10,7 @@ use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
 
-use super::{BrickSource, assemble_brick};
+use super::{BrickSource, FieldInfo, assemble_brick};
 use crate::DataError;
 
 /// One field of a result store on disk, every level open.
@@ -65,16 +65,7 @@ impl ZarrField {
             .map(|a| a.iter().filter_map(serde_json::Value::as_f64).collect())
             .unwrap_or_default();
         let times = time_values.len() as u32;
-        let units = Group::open(storage.clone(), &format!("/fields/{name}"))
-            .ok()
-            .and_then(|g| {
-                g.attributes()
-                    .get("voxstrata")?
-                    .get("units")?
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default();
+        let units = field_units(&storage, name);
         let mut levels = Vec::new();
         while let Ok(array) =
             Array::open(storage.clone(), &format!("/fields/{name}/{}", levels.len()))
@@ -158,12 +149,12 @@ impl BrickSource for ZarrField {
     }
 }
 
-/// The fields of the result store at `path` (its `voxstrata.fields` attribute).
-pub fn result_fields(path: &Path) -> Result<Vec<String>, DataError> {
+/// The fields of the result store at `path` (its `voxstrata.fields` attribute), with their units.
+pub fn result_fields(path: &Path) -> Result<Vec<FieldInfo>, DataError> {
     let shown = path.display().to_string();
     let storage = Arc::new(FilesystemStore::new(path).map_err(|e| store_error(&shown, e))?);
-    let root = Group::open(storage, "/").map_err(|e| store_error(&shown, e))?;
-    Ok(root
+    let root = Group::open(storage.clone(), "/").map_err(|e| store_error(&shown, e))?;
+    let names: Vec<String> = root
         .attributes()
         .get("voxstrata")
         .and_then(|m| m.get("fields"))
@@ -173,5 +164,26 @@ pub fn result_fields(path: &Path) -> Result<Vec<String>, DataError> {
                 .filter_map(|f| f.as_str().map(str::to_owned))
                 .collect()
         })
-        .unwrap_or_default())
+        .unwrap_or_default();
+    Ok(names
+        .into_iter()
+        .map(|name| FieldInfo {
+            units: field_units(&storage, &name),
+            name,
+        })
+        .collect())
+}
+
+/// The units of field `name` (its group's `voxstrata.units` attribute; empty: none).
+fn field_units(storage: &Arc<FilesystemStore>, name: &str) -> String {
+    Group::open(storage.clone(), &format!("/fields/{name}"))
+        .ok()
+        .and_then(|g| {
+            g.attributes()
+                .get("voxstrata")?
+                .get("units")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
 }

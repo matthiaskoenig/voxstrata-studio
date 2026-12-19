@@ -1,5 +1,6 @@
 //! Fetches bricks off the UI thread: worker threads take the newest requests first, a request
-//! list replaces the last one (latest wins), and finished bricks wait for the next frame.
+//! list replaces the last one (latest wins), and finished bricks wait for the next frame. In the
+//! browser the reads are fetches: up to [`IN_FLIGHT`] run at once on the page's event loop.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -7,6 +8,10 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::BrickKey;
+
+/// The reads in flight at once in the browser.
+#[cfg(target_arch = "wasm32")]
+pub const IN_FLIGHT: usize = 8;
 
 /// A brick that arrived, or why it did not.
 pub type Fetched = (BrickKey, Result<Vec<f32>, String>);
@@ -28,6 +33,7 @@ pub struct Loader {
     sender: Sender<Fetched>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch(source: &dyn BrickSource, key: BrickKey) -> Fetched {
     (key, source.brick(key).map_err(|e| e.to_string()))
 }
@@ -109,14 +115,31 @@ impl Loader {
     pub fn poll(&self) -> Vec<Fetched> {
         #[cfg(target_arch = "wasm32")]
         {
-            // no threads: fetch a few inline
             let keys: Vec<BrickKey> = {
                 let mut q = self.queue.0.lock().expect("the queue lock");
-                let n = q.waiting.len().min(4);
-                q.waiting.drain(..n).collect()
+                let mut keys = Vec::new();
+                while q.in_flight.len() < IN_FLIGHT {
+                    let Some(key) = q.waiting.pop_front() else {
+                        break;
+                    };
+                    q.in_flight.insert(key);
+                    keys.push(key);
+                }
+                keys
             };
             for key in keys {
-                let _ = self.sender.send(fetch(self.source.as_ref(), key));
+                let (source, queue, sender) =
+                    (self.source.clone(), self.queue.clone(), self.sender.clone());
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = source.brick_async(key).await.map_err(|e| e.to_string());
+                    queue
+                        .0
+                        .lock()
+                        .expect("the queue lock")
+                        .in_flight
+                        .remove(&key);
+                    let _ = sender.send((key, result));
+                });
             }
         }
         self.results.try_iter().collect()

@@ -6,8 +6,20 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 voxstrata-studio.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+voxstrata-render.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["Document", "HtmlCanvasElement", "Location", "UrlSearchParams", "Window", "Element", "HtmlElement"] }
 
 [lints]
 workspace = true

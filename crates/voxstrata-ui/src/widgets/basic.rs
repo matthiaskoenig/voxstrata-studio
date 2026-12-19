@@ -109,6 +109,11 @@ impl<'a> ListRow<'a> {
                 self.label,
             )
         });
+        // a screen reader hears the tag (units, a kind) after the label
+        if let Some(tag) = self.tag.filter(|t| !t.is_empty()) {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(tag));
+        }
         if !ui.is_rect_visible(rect) {
             return response;
         }

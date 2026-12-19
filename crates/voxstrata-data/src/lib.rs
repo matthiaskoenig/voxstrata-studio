@@ -2,6 +2,7 @@
 //! pyramids, time axes, units and coordinate frames.
 
 pub mod volume;
+pub mod zarr3;
 
 /// Why data could not be read.
 #[derive(Debug, thiserror::Error)]

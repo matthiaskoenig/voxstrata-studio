@@ -132,7 +132,10 @@ fn store(dir: &std::path::Path) {
     });
     std::fs::write(dir.join("zarr.json"), root.to_string()).unwrap();
     std::fs::create_dir_all(dir.join("fields/f")).unwrap();
-    let field = serde_json::json!({"zarr_format": 3, "node_type": "group", "attributes": {"voxstrata": {"units": "mM"}}});
+    let field = serde_json::json!({"zarr_format": 3, "node_type": "group", "attributes": {
+        "voxstrata": {"units": "mM"},
+        "ome": {"version": "0.5", "multiscales": [{"name": "f", "datasets": [{"path": "0"}, {"path": "1"}]}]}
+    }});
     std::fs::write(dir.join("fields/f/zarr.json"), field.to_string()).unwrap();
     let storage = Arc::new(FilesystemStore::new(dir).unwrap());
     for level in 0..2u32 {
@@ -183,7 +186,10 @@ fn a_result_store_field_reads_as_bricks() {
     );
     assert_eq!(
         voxstrata_data::volume::result_fields(dir.path()).unwrap(),
-        vec!["f".to_owned()]
+        vec![voxstrata_data::volume::FieldInfo {
+            name: "f".to_owned(),
+            units: "mM".to_owned()
+        }]
     );
     assert_eq!(
         field.value_range(),
@@ -212,4 +218,143 @@ fn a_result_store_field_reads_as_bricks() {
         "level 1 is its own array"
     );
     assert!(ZarrField::open(dir.path(), "missing").is_err());
+}
+
+#[test]
+fn the_pure_rust_reader_cuts_the_same_bricks() {
+    use voxstrata_data::volume::{ResultField, store_fields};
+    use voxstrata_data::zarr3::FsStore;
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path());
+    let ours =
+        pollster::block_on(ResultField::open(Arc::new(FsStore::new(dir.path())), "f")).unwrap();
+    let zarrs = ZarrField::open(dir.path(), "f").unwrap();
+    assert_eq!(ours.grid(), zarrs.grid());
+    assert_eq!(ours.time_values(), zarrs.time_values());
+    assert_eq!(ours.value_range(), zarrs.value_range());
+    assert_eq!(ours.units(), "mM");
+    let g = ours.grid();
+    for level in 0..2u8 {
+        let [bx, by, bz] = g.bricks(level.into());
+        for t in [0, 2] {
+            for brick in [[0, 0, 0], [bx - 1, by - 1, bz - 1]] {
+                let key = BrickKey {
+                    time: t,
+                    level,
+                    brick,
+                };
+                assert_eq!(
+                    ours.brick(key).unwrap(),
+                    zarrs.brick(key).unwrap(),
+                    "{key:?}"
+                );
+                let blocking = pollster::block_on(ours.brick_async(key)).unwrap();
+                assert_eq!(blocking, zarrs.brick(key).unwrap());
+            }
+        }
+    }
+    assert_eq!(
+        pollster::block_on(store_fields(&FsStore::new(dir.path()))).unwrap(),
+        voxstrata_data::volume::result_fields(dir.path()).unwrap()
+    );
+}
+
+/// A store that records the keys it was asked for.
+struct Recording(
+    voxstrata_data::zarr3::FsStore,
+    std::sync::Mutex<Vec<String>>,
+);
+
+impl voxstrata_data::zarr3::Store for Recording {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: voxstrata_data::zarr3::ByteRange,
+    ) -> voxstrata_data::zarr3::BoxFuture<'a, Result<Option<Vec<u8>>, voxstrata_data::DataError>>
+    {
+        self.1.lock().unwrap().push(key.to_owned());
+        self.0.get(key, range)
+    }
+}
+
+#[test]
+fn a_field_opens_the_levels_its_multiscales_list_and_asks_for_no_other() {
+    use voxstrata_data::volume::ResultField;
+    use voxstrata_data::zarr3::FsStore;
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path());
+    let recording = Arc::new(Recording(FsStore::new(dir.path()), Default::default()));
+    let field = pollster::block_on(ResultField::open(recording.clone(), "f")).unwrap();
+    assert_eq!(field.grid().levels, 2);
+    let asked = recording.1.lock().unwrap().clone();
+    // in a browser every missing key is a 404 in the console
+    assert!(
+        !asked.iter().any(|k| k.starts_with("fields/f/2")),
+        "{asked:?}"
+    );
+}
+
+/// A store whose reads arrive a poll later, as fetches do, recording the chunk keys.
+struct Slow(
+    voxstrata_data::zarr3::FsStore,
+    std::sync::Mutex<Vec<String>>,
+);
+
+impl voxstrata_data::zarr3::Store for Slow {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: voxstrata_data::zarr3::ByteRange,
+    ) -> voxstrata_data::zarr3::BoxFuture<'a, Result<Option<Vec<u8>>, voxstrata_data::DataError>>
+    {
+        self.1.lock().unwrap().push(key.to_owned());
+        let mut yielded = false;
+        let read = self.0.get(key, range);
+        Box::pin(async move {
+            std::future::poll_fn(|cx| {
+                if yielded {
+                    std::task::Poll::Ready(())
+                } else {
+                    yielded = true;
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            read.await
+        })
+    }
+}
+
+#[test]
+fn bricks_read_at_once_fetch_and_decode_each_chunk_once() {
+    use voxstrata_data::volume::ResultField;
+    use voxstrata_data::zarr3::FsStore;
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path());
+    let slow = Arc::new(Slow(FsStore::new(dir.path()), Default::default()));
+    let field = pollster::block_on(ResultField::open(slow.clone(), "f")).unwrap();
+    slow.1.lock().unwrap().clear();
+    let [bx, by, bz] = field.grid().bricks(0);
+    let keys: Vec<BrickKey> = (0..bz)
+        .flat_map(|z| (0..by).flat_map(move |y| (0..bx).map(move |x| [x, y, z])))
+        .map(|brick| BrickKey {
+            time: 1,
+            level: 0,
+            brick,
+        })
+        .collect();
+    assert!(keys.len() > 1);
+    let bricks = pollster::block_on(futures_util::future::join_all(
+        keys.iter().map(|k| field.brick_async(*k)),
+    ));
+    for (k, b) in keys.iter().zip(bricks) {
+        assert_eq!(b.unwrap(), field.brick(*k).unwrap());
+    }
+    let asked = slow.1.lock().unwrap().clone();
+    let mut unique = asked.clone();
+    unique.sort();
+    unique.dedup();
+    // the second pass (brick) came from the cache
+    assert_eq!(asked.len(), unique.len(), "{asked:?}");
 }

@@ -2,7 +2,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
@@ -38,11 +38,16 @@ enum Pane {
     Performance,
 }
 
+/// A field opened for the window, or why it could not be.
+type Opened = Result<Dataset, String>;
+
 /// The window's state apart from its docking tree.
 struct Studio {
     dataset: Dataset,
-    #[cfg(not(target_arch = "wasm32"))]
-    path: Option<std::path::PathBuf>,
+    /// The field asked for and not open yet.
+    opening: Option<String>,
+    /// Fields opened for the window (switching field).
+    opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
     gpu: Gpu,
     renderer: Renderer,
     egui_renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
@@ -125,7 +130,7 @@ impl StudioApp {
             render_state.queue.clone(),
         );
         let renderer = Renderer::new(&gpu);
-        let adapter = format!("{} \u{00b7} {:?}", info.name, info.backend);
+        let adapter = adapter_label(&info.name, info.backend);
         let mut s = Studio {
             grid: dataset.source.grid(),
             loader: Loader::new(dataset.source.clone(), workers()),
@@ -140,8 +145,8 @@ impl StudioApp {
                 mode: VolumeMode::Composite,
                 step: 0.5,
             },
-            #[cfg(not(target_arch = "wasm32"))]
-            path: None,
+            opening: None,
+            opened: mpsc::channel(),
             dataset,
             gpu,
             renderer,
@@ -191,9 +196,7 @@ impl StudioApp {
         path: &std::path::Path,
         field: Option<&str>,
     ) -> Result<StudioApp, String> {
-        let mut app = StudioApp::new(cc, Dataset::open(path, field)?)?;
-        app.s.path = Some(path.to_owned());
-        Ok(app)
+        StudioApp::new(cc, Dataset::open(path, field)?)
     }
 
     /// Save a picture of the window to `path` once every brick arrived, report the time that
@@ -237,10 +240,16 @@ impl StudioApp {
     /// screenshots).
     pub fn settled(&self) -> bool {
         self.s.requests == 0
+            && self.s.opening.is_none()
             && self.s.loader.pending() == 0
             && self.s.renderer.settled()
             && !self.s.playing
             && !self.s.views.iter().any(ViewState::spinning)
+    }
+
+    /// The field shown.
+    pub fn field(&self) -> &str {
+        &self.s.dataset.field
     }
 
     /// Forget the frame times so far (their number depends on how fast bricks arrived: pictures
@@ -349,20 +358,14 @@ impl Studio {
         self.layer.density = (8.0 / edge).clamp(0.002, 0.2);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn switch_field(&mut self, ctx: &egui::Context, name: &str) {
-        let Some(path) = self.path.clone() else {
-            return;
-        };
+    /// Ask for field `name` of the store; [`Studio::receive`] shows it once open.
+    fn switch_field(&mut self, name: &str) {
         if name == self.dataset.field {
             return;
         }
-        match Dataset::open(&path, Some(name)) {
-            Ok(dataset) => {
-                self.dataset = dataset;
-                self.show_source();
-            }
-            Err(e) => self.toasts.add(ctx, ToastKind::Error, e, 6.0),
+        if let Some(opener) = &self.dataset.opener {
+            self.opening = Some(name.to_owned());
+            opener(name.to_owned(), self.opened.0.clone());
         }
     }
 
@@ -419,6 +422,20 @@ impl Studio {
 
     /// Upload the bricks that arrived; report the ones that failed once each.
     fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(opened) = self.opened.1.try_recv() {
+            self.opening = None;
+            match opened {
+                Ok(dataset) => {
+                    self.dataset = dataset;
+                    self.show_source();
+                }
+                Err(e) => self.toasts.add(ctx, ToastKind::Error, e, 6.0),
+            }
+        }
+        if self.opening.is_some() {
+            // the browser opens a field over the network: look again soon
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         self.uploads = 0;
         for (key, result) in self.loader.poll() {
             match result {
@@ -505,13 +522,12 @@ impl Studio {
                 &format!("Theme {}", kind.label()),
             ));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.path.is_some() {
+        if self.dataset.opener.is_some() {
             for f in &self.dataset.fields {
                 out.push(Command::new(
-                    &format!("field.{f}"),
+                    &format!("field.{}", f.name),
                     "Data",
-                    &format!("Show field {f}"),
+                    &format!("Show field {}", f.name),
                 ));
             }
         }
@@ -541,9 +557,8 @@ impl Studio {
                         self.theme_kind = kind;
                         set_theme(ctx, kind);
                     }
-                } else if let Some(_name) = id.strip_prefix("field.") {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.switch_field(ctx, _name);
+                } else if let Some(name) = id.strip_prefix("field.") {
+                    self.switch_field(name);
                 }
             }
         }
@@ -658,7 +673,9 @@ impl Studio {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             let fetching = self.loader.pending();
-            let (dot, state) = if fetching > 0 {
+            let (dot, state) = if let Some(field) = &self.opening {
+                (p.warning, format!("opening {field}"))
+            } else if fetching > 0 {
                 (p.warning, format!("fetching {fetching} bricks"))
             } else {
                 (p.success, "ready".to_owned())
@@ -731,20 +748,21 @@ impl Studio {
                     .icon(icons::DATABASE)
                     .mono_tag(&self.dataset.contract)
                     .show(ui);
-                let units = self.dataset.source.units();
                 let mid = color(self.layer.colormap.sample(0.6));
                 let fields = self.dataset.fields.clone();
                 for f in &fields {
-                    let shown = *f == self.dataset.field;
-                    let mut row = ListRow::new(f).indent(1).tag(&units).state(if shown {
-                        RowState::Selected
-                    } else {
-                        RowState::Normal
-                    });
+                    let shown = f.name == self.dataset.field;
+                    let mut row = ListRow::new(&f.name)
+                        .indent(1)
+                        .tag(&f.units)
+                        .state(if shown {
+                            RowState::Selected
+                        } else {
+                            RowState::Normal
+                        });
                     row = row.dot(if shown { mid } else { p.muted });
                     if row.show(ui).clicked() {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        self.switch_field(ui.ctx(), f);
+                        self.switch_field(&f.name);
                     }
                 }
                 ui.add_space(8.0);
@@ -1238,5 +1256,36 @@ impl eframe::App for StudioApp {
         s.busy = busy;
         #[cfg(not(target_arch = "wasm32"))]
         self.take_screenshot(&ctx);
+    }
+}
+
+/// The adapter in the status bar: its name and its API (a browser names no adapter).
+fn adapter_label(name: &str, backend: wgpu::Backend) -> String {
+    let api = match backend {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Dx12 => "DirectX 12",
+        wgpu::Backend::Gl => "OpenGL",
+        wgpu::Backend::BrowserWebGpu => "WebGPU",
+        wgpu::Backend::Noop => "no GPU",
+    };
+    if name.is_empty() {
+        api.to_owned()
+    } else {
+        format!("{name} \u{00b7} {api}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adapter_label;
+
+    #[test]
+    fn the_status_bar_names_the_adapter_and_its_api() {
+        assert_eq!(adapter_label("", wgpu::Backend::BrowserWebGpu), "WebGPU");
+        assert_eq!(
+            adapter_label("llvmpipe", wgpu::Backend::Vulkan),
+            "llvmpipe \u{00b7} Vulkan"
+        );
     }
 }
