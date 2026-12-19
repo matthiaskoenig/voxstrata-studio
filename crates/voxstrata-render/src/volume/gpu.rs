@@ -48,6 +48,11 @@ struct VolumeState {
     readback_ready: Arc<AtomicBool>,
     readback_pending: bool,
     feedback_written: bool,
+    /// The upload generation of the last frame written into the feedback, of the frames being
+    /// read back, and of the feedback last read.
+    written_generation: u64,
+    readback_generation: u64,
+    read_generation: u64,
     /// The pages the rays wanted but did not find, from the last feedback read.
     misses: Vec<u32>,
     /// Levels added to the one whose voxel is a pixel, raised while the bricks the view needs
@@ -71,6 +76,8 @@ pub(crate) struct Volumes {
     /// The value range of every resident brick (for skipping transparent bricks).
     brick_ranges: HashMap<(VolumeId, BrickKey), [f32; 2]>,
     volumes: HashMap<VolumeId, VolumeState>,
+    /// The renderer's upload generation of the frame being drawn.
+    pub(crate) generation: u64,
 }
 
 impl Volumes {
@@ -199,6 +206,7 @@ impl Volumes {
             allocator: SlotAllocator::new(slots.iter().product()),
             brick_ranges: HashMap::new(),
             volumes: HashMap::new(),
+            generation: 0,
         }
     }
 
@@ -259,6 +267,9 @@ impl Volumes {
             readback_ready: Arc::new(AtomicBool::new(false)),
             readback_pending: false,
             feedback_written: false,
+            written_generation: 0,
+            readback_generation: 0,
+            read_generation: 0,
             misses: Vec::new(),
             lod_bias: 0.0,
         };
@@ -497,6 +508,7 @@ impl Volumes {
             ],
         });
         v.feedback_written = true;
+        v.written_generation = self.generation;
         encoder_pass.set_pipeline(&self.pipeline);
         encoder_pass.set_bind_group(0, &bind_group, &[]);
         encoder_pass.draw(0..3, 0..1);
@@ -552,6 +564,7 @@ impl Volumes {
             if v.feedback_written && !v.readback_pending {
                 v.feedback_written = false;
                 v.readback_pending = true;
+                v.readback_generation = v.written_generation;
                 let ready = v.readback_ready.clone();
                 v.readback
                     .slice(..)
@@ -611,8 +624,28 @@ impl Volumes {
                 drop(data);
                 v.readback.unmap();
                 v.readback_pending = false;
+                v.read_generation = v.readback_generation;
             }
         }
+        // feedback written while the last was read (another view of the frame) is sent now:
+        // nothing may be drawn again to send it
+        if self
+            .volumes
+            .values()
+            .any(|v| v.feedback_written && !v.readback_pending)
+        {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.end_frame(&mut encoder);
+            gpu.queue.submit([encoder.finish()]);
+            self.after_submit();
+        }
+    }
+
+    /// Whether all feedback written has been read.
+    pub(crate) fn feedback_idle(&self) -> bool {
+        self.volumes.values().all(|v| {
+            !v.readback_pending && !v.feedback_written && v.read_generation >= v.written_generation
+        })
     }
 }
 

@@ -61,6 +61,8 @@ pub struct Renderer {
     frame: u64,
     /// Counts brick uploads: a view showing volumes is redrawn when it changes.
     generation: u64,
+    /// The generation the last view showing volumes was drawn at.
+    drawn_generation: u64,
 }
 
 impl Renderer {
@@ -80,6 +82,11 @@ impl Renderer {
     /// The number of bricks the atlas holds.
     pub fn atlas_slots(&self) -> u32 {
         self.volumes.capacity()
+    }
+
+    /// Whether every upload has been drawn and the rays' feedback on it read.
+    pub fn settled(&self) -> bool {
+        self.drawn_generation == self.generation && self.volumes.feedback_idle()
     }
 
     /// The number of bricks in the atlas now.
@@ -237,6 +244,7 @@ impl Renderer {
             volumes: Volumes::new(gpu, &budgets),
             frame: 0,
             generation: 0,
+            drawn_generation: 0,
         }
     }
 
@@ -296,6 +304,10 @@ impl Renderer {
                 self.volumes.show_time(gpu, vol.volume, vol.time);
             }
         }
+        if generation != 0 {
+            self.drawn_generation = generation;
+        }
+        self.volumes.generation = self.generation;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.volumes.begin_frame(&mut encoder);
         draw(

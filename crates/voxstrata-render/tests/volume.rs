@@ -429,3 +429,75 @@ fn an_orthographic_view_asks_for_the_level_its_pixels_need() {
         "the rays ask for level 0: {requests:?}"
     );
 }
+
+/// Two views drawn in one frame: the second draws while the first one's feedback is being read.
+fn two_views() -> RenderScene {
+    let mut s = scene();
+    let mut close = s.views[0].clone();
+    close.id = 2;
+    // close to a corner: only level-0 bricks there will do
+    close.camera = Camera::orbit(Vec3::splat(40.0), 30.0, 0.7, 0.4);
+    s.views.push(close);
+    // the first view is far away: level 1 is all it needs
+    s.views[0].camera = Camera::orbit(Vec3::ZERO, 2000.0, 0.7, 0.4);
+    s
+}
+
+#[test]
+fn the_feedback_of_every_view_drawn_in_a_frame_arrives() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+    }
+    let s = two_views();
+    r.render_view(&gpu, &s, 1, (128, 128));
+    r.render_view(&gpu, &s, 2, (128, 128));
+    // nothing is drawn again: the second view's feedback still has to come through
+    for _ in 0..3 {
+        r.collect_feedback(&gpu, true);
+    }
+    let requests = r.volume_requests(&gpu, &s, 1, (128, 128));
+    assert!(
+        requests.iter().any(|(_, k)| k.level == 0),
+        "the close view's misses: {requests:?}"
+    );
+}
+
+#[test]
+fn the_renderer_settles_once_the_feedback_covers_the_last_upload() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    let s = two_views();
+    assert!(r.settled(), "nothing drawn, nothing to wait for");
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+    }
+    assert!(!r.settled(), "an upload is not drawn yet");
+    let mut rounds = 0;
+    loop {
+        for view in [1, 2] {
+            r.render_view(&gpu, &s, view, (128, 128));
+        }
+        assert!(
+            !r.settled() || rounds > 0,
+            "the feedback of the draw is still out"
+        );
+        r.collect_feedback(&gpu, true);
+        r.collect_feedback(&gpu, true);
+        let mut requests = r.volume_requests(&gpu, &s, 1, (128, 128));
+        requests.extend(r.volume_requests(&gpu, &s, 2, (128, 128)));
+        if requests.is_empty() {
+            break;
+        }
+        for (_, key) in requests {
+            r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        }
+        rounds += 1;
+        assert!(rounds < 40, "it converges");
+    }
+    assert!(rounds > 0, "the close view needed finer bricks");
+    assert!(r.settled());
+}
