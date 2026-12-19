@@ -3667,9 +3667,6 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "voxstrata-compute"
 version = "0.1.0"
-dependencies = [
- "voxstrata-doc",
-]
 
 [[package]]
 name = "voxstrata-data"
@@ -3696,24 +3693,14 @@ dependencies = [
 [[package]]
 name = "voxstrata-doc"
 version = "0.1.0"
-dependencies = [
- "voxstrata-data",
- "voxstrata-pipeline",
-]
 
 [[package]]
 name = "voxstrata-io"
 version = "0.1.0"
-dependencies = [
- "voxstrata-data",
-]
 
 [[package]]
 name = "voxstrata-pipeline"
 version = "0.1.0"
-dependencies = [
- "voxstrata-data",
-]
 
 [[package]]
 name = "voxstrata-render"
@@ -3742,11 +3729,7 @@ dependencies = [
  "glam",
  "image",
  "js-sys",
- "voxstrata-compute",
  "voxstrata-data",
- "voxstrata-doc",
- "voxstrata-io",
- "voxstrata-pipeline",
  "voxstrata-render",
  "voxstrata-ui",
  "wasm-bindgen-futures",

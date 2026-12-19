@@ -53,7 +53,12 @@ jobs:
 
   wasm:
     runs-on: ubuntu-24.04
+    env:
+      # RUSTFLAGS replaces the target's rustflags of .cargo/config.toml: repeat wasm SIMD here so
+      # CI builds what `cargo xtask web` ships
+      RUSTFLAGS: -D warnings -C target-feature=+simd128
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-data -p voxstrata-studio -p voxstrata-studio-web
       - run: cargo build --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-studio-web

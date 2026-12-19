@@ -13,10 +13,6 @@ repository = "https://github.com/matthiaskoenig/voxstrata-studio"
 # `cargo xtask check-deps` (xtask/src/deps.rs): voxstrata-render depends on none of them.
 voxstrata-render = { path = "crates/voxstrata-render" }
 voxstrata-data = { path = "crates/voxstrata-data" }
-voxstrata-io = { path = "crates/voxstrata-io" }
-voxstrata-pipeline = { path = "crates/voxstrata-pipeline" }
-voxstrata-doc = { path = "crates/voxstrata-doc" }
-voxstrata-compute = { path = "crates/voxstrata-compute" }
 voxstrata-ui = { path = "crates/voxstrata-ui" }
 voxstrata-studio = { path = "crates/voxstrata-studio" }
 
@@ -35,7 +31,6 @@ bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }
 rayon = "1"

@@ -9,10 +9,6 @@ repository.workspace = true
 [dependencies]
 voxstrata-render.workspace = true
 voxstrata-data.workspace = true
-voxstrata-io.workspace = true
-voxstrata-pipeline.workspace = true
-voxstrata-doc.workspace = true
-voxstrata-compute.workspace = true
 voxstrata-ui.workspace = true
 egui.workspace = true
 eframe.workspace = true
