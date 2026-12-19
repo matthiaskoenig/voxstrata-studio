@@ -1,0 +1,120 @@
+//! The main window on a small synthetic field: a snapshot once every brick arrived (made on
+//! lavapipe), and the window operated through its accessibility tree.
+
+use std::time::Duration;
+
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, SnapshotResults};
+use voxstrata_render::VolumeMode;
+use voxstrata_studio::{Dataset, StudioApp};
+
+fn harness() -> Harness<'static, StudioApp> {
+    Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(128, 2, 6)).expect("the window"))
+}
+
+/// Step until every brick the views asked for arrived and was drawn.
+fn settle(h: &mut Harness<'static, StudioApp>) {
+    for _ in 0..600 {
+        h.step();
+        if h.state().settled() {
+            // one more frame draws what arrived last
+            h.step();
+            if h.state().settled() {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the window did not settle");
+}
+
+/// Snapshots are compared unless VOXSTRATA_GOLDEN=skip (CI off Linux: other rasterizers).
+fn check(results: SnapshotResults) {
+    if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
+        let _ = results.into_inner();
+    } else {
+        results.unwrap();
+    }
+}
+
+#[test]
+fn the_main_window() {
+    let mut h = harness();
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    let mut results = SnapshotResults::new();
+    results.add(h.try_snapshot("studio_main_window"));
+    results.extend_harness(&mut h);
+    check(results);
+}
+
+#[test]
+fn the_command_palette_switches_to_mip() {
+    let mut h = harness();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Search commands")
+        .click();
+    h.run();
+    h.get_by_role(Role::TextInput).type_text("intensity");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().layer().mode, VolumeMode::Mip);
+    settle(&mut h);
+    assert!(h.query_all_by_label("MIP \u{00b7} 3D").next().is_some());
+}
+
+#[test]
+fn the_timeline_steps_through_the_times() {
+    let mut h = harness();
+    settle(&mut h);
+    assert_eq!(h.state().time(), 0);
+    h.get_by_label("Next time").click();
+    settle(&mut h);
+    assert_eq!(h.state().time(), 1);
+    h.get_by_label("Next time").click();
+    settle(&mut h);
+    h.get_by_label("Previous time").click();
+    settle(&mut h);
+    assert_eq!(h.state().time(), 1);
+}
+
+/// A result store in the window, saved as a picture: `VOXSTRATA_STORE=<store> [VOXSTRATA_FIELD=f]
+/// VOXSTRATA_SHOT=<png> cargo test -p voxstrata-studio --test window -- --ignored`.
+#[test]
+#[ignore = "needs a result store"]
+fn a_result_store() {
+    let Ok(store) = std::env::var("VOXSTRATA_STORE") else {
+        return;
+    };
+    let field = std::env::var("VOXSTRATA_FIELD").ok();
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| {
+            StudioApp::open(cc, std::path::Path::new(&store), field.as_deref()).expect("the store")
+        });
+    settle(&mut h);
+    // VOXSTRATA_STEPS: times to step forward first
+    let steps: usize = std::env::var("VOXSTRATA_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    for _ in 0..steps {
+        h.get_by_label("Next time").click();
+        h.step();
+    }
+    let started = std::time::Instant::now();
+    settle(&mut h);
+    eprintln!("settled in {:.2} s", started.elapsed().as_secs_f64());
+    let image = h.render().expect("a picture");
+    let out = std::env::var("VOXSTRATA_SHOT").unwrap_or_else(|_| "studio_store.png".to_owned());
+    image.save(&out).expect("the picture saved");
+}

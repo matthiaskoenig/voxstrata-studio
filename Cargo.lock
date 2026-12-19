@@ -3717,7 +3717,7 @@ dependencies = [
  "egui_plot",
  "egui_tiles",
  "glam",
- "pollster 0.4.0",
+ "image",
  "voxstrata-compute",
  "voxstrata-data",
  "voxstrata-doc",

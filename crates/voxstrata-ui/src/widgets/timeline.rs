@@ -185,21 +185,19 @@ impl Timeline<'_> {
                 Stroke::new(1.0, p.line),
                 StrokeKind::Inside,
             );
+            // each time owns the cell around it on the rail
+            let cell = |r: &Range<usize>| {
+                let a = x_of(r.start as f64 - 0.5).max(rail.left());
+                let b = x_of(r.end as f64 - 0.5).min(rail.right());
+                (a, b.max(a + 2.0))
+            };
             for r in self.resident {
-                let seg = Rect::from_min_max(
-                    pos2(x_of(r.start as f64), rail.top()),
-                    pos2(
-                        x_of(r.end.saturating_sub(1) as f64).max(x_of(r.start as f64) + 2.0),
-                        rail.bottom(),
-                    ),
-                );
+                let (a, b) = cell(r);
+                let seg = Rect::from_min_max(pos2(a, rail.top()), pos2(b, rail.bottom()));
                 painter.rect_filled(seg, CornerRadius::same(2), with_alpha(p.muted, 0.55));
             }
             for r in self.coarse {
-                let (a, b) = (
-                    x_of(r.start as f64),
-                    x_of(r.end.saturating_sub(1) as f64).max(x_of(r.start as f64) + 2.0),
-                );
+                let (a, b) = cell(r);
                 let mut x = a;
                 while x < b {
                     painter.rect_filled(
@@ -219,9 +217,10 @@ impl Timeline<'_> {
             let step = nice_step(last / count as f64);
             if step > 0.0 {
                 let mut v = 0.0;
+                // labels that would touch the one before are left out
+                let mut free = f32::NEG_INFINITY;
                 while v <= last + 1e-9 {
-                    let i = self.times.partition_point(|x| *x < v) as f64;
-                    let x = x_of(i.min((n - 1) as f64));
+                    let x = x_of(fractional_index(self.times, v));
                     let text = if (v - last).abs() < step * 0.5 && v != 0.0 {
                         format!("{} {}", format_value(v as f32), self.unit)
                     } else {
@@ -229,7 +228,10 @@ impl Timeline<'_> {
                     };
                     let g = galley(ui, &text, font.clone(), p.muted, weight::REGULAR);
                     let gx = (x - g.size().x / 2.0).clamp(rail.left(), rail.right() - g.size().x);
-                    painter.galley(pos2(gx, rail.bottom() + 5.0), g, p.muted);
+                    if gx >= free {
+                        free = gx + g.size().x + 12.0;
+                        painter.galley(pos2(gx, rail.bottom() + 5.0), g, p.muted);
+                    }
                     v += step;
                 }
             }
@@ -262,6 +264,23 @@ impl Timeline<'_> {
         }
         (row.response, action)
     }
+}
+
+/// Where `value` falls among `times` (ascending) as a fractional index: the scrubber spaces the
+/// output times evenly, so a tick between two of them sits between them in proportion.
+pub fn fractional_index(times: &[f64], value: f64) -> f64 {
+    let n = times.len();
+    if n < 2 {
+        return 0.0;
+    }
+    let j = times.partition_point(|t| *t < value).clamp(1, n - 1);
+    let (a, b) = (times[j - 1], times[j]);
+    let f = if b > a {
+        ((value - a) / (b - a)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (j - 1) as f64 + f
 }
 
 /// 1, 2 or 5 times a power of ten, at least `raw`.

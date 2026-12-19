@@ -18,6 +18,11 @@ fn harness(kind: ThemeKind) -> Harness<'static, GalleryState> {
         .wgpu()
         .build_ui_state(
             |ui, s: &mut GalleryState| {
+                // the whole window, margins included
+                let bg = voxstrata_ui::theme(ui.ctx()).palette.bg;
+                ui.ctx()
+                    .layer_painter(egui::LayerId::background())
+                    .rect_filled(ui.ctx().content_rect(), 0.0, bg);
                 egui::Frame::new()
                     .fill(voxstrata_ui::theme(ui.ctx()).palette.bg)
                     .inner_margin(12)
@@ -98,4 +103,15 @@ fn values_read_with_few_digits() {
     assert_eq!(format_value(0.734), "0.734");
     assert_eq!(format_value(300.0), "300");
     assert_eq!(format_value(1.5e-5), "1.5e-5");
+}
+
+#[test]
+fn timeline_ticks_sit_between_the_times_they_fall_between() {
+    use voxstrata_ui::widgets::fractional_index;
+    let even = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    assert_eq!(fractional_index(&even, 0.5), 0.5);
+    assert_eq!(fractional_index(&even, 5.0), 5.0);
+    assert_eq!(fractional_index(&[0.0, 10.0, 100.0], 55.0), 1.5);
+    assert_eq!(fractional_index(&[0.0, 10.0], 20.0), 1.0);
+    assert_eq!(fractional_index(&[3.0], 3.0), 0.0);
 }

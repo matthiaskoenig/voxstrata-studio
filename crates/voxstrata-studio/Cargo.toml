@@ -21,10 +21,13 @@ egui_tiles.workspace = true
 egui_plot.workspace = true
 wgpu.workspace = true
 glam.workspace = true
-pollster.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image.workspace = true
 
 [dev-dependencies]
-egui_kittest.workspace = true
+egui_kittest = { workspace = true, features = ["eframe"] }
+image.workspace = true
 
 [lints]
 workspace = true

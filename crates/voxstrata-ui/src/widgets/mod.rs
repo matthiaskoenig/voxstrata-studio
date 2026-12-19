@@ -19,7 +19,7 @@ pub use overlay::{Corner, overlay, scale_bar, view_toolbar};
 pub use palette::{Command, CommandPalette, fuzzy_score};
 pub use segmented::segmented;
 pub use slider::ValueSlider;
-pub use timeline::{Timeline, TimelineAction};
+pub use timeline::{Timeline, TimelineAction, fractional_index};
 pub use toasts::{ToastKind, Toasts};
 
 use egui::{Color32, FontId, Galley, Ui, text::LayoutJob};
