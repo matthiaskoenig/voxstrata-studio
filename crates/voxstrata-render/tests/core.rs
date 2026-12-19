@@ -133,3 +133,30 @@ fn rendering_a_view_twice_reuses_its_texture_when_nothing_changed() {
     moved.views[0].camera = Camera::orbit(Vec3::ZERO, 5.0, 0.1, 0.2);
     assert!(r.render_view(&gpu, &moved, 1, (32, 32)).redrawn);
 }
+
+#[test]
+fn colormaps_run_from_dark_to_light() {
+    use voxstrata_render::Colormap;
+    for map in Colormap::ALL {
+        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let (lo, hi) = (map.sample(0.0), map.sample(1.0));
+        assert!(lum(hi) > lum(lo) + 0.5, "{map:?}: {lo:?} to {hi:?}");
+        assert!(map.sample(0.5).iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+    // viridis ends in its yellow
+    let end = Colormap::Viridis.sample(1.0);
+    assert!(end[0] > 0.9 && end[1] > 0.85 && end[2] < 0.25, "{end:?}");
+}
+
+#[test]
+fn a_host_device_serves_the_renderer() {
+    let headless = common::gpu();
+    let info = wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan);
+    let gpu =
+        voxstrata_render::Gpu::from_device(&info, headless.device.clone(), headless.queue.clone());
+    assert_eq!(gpu.caps.class, voxstrata_render::AdapterClass::Integrated);
+    assert_eq!(
+        gpu.caps.limits.max_texture_dimension_3d,
+        headless.device.limits().max_texture_dimension_3d
+    );
+}

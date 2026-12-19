@@ -19,7 +19,7 @@ struct Uniforms {
     // x, y: opacity ramp (normalized), z: step in voxels, w: colormap row
     shading: vec4<f32>,
     // x: levels added to the one whose voxel is a pixel (the host raises it when the bricks a view
-    // needs outgrow the atlas)
+    // needs outgrow the atlas); y: 0 composite, 1 maximum intensity projection
     lod: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
@@ -112,6 +112,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let n = u.atlas.xyz;
     let inv_atlas = 1.0 / (vec3<f32>(n) * BRICK);
     var acc = vec4<f32>(0.0);
+    let mip = u.lod.y > 0.5;
+    var peak = -1.0;
     let jitter = hash(in.position.xy);
     var t = max(t_in, 0.0);
     // brick by brick: the level is chosen where the ray enters a brick and kept inside it
@@ -184,7 +186,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             }
             let texel = (ro + rd * ts) * inv_size + base;
             let value = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
-            if value == value {
+            if mip {
+                if value == value {
+                    peak = max(peak, clamp((value - u.params.x) / window, 0.0, 1.0));
+                }
+            } else if value == value {
                 let norm = clamp((value - u.params.x) / window, 0.0, 1.0);
                 let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
                 if opacity > 0.0 {
@@ -196,6 +202,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             ts = ts + step;
         }
         t = t_exit;
+    }
+    if mip {
+        if peak < 0.0 {
+            return vec4<f32>(0.0);
+        }
+        // opaque where the peak clears the start of the opacity ramp
+        let alpha = smoothstep(u.shading.x, u.shading.x + 0.1, peak);
+        let color = textureSampleLevel(colormaps, linear_clamp, vec2<f32>(peak, row), 0.0).rgb;
+        return vec4<f32>(color * alpha, alpha);
     }
     return acc;
 }

@@ -7,6 +7,7 @@ use glam::Vec3;
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
 use voxstrata_render::{
     Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, View, VolumeLayer,
+    VolumeMode,
 };
 
 const VOLUME: u64 = 3;
@@ -81,6 +82,8 @@ fn scene() -> RenderScene {
                 colormap: Colormap::Viridis,
                 density: 0.08,
                 opacity: [0.05, 1.0],
+                mode: VolumeMode::Composite,
+                step: 0.5,
             }),
         }],
     }
@@ -320,4 +323,82 @@ fn an_interactive_view_draws_the_volume_at_a_lower_resolution() {
         "the half-resolution picture is close to the full one: {diff}"
     );
     assert_ne!(full, half, "but drawn at half resolution");
+}
+
+fn resident_renderer(gpu: &voxstrata_render::Gpu) -> Renderer {
+    let mut r = renderer(gpu);
+    let g = grid();
+    for level in [1u8, 0] {
+        for key in all_keys(&g, level) {
+            r.upload_brick(gpu, VOLUME, key, &brick(&g, key));
+        }
+    }
+    r
+}
+
+fn with_layer(f: impl Fn(&mut VolumeLayer)) -> RenderScene {
+    let mut s = scene();
+    let LayerKind::Volume(v) = &mut s.layers[0].kind else {
+        unreachable!()
+    };
+    f(v);
+    s
+}
+
+#[test]
+fn a_maximum_intensity_projection_shows_the_brightest_value_along_each_ray() {
+    let gpu = common::gpu();
+    let mut r = resident_renderer(&gpu);
+    let mip = pollster::block_on(r.capture(
+        &gpu,
+        &with_layer(|v| v.mode = VolumeMode::Mip),
+        1,
+        (128, 128),
+    ));
+    let c = centre(&mip);
+    // the ball peaks at 1 in its centre: the end of viridis, yellow
+    let end = Colormap::Viridis.sample(1.0).map(|v| (v * 255.0) as i32);
+    for k in 0..3 {
+        assert!(
+            (i32::from(c[k]) - end[k]).abs() <= 24,
+            "{c:?} against {end:?}"
+        );
+    }
+    assert_eq!(mip.get_pixel(2, 2).0, [0, 0, 0, 255]);
+}
+
+#[test]
+fn a_larger_step_draws_nearly_the_same_picture() {
+    let gpu = common::gpu();
+    let mut r = resident_renderer(&gpu);
+    let fine = pollster::block_on(r.capture(&gpu, &with_layer(|v| v.step = 0.5), 1, (128, 128)));
+    let coarse = pollster::block_on(r.capture(&gpu, &with_layer(|v| v.step = 1.0), 1, (128, 128)));
+    assert_ne!(fine, coarse, "the step changes the samples");
+    let diff = fine
+        .pixels()
+        .zip(coarse.pixels())
+        .map(|(a, b)| {
+            (0..3)
+                .map(|k| (i32::from(a.0[k]) - i32::from(b.0[k])).abs())
+                .sum::<i32>()
+        })
+        .sum::<i32>() as f64
+        / (128.0 * 128.0 * 3.0);
+    assert!(diff < 3.0, "opacity is corrected for the step: {diff}");
+}
+
+#[test]
+fn the_renderer_reports_what_is_resident_per_time() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    assert_eq!((r.atlas_used(), r.resident_times(VOLUME)), (0, vec![]));
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, BrickKey { time: 4, ..key }, &brick(&g, key));
+    }
+    let fine = all_keys(&g, 0)[0];
+    r.upload_brick(&gpu, VOLUME, BrickKey { time: 4, ..fine }, &brick(&g, fine));
+    assert_eq!(r.atlas_used(), 3);
+    assert_eq!(r.resident_times(VOLUME), vec![(0, 1), (4, 0)]);
 }

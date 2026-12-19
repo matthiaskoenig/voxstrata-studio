@@ -94,6 +94,28 @@ pub struct Gpu {
 }
 
 impl Gpu {
+    /// The device a host should request from `adapter` for the renderer: the adapter's limits and
+    /// the optional features the renderer uses where present.
+    pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+        wgpu::DeviceDescriptor {
+            label: Some("voxstrata-render"),
+            required_features: Caps::wanted_features(adapter.features()),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }
+    }
+
+    /// The renderer on a device the host created (from [`Gpu::device_descriptor`]), shared with
+    /// the host's UI.
+    pub fn from_device(info: &wgpu::AdapterInfo, device: wgpu::Device, queue: wgpu::Queue) -> Gpu {
+        let caps = Caps::new(info, &device.limits(), device.features());
+        Gpu {
+            device,
+            queue,
+            caps,
+        }
+    }
+
     /// A GPU without a window (tests, headless rendering, the CLI).
     pub async fn headless() -> Result<Gpu, GpuError> {
         let instance =

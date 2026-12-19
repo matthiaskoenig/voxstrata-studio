@@ -6,11 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
 
 use super::{BRICK, BrickKey, SlotAllocator, VolumeGrid};
 use crate::renderer::COLOR_FORMAT;
-use crate::{Budgets, Camera, Colormap, Gpu, VolumeId, VolumeLayer};
+use crate::{Budgets, Camera, Colormap, Gpu, VolumeId, VolumeLayer, VolumeMode};
 
 const BRICK_TEXELS: u64 = (BRICK as u64) * (BRICK as u64) * (BRICK as u64);
 /// Bytes of one brick in the atlas (r16float).
@@ -206,6 +205,23 @@ impl Volumes {
     /// The number of atlas slots.
     pub(crate) fn capacity(&self) -> u32 {
         self.allocator.capacity()
+    }
+
+    /// The number of atlas slots holding a brick.
+    pub(crate) fn used(&self) -> u32 {
+        self.allocator.resident().count() as u32
+    }
+
+    /// For each time of volume `id` with resident bricks, the finest level resident, by time.
+    pub(crate) fn resident_times(&self, id: VolumeId) -> Vec<(u32, u8)> {
+        let mut finest: std::collections::BTreeMap<u32, u8> = Default::default();
+        for ((vid, key), _) in self.allocator.resident() {
+            if vid == id {
+                let level = finest.entry(key.time).or_insert(u8::MAX);
+                *level = (*level).min(key.level);
+            }
+        }
+        finest.into_iter().collect()
     }
 
     pub(crate) fn add(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
@@ -421,10 +437,18 @@ impl Volumes {
             shading: [
                 layer.opacity[0],
                 layer.opacity[1],
-                0.5,
+                layer.step.clamp(0.1, 4.0),
                 colormap_row(layer.colormap),
             ],
-            lod: [v.lod_bias, 0.0, 0.0, 0.0],
+            lod: [
+                v.lod_bias,
+                match layer.mode {
+                    VolumeMode::Composite => 0.0,
+                    VolumeMode::Mip => 1.0,
+                },
+                0.0,
+                0.0,
+            ],
             levels,
         };
         let uniform_buffer = wgpu::util::DeviceExt::create_buffer_init(
@@ -689,43 +713,13 @@ fn colormap_row(c: Colormap) -> f32 {
 
 /// The colour maps as rows of a 256 x 3 sRGB texture: viridis and magma from Matt Zucker's
 /// polynomial fits of the matplotlib maps, and grey.
-// the coefficients are the published fits, digit for digit
-#[allow(clippy::excessive_precision)]
 fn colormap_texture(gpu: &Gpu) -> wgpu::TextureView {
-    let viridis = [
-        Vec3::new(0.277_727_33, 0.005_407_344_5, 0.334_099_8),
-        Vec3::new(0.105_093_04, 1.404_613_5, 1.384_590_2),
-        Vec3::new(-0.330_861_83, 0.214_847_56, 0.095_095_16),
-        Vec3::new(-4.634_230_6, -5.799_101, -19.332_441),
-        Vec3::new(6.228_27, 14.179_933, 56.690_553),
-        Vec3::new(4.776_385, -13.745_146, -65.353_035),
-        Vec3::new(-5.435_456, 4.645_852_6, 26.312_435),
-    ];
-    let magma = [
-        Vec3::new(-0.002_136_485, -0.000_749_655, -0.005_386_128),
-        Vec3::new(0.251_660_54, 0.677_523_2, 2.494_026_6),
-        Vec3::new(8.353_717, -3.577_719_4, 0.314_467_9),
-        Vec3::new(-27.668_733, 14.264_731, -13.649_213),
-        Vec3::new(52.176_14, -27.943_606, 12.944_169),
-        Vec3::new(-50.768_524, 29.046_583, 4.234_153),
-        Vec3::new(18.655_705, -11.489_774, -5.601_961_5),
-    ];
-    let poly = |c: &[Vec3; 7], t: f32| {
-        c.iter()
-            .rev()
-            .fold(Vec3::ZERO, |acc, k| acc * t + *k)
-            .clamp(Vec3::ZERO, Vec3::ONE)
-    };
     let mut texels = Vec::with_capacity(256 * 3 * 4);
     for row in 0..3 {
         for i in 0..256 {
             let t = i as f32 / 255.0;
-            let c = match row {
-                0 => poly(&viridis, t),
-                1 => poly(&magma, t),
-                _ => Vec3::splat(t),
-            };
-            texels.extend([c.x, c.y, c.z].map(|v| (v * 255.0).round() as u8));
+            let c = [Colormap::Viridis, Colormap::Magma, Colormap::Grey][row].sample(t);
+            texels.extend(c.map(|v| (v * 255.0).round() as u8));
             texels.push(255);
         }
     }

@@ -82,6 +82,17 @@ impl Renderer {
         self.volumes.capacity()
     }
 
+    /// The number of bricks in the atlas now.
+    pub fn atlas_used(&self) -> u32 {
+        self.volumes.used()
+    }
+
+    /// For each time of volume `id` with bricks in the atlas, the finest level among them (for a
+    /// timeline that shows what is ready).
+    pub fn resident_times(&self, id: VolumeId) -> Vec<(u32, u8)> {
+        self.volumes.resident_times(id)
+    }
+
     /// Register a volume: its bricks can then be uploaded and drawn by volume layers.
     pub fn add_volume(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
         self.volumes.add(gpu, id, grid);

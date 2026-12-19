@@ -68,6 +68,59 @@ pub enum Colormap {
     Grey,
 }
 
+impl Colormap {
+    /// Every colour map.
+    pub const ALL: [Colormap; 3] = [Colormap::Viridis, Colormap::Magma, Colormap::Grey];
+
+    /// The colour at `t` (0..1) as sRGB in 0..1: viridis and magma from Matt Zucker's polynomial
+    /// fits of the matplotlib maps.
+    // the coefficients are the published fits, digit for digit
+    #[allow(clippy::excessive_precision)]
+    pub fn sample(self, t: f32) -> [f32; 3] {
+        const VIRIDIS: [[f32; 3]; 7] = [
+            [0.277_727_33, 0.005_407_344_5, 0.334_099_8],
+            [0.105_093_04, 1.404_613_5, 1.384_590_2],
+            [-0.330_861_83, 0.214_847_56, 0.095_095_16],
+            [-4.634_230_6, -5.799_101, -19.332_441],
+            [6.228_27, 14.179_933, 56.690_553],
+            [4.776_385, -13.745_146, -65.353_035],
+            [-5.435_456, 4.645_852_6, 26.312_435],
+        ];
+        const MAGMA: [[f32; 3]; 7] = [
+            [-0.002_136_485, -0.000_749_655, -0.005_386_128],
+            [0.251_660_54, 0.677_523_2, 2.494_026_6],
+            [8.353_717, -3.577_719_4, 0.314_467_9],
+            [-27.668_733, 14.264_731, -13.649_213],
+            [52.176_14, -27.943_606, 12.944_169],
+            [-50.768_524, 29.046_583, 4.234_153],
+            [18.655_705, -11.489_774, -5.601_961_5],
+        ];
+        let t = t.clamp(0.0, 1.0);
+        let poly = |c: &[[f32; 3]; 7]| {
+            [0, 1, 2].map(|k| {
+                c.iter()
+                    .rev()
+                    .fold(0.0, |acc, row| acc * t + row[k])
+                    .clamp(0.0, 1.0)
+            })
+        };
+        match self {
+            Colormap::Viridis => poly(&VIRIDIS),
+            Colormap::Magma => poly(&MAGMA),
+            Colormap::Grey => [t; 3],
+        }
+    }
+
+    /// The name shown to users.
+    pub fn label(self) -> &'static str {
+        match self {
+            Colormap::Viridis => "viridis",
+            Colormap::Magma => "magma",
+            Colormap::Grey => "grey",
+        }
+    }
+}
+
 /// A volume drawn by ray marching.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VolumeLayer {
@@ -84,6 +137,20 @@ pub struct VolumeLayer {
     /// The opacity ramp over the normalized value: transparent below `opacity[0]`, opaque from
     /// `opacity[1]`.
     pub opacity: [f32; 2],
+    /// How samples along a ray combine.
+    pub mode: VolumeMode,
+    /// The distance between samples in voxels of the level sampled (0.5 is fine, 1 is fast).
+    pub step: f32,
+}
+
+/// How the samples along a ray combine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VolumeMode {
+    /// Front-to-back compositing through the transfer function.
+    #[default]
+    Composite,
+    /// The largest value along the ray (maximum intensity projection).
+    Mip,
 }
 
 /// The outline of an axis-aligned box.

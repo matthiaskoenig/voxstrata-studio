@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use voxstrata_data::volume::{BrickSource, Synthetic, ZarrField};
 use voxstrata_render::volume::{BRICK, BrickKey};
 use voxstrata_render::{
-    Camera, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, View, VolumeLayer,
+    Camera, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, View, VolumeLayer, VolumeMode,
 };
 
 const VOLUME: u64 = 1;
@@ -85,6 +85,8 @@ fn scene(source: &dyn BrickSource, yaw: f32, time: u32, volume_scale: f32) -> Re
                 colormap: Colormap::Viridis,
                 density: 0.02,
                 opacity: [0.04, 0.9],
+                mode: VolumeMode::Composite,
+                step: 0.5,
             }),
         }],
     }

@@ -14,6 +14,17 @@ voxstrata-pipeline.workspace = true
 voxstrata-doc.workspace = true
 voxstrata-compute.workspace = true
 voxstrata-ui.workspace = true
+egui.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+egui_tiles.workspace = true
+egui_plot.workspace = true
+wgpu.workspace = true
+glam.workspace = true
+pollster.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
 
 [lints]
 workspace = true
