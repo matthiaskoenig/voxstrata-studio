@@ -501,3 +501,66 @@ fn the_renderer_settles_once_the_feedback_covers_the_last_upload() {
     assert!(rounds > 0, "the close view needed finer bricks");
     assert!(r.settled());
 }
+
+#[test]
+fn misses_of_an_old_camera_do_not_outlive_it() {
+    // Two views of one volume redraw every frame (orbiting): the feedback must still be cleared
+    // between frames, or the misses of a camera long gone are asked for forever.
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+    }
+    let mut s = scene();
+    let mut second = s.views[0].clone();
+    second.id = 2;
+    s.views.push(second);
+    let size = (128, 128);
+    let mut frame = |s: &mut RenderScene, target: Vec3, distance: f32, k: usize| {
+        for v in &mut s.views {
+            v.camera = Camera::orbit(target, distance, 0.7 + k as f32 * 0.01, 0.4);
+        }
+        r.collect_feedback(&gpu, true);
+        r.render_view(&gpu, s, 1, size);
+        r.render_view(&gpu, s, 2, size);
+    };
+    // close to a corner: the rays miss level-0 bricks there
+    for k in 0..5 {
+        frame(&mut s, Vec3::splat(40.0), 30.0, k);
+    }
+    // far away: level 1 is all either view needs
+    for k in 5..15 {
+        frame(&mut s, Vec3::ZERO, 2000.0, k);
+    }
+    r.collect_feedback(&gpu, true);
+    let requests = r.volume_requests(&gpu, &s, 1, size);
+    assert!(
+        requests.iter().all(|(_, k)| k.level == 1),
+        "only the far cameras' needs: {requests:?}"
+    );
+}
+
+#[test]
+fn a_constant_field_with_a_range_of_zero_width_is_drawn() {
+    // A field that is the same everywhere (or a run whose times so far are all 0) has the range
+    // [c, c]: it must still be drawn, as with a range of tiny width.
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    let constant = vec![0.5; (BRICK * BRICK * BRICK) as usize];
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &constant);
+    }
+    let draw = |r: &mut Renderer, range: [f32; 2]| {
+        let s = with_layer(|v| {
+            v.range = range;
+            v.opacity = [0.0, 1.0];
+        });
+        pollster::block_on(r.capture(&gpu, &s, 1, (64, 64)))
+    };
+    let flat = draw(&mut r, [0.5, 0.5]);
+    assert_ne!(centre(&flat), [0, 0, 0, 255], "the constant field is drawn");
+    let tiny = draw(&mut r, [0.5 - 5e-4, 0.5 + 5e-4]);
+    assert_eq!(centre(&flat), centre(&tiny));
+}

@@ -106,7 +106,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     let levels = u.dims.w;
-    let window = u.params.y - u.params.x;
+    let window = max(u.params.y - u.params.x, 1e-30);
     let transparent_below = u.params.x + u.shading.x * window;
     let ramp = 1.0 / max(u.shading.y - u.shading.x, 1e-6);
     let row = (u.shading.w + 0.5) / COLORMAP_ROWS;

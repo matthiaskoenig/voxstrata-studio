@@ -371,7 +371,6 @@ impl Renderer {
         }
         self.volumes.generation = self.generation;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.volumes.begin_frame(&mut encoder);
         draw(
             &self.lines,
             &self.view_layout,

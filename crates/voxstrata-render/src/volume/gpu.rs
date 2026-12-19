@@ -448,7 +448,10 @@ impl Volumes {
             origin: g.origin.extend(g.voxel_size).to_array(),
             dims: [g.dims[0], g.dims[1], g.dims[2], g.levels],
             atlas: [self.slots[0], self.slots[1], self.slots[2], g.page_count()],
-            params: [layer.range[0], layer.range[1], layer.density, ppu],
+            params: {
+                let [lo, hi] = drawable_range(layer.range);
+                [lo, hi, layer.density, ppu]
+            },
             shading: [
                 layer.opacity[0],
                 layer.opacity[1],
@@ -544,20 +547,14 @@ impl Volumes {
         pass.draw(0..3, 0..1);
     }
 
-    /// Before a frame: clear the feedback of the volumes whose last feedback was read.
-    pub(crate) fn begin_frame(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        for v in self.volumes.values_mut() {
-            if !v.readback_pending {
-                encoder.clear_buffer(&v.feedback, 0, None);
-            }
-        }
-    }
-
-    /// After a frame: copy the feedback written in it for reading.
+    /// After a frame: copy the feedback written since the last copy for reading, and clear it
+    /// (in the same encoder, after the copy) so the next copy holds only newer frames. While
+    /// the last copy is still being read, the feedback of the frames drawn meanwhile adds up.
     pub(crate) fn end_frame(&mut self, encoder: &mut wgpu::CommandEncoder) {
         for v in self.volumes.values_mut() {
             if v.feedback_written && !v.readback_pending {
                 encoder.copy_buffer_to_buffer(&v.feedback, 0, &v.readback, 0, v.feedback.size());
+                encoder.clear_buffer(&v.feedback, 0, None);
             }
         }
     }
@@ -670,6 +667,18 @@ impl Volumes {
         self.volumes.values().all(|v| {
             !v.readback_pending && !v.feedback_written && v.read_generation >= v.written_generation
         })
+    }
+}
+
+/// A colour range of some width: a range of zero width (a constant field) is widened about its
+/// value by 5e-4 of its magnitude (at least 5e-4), so the field draws in the middle colour.
+fn drawable_range([lo, hi]: [f32; 2]) -> [f32; 2] {
+    let c = 0.5 * (lo + hi);
+    let half = 5e-4 * c.abs().max(1.0);
+    if hi - lo < 2.0 * half * 1e-3 {
+        [c - half, c + half]
+    } else {
+        [lo, hi]
     }
 }
 
