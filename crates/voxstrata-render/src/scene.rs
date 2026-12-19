@@ -47,6 +47,40 @@ pub struct Layer {
 pub enum LayerKind {
     /// The outline of an axis-aligned box (bounds, hull).
     Box(BoxLayer),
+    /// A volume ray marched from its bricks.
+    Volume(VolumeLayer),
+}
+
+/// The id of a volume registered with [`crate::Renderer::add_volume`].
+pub type VolumeId = u64;
+
+/// The colour maps of the renderer (perceptually uniform, sRGB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colormap {
+    /// viridis
+    Viridis,
+    /// magma
+    Magma,
+    /// grey, black to white
+    Grey,
+}
+
+/// A volume drawn by ray marching.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VolumeLayer {
+    /// The volume.
+    pub volume: VolumeId,
+    /// The output time shown (index).
+    pub time: u32,
+    /// The values mapped to the ends of the colour map.
+    pub range: [f32; 2],
+    /// The colour map.
+    pub colormap: Colormap,
+    /// Opacity per level-0 voxel at full transfer-function opacity.
+    pub density: f32,
+    /// The opacity ramp over the normalized value: transparent below `opacity[0]`, opaque from
+    /// `opacity[1]`.
+    pub opacity: [f32; 2],
 }
 
 /// The outline of an axis-aligned box.

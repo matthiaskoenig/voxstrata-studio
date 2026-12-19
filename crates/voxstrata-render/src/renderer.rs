@@ -5,11 +5,13 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::{Gpu, Layer, LayerKind, RenderScene, View, ViewId};
+use crate::volume::gpu::{BRICK_BYTES, Volumes};
+use crate::volume::{BrickKey, VolumeGrid, select_bricks};
+use crate::{Budgets, Gpu, Layer, LayerKind, RenderScene, View, ViewId, VolumeId};
 
 /// The format of a view's colour texture: what hosts show and captures read.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// The result of rendering a view.
 #[derive(Debug, Clone)]
@@ -33,6 +35,8 @@ struct Drawn {
     view: View,
     layers: Vec<Layer>,
     size: (u32, u32),
+    /// The renderer's generation of brick uploads.
+    generation: u64,
 }
 
 struct ViewTarget {
@@ -48,11 +52,111 @@ pub struct Renderer {
     lines: wgpu::RenderPipeline,
     view_layout: wgpu::BindGroupLayout,
     targets: HashMap<ViewId, ViewTarget>,
+    budgets: Budgets,
+    volumes: Volumes,
+    /// Counts rendered views: bricks used in the current frame are not evicted.
+    frame: u64,
+    /// Counts brick uploads: a view showing volumes is redrawn when it changes.
+    generation: u64,
 }
 
 impl Renderer {
-    /// A renderer for a GPU.
+    /// A renderer for a GPU with the default budgets of its adapter.
     pub fn new(gpu: &Gpu) -> Renderer {
+        Renderer::with_budgets(
+            gpu,
+            Budgets::for_caps(&gpu.caps, cfg!(target_arch = "wasm32")),
+        )
+    }
+
+    /// The budgets the renderer works within.
+    pub fn budgets(&self) -> Budgets {
+        self.budgets
+    }
+
+    /// The number of bricks the atlas holds.
+    pub fn atlas_slots(&self) -> u32 {
+        self.volumes.capacity()
+    }
+
+    /// Register a volume: its bricks can then be uploaded and drawn by volume layers.
+    pub fn add_volume(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
+        self.volumes.add(gpu, id, grid);
+    }
+
+    /// Upload brick `key` of volume `id`: [`crate::volume::BRICK`]^3 texels, x fastest, core
+    /// plus apron. Returns false when the atlas is full of bricks of the current frame.
+    pub fn upload_brick(&mut self, gpu: &Gpu, id: VolumeId, key: BrickKey, texels: &[f32]) -> bool {
+        let uploaded = self.volumes.upload(gpu, id, key, texels, self.frame);
+        if uploaded {
+            self.generation += 1;
+        }
+        uploaded
+    }
+
+    /// Read the bricks the rays missed (`wait`: block until the last frame's feedback arrived).
+    pub fn collect_feedback(&mut self, gpu: &Gpu, wait: bool) {
+        self.volumes.collect_feedback(gpu, wait);
+    }
+
+    /// The bricks `view` needs and the atlas lacks, coarse first, at most a frame's upload budget:
+    /// the coarsest bricks in view, then the bricks the rays of the last frame missed.
+    pub fn volume_requests(
+        &mut self,
+        gpu: &Gpu,
+        scene: &RenderScene,
+        view: ViewId,
+        size: (u32, u32),
+    ) -> Vec<(VolumeId, BrickKey)> {
+        let Some(v) = scene.views.iter().find(|v| v.id == view) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(VolumeId, BrickKey)> = Vec::new();
+        for layer in v
+            .layers
+            .iter()
+            .filter_map(|id| scene.layers.iter().find(|l| l.id == *id))
+        {
+            let LayerKind::Volume(vol) = &layer.kind else {
+                continue;
+            };
+            if !layer.visible {
+                continue;
+            }
+            let Some(grid) = self.volumes.grid(vol.volume).copied() else {
+                continue;
+            };
+            self.volumes.show_time(gpu, vol.volume, vol.time);
+            let top = grid.levels.saturating_sub(1) as u8;
+            let selected = select_bricks(
+                &grid,
+                &v.camera,
+                size,
+                vol.time,
+                self.volumes.capacity() as usize,
+            );
+            for key in &selected {
+                if self.volumes.is_resident(vol.volume, *key) {
+                    self.volumes.touch(vol.volume, *key, self.frame);
+                } else if key.level == top {
+                    out.push((vol.volume, *key));
+                }
+            }
+            for key in self.volumes.misses(vol.volume) {
+                if !self.volumes.is_resident(vol.volume, key) {
+                    out.push((vol.volume, key));
+                }
+            }
+        }
+        // coarse first, then by brick; no duplicates
+        out.sort_by(|a, b| b.1.level.cmp(&a.1.level).then(a.cmp(b)));
+        out.dedup();
+        out.truncate((self.budgets.upload_bytes_per_frame / BRICK_BYTES).max(1) as usize);
+        out
+    }
+
+    /// A renderer for a GPU with explicit budgets.
+    pub fn with_budgets(gpu: &Gpu, budgets: Budgets) -> Renderer {
         let device = &gpu.device;
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("view uniforms"),
@@ -115,6 +219,10 @@ impl Renderer {
             lines,
             view_layout,
             targets: HashMap::new(),
+            budgets,
+            volumes: Volumes::new(gpu, &budgets),
+            frame: 0,
+            generation: 0,
         }
     }
 
@@ -140,10 +248,19 @@ impl Renderer {
             .filter_map(|id| scene.layers.iter().find(|l| l.id == *id))
             .cloned()
             .collect();
+        let generation = if layers
+            .iter()
+            .any(|l| matches!(l.kind, LayerKind::Volume(_)))
+        {
+            self.generation
+        } else {
+            0
+        };
         let drawn = Drawn {
             view: v.clone(),
             layers,
             size,
+            generation,
         };
         let size = (size.0.max(1), size.1.max(1));
         let target = self
@@ -159,19 +276,30 @@ impl Renderer {
                 redrawn: false,
             };
         }
+        self.frame += 1;
+        for layer in drawn.layers.iter().filter(|l| l.visible) {
+            if let LayerKind::Volume(vol) = &layer.kind {
+                self.volumes.show_time(gpu, vol.volume, vol.time);
+            }
+        }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.volumes.begin_frame(&mut encoder);
         draw(
             &self.lines,
             &self.view_layout,
+            &mut self.volumes,
             gpu,
             &mut encoder,
             target,
             &drawn,
         );
+        self.volumes.end_frame(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
+        self.volumes.after_submit();
+        let texture = target.color_view.clone();
         target.drawn = Some(drawn);
         RenderedView {
-            texture: target.color_view.clone(),
+            texture,
             redrawn: true,
         }
     }
@@ -231,9 +359,11 @@ impl ViewTarget {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     lines: &wgpu::RenderPipeline,
     view_layout: &wgpu::BindGroupLayout,
+    volumes: &mut Volumes,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
     target: &ViewTarget,
@@ -294,6 +424,11 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Volume(vol) = &layer.kind {
+            volumes.draw(gpu, &mut pass, vol, &drawn.view.camera, drawn.size);
+        }
+    }
     if let Some(buffer) = &vertex_buffer {
         pass.set_pipeline(lines);
         pass.set_bind_group(0, &bind_group, &[]);
@@ -305,6 +440,7 @@ fn draw(
 /// The twelve edges of a box layer as a line list.
 fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
     match &layer.kind {
+        LayerKind::Volume(_) => Vec::new(),
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [

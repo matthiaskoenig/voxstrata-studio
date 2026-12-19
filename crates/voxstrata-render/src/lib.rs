@@ -11,9 +11,12 @@ mod camera;
 mod context;
 mod renderer;
 mod scene;
+pub mod volume;
 
 pub use budgets::Budgets;
 pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError};
 pub use renderer::{COLOR_FORMAT, RenderedView, Renderer};
-pub use scene::{BoxLayer, Layer, LayerId, LayerKind, RenderScene, View, ViewId};
+pub use scene::{
+    BoxLayer, Colormap, Layer, LayerId, LayerKind, RenderScene, View, ViewId, VolumeId, VolumeLayer,
+};
