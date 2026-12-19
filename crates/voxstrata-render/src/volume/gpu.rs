@@ -446,7 +446,10 @@ impl Volumes {
                     VolumeMode::Composite => 0.0,
                     VolumeMode::Mip => 1.0,
                 },
-                0.0,
+                match camera.projection {
+                    crate::Projection::Perspective { .. } => 1.0,
+                    crate::Projection::Orthographic { .. } => 0.0,
+                },
                 0.0,
             ],
             levels,

@@ -402,3 +402,30 @@ fn the_renderer_reports_what_is_resident_per_time() {
     assert_eq!(r.atlas_used(), 3);
     assert_eq!(r.resident_times(VOLUME), vec![(0, 1), (4, 0)]);
 }
+
+#[test]
+fn an_orthographic_view_asks_for_the_level_its_pixels_need() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+    }
+    // the whole grid (120 voxels) across 128 pixels from far away: a level-0 voxel is a pixel
+    let mut s = scene();
+    let mut camera = Camera::orbit(Vec3::ZERO, 2000.0, -std::f32::consts::FRAC_PI_2, 0.0);
+    camera.projection = voxstrata_render::Projection::Orthographic {
+        height: 124.0,
+        near: 1.0,
+        far: 4000.0,
+    };
+    s.views[0].camera = camera;
+    let size = (128, 128);
+    pollster::block_on(r.capture(&gpu, &s, 1, size));
+    r.collect_feedback(&gpu, true);
+    let requests = r.volume_requests(&gpu, &s, 1, size);
+    assert!(
+        requests.iter().any(|(_, k)| k.level == 0),
+        "the rays ask for level 0: {requests:?}"
+    );
+}

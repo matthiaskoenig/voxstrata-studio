@@ -19,7 +19,8 @@ struct Uniforms {
     // x, y: opacity ramp (normalized), z: step in voxels, w: colormap row
     shading: vec4<f32>,
     // x: levels added to the one whose voxel is a pixel (the host raises it when the bricks a view
-    // needs outgrow the atlas); y: 0 composite, 1 maximum intensity projection
+    // needs outgrow the atlas); y: 0 composite, 1 maximum intensity projection; z: 1 perspective,
+    // 0 orthographic (a voxel's size on screen does not depend on its distance)
     lod: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
@@ -122,7 +123,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             break;
         }
         let p = ro + rd * t;
-        let distance = max(length(p - u.eye.xyz), 1e-3);
+        let distance = select(1.0, max(length(p - u.eye.xyz), 1e-3), u.lod.z > 0.5);
         // the level whose voxel is about one pixel here
         let ideal = log2(distance / (u.origin.w * u.params.w)) + u.lod.x;
         let want = u32(clamp(ceil(ideal), 0.0, f32(levels - 1u)));
