@@ -247,6 +247,23 @@ impl StudioApp {
             && !self.s.views.iter().any(ViewState::spinning)
     }
 
+    /// What keeps the window from settling, for a test that waited too long.
+    pub fn unsettled(&self) -> String {
+        format!(
+            "requests {}, opening {:?}, loader pending {}, renderer settled {}, atlas {}/{}, \
+             playing {}, spinning {}, adapter {}",
+            self.s.requests,
+            self.s.opening,
+            self.s.loader.pending(),
+            self.s.renderer.settled(),
+            self.s.renderer.atlas_used(),
+            self.s.renderer.atlas_slots(),
+            self.s.playing,
+            self.s.views.iter().any(ViewState::spinning),
+            self.s.adapter,
+        )
+    }
+
     /// The field shown.
     pub fn field(&self) -> &str {
         &self.s.dataset.field

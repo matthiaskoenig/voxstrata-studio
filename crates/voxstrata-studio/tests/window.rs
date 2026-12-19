@@ -30,7 +30,7 @@ fn settle(h: &mut Harness<'static, StudioApp>) {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("the window did not settle");
+    panic!("the window did not settle: {}", h.state().unsettled());
 }
 
 /// Snapshots are compared unless VOXSTRATA_GOLDEN=skip (CI off Linux: other rasterizers).
