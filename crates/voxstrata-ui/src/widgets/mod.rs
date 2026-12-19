@@ -1,0 +1,41 @@
+//! The components. Each draws itself from the installed [`crate::Theme`], has hover and press
+//! states, and reports its role and value to AccessKit.
+
+mod basic;
+mod colorbar;
+mod overlay;
+mod palette;
+mod segmented;
+mod slider;
+mod timeline;
+mod toasts;
+
+pub use basic::{
+    ListRow, RowState, chip, field, icon_button, kbd, pill, primary_button, section, switch,
+    value_text,
+};
+pub use colorbar::{Colorbar, colormap_bar, format_value};
+pub use overlay::{Corner, overlay, scale_bar, view_toolbar};
+pub use palette::{Command, CommandPalette, fuzzy_score};
+pub use segmented::segmented;
+pub use slider::ValueSlider;
+pub use timeline::{Timeline, TimelineAction};
+pub use toasts::{ToastKind, Toasts};
+
+use egui::{Color32, FontId, Galley, Ui, text::LayoutJob};
+use std::sync::Arc;
+
+/// Lay out `text` in `font` at `weight` (the brand fonts are variable).
+pub(crate) fn galley(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    weight: f32,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    for section in &mut job.sections {
+        section.format.coords.push(b"wght", weight);
+    }
+    ui.ctx().fonts_mut(|f| f.layout_job(job))
+}

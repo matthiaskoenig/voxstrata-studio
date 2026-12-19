@@ -28,6 +28,8 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "ac
 egui-wgpu = "0.38.1"
 egui_tiles = "0.19"
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
+egui-phosphor = "0.15"
+egui_plot = "0.39"
 
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }

@@ -1,1 +1,71 @@
-//! voxstrata-ui: the Graphite design system on egui: tokens, themes, fonts, icons and components
+//! voxstrata-ui: the Graphite design system on egui.
+//!
+//! Tokens ([`tokens`]), the egui style built from them ([`style`]), the brand fonts and Phosphor
+//! icons ([`fonts`], [`icons`]) and the components of voxstrata-studio ([`widgets`]). Call
+//! [`install`] once with the theme; components read it back with [`theme`]. Nothing here knows
+//! voxstrata's data types.
+
+pub mod fonts;
+pub mod gallery;
+pub mod style;
+pub mod tokens;
+pub mod widgets;
+
+pub use tokens::{Theme, ThemeKind};
+
+/// The Phosphor icons (regular weight), as text to put into labels.
+pub mod icons {
+    pub use egui_phosphor::regular::*;
+}
+
+/// Font weights of the variable brand fonts.
+pub mod weight {
+    /// Body text.
+    pub const REGULAR: f32 = 400.0;
+    /// Labels that need a little more presence.
+    pub const MEDIUM: f32 = 500.0;
+    /// Titles, values, the primary action.
+    pub const SEMIBOLD: f32 = 600.0;
+}
+
+fn theme_id() -> egui::Id {
+    egui::Id::unique("voxstrata-ui-theme")
+}
+
+/// Install the fonts (once per context) and the style of `kind`.
+pub fn install(ctx: &egui::Context, kind: ThemeKind) {
+    let fonts_id = egui::Id::unique("voxstrata-ui-fonts");
+    if !ctx.data(|d| d.get_temp::<bool>(fonts_id).unwrap_or(false)) {
+        ctx.set_fonts(fonts::definitions());
+        ctx.data_mut(|d| d.insert_temp(fonts_id, true));
+    }
+    set_theme(ctx, kind);
+}
+
+/// Switch to the theme `kind`.
+pub fn set_theme(ctx: &egui::Context, kind: ThemeKind) {
+    let theme = Theme::new(kind);
+    let egui_theme = if theme.is_dark() {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    // both of egui's slots get the theme: which one egui thinks is active (system preference,
+    // test harness) never decides the look; `kind` does
+    let style = std::sync::Arc::new(style::style(&theme));
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style);
+    ctx.set_theme(egui_theme);
+    ctx.data_mut(|d| d.insert_temp(theme_id(), theme));
+}
+
+/// The installed theme (Graphite dark before [`install`]).
+pub fn theme(ctx: &egui::Context) -> Theme {
+    ctx.data(|d| d.get_temp::<Theme>(theme_id()))
+        .unwrap_or_else(|| Theme::new(ThemeKind::default()))
+}
+
+/// `text` in the brand font at `weight` (see [`weight`]).
+pub fn text(text: impl Into<String>, weight: f32) -> egui::RichText {
+    egui::RichText::new(text).variation(b"wght", weight)
+}
