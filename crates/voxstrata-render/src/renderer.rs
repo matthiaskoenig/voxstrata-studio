@@ -1,6 +1,8 @@
 //! The renderer: draws views of a scene into textures it owns.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -63,7 +65,16 @@ pub struct Renderer {
     generation: u64,
     /// The generation the last view showing volumes was drawn at.
     drawn_generation: u64,
+    /// Frames submitted, and frames the GPU finished (counted by the queue's callback).
+    submitted: u64,
+    finished: Arc<AtomicU64>,
+    /// Views whose new picture waits for the GPU to catch up.
+    held: HashSet<ViewId>,
 }
+
+/// Frames per view the GPU may be behind before views wait to be drawn again: a slow GPU
+/// shows recent pictures instead of working through a queue of old ones.
+const FRAMES_IN_FLIGHT_PER_VIEW: u64 = 2;
 
 impl Renderer {
     /// A renderer for a GPU with the default budgets of its adapter.
@@ -83,9 +94,11 @@ impl Renderer {
     /// feedback of each volume (for diagnostics).
     pub fn settle_report(&self) -> String {
         format!(
-            "generation {} drawn {}; {}",
+            "generation {} drawn {}, frames in flight {}, views held {}; {}",
             self.generation,
             self.drawn_generation,
+            self.frames_in_flight(),
+            self.held.len(),
             self.volumes.feedback_report()
         )
     }
@@ -97,7 +110,14 @@ impl Renderer {
 
     /// Whether every upload has been drawn and the rays' feedback on it read.
     pub fn settled(&self) -> bool {
-        self.drawn_generation == self.generation && self.volumes.feedback_idle()
+        self.held.is_empty()
+            && self.drawn_generation == self.generation
+            && self.volumes.feedback_idle()
+    }
+
+    /// Frames submitted that the GPU has not finished (as of the last poll of the device).
+    pub fn frames_in_flight(&self) -> u64 {
+        self.submitted - self.finished.load(Ordering::Acquire)
     }
 
     /// The number of bricks in the atlas now.
@@ -256,6 +276,9 @@ impl Renderer {
             frame: 0,
             generation: 0,
             drawn_generation: 0,
+            submitted: 0,
+            finished: Arc::new(AtomicU64::new(0)),
+            held: HashSet::new(),
         }
     }
 
@@ -269,6 +292,19 @@ impl Renderer {
         scene: &RenderScene,
         view: ViewId,
         size: (u32, u32),
+    ) -> RenderedView {
+        self.draw_view(gpu, scene, view, size, false)
+    }
+
+    /// Draw `view` unless its picture is current; unless `force`, wait (return the last picture)
+    /// while the GPU is [`FRAMES_IN_FLIGHT_PER_VIEW`] frames per view behind.
+    fn draw_view(
+        &mut self,
+        gpu: &Gpu,
+        scene: &RenderScene,
+        view: ViewId,
+        size: (u32, u32),
+        force: bool,
     ) -> RenderedView {
         let v = scene
             .views
@@ -296,6 +332,8 @@ impl Renderer {
             generation,
         };
         let size = (size.0.max(1), size.1.max(1));
+        let views = self.targets.len() as u64 + u64::from(!self.targets.contains_key(&view));
+        let limit = FRAMES_IN_FLIGHT_PER_VIEW * views;
         let target = self
             .targets
             .entry(view)
@@ -304,11 +342,24 @@ impl Renderer {
             *target = ViewTarget::new(gpu, size);
         }
         if target.drawn.as_ref() == Some(&drawn) {
+            self.held.remove(&view);
             return RenderedView {
                 texture: target.color_view.clone(),
                 redrawn: false,
             };
         }
+        if self.submitted - self.finished.load(Ordering::Acquire) >= limit {
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+        }
+        let behind = self.submitted - self.finished.load(Ordering::Acquire) >= limit;
+        if !force && target.drawn.is_some() && behind {
+            self.held.insert(view);
+            return RenderedView {
+                texture: target.color_view.clone(),
+                redrawn: false,
+            };
+        }
+        self.held.remove(&view);
         self.frame += 1;
         for layer in drawn.layers.iter().filter(|l| l.visible) {
             if let LayerKind::Volume(vol) = &layer.kind {
@@ -332,6 +383,11 @@ impl Renderer {
         );
         self.volumes.end_frame(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
+        self.submitted += 1;
+        let finished = self.finished.clone();
+        gpu.queue.on_submitted_work_done(move || {
+            finished.fetch_add(1, Ordering::AcqRel);
+        });
         self.volumes.after_submit();
         let texture = target.color_view.clone();
         target.drawn = Some(drawn);
@@ -349,7 +405,7 @@ impl Renderer {
         view: ViewId,
         size: (u32, u32),
     ) -> image::RgbaImage {
-        self.render_view(gpu, scene, view, size);
+        self.draw_view(gpu, scene, view, size, true);
         let target = &self.targets[&view];
         read_back(gpu, &target.color, target.size).await
     }

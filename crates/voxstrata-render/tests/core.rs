@@ -160,3 +160,37 @@ fn a_host_device_serves_the_renderer() {
         headless.device.limits().max_texture_dimension_3d
     );
 }
+
+#[test]
+fn a_view_held_back_by_frames_in_flight_is_drawn_once_they_finish() {
+    // A slow rasterizer (WARP on Windows CI) fell many frames behind: views are not drawn
+    // again while two frames per view are still on the GPU.
+    let gpu = common::gpu();
+    let mut r = Renderer::new(&gpu);
+    let mut scene = scene_with_box([0.0, 0.0, 0.0, 1.0]);
+    let mut last_redrawn = true;
+    for k in 0..16 {
+        scene.views[0].camera = Camera::orbit(Vec3::ZERO, 4.0 + k as f32 * 0.1, 0.6, 0.45);
+        last_redrawn = r.render_view(&gpu, &scene, 1, (128, 128)).redrawn;
+        assert!(
+            r.frames_in_flight() <= 2,
+            "{} frames in flight",
+            r.frames_in_flight()
+        );
+        if !last_redrawn {
+            assert!(!r.settled(), "a view held back is not settled");
+        }
+    }
+    gpu.device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .expect("the GPU finishes");
+    let again = r.render_view(&gpu, &scene, 1, (128, 128));
+    assert_eq!(
+        again.redrawn, !last_redrawn,
+        "the last camera is drawn exactly once"
+    );
+    assert!(r.settled());
+}

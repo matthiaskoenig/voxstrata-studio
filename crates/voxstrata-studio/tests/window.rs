@@ -17,9 +17,11 @@ fn harness() -> Harness<'static, StudioApp> {
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(128, 2, 6)).expect("the window"))
 }
 
-/// Step until every brick the views asked for arrived and was drawn.
+/// Step until every brick the views asked for arrived and was drawn (a software rasterizer,
+/// WARP on Windows CI, takes up to minutes).
 fn settle(h: &mut Harness<'static, StudioApp>) {
-    for _ in 0..600 {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(300) {
         h.step();
         if h.state().settled() {
             // one more frame draws what arrived last
@@ -30,7 +32,11 @@ fn settle(h: &mut Harness<'static, StudioApp>) {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("the window did not settle: {}", h.state().unsettled());
+    panic!(
+        "the window did not settle in {:?}: {}",
+        start.elapsed(),
+        h.state().unsettled()
+    );
 }
 
 /// Snapshots are compared unless VOXSTRATA_GOLDEN=skip (CI off Linux: other rasterizers).
@@ -64,7 +70,9 @@ fn the_command_palette_switches_to_mip() {
     h.get_by_role(Role::TextInput).type_text("intensity");
     h.run();
     h.key_press(egui::Key::Enter);
-    h.run();
+    // one frame applies the command; the volume then refines (settle below), which a slow
+    // rasterizer (WARP on Windows CI) takes more than `max_steps` frames for
+    h.step();
     assert_eq!(h.state().layer().mode, VolumeMode::Mip);
     settle(&mut h);
     assert!(h.query_all_by_label("MIP \u{00b7} 3D").next().is_some());
