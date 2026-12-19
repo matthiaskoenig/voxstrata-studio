@@ -10,7 +10,7 @@ mod zarr;
 
 pub use synthetic::Synthetic;
 #[cfg(not(target_arch = "wasm32"))]
-pub use zarr::ZarrField;
+pub use zarr::{ZarrField, result_fields};
 
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
 
@@ -22,6 +22,18 @@ pub trait BrickSource: Send + Sync {
     fn grid(&self) -> VolumeGrid;
     /// The number of output times.
     fn times(&self) -> u32;
+    /// The output times in the source's time unit (default: their indices).
+    fn time_values(&self) -> Vec<f64> {
+        (0..self.times()).map(f64::from).collect()
+    }
+    /// The time unit ("s"; default none).
+    fn time_unit(&self) -> String {
+        String::new()
+    }
+    /// The unit of the values ("mM"; default none).
+    fn units(&self) -> String {
+        String::new()
+    }
     /// The values the field takes (for the default colour range).
     fn value_range(&self) -> [f32; 2];
     /// Brick `key`: [`BRICK`]^3 texels, x fastest, core plus apron.

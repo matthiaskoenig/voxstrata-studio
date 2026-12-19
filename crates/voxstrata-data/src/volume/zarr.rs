@@ -18,6 +18,8 @@ pub struct ZarrField {
     name: String,
     grid: VolumeGrid,
     times: u32,
+    time_values: Vec<f64>,
+    units: String,
     range: [f32; 2],
     levels: Vec<Array<FilesystemStore>>,
 }
@@ -58,7 +60,21 @@ impl ZarrField {
         let [dx, dy, dz] = dims;
         let [mx, my, mz] = min;
         let voxel_size = number(&grid["voxel_um"], "voxel_um")? as f32;
-        let times = meta["times"].as_array().map_or(0, Vec::len) as u32;
+        let time_values: Vec<f64> = meta["times"]
+            .as_array()
+            .map(|a| a.iter().filter_map(serde_json::Value::as_f64).collect())
+            .unwrap_or_default();
+        let times = time_values.len() as u32;
+        let units = Group::open(storage.clone(), &format!("/fields/{name}"))
+            .ok()
+            .and_then(|g| {
+                g.attributes()
+                    .get("voxstrata")?
+                    .get("units")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
         let mut levels = Vec::new();
         while let Ok(array) =
             Array::open(storage.clone(), &format!("/fields/{name}/{}", levels.len()))
@@ -96,6 +112,8 @@ impl ZarrField {
             name: name.to_owned(),
             grid,
             times,
+            time_values,
+            units,
             range,
             levels,
         })
@@ -115,6 +133,18 @@ impl BrickSource for ZarrField {
         self.range
     }
 
+    fn time_values(&self) -> Vec<f64> {
+        self.time_values.clone()
+    }
+
+    fn time_unit(&self) -> String {
+        "s".to_owned()
+    }
+
+    fn units(&self) -> String {
+        self.units.clone()
+    }
+
     fn brick(&self, key: BrickKey) -> Result<Vec<f32>, DataError> {
         let array = &self.levels[usize::from(key.level)];
         let t = u64::from(key.time);
@@ -126,4 +156,22 @@ impl BrickSource for ZarrField {
                 .map_err(|e| store_error(&format!("{} {key:?}", self.name), e))
         })
     }
+}
+
+/// The fields of the result store at `path` (its `voxstrata.fields` attribute).
+pub fn result_fields(path: &Path) -> Result<Vec<String>, DataError> {
+    let shown = path.display().to_string();
+    let storage = Arc::new(FilesystemStore::new(path).map_err(|e| store_error(&shown, e))?);
+    let root = Group::open(storage, "/").map_err(|e| store_error(&shown, e))?;
+    Ok(root
+        .attributes()
+        .get("voxstrata")
+        .and_then(|m| m.get("fields"))
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default())
 }

@@ -131,6 +131,9 @@ fn store(dir: &std::path::Path) {
         }}
     });
     std::fs::write(dir.join("zarr.json"), root.to_string()).unwrap();
+    std::fs::create_dir_all(dir.join("fields/f")).unwrap();
+    let field = serde_json::json!({"zarr_format": 3, "node_type": "group", "attributes": {"voxstrata": {"units": "mM"}}});
+    std::fs::write(dir.join("fields/f/zarr.json"), field.to_string()).unwrap();
     let storage = Arc::new(FilesystemStore::new(dir).unwrap());
     for level in 0..2u32 {
         let dims = [70u32, 40, 9].map(|d| d.div_ceil(1 << level));
@@ -173,6 +176,15 @@ fn a_result_store_field_reads_as_bricks() {
     assert_eq!((g.dims, g.levels, g.voxel_size), ([70, 40, 9], 2, 5.0));
     assert_eq!(g.origin, glam::Vec3::new(10.0, 20.0, 30.0));
     assert_eq!(field.times(), 3);
+    assert_eq!(field.time_values(), vec![0.0, 1.0, 2.0]);
+    assert_eq!(
+        (field.units().as_str(), field.time_unit().as_str()),
+        ("mM", "s")
+    );
+    assert_eq!(
+        voxstrata_data::volume::result_fields(dir.path()).unwrap(),
+        vec!["f".to_owned()]
+    );
     assert_eq!(
         field.value_range(),
         [0.0, code(34, 19, 4) + 2e6],
