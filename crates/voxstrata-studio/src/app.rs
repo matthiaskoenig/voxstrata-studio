@@ -1,6 +1,6 @@
 //! The main window: title bar, data panel, docked views, inspector, timeline and status bar.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, mpsc};
 
@@ -72,7 +72,11 @@ struct Studio {
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
-    errors: HashSet<String>,
+    /// Bricks that could not be read, with the time they failed: asked for again only
+    /// [`RETRY_AFTER`] seconds later, so a failing store is not read in a loop.
+    failed: HashMap<BrickKey, f64>,
+    /// When a failure was last told (one message per [`RETRY_AFTER`], not one per brick).
+    failure_told: Option<f64>,
     /// Per frame: seconds since start, frame interval (ms), bricks uploaded.
     stats: VecDeque<(f64, f32, u32)>,
     uploads: u32,
@@ -167,7 +171,8 @@ impl StudioApp {
             palette: CommandPalette::default(),
             toasts: Toasts::default(),
             theme_kind: ThemeKind::GraphiteDark,
-            errors: HashSet::new(),
+            failed: HashMap::new(),
+            failure_told: None,
             stats: VecDeque::new(),
             uploads: 0,
             requests: 0,
@@ -455,6 +460,7 @@ impl Studio {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         self.uploads = 0;
+        let now = ctx.input(|i| i.time);
         for (key, result) in self.loader.poll() {
             match result {
                 Ok(texels) => {
@@ -463,11 +469,15 @@ impl Studio {
                     self.uploads += 1;
                 }
                 Err(e) => {
-                    if self.errors.insert(e.clone()) {
+                    self.failed.insert(key, now);
+                    if self.failure_told.is_none_or(|t| now - t >= RETRY_AFTER) {
+                        self.failure_told = Some(now);
                         self.toasts.add(
                             ctx,
                             ToastKind::Error,
-                            format!("A brick could not be read: {e}"),
+                            format!(
+                                "Bricks could not be read (tried again in {RETRY_AFTER:.0} s): {e}"
+                            ),
                             8.0,
                         );
                     }
@@ -476,8 +486,16 @@ impl Studio {
         }
     }
 
-    /// Ask for the bricks the views need, coarse first, the newest list replacing the last.
-    fn request(&mut self) {
+    /// Ask for the bricks the views need, coarse first, the newest list replacing the last;
+    /// bricks that failed less than [`RETRY_AFTER`] seconds ago wait.
+    fn request(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        self.failed.retain(|_, t| now - *t < RETRY_AFTER);
+        if let Some(first) = self.failed.values().copied().reduce(f64::min) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                (first + RETRY_AFTER - now).max(0.0),
+            ));
+        }
         let mut keys: Vec<BrickKey> = Vec::new();
         for i in 0..self.views.len() {
             let view = &self.views[i];
@@ -488,7 +506,8 @@ impl Studio {
             let scene = self.scene(view);
             let id = view.id;
             for (volume, key) in self.renderer.volume_requests(&self.gpu, &scene, id, size) {
-                if volume == self.volume && !keys.contains(&key) {
+                if volume == self.volume && !keys.contains(&key) && !self.failed.contains_key(&key)
+                {
                     keys.push(key);
                 }
             }
@@ -1251,7 +1270,7 @@ impl eframe::App for StudioApp {
                 self.tree.ui(&mut Panes { s }, ui);
             });
         let s = &mut self.s;
-        s.request();
+        s.request(&ctx);
         s.toasts.show(&ctx);
 
         // frame intervals while the window repaints continuously (idle gaps are not frames)
@@ -1276,6 +1295,9 @@ impl eframe::App for StudioApp {
         self.take_screenshot(&ctx);
     }
 }
+
+/// Seconds a brick that could not be read waits before it is asked for again.
+const RETRY_AFTER: f64 = 5.0;
 
 /// The adapter in the status bar: its name and its API (a browser names no adapter).
 fn adapter_label(name: &str, backend: wgpu::Backend) -> String {

@@ -33,15 +33,23 @@ pub struct Toasts {
 }
 
 impl Toasts {
-    /// Show `text` for `seconds`.
+    /// The most toasts shown at once: older ones give way to newer ones.
+    pub const MAX: usize = 4;
+
+    /// Show `text` for `seconds`; a toast already showing the same text is shown again from
+    /// now instead of twice.
     pub fn add(&mut self, ctx: &Context, kind: ToastKind, text: impl Into<String>, seconds: f64) {
         let now = ctx.input(|i| i.time);
+        let text = text.into();
+        self.toasts.retain(|t| !(t.kind == kind && t.text == text));
         self.toasts.push(Toast {
             kind,
-            text: text.into(),
+            text,
             shown: now,
             seconds,
         });
+        let excess = self.toasts.len().saturating_sub(Self::MAX);
+        self.toasts.drain(..excess);
         ctx.request_repaint();
     }
 
@@ -126,5 +134,28 @@ impl Toasts {
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(next_change));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toasts_merge_repeats_and_keep_at_most_four() {
+        let ctx = Context::default();
+        let mut toasts = Toasts::default();
+        for _ in 0..3 {
+            toasts.add(&ctx, ToastKind::Error, "the same", 5.0);
+        }
+        assert_eq!(toasts.len(), 1, "a repeat shows once");
+        for k in 0..10 {
+            toasts.add(&ctx, ToastKind::Error, format!("message {k}"), 5.0);
+        }
+        assert_eq!(toasts.len(), Toasts::MAX);
+        assert_eq!(
+            toasts.toasts.last().map(|t| t.text.as_str()),
+            Some("message 9")
+        );
     }
 }

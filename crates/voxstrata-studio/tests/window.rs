@@ -175,3 +175,51 @@ fn a_click_on_another_field_shows_it_with_its_own_units() {
         (Some("mM".to_owned()), None)
     );
 }
+
+/// A store whose every brick fails to read (a server answering 403).
+struct Refusing(Arc<dyn voxstrata_data::volume::BrickSource>);
+
+use std::sync::Arc;
+
+impl voxstrata_data::volume::BrickSource for Refusing {
+    fn grid(&self) -> voxstrata_render::volume::VolumeGrid {
+        self.0.grid()
+    }
+    fn times(&self) -> u32 {
+        self.0.times()
+    }
+    fn value_range(&self) -> [f32; 2] {
+        self.0.value_range()
+    }
+    fn brick(
+        &self,
+        key: voxstrata_render::volume::BrickKey,
+    ) -> Result<Vec<f32>, voxstrata_data::DataError> {
+        Err(voxstrata_data::DataError::Store {
+            what: format!("brick {:?}", key.brick),
+            message: "HTTP 403".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
+    let source = Dataset::synthetic(128, 2, 6).source;
+    let dataset = Dataset::new(
+        "refusing",
+        "result/5",
+        Dataset::synthetic(128, 2, 6).fields,
+        "blobs",
+        Arc::new(Refusing(source)),
+        None,
+    );
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
+    // failed bricks wait before they are asked for again: the window comes to rest
+    settle(&mut h);
+    let told = h.query_all_by_label_contains("could not be read").count();
+    assert_eq!(told, 1, "one message for all the bricks that failed");
+}
