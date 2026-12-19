@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>worker spike</title>
+  <style>
+    body { margin: 0; background: #141518; color: #c9ced6; font: 12px monospace; }
+    canvas { display: block; width: 960px; height: 600px; }
+    pre { margin: 8px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <canvas id="c" width="960" height="600"></canvas>
+  <pre id="log"></pre>
+  <script type="module">
+    const params = new URLSearchParams(location.search);
+    const jank = Number(params.get("jank") || 0);
+    const log = (t) => { document.getElementById("log").textContent += t + "\n"; console.log(t); };
+    window.spikeLog = [];
+    const canvas = document.getElementById("c").transferControlToOffscreen();
+    const worker = new Worker("./worker.js", { type: "module" });
+    worker.onmessage = (e) => { window.spikeLog.push(e.data); log("worker: " + e.data); };
+    worker.onerror = (e) => log("worker error: " + e.message);
+    worker.postMessage({ canvas, edge: Number(params.get("edge") || 256) }, [canvas]);
+    // the main thread blocks for `jank` ms every two seconds, as a heavy UI frame would
+    if (jank > 0) {
+      setInterval(() => { const t = performance.now(); while (performance.now() - t < jank) {} log(`main: blocked ${jank} ms`); }, 2000);
+    }
+  </script>
+</body>
+</html>

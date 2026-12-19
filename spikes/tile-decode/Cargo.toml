@@ -1,0 +1,16 @@
+[package]
+name = "tile-decode"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+zune-jpeg = "0.5"
+hayro-jpeg2000 = "0.6"
+pj2k = { package = "pure_jpeg2k", version = "3.1" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+jpeg-decoder = "0.3"
+openjp2 = { package = "jpeg2k", version = "0.11", default-features = false }
+
+[workspace]
