@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# The web build uses wasm SIMD (Chrome 91, Firefox 89, Safari 16.4 and later): slide tile
+# decoders run 38% to 55% faster with it (docs/results/m0-slide-tiles.md).
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
