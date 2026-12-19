@@ -17,7 +17,7 @@ egui-wgpu.workspace = true
 wgpu.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["Document", "HtmlCanvasElement", "Location", "UrlSearchParams", "Window", "Element", "HtmlElement"] }
+web-sys = { workspace = true, features = ["Document", "History", "HtmlCanvasElement", "Location", "UrlSearchParams", "Window", "Element", "HtmlElement"] }
 
 [lints]
 workspace = true

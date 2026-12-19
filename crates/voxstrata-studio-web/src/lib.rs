@@ -70,6 +70,13 @@ mod web {
             .hash()
             .ok()
             .and_then(|h| h.strip_prefix("#token=").map(str::to_owned));
+        if token.is_some() {
+            // the token leaves the address bar and the history: it is a password
+            let path = format!("{}{}", location.pathname()?, location.search()?);
+            window
+                .history()?
+                .replace_state_with_url(&JsValue::NULL, "", Some(&path))?;
+        }
         let time: usize = params.get("time").and_then(|t| t.parse().ok()).unwrap_or(0);
         let dataset = match dataset(&params, token).await {
             Ok(d) => d,
