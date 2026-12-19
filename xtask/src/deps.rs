@@ -1,0 +1,125 @@
+//! The direction of the dependencies between the workspace crates.
+//!
+//! The renderer is a library for others: it must not depend on any crate of this workspace, and
+//! every other crate may depend only on the crates below it (design, "Crates").
+
+/// The workspace crates each crate may depend on (normal and build dependencies; dev-dependencies
+/// are free).
+pub const ALLOWED: &[(&str, &[&str])] = &[
+    ("voxstrata-render", &[]),
+    ("voxstrata-data", &["voxstrata-render"]),
+    ("voxstrata-io", &["voxstrata-data", "voxstrata-render"]),
+    (
+        "voxstrata-pipeline",
+        &["voxstrata-data", "voxstrata-render"],
+    ),
+    (
+        "voxstrata-doc",
+        &["voxstrata-data", "voxstrata-pipeline", "voxstrata-render"],
+    ),
+    ("voxstrata-compute", &["voxstrata-doc", "voxstrata-data"]),
+    ("voxstrata-ui", &[]),
+    (
+        "voxstrata-studio",
+        &[
+            "voxstrata-render",
+            "voxstrata-data",
+            "voxstrata-io",
+            "voxstrata-pipeline",
+            "voxstrata-doc",
+            "voxstrata-compute",
+            "voxstrata-ui",
+        ],
+    ),
+    (
+        "voxstrata-studio-web",
+        &["voxstrata-studio", "voxstrata-render", "voxstrata-ui"],
+    ),
+    ("xtask", &[]),
+];
+
+/// The violations in `cargo metadata --no-deps` output: one line per forbidden edge, then one per
+/// workspace crate missing from [`ALLOWED`].
+pub fn violations(metadata: &serde_json::Value) -> Vec<String> {
+    let packages = metadata["packages"].as_array().cloned().unwrap_or_default();
+    let members: Vec<&str> = packages.iter().filter_map(|p| p["name"].as_str()).collect();
+    let mut edges = Vec::new();
+    let mut unknown = Vec::new();
+    for package in &packages {
+        let name = package["name"].as_str().unwrap_or_default();
+        let Some((_, allowed)) = ALLOWED.iter().find(|(n, _)| *n == name) else {
+            unknown.push(format!("{name} is not in the allowed table"));
+            continue;
+        };
+        for dep in package["dependencies"].as_array().into_iter().flatten() {
+            let dep_name = dep["name"].as_str().unwrap_or_default();
+            let dev = dep["kind"].as_str() == Some("dev");
+            if !dev && members.contains(&dep_name) && !allowed.contains(&dep_name) {
+                edges.push(format!("{name} -> {dep_name}"));
+            }
+        }
+    }
+    edges.extend(unknown);
+    edges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn package(name: &str, deps: &[(&str, Option<&str>)]) -> serde_json::Value {
+        let deps: Vec<_> = deps
+            .iter()
+            .map(|(n, kind)| json!({"name": n, "kind": kind, "path": format!("/w/crates/{n}")}))
+            .collect();
+        json!({"name": name, "dependencies": deps})
+    }
+
+    fn metadata(packages: Vec<serde_json::Value>) -> serde_json::Value {
+        json!({"packages": packages})
+    }
+
+    #[test]
+    fn the_renderer_may_depend_on_no_workspace_crate() {
+        let m = metadata(vec![
+            package("voxstrata-render", &[("voxstrata-data", None)]),
+            package("voxstrata-data", &[]),
+        ]);
+        assert_eq!(
+            violations(&m),
+            vec!["voxstrata-render -> voxstrata-data".to_string()]
+        );
+    }
+
+    #[test]
+    fn allowed_edges_and_dev_dependencies_pass() {
+        let m = metadata(vec![
+            package("voxstrata-render", &[("voxstrata-studio", Some("dev"))]),
+            package("voxstrata-data", &[("voxstrata-render", None)]),
+            package(
+                "voxstrata-studio",
+                &[("voxstrata-ui", None), ("voxstrata-io", None)],
+            ),
+            package("voxstrata-ui", &[]),
+            package("voxstrata-io", &[]),
+        ]);
+        assert!(violations(&m).is_empty(), "{:?}", violations(&m));
+    }
+
+    #[test]
+    fn upward_and_unknown_crates_fail() {
+        let m = metadata(vec![
+            package("voxstrata-ui", &[("voxstrata-doc", None)]),
+            package("voxstrata-doc", &[]),
+            package("voxstrata-new", &[]),
+        ]);
+        assert_eq!(
+            violations(&m),
+            vec![
+                "voxstrata-ui -> voxstrata-doc".to_string(),
+                "voxstrata-new is not in the allowed table".to_string(),
+            ]
+        );
+    }
+}

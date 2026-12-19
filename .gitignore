@@ -1,0 +1,4 @@
+.superpowers/
+target/
+.claude/
+*.png.new

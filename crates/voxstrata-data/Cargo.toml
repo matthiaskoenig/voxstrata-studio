@@ -1,0 +1,13 @@
+[package]
+name = "voxstrata-data"
+description = "The dataset model of voxstrata-studio: typed arrays, multiscale grids, meshes, graphs, tile pyramids, time axes, units and coordinate frames"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+voxstrata-render.workspace = true
+
+[lints]
+workspace = true

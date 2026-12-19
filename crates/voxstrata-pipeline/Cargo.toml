@@ -1,0 +1,13 @@
+[package]
+name = "voxstrata-pipeline"
+description = "The demand-driven filter graph of voxstrata-studio: slices, clips, contours, resampling, statistics over time"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+voxstrata-data.workspace = true
+
+[lints]
+workspace = true

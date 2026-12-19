@@ -1,0 +1,12 @@
+[package]
+name = "voxstrata-render"
+description = "A GPU renderer for large scientific data over wgpu: volumes, meshes, lines, slides and images in one frame, interactive and headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

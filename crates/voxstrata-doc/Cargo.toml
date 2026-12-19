@@ -1,0 +1,14 @@
+[package]
+name = "voxstrata-doc"
+description = "The view/1 document of voxstrata-studio: sources, pipeline, layers and their visual mapping, views, time; commands, undo and patches"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+voxstrata-data.workspace = true
+voxstrata-pipeline.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "voxstrata-io"
+description = "Readers of voxstrata-studio: Zarr v3 and OME-Zarr, the voxstrata contracts, VTK, slides, DICOM and NIfTI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+voxstrata-data.workspace = true
+
+[lints]
+workspace = true

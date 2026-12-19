@@ -1,0 +1,19 @@
+[package]
+name = "voxstrata-studio"
+description = "Voxstrata Studio: the viewer and model builder for voxel, mesh, slide and imaging data across scales"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+voxstrata-render.workspace = true
+voxstrata-data.workspace = true
+voxstrata-io.workspace = true
+voxstrata-pipeline.workspace = true
+voxstrata-doc.workspace = true
+voxstrata-compute.workspace = true
+voxstrata-ui.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "voxstrata-studio-web"
+description = "The web entry of Voxstrata Studio: wasm, WebGPU and decode workers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+voxstrata-studio.workspace = true
+
+[lints]
+workspace = true

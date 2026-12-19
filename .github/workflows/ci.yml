@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked
+      - name: Dependency direction (voxstrata-render depends on no workspace crate)
+        run: cargo xtask check-deps
+      - name: voxstrata-render builds on its own
+        run: cargo build --locked -p voxstrata-render
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - name: Software Vulkan (lavapipe) for the GPU tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo test --workspace --locked
+        env:
+          # The golden images are made on lavapipe; other adapters only check that the
+          # passes run (renders differ in the last bits between drivers).
+          VOXSTRATA_GOLDEN: ${{ runner.os == 'Linux' && 'compare' || 'skip' }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: golden-diffs-${{ matrix.os }}
+          path: "**/tests/golden/*.new.png"
+          if-no-files-found: ignore
+
+  wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-studio-web

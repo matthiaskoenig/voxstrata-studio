@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+description = "Workspace checks: the direction of the dependencies between the voxstrata-studio crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
