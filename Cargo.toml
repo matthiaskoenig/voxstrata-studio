@@ -30,7 +30,7 @@ egui_tiles = "0.19"
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 
 bytemuck = { version = "1", features = ["derive"] }
-glam = { version = "0.30", features = ["bytemuck"] }
+glam = { version = "0.33", features = ["bytemuck"] }
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }

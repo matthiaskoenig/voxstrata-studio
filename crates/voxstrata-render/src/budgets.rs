@@ -1,0 +1,38 @@
+//! The fixed memory budgets of the renderer and its data.
+
+use crate::{AdapterClass, Caps};
+
+/// How much memory the renderer and the data layer may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budgets {
+    /// Bytes of the GPU brick atlas.
+    pub gpu_atlas_bytes: u64,
+    /// Bytes of compressed chunks the host keeps.
+    pub host_cache_bytes: u64,
+    /// Bytes uploaded to the GPU in one frame.
+    pub upload_bytes_per_frame: u64,
+}
+
+impl Budgets {
+    /// The defaults for an adapter, natively or in the browser (`web`).
+    pub fn for_caps(caps: &Caps, web: bool) -> Budgets {
+        const MIB: u64 = 1 << 20;
+        let (atlas, upload) = match caps.class {
+            AdapterClass::Discrete => (1024 * MIB, 64 * MIB),
+            AdapterClass::Integrated | AdapterClass::Other => (512 * MIB, 32 * MIB),
+            AdapterClass::Software => (128 * MIB, 16 * MIB),
+        };
+        let (atlas, upload, host) = if web {
+            (atlas.min(512 * MIB), upload.min(32 * MIB), 1024 * MIB)
+        } else {
+            (atlas, upload, 2048 * MIB)
+        };
+        // The atlas is one 3D texture of r16float: it cannot be larger than the largest one.
+        let dim = u64::from(caps.limits.max_texture_dimension_3d);
+        Budgets {
+            gpu_atlas_bytes: atlas.min(dim * dim * dim * 2),
+            host_cache_bytes: host,
+            upload_bytes_per_frame: upload,
+        }
+    }
+}

@@ -43,6 +43,7 @@ jobs:
           # The golden images are made on lavapipe; other adapters only check that the
           # passes run (renders differ in the last bits between drivers).
           VOXSTRATA_GOLDEN: ${{ runner.os == 'Linux' && 'compare' || 'skip' }}
+          WGPU_ADAPTER_NAME: ${{ runner.os == 'Linux' && 'llvmpipe' || '' }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

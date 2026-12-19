@@ -1,1 +1,19 @@
-//! A GPU renderer for large scientific data over wgpu: volumes, meshes, lines, slides and images in one frame, interactive and headless
+//! A GPU renderer for large scientific data over wgpu: volumes, meshes, lines, slides and images
+//! in one frame, interactive and headless.
+//!
+//! The renderer knows no UI toolkit, no file format and no voxstrata type. A host builds a
+//! [`RenderScene`] (a plain value) and asks the [`Renderer`] for a view's image: the renderer
+//! draws it into a texture it owns, which the host shows (egui registers it as a native texture
+//! on the same device, so nothing is copied) or reads back ([`Renderer::capture`]).
+
+mod budgets;
+mod camera;
+mod context;
+mod renderer;
+mod scene;
+
+pub use budgets::Budgets;
+pub use camera::{Camera, Projection};
+pub use context::{AdapterClass, Caps, Gpu, GpuError};
+pub use renderer::{COLOR_FORMAT, RenderedView, Renderer};
+pub use scene::{BoxLayer, Layer, LayerId, LayerKind, RenderScene, View, ViewId};
