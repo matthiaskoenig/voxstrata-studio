@@ -106,7 +106,9 @@ fn value_at(i: u32) -> f32 {
     if i < u.flags.w {
         return values[i];
     }
-    return bitcast<f32>(0x7fc00000u);
+    // made at run time: a constant expression of NaN is an error in WebGPU (Tint)
+    var nan_bits = 0x7fc00000u;
+    return bitcast<f32>(nan_bits);
 }
 
 // Whether a point at clip distance `d` (m . p - c) is kept.

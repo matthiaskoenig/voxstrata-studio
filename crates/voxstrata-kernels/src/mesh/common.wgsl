@@ -31,7 +31,9 @@ fn is_missing(v: f32) -> bool {
     return (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u;
 }
 
-// NaN, which WGSL has no constant for.
+// NaN, which WGSL has no constant for: made at run time, as a constant expression of NaN is
+// an error in WebGPU (Tint), though not in naga.
 fn nan() -> f32 {
-    return bitcast<f32>(0x7fc00000u);
+    var bits = 0x7fc00000u;
+    return bitcast<f32>(bits);
 }
