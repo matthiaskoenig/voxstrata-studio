@@ -6,8 +6,13 @@ use voxstrata_data::volume::{BrickSource, Synthetic};
 use voxstrata_data::{ImageInfo, ImageKind};
 use voxstrata_io::result5::ResultStore;
 
-/// Opens another field of the same store and sends the dataset (at once natively, when its
-/// metadata arrived in the browser).
+/// Opens another field of the same store and sends the dataset once its metadata was read (on a
+/// thread natively, a task in the browser).
+#[cfg(not(target_arch = "wasm32"))]
+pub type FieldOpener = Arc<dyn Fn(String, mpsc::Sender<Result<Dataset, String>>) + Send + Sync>;
+/// Opens another field of the same store and sends the dataset once its metadata was read (on a
+/// thread natively, a task in the browser).
+#[cfg(target_arch = "wasm32")]
 pub type FieldOpener = Arc<dyn Fn(String, mpsc::Sender<Result<Dataset, String>>)>;
 
 /// The data a window shows.
@@ -85,6 +90,22 @@ impl Dataset {
         Dataset::of_result(name, Arc::new(store), field)
     }
 
+    /// Field `field` (or the first) of the result store at `url` (as `voxstrata serve` serves
+    /// it), read with `token` (its bearer token). It blocks on the network: run it off the
+    /// window's thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_url(
+        url: &str,
+        token: Option<String>,
+        field: Option<String>,
+    ) -> Result<Dataset, String> {
+        use voxstrata_io::zarr3::HttpStore;
+        let store = ResultStore::open(Arc::new(HttpStore::new(url, token)))
+            .await
+            .map_err(|e| e.to_string())?;
+        Dataset::of_result(store_name(url), Arc::new(store), field.as_deref())
+    }
+
     /// Field `field` (or the first) of the open result store `store`.
     #[cfg(not(target_arch = "wasm32"))]
     fn of_result(
@@ -98,15 +119,25 @@ impl Dataset {
         let opener: FieldOpener = {
             let (name, store) = (name.clone(), store.clone());
             Arc::new(move |field, sender| {
-                let _ = sender.send(Dataset::of_result(
-                    name.clone(),
-                    store.clone(),
-                    Some(&field),
-                ));
+                let (name, store) = (name.clone(), store.clone());
+                std::thread::spawn(move || {
+                    let _ = sender.send(Dataset::of_result(name, store, Some(&field)));
+                });
             })
         };
         Ok(Dataset::new(&name, "result/5", fields, &field, source, Some(opener)).with_store(store))
     }
+}
+
+/// A served store's name in the title bar: the directory of its `result.zarr`.
+pub(crate) fn store_name(url: &str) -> String {
+    url.trim_end_matches('/')
+        .trim_end_matches("/result.zarr")
+        .rsplit('/')
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("store")
+        .to_owned()
 }
 
 /// The images of a result store the window shows: every one but the tags.

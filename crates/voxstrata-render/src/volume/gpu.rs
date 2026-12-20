@@ -427,6 +427,28 @@ impl Volumes {
         true
     }
 
+    /// Drop the bricks of `id` at `time` (it was written further): its page table is built
+    /// again when next shown. Whether any were resident.
+    pub(crate) fn forget_time(&mut self, id: VolumeId, time: u32) -> bool {
+        let keys: Vec<(VolumeId, BrickKey)> = self
+            .allocator
+            .resident()
+            .filter(|((vid, key), _)| *vid == id && key.time == time)
+            .map(|(key, _)| key)
+            .collect();
+        for key in &keys {
+            self.allocator.remove(*key);
+            self.brick_ranges.remove(key);
+        }
+        if let Some(v) = self.volumes.get_mut(&id)
+            && v.page_time == time
+        {
+            // no time: the next show_time writes the table of `time` anew
+            v.page_time = u32::MAX;
+        }
+        !keys.is_empty()
+    }
+
     /// Point the page table of `id` at `time`: the bricks of that time already in the atlas.
     pub(crate) fn show_time(&mut self, gpu: &Gpu, id: VolumeId, time: u32) {
         let Some(v) = self.volumes.get_mut(&id) else {

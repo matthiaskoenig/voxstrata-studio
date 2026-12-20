@@ -23,6 +23,7 @@ futures-util.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 zarrs.workspace = true
+ureq.workspace = true
 pollster.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -41,6 +42,10 @@ zarrs.workspace = true
 serde_json.workspace = true
 contracts.workspace = true
 futures-util.workspace = true
+
+[[example]]
+name = "grow_store"
+required-features = ["testing"]
 
 [lints]
 workspace = true

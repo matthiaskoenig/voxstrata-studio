@@ -8,18 +8,8 @@ use voxstrata_io::result5::ResultStore;
 use voxstrata_io::zarr3::HttpStore;
 use voxstrata_render::volume::BrickKey;
 
-use crate::dataset::{Dataset, FieldOpener, chosen, shown};
+use crate::dataset::{Dataset, FieldOpener, chosen, shown, store_name};
 use crate::loader::IN_FLIGHT;
-
-/// The store's name in the title bar: the directory of its `result.zarr`.
-fn store_name(url: &str) -> String {
-    url.trim_end_matches('/')
-        .trim_end_matches("/result.zarr")
-        .rsplit('/')
-        .next()
-        .unwrap_or("store")
-        .to_owned()
-}
 
 impl Dataset {
     /// Field `field` (or the first) of the result store at `url`, read with `token` (the

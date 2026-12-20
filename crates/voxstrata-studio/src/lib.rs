@@ -13,14 +13,19 @@ pub mod flow;
 pub mod flow_ui;
 pub mod iso_jobs;
 mod loader;
+pub mod new_run;
 pub mod panel2d;
 pub mod panels;
 pub mod pins;
 pub mod playback;
 pub mod probe;
 pub mod reads;
+pub mod refresh;
+pub mod server_view;
 pub mod settings_popover;
 pub mod slice_bar;
+pub mod ticker;
+pub mod token;
 pub mod totals;
 pub mod vessels;
 mod views;
@@ -33,5 +38,6 @@ pub use app::native_options;
 pub use dataset::{Dataset, FieldOpener};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;
+pub use voxstrata_compute::serve::Url;
 #[cfg(target_arch = "wasm32")]
 pub use web::bench_bricks;

@@ -238,6 +238,14 @@ impl Renderer {
         uploaded
     }
 
+    /// Drop the bricks of volume `id` at `time` (written further since they were read), so that
+    /// none of them stands in for what the store holds now; views showing it are drawn again.
+    pub fn forget_time(&mut self, id: VolumeId, time: u32) {
+        if self.volumes.forget_time(id, time) {
+            self.generation += 1;
+        }
+    }
+
     /// Read the bricks the rays missed (`wait`: block until the last frame's feedback arrived).
     pub fn collect_feedback(&mut self, gpu: &Gpu, wait: bool) {
         self.volumes.collect_feedback(gpu, wait, self.frame);

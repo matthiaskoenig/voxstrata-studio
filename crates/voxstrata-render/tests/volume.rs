@@ -725,3 +725,35 @@ fn lines_behind_an_opaque_volume_are_hidden() {
     ));
     assert_eq!(red(&both), 0, "the opaque volume hides the box behind it");
 }
+
+#[test]
+fn a_time_forgotten_is_asked_for_again_and_drawn_without_its_old_bricks() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    let scene = scene();
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, BrickKey { time: 1, ..key }, &brick(&g, key));
+    }
+    let size = (64, 64);
+    let empty = centre(&pollster::block_on(
+        renderer(&gpu).capture(&gpu, &scene, 1, size),
+    ));
+    let before = pollster::block_on(r.capture(&gpu, &scene, 1, size));
+    assert_ne!(centre(&before), empty, "the ball is drawn");
+    assert!(!r.render_view(&gpu, &scene, 1, size).redrawn);
+    // time 0 grew: its bricks go, time 1's stay, and the view is drawn again, empty
+    r.forget_time(VOLUME, 0);
+    assert_eq!(r.resident_keys(VOLUME, 0), vec![]);
+    assert_eq!(r.resident_keys(VOLUME, 1).len(), all_keys(&g, 1).len());
+    assert!(r.render_view(&gpu, &scene, 1, size).redrawn);
+    let after = pollster::block_on(r.capture(&gpu, &scene, 1, size));
+    assert_eq!(centre(&after), empty, "no stand-in from before the refresh");
+    r.collect_feedback(&gpu, true);
+    let asked = r.volume_requests(&gpu, &scene, 1, size);
+    assert!(
+        asked.iter().any(|(_, k)| k.time == 0),
+        "asked for again: {asked:?}"
+    );
+}

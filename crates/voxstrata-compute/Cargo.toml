@@ -6,7 +6,29 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# `serve::testing::FakeServe`, a fake `voxstrata serve` (native only).
+testing = []
+
 [dependencies]
+contracts.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response", "Window", "WorkerGlobalScope"] }
+
+[dev-dependencies]
+voxstrata-compute = { path = ".", features = ["testing"] }
+pollster.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

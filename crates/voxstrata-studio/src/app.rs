@@ -155,6 +155,46 @@ struct Studio {
     totals: crate::totals::TotalsView,
     /// Whether About this run is open.
     about_open: bool,
+    /// The reads of a store still being written.
+    refresh: crate::refresh::StoreRefresh,
+    /// The server the store came from, to go back to (its name).
+    back_label: Option<String>,
+    /// Whether Back was clicked.
+    back_asked: bool,
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        // the views' pictures are the egui renderer's, which outlives the store
+        self.reset_textures();
+    }
+}
+
+/// What a window keeps across the stores it opens: the device, egui's renderer and their name.
+struct Base {
+    gpu: Gpu,
+    egui_renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
+    adapter: String,
+}
+
+impl Base {
+    fn new(cc: &eframe::CreationContext<'_>) -> Result<Base, String> {
+        let render_state = cc
+            .wgpu_render_state
+            .as_ref()
+            .ok_or("Voxstrata Studio needs the wgpu renderer")?;
+        voxstrata_ui::install(&cc.egui_ctx, ThemeKind::GraphiteDark);
+        let info = render_state.adapter.get_info();
+        Ok(Base {
+            gpu: Gpu::from_device(
+                &info,
+                render_state.device.clone(),
+                render_state.queue.clone(),
+            ),
+            egui_renderer: render_state.renderer.clone(),
+            adapter: adapter_label(&info.name, info.backend),
+        })
+    }
 }
 
 /// Voxstrata Studio's main window.
@@ -162,7 +202,22 @@ pub struct StudioApp {
     tree: Tree<Pane>,
     /// Whether the tree has the totals' pane.
     tree_totals: bool,
-    s: Studio,
+    base: Base,
+    /// The store open (none: a server's list only, so far).
+    studio: Option<Studio>,
+    /// The server the window follows.
+    server: Option<crate::server_view::ServerView>,
+    /// Whether the window shows the server rather than the store open.
+    showing_server: bool,
+    /// The store on its way from a server: its path there, and the dataset.
+    opening: Option<(Option<String>, mpsc::Receiver<Opened>)>,
+    /// The path on the server of the store open.
+    open_path: Option<String>,
+    /// The messages while no store is open.
+    toasts: Toasts,
+    theme_kind: ThemeKind,
+    /// How often a store being written is read again (tests: sooner).
+    refresh_every: std::time::Duration,
     /// Save a picture of the window once it settled, then close (native).
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<(std::path::PathBuf, std::time::Instant, bool)>,
@@ -198,89 +253,51 @@ fn workers() -> usize {
 impl StudioApp {
     /// The window for `dataset`, on the device eframe created.
     pub fn new(cc: &eframe::CreationContext<'_>, dataset: Dataset) -> Result<StudioApp, String> {
-        let render_state = cc
-            .wgpu_render_state
-            .as_ref()
-            .ok_or("Voxstrata Studio needs the wgpu renderer")?;
-        voxstrata_ui::install(&cc.egui_ctx, ThemeKind::GraphiteDark);
-        let info = render_state.adapter.get_info();
-        let gpu = Gpu::from_device(
-            &info,
-            render_state.device.clone(),
-            render_state.queue.clone(),
-        );
-        let renderer = Renderer::new(&gpu);
-        let motion_scale = ScaleController::for_class(gpu.caps.class);
-        let iso_jobs = IsoJobs::new(IsoBuilder::new(gpu.clone(), Arc::new(Kernels::new(&gpu))));
-        let triangle_limit = triangle_limit(&gpu.caps);
-        let adapter = adapter_label(&info.name, info.backend);
-        let mut s = Studio {
-            grid: dataset.source.grid(),
-            loader: Loader::new(workers()),
-            vars: std::collections::BTreeMap::new(),
-            next_volume: 0,
-            unopened: Vec::new(),
-            selected: 0,
-            times: Vec::new(),
-            doc: Document::new(None),
-            presenter: Presenter::new(&Document::new(None), Sources::new()),
-            notes: Vec::new(),
-            wanted: Vec::new(),
-            opening: Vec::new(),
-            opened: mpsc::channel(),
-            dataset,
-            gpu,
-            renderer,
-            egui_renderer: render_state.renderer.clone(),
-            adapter,
-            volume_visible: true,
-            bounds_visible: true,
-            views: Vec::new(),
-            time: 0,
-            playback: Playback::new(0),
-            play_note: None,
-            left_tab: 0,
-            show_left: true,
-            show_right: true,
-            narrow: false,
-            narrow_left: false,
-            narrow_right: false,
-            motion_quality: 0,
-            motion_scale,
-            iso_jobs,
-            iso_meshes: Vec::new(),
-            points: Points::default(),
-            lumen: Default::default(),
-            lumen_reads: Default::default(),
-            lumen_running: Default::default(),
-            tubes_drawn: 0,
-            flow: Default::default(),
-            flow_drawn: [0; 2],
-            next_mesh: 1,
-            triangle_limit,
-            palette: CommandPalette::default(),
-            toasts: Toasts::default(),
-            theme_kind: ThemeKind::GraphiteDark,
-            theme_due: false,
-            failure_told: false,
-            uploads_total: 0,
-            stats: VecDeque::new(),
-            uploads: 0,
-            requests: 0,
-            view_bg: Color32::BLACK,
-            busy: false,
-            totals: Default::default(),
-            about_open: false,
-        };
-        s.show_source();
-        let totals = s.has_totals();
-        Ok(StudioApp {
+        let base = Base::new(cc)?;
+        let studio = Studio::new(&base, dataset, ThemeKind::GraphiteDark, None);
+        Ok(StudioApp::of(base, Some(studio), None))
+    }
+
+    /// The window of the server at `base` (`voxstrata serve`), asked with `token`: its stores
+    /// and runs, a store opened from them.
+    pub fn server(
+        cc: &eframe::CreationContext<'_>,
+        base: voxstrata_compute::serve::Url,
+        token: Option<String>,
+    ) -> Result<StudioApp, String> {
+        let server = crate::server_view::ServerView::new(&cc.egui_ctx, base, token);
+        Ok(StudioApp::of(Base::new(cc)?, None, Some(server)))
+    }
+
+    fn of(
+        base: Base,
+        studio: Option<Studio>,
+        server: Option<crate::server_view::ServerView>,
+    ) -> StudioApp {
+        let totals = studio.as_ref().is_some_and(Studio::has_totals);
+        StudioApp {
             tree: layout(totals),
             tree_totals: totals,
-            s,
+            base,
+            showing_server: studio.is_none(),
+            studio,
+            server,
+            opening: None,
+            open_path: None,
+            toasts: Toasts::default(),
+            theme_kind: ThemeKind::GraphiteDark,
+            refresh_every: crate::refresh::EVERY,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
-        })
+        }
+    }
+
+    fn st(&self) -> &Studio {
+        self.studio.as_ref().expect("a store is open")
+    }
+
+    fn st_mut(&mut self) -> &mut Studio {
+        self.studio.as_mut().expect("a store is open")
     }
 
     /// The window for the result store at `path` (field `field`, or its first).
@@ -333,74 +350,79 @@ impl StudioApp {
     /// Whether every brick the views asked for has arrived and nothing moves (for tests and
     /// screenshots).
     pub fn settled(&self) -> bool {
-        self.s.requests == 0
-            && self.s.opening.is_empty()
-            && self.s.loader.pending() == 0
-            && self.s.renderer.settled()
-            && !self.s.playback.playing
-            && !self.s.views.iter().any(ViewState::spinning)
-            && !self.s.iso_jobs.busy()
-            && !self.s.points.busy()
-            && self.s.lumen_reads.in_flight() == 0
-            && !self.s.flow.busy()
-            && !self.s.totals.busy()
+        self.opening.is_none()
+            && self.server.as_ref().is_none_or(|v| !v.busy())
+            && self.studio.as_ref().is_none_or(Studio::settled)
     }
 
     /// What keeps the window from settling, for a test that waited too long.
     pub fn unsettled(&self) -> String {
+        if self.studio.is_none() {
+            return format!(
+                "no store open; opening {}, server busy {}",
+                self.opening.is_some(),
+                self.server.as_ref().is_some_and(|v| v.busy())
+            );
+        }
         format!(
             "requests {}, opening {:?}, loader pending {}, renderer settled {} ({}), atlas {}/{}, \
              playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, flow busy {}, \
              totals busy {}, adapter {}",
-            self.s.requests,
-            self.s.opening,
-            self.s.loader.pending(),
-            self.s.renderer.settled(),
-            self.s.renderer.settle_report(),
-            self.s.renderer.atlas_used(),
-            self.s.renderer.atlas_slots(),
-            self.s.playback.playing,
-            self.s.views.iter().any(ViewState::spinning),
-            self.s.iso_jobs.busy(),
-            self.s.points.report(),
-            self.s.lumen_reads.in_flight(),
-            self.s.flow.busy(),
-            self.s.totals.busy(),
-            self.s.adapter,
+            self.st().requests,
+            self.st().opening,
+            self.st().loader.pending(),
+            self.st().renderer.settled(),
+            self.st().renderer.settle_report(),
+            self.st().renderer.atlas_used(),
+            self.st().renderer.atlas_slots(),
+            self.st().playback.playing,
+            self.st().views.iter().any(ViewState::spinning),
+            self.st().iso_jobs.busy(),
+            self.st().points.report(),
+            self.st().lumen_reads.in_flight(),
+            self.st().flow.busy(),
+            self.st().totals.busy(),
+            self.st().adapter,
+        ) + &format!(
+            ", refresh busy {}, opening {}, server busy {}",
+            self.st().refresh.busy(),
+            self.opening.is_some(),
+            self.server.as_ref().is_some_and(|v| v.busy())
         )
     }
 
     /// The variable of the first panel.
     pub fn field(&self) -> &str {
-        self.s
+        self.st()
             .doc
             .panels
             .first()
-            .map_or(self.s.dataset.field.as_str(), |p| p.variable.as_str())
+            .map_or(self.st().dataset.field.as_str(), |p| p.variable.as_str())
     }
 
     /// The totals shown over time: their letters and what they are.
     pub fn totals_shown(&self) -> Vec<(char, String)> {
-        self.s.totals.shown()
+        self.st().totals.shown()
     }
 
     /// The lanes of the totals shown (a lane per unit).
     pub fn totals_lanes(&self) -> usize {
-        self.s.totals.lanes().len()
+        self.st().totals.lanes().len()
     }
 
     /// Show time `index` (clamped to the last).
     pub fn set_time(&mut self, index: usize) {
-        self.s.time = index.min(self.s.times.len().saturating_sub(1));
+        let s = self.st_mut();
+        s.time = index.min(s.times.len().saturating_sub(1));
     }
 
     /// The output time each panel shows (index).
     pub fn panel_times(&self) -> Vec<u32> {
-        let mut doc = self.s.doc.clone();
-        doc.shared.time = self.s.times.get(self.s.time).copied();
+        let mut doc = self.st().doc.clone();
+        doc.shared.time = self.st().times.get(self.st().time).copied();
         (0..doc.panels.len())
             .map(|i| {
-                self.s
+                self.st()
                     .source_of(i)
                     .map_or(0, |s| Presenter::time_index(&doc, s.as_ref()))
             })
@@ -409,7 +431,8 @@ impl StudioApp {
 
     /// The plane each 2D panel's slice shows (axis, position).
     pub fn panel_slices(&mut self) -> Vec<(voxstrata_render::Axis, f32)> {
-        let doc = self.s.doc.clone();
+        let s = self.st_mut();
+        let doc = s.doc.clone();
         (0..doc.panels.len())
             .filter_map(|i| {
                 let port = ViewPort {
@@ -417,7 +440,7 @@ impl StudioApp {
                     size: [200, 200],
                     scale: 1.0,
                 };
-                let (scene, _, _) = self.s.presenter.frame(&doc, &[port]);
+                let (scene, _, _) = s.presenter.frame(&doc, &[port]);
                 scene.layers.iter().find_map(|l| match &l.kind {
                     LayerKind::Slice(slice) => Some((slice.axis, slice.position)),
                     _ => None,
@@ -428,12 +451,12 @@ impl StudioApp {
 
     /// The camera of panel `index`'s 3D view.
     pub fn camera(&self, index: usize) -> voxstrata_render::Camera {
-        self.s.views[index].camera()
+        self.st().views[index].camera()
     }
 
     /// The window with the browser's GPU budgets (for tests of a page's budget).
     pub fn with_web_budgets(mut self) -> StudioApp {
-        let s = &mut self.s;
+        let s = self.st_mut();
         let budgets = voxstrata_render::Budgets::for_caps(&s.gpu.caps, true);
         s.renderer = Renderer::with_budgets(&s.gpu, budgets);
         for (name, &id) in &s.vars {
@@ -449,7 +472,7 @@ impl StudioApp {
 
     /// Show a panel of each of the variables `names`, in their order.
     pub fn show_variables(&mut self, names: &[&str]) {
-        let s = &mut self.s;
+        let s = self.st_mut();
         let settings = s
             .doc
             .panels
@@ -469,67 +492,78 @@ impl StudioApp {
 
     /// The panels which drew vessel trees in the last frame.
     pub fn tubes_drawn(&self) -> usize {
-        self.s.tubes_drawn
+        self.st().tubes_drawn
     }
 
     /// The segments of lines (pressure lines, flow lines) and the arrows the panels drew in the
     /// last frame.
     pub fn flow_drawn(&self) -> [usize; 2] {
-        self.s.flow_drawn
+        self.st().flow_drawn
     }
 
     /// The lumen concentrations the tubes of the first panel's variable show.
     pub fn tube_values(&self) -> Option<Vec<f32>> {
-        let id = self.s.vars.get(&self.s.doc.panels.first()?.variable)?;
-        self.s.lumen.get(id).map(|(_, v)| v.clone())
+        let id = self
+            .st()
+            .vars
+            .get(&self.st().doc.panels.first()?.variable)?;
+        self.st().lumen.get(id).map(|(_, v)| v.clone())
     }
 
     /// Show the light theme from the next frame.
     pub fn set_light(&mut self) {
-        self.s.theme_kind = ThemeKind::GraphiteLight;
-        self.s.theme_due = true;
+        self.theme_kind = ThemeKind::GraphiteLight;
+        if let Some(s) = &mut self.studio {
+            s.theme_kind = ThemeKind::GraphiteLight;
+            s.theme_due = true;
+        }
     }
 
     /// The number of messages (toasts) the window has shown so far.
     pub fn messages_shown(&self) -> usize {
-        self.s.toasts.added()
+        self.st().toasts.added()
     }
 
     /// Forget the frame times so far (their number depends on how fast bricks arrived: pictures
     /// compared across runs start without them).
     pub fn clear_frame_times(&mut self) {
-        self.s.stats.clear();
+        self.st_mut().stats.clear();
     }
 
     /// The time shown (index).
     pub fn time(&self) -> usize {
-        self.s.time
+        self.st().time
     }
 
     /// Show time `index` (clamped to the last).
     pub fn with_time(mut self, index: usize) -> StudioApp {
-        self.s.time = index.min(self.s.times.len().saturating_sub(1));
+        if let Some(s) = &mut self.studio {
+            s.time = index.min(s.times.len().saturating_sub(1));
+        }
         self
     }
 
     /// How the 3D views draw the volume.
     pub fn volume_look(&self) -> VolumeLook {
-        self.s.presenter.look.volume
+        self.st().presenter.look.volume
     }
 
     /// The document the window shows.
     pub fn document(&self) -> &Document {
-        &self.s.doc
+        &self.st().doc
     }
 
     /// The slice's position along its axis (um); none for a 2D result.
     pub fn slice_position(&self) -> Option<f64> {
-        self.s.presenter.slice_bar(&self.s.doc).map(|b| b.position)
+        self.st()
+            .presenter
+            .slice_bar(&self.st().doc)
+            .map(|b| b.position)
     }
 
     /// The size of panel `index` on the screen, points.
     pub fn panel_points(&self, index: usize) -> egui::Vec2 {
-        self.s
+        self.st()
             .views
             .get(index)
             .map_or(egui::Vec2::ZERO, |v| v.rect.size())
@@ -537,7 +571,148 @@ impl StudioApp {
 
     /// The bricks uploaded since the window opened.
     pub fn uploads_total(&self) -> u64 {
-        self.s.uploads_total
+        self.st().uploads_total
+    }
+
+    /// The server the window follows.
+    pub fn server_view(&self) -> Option<&crate::server_view::ServerView> {
+        self.server.as_ref()
+    }
+
+    /// Whether the window shows the server (its stores and runs) rather than a store.
+    pub fn showing_server(&self) -> bool {
+        self.studio.is_none() || (self.server.is_some() && self.showing_server)
+    }
+
+    /// The name of the store open.
+    pub fn store_name(&self) -> Option<&str> {
+        self.studio.as_ref().map(|s| s.dataset.name.as_str())
+    }
+
+    /// Read the store again (Refresh).
+    pub fn refresh(&mut self) {
+        self.st_mut().refresh.ask();
+    }
+
+    /// Read a store being written again every `every` (rather than every 3 s).
+    pub fn with_refresh_every(mut self, every: std::time::Duration) -> StudioApp {
+        self.refresh_every = every;
+        if let Some(s) = &mut self.studio {
+            s.refresh.set_every(every);
+        }
+        self
+    }
+
+    /// Why the store could not be read again (shown over the views), until it could.
+    pub fn refresh_failed(&self) -> Option<String> {
+        self.st().refresh.failed().map(str::to_owned)
+    }
+
+    /// What the panels say (such as that their time is not written).
+    pub fn notes(&self) -> Vec<String> {
+        self.st().notes.iter().map(|n| n.text.clone()).collect()
+    }
+}
+
+impl Studio {
+    /// Whether every brick the views asked for has arrived and nothing moves.
+    fn settled(&self) -> bool {
+        self.requests == 0
+            && self.opening.is_empty()
+            && self.loader.pending() == 0
+            && self.renderer.settled()
+            && !self.playback.playing
+            && !self.views.iter().any(ViewState::spinning)
+            && !self.iso_jobs.busy()
+            && !self.points.busy()
+            && self.lumen_reads.in_flight() == 0
+            && !self.flow.busy()
+            && !self.totals.busy()
+            && !self.refresh.busy()
+    }
+
+    /// The store `dataset` on the window's device, in `theme_kind`; `back_label`: the server it
+    /// came from.
+    fn new(
+        base: &Base,
+        dataset: Dataset,
+        theme_kind: ThemeKind,
+        back_label: Option<String>,
+    ) -> Studio {
+        let gpu = base.gpu.clone();
+        let renderer = Renderer::new(&gpu);
+        let motion_scale = ScaleController::for_class(gpu.caps.class);
+        let iso_jobs = IsoJobs::new(IsoBuilder::new(gpu.clone(), Arc::new(Kernels::new(&gpu))));
+        let triangle_limit = triangle_limit(&gpu.caps);
+        let mut s = Studio {
+            grid: dataset.source.grid(),
+            loader: Loader::new(workers()),
+            vars: std::collections::BTreeMap::new(),
+            next_volume: 0,
+            unopened: Vec::new(),
+            selected: 0,
+            times: Vec::new(),
+            doc: Document::new(None),
+            presenter: Presenter::new(&Document::new(None), Sources::new()),
+            notes: Vec::new(),
+            wanted: Vec::new(),
+            opening: Vec::new(),
+            opened: mpsc::channel(),
+            dataset,
+            gpu,
+            renderer,
+            egui_renderer: base.egui_renderer.clone(),
+            adapter: base.adapter.clone(),
+            volume_visible: true,
+            bounds_visible: true,
+            views: Vec::new(),
+            time: 0,
+            playback: Playback::new(0),
+            play_note: None,
+            left_tab: 0,
+            show_left: true,
+            show_right: true,
+            narrow: false,
+            narrow_left: false,
+            narrow_right: false,
+            motion_quality: 0,
+            motion_scale,
+            iso_jobs,
+            iso_meshes: Vec::new(),
+            points: Points::default(),
+            lumen: Default::default(),
+            lumen_reads: Default::default(),
+            lumen_running: Default::default(),
+            tubes_drawn: 0,
+            flow: Default::default(),
+            flow_drawn: [0; 2],
+            next_mesh: 1,
+            triangle_limit,
+            palette: CommandPalette::default(),
+            toasts: Toasts::default(),
+            theme_kind,
+            theme_due: theme_kind != ThemeKind::GraphiteDark,
+            failure_told: false,
+            uploads_total: 0,
+            stats: VecDeque::new(),
+            uploads: 0,
+            requests: 0,
+            view_bg: Color32::BLACK,
+            busy: false,
+            totals: Default::default(),
+            about_open: false,
+            refresh: Default::default(),
+            back_label,
+            back_asked: false,
+        };
+        s.show_source();
+        // a store still being written opens at its last time written: the run as it goes
+        if let Some(store) = &s.dataset.store
+            && store.written() < store.times()
+        {
+            s.time = store.written().saturating_sub(1) as usize;
+        }
+        s
     }
 }
 
@@ -1070,10 +1245,20 @@ impl Studio {
             .into_iter()
             .map(|(v, k, _)| (v, k))
             .collect();
+        // the times written so far, by volume: a later time is not asked for (the store is
+        // being written; its bricks come once they are)
+        let written: std::collections::HashMap<VolumeId, u32> = self
+            .vars
+            .iter()
+            .filter_map(|(name, &id)| Some((id, self.presenter.source(name)?.written())))
+            .collect();
+        let is_written =
+            |volume: VolumeId, key: BrickKey| written.get(&volume).is_none_or(|&w| key.time < w);
         // the panels' wishes of this frame, coarse first, without what the atlas holds
         let mut keys: Vec<(VolumeId, BrickKey)> = Vec::new();
         for (volume, key) in std::mem::take(&mut self.wanted) {
             if !keys.contains(&(volume, key))
+                && is_written(volume, key)
                 && !failed.contains(&(volume, key))
                 && !self.renderer.is_resident(volume, key)
             {
@@ -1108,7 +1293,7 @@ impl Studio {
             for (n, t) in self.playback.ahead(free, per_time).into_iter().enumerate() {
                 for &(volume, key) in &shown {
                     let key = BrickKey { time: t, ..key };
-                    if !self.renderer.is_resident(volume, key) {
+                    if is_written(volume, key) && !self.renderer.is_resident(volume, key) {
                         requests.push(Request {
                             key,
                             source: volume,
@@ -1171,6 +1356,11 @@ impl Studio {
             Command::new("time.last", "Time", "Last time"),
             Command::new("data.retry", "Data", "Read the bricks that failed again"),
             Command::new("data.totals", "Data", "Read the totals again"),
+            Command::new(
+                "data.refresh",
+                "Data",
+                "Read the store again (its times written)",
+            ),
             Command::new("mode.cutaway", "Rendering", "Cutaway"),
             Command::new("mode.composite", "Rendering", "Volume rendering"),
             Command::new(
@@ -1236,6 +1426,7 @@ impl Studio {
             "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
             "data.retry" => self.loader.retry_failed(),
             "data.totals" => self.totals.retry(),
+            "data.refresh" => self.refresh.ask(),
             "data.about" => self.about_open = !self.about_open,
             "mode.cutaway" => self.set_mode(Mode3d::Cutaway),
             "mode.composite" => {
@@ -1303,6 +1494,17 @@ impl Studio {
         let p = t.palette;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some(server) = &self.back_label
+                && icon_button(
+                    ui,
+                    icons::ARROW_LEFT,
+                    &format!("Back to the server {server}"),
+                    None,
+                )
+                .clicked()
+            {
+                self.back_asked = true;
+            }
             if self.narrow {
                 // a phone: the panels' buttons, the store's name, the search as an icon
                 for (icon, label, id) in [
@@ -1935,7 +2137,63 @@ impl Studio {
                 );
             }
         }
+        if let Some(why) = self.refresh.failed().map(str::to_owned) {
+            self.refresh_failed_ui(ui, area, &why);
+        }
         ui.advance_cursor_after_rect(area);
+    }
+
+    /// Why the store could not be read again, over the top of the views, with Retry.
+    fn refresh_failed_ui(&mut self, ui: &Ui, area: egui::Rect, why: &str) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        egui::Area::new(egui::Id::unique("refresh-failed"))
+            .pivot(egui::Align2::CENTER_TOP)
+            // below the panels' own bars
+            .fixed_pos(area.center_top() + vec2(0.0, 48.0))
+            .constrain_to(area.shrink(8.0))
+            .show(ui.ctx(), |ui| {
+                Frame::new()
+                    .fill(p.overlay)
+                    .stroke(Stroke::new(1.0, p.error))
+                    .corner_radius(t.radii.popover)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width((area.width() - 48.0).max(200.0));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icons::WARNING).color(p.error).size(16.0));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{}: {why}", crate::refresh::FAILED))
+                                        .color(p.overlay_text),
+                                )
+                                .wrap(),
+                            );
+                            if ui.button("Retry").clicked() {
+                                self.refresh.ask();
+                            }
+                        });
+                    });
+            });
+    }
+
+    /// Read the store again when due; at more times written, drop what the views hold of them
+    /// and follow them from the last time.
+    fn follow_store(&mut self, ctx: &egui::Context) {
+        let Some((before, after)) = self.refresh.poll(ctx, self.dataset.store.as_ref()) else {
+            return;
+        };
+        for &id in self.vars.values() {
+            for t in before..after {
+                self.renderer.forget_time(id, t);
+            }
+        }
+        // a view at the last time written follows the run
+        if !self.playback.playing && self.time + 1 >= before as usize && after > 0 {
+            let now = ctx.input(|i| i.time);
+            self.show_time(after as usize - 1, now);
+        }
+        self.loader.retry_failed();
     }
 
     fn view_ui(&mut self, ui: &mut Ui, index: usize) {
@@ -2435,7 +2693,27 @@ impl Behavior<Pane> for Panes<'_> {
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let s = &mut self.s;
+        self.follow_server(&ctx);
+        if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
+            self.server_ui(ui);
+        } else {
+            self.store_ui(ui, frame);
+        }
+        if let Some(view) = &mut self.server {
+            view.dialogs(&ctx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_screenshot(&ctx);
+    }
+}
+
+impl StudioApp {
+    /// The window of the store open.
+    fn store_ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let Some(s) = self.studio.as_mut() else {
+            return;
+        };
         let t = theme(&ctx);
         let p = t.palette;
         s.view_bg = p.view;
@@ -2447,6 +2725,7 @@ impl eframe::App for StudioApp {
         s.tubes_drawn = 0;
         s.flow_drawn = [0; 2];
         s.receive(&ctx);
+        s.follow_store(&ctx);
         s.play(&ctx);
         s.shortcuts(&ctx);
         s.update_points(&ctx);
@@ -2512,15 +2791,19 @@ impl eframe::App for StudioApp {
             .show(ui, |ui| {
                 self.tree.ui(&mut Panes { s, p }, ui);
             });
-        let s = &mut self.s;
+        let Some(s) = self.studio.as_mut() else {
+            return;
+        };
         s.update_iso(&ctx);
         s.update_lumen();
         for failed in s.flow.update(&mut s.presenter) {
             s.toasts.add(&ctx, ToastKind::Error, failed, 6.0);
         }
         s.request(&ctx);
-        if let Some(record) = s.dataset.store.as_ref().and_then(|st| st.provenance_json()) {
-            crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, record);
+        if s.about_open
+            && let Some(record) = s.dataset.store.as_ref().and_then(|st| st.provenance_json())
+        {
+            crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, &record);
         }
         s.toasts.show(&ctx);
 
@@ -2545,13 +2828,187 @@ impl eframe::App for StudioApp {
             || s.lumen_reads.in_flight() > 0
             || s.flow.busy()
             || s.totals.busy()
+            || s.refresh.busy()
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();
         }
         s.busy = busy;
+        self.theme_kind = s.theme_kind;
+        if std::mem::take(&mut s.back_asked) {
+            self.showing_server = true;
+        }
+    }
+
+    /// The window of the server: its stores and runs.
+    fn server_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let t = theme(&ctx);
+        let p = t.palette;
+        Panel::top("title-bar")
+            .exact_size(40.0)
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(text("voxstrata", weight::SEMIBOLD).size(t.text.title));
+                    ui.label(RichText::new("studio").color(p.muted).size(t.text.title));
+                });
+            });
+        let back = self.studio.is_some();
+        let mut action = crate::server_view::ServerAction::None;
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg).inner_margin(24))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(view) = &mut self.server {
+                            action = view.ui(ui, back);
+                        }
+                    });
+            });
+        match action {
+            crate::server_view::ServerAction::None => {}
+            crate::server_view::ServerAction::Back => self.showing_server = false,
+            crate::server_view::ServerAction::Open { url, path } => {
+                self.start_open(&ctx, url, Some(path));
+            }
+            crate::server_view::ServerAction::Address(address) => {
+                self.open_address(&ctx, &address);
+            }
+        }
+        match &mut self.studio {
+            Some(s) => s.toasts.show(&ctx),
+            None => self.toasts.show(&ctx),
+        }
+    }
+
+    /// Take what came from the server, and the store opened from it.
+    fn follow_server(&mut self, ctx: &egui::Context) {
+        if let Some((path, opened)) = &self.opening {
+            match opened.try_recv() {
+                Ok(Ok(dataset)) => {
+                    let path = path.clone();
+                    self.opening = None;
+                    self.open_dataset(dataset, path);
+                }
+                Ok(Err(e)) => {
+                    self.opening = None;
+                    self.note(
+                        ctx,
+                        ToastKind::Error,
+                        format!("The store could not be opened: {e}"),
+                    );
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.opening = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            if self.opening.is_none()
+                && let Some(view) = &mut self.server
+            {
+                view.set_opening(None);
+            }
+        }
+        let Some(view) = &mut self.server else {
+            return;
+        };
+        view.poll(ctx);
+        let grown = view.take_grown();
+        let notes = view.take_notes();
+        if view.busy() {
+            ctx.request_repaint();
+        }
+        if let Some(s) = &mut self.studio
+            && grown.iter().any(|p| Some(p) == self.open_path.as_ref())
+        {
+            s.refresh.ask();
+        }
+        for (kind, text) in notes {
+            self.note(ctx, kind, text);
+        }
+    }
+
+    /// Say `text` in a message.
+    fn note(&mut self, ctx: &egui::Context, kind: ToastKind, text: String) {
+        match &mut self.studio {
+            Some(s) => s.toasts.add(ctx, kind, text, 6.0),
+            None => self.toasts.add(ctx, kind, text, 6.0),
+        }
+    }
+
+    /// Open the store at `url` (`path` on the server it came from) off the window's thread.
+    fn start_open(&mut self, ctx: &egui::Context, url: String, path: Option<String>) {
+        let token = self.server.as_ref().and_then(|v| v.token());
+        let (sender, opened) = mpsc::channel();
+        let wake = ctx.clone();
         #[cfg(not(target_arch = "wasm32"))]
-        self.take_screenshot(&ctx);
+        std::thread::spawn(move || {
+            let _ = sender.send(pollster::block_on(Dataset::open_url(&url, token, None)));
+            wake.request_repaint();
+        });
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(Dataset::open_url(&url, token, None).await);
+            wake.request_repaint();
+        });
+        if let Some(view) = &mut self.server {
+            view.set_opening(path.clone());
+        }
+        self.opening = Some((path, opened));
+    }
+
+    /// Open `address`: a store, or a server whose stores to list.
+    fn open_address(&mut self, ctx: &egui::Context, address: &str) {
+        let url = match voxstrata_compute::serve::Url::parse(address) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") => url,
+            _ => {
+                self.note(
+                    ctx,
+                    ToastKind::Error,
+                    format!("{address} is not the address of a server or a store (http://…)."),
+                );
+                return;
+            }
+        };
+        let token = crate::server_view::token_of(&url);
+        if crate::server_view::is_store_url(url.as_str()) {
+            let mut store = url.clone();
+            store.set_fragment(None);
+            if self.server.is_none() || token.is_some() {
+                // the token of a store given by its address is the one to read it with
+                let mut root = url.clone();
+                root.set_path("/");
+                root.set_fragment(None);
+                self.server = Some(crate::server_view::ServerView::new(ctx, root, token));
+            }
+            self.start_open(ctx, store.to_string(), None);
+        } else {
+            self.server = Some(crate::server_view::ServerView::new(ctx, url, token));
+            self.showing_server = true;
+        }
+    }
+
+    /// Show the store `dataset` opened (`path` on the server).
+    fn open_dataset(&mut self, dataset: Dataset, path: Option<String>) {
+        let theme_kind = self
+            .studio
+            .as_ref()
+            .map_or(self.theme_kind, |s| s.theme_kind);
+        // the last store's GPU memory goes before the next takes its own
+        self.studio = None;
+        let label = self.server.as_ref().map(|v| v.label().to_owned());
+        let mut studio = Studio::new(&self.base, dataset, theme_kind, label);
+        studio.refresh.set_every(self.refresh_every);
+        self.tree_totals = studio.has_totals();
+        self.tree = layout(self.tree_totals);
+        self.studio = Some(studio);
+        self.open_path = path;
+        self.showing_server = false;
     }
 }
 

@@ -3,13 +3,15 @@
 //! checked with `crc32c`), `bytes`, `zstd` (ruzstd) and `crc32c`, for numeric data read as `f32`.
 //!
 //! It reads through a [`Store`] that answers byte ranges: the files of a directory
-//! ([`FsStore`], native) or HTTP with `Range` requests ([`HttpStore`], the browser), so the web
+//! ([`FsStore`], native) or HTTP with `Range` requests ([`HttpStore`], ureq natively, `fetch` in the browser), so the web
 //! viewer and the desktop read a store the same way. Shard indices are read once and kept.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod fs;
 #[cfg(target_arch = "wasm32")]
 mod http;
+#[cfg(not(target_arch = "wasm32"))]
+mod http_native;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -20,6 +22,8 @@ use serde_json::Value;
 pub use fs::FsStore;
 #[cfg(target_arch = "wasm32")]
 pub use http::HttpStore;
+#[cfg(not(target_arch = "wasm32"))]
+pub use http_native::HttpStore;
 pub use voxstrata_data::BoxFuture;
 use voxstrata_data::DataError;
 

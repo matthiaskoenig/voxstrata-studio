@@ -14,6 +14,7 @@ voxstrata-render.workspace = true
 voxstrata-data.workspace = true
 voxstrata-io.workspace = true
 voxstrata-ui.workspace = true
+voxstrata-compute.workspace = true
 egui.workspace = true
 eframe.workspace = true
 egui-wgpu.workspace = true
@@ -30,7 +31,9 @@ image.workspace = true
 pollster.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["Window", "WorkerGlobalScope"] }
 futures-util.workspace = true
 js-sys.workspace = true
 
@@ -38,6 +41,7 @@ js-sys.workspace = true
 egui_kittest = { workspace = true, features = ["eframe"] }
 image.workspace = true
 voxstrata-io = { workspace = true, features = ["testing"] }
+voxstrata-compute = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 pollster.workspace = true
 

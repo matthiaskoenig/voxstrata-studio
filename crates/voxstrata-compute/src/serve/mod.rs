@@ -1,0 +1,320 @@
+//! The client of `voxstrata serve` (the contract `serve-1`, [`contracts::serve`]): what a server
+//! is, its stores and runs, starting and stopping runs, and its events (`/api/events`) as they
+//! come, connecting again after a drop (after 1, 2, 4, 8 and then every 10 s). Natively over
+//! ureq, a thread per event stream; in the browser over `fetch`, the events read from its
+//! streamed body (an `EventSource` cannot send the bearer token).
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+mod sse;
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+pub mod testing;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+pub use contracts::serve::{
+    RunEngine, RunRecord, RunRequest, RunState, SERVE_FORMAT, ServeInfo, ServeMessage, StoreEntry,
+    StoreState,
+};
+pub use sse::SseParser;
+pub use url::Url;
+
+#[cfg(not(target_arch = "wasm32"))]
+use native as transport;
+#[cfg(target_arch = "wasm32")]
+use web as transport;
+
+/// Why a request to a server failed.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ServeError {
+    /// Nothing at the address answers as `voxstrata serve` (nothing listens, or something else
+    /// does).
+    #[error("no voxstrata server answers at this address")]
+    NoServer,
+    /// The server needs its token (none given, or another).
+    #[error("the server needs its token")]
+    Unauthorized,
+    /// The server refused the request.
+    #[error("{message}")]
+    Refused {
+        /// The HTTP status.
+        status: u16,
+        /// The server's words.
+        message: String,
+    },
+    /// The request or its answer was lost on the way.
+    #[error("{0}")]
+    Network(String),
+}
+
+/// What an event stream brings.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamEvent {
+    /// The stream (re)connected: the stores and runs follow, then their changes.
+    Open,
+    /// A message of the server.
+    Message(ServeMessage),
+    /// The stream dropped; it connects again after `retry_in`, none: not again (the token is
+    /// wrong).
+    Dropped {
+        /// Why.
+        error: ServeError,
+        /// When it tries again.
+        retry_in: Option<Duration>,
+    },
+}
+
+/// The waits before connecting again after the 1st, 2nd, ... drop in a row (then the last).
+pub const BACKOFF_S: [u64; 5] = [1, 2, 4, 8, 10];
+
+/// The wait after the `n`-th drop in a row (from 0).
+pub fn backoff(n: usize) -> Duration {
+    Duration::from_secs(BACKOFF_S[n.min(BACKOFF_S.len() - 1)])
+}
+
+/// The events of a server, read on their own (a thread natively, a task in the browser) until
+/// this is dropped.
+pub struct EventStream {
+    events: Receiver<StreamEvent>,
+    stop: Arc<AtomicBool>,
+}
+
+impl EventStream {
+    /// The events come since the last call.
+    pub fn take(&self) -> Vec<StreamEvent> {
+        self.events.try_iter().collect()
+    }
+
+    /// The next event, waiting at most `wait` (native).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn next_within(&self, wait: Duration) -> Option<StreamEvent> {
+        self.events.recv_timeout(wait).ok()
+    }
+}
+
+impl Drop for EventStream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// Where the reading of a stream sends its events, waking the reader.
+#[derive(Clone)]
+pub(crate) struct Sink {
+    sender: Sender<StreamEvent>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Sink {
+    /// Send `event`; false when the stream was dropped.
+    pub(crate) fn send(&self, event: StreamEvent) -> bool {
+        if self.stopped() || self.sender.send(event).is_err() {
+            return false;
+        }
+        (self.wake)();
+        true
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    /// The data of an event: its message, or none where it reads as none.
+    pub(crate) fn data(&self, data: &str) -> bool {
+        match serde_json::from_str::<ServeMessage>(data) {
+            Ok(message) => self.send(StreamEvent::Message(message)),
+            Err(_) => !self.stopped(),
+        }
+    }
+}
+
+/// A client of the server at a base URL.
+#[derive(Debug, Clone)]
+pub struct ServeClient {
+    base: Url,
+    token: Option<String>,
+}
+
+/// The message of an error answer: the server's own words where it gave them.
+fn refusal(status: u16, body: &str) -> ServeError {
+    if status == 401 {
+        return ServeError::Unauthorized;
+    }
+    let message = match serde_json::from_str::<ServeMessage>(body) {
+        Ok(ServeMessage::Error { message }) => message,
+        _ => format!("the server answered {status}"),
+    };
+    ServeError::Refused { status, message }
+}
+
+impl ServeClient {
+    /// The client of the server at `base` (its root, where `/api` is), sending `token` as a
+    /// bearer token.
+    pub fn new(mut base: Url, token: Option<String>) -> ServeClient {
+        if !base.path().ends_with('/') {
+            let path = format!("{}/", base.path());
+            base.set_path(&path);
+        }
+        base.set_query(None);
+        base.set_fragment(None);
+        ServeClient { base, token }
+    }
+
+    /// The server's root.
+    pub fn base(&self) -> &Url {
+        &self.base
+    }
+
+    /// The token sent.
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
+    /// The URL of `path` below the root (`api/stores`).
+    fn url(&self, path: &str) -> String {
+        self.base
+            .join(path)
+            .map_or_else(|_| format!("{}{path}", self.base), String::from)
+    }
+
+    /// The URL of the files of a store.
+    pub fn store_url(&self, store: &StoreEntry) -> String {
+        self.url(store.href.trim_start_matches('/'))
+            .trim_end_matches('/')
+            .to_owned()
+    }
+
+    /// The message answered to `method` on `path` (with `body`), or why there is none.
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<ServeMessage, ServeError> {
+        let (status, text) =
+            transport::request(method, &self.url(path), self.token.as_deref(), body).await?;
+        if !(200..300).contains(&status) {
+            return Err(refusal(status, &text));
+        }
+        serde_json::from_str(&text).map_err(|_| ServeError::NoServer)
+    }
+
+    /// What the server is; [`ServeError::NoServer`] where it is none (another format too).
+    pub async fn info(&self) -> Result<ServeInfo, ServeError> {
+        match self.call("GET", "api", None).await {
+            Ok(ServeMessage::Info(info)) if info.format == SERVE_FORMAT => Ok(info),
+            Ok(_) | Err(ServeError::Refused { status: 404, .. }) => Err(ServeError::NoServer),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The stores found below the served directory.
+    pub async fn stores(&self) -> Result<Vec<StoreEntry>, ServeError> {
+        match self.call("GET", "api/stores", None).await? {
+            ServeMessage::Stores { stores } => Ok(stores),
+            _ => Err(ServeError::NoServer),
+        }
+    }
+
+    /// The runs started through the server.
+    pub async fn runs(&self) -> Result<Vec<RunRecord>, ServeError> {
+        match self.call("GET", "api/runs", None).await? {
+            ServeMessage::Runs { runs } => Ok(runs),
+            _ => Err(ServeError::NoServer),
+        }
+    }
+
+    /// Start a run.
+    pub async fn start(&self, request: RunRequest) -> Result<RunRecord, ServeError> {
+        let body = serde_json::to_string(&ServeMessage::RunRequest(request))
+            .map_err(|e| ServeError::Network(e.to_string()))?;
+        match self.call("POST", "api/runs", Some(body)).await? {
+            ServeMessage::Run(run) => Ok(run),
+            _ => Err(ServeError::NoServer),
+        }
+    }
+
+    /// Stop the run `id`.
+    pub async fn stop(&self, id: &str) -> Result<RunRecord, ServeError> {
+        match self.call("DELETE", &format!("api/runs/{id}"), None).await? {
+            ServeMessage::Run(run) => Ok(run),
+            _ => Err(ServeError::NoServer),
+        }
+    }
+
+    /// The server's events from now on, `wake` called with each (to repaint a window).
+    pub fn events(&self, wake: impl Fn() + Send + Sync + 'static) -> EventStream {
+        let (sender, events) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let sink = Sink {
+            sender,
+            wake: Arc::new(wake),
+            stop: stop.clone(),
+        };
+        transport::follow(self.url("api/events"), self.token.clone(), sink);
+        EventStream { events, stop }
+    }
+}
+
+/// How a connection of an event stream ended: on its own or with an error, after it opened or
+/// not.
+pub(crate) struct Ended {
+    pub(crate) opened: bool,
+    pub(crate) error: ServeError,
+}
+
+/// What to do after a stream ended: the wait before connecting again (none: stop), and the
+/// drops in a row so far.
+pub(crate) fn after(ended: &Ended, drops: &mut usize) -> Option<Duration> {
+    if ended.opened {
+        *drops = 0;
+    }
+    if ended.error == ServeError::Unauthorized {
+        return None;
+    }
+    let wait = backoff(*drops);
+    *drops += 1;
+    Some(wait)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_root_ends_with_a_slash_and_store_urls_join_it() {
+        let c = ServeClient::new(
+            Url::parse("http://127.0.0.1:8000?x=1#token=a").unwrap(),
+            None,
+        );
+        assert_eq!(c.base().as_str(), "http://127.0.0.1:8000/");
+        assert_eq!(c.url("api/events"), "http://127.0.0.1:8000/api/events");
+        let c = ServeClient::new(Url::parse("http://h/sub").unwrap(), None);
+        assert_eq!(c.url("api"), "http://h/sub/api");
+    }
+
+    #[test]
+    fn the_waits_grow_to_ten_seconds_and_start_again_after_a_connection() {
+        let mut drops = 0;
+        let lost = |opened| Ended {
+            opened,
+            error: ServeError::Network("lost".into()),
+        };
+        let waits: Vec<u64> = (0..6)
+            .map(|_| after(&lost(false), &mut drops).unwrap().as_secs())
+            .collect();
+        assert_eq!(waits, [1, 2, 4, 8, 10, 10]);
+        assert_eq!(after(&lost(true), &mut drops).unwrap().as_secs(), 1);
+        let refused = Ended {
+            opened: false,
+            error: ServeError::Unauthorized,
+        };
+        assert_eq!(after(&refused, &mut drops), None);
+    }
+}

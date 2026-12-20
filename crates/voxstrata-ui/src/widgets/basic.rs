@@ -420,3 +420,14 @@ pub fn field<R>(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui) -> R) ->
     })
     .inner
 }
+
+/// A dialog over the window (`id`: its own): the popup's look with room inside (16 px), the
+/// same for every dialog of the studio.
+pub fn dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    let t = theme(ctx);
+    egui::Modal::new(id).frame(
+        egui::Frame::popup(&ctx.global_style())
+            .inner_margin(egui::Margin::same(16))
+            .corner_radius(CornerRadius::same(t.radii.popover)),
+    )
+}

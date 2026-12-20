@@ -19,6 +19,7 @@ voxstrata-data = { path = "crates/voxstrata-data" }
 voxstrata-io = { path = "crates/voxstrata-io" }
 voxstrata-ui = { path = "crates/voxstrata-ui" }
 voxstrata-studio = { path = "crates/voxstrata-studio" }
+voxstrata-compute = { path = "crates/voxstrata-compute" }
 
 # The GPU and the shell. wgpu follows egui-wgpu's major (30 for egui 0.38): the renderer and egui
 # share one device, so they must use the same wgpu (design, "Settled by the designer" 2).
@@ -41,6 +42,9 @@ glam = { version = "0.33", features = ["bytemuck"] }
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
+# HTTP of the native client of voxstrata serve (the browser uses fetch).
+ureq = "3.6"
+url = "2"
 zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }
 rayon = "1"
 tempfile = "3"

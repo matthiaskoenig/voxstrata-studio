@@ -575,53 +575,54 @@ pub fn show(ctx: &egui::Context, open: &mut bool, store: &str, record: &Value) {
     }
     let t = theme(ctx);
     let height = (ctx.content_rect().height() - 96.0).max(240.0);
-    let response = egui::Modal::new(egui::Id::unique("about-this-run")).show(ctx, |ui| {
-        ui.set_width(720.0);
-        let mut close = false;
-        ui.horizontal(|ui| {
-            ui.label(text(TITLE, weight::SEMIBOLD).size(t.text.title));
-            ui.label(
-                RichText::new(store)
-                    .color(t.palette.muted)
-                    .size(t.text.title),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = voxstrata_ui::widgets::icon_button(
-                    ui,
-                    voxstrata_ui::icons::X,
-                    "Close",
-                    Some("Esc"),
-                )
-                .clicked();
-            });
-        });
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .min_scrolled_height(height)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                part(ui, record, "simulation", "Simulation", simulation);
-                ui.columns(2, |columns| {
-                    let [left, right] = columns else {
-                        return;
-                    };
-                    part(left, record, "run", "Run", run);
-                    part(left, record, "runtimes", "Runtimes", runtimes);
-                    part(left, record, "engine", "Engine", engine);
-                    part(right, record, "voxels", "Voxels", voxels);
-                    part(right, record, "composition", "Composition", composition);
-                    part(
-                        right,
-                        record,
-                        "infrastructure",
-                        "Infrastructure",
-                        infrastructure,
-                    );
+    let response =
+        voxstrata_ui::widgets::dialog(ctx, egui::Id::unique("about-this-run")).show(ctx, |ui| {
+            ui.set_width(720.0);
+            let mut close = false;
+            ui.horizontal(|ui| {
+                ui.label(text(TITLE, weight::SEMIBOLD).size(t.text.title));
+                ui.label(
+                    RichText::new(store)
+                        .color(t.palette.muted)
+                        .size(t.text.title),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = voxstrata_ui::widgets::icon_button(
+                        ui,
+                        voxstrata_ui::icons::X,
+                        "Close",
+                        Some("Esc"),
+                    )
+                    .clicked();
                 });
-                part(ui, record, "settings", "Settings", settings);
             });
-        close
-    });
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .min_scrolled_height(height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    part(ui, record, "simulation", "Simulation", simulation);
+                    ui.columns(2, |columns| {
+                        let [left, right] = columns else {
+                            return;
+                        };
+                        part(left, record, "run", "Run", run);
+                        part(left, record, "runtimes", "Runtimes", runtimes);
+                        part(left, record, "engine", "Engine", engine);
+                        part(right, record, "voxels", "Voxels", voxels);
+                        part(right, record, "composition", "Composition", composition);
+                        part(
+                            right,
+                            record,
+                            "infrastructure",
+                            "Infrastructure",
+                            infrastructure,
+                        );
+                    });
+                    part(ui, record, "settings", "Settings", settings);
+                });
+            close
+        });
     if response.inner || response.should_close() {
         *open = false;
     }

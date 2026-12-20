@@ -11,8 +11,8 @@ mod timeline;
 mod toasts;
 
 pub use basic::{
-    ListRow, RowState, chip, field, icon_button, kbd, pill, primary_button, section, switch,
-    value_text,
+    ListRow, RowState, chip, dialog, field, icon_button, kbd, pill, primary_button, section,
+    switch, value_text,
 };
 pub use colorbar::{Colorbar, colormap_bar, format_value};
 pub use overlay::{Corner, overlay, scale_bar, view_toolbar};

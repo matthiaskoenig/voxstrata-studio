@@ -1,0 +1,334 @@
+//! A store still being written, followed; and a `voxstrata serve` (a fake one on
+//! `127.0.0.1:0`): its stores and runs, a store opened from it and back, its token, an address
+//! that is no server.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use common::settle;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, SnapshotResults};
+use voxstrata_compute::serve::testing::{self, FakeServe};
+use voxstrata_compute::serve::{RunState, ServeMessage, StoreEntry, Url};
+use voxstrata_doc::present::NOT_WRITTEN;
+use voxstrata_io::testing::Result5Builder;
+use voxstrata_studio::server_view::Connection;
+use voxstrata_studio::{Dataset, StudioApp};
+
+fn builder() -> Result5Builder {
+    Result5Builder::new([16, 16, 8], 5.0, &[0.0, 1.0, 2.0]).field("glucose", "mM", |t, z, y, x| {
+        (t * 8 + x + y + z) as f32 / 10.0
+    })
+}
+
+fn store_of(b: &Result5Builder) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.zarr");
+    b.write(&path);
+    (dir, path)
+}
+
+fn harness_of(path: &Path, every: Duration) -> Harness<'static, StudioApp> {
+    let path = path.to_owned();
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| {
+            let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
+            StudioApp::new(cc, dataset)
+                .expect("the window")
+                .with_refresh_every(every)
+        })
+}
+
+fn server_harness(base: &Url) -> Harness<'static, StudioApp> {
+    let base = base.clone();
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| StudioApp::server(cc, base, None).expect("the window"))
+}
+
+/// Step until `done` (or fail after `seconds`).
+fn until(
+    h: &mut Harness<'static, StudioApp>,
+    seconds: u64,
+    what: &str,
+    done: impl Fn(&StudioApp) -> bool,
+) {
+    let start = Instant::now();
+    while !done(h.state()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(seconds),
+            "waited {seconds} s for {what}: {}",
+            h.state().unsettled()
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The nodes whose text starts with `prefix`.
+fn starting<'h>(
+    h: &'h Harness<'static, StudioApp>,
+    prefix: &'h str,
+) -> impl Iterator<Item = egui_kittest::Node<'h>> + 'h {
+    h.query_all_by(move |n| {
+        n.label().is_some_and(|l| l.starts_with(prefix))
+            || n.value().is_some_and(|v| v.starts_with(prefix))
+    })
+    .filter(|n| n.accesskit_node().role() != Role::TextRun)
+}
+
+/// Type `text` into the field `label`, replacing what it holds.
+fn type_into(h: &mut Harness<'static, StudioApp>, label: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, label).focus();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, label)
+        .type_text(text);
+    h.step();
+}
+
+/// A picture of the window, resting, into `results`.
+fn snapshot(h: &mut Harness<'static, StudioApp>, results: &mut SnapshotResults, name: &str) {
+    h.event(egui::Event::PointerGone);
+    settle(h);
+    if h.state().store_name().is_some() {
+        h.state_mut().clear_frame_times();
+    }
+    h.step();
+    results.add(h.try_snapshot(name));
+}
+
+/// A fake server on `port` (its pictures show the address), else on any (pictures not compared).
+fn fake_on(port: u16, stores: Vec<StoreEntry>, token: Option<&str>) -> (FakeServe, bool) {
+    match FakeServe::start_on(port, stores.clone(), token) {
+        Ok(fake) => (fake, true),
+        Err(e) => {
+            eprintln!("port {port} is taken ({e}): the picture is not compared");
+            (FakeServe::start(stores, token), false)
+        }
+    }
+}
+
+/// The pictures compared (not on a machine which renders them otherwise).
+fn compare_if(results: SnapshotResults, fixed: bool) {
+    if fixed {
+        compare(results);
+    } else {
+        let _ = results.into_inner();
+    }
+}
+
+/// The pictures compared (not on a machine which renders them otherwise).
+fn compare(results: SnapshotResults) {
+    if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
+        let _ = results.into_inner();
+    } else {
+        results.unwrap();
+    }
+}
+
+#[test]
+fn a_growing_store_is_followed_at_its_last_time() {
+    let (_dir, path) = store_of(&builder().written(2));
+    // (the window's clock: a test step is a quarter of a second)
+    let mut h = harness_of(&path, Duration::from_secs(1));
+    settle(&mut h);
+    // a store still being written opens at its last time written
+    assert_eq!(h.state().time(), 1);
+    assert!(!h.state().notes().iter().any(|n| n == NOT_WRITTEN));
+    // the run writes its next time: the view at the last time follows it, its bricks read
+    builder().write(&path);
+    until(&mut h, 20, "the next time", |a| a.time() == 2);
+    settle(&mut h);
+    assert!(
+        !h.state().notes().iter().any(|n| n == NOT_WRITTEN),
+        "{:?}",
+        h.state().notes()
+    );
+    assert!(h.state().refresh_failed().is_none());
+}
+
+#[test]
+fn a_view_before_the_last_time_stays_where_it_is() {
+    let (_dir, path) = store_of(&builder().written(2));
+    let mut h = harness_of(&path, Duration::from_secs(60));
+    settle(&mut h);
+    h.state_mut().set_time(0);
+    settle(&mut h);
+    builder().write(&path);
+    h.state_mut().refresh();
+    until(&mut h, 20, "the refresh", |a| a.settled());
+    settle(&mut h);
+    assert_eq!(h.state().time(), 0);
+}
+
+#[test]
+fn a_failed_refresh_shows_over_the_canvas() {
+    let b = builder().written(1);
+    let (_dir, path) = store_of(&b);
+    let mut h = harness_of(&path, Duration::from_secs(60));
+    settle(&mut h);
+    assert_eq!(starting(&h, voxstrata_studio::refresh::FAILED).count(), 0);
+    // the store's root damaged while it is written
+    std::fs::write(path.join("zarr.json"), "{").unwrap();
+    h.state_mut().refresh();
+    until(&mut h, 20, "the failure", |a| a.refresh_failed().is_some());
+    let mut results = SnapshotResults::new();
+    snapshot(&mut h, &mut results, "studio_refresh_failed");
+    assert_eq!(starting(&h, voxstrata_studio::refresh::FAILED).count(), 1);
+    // mended: Retry reads it, and the failure goes
+    builder().write(&path);
+    h.get_by_role_and_label(Role::Button, "Retry").click();
+    until(&mut h, 20, "the store read", |a| {
+        a.refresh_failed().is_none()
+    });
+    settle(&mut h);
+    assert_eq!(starting(&h, voxstrata_studio::refresh::FAILED).count(), 0);
+    compare(results);
+}
+
+#[test]
+fn the_server_lists_its_stores_and_opens_one() {
+    let root = tempfile::tempdir().unwrap();
+    builder().write(&root.path().join("runs/a/result.zarr"));
+    let (fake, fixed) = fake_on(47_811, vec![testing::store("runs/a", 3, 3)], None);
+    let fake = fake.with_files(root.path());
+    let mut h = server_harness(fake.base());
+    settle(&mut h);
+    assert!(h.state().showing_server());
+    assert_eq!(
+        h.state().server_view().map(|v| v.connection().clone()),
+        Some(Connection::Open)
+    );
+    // another store appears while the list shows
+    fake.event(&ServeMessage::Store(testing::store("runs/b", 1, 3)));
+    until(&mut h, 10, "the store from the events", |a| {
+        a.server_view().is_some_and(|v| v.stores().len() == 2)
+    });
+    let mut results = SnapshotResults::new();
+    snapshot(&mut h, &mut results, "studio_server");
+    // its name opens it, over the network
+    h.get_by_role_and_label(Role::Link, "runs/a").click();
+    until(&mut h, 30, "the store open", |a| !a.showing_server());
+    settle(&mut h);
+    assert_eq!(h.state().store_name(), Some("a"));
+    assert!(fake.file_requests() > 0);
+    // Back returns to the list, and back again to the store
+    let label = format!(
+        "Back to the server {}",
+        h.state().server_view().unwrap().label()
+    );
+    h.get_by_role_and_label(Role::Button, &label).click();
+    settle(&mut h);
+    assert!(h.state().showing_server());
+    h.get_by_role_and_label(Role::Button, "Back to the store")
+        .click();
+    settle(&mut h);
+    assert!(!h.state().showing_server());
+    compare_if(results, fixed);
+}
+
+#[test]
+fn a_server_needing_a_token_asks_for_it_once() {
+    let (fake, fixed) = fake_on(47_812, vec![testing::store("runs/a", 3, 3)], Some("s3cret"));
+    let mut h = server_harness(fake.base());
+    settle(&mut h);
+    assert!(h.state().server_view().unwrap().asks_token());
+    let label = h.state().server_view().unwrap().label().to_owned();
+    assert_eq!(
+        starting(&h, &format!("The server at {label} asks")).count(),
+        1
+    );
+    let mut results = SnapshotResults::new();
+    snapshot(&mut h, &mut results, "studio_token");
+    // a wrong token: asked again, saying so
+    type_into(&mut h, "Token", "nope");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert!(h.state().server_view().unwrap().asks_token());
+    assert_eq!(starting(&h, voxstrata_studio::token::REFUSED).count(), 1);
+    // the right one: the stores come, and nothing asks again
+    type_into(&mut h, "Token", "s3cret");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    let view = h.state().server_view().unwrap();
+    assert!(!view.asks_token());
+    assert_eq!(view.connection(), &Connection::Open);
+    assert_eq!(view.stores().len(), 1);
+    assert_eq!(view.token().as_deref(), Some("s3cret"));
+    compare_if(results, fixed);
+}
+
+#[test]
+fn an_address_that_is_no_server_says_so_once() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let base = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let mut h = server_harness(&base);
+    settle(&mut h);
+    let said = format!(
+        "Nothing at 127.0.0.1:{port} {}.",
+        voxstrata_studio::server_view::NO_SERVER
+    );
+    assert_eq!(starting(&h, &said).count(), 1);
+    // the form to open another address
+    h.get_by_role_and_label(Role::TextInput, "Address");
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(starting(&h, &said).count(), 1, "said once");
+}
+
+#[test]
+fn a_run_starts_from_the_form_and_stop_says_so() {
+    let (fake, fixed) = fake_on(47_813, Vec::new(), None);
+    let mut h = server_harness(fake.base());
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "New run").click();
+    settle(&mut h);
+    type_into(&mut h, "Study", "nope.json");
+    type_into(&mut h, "Output", "out");
+    let mut results = SnapshotResults::new();
+    snapshot(&mut h, &mut results, "studio_new_run");
+    // Enter starts; the server's refusal shows under the form
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert_eq!(starting(&h, "no study nope.json").count(), 1);
+    // a study the server has: the run starts, the form closes, the run is listed
+    type_into(&mut h, "Study", "study.json");
+    h.get_by_role_and_label(Role::Button, "Start").click();
+    settle(&mut h);
+    let runs = h.state().server_view().unwrap().runs().to_vec();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, RunState::Running);
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::TextInput, "Study")
+            .count(),
+        0,
+        "the form closed"
+    );
+    // Stop says the run was stopped
+    h.get_by_role_and_label(Role::Button, "Stop r1").click();
+    until(&mut h, 10, "the run stopped", |a| {
+        a.server_view().unwrap().runs()[0].state == RunState::Stopped
+    });
+    h.step();
+    assert_eq!(starting(&h, "The run r1 was stopped.").count(), 1);
+    assert_eq!(
+        h.state().server_view().unwrap().runs()[0].state,
+        RunState::Stopped
+    );
+    compare_if(results, fixed);
+}

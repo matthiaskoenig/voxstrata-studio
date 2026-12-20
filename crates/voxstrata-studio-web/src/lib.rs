@@ -2,8 +2,9 @@
 //! `voxstrata serve` (or any server that answers `Range` requests).
 //!
 //! The page's URL says what to open: `?store=<url of the store>&field=<name>&time=<index>`, the
-//! token of `voxstrata serve` in the fragment (`#token=<token>`, never sent to a server). Without
-//! a store it shows the synthetic field.
+//! token of `voxstrata serve` in the fragment (`#token=<token>`, never sent to a server). A
+//! `store` that is the address of the server itself (`?store=http://host:port/`) lists its stores
+//! and runs. Without a store it shows the synthetic field.
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -28,18 +29,33 @@ mod web {
         }
     }
 
-    async fn dataset(
+    /// What the page opens.
+    enum Opening {
+        /// A store, or the synthetic field.
+        Dataset(Dataset),
+        /// A server, its stores and runs.
+        Server(voxstrata_studio::Url),
+    }
+
+    async fn opening(
         params: &web_sys::UrlSearchParams,
         token: Option<String>,
-    ) -> Result<Dataset, String> {
+    ) -> Result<Opening, String> {
         match params.get("store") {
-            Some(url) => Dataset::open_url(&url, token, params.get("field")).await,
+            Some(url) if !voxstrata_studio::server_view::is_store_url(&url) => {
+                voxstrata_studio::Url::parse(&url)
+                    .map(Opening::Server)
+                    .map_err(|e| format!("{url}: {e}"))
+            }
+            Some(url) => Dataset::open_url(&url, token, params.get("field"))
+                .await
+                .map(Opening::Dataset),
             None => {
                 let edge = params
                     .get("synthetic")
                     .and_then(|e| e.parse().ok())
                     .unwrap_or(256);
-                Ok(Dataset::synthetic(edge, 3, 16))
+                Ok(Opening::Dataset(Dataset::synthetic(edge, 3, 16)))
             }
         }
     }
@@ -78,7 +94,7 @@ mod web {
                 .replace_state_with_url(&JsValue::NULL, "", Some(&path))?;
         }
         let time: usize = params.get("time").and_then(|t| t.parse().ok()).unwrap_or(0);
-        let dataset = match dataset(&params, token).await {
+        let opened = match opening(&params, token.clone()).await {
             Ok(d) => d,
             Err(e) => {
                 show_error(&format!("The store could not be opened: {e}"));
@@ -101,7 +117,11 @@ mod web {
                 canvas,
                 options,
                 Box::new(move |cc| {
-                    let app = StudioApp::new(cc, dataset)?;
+                    let app = match opened {
+                        Opening::Dataset(dataset) => StudioApp::new(cc, dataset)?,
+                        // the token is the tab's: in its memory, never on disk
+                        Opening::Server(url) => StudioApp::server(cc, url, token)?,
+                    };
                     Ok(Box::new(app.with_time(time)))
                 }),
             )

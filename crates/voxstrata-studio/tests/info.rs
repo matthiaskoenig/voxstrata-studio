@@ -202,7 +202,7 @@ fn totals_grow_with_a_growing_run() {
         })
         .collect();
     let (_dir, path) = store_of(&builder(early).written(1));
-    let mut store = Arc::new(
+    let store = Arc::new(
         pollster::block_on(ResultStore::open(Arc::new(FsStore::new(&path)))).expect("the store"),
     );
     let mut view = TotalsView::default();
@@ -221,10 +221,7 @@ fn totals_grow_with_a_growing_run() {
     assert_eq!(view.reached(), Some(0.0));
     // the run goes on: its next times and totals written
     builder(glucose_totals()).write(&path);
-    assert!(
-        pollster::block_on(Arc::get_mut(&mut store).expect("the one store").refresh())
-            .expect("refreshed")
-    );
+    assert!(pollster::block_on(store.refresh()).expect("refreshed"));
     read(&mut view, &store, &mut ui);
     assert_eq!(view.reached(), Some(2.0));
     assert!(view.error().is_none());

@@ -147,7 +147,7 @@ fn a_time_not_written_reads_as_missing_not_as_nan() {
 fn refresh_sees_new_times() {
     let dir = tempfile::tempdir().unwrap();
     builder().written(2).write(dir.path());
-    let mut store = open(dir.path());
+    let store = open(dir.path());
     let field = pollster::block_on(store.field("glucose")).unwrap();
     assert!(!pollster::block_on(store.refresh()).unwrap(), "nothing new");
     builder().written(3).write(dir.path());
@@ -180,7 +180,7 @@ fn refresh_forgets_missing_chunks_and_changed_shard_indices() {
         .field("glucose", "mM", partial)
         .written(2)
         .write(dir.path());
-    let mut store = open_plain(dir.path());
+    let store = open_plain(dir.path());
     let field = pollster::block_on(store.field("glucose")).unwrap();
     let key = |time| BrickKey {
         time,

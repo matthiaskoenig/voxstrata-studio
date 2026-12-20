@@ -15,7 +15,7 @@ mod zarr;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use contracts::{
     ContractError, ImageKind, PRE_VOXSTRATA_REFUSED, RESULT_VOXEL_CONTRACT, VoxelResultMeta,
@@ -42,8 +42,10 @@ const OLD_KEY: &str = "slidesim";
 /// totals are read on demand.
 pub struct ResultStore {
     store: Arc<dyn Store>,
-    meta: VoxelResultMeta,
-    provenance: Option<Value>,
+    /// The root attributes as last read.
+    meta: RwLock<VoxelResultMeta>,
+    /// The record as last read (it gains the runtimes when the run ends).
+    provenance: RwLock<Option<Value>>,
     images: Vec<ImageInfo>,
     /// Per image: its group and the paths of its levels.
     groups: HashMap<String, (String, Option<Vec<String>>)>,
@@ -147,8 +149,8 @@ impl ResultStore {
         let written = Arc::new(AtomicU32::new(written(s, &meta, &groups).await?));
         let vessels = Vessels::open(store.clone(), written.clone()).await?;
         Ok(ResultStore {
-            meta,
-            provenance,
+            meta: RwLock::new(meta),
+            provenance: RwLock::new(provenance),
             images,
             groups,
             vessels,
@@ -159,15 +161,20 @@ impl ResultStore {
         })
     }
 
-    /// The root attributes.
-    pub fn meta(&self) -> &VoxelResultMeta {
-        &self.meta
+    /// The root attributes, as last read.
+    pub fn meta(&self) -> VoxelResultMeta {
+        self.meta.read().expect("the root attributes").clone()
+    }
+
+    /// The output times there are (written or not).
+    pub fn times(&self) -> u32 {
+        self.meta.read().expect("the root attributes").times.len() as u32
     }
 
     /// The record of the run as written (`None`: the store keeps none), each section read on
     /// its own so a damaged one leaves the others.
-    pub fn provenance_json(&self) -> Option<&Value> {
-        self.provenance.as_ref()
+    pub fn provenance_json(&self) -> Option<Value> {
+        self.provenance.read().expect("the record").clone()
     }
 
     /// The images: the fields, then the properties, then the tags.
@@ -188,7 +195,8 @@ impl ResultStore {
         ) else {
             return Err(IoError::Contract(format!("the store has no image {name}")));
         };
-        let g = &self.meta.grid;
+        let meta = self.meta.read().expect("the root attributes");
+        let g = &meta.grid;
         let spec = ImageSpec {
             name: name.to_owned(),
             group: group.clone(),
@@ -196,7 +204,7 @@ impl ResultStore {
             dims: g.dims.map(|d| d as u32),
             origin: Vec3::from(g.min_um.map(|v| v as f32)),
             voxel_size: g.voxel_um as f32,
-            time_values: self.meta.times.clone(),
+            time_values: meta.times.clone(),
             units: info.units.clone(),
             levels: levels.clone(),
             written: self.written.clone(),
@@ -247,12 +255,21 @@ impl ResultStore {
 
     /// Read the root attributes again: the output times written since (true when there are
     /// more), seen by the images already open too, whose caches forget what was missing.
-    pub async fn refresh(&mut self) -> Result<bool, IoError> {
+    pub async fn refresh(&self) -> Result<bool, IoError> {
         let (meta, provenance) = read_meta(self.store.as_ref()).await?;
+        {
+            let now = self.meta.read().expect("the root attributes");
+            if meta.times != now.times || meta.grid != now.grid {
+                return Err(IoError::Contract(
+                    "the store was made again with other times or another grid: open it again"
+                        .to_owned(),
+                ));
+            }
+        }
         let written = written(self.store.as_ref(), &meta, &self.groups).await?;
         let before = self.written.swap(written, Ordering::AcqRel);
-        self.meta = meta;
-        self.provenance = provenance;
+        *self.meta.write().expect("the root attributes") = meta;
+        *self.provenance.write().expect("the record") = provenance;
         for field in self
             .opened
             .lock()
