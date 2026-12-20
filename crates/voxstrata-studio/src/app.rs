@@ -637,11 +637,7 @@ impl StudioApp {
         let mut doc = self.st().doc.clone();
         doc.shared.time = self.st().times.get(self.st().time).copied();
         (0..doc.panels.len())
-            .map(|i| {
-                self.st()
-                    .source_of(i)
-                    .map_or(0, |s| Presenter::time_index(&doc, s.as_ref()))
-            })
+            .map(|i| self.st().presenter.panel_time(&doc, i))
             .collect()
     }
 
@@ -1564,15 +1560,6 @@ impl Studio {
             self.views.push(view);
         }
         self.selected = self.selected.min(n - 1);
-    }
-
-    /// The source of panel `index`'s variable.
-    fn source_of(&self, index: usize) -> Option<Arc<dyn BrickSource>> {
-        self.doc
-            .panels
-            .get(index)
-            .and_then(|p| self.presenter.source(&p.variable))
-            .cloned()
     }
 
     /// Ask for the iso-surfaces the panels want and upload those built; forget the oldest
@@ -2534,10 +2521,11 @@ impl Studio {
         field(ui, "", |ui| {
             voxstrata_ui::widgets::colormap_bar(ui, 10.0, &sample)
         });
-        let source = self.source_of(i);
-        let units = source.as_ref().map(|s| s.units()).unwrap_or_default();
-        let source_range = source.as_ref().map_or([0.0, 1.0], |s| s.value_range());
-        let span = (source_range[1] - source_range[0]).abs().max(1e-6);
+        let (units, full) = self
+            .presenter
+            .values_of(&self.doc, i)
+            .unwrap_or_else(|| (String::new(), [0.0, 1.0]));
+        let span = ((full[1] - full[0]).abs() as f32).max(1e-6);
         field(ui, "Range", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = ((ui.available_width() - 40.0) / 2.0).max(40.0);

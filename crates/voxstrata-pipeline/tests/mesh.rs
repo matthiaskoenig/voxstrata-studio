@@ -71,6 +71,10 @@ fn same(a: &MeshShape, b: &MeshShape) {
     assert_eq!(ga.boundary, gb.boundary);
     assert_eq!(ga.edges, gb.edges);
     assert_eq!(a.edge, b.edge);
+    assert_eq!(a.weight.len(), b.weight.len());
+    for (w, v) in a.weight.iter().zip(&b.weight) {
+        assert!((w - v).abs() <= 1e-5, "weights {w} {v}");
+    }
     assert_eq!(ga.positions.len(), gb.positions.len());
     for (p, q) in ga.positions.iter().zip(&gb.positions) {
         for k in 0..3 {
@@ -133,10 +137,24 @@ fn a_cut_of_a_wall_outlines_it_and_its_edges_are_the_cells_sides() {
     edges.sort_unstable();
     edges.dedup();
     assert_eq!(edges.len(), g.edges.len());
-    let quads = g.cell_of.windows(2).filter(|w| w[0] == w[1]).count();
-    let sides = 3 * g.triangles.len();
-    assert!(
-        g.edges.len() < sides - quads,
-        "the diagonals of the quads are left out"
-    );
+    let side = |a: u32, b: u32| if a < b { [a, b] } else { [b, a] };
+    let sides = |t: &[u32; 3]| [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+    let mut diagonals = 0;
+    for (t, tri) in g.triangles.iter().enumerate() {
+        for s in sides(tri) {
+            // a side shared with another triangle of the same cell is a diagonal: no edge; any
+            // other side is a side of the cell's cut: an edge
+            let diagonal = g.triangles.iter().enumerate().any(|(u, other)| {
+                u != t && g.cell_of[u] == g.cell_of[t] && sides(other).contains(&s)
+            });
+            diagonals += usize::from(diagonal);
+            assert_eq!(
+                edges.binary_search(&s).is_ok(),
+                !diagonal,
+                "side {s:?} of triangle {t} (cell {})",
+                g.cell_of[t]
+            );
+        }
+    }
+    assert!(diagonals > 0, "the cut has quads");
 }

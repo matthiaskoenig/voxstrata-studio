@@ -24,7 +24,7 @@ mod voxels;
 
 pub use mesh::{
     FIRST_MESH_ISO, GeometryKey, MeshJob, MeshMade, MeshPieces, MeshUpdate, MeshWant, fem_refusal,
-    make, mesh_images, time_of,
+    make, mesh_images,
 };
 
 use crate::flow::Flow;
@@ -431,10 +431,7 @@ impl Presenter {
             Some((_, three_d)) => !three_d,
             None => source.is_none_or(|s| s.grid().dims[2] <= 1),
         };
-        let range = match self.mesh_range(doc, panel) {
-            Some(range) => range,
-            None => source.map_or([0.0, 1.0], |s| s.value_range().map(f64::from)),
-        };
+        let range = self.values_of(doc, panel).map_or([0.0, 1.0], |(_, r)| r);
         let images = &self.flow.images;
         let mut reasons = Vec::new();
         if images.velocity.is_none() {
@@ -610,15 +607,35 @@ impl Presenter {
 
     /// The output time index of the document's time in `source` (the nearest; none: the first).
     pub fn time_index(doc: &Document, source: &dyn BrickSource) -> u32 {
-        let Some(t) = doc.shared.time else {
+        nearest_time(doc, &source.time_values())
+    }
+
+    /// The output time panel `panel` of `doc` shows (index): the nearest to the document's of
+    /// its variable's (0 for one fixed over the run, or none).
+    pub fn panel_time(&self, doc: &Document, panel: usize) -> u32 {
+        let Some(p) = doc.panels.get(panel) else {
             return 0;
         };
-        source
-            .time_values()
-            .iter()
-            .enumerate()
-            .min_by(|a, b| (a.1 - t).abs().total_cmp(&(b.1 - t).abs()))
-            .map_or(0, |(i, _)| i as u32)
+        if let Some(var) = self.mesh_var(&p.variable) {
+            return match &self.mesh {
+                Some(m) if var.timed() => nearest_time(doc, &m.source.times()),
+                _ => 0,
+            };
+        }
+        self.sources
+            .get(&p.variable)
+            .map_or(0, |s| Presenter::time_index(doc, s.as_ref()))
+    }
+
+    /// The units of the variable of panel `panel` of `doc` (empty: none said) and the values
+    /// it takes over the run, whether of voxels or of a mesh.
+    pub fn values_of(&self, doc: &Document, panel: usize) -> Option<(String, [f64; 2])> {
+        let variable = &doc.panels.get(panel)?.variable;
+        if let Some(var) = self.mesh_var(variable) {
+            return Some((var.units.clone(), self.mesh_range(doc, panel)?));
+        }
+        let source = self.sources.get(variable)?;
+        Some((source.units(), source.value_range().map(f64::from)))
     }
 
     /// The box of the document's store, um, and whether it is 3D: a mesh of tetrahedra, or a
@@ -723,6 +740,18 @@ impl Presenter {
         requests.sort_by_key(|r| std::cmp::Reverse(r.key.level));
         (scene, requests, notes)
     }
+}
+
+/// The output time among `times` nearest to the document's (none: the first).
+pub fn nearest_time(doc: &Document, times: &[f64]) -> u32 {
+    let Some(t) = doc.shared.time else {
+        return 0;
+    };
+    times
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - t).abs().total_cmp(&(b.1 - t).abs()))
+        .map_or(0, |(i, _)| i as u32)
 }
 
 /// A sentence of `text`: capitalized, ending in a full stop (voxstrata-viewer's

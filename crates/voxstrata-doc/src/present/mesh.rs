@@ -24,7 +24,7 @@ use voxstrata_render::{
     LineColour, LinesLayer, MeshId, MeshLayer, Scale, Segment, TriMesh,
 };
 
-use super::{NOT_WRITTEN, PanelNote, Presenter, ViewPort, iso_values, legend_colour};
+use super::{NOT_WRITTEN, PanelNote, Presenter, ViewPort, iso_values, legend_colour, nearest_time};
 use crate::format::{distinct_digits, format_quantity, format_time, time_unit};
 use crate::{Axis, Document, Iso, Mode3d, RangeMode, Side, ViewKind};
 
@@ -374,7 +374,12 @@ type MadeOnShape = ((GeometryKey, String, u32), Arc<[f32]>);
 
 /// An iso-surface made, as another presenter takes it: by variable, time and level, its
 /// triangles (none: no surface there), whether complete and the span of the values.
-type SharedIso = ((String, u32, u32), Option<Arc<TriMesh>>, bool, Option<[f32; 2]>);
+type SharedIso = (
+    (String, u32, u32),
+    Option<Arc<TriMesh>>,
+    bool,
+    Option<[f32; 2]>,
+);
 
 /// What a presenter made of its mesh (cuts, values, iso-surfaces), shared: another presenter
 /// of the same store starts from it ([`Presenter::mesh_pieces`], [`Presenter::seed_mesh`]).
@@ -728,18 +733,6 @@ fn time_said(times: &[f64], time: u32) -> String {
     format_time(t, time_unit(times))
 }
 
-/// The output time of the document's time among `times` (the nearest; none: the first).
-pub fn time_of(doc: &Document, times: &[f64]) -> u32 {
-    let Some(t) = doc.shared.time else {
-        return 0;
-    };
-    times
-        .iter()
-        .enumerate()
-        .min_by(|a, b| (a.1 - t).abs().total_cmp(&(b.1 - t).abs()))
-        .map_or(0, |(i, _)| i as u32)
-}
-
 /// The colour range's statistics of variable `var` of `source` at `time`.
 fn mesh_stats(source: &dyn MeshSource, var: &MeshVar, time: u32) -> RangeStats {
     let key = var.key();
@@ -1002,7 +995,7 @@ impl Presenter {
         let m = self.mesh.as_ref()?;
         let p = doc.panels.get(panel)?;
         let var = self.mesh_var(&p.variable)?;
-        let time = time_of(doc, &m.source.times());
+        let time = nearest_time(doc, &m.source.times());
         let stats = mesh_stats(m.source.as_ref(), var, time);
         Some(resolve(&p.settings.range, p.settings.log, &stats).scale)
     }
@@ -1032,7 +1025,11 @@ impl Presenter {
         let framing = self.view2d(doc, view).expect("a mesh");
         let m = self.mesh.as_mut().expect("a mesh");
         let times = m.source.times();
-        let time = if var.timed() { time_of(doc, &times) } else { 0 };
+        let time = if var.timed() {
+            nearest_time(doc, &times)
+        } else {
+            0
+        };
         let say = |text: String| PanelNote {
             panel: view.panel,
             text,

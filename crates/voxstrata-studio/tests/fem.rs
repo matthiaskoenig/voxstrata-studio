@@ -507,3 +507,51 @@ fn a_mesh_is_exported_off_the_window_thread_from_the_pieces_it_made() {
     let corner = *picture.get_pixel(0, 0);
     assert!(picture.pixels().filter(|p| **p != corner).count() > 1000);
 }
+
+#[test]
+fn the_inspector_gives_a_mesh_variable_its_units_and_range() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("flow.zarr");
+    // the pressure from 0 to 4000 Pa along x
+    Result4Builder::cubes([4, 4, 4], 10.0, &[0.0, 60.0])
+        .field("glucose", |_, _| 1.0)
+        .flow(|p| 100.0 * p[0], |_| [0.0; 3])
+        .write(&path);
+    let mut h = window(Dataset::open(&path, Some("glucose")).expect("the store"));
+    h.state_mut().document_mut().panels[0].variable = "pressure".into();
+    settle(&mut h);
+    assert!(
+        h.query_by_label("Pa").is_some(),
+        "the unit line under Range"
+    );
+    // a drag of 40 points moves the end of the range by a tenth of the range's span a hundred
+    let to = h.get_by_label("Range to").rect();
+    let from = egui::pos2(to.center().x as f32, to.center().y as f32);
+    h.hover_at(from);
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    for dx in 1..=40 {
+        h.hover_at(from + egui::vec2(dx as f32, 0.0));
+        h.step();
+    }
+    let at = from + egui::vec2(40.0, 0.0);
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    settle(&mut h);
+    let range = h.state_mut().document_mut().panels[0].settings.range;
+    let RangeMode::Fixed { lo, hi } = range else {
+        panic!("a fixed range: {range:?}");
+    };
+    assert_eq!(lo, 0.0);
+    assert!((hi - 4400.0).abs() < 50.0, "dragged to {hi}");
+}
