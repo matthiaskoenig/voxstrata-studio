@@ -867,6 +867,106 @@ fn a_diagonal_wall_seen_along_itself_is_drawn_in_its_voxels_only() {
     }
 }
 
+/// Looking at `target` along `towards` (up z), `height` world units high, from far outside.
+fn along(towards: Vec3, target: Vec3, height: f32) -> Camera {
+    Camera {
+        eye: target - towards.normalize() * 300.0,
+        target,
+        up: Vec3::Z,
+        projection: voxstrata_render::Projection::Orthographic {
+            height,
+            near: 1.0,
+            far: 1000.0,
+        },
+    }
+}
+
+#[test]
+fn a_sheet_whose_voxels_meet_three_at_a_corner_draws_without_gaps() {
+    // The sheet x + y + z = 48, one voxel thick, missing values on both sides: its voxels touch
+    // along edges and meet three at a corner. Looked at along (1, 1, 1) a ray through such a
+    // corner passes between three voxels; the sheet is drawn opaque there as everywhere, from
+    // that side and askew, at every step.
+    let gpu = common::gpu();
+    let mut r = with_valid(&gpu, [32, 32, 32], |[i, j, k]| i + j + k == 48);
+    let views = [
+        ("along (1, 1, 1)", Vec3::new(-1.0, -1.0, -1.0)),
+        (
+            "down z",
+            Vec3::new(0.0, 0.0, -1.0) + Vec3::new(1e-4, 0.0, 0.0),
+        ),
+        ("along (2, 1, 1)", Vec3::new(-2.0, -1.0, -1.0)),
+        ("along (3, 2, 1)", Vec3::new(-3.0, -2.0, -1.0)),
+    ];
+    for (name, towards) in views {
+        for step in STEPS {
+            let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
+            layer.step = step;
+            let mut scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+            // sixteen pixels a voxel, the middle 10 voxels of the sheet
+            scene.views[0].camera = along(towards, Vec3::splat(16.0), 10.0);
+            let img = pollster::block_on(r.capture(&gpu, &scene, 1, (160, 160)));
+            let dim = dimmed(&img, 0..160, 0..160);
+            assert!(
+                dim.is_empty(),
+                "{name}, at steps of {step} voxel {} pixels of the sheet dimmed: {:?}",
+                dim.len(),
+                &dim[..dim.len().min(8)]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sheet_whose_voxels_meet_at_corners_is_drawn_near_its_voxels_only() {
+    // The same sheet looked at along (1, -1, 0), within itself: its voxels are seen as rows of
+    // bars 1.41 by 1 voxel, each row half a bar on from the one above. Joining the voxels at
+    // their corners draws nothing further than a quarter voxel from them.
+    let gpu = common::gpu();
+    let mut r = with_valid(&gpu, [32, 32, 32], |[i, j, k]| i + j + k == 48);
+    let root = std::f32::consts::SQRT_2;
+    // how far (u along (1, 1, 0), z) is from the bar of the sheet's voxels of layer `k`
+    let from_bar = |u: f32, z: f32, k: f32| {
+        let (lo, hi) = ((48.0 - k) / root, (50.0 - k) / root);
+        let du = (lo - u).max(u - hi).max(0.0);
+        let dz = (k - z).max(z - (k + 1.0)).max(0.0);
+        du.hypot(dz)
+    };
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+        layer.step = step;
+        let mut scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        // sixteen pixels a voxel, 8 voxels around the middle of the grid
+        scene.views[0].camera = along(Vec3::new(-1.0, 1.0, 0.0), Vec3::splat(16.0), 8.0);
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let (mut bleeds, mut drawn) = (Vec::new(), 0);
+        for (px, py, p) in img.enumerate_pixels() {
+            let u = 32.0 / root + (px as f32 + 0.5 - 64.0) / 16.0;
+            let z = 16.0 + (64.0 - (py as f32 + 0.5)) / 16.0;
+            let shade = p.0[0].max(p.0[1]).max(p.0[2]);
+            let away = (0..32)
+                .map(|k| from_bar(u, z, k as f32))
+                .fold(f32::INFINITY, f32::min);
+            if away > 0.25 && shade > 8 {
+                bleeds.push((px, py, shade));
+            }
+            if away == 0.0 && shade > 64 {
+                drawn += 1;
+            }
+        }
+        assert!(
+            bleeds.is_empty(),
+            "at steps of {step} voxel {} pixels away from the sheet drawn: {:?}",
+            bleeds.len(),
+            &bleeds[..bleeds.len().min(8)]
+        );
+        assert!(
+            drawn > 1000,
+            "at steps of {step} voxel the sheet is drawn: {drawn}"
+        );
+    }
+}
+
 #[test]
 fn a_rim_grazed_in_front_of_a_diagonal_wall_does_not_dim_the_wall() {
     // A plate two voxels thick ending at y = 16, and behind it a diagonal wall one voxel thick

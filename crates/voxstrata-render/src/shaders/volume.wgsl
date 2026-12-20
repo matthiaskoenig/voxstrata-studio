@@ -183,7 +183,7 @@ fn brick_exit(p: vec3<f32>, rd: vec3<f32>, level: u32) -> f32 {
 struct Mixed {
     // the mix of the texels which have a value, weighed again
     value: f32,
-    // the trilinear weight those texels hold (0 to 1)
+    // the weight those texels hold (0 to 1): the trilinear one, and no less than a neck holds
     weight: f32,
     // how that weight rises along each axis, per texel
     slope: vec3<f32>,
@@ -227,7 +227,44 @@ fn has_value(v: vec4<f32>) -> vec4<f32> {
     return select(vec4<f32>(1.0), vec4<f32>(0.0), nan);
 }
 
-// The trilinear weight the texels with a value hold at atlas texel `texel`.
+// For the faces of a cell across z, y and x, the lower ones and the upper ones: the texels
+// with a value (`lo`, `hi`: 1 each) across one diagonal of the face less those across the
+// other, 2 or -2 at a neck, where just two across a diagonal have one.
+struct Faces {
+    lower: vec3<f32>,
+    upper: vec3<f32>,
+};
+
+fn faces_of(lo: vec4<f32>, hi: vec4<f32>) -> Faces {
+    return Faces(
+        vec3<f32>(lo.x + lo.w - lo.y - lo.z, lo.x + hi.y - lo.y - hi.x, lo.x + hi.z - lo.z - hi.x),
+        vec3<f32>(hi.x + hi.w - hi.y - hi.z, lo.z + hi.w - lo.w - hi.z, lo.y + hi.w - lo.w - hi.y),
+    );
+}
+
+// Whether a cell has a neck.
+fn has_neck(faces: Faces) -> bool {
+    return any(abs(faces.lower) > vec3<f32>(1.5)) || any(abs(faces.upper) > vec3<f32>(1.5));
+}
+
+// The weight the necks of a cell hold at `w` in it (0 to 1 along each axis). The two voxels of
+// a neck, which touch along an edge, are joined along the whole of it: in the half of the cell
+// on the side of the neck's face the weight is the one the two hold in that face, whatever the
+// texels of the face across hold. (The weight of all eight falls off towards a face across
+// with fewer values, and three voxels which meet at a corner, each touching the other two
+// along an edge, would leave a hole around it.)
+fn neck_weight(faces: Faces, w: vec3<f32>) -> f32 {
+    // per face across z, y and x: the weight the two texels across its first diagonal hold
+    let u = w.xxy;
+    let v = w.yzz;
+    let first = 1.0 - u - v + 2.0 * u * v;
+    let near = select(faces.upper, faces.lower, w.zyx < vec3<f32>(0.5));
+    let held = select(vec3<f32>(0.0), 0.5 + sign(near) * (first - 0.5), abs(near) > vec3<f32>(1.5));
+    return max(held.x, max(held.y, held.z));
+}
+
+// The weight the texels with a value hold at atlas texel `texel`: the trilinear one, and no
+// less than a neck holds there.
 fn weight_at(texel: vec3<f32>) -> f32 {
     let cell = cell_at(texel);
     let lo = has_value(cell.lo);
@@ -235,7 +272,12 @@ fn weight_at(texel: vec3<f32>) -> f32 {
     let w = fract(texel - 0.5);
     let h = mix(vec4<f32>(lo.xz, hi.xz), vec4<f32>(lo.yw, hi.yw), w.x);
     let hy = mix(h.xz, h.yw, w.y);
-    return mix(hy.x, hy.y, w.z);
+    var weight = mix(hy.x, hy.y, w.z);
+    let faces = faces_of(lo, hi);
+    if has_neck(faces) {
+        weight = max(weight, neck_weight(faces, w));
+    }
+    return weight;
 }
 
 // The field at atlas texel `texel` (texel units) by its eight texels themselves, those with no
@@ -261,18 +303,15 @@ fn mix_at(texel: vec3<f32>) -> Mixed {
     let hy = mix(h.xz, h.yw, w.y);
     let vy = mix(v.xz, v.yw, w.y);
     let dxy = mix(dx.xz, dx.yw, w.y);
-    out.weight = mix(hy.x, hy.y, w.z);
+    let weight = mix(hy.x, hy.y, w.z);
     out.slope = vec3<f32>(mix(dxy.x, dxy.y, w.z), mix(h.y - h.x, h.w - h.z, w.z), hy.y - hy.x);
-    out.value = mix(vy.x, vy.y, w.z) / max(out.weight, 1e-6);
-    // per face: the two across one diagonal less the two across the other, 2 at a neck
-    let faces = abs(vec4<f32>(
-        lo.x + lo.w - lo.y - lo.z,
-        hi.x + hi.w - hi.y - hi.z,
-        lo.x + hi.z - lo.z - hi.x,
-        lo.y + hi.w - lo.w - hi.y,
-    ));
-    let sides = abs(vec2<f32>(lo.x + hi.y - lo.y - hi.x, lo.z + hi.w - lo.w - hi.z));
-    out.neck = any(faces > vec4<f32>(1.5)) || any(sides > vec2<f32>(1.5));
+    out.value = mix(vy.x, vy.y, w.z) / max(weight, 1e-6);
+    let faces = faces_of(lo, hi);
+    out.neck = has_neck(faces);
+    out.weight = weight;
+    if out.neck {
+        out.weight = max(weight, neck_weight(faces, w));
+    }
     return out;
 }
 
@@ -306,32 +345,44 @@ fn clearance(here: Mixed, rd: vec3<f32>) -> f32 {
 
 // How much a ray along `rd` is covered by the field, 0 to 1, by the atlas texel `texel` where it
 // was the deepest inside the edge of missing values without being clear of it. The ray's
-// neighbour EDGE_FADE to the side where the field falls off is looked at, a voxel before and
-// behind the place (first where it would meet the same weight, were the edge flat there): where
+// neighbour EDGE_FADE to the side where the field falls off is looked at, three voxels before
+// and behind the place (first where it would meet the same weight, were the edge flat there): where
 // it is in the field too the ray is not at the rim of what is seen and is covered in full, as a
 // ray which crosses a wall one voxel thick is, askew or between two voxels of it which touch
 // along an edge. Where the neighbour misses, the ray grazes the rim and is covered as far as
 // the field reaches towards the neighbour, smooth inside the edge and never past it. (Once a
-// run of places in the field, and from the texel alone: looked at within the march, or with
-// more kept from it, every ray pays for it.)
+// ray, after its march, and from the texel alone: looked at within the march, or with more
+// kept from it, every ray pays for it.)
 fn rim_cover(texel: vec3<f32>, rd: vec3<f32>) -> f32 {
     let here = mix_at(texel);
     let along = dot(here.slope, rd);
     let off = here.slope - rd * along;
     let steep = max(length(off), 1e-6);
     // the texels of the place's brick, apron and all, which a place can be mixed from
-    let lo = floor(texel / BRICK) * BRICK + 0.5;
+    let brick = vec3<u32>(texel / BRICK);
+    let lo = vec3<f32>(brick) * BRICK + 0.5;
     let hi = lo + (BRICK - 1.0 - 1e-3);
     let beside = texel - EDGE_FADE * off / steep;
+    let slot = brick.x + u.atlas.x * (brick.y + u.atlas.y * brick.z);
+    let necks = guide_at(slot, clamp(beside, lo, hi) - (lo - 0.5)) == GUIDE_NECK;
     let level = clamp(EDGE_FADE * steep * along / max(along * along, 1e-6), -2.0, 2.0);
     var most = 0.0;
-    // then from beside the place a voxel behind it, and a voxel before it, NECK_STEP apart
-    for (var i = 0u; i < 18u; i = i + 1u) {
+    // then from beside the place a voxel behind it NECK_STEP apart and two more half a voxel
+    // apart (the next voxel of a stair seen from above lies there), and as far before it
+    for (var i = 0u; i < 26u; i = i + 1u) {
         var d = level;
-        if i > 9u {
-            d = -f32(i - 9u) * NECK_STEP;
+        if i > 21u {
+            d = -1.0 - f32(i - 21u) * 0.5;
+        } else if i > 13u {
+            d = -f32(i - 13u) * NECK_STEP;
+        } else if i > 9u {
+            d = 1.0 + f32(i - 9u) * 0.5;
         } else if i > 0u {
             d = f32(i - 1u) * NECK_STEP;
+        }
+        // (half a voxel apart throughout where no neck is near: nothing as thin is there)
+        if !necks && i > 0u && fract(abs(d) * 2.0) > 0.0 {
+            continue;
         }
         let weight = weight_at(clamp(beside + rd * d, lo, hi));
         if weight >= EDGE {
