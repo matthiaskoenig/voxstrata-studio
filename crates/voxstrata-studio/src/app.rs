@@ -7,7 +7,7 @@ use std::sync::{Arc, mpsc};
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
 use voxstrata_doc::present::{
-    IsoDrawn, IsoWant, PanelNote, Presenter, Sources, ViewPort, VolumeLook, scale_of,
+    IsoDrawn, IsoWant, PanelNote, Presenter, Sources, VesselTrees, ViewPort, VolumeLook, scale_of,
 };
 use voxstrata_doc::{
     Document, Iso, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView,
@@ -15,7 +15,9 @@ use voxstrata_doc::{
 use voxstrata_kernels::Kernels;
 use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
-use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Renderer, Scale, VolumeId, VolumeMode};
+use voxstrata_render::{
+    Colormap, Gpu, LayerKind, MeshId, Renderer, Scale, Tube, VolumeId, VolumeMode,
+};
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, TimelineAction,
     ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay, pill,
@@ -117,6 +119,13 @@ struct Studio {
     triangle_limit: u32,
     /// The probe, the pinned points and their time courses.
     points: Points,
+    /// The lumen concentrations each variable's tubes show, and the time they are of.
+    lumen: std::collections::HashMap<VolumeId, (u32, Vec<f32>)>,
+    /// The lumen reads running, by variable and time.
+    lumen_reads: crate::reads::Reads<(VolumeId, u32, Vec<f32>)>,
+    lumen_running: std::collections::HashSet<(VolumeId, u32)>,
+    /// The panels which drew tubes in the last frame.
+    tubes_drawn: usize,
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
@@ -228,6 +237,10 @@ impl StudioApp {
             iso_jobs,
             iso_meshes: Vec::new(),
             points: Points::default(),
+            lumen: Default::default(),
+            lumen_reads: Default::default(),
+            lumen_running: Default::default(),
+            tubes_drawn: 0,
             next_mesh: 1,
             triangle_limit,
             palette: CommandPalette::default(),
@@ -309,6 +322,7 @@ impl StudioApp {
             && !self.s.views.iter().any(ViewState::spinning)
             && !self.s.iso_jobs.busy()
             && !self.s.points.busy()
+            && self.s.lumen_reads.in_flight() == 0
     }
 
     /// What keeps the window from settling, for a test that waited too long.
@@ -416,6 +430,17 @@ impl StudioApp {
             .collect();
         s.reset_textures();
         s.fit_views();
+    }
+
+    /// The panels which drew vessel trees in the last frame.
+    pub fn tubes_drawn(&self) -> usize {
+        self.s.tubes_drawn
+    }
+
+    /// The lumen concentrations the tubes of the first panel's variable show.
+    pub fn tube_values(&self) -> Option<Vec<f32>> {
+        let id = self.s.vars.get(&self.s.doc.panels.first()?.variable)?;
+        self.s.lumen.get(id).map(|(_, v)| v.clone())
     }
 
     /// Show the light theme from the next frame.
@@ -570,6 +595,8 @@ impl Studio {
         self.presenter.set_triangle_limit(self.triangle_limit);
         for (_, id) in std::mem::take(&mut self.vars) {
             self.loader.remove_source(id);
+            self.renderer.remove_tubes(id);
+            self.lumen.remove(&id);
         }
         self.add_var(&field, source);
         for (_, mesh) in self.iso_meshes.drain(..) {
@@ -596,7 +623,82 @@ impl Studio {
         self.renderer.add_volume(&self.gpu, id, grid);
         self.loader.add_source(id, source.clone());
         self.presenter.insert_source(name, source, id);
+        self.add_tubes(id);
         self.vars.insert(name.to_owned(), id);
+    }
+
+    /// The store's vessel pieces as the tubes of volume `id` (their values arrive by time).
+    fn add_tubes(&mut self, id: VolumeId) {
+        let Some(v) = self.dataset.store.as_ref().and_then(|s| s.vessels()) else {
+            return;
+        };
+        let tubes: Vec<Tube> = (0..v.radius.len())
+            .map(|i| Tube {
+                a: glam::Vec3::from(v.start[i]),
+                b: glam::Vec3::from(v.end[i]),
+                radius: v.radius[i],
+                tree: v.tree[i],
+                value: f32::NAN,
+            })
+            .collect();
+        let not_drawn = self.renderer.add_tubes(&self.gpu, id, &tubes);
+        self.presenter.set_vessels(Some(VesselTrees {
+            trees: v.trees.clone(),
+            not_drawn,
+        }));
+    }
+
+    /// Read the lumen concentrations of the time shown for the variables whose 3D panels draw
+    /// the trees; give the tubes those that arrived.
+    fn update_lumen(&mut self) {
+        for (id, time, values) in self.lumen_reads.take() {
+            self.lumen_running.remove(&(id, time));
+            if self.vars.values().any(|&v| v == id) {
+                self.renderer.set_tube_values(&self.gpu, id, &values);
+                self.lumen.insert(id, (time, values));
+            }
+        }
+        let Some(store) = self.dataset.store.clone() else {
+            return;
+        };
+        if store.vessels().is_none() {
+            return;
+        }
+        let time = self.time as u32;
+        let wanted: Vec<(String, VolumeId)> = self
+            .doc
+            .panels
+            .iter()
+            .filter(|p| {
+                p.settings.view == PanelView::ThreeD
+                    && p.settings.vessel_style != voxstrata_doc::VesselStyle::Off
+            })
+            .filter_map(|p| {
+                self.vars
+                    .get(&p.variable)
+                    .map(|&id| (p.variable.clone(), id))
+            })
+            .collect();
+        for (name, id) in wanted {
+            let shown = self.lumen.get(&id).map(|(t, _)| *t);
+            let running = self.lumen_running.iter().any(|(v, _)| *v == id);
+            if shown == Some(time) || running {
+                continue;
+            }
+            self.lumen_running.insert((id, time));
+            let store = store.clone();
+            self.lumen_reads.spawn(async move {
+                let values = match store.vessels() {
+                    // a variable without lumen values (a property) draws its trees' colours
+                    Some(v) => v
+                        .lumen(&name, time)
+                        .await
+                        .unwrap_or_else(|_| vec![f32::NAN; v.radius.len()]),
+                    None => Vec::new(),
+                };
+                (id, time, values)
+            });
+        }
     }
 
     /// Open the variables the panels show and the window has not opened yet.
@@ -1595,6 +1697,18 @@ impl Studio {
             .on_hover_text("The opacity of the boundary over the iso-surfaces");
             ui.add_space(8.0);
         }
+        if let Some(trees) = self.presenter.vessels().map(|v| v.trees.clone())
+            && self
+                .doc
+                .panels
+                .get(i)
+                .is_some_and(|p| p.settings.view == PanelView::ThreeD)
+            && self.grid.dims[2] > 1
+        {
+            crate::vessels::show(ui, &mut self.doc.shared, &trees);
+            crate::vessels::panel(ui, &mut self.doc.panels[i].settings);
+            ui.add_space(8.0);
+        }
         section(ui, "Display");
         field(ui, "Bounds", |ui| {
             switch(ui, &mut self.bounds_visible, "Show bounds")
@@ -1755,6 +1869,13 @@ impl Studio {
             .bounds_visible
             .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
         let (mut scene, requests, notes) = self.presenter.frame(&self.doc, &[port]);
+        if scene
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, LayerKind::Tubes(_)))
+        {
+            self.tubes_drawn += 1;
+        }
         let id = Presenter::view_id(index);
         if !scene.views.iter().any(|v| v.id == id) {
             // the variable is not open (yet)
@@ -2126,6 +2247,7 @@ impl eframe::App for StudioApp {
             set_theme(&ctx, s.theme_kind);
         }
         s.renderer.collect_feedback(&s.gpu, false);
+        s.tubes_drawn = 0;
         s.receive(&ctx);
         s.play(&ctx);
         s.shortcuts(&ctx);
@@ -2189,6 +2311,7 @@ impl eframe::App for StudioApp {
             });
         let s = &mut self.s;
         s.update_iso(&ctx);
+        s.update_lumen();
         s.request(&ctx);
         s.toasts.show(&ctx);
 

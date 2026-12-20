@@ -16,6 +16,7 @@ mod pick;
 mod renderer;
 mod scene;
 mod slice;
+mod tubes;
 pub mod volume;
 
 pub use budgets::Budgets;
@@ -24,8 +25,8 @@ pub use context::{AdapterClass, Caps, Gpu, GpuError};
 pub use pick::{Hit, PickFuture};
 pub use renderer::{COLOR_FORMAT, RenderedView, Renderer};
 pub use scene::{
-    Axis, BoxLayer, Clip, Colormap, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MeshId,
-    MeshLayer, Plane, RenderScene, Scale, Side, SliceLayer, TriMesh, View, ViewId, VolumeId,
-    VolumeLayer, VolumeMode,
+    Axis, BoxLayer, Clip, Colormap, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind,
+    MAX_TREES, MeshId, MeshLayer, Plane, RenderScene, Scale, Side, SliceLayer, TriMesh, Tube,
+    TubeColour, TubeStyle, TubesId, TubesLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode,
 };
 pub use slice::plane_bricks;

@@ -10,17 +10,20 @@ use crate::style::text;
 use crate::tokens::with_alpha;
 use crate::{theme, weight};
 
-/// An upper-case section label in a panel ("SOURCES").
+/// An upper-case section label in a panel ("SOURCES"); a screen reader reads it as written
+/// ("Sources"), not letter by letter.
 pub fn section(ui: &mut Ui, label: &str) -> Response {
     let t = theme(ui.ctx());
     ui.add_space(6.0);
-    ui.label(
+    let response = ui.label(
         RichText::new(label.to_uppercase())
             .text_style(text::caption())
             .color(t.palette.muted)
             .extra_letter_spacing(0.8)
             .variation(b"wght", weight::SEMIBOLD),
-    )
+    );
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
+    response
 }
 
 /// How a list row is marked.

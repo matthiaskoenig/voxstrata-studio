@@ -18,6 +18,7 @@ pub mod probe;
 pub mod reads;
 pub mod settings_popover;
 pub mod slice_bar;
+pub mod vessels;
 mod views;
 #[cfg(target_arch = "wasm32")]
 mod web;

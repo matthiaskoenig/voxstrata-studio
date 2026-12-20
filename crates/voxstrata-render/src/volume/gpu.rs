@@ -894,7 +894,7 @@ fn key_of_page(grid: &VolumeGrid, time: u32, page: u32) -> Option<BrickKey> {
 }
 
 /// The colour maps as rows of a 256-wide sRGB texture, in the order of [`Colormap::ALL`].
-fn colormap_texture(gpu: &Gpu) -> wgpu::TextureView {
+pub(crate) fn colormap_texture(gpu: &Gpu) -> wgpu::TextureView {
     let mut texels = Vec::with_capacity(256 * Colormap::ALL.len() * 4);
     for map in Colormap::ALL {
         for c in map.table() {

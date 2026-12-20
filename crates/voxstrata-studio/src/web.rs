@@ -53,14 +53,7 @@ async fn open(
             });
         })
     };
-    Ok(Dataset::new(
-        &name,
-        "result/5",
-        fields,
-        &field,
-        source,
-        Some(opener),
-    ))
+    Ok(Dataset::new(&name, "result/5", fields, &field, source, Some(opener)).with_store(store))
 }
 
 /// Read every brick of `level` at time index `time` of field `field` of the store at `url`,

@@ -11,13 +11,15 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::range::{RangeStats, resolve};
 use voxstrata_render::volume::VolumeGrid;
 use voxstrata_render::{
-    BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MeshId,
-    MeshLayer, Projection, RenderScene, Scale, SliceLayer, View, ViewId, VolumeId, VolumeLayer,
-    VolumeMode, plane_bricks,
+    BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MAX_TREES,
+    MeshId, MeshLayer, Projection, RenderScene, Scale, SliceLayer, TubeColour, TubeStyle,
+    TubesLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode, plane_bricks,
 };
 
 use crate::format::{distinct_digits, format_count, format_quantity, format_time, time_unit};
-use crate::{Axis, Document, Iso, Mode3d, RangeMode, Side, View2d, ViewKind};
+use crate::{
+    Axis, Document, Iso, Mode3d, RangeMode, Side, VesselColour, VesselStyle, View2d, ViewKind,
+};
 use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
 /// The open sources of a document by variable name.
@@ -155,6 +157,62 @@ impl PanelCaps {
     }
 }
 
+/// The vessel trees of a store: their letters, and how many pieces are in trees past
+/// [`MAX_TREES`] (which are not drawn). The host uploads the pieces as the tubes of each
+/// variable's volume id ([`voxstrata_render::Renderer::add_tubes`]), their values the
+/// concentrations of that variable in the lumen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VesselTrees {
+    /// The letters of the trees (`A`, `P`, `V`, `B`).
+    pub trees: Vec<String>,
+    /// The pieces not drawn.
+    pub not_drawn: u32,
+}
+
+/// The colour of tree `letter` (sRGB), the `index`th of its store: the viewer's arterial red,
+/// portal violet, venous blue and biliary green, and for another tree one of a palette far from
+/// those.
+pub fn tree_colour(letter: &str, index: usize) -> [u8; 3] {
+    const PALETTE: [[u8; 3]; 8] = [
+        [255, 128, 40],
+        [64, 214, 196],
+        [255, 140, 200],
+        [170, 230, 60],
+        [200, 160, 110],
+        [170, 170, 170],
+        [140, 110, 255],
+        [0, 170, 120],
+    ];
+    match letter {
+        "A" => [230, 57, 70],
+        "P" => [190, 70, 230],
+        "V" => [60, 110, 250],
+        "B" => [126, 231, 135],
+        _ => PALETTE[index % PALETTE.len()],
+    }
+}
+
+/// The trees' colours, linear RGBA, as the tubes take them.
+fn tree_colours(trees: &[String]) -> Vec<[f32; 4]> {
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    trees
+        .iter()
+        .enumerate()
+        .take(usize::from(MAX_TREES))
+        .map(|(i, t)| {
+            let [r, g, b] = tree_colour(t, i);
+            [linear(r), linear(g), linear(b), 1.0]
+        })
+        .collect()
+}
+
 /// An iso-surface a panel draws: of its variable at the time shown, from the bricks of `lod`, at
 /// `value`.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +263,8 @@ pub struct Presenter {
     /// The iso-surfaces built, by variable, time, level and value.
     iso: HashMap<(String, u32, u8, u32), IsoDrawn>,
     triangle_limit: u32,
+    /// The store's vessel trees.
+    vessels: Option<VesselTrees>,
     /// What the views draw besides the data.
     pub look: Look,
 }
@@ -223,6 +283,7 @@ impl Presenter {
             slots: u32::MAX,
             iso: HashMap::new(),
             triangle_limit: u32::MAX,
+            vessels: None,
             look: Look::default(),
         }
     }
@@ -234,6 +295,16 @@ impl Presenter {
         self.ids.insert(name.to_owned(), id);
     }
 
+    /// The store's vessel trees (none: it has none).
+    pub fn set_vessels(&mut self, vessels: Option<VesselTrees>) {
+        self.vessels = vessels;
+    }
+
+    /// The store's vessel trees.
+    pub fn vessels(&self) -> Option<&VesselTrees> {
+        self.vessels.as_ref()
+    }
+
     /// What panel `panel` of `doc` can draw.
     pub fn caps(&self, doc: &Document, panel: usize) -> PanelCaps {
         let source = doc
@@ -242,10 +313,10 @@ impl Presenter {
             .and_then(|p| self.sources.get(&p.variable));
         let flat = source.is_none_or(|s| s.grid().dims[2] <= 1);
         let range = source.map_or([0.0, 1.0], |s| s.value_range().map(f64::from));
-        let mut reasons = vec![
-            (Setting::Flow, "This result has no perfusion."),
-            (Setting::Vessels, "This result has no vessel trees."),
-        ];
+        let mut reasons = vec![(Setting::Flow, "This result has no perfusion.")];
+        if self.vessels.is_none() {
+            reasons.push((Setting::Vessels, "This result has no vessel trees."));
+        }
         if flat {
             let why = "This store is one voxel thick: it has no 3D view.";
             reasons.extend([
@@ -262,7 +333,7 @@ impl Presenter {
             iso: !flat,
             volume: !flat,
             flow: false,
-            vessels: false,
+            vessels: self.vessels.is_some() && !flat,
             range,
             reasons,
         }
@@ -649,6 +720,55 @@ impl Presenter {
                                 "No iso-surface of {name} at {at}: its values {where_}."
                             )));
                         }
+                    }
+                }
+                if let Some(trees) = &self.vessels
+                    && settings.vessel_style != VesselStyle::Off
+                {
+                    let shown = |i: usize, t: &String| {
+                        doc.shared.trees.as_ref().is_none_or(|s| s.contains(t))
+                            && i < usize::from(MAX_TREES)
+                    };
+                    let visible_trees = trees
+                        .trees
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, t)| shown(*i, t))
+                        .fold(0u32, |m, (i, _)| m | 1 << i);
+                    let colours = tree_colours(&trees.trees);
+                    layers.push(Layer {
+                        id: first_layer + 2,
+                        visible: true,
+                        kind: LayerKind::Tubes(TubesLayer {
+                            tubes: volume,
+                            style: match settings.vessel_style {
+                                VesselStyle::Lines => TubeStyle::Lines,
+                                _ => TubeStyle::Tubes,
+                            },
+                            colour: match settings.vessel_colour {
+                                VesselColour::Tree => TubeColour::Tree(colours),
+                                VesselColour::Lumen => TubeColour::Value {
+                                    scale,
+                                    colormap: settings.colormap.into(),
+                                    trees: colours,
+                                },
+                            },
+                            opacity: doc.shared.vessel_opacity.clamp(0.0, 1.0),
+                            visible_trees,
+                            clip,
+                            bounds: if doc.shared.whole_trees {
+                                (Vec3::splat(-f32::MAX), Vec3::splat(f32::MAX))
+                            } else {
+                                grid.bounds()
+                            },
+                        }),
+                    });
+                    if trees.not_drawn > 0 {
+                        notes.push(say(format!(
+                            "{} vessel pieces of trees past the {}nd are not drawn.",
+                            format_count(u64::from(trees.not_drawn)),
+                            MAX_TREES
+                        )));
                     }
                 }
                 if let Some(colour) = self.look.bounds {

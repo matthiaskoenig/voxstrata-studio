@@ -11,11 +11,12 @@ use crate::cutaway::{Cutaways, Faces};
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
 use crate::slice::{Slices, plane_bricks};
+use crate::tubes::Tubes;
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{BrickKey, VolumeGrid, select_bricks};
 use crate::{
-    Budgets, Gpu, Hit, Layer, LayerId, LayerKind, MeshId, RenderScene, TriMesh, View, ViewId,
-    VolumeId,
+    Budgets, Gpu, Hit, Layer, LayerId, LayerKind, MeshId, RenderScene, TriMesh, Tube, TubesId,
+    View, ViewId, VolumeId,
 };
 
 /// The format of a view's colour texture: what hosts show and captures read.
@@ -79,6 +80,7 @@ struct Passes {
 pub struct Renderer {
     passes: Passes,
     meshes: Meshes,
+    tubes: Tubes,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
     volumes: Volumes,
@@ -194,6 +196,27 @@ impl Renderer {
     pub fn add_mesh(&mut self, gpu: &Gpu, id: MeshId, mesh: &TriMesh) {
         self.meshes.add(gpu, id, mesh);
         self.generation += 1;
+    }
+
+    /// Upload `tubes` as tubes `id`, replacing the tubes of that id; the number of pieces in
+    /// trees past [`crate::MAX_TREES`], which are not drawn (the host says so).
+    pub fn add_tubes(&mut self, gpu: &Gpu, id: TubesId, tubes: &[Tube]) -> u32 {
+        self.generation += 1;
+        self.tubes.add(gpu, id, tubes)
+    }
+
+    /// Give tubes `id` new values (one per piece, in their order), as a time's lumen
+    /// concentrations.
+    pub fn set_tube_values(&mut self, gpu: &Gpu, id: TubesId, values: &[f32]) {
+        self.tubes.set_values(gpu, id, values);
+        self.generation += 1;
+    }
+
+    /// Forget tubes `id`: their layers draw nothing.
+    pub fn remove_tubes(&mut self, id: TubesId) {
+        if self.tubes.remove(id) {
+            self.generation += 1;
+        }
     }
 
     /// Forget mesh `id`: its layers draw nothing.
@@ -339,6 +362,7 @@ impl Renderer {
         let volumes = Volumes::new(gpu, &budgets);
         Renderer {
             meshes: Meshes::new(gpu),
+            tubes: Tubes::new(gpu),
             passes: Passes {
                 slices: Slices::new(gpu, &volumes),
                 cutaways: Cutaways::new(gpu, &volumes),
@@ -401,6 +425,7 @@ impl Renderer {
                     | LayerKind::Slice(_)
                     | LayerKind::Cutaway(_)
                     | LayerKind::Mesh(_)
+                    | LayerKind::Tubes(_)
             )
         }) {
             self.generation
@@ -477,7 +502,7 @@ impl Renderer {
                     }
                     levels.push((layer.id, coarsest.unwrap_or(slice.level)));
                 }
-                LayerKind::Box(_) => {}
+                LayerKind::Box(_) | LayerKind::Tubes(_) => {}
             }
         }
         if generation != 0 {
@@ -488,6 +513,7 @@ impl Renderer {
         draw(
             &self.passes,
             &self.meshes,
+            &self.tubes,
             &mut self.volumes,
             gpu,
             &mut encoder,
@@ -558,6 +584,17 @@ impl Renderer {
                         },
                     ));
                 }
+            } else if let LayerKind::Tubes(t) = &layer.kind {
+                if let Some((depth, position, item)) = self.tubes.pick(t, view_proj, ndc) {
+                    computed.push((
+                        depth,
+                        Hit {
+                            layer: layer.id,
+                            position,
+                            item,
+                        },
+                    ));
+                }
             } else if let Some(opaque) = crate::pick::opaque(layer) {
                 layers.push(opaque);
             }
@@ -601,6 +638,7 @@ impl Renderer {
             draw(
                 &self.passes,
                 &self.meshes,
+                &self.tubes,
                 &mut self.volumes,
                 gpu,
                 &mut encoder,
@@ -716,6 +754,7 @@ impl ViewTarget {
 fn draw(
     passes: &Passes,
     meshes: &Meshes,
+    tubes: &Tubes,
     volumes: &mut Volumes,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
@@ -878,6 +917,14 @@ fn draw(
             volumes.draw(gpu, &mut pass, vol, &drawn.view.camera, drawn.size);
         }
     }
+    // the opaque tubes, under the depth of what is opaque and of the volumes' first opacity
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Tubes(t) = &layer.kind
+            && !Tubes::see_through(t)
+        {
+            tubes.draw(gpu, &mut pass, t, camera, drawn.size);
+        }
+    }
     if let Some(buffer) = &vertex_buffer {
         pass.set_pipeline(&passes.lines);
         pass.set_bind_group(0, &bind_group, &[]);
@@ -896,6 +943,9 @@ fn draw(
             LayerKind::Mesh(mesh) if Meshes::see_through(mesh) => {
                 meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
             }
+            LayerKind::Tubes(t) if Tubes::see_through(t) => {
+                tubes.draw(gpu, &mut pass, t, camera, drawn.size)
+            }
             _ => {}
         }
     }
@@ -904,9 +954,11 @@ fn draw(
 /// The twelve edges of a box layer as a line list.
 fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
     match &layer.kind {
-        LayerKind::Volume(_) | LayerKind::Slice(_) | LayerKind::Cutaway(_) | LayerKind::Mesh(_) => {
-            Vec::new()
-        }
+        LayerKind::Volume(_)
+        | LayerKind::Slice(_)
+        | LayerKind::Cutaway(_)
+        | LayerKind::Mesh(_)
+        | LayerKind::Tubes(_) => Vec::new(),
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [

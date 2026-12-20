@@ -1,0 +1,391 @@
+//! Vessel trees: tubes ray cast as capsules of their radius (or lines), coloured by their tree or
+//! by a value along them, cut by a clip with caps on the cut face, behind opaque tissue and seen
+//! through see-through tissue, picked by their piece.
+
+mod common;
+
+use glam::Vec3;
+use voxstrata_render::volume::VolumeGrid;
+use voxstrata_render::{
+    Budgets, Camera, Clip, Colormap, CutawayLayer, Layer, LayerKind, Projection, RenderScene,
+    Renderer, Scale, Side, Tube, TubeColour, TubeStyle, TubesLayer, View,
+};
+
+const TUBES: u64 = 7;
+const VOLUME: u64 = 2;
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// Looking along `-dir` at the origin, orthographic, `height` um across 64 pixels.
+fn looking(from: Vec3, height: f32) -> Camera {
+    Camera {
+        eye: from * 300.0,
+        target: Vec3::ZERO,
+        up: if from.z.abs() > 0.5 { Vec3::Y } else { Vec3::Z },
+        projection: Projection::Orthographic {
+            height,
+            near: 1.0,
+            far: 1000.0,
+        },
+    }
+}
+
+fn scene(camera: Camera, layers: Vec<Layer>) -> RenderScene {
+    RenderScene {
+        views: vec![View {
+            id: 1,
+            camera,
+            background: [0.0, 0.0, 0.0, 1.0],
+            layers: layers.iter().map(|l| l.id).collect(),
+            volume_scale: 1.0,
+        }],
+        layers,
+    }
+}
+
+fn layer(id: u64, kind: LayerKind) -> Layer {
+    Layer {
+        id,
+        visible: true,
+        kind,
+    }
+}
+
+/// The tubes as the presenter draws them by default: by tree, opaque, every tree, no cut.
+fn tubes(colour: TubeColour) -> TubesLayer {
+    TubesLayer {
+        tubes: TUBES,
+        style: TubeStyle::Tubes,
+        colour,
+        opacity: 1.0,
+        visible_trees: u32::MAX,
+        clip: None,
+        bounds: (Vec3::splat(-1e6), Vec3::splat(1e6)),
+    }
+}
+
+fn by_tree() -> TubeColour {
+    TubeColour::Tree(vec![RED, BLUE])
+}
+
+/// One tube along x through the origin, radius 5 um, of tree 0.
+fn along_x() -> Vec<Tube> {
+    vec![Tube {
+        a: Vec3::new(-30.0, 0.0, 0.0),
+        b: Vec3::new(30.0, 0.0, 0.0),
+        radius: 5.0,
+        tree: 0,
+        value: 0.0,
+    }]
+}
+
+fn renderer(gpu: &voxstrata_render::Gpu) -> Renderer {
+    Renderer::with_budgets(gpu, Budgets::for_caps(&gpu.caps, false))
+}
+
+fn capture(gpu: &voxstrata_render::Gpu, r: &mut Renderer, s: &RenderScene) -> image::RgbaImage {
+    pollster::block_on(r.capture(gpu, s, 1, (64, 64)))
+}
+
+fn drawn(p: &image::Rgba<u8>) -> bool {
+    p.0[0] > 8 || p.0[1] > 8 || p.0[2] > 8
+}
+
+/// The drawn pixels of column `x`.
+fn column(img: &image::RgbaImage, x: u32) -> u32 {
+    (0..img.height())
+        .filter(|&y| drawn(img.get_pixel(x, y)))
+        .count() as u32
+}
+
+#[test]
+fn tubes_are_drawn_at_their_radius() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let mut piece = along_x();
+    piece[0].a.x = -20.0;
+    piece[0].b.x = 20.0;
+    assert_eq!(r.add_tubes(&gpu, TUBES, &piece), 0);
+    // 64 um across 64 px: a tube of radius 5 um is 10 px wide
+    let s = scene(
+        looking(Vec3::Z, 64.0),
+        vec![layer(1, LayerKind::Tubes(tubes(by_tree())))],
+    );
+    let img = capture(&gpu, &mut r, &s);
+    let width = column(&img, 32);
+    assert!((9..=11).contains(&width), "{width} px");
+    // its ends are round: the cap reaches 5 um past each end
+    assert!(drawn(img.get_pixel(32 + 23, 31)) && drawn(img.get_pixel(32 - 24, 31)));
+    assert!(!drawn(img.get_pixel(32 + 27, 31)) && !drawn(img.get_pixel(32 - 28, 31)));
+    common::assert_golden(&gpu, "tubes_radius", &img, 2, 0.002);
+}
+
+#[test]
+fn tubes_are_clipped_with_caps_on_the_cut_face() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    r.add_tubes(&gpu, TUBES, &along_x());
+    let mut cut = tubes(by_tree());
+    cut.clip = Some(Clip::across(voxstrata_render::Axis::X, 0.0, Side::Below));
+    // from above: the part at x > 0 is gone
+    let top = capture(
+        &gpu,
+        &mut r,
+        &scene(
+            looking(Vec3::Z, 64.0),
+            vec![layer(1, LayerKind::Tubes(cut.clone()))],
+        ),
+    );
+    assert!(drawn(top.get_pixel(16, 32)), "x = -16 is kept");
+    assert!(!drawn(top.get_pixel(48, 32)), "x = +16 is cut away");
+    // along the axis from the cut side: the cap, a disc of radius 5 um facing the camera, lit
+    // whole (its normal is the view's direction)
+    let end = capture(
+        &gpu,
+        &mut r,
+        &scene(
+            looking(Vec3::X, 64.0),
+            vec![layer(1, LayerKind::Tubes(cut.clone()))],
+        ),
+    );
+    let centre = end.get_pixel(32, 32).0;
+    assert!(
+        centre[0] > 240 && centre[1] < 8 && centre[2] < 8,
+        "{centre:?}"
+    );
+    let width = column(&end, 32);
+    assert!((9..=11).contains(&width), "the cap is {width} px across");
+    // seen at a slant the cap is unlit, as the tissue's cut face: its colour the legend's
+    let slant = capture(
+        &gpu,
+        &mut r,
+        &scene(
+            looking(Vec3::new(1.0, 0.0, 1.0).normalize(), 64.0),
+            vec![layer(1, LayerKind::Tubes(cut))],
+        ),
+    );
+    let cap = (0..64)
+        .flat_map(|y| (0..64).map(move |x| (x, y)))
+        .map(|(x, y)| slant.get_pixel(x, y).0[0])
+        .max()
+        .unwrap();
+    assert!(cap > 240, "the brightest red of the slanted cap: {cap}");
+}
+
+#[test]
+fn tubes_are_hidden_by_opaque_tissue_and_seen_through_see_through_tissue() {
+    let gpu = common::gpu();
+    // tissue around the tube: a 64 um box of the value 0.5 (grey)
+    let grid = VolumeGrid::new([64, 64, 32], 1, 1.0, Vec3::new(-32.0, -32.0, -16.0));
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &|_| 0.5);
+    r.add_tubes(&gpu, TUBES, &along_x());
+    let tissue = |opacity: f32| CutawayLayer {
+        volume: VOLUME,
+        time: 0,
+        clip: None,
+        scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+        colormap: Colormap::Grey,
+        edges: false,
+        lumen_grey: [0.0; 4],
+        opacity,
+        cut_face: false,
+    };
+    let picture = |r: &mut Renderer, opacity: f32| {
+        capture(
+            &gpu,
+            r,
+            &scene(
+                looking(Vec3::Z, 96.0),
+                vec![
+                    layer(1, LayerKind::Cutaway(tissue(opacity))),
+                    layer(2, LayerKind::Tubes(tubes(by_tree()))),
+                ],
+            ),
+        )
+    };
+    let opaque = picture(&mut r, 1.0).get_pixel(32, 32).0;
+    assert!(
+        opaque[0].abs_diff(opaque[1]) < 4 && opaque[1].abs_diff(opaque[2]) < 4,
+        "the grey tissue hides the red tube: {opaque:?}"
+    );
+    let through = picture(&mut r, 0.3).get_pixel(32, 32).0;
+    assert!(
+        u16::from(through[0]) > u16::from(through[1]) + 40,
+        "the red tube shows through: {through:?}"
+    );
+}
+
+#[test]
+fn trees_past_32_are_not_drawn_and_said() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let mut pieces = along_x();
+    pieces[0].tree = 40;
+    pieces.push(Tube {
+        a: Vec3::new(-30.0, 20.0, 0.0),
+        b: Vec3::new(30.0, 20.0, 0.0),
+        radius: 3.0,
+        tree: 1,
+        value: 0.0,
+    });
+    // the renderer says how many pieces it cannot draw
+    assert_eq!(r.add_tubes(&gpu, TUBES, &pieces), 1);
+    let img = capture(
+        &gpu,
+        &mut r,
+        &scene(
+            looking(Vec3::Z, 64.0),
+            vec![layer(1, LayerKind::Tubes(tubes(by_tree())))],
+        ),
+    );
+    assert!(!drawn(img.get_pixel(32, 32)), "tree 40 is not drawn");
+    assert!(drawn(img.get_pixel(32, 12)), "tree 1 is");
+}
+
+#[test]
+fn a_pick_of_a_tube_reads_its_tree_and_radius() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let mut pieces = along_x();
+    pieces.push(Tube {
+        a: Vec3::new(-30.0, 20.0, 0.0),
+        b: Vec3::new(30.0, 20.0, 0.0),
+        radius: 3.0,
+        tree: 1,
+        value: 0.0,
+    });
+    r.add_tubes(&gpu, TUBES, &pieces);
+    let s = scene(
+        looking(Vec3::Z, 64.0),
+        vec![layer(5, LayerKind::Tubes(tubes(by_tree())))],
+    );
+    r.render_view(&gpu, &s, 1, (64, 64));
+    // the pixel over the second tube (y = +20 um is 20 px above the middle)
+    let hit = pollster::block_on(r.pick(&gpu, 1, [40, 12], None)).expect("the tube");
+    assert_eq!(hit.layer, 5);
+    assert_eq!(hit.item, 1);
+    let piece = &pieces[hit.item as usize];
+    assert_eq!((piece.tree, piece.radius), (1, 3.0));
+    // the point on its top, a radius above its axis
+    let off_axis = Vec3::new(0.0, hit.position.y - 20.0, hit.position.z).length();
+    assert!((off_axis - 3.0).abs() < 0.1, "{:?}", hit.position);
+    // between the tubes: nothing
+    assert_eq!(pollster::block_on(r.pick(&gpu, 1, [40, 22], None)), None);
+}
+
+#[test]
+fn the_tubes_are_coloured_by_tree_or_lumen_or_drawn_as_lines_or_not_at_all() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let mut pieces = along_x();
+    pieces.push(Tube {
+        a: Vec3::new(-30.0, 20.0, 0.0),
+        b: Vec3::new(30.0, 20.0, 0.0),
+        radius: 5.0,
+        tree: 1,
+        value: 1.0,
+    });
+    r.add_tubes(&gpu, TUBES, &pieces);
+    let picture = |r: &mut Renderer, l: TubesLayer| {
+        capture(
+            &gpu,
+            r,
+            &scene(looking(Vec3::Z, 64.0), vec![layer(1, LayerKind::Tubes(l))]),
+        )
+    };
+    // by tree: red and blue
+    let img = picture(&mut r, tubes(by_tree()));
+    let (first, second) = (img.get_pixel(32, 32).0, img.get_pixel(32, 12).0);
+    assert!(first[0] > 200 && first[2] < 8, "{first:?}");
+    assert!(second[2] > 200 && second[0] < 8, "{second:?}");
+    // by the lumen's value on grey: dark and bright, and the other way round once the values
+    // of the next time arrive
+    let lumen = TubeColour::Value {
+        scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+        colormap: Colormap::Grey,
+        trees: vec![RED, BLUE],
+    };
+    let img = picture(&mut r, tubes(lumen.clone()));
+    let (first, second) = (img.get_pixel(32, 32).0, img.get_pixel(32, 12).0);
+    assert!(
+        u16::from(first[1]) + 100 < u16::from(second[1]),
+        "{first:?} {second:?}"
+    );
+    r.set_tube_values(&gpu, TUBES, &[1.0, 0.0]);
+    let img = picture(&mut r, tubes(lumen.clone()));
+    let (first, second) = (img.get_pixel(32, 32).0, img.get_pixel(32, 12).0);
+    assert!(
+        u16::from(first[1]) > u16::from(second[1]) + 100,
+        "{first:?} {second:?}"
+    );
+    // a piece without a value takes its tree's colour
+    r.set_tube_values(&gpu, TUBES, &[f32::NAN, 0.0]);
+    let first = picture(&mut r, tubes(lumen)).get_pixel(32, 32).0;
+    assert!(first[0] > 200 && first[2] < 8, "{first:?}");
+    // as lines: a pixel or two wide
+    let mut lines = tubes(by_tree());
+    lines.style = TubeStyle::Lines;
+    let img = picture(&mut r, lines);
+    assert!(
+        (1..=2).contains(&column(&img, 32).min(column(&img, 20))),
+        "lines"
+    );
+    assert!(column(&img, 32) <= 4);
+    // one tree hidden, then none shown
+    let mut only_second = tubes(by_tree());
+    only_second.visible_trees = 0b10;
+    let img = picture(&mut r, only_second);
+    assert!(!drawn(img.get_pixel(32, 32)) && drawn(img.get_pixel(32, 12)));
+    let mut none = tubes(by_tree());
+    none.visible_trees = 0;
+    let img = picture(&mut r, none);
+    assert_eq!(column(&img, 32), 0);
+}
+
+#[test]
+fn a_tube_in_its_lumen_shows_its_cap_on_the_cut_face_over_the_lumens_grey() {
+    use voxstrata_render::{Axis, Clip, Side};
+    let gpu = common::gpu();
+    // tissue of the value 0.5 with the tube's lumen (no value) along x
+    let grid = VolumeGrid::new([64, 64, 32], 1, 1.0, Vec3::new(-32.0, -32.0, -16.0));
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &|[_, y, z]| {
+        let (y, z) = (y as f32 - 31.5, z as f32 - 15.5);
+        if y.hypot(z) <= 5.0 { f32::NAN } else { 0.5 }
+    });
+    r.add_tubes(&gpu, TUBES, &along_x());
+    // the part below z = 0, its cut face up to the camera, the lumen's grey opaque
+    let clip = Some(Clip::across(Axis::Z, 0.0, Side::Below));
+    let tissue = CutawayLayer {
+        volume: VOLUME,
+        time: 0,
+        clip,
+        scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+        colormap: Colormap::Grey,
+        edges: false,
+        lumen_grey: [0.1, 0.1, 0.1, 1.0],
+        opacity: 1.0,
+        cut_face: true,
+    };
+    let img = capture(
+        &gpu,
+        &mut r,
+        &scene(
+            looking(Vec3::Z, 96.0),
+            vec![
+                layer(1, LayerKind::Cutaway(tissue)),
+                layer(
+                    2,
+                    LayerKind::Tubes(TubesLayer {
+                        clip,
+                        ..tubes(by_tree())
+                    }),
+                ),
+            ],
+        ),
+    );
+    let cap = img.get_pixel(32, 32).0;
+    assert!(
+        u16::from(cap[0]) > u16::from(cap[1]) + 100,
+        "the red cap over the lumen: {cap:?}"
+    );
+}

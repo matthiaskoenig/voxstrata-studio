@@ -482,3 +482,80 @@ fn an_iso_surface_over_the_device_limit_is_told_incomplete() {
         ]
     );
 }
+
+#[test]
+fn vessel_trees_are_drawn_in_3d_as_the_panel_and_the_shared_settings_say() {
+    use voxstrata_doc::present::VesselTrees;
+    use voxstrata_doc::{VesselColour, VesselStyle};
+    use voxstrata_render::{TubeColour, TubeStyle, TubesLayer};
+    let (mut p, mut doc) = presenter([40, 30, 20]);
+    let tubes = |p: &mut Presenter, doc: &Document| -> (Option<TubesLayer>, Vec<String>) {
+        let (scene, _, notes) = p.frame(doc, &[port()]);
+        let tubes = scene.layers.iter().find_map(|l| match &l.kind {
+            LayerKind::Tubes(t) => Some(t.clone()),
+            _ => None,
+        });
+        (tubes, notes.into_iter().map(|n| n.text).collect())
+    };
+    // a store without trees, or the 2D view: none
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    assert_eq!(tubes(&mut p, &doc).0, None);
+    p.set_vessels(Some(VesselTrees {
+        trees: vec!["A".into(), "P".into(), "V".into()],
+        not_drawn: 0,
+    }));
+    doc.panels[0].settings.view = voxstrata_doc::ViewKind::TwoD;
+    assert_eq!(tubes(&mut p, &doc).0, None);
+    // 3D: tubes of the variable's volume, by its lumen and its scale, cut as the tissue is, to
+    // the grid's box
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    let (t, notes) = tubes(&mut p, &doc);
+    let t = t.expect("the trees");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(Some(t.tubes), p.volume_of("glucose"));
+    assert_eq!(t.style, TubeStyle::Tubes);
+    assert!(matches!(t.colour, TubeColour::Value { .. }));
+    assert_eq!(t.visible_trees, 0b111);
+    assert!(t.clip.is_some());
+    assert_eq!(t.bounds, (Vec3::ZERO, Vec3::new(80.0, 60.0, 40.0)));
+    assert_eq!(t.opacity, 1.0);
+    // the shared settings: trees shown, their opacity, whole trees
+    doc.shared.trees = Some(vec!["V".into(), "A".into()]);
+    doc.shared.vessel_opacity = 0.4;
+    doc.shared.whole_trees = true;
+    let t = tubes(&mut p, &doc).0.expect("the trees");
+    assert_eq!(t.visible_trees, 0b101);
+    assert_eq!(t.opacity, 0.4);
+    assert!(t.bounds.0.x < -1e5 && t.bounds.1.x > 1e5);
+    // the panel's: by tree (the viewer's arterial red first), as lines, off
+    doc.panels[0].settings.vessel_colour = VesselColour::Tree;
+    doc.panels[0].settings.vessel_style = VesselStyle::Lines;
+    let t = tubes(&mut p, &doc).0.expect("the trees");
+    assert_eq!(t.style, TubeStyle::Lines);
+    match &t.colour {
+        TubeColour::Tree(colours) => {
+            assert_eq!(colours.len(), 3);
+            assert!(
+                colours[0][0] > 0.7 && colours[0][1] < 0.1,
+                "{:?}",
+                colours[0]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    doc.panels[0].settings.vessel_style = VesselStyle::Off;
+    assert_eq!(tubes(&mut p, &doc).0, None);
+    // pieces of trees past the 32nd are said
+    doc.panels[0].settings.vessel_style = VesselStyle::Tubes;
+    p.set_vessels(Some(VesselTrees {
+        trees: (0..40).map(|i| format!("T{i}")).collect(),
+        not_drawn: 12,
+    }));
+    let notes = tubes(&mut p, &doc).1;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n == "12 vessel pieces of trees past the 32nd are not drawn."),
+        "{notes:?}"
+    );
+}

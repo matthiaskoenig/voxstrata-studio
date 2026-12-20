@@ -24,6 +24,8 @@ pub struct Dataset {
     pub source: Arc<dyn BrickSource>,
     /// Opens the store's other fields (none: one field only).
     pub opener: Option<FieldOpener>,
+    /// The result store (its vessel trees, their lumen); none for a synthetic field.
+    pub store: Option<Arc<ResultStore>>,
 }
 
 impl Dataset {
@@ -43,7 +45,14 @@ impl Dataset {
             field: field.to_owned(),
             source,
             opener,
+            store: None,
         }
+    }
+
+    /// The dataset of the result store `store`.
+    pub fn with_store(mut self, store: Arc<ResultStore>) -> Dataset {
+        self.store = Some(store);
+        self
     }
 
     /// The analytic field of `edge`^3 voxels (for demos, tests and benchmarks).
@@ -55,6 +64,7 @@ impl Dataset {
             field: "blobs".to_owned(),
             source: Arc::new(Synthetic::new(edge, levels, times)),
             opener: None,
+            store: None,
         }
     }
 
@@ -95,14 +105,7 @@ impl Dataset {
                 ));
             })
         };
-        Ok(Dataset::new(
-            &name,
-            "result/5",
-            fields,
-            &field,
-            source,
-            Some(opener),
-        ))
+        Ok(Dataset::new(&name, "result/5", fields, &field, source, Some(opener)).with_store(store))
     }
 }
 

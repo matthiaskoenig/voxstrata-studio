@@ -102,6 +102,9 @@ pub fn settings(ui: &mut Ui, panel: usize, doc: &mut Document, caps: &PanelCaps)
     field(ui, "Edges", |ui| {
         switch(ui, &mut s.edges, &format!("Voxel edges of panel {n}"))
     });
+    if caps.vessels && s.view == ViewKind::ThreeD {
+        crate::vessels::panel(ui, &mut s);
+    }
     let changed = s != settings;
     if changed {
         doc.panels[panel].settings = s;

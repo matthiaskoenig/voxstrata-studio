@@ -58,6 +58,75 @@ pub enum LayerKind {
     Cutaway(CutawayLayer),
     /// A mesh of triangles in one colour (an iso-surface).
     Mesh(MeshLayer),
+    /// Tubes of their radius, or lines (vessel trees).
+    Tubes(TubesLayer),
+}
+
+/// The id of a set of tubes the host added to the renderer.
+pub type TubesId = u64;
+
+/// The most trees tubes are drawn of: a tree from this index on is not drawn.
+pub const MAX_TREES: u16 = 32;
+
+/// A piece of a tree: a capsule from `a` to `b` of radius `radius` (world units).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tube {
+    /// The end towards its tree's root.
+    pub a: Vec3,
+    /// The other end.
+    pub b: Vec3,
+    /// Its radius.
+    pub radius: f32,
+    /// Its tree (below [`MAX_TREES`] to be drawn).
+    pub tree: u16,
+    /// The value colouring it by [`TubeColour::Value`] (NaN: none).
+    pub value: f32,
+}
+
+/// How tubes are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TubeStyle {
+    /// As capsules of their radius, lit by the light at the camera.
+    #[default]
+    Tubes,
+    /// As lines of a pixel from end to end.
+    Lines,
+}
+
+/// What colours tubes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TubeColour {
+    /// The colour of their tree (linear RGBA, by tree; a tree past the list is grey).
+    Tree(Vec<[f32; 4]>),
+    /// Their value in a colour map; a piece without a value (NaN) in its tree's colour.
+    Value {
+        /// The scale of the values.
+        scale: Scale,
+        /// The colour map.
+        colormap: Colormap,
+        /// The trees' colours (linear RGBA, by tree; a tree past the list is grey).
+        trees: Vec<[f32; 4]>,
+    },
+}
+
+/// Tubes ([`crate::Renderer::add_tubes`]) as one layer: cut by a clip and a box with caps on the
+/// cut faces, depth tested against what is opaque, see-through below an opacity of 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TubesLayer {
+    /// The tubes.
+    pub tubes: TubesId,
+    /// Capsules or lines.
+    pub style: TubeStyle,
+    /// What colours them.
+    pub colour: TubeColour,
+    /// Their opacity, 0 to 1.
+    pub opacity: f32,
+    /// The trees drawn, a bit per tree (bit `t` for tree `t`).
+    pub visible_trees: u32,
+    /// The cut; none draws them whole.
+    pub clip: Option<Clip>,
+    /// The box they are cut to (`min`, `max`); a box past them draws them whole.
+    pub bounds: (Vec3, Vec3),
 }
 
 /// The id of a mesh the host added to the renderer.
