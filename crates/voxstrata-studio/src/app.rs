@@ -17,9 +17,9 @@ use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Scale, Tube, VolumeId, VolumeMode};
 use voxstrata_ui::widgets::{
-    Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, TimelineAction,
-    ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay, pill,
-    primary_button, scale_bar, section, segmented, switch,
+    Colorbar, Command, CommandPalette, Corner, ListRow, OVERLAY_INSET, RowState, Timeline,
+    TimelineAction, ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay,
+    overlay_rect, pill, primary_button, scale_bar, section, segmented, switch,
 };
 use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, theme_in, weight};
 
@@ -94,6 +94,10 @@ struct Studio {
     exports: (mpsc::Sender<Exported>, mpsc::Receiver<Exported>),
     /// Where the exports go (none: the working directory).
     export_dir: Option<std::path::PathBuf>,
+    /// Where each panel's overlays and scale bar are (for tests).
+    chrome: Vec<PanelChrome>,
+    /// The bands each panel's overlays take, points: an export frames its slices alike.
+    clears: Vec<[f32; 2]>,
     gpu: Gpu,
     /// Where the panels are drawn and their bricks read.
     stage: Stage,
@@ -662,6 +666,7 @@ impl StudioApp {
                     panel: i,
                     size: [200, 200],
                     scale: 1.0,
+                    clear: ViewPort::CLEAR,
                 };
                 let (scene, _, _) = s.presenter.frame(&doc, &[port]);
                 scene.layers.iter().find_map(|l| match &l.kind {
@@ -902,6 +907,11 @@ impl StudioApp {
         })
     }
 
+    /// Where panel `index`'s overlays and scale bar were drawn last (for tests).
+    pub fn panel_chrome(&self, index: usize) -> Option<PanelChrome> {
+        self.st().chrome.get(index).cloned()
+    }
+
     /// Show every panel in 3D.
     pub fn set_all_3d(&mut self) {
         for panel in &mut self.st_mut().doc.panels {
@@ -1042,6 +1052,8 @@ impl Studio {
             opened: mpsc::channel(),
             exports: mpsc::channel(),
             export_dir: base.export_dir.clone(),
+            chrome: Vec::new(),
+            clears: Vec::new(),
             dataset,
             gpu,
             stage,
@@ -1164,6 +1176,91 @@ fn nice_length(target: f32) -> f32 {
         .map(|m| m * base)
         .find(|&l| l <= target)
         .unwrap_or(base)
+}
+
+/// The gap between a panel's overlays, its scale bar and its slice, points.
+const CHROME_GAP: f32 = 4.0;
+
+/// The height of a panel's scale bar, its label above its line, points.
+const SCALE_BAR_HEIGHT: f32 = 20.0;
+
+/// The narrowest room for a scale bar between a panel's overlays at its bottom: else it sits
+/// above them.
+const SCALE_BAR_ROOM: f32 = 64.0;
+
+/// Where a panel's overlays and scale bar are, in the window's points (for tests): the panel,
+/// its slice (a 2D panel's, as fitted or framed), its overlays by corner (`tl`, `tr`, `bl`,
+/// `br`) and its scale bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelChrome {
+    /// The panel.
+    pub panel: egui::Rect,
+    /// The slice of a 2D panel.
+    pub slice: Option<egui::Rect>,
+    /// The overlays drawn, by corner.
+    pub overlays: Vec<(&'static str, egui::Rect)>,
+    /// The scale bar, its label included.
+    pub scale_bar: Option<egui::Rect>,
+}
+
+/// The bands of a panel its overlays and scale bar take, from the overlays as they were drawn
+/// last: what a fitted slice leaves clear at the top and the bottom (points), and the row the
+/// scale bar is centred in (between the overlays at the bottom where there is room, else above
+/// them).
+struct Bands {
+    clear: [f32; 2],
+    bar_row: Option<egui::Rect>,
+}
+
+/// The bands of the panel at `rect` whose overlays are `oid`'s, with what is shown: the time
+/// (bottom left), the legend (bottom right) and the scale bar.
+fn bands(
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    oid: egui::Id,
+    [time, legend, bar]: [bool; 3],
+) -> Bands {
+    let size = |corner, key: &str, default: egui::Vec2| {
+        overlay_rect(ctx, rect, corner, oid.with(key)).map_or(default, |r| r.size())
+    };
+    let tl = size(Corner::TopLeft, "tl", vec2(0.0, 28.0));
+    let tr = size(Corner::TopRight, "tr", vec2(0.0, 28.0));
+    let top = OVERLAY_INSET + tl.y.max(tr.y) + CHROME_GAP;
+    let bl = time.then(|| size(Corner::BottomLeft, "bl", vec2(48.0, 28.0)));
+    let br = legend.then(|| size(Corner::BottomRight, "br", vec2(170.0, 36.0)));
+    let row = bl.map_or(0.0, |s| s.y).max(br.map_or(0.0, |s| s.y));
+    let left = rect.left() + OVERLAY_INSET + bl.map_or(0.0, |s| s.x + CHROME_GAP);
+    let right = rect.right() - OVERLAY_INSET - br.map_or(0.0, |s| s.x + CHROME_GAP);
+    let bottom = rect.bottom() - OVERLAY_INSET;
+    if !bar {
+        return Bands {
+            clear: [top, OVERLAY_INSET + row + CHROME_GAP],
+            bar_row: None,
+        };
+    }
+    if right - left >= SCALE_BAR_ROOM {
+        // between the overlays at the bottom
+        Bands {
+            clear: [top, OVERLAY_INSET + row.max(SCALE_BAR_HEIGHT) + CHROME_GAP],
+            bar_row: Some(egui::Rect::from_min_max(
+                egui::pos2(left, bottom - SCALE_BAR_HEIGHT),
+                egui::pos2(right, bottom),
+            )),
+        }
+    } else {
+        // above them
+        let y = bottom - row - if row > 0.0 { CHROME_GAP } else { 0.0 };
+        Bands {
+            clear: [
+                top,
+                OVERLAY_INSET + (bottom - y) + SCALE_BAR_HEIGHT + CHROME_GAP,
+            ],
+            bar_row: Some(egui::Rect::from_min_max(
+                egui::pos2(rect.left() + OVERLAY_INSET, y - SCALE_BAR_HEIGHT),
+                egui::pos2(rect.right() - OVERLAY_INSET, y),
+            )),
+        }
+    }
 }
 
 /// A length in micrometres in its natural unit.
@@ -2777,11 +2874,35 @@ impl Studio {
         let panel_mode = panel.settings.mode;
         let (rect, response) = panel2d::allocate(ui, &format!("Panel {}: {variable}", index + 1));
         let size = pixels(ui, rect);
+        let oid = ui.scope_id().with(("view", index));
+        let shown = [
+            self.times.get(self.time).is_some(),
+            rect.width() > 360.0,
+            rect.width() > 200.0,
+        ];
+        let bands = bands(ui.ctx(), rect, oid, shown);
         let port = ViewPort {
             panel: index,
             size: [size.0, size.1],
             scale: ui.pixels_per_point(),
+            clear: bands.clear,
         };
+        if self.chrome.len() <= index {
+            self.chrome.resize(
+                index + 1,
+                PanelChrome {
+                    panel: egui::Rect::NOTHING,
+                    slice: None,
+                    overlays: Vec::new(),
+                    scale_bar: None,
+                },
+            );
+        }
+        if self.clears.len() <= index {
+            self.clears.resize(index + 1, ViewPort::CLEAR);
+        }
+        self.clears[index] = bands.clear;
+
         {
             let view = &mut self.views[index];
             if view.needs_fit() && rect.is_positive() {
@@ -2947,7 +3068,6 @@ impl Studio {
             Stroke::new(1.0, if focused { p.accent } else { p.line }),
             egui::StrokeKind::Inside,
         );
-        let oid = ui.scope_id().with(("view", index));
         let what = if three_d {
             let mode = match (panel_mode, self.presenter.look.volume.mode) {
                 (Mode3d::Cutaway, _) => "cutaway",
@@ -3069,22 +3189,53 @@ impl Studio {
                 });
             });
         }
-        // a scale bar of about a sixth of the view's width
+        // a scale bar of about a sixth of the view's width, in its row: between the overlays at
+        // the bottom, else above them
+        let mut drawn_bar = None;
         if let Some(ppu) = points_per_um
             && ppu.is_finite()
             && ppu > 0.0
-            && rect.width() > 200.0
+            && let Some(row) = bands.bar_row
         {
-            let length = nice_length(rect.width() / 6.0 / ppu);
+            let length = nice_length((rect.width() / 6.0).min(row.width() - 8.0) / ppu);
             let bar = length * ppu;
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
-                egui::Rect::from_center_size(
-                    rect.center_bottom() - vec2(0.0, 22.0),
-                    vec2(bar.max(60.0) + 8.0, 20.0),
+            let mut child = ui.new_child(
+                egui::UiBuilder::new().max_rect(
+                    egui::Rect::from_center_size(
+                        row.center(),
+                        vec2(bar.max(60.0) + 8.0, row.height()),
+                    )
+                    .intersect(row),
                 ),
-            ));
-            scale_bar(&mut child, bar, &format_length(length));
+            );
+            drawn_bar = Some(scale_bar(&mut child, bar, &format_length(length)).rect);
         }
+        // where it all is, for tests
+        let ctx = ui.ctx().clone();
+        let slice = (!three_d)
+            .then(|| self.presenter.slice_rect(&self.doc, &port))
+            .flatten()
+            .map(|[x0, y0, x1, y1]| {
+                egui::Rect::from_min_max(rect.min + vec2(x0, y0), rect.min + vec2(x1, y1))
+            });
+        let overlays = [
+            (Corner::TopLeft, "tl", true),
+            (Corner::TopRight, "tr", true),
+            (Corner::BottomLeft, "bl", shown[0]),
+            (Corner::BottomRight, "br", shown[1]),
+        ]
+        .into_iter()
+        .filter(|(_, _, on)| *on)
+        .filter_map(|(corner, key, _)| {
+            Some((key, overlay_rect(&ctx, rect, corner, oid.with(key))?))
+        })
+        .collect();
+        self.chrome[index] = PanelChrome {
+            panel: rect,
+            slice,
+            overlays,
+            scale_bar: drawn_bar,
+        };
     }
 
     /// Panel `index`'s picture is its canvas under the window (drawn by the render worker):

@@ -112,6 +112,7 @@ impl Shown {
                 panel,
                 size: [400, 300],
                 scale: 1.0,
+                clear: ViewPort::CLEAR,
             })
             .collect();
         for _ in 0..64 {
@@ -135,6 +136,7 @@ impl Shown {
                 panel,
                 size: [400, 300],
                 scale: 1.0,
+                clear: ViewPort::CLEAR,
             };
             let _ = self.presenter.frame(&self.doc, &[port]);
             updates.extend(self.apply());
@@ -149,6 +151,7 @@ impl Shown {
                 panel,
                 size: [400, 300],
                 scale: 1.0,
+                clear: ViewPort::CLEAR,
             })
             .collect();
         let (scene, _, _) = self.presenter.frame(&self.doc, &ports);

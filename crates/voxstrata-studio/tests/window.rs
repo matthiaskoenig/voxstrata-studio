@@ -295,7 +295,15 @@ fn keys_pan_zoom_and_fit_the_focused_canvas() {
     let moved = h.state().document().shared.view2d.expect("panned");
     let side = h.state().panel_points(0).min_elem() as f64;
     assert!((moved.centre_um[0] - 64.0 - 0.1 * side * moved.um_per_point).abs() < 1e-6);
-    assert_eq!(moved.centre_um[1], 64.0);
+    // as fitted, clear of the overlays: the panel's middle that far from the slice's (down the
+    // screen and down y on a z slice)
+    let chrome = h.state().panel_chrome(0).expect("the panel's chrome");
+    let below = f64::from(chrome.slice.expect("a slice").center().y - chrome.panel.center().y);
+    assert!(
+        // (within half a point: the panel's whole pixels)
+        (moved.centre_um[1] - (64.0 - below * moved.um_per_point)).abs() < 0.5 * moved.um_per_point,
+        "{moved:?}, the slice {below} points below the middle"
+    );
     h.key_press(egui::Key::ArrowDown);
     h.step();
     let down = h.state().document().shared.view2d.expect("panned");

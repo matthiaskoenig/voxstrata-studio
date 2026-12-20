@@ -24,8 +24,29 @@ pub enum Corner {
     BottomRight,
 }
 
-/// An overlay in `corner` of `view` (the view's rect), 8 px in from its edges. Its content is laid
-/// out left to right.
+/// How far an overlay sits in from the edges of its view, points.
+pub const OVERLAY_INSET: f32 = 8.0;
+
+/// The top left corner of an overlay of `size` in `corner` of `view`.
+fn placed(view: Rect, corner: Corner, size: Vec2) -> egui::Pos2 {
+    let inset = OVERLAY_INSET;
+    match corner {
+        Corner::TopLeft => view.min + Vec2::splat(inset),
+        Corner::TopRight => pos2(view.right() - inset - size.x, view.top() + inset),
+        Corner::BottomLeft => pos2(view.left() + inset, view.bottom() - inset - size.y),
+        Corner::BottomRight => view.max - Vec2::splat(inset) - size,
+    }
+}
+
+/// Where the overlay `id` in `corner` of `view` lies as it was drawn last; none before it was
+/// drawn.
+pub fn overlay_rect(ctx: &egui::Context, view: Rect, corner: Corner, id: Id) -> Option<Rect> {
+    let size: Vec2 = ctx.data(|d| d.get_temp(id))?;
+    Some(Rect::from_min_size(placed(view, corner, size), size))
+}
+
+/// An overlay in `corner` of `view` (the view's rect), [`OVERLAY_INSET`] in from its edges. Its
+/// content is laid out left to right.
 pub fn overlay<R>(
     ui: &mut Ui,
     view: Rect,
@@ -37,14 +58,8 @@ pub fn overlay<R>(
     let p = t.palette;
     // the size from the last frame places the overlay; a change asks for one more frame
     let size: Vec2 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(Vec2::ZERO);
-    let inset = 8.0;
-    let min = match corner {
-        Corner::TopLeft => view.min + Vec2::splat(inset),
-        Corner::TopRight => pos2(view.right() - inset - size.x, view.top() + inset),
-        Corner::BottomLeft => pos2(view.left() + inset, view.bottom() - inset - size.y),
-        Corner::BottomRight => view.max - Vec2::splat(inset) - size,
-    };
-    let max_rect = Rect::from_min_max(min, view.max - Vec2::splat(inset));
+    let min = placed(view, corner, size);
+    let max_rect = Rect::from_min_max(min, view.max - Vec2::splat(OVERLAY_INSET));
     let content_builder = UiBuilder::new()
         .max_rect(max_rect)
         .id_salt(id)

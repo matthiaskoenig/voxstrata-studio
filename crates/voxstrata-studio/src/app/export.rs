@@ -115,6 +115,7 @@ impl Studio {
         let mut doc = self.doc.clone();
         doc.shared.time = self.times.get(self.time).copied();
         let look = self.presenter.look;
+        let clears = self.clears.clone();
         if let Some(mesh) = self.dataset.mesh() {
             let gpu = self.gpu.clone();
             let maker = self
@@ -126,6 +127,7 @@ impl Studio {
                 let mut batch = voxstrata_batch::Batch::with_mesh(&gpu, &doc, mesh, maker)?;
                 batch.seed_mesh(pieces);
                 batch.set_look(look);
+                batch.set_clears(clears);
                 Ok(batch)
             }));
         }
@@ -145,6 +147,7 @@ impl Studio {
             sources,
         )?;
         batch.set_look(look);
+        batch.set_clears(clears);
         Ok(Box::new(move || Ok(batch)))
     }
 }

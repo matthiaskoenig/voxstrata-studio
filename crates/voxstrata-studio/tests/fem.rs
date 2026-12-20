@@ -154,17 +154,29 @@ fn a_3d_mesh_opens_in_the_window_on_a_slice_at_mid_height() {
     let (w, ht) = (x1 - x0, y1 - y0);
     assert!(w.abs_diff(ht) <= 2, "a square: {w} x {ht}");
     assert!(ht > picture.height() / 2);
-    // clear of the scale bar's band at the bottom, and centred
-    let band = voxstrata_doc::present::SCALE_BAR_BAND as u32;
-    assert!(
-        y1 + band <= picture.height(),
-        "{y1} of {}",
-        picture.height()
-    );
-    assert!(
-        (picture.height() - y1).abs_diff(y0) <= 2,
-        "centred: {y0}, {y1}"
-    );
+    // where the window says its slice is, clear of its overlays and its scale bar
+    let chrome = h.state().panel_chrome(0).expect("the panel's chrome");
+    let slice = chrome.slice.expect("a slice");
+    let at = slice.translate(-chrome.panel.min.to_vec2());
+    for (k, (drawn, said)) in [
+        (x0, at.left()),
+        (y0, at.top()),
+        (x1, at.right()),
+        (y1, at.bottom()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            (drawn as f32 - said).abs() <= 2.0,
+            "edge {k}: drawn at {drawn}, said {said}"
+        );
+    }
+    for (corner, r) in &chrome.overlays {
+        assert!(!r.intersects(slice), "the {corner} overlay over the slice");
+    }
+    let bar = chrome.scale_bar.expect("a scale bar");
+    assert!(!bar.intersects(slice), "the scale bar over the slice");
 }
 
 #[test]
@@ -292,7 +304,8 @@ fn edges_and_tags_draw_on_voxels() {
     );
     // the drawn: the domain, 16 voxels wide; the outlines on its sides, their ends round its
     // corners (between the voxels' centres) within a voxel of them
-    let voxel = (x1 - x0) / 16;
+    // (rounded up: the corners round within a voxel at any fitted size)
+    let voxel = (x1 - x0 + 1).div_ceil(16);
     let span = |p: &[(u32, u32)]| {
         p.iter()
             .fold((u32::MAX, 0), |(t, b), &(_, y)| (t.min(y), b.max(y)))
@@ -546,6 +559,7 @@ fn a_piece_whose_making_panics_is_said_and_the_panel_settles() {
         panel: 0,
         size: [400, 300],
         scale: 1.0,
+        clear: ViewPort::CLEAR,
     };
     let start = Instant::now();
     let notes = loop {

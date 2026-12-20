@@ -36,7 +36,8 @@ pub use crate::flow::{
 /// The open sources of a document by variable name.
 pub type Sources = BTreeMap<String, Arc<dyn BrickSource>>;
 
-/// A panel's place on the screen: its size in device px and device px per point.
+/// A panel's place on the screen: its size in device px, device px per point and the bands its
+/// host's overlays take.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewPort {
     /// The panel (index into the document's panels).
@@ -45,6 +46,26 @@ pub struct ViewPort {
     pub size: [u32; 2],
     /// Device px per point.
     pub scale: f32,
+    /// The points at its top and at its bottom a fitted slice leaves clear: the host's
+    /// overlays (title and tools; legend, time and scale bar) sit there.
+    pub clear: [f32; 2],
+}
+
+impl ViewPort {
+    /// The bands a fitted slice leaves clear where the host says none ([`ViewPort::new`]),
+    /// points.
+    pub const CLEAR: [f32; 2] = [36.0, 36.0];
+
+    /// Panel `panel` of `size` device px at `scale` device px per point, with the bands of
+    /// [`ViewPort::CLEAR`].
+    pub fn new(panel: usize, size: [u32; 2], scale: f32) -> ViewPort {
+        ViewPort {
+            panel,
+            size,
+            scale,
+            clear: ViewPort::CLEAR,
+        }
+    }
 }
 
 /// A sentence a panel says over its picture.
@@ -328,10 +349,6 @@ pub fn drawn_from(level: u8) -> String {
 
 /// The part of a panel a fitted slice fills along its longer side.
 const FIT: f64 = 1.0 / 1.06;
-
-/// The band (points) a fitted slice leaves clear at the bottom of a panel, and as much at its
-/// top to stay centred: the host's scale bar sits there.
-pub const SCALE_BAR_BAND: f64 = 36.0;
 
 /// Turns a document and its sources into pictures, requests and notes.
 pub struct Presenter {
@@ -686,16 +703,52 @@ impl Presenter {
         let [u, v] = render_axis(axis).in_plane();
         let mut points =
             [0, 1].map(|k| f64::from(view.size[k].max(1)) / f64::from(view.scale.max(1e-3)));
-        // clear of the scale bar where the panel is tall enough to spare its band
-        if points[1] > 3.0 * SCALE_BAR_BAND {
-            points[1] -= 2.0 * SCALE_BAR_BAND;
-        }
+        // clear of the host's overlays at the top and the bottom where the panel is tall
+        // enough to spare their bands: the slice centred between them
+        let [top, bottom] = view.clear.map(|c| f64::from(c.max(0.0)));
+        let shift = if points[1] > 2.0 * (top + bottom) {
+            points[1] -= top + bottom;
+            0.5 * (bottom - top)
+        } else {
+            0.0
+        };
         let span = [u, v].map(|a| f64::from(hi[a] - lo[a]).max(1e-9));
+        let um_per_point = (span[0] / points[0]).max(span[1] / points[1]) / FIT;
+        // the slice's middle `shift` points above the panel's: the panel's middle shows the
+        // point that far below it (v points up the screen but on a slice across z)
+        let up = if render_axis(axis) == voxstrata_render::Axis::Z {
+            -1.0
+        } else {
+            1.0
+        };
+        let centre = [u, v].map(|a| 0.5 * f64::from(lo[a] + hi[a]));
         Some(View2d {
             axis,
-            centre_um: [u, v].map(|a| 0.5 * f64::from(lo[a] + hi[a])),
-            um_per_point: (span[0] / points[0]).max(span[1] / points[1]) / FIT,
+            centre_um: [centre[0], centre[1] - up * shift * um_per_point],
+            um_per_point,
         })
+    }
+
+    /// Where the slice of the 2D panel `view` lies in it ([`Presenter::view2d`]'s framing):
+    /// `[left, top, right, bottom]`, points from the panel's top left corner (beyond the panel
+    /// where the framing is zoomed or panned past it).
+    pub fn slice_rect(&self, doc: &Document, view: &ViewPort) -> Option<[f32; 4]> {
+        let ((lo, hi), _) = self.store_box(doc)?;
+        let framing = self.view2d(doc, view)?;
+        let [u, v] = render_axis(framing.axis).in_plane();
+        let points =
+            [0, 1].map(|k| f64::from(view.size[k].max(1)) / f64::from(view.scale.max(1e-3)));
+        let upp = framing.um_per_point.max(1e-12);
+        let up = if render_axis(framing.axis) == voxstrata_render::Axis::Z {
+            -1.0
+        } else {
+            1.0
+        };
+        let x = |um: f32| 0.5 * points[0] + (f64::from(um) - framing.centre_um[0]) / upp;
+        let y = |um: f32| 0.5 * points[1] - up * (f64::from(um) - framing.centre_um[1]) / upp;
+        let (x0, x1) = (x(lo[u]), x(hi[u]));
+        let (y0, y1) = (y(lo[v]), y(hi[v]));
+        Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)].map(|c| c as f32))
     }
 
     /// The scene of `views`, the bricks their slices need (the coarsest level first) and what

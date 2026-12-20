@@ -15,7 +15,7 @@ pub use basic::{
     switch, value_text,
 };
 pub use colorbar::{Colorbar, colormap_bar, format_value};
-pub use overlay::{Corner, overlay, scale_bar, view_toolbar};
+pub use overlay::{Corner, OVERLAY_INSET, overlay, overlay_rect, scale_bar, view_toolbar};
 pub use palette::{Command, CommandPalette, fuzzy_score};
 pub use segmented::{segmented, segmented_with};
 pub use slider::ValueSlider;

@@ -183,6 +183,9 @@ pub struct Batch {
     mesh: Option<(Arc<dyn MeshSource>, Arc<MeshMaker>)>,
     /// The pieces of the mesh made which its wants name.
     mesh_kept: voxstrata_doc::present::MeshKept,
+    /// The bands each panel's slice leaves clear (a window's overlays), points; none given:
+    /// [`ViewPort::CLEAR`].
+    clears: Vec<[f32; 2]>,
 }
 
 /// Whether two surfaces wanted are the same.
@@ -312,6 +315,7 @@ impl Batch {
             levels: Vec::new(),
             mesh: None,
             mesh_kept: voxstrata_doc::present::MeshKept::new(),
+            clears: Vec::new(),
         })
     }
 
@@ -361,6 +365,7 @@ impl Batch {
             levels: Vec::new(),
             mesh: Some((source, maker)),
             mesh_kept: voxstrata_doc::present::MeshKept::new(),
+            clears: Vec::new(),
         })
     }
 
@@ -373,6 +378,12 @@ impl Batch {
     /// Draw with `look` (Studio's exports: the window's).
     pub fn set_look(&mut self, look: Look) {
         self.presenter.look = look;
+    }
+
+    /// Leave `clears` (points at the top and the bottom, by panel) clear of each panel's slice,
+    /// as a window does for its overlays: its frames show the slices where the window does.
+    pub fn set_clears(&mut self, clears: Vec<[f32; 2]>) {
+        self.clears = clears;
     }
 
     /// The output times of the document's first panel's variable.
@@ -420,6 +431,7 @@ impl Batch {
                 panel,
                 size: [w.max(1), h.max(1)],
                 scale: 1.0,
+                clear: self.clears.get(panel).copied().unwrap_or(ViewPort::CLEAR),
             })
             .collect();
         let gpu = self.gpu.clone();

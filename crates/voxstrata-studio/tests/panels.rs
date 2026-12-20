@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::settle;
+use common::{assert_apart, settle};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -346,5 +346,35 @@ fn check(results: SnapshotResults) {
         let _ = results.into_inner();
     } else {
         results.unwrap();
+    }
+}
+
+#[test]
+fn overlays_the_scale_bar_and_the_slice_keep_apart_at_every_width() {
+    let (_dir, path) = store(4);
+    let names = ["glucose", "oxygen", "lactate", "urea"];
+    for width in [390.0, 560.0, 760.0, 1024.0, 1280.0, 1600.0] {
+        let mut h = harness_of(&path, [width, 800.0]);
+        settle(&mut h);
+        for n in 1..=4 {
+            h.state_mut().show_variables(&names[..n]);
+            settle(&mut h);
+            for index in 0..n {
+                let chrome = h.state().panel_chrome(index).expect("the panel's chrome");
+                let what = format!("{n} panels at {width} pt, panel {index}");
+                assert!(chrome.slice.is_some(), "{what}: a slice");
+                // a panel wide enough has its scale bar, and its legend
+                if chrome.panel.width() > 200.0 {
+                    assert!(chrome.scale_bar.is_some(), "{what}: a scale bar");
+                }
+                if chrome.panel.width() > 360.0 {
+                    assert!(
+                        chrome.overlays.iter().any(|(c, _)| *c == "br"),
+                        "{what}: a legend"
+                    );
+                }
+                assert_apart(&h, index, &what);
+            }
+        }
     }
 }

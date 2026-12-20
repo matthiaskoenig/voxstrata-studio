@@ -69,6 +69,7 @@ fn frame(p: &mut Presenter, doc: &Document) -> (RenderScene, Vec<String>) {
         panel: 0,
         size: [400, 300],
         scale: 1.0,
+        clear: ViewPort::CLEAR,
     };
     let (scene, _, notes) = p.frame(doc, &[port]);
     (scene, notes.into_iter().map(|n| n.text).collect())

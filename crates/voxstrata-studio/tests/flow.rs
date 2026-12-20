@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::settle;
+use common::{assert_apart, settle};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -110,4 +110,32 @@ fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
     let [lines, arrows] = h.state().flow_drawn();
     assert_eq!(arrows, 0);
     assert!(lines > 0, "the velocity's lines in 3D");
+}
+
+#[test]
+fn the_flow_legend_keeps_clear_of_the_slice_and_its_arrows() {
+    let (_dir, path) = store(true);
+    for width in [640.0, 760.0, 1024.0, 1280.0] {
+        let p = path.clone();
+        let mut h = Harness::builder()
+            .with_size([width, 800.0])
+            .with_max_steps(64)
+            .wgpu()
+            .build_eframe(move |cc| {
+                let dataset = Dataset::open(&p, Some("glucose")).expect("the store opens");
+                StudioApp::new(cc, dataset).expect("the window")
+            });
+        settle(&mut h);
+        h.state_mut().show_variables(&["glucose"]);
+        settle(&mut h);
+        h.state_mut().document_mut().panels[0].settings.arrows = true;
+        settle(&mut h);
+        assert!(h.state().flow_drawn()[1] > 0, "the flow arrows");
+        let chrome = h.state().panel_chrome(0).expect("the panel's chrome");
+        assert!(
+            chrome.panel.width() <= 360.0 || chrome.overlays.iter().any(|(k, _)| *k == "br"),
+            "the flow's legend at {width} pt"
+        );
+        assert_apart(&h, 0, &format!("the flow at {width} pt"));
+    }
 }

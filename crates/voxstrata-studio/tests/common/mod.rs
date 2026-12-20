@@ -35,3 +35,33 @@ pub fn settle(h: &mut Harness<'static, StudioApp>) {
         h.state().unsettled()
     );
 }
+
+/// Assert the parts of panel `index` of `h` keep apart: its overlays and scale bar meet
+/// neither one another nor its slice, and lie within the panel.
+#[allow(dead_code, reason = "not every test asks")]
+pub fn assert_apart(h: &Harness<'static, StudioApp>, index: usize, what: &str) {
+    let chrome = h.state().panel_chrome(index).expect("the panel's chrome");
+    let mut parts: Vec<(&str, egui::Rect)> = chrome.overlays.clone();
+    if let Some(bar) = chrome.scale_bar {
+        parts.push(("scale bar", bar));
+    }
+    for (i, (a, ra)) in parts.iter().enumerate() {
+        assert!(
+            chrome.panel.contains_rect(*ra),
+            "{what}: the {a} ({ra:?}) beyond its panel ({:?})",
+            chrome.panel
+        );
+        for (b, rb) in &parts[i + 1..] {
+            assert!(
+                !ra.intersects(*rb),
+                "{what}: the {a} ({ra:?}) meets the {b} ({rb:?})"
+            );
+        }
+        if let Some(slice) = chrome.slice {
+            assert!(
+                !ra.intersects(slice),
+                "{what}: the {a} ({ra:?}) over the slice ({slice:?})"
+            );
+        }
+    }
+}

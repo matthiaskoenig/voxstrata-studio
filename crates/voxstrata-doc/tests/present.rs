@@ -51,6 +51,7 @@ fn port() -> ViewPort {
         panel: 0,
         size: [400, 300],
         scale: 1.0,
+        clear: ViewPort::CLEAR,
     }
 }
 
@@ -154,6 +155,7 @@ fn a_panel_says_the_level_it_is_drawn_from() {
         panel: 0,
         size: [200, 200],
         scale: 1.0,
+        clear: ViewPort::CLEAR,
     };
     let (scene, requests, notes) = p.frame(&doc, &[view]);
     let slice = slice_of(&scene).expect("a slice");
@@ -611,6 +613,7 @@ fn a_time_without_level_0_says_the_level_it_is_drawn_from() {
         panel: 0,
         size: [200, 200],
         scale: 1.0,
+        clear: ViewPort::CLEAR,
     };
     let texts = |notes: &[voxstrata_doc::present::PanelNote]| -> Vec<String> {
         notes.iter().map(|n| n.text.clone()).collect()
@@ -654,4 +657,39 @@ fn the_range_of_this_time_follows_the_time_shown() {
     ));
     doc.panels[0].settings.range = voxstrata_doc::RangeMode::AllTimes;
     assert_eq!(hi(&mut p, &doc), 10.0);
+}
+
+#[test]
+fn a_fitted_slice_keeps_clear_of_the_bands_its_host_asks_for() {
+    // 80 x 60 um on every axis's slice
+    let (p, mut doc) = presenter([40, 30, 30]);
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        doc.shared.slice.axis = axis;
+        for clear in [[36.0, 36.0], [40.0, 90.0], [90.0, 20.0]] {
+            let view = ViewPort {
+                size: [400, 600],
+                clear,
+                ..port()
+            };
+            let [_, top, _, bottom] = p.slice_rect(&doc, &view).expect("a slice");
+            let (above, below) = (top - clear[0], 600.0 - clear[1] - bottom);
+            assert!(
+                above >= 0.0 && below >= 0.0,
+                "{axis:?}, {clear:?}: {top} to {bottom}"
+            );
+            // centred between the bands
+            assert!(
+                (above - below).abs() < 0.5,
+                "{axis:?}, {clear:?}: {above} above, {below} below"
+            );
+        }
+    }
+    // a panel too short to spare its bands: the slice fitted to all of it
+    let short = ViewPort {
+        size: [400, 100],
+        clear: [40.0, 40.0],
+        ..port()
+    };
+    let [_, top, _, bottom] = p.slice_rect(&doc, &short).expect("a slice");
+    assert!(top < 40.0 && bottom > 60.0, "{top} to {bottom}");
 }
