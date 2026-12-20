@@ -8,18 +8,19 @@
 //! makes another (and the copy's buffers on it) and makes the piece again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
-use voxstrata_data::mesh::{FemMesh, Locator, MeshSource, MeshSummary, MeshVar};
+use voxstrata_data::mesh::{FemMesh, MeshSource, MeshSummary, MeshVar};
 use voxstrata_data::{BoxFuture, DataError};
-use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant, make_brick, sample_voxel};
+use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant};
 use voxstrata_io::result4::Result4Store;
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 
 use crate::bridge::{decode, encode};
+use crate::mesh_bricks::MeshVolumes;
 
 /// The answer of the mesh worker ([`FromMesh`], its bytes), or why there is none.
 pub type Answered = BoxFuture<'static, Result<Vec<u8>, String>>;
@@ -76,19 +77,15 @@ pub enum ToMesh {
         /// The brick.
         key: BrickKey,
     },
-    /// Read the value of a voxel of the volume of a variable
-    /// ([`voxstrata_doc::present::sample_voxel`]).
+    /// Read the value the store holds at a point of a variable
+    /// ([`voxstrata_doc::present::sample_point`]).
     Sample {
         /// The variable's key.
         var: String,
-        /// The grid of the volume.
-        grid: VolumeGrid,
         /// The time index.
         time: u32,
-        /// The level.
-        level: u8,
-        /// The voxel.
-        voxel: [u32; 3],
+        /// The point, um.
+        point: [f64; 3],
     },
 }
 
@@ -390,36 +387,21 @@ impl RemoteMesh {
         grid: VolumeGrid,
         key: BrickKey,
     ) -> Result<Vec<f32>, String> {
-        let ask = ToMesh::Brick {
-            var: var.to_owned(),
-            grid,
-            key,
-        };
-        match decode::<FromMesh>(&(self.ask)(encode(&ask)).await?)? {
-            FromMesh::Brick(made) => made,
-            other => Err(format!(
-                "the mesh worker answered {} to a brick",
-                other.what()
-            )),
-        }
+        ask_brick(self.ask, var, grid, key).await
     }
 
-    /// The value of voxel `voxel` of `level` at time index `time` of the volume on `grid` of
-    /// the variable of key `var`, read in the worker.
+    /// The value the store holds at point `point` (um) of the variable of key `var` at time
+    /// index `time`, read in the worker.
     pub async fn sample(
         &self,
         var: &str,
-        grid: VolumeGrid,
         time: u32,
-        level: u8,
-        voxel: [u32; 3],
+        point: [f64; 3],
     ) -> Result<Option<f64>, String> {
         let ask = ToMesh::Sample {
             var: var.to_owned(),
-            grid,
             time,
-            level,
-            voxel,
+            point,
         };
         match decode::<FromMesh>(&(self.ask)(encode(&ask)).await?)? {
             FromMesh::Sample(read) => read,
@@ -505,6 +487,28 @@ impl MeshSource for RemoteMesh {
     }
 }
 
+/// Brick `key` of the volume on `grid` of the variable of key `var`, asked of the mesh worker
+/// through `ask` (the window's link to it, or the render worker's port).
+pub async fn ask_brick(
+    ask: AskFn,
+    var: &str,
+    grid: VolumeGrid,
+    key: BrickKey,
+) -> Result<Vec<f32>, String> {
+    let request = ToMesh::Brick {
+        var: var.to_owned(),
+        grid,
+        key,
+    };
+    match decode::<FromMesh>(&ask(encode(&request)).await?)? {
+        FromMesh::Brick(made) => made,
+        other => Err(format!(
+            "the mesh worker answered {} to a brick",
+            other.what()
+        )),
+    }
+}
+
 /// The kernels' maker and the device it runs on.
 struct Kernels {
     maker: Arc<MeshMaker>,
@@ -519,9 +523,9 @@ pub struct MeshServer {
     input: Arc<MeshInput>,
     kernels: Mutex<Kernels>,
     new_gpu: Option<GpuFn>,
-    kept: MeshKept,
-    /// The cells' locator, made when a volume's value is first read.
-    locator: OnceLock<Locator>,
+    kept: Arc<MeshKept>,
+    /// The volumes of its variables.
+    volumes: MeshVolumes,
 }
 
 impl MeshServer {
@@ -530,13 +534,14 @@ impl MeshServer {
     pub async fn new(store: Arc<Result4Store>, new_gpu: Option<GpuFn>) -> MeshServer {
         let input = Arc::new(MeshInput::new(&store.mesh()));
         let kernels = Self::kernels(&input, new_gpu).await;
+        let kept = Arc::new(MeshKept::new());
         MeshServer {
+            volumes: MeshVolumes::new(store.clone(), kept.clone()),
             store,
             input,
             kernels: Mutex::new(kernels),
             new_gpu,
-            kept: MeshKept::new(),
-            locator: OnceLock::new(),
+            kept,
         }
     }
 
@@ -629,21 +634,13 @@ impl MeshServer {
         grid: &VolumeGrid,
         key: BrickKey,
     ) -> Result<Vec<f32>, String> {
-        let store = self.store.as_ref();
-        let buckets = self.locator().grid();
         let maker = self.maker().await;
-        let made = make_brick(&maker, buckets, store, &self.kept, var, grid, key).await;
+        let made = self.volumes.brick(&maker, var, grid, key).await;
         if made.is_err() && self.lost() {
             let maker = self.maker().await;
-            return make_brick(&maker, buckets, store, &self.kept, var, grid, key).await;
+            return self.volumes.brick(&maker, var, grid, key).await;
         }
         made
-    }
-
-    /// The locator of the mesh's cells.
-    fn locator(&self) -> &Locator {
-        self.locator
-            .get_or_init(|| Locator::new(&self.store.mesh()))
     }
 
     /// Answer `request` (any but [`ToMesh::Open`], which the worker answers by holding the
@@ -665,28 +662,9 @@ impl MeshServer {
                     .map_err(|e| e.to_string()),
             ),
             ToMesh::Brick { var, grid, key } => FromMesh::Brick(self.brick(&var, &grid, key).await),
-            ToMesh::Sample {
-                var,
-                grid,
-                time,
-                level,
-                voxel,
-            } => {
-                let maker = self.maker().await;
-                FromMesh::Sample(
-                    sample_voxel(
-                        &maker,
-                        self.locator(),
-                        self.store.as_ref(),
-                        &self.kept,
-                        &var,
-                        &grid,
-                        time,
-                        level,
-                        voxel,
-                    )
-                    .await,
-                )
+            // read on the CPU: no device to lose
+            ToMesh::Sample { var, time, point } => {
+                FromMesh::Sample(self.volumes.sample(&var, time, point).await)
             }
             ToMesh::LoseDevice => {
                 if let Some(gpu) = &self.kernels.lock().expect("the kernels").gpu {

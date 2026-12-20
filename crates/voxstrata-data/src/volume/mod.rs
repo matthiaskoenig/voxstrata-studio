@@ -63,6 +63,19 @@ pub trait BrickSource: Send + Sync {
     fn brick_async(&self, key: BrickKey) -> BoxFuture<'_, Result<Vec<f32>, DataError>> {
         Box::pin(std::future::ready(self.brick(key)))
     }
+    /// The value at point `point` (um), in voxel `voxel` of `level`, at time index `time`: by
+    /// default the voxel's ([`BrickSource::sample`]); a source whose bricks are resampled from
+    /// another discretization reads that at the point itself.
+    fn sample_at(
+        &self,
+        time: u32,
+        level: u8,
+        voxel: [u32; 3],
+        point: [f64; 3],
+    ) -> BoxFuture<'_, Result<Option<f32>, DataError>> {
+        let _ = point;
+        self.sample(time, level, voxel)
+    }
     /// The value of voxel `voxel` (x, y, z) of `level` at time index `time`, as stored (float32);
     /// `None` where it has none (NaN: outside the field's phase, a lumen). By default read from
     /// the brick holding it.

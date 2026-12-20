@@ -562,22 +562,11 @@ impl BrickSource for MeshDescribed {
         &self,
         key: BrickKey,
     ) -> voxstrata_data::BoxFuture<'_, Result<Vec<f32>, voxstrata_data::DataError>> {
-        let ask = crate::mesh_worker::ToMesh::Brick {
-            var: self.var.clone(),
-            grid: self.desc.grid,
-            key,
-        };
-        let answer = (self.ask)(crate::bridge::encode(&ask));
+        let (ask, var, grid) = (self.ask, self.var.clone(), self.desc.grid);
         Box::pin(async move {
-            let answer = answer.await.map_err(voxstrata_data::DataError::Metadata)?;
-            match crate::bridge::decode(&answer).map_err(voxstrata_data::DataError::Metadata)? {
-                crate::mesh_worker::FromMesh::Brick(made) => {
-                    made.map_err(crate::mesh_bricks::failed)
-                }
-                _ => Err(voxstrata_data::DataError::Metadata(
-                    "the mesh worker answered a brick with something else".into(),
-                )),
-            }
+            crate::mesh_worker::ask_brick(ask, &var, grid, key)
+                .await
+                .map_err(crate::mesh_bricks::failed)
         })
     }
 }

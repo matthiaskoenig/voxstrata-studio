@@ -27,7 +27,7 @@ pub use mesh::{
     FIRST_MESH_ISO, GeometryKey, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant, fem_refusal,
     make, mesh_images,
 };
-pub use mesh_volume::{grid_refused, make_brick, mesh_grid, sample_voxel};
+pub use mesh_volume::{grid_refused, make_brick, mesh_grid, sample_point};
 
 use crate::flow::Flow;
 pub use crate::flow::{

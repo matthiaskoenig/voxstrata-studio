@@ -13,46 +13,36 @@ use std::sync::{Arc, OnceLock};
 use voxstrata_data::mesh::{Locator, MeshSource, MeshVar};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_data::{BoxFuture, DataError};
-use voxstrata_doc::present::{MeshKept, NOT_WRITTEN, make_brick, mesh_grid, sample_voxel};
-use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
+use voxstrata_doc::present::{MeshKept, NOT_WRITTEN, make_brick, mesh_grid, sample_point};
+#[cfg(not(target_arch = "wasm32"))]
+use voxstrata_pipeline::mesh::MeshInput;
+use voxstrata_pipeline::mesh::MeshMaker;
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 
 use crate::mesh_worker::RemoteMesh;
 
-/// The mesh held on this side for its volumes: its copy for the kernels with their maker, the
-/// locator of its cells (each made once, by the first brick or value that needs it, off the
-/// window's thread), and the values kept for them.
-pub struct MeshVolume {
+/// The volumes of a mesh where the mesh is held (the mesh worker's, or this side's): the
+/// locator of its cells (made once, by the first brick or value that needs it, off the
+/// window's thread) and the values kept for its pieces. The one place a brick is resampled and
+/// a value read, wherever the mesh is held.
+pub struct MeshVolumes {
     source: Arc<dyn MeshSource>,
-    maker: OnceLock<Arc<MeshMaker>>,
     locator: OnceLock<Locator>,
     kept: Arc<MeshKept>,
 }
 
-impl MeshVolume {
-    /// The volumes of the mesh of `source`, nothing made yet.
-    pub fn new(source: Arc<dyn MeshSource>) -> Arc<MeshVolume> {
-        Arc::new(MeshVolume {
+impl MeshVolumes {
+    /// The volumes of the mesh of `source`, with the values kept in `kept` (shared with its
+    /// surfaces': a variable read for one is not read again for the other).
+    pub fn new(source: Arc<dyn MeshSource>, kept: Arc<MeshKept>) -> MeshVolumes {
+        MeshVolumes {
             source,
-            maker: OnceLock::new(),
             locator: OnceLock::new(),
-            kept: Arc::new(MeshKept::new()),
-        })
+            kept,
+        }
     }
 
-    /// The maker of the pieces of the mesh (on the CPU), made here once.
-    pub fn maker(&self) -> Arc<MeshMaker> {
-        self.maker
-            .get_or_init(|| {
-                Arc::new(MeshMaker::new(Arc::new(MeshInput::new(
-                    &self.source.mesh(),
-                ))))
-            })
-            .clone()
-    }
-
-    /// The values kept for the mesh's pieces: shared with the surfaces' (a variable read for
-    /// one is not read again for the other).
+    /// The values kept for the mesh's pieces.
     pub fn kept(&self) -> Arc<MeshKept> {
         self.kept.clone()
     }
@@ -62,43 +52,72 @@ impl MeshVolume {
             .get_or_init(|| Locator::new(&self.source.mesh()))
     }
 
-    async fn brick(&self, var: &str, grid: &VolumeGrid, key: BrickKey) -> Result<Vec<f32>, String> {
-        let maker = self.maker();
-        let buckets = self.locator().grid();
-        make_brick(
-            &maker,
-            buckets,
-            self.source.as_ref(),
-            &self.kept,
-            var,
-            grid,
-            key,
-        )
-        .await
-    }
-
-    async fn sample(
+    /// Brick `key` of the volume on `grid` of the variable of key `var`, resampled by `maker`
+    /// ([`voxstrata_doc::present::make_brick`]).
+    pub async fn brick(
         &self,
+        maker: &MeshMaker,
         var: &str,
         grid: &VolumeGrid,
-        time: u32,
-        level: u8,
-        voxel: [u32; 3],
-    ) -> Result<Option<f64>, String> {
-        let maker = self.maker();
+        key: BrickKey,
+    ) -> Result<Vec<f32>, String> {
+        let buckets = self.locator().grid();
         let source = self.source.as_ref();
-        let locator = self.locator();
-        sample_voxel(
-            &maker, locator, source, &self.kept, var, grid, time, level, voxel,
-        )
-        .await
+        make_brick(maker, buckets, source, &self.kept, var, grid, key).await
+    }
+
+    /// The value at point `p` (um) of the variable of key `var` at time index `time`, as the
+    /// store holds it ([`voxstrata_doc::present::sample_point`]): the CPU's, no device's.
+    pub async fn sample(&self, var: &str, time: u32, p: [f64; 3]) -> Result<Option<f64>, String> {
+        sample_point(self.locator(), self.source.as_ref(), var, time, p).await
+    }
+}
+
+/// The mesh held on this side for its volumes ([`MeshVolumes`]), with the maker of its pieces
+/// on the CPU, made once off the window's thread (natively; the page draws the volume of a
+/// mesh only where its mesh worker holds it).
+#[cfg(not(target_arch = "wasm32"))]
+pub struct MeshVolume {
+    volumes: MeshVolumes,
+    maker: OnceLock<Arc<MeshMaker>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl MeshVolume {
+    /// The volumes of the mesh of `source`, nothing made yet.
+    pub fn new(source: Arc<dyn MeshSource>) -> Arc<MeshVolume> {
+        Arc::new(MeshVolume {
+            volumes: MeshVolumes::new(source, Arc::new(MeshKept::new())),
+            maker: OnceLock::new(),
+        })
+    }
+
+    /// The maker of the pieces of the mesh (on the CPU), made here once.
+    pub fn maker(&self) -> Arc<MeshMaker> {
+        self.maker
+            .get_or_init(|| {
+                Arc::new(MeshMaker::new(Arc::new(MeshInput::new(
+                    &self.volumes.source.mesh(),
+                ))))
+            })
+            .clone()
+    }
+
+    /// The values kept for the mesh's pieces: shared with the surfaces'.
+    pub fn kept(&self) -> Arc<MeshKept> {
+        self.volumes.kept()
+    }
+
+    async fn brick(&self, var: &str, grid: &VolumeGrid, key: BrickKey) -> Result<Vec<f32>, String> {
+        self.volumes.brick(&self.maker(), var, grid, key).await
     }
 }
 
 /// Where the bricks of a mesh's volume are made.
 #[derive(Clone)]
 pub enum Resampler {
-    /// Here: on the thread reading them (natively, a brick-fetch thread of the loader's).
+    /// Here: on the thread reading them (a brick-fetch thread of the loader's).
+    #[cfg(not(target_arch = "wasm32"))]
     Here(Arc<MeshVolume>),
     /// In the mesh worker holding the store.
     Worker(Arc<RemoteMesh>),
@@ -204,6 +223,7 @@ impl BrickSource for MeshBricks {
                 return Err(DataError::NotWritten);
             }
             match &self.resampler {
+                #[cfg(not(target_arch = "wasm32"))]
                 Resampler::Here(volume) => volume.brick(&self.key, &self.grid, key).await,
                 Resampler::Worker(remote) => remote.brick(&self.key, self.grid, key).await,
             }
@@ -211,29 +231,36 @@ impl BrickSource for MeshBricks {
         })
     }
 
-    /// The field at the voxel's centre, as its brick holds it but not rounded to half floats
-    /// ([`voxstrata_doc::present::sample_voxel`]).
+    /// The value at the voxel's centre ([`BrickSource::sample_at`] there).
     fn sample(
         &self,
         time: u32,
         level: u8,
         voxel: [u32; 3],
     ) -> BoxFuture<'_, Result<Option<f32>, DataError>> {
+        let size = f64::from(self.grid.voxel_size_at(level.into()));
+        let o = self.grid.origin;
+        let p = [0, 1, 2].map(|a| f64::from(o[a]) + (f64::from(voxel[a]) + 0.5) * size);
+        self.sample_at(time, level, voxel, p)
+    }
+
+    /// The value the store holds at the point itself, not the voxel's resampled one
+    /// ([`MeshVolumes::sample`]).
+    fn sample_at(
+        &self,
+        time: u32,
+        _level: u8,
+        _voxel: [u32; 3],
+        point: [f64; 3],
+    ) -> BoxFuture<'_, Result<Option<f32>, DataError>> {
         Box::pin(async move {
             if time >= self.written() {
                 return Err(DataError::NotWritten);
             }
             let read = match &self.resampler {
-                Resampler::Here(volume) => {
-                    volume
-                        .sample(&self.key, &self.grid, time, level, voxel)
-                        .await
-                }
-                Resampler::Worker(remote) => {
-                    remote
-                        .sample(&self.key, self.grid, time, level, voxel)
-                        .await
-                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Resampler::Here(volume) => volume.volumes.sample(&self.key, time, point).await,
+                Resampler::Worker(remote) => remote.sample(&self.key, time, point).await,
             };
             read.map(|v| v.map(|v| v as f32)).map_err(failed)
         })

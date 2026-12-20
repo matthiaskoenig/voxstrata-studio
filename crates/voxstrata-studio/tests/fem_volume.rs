@@ -18,10 +18,12 @@ use voxstrata_doc::{Mode3d, RangeMode};
 use voxstrata_io::result4::Result4Store;
 use voxstrata_io::testing::Result4Builder;
 use voxstrata_io::zarr3::FsStore;
+use voxstrata_render::Hit;
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
 use voxstrata_studio::bridge::{decode, encode};
 use voxstrata_studio::mesh_bricks::{MeshBricks, MeshVolume, Resampler};
 use voxstrata_studio::mesh_worker::{Answered, FromMesh, MeshServer, RemoteMesh, ToMesh};
+use voxstrata_studio::probe::{Aim, Probe, ProbeReading};
 use voxstrata_studio::{Dataset, StudioApp};
 
 /// A linear field.
@@ -38,6 +40,8 @@ fn long(dir: &Path) -> PathBuf {
         .field("glucose", |_, _| 1.0)
         .field("half", |_, p| if p[0] < 35.0 { 1.0 } else { f64::NAN })
         .field("none", |_, _| f64::NAN)
+        .cell_elements((0..280).collect())
+        .cell_value("ATP", |_, cube| cube as f64 * 2.0 + 1.0)
         .write(&path);
     path
 }
@@ -81,25 +85,39 @@ fn ask(request: Vec<u8>) -> Answered {
     Box::pin(async move { answer.recv().map_err(|_| "no mesh worker".to_owned())? })
 }
 
-/// A worker on a thread of its own holding the store at `path` once it is opened.
-fn start_worker(path: PathBuf) {
-    let (inbox, calls) = channel::<Call>();
-    assert!(WORKER.set(Mutex::new(inbox)).is_ok(), "one worker");
-    std::thread::spawn(move || {
-        let mut server: Option<MeshServer> = None;
-        for (bytes, reply) in calls {
-            let answer = match decode::<ToMesh>(&bytes).unwrap() {
-                ToMesh::Open { .. } => {
-                    let held = pollster::block_on(MeshServer::new(open(&path), None));
-                    let state = held.state();
-                    server = Some(held);
-                    FromMesh::Opened(Ok(state))
+/// The worker's store: the long store, in a directory kept for the test run.
+static WORKER_STORE: OnceLock<PathBuf> = OnceLock::new();
+
+/// A worker on a thread of its own (one for the tests) holding the long store once it is
+/// opened: the store's path, and the window's link to the worker.
+fn worker() -> (PathBuf, Arc<RemoteMesh>) {
+    let path = WORKER_STORE
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap().keep();
+            let path = long(&dir);
+            let (inbox, calls) = channel::<Call>();
+            assert!(WORKER.set(Mutex::new(inbox)).is_ok(), "one worker");
+            let held = path.clone();
+            std::thread::spawn(move || {
+                let mut server: Option<MeshServer> = None;
+                for (bytes, reply) in calls {
+                    let answer = match decode::<ToMesh>(&bytes).unwrap() {
+                        ToMesh::Open { .. } => {
+                            let opened = pollster::block_on(MeshServer::new(open(&held), None));
+                            let state = opened.state();
+                            server = Some(opened);
+                            FromMesh::Opened(Ok(state))
+                        }
+                        request => pollster::block_on(server.as_ref().unwrap().answer(request)),
+                    };
+                    let _ = reply.send(Ok(encode(&answer)));
                 }
-                request => pollster::block_on(server.as_ref().unwrap().answer(request)),
-            };
-            let _ = reply.send(Ok(encode(&answer)));
-        }
-    });
+            });
+            path
+        })
+        .clone();
+    let remote = pollster::block_on(RemoteMesh::open("long.zarr", None, ask)).unwrap();
+    (path, Arc::new(remote))
 }
 
 #[test]
@@ -117,8 +135,7 @@ fn the_texture_of_a_linear_field_matches_the_field_at_its_samples() {
     assert!(bricks.resampled());
     assert_eq!(bricks.times(), 2);
     // the same bricks made by the mesh worker
-    start_worker(path.clone());
-    let remote = Arc::new(pollster::block_on(RemoteMesh::open("long.zarr", None, ask)).unwrap());
+    let (_, remote) = worker();
     let var = remote
         .variables()
         .into_iter()
@@ -157,16 +174,71 @@ fn the_texture_of_a_linear_field_matches_the_field_at_its_samples() {
             }
         }
     }
-    // the probe reads the voxel the display shows, in float64
-    let voxel = [12, 1, 0];
-    let read = pollster::block_on(bricks.sample(1, 0, voxel)).unwrap();
-    let want = linear(1, [12.5, 1.5, 0.5]) as f32;
-    assert!(
-        (read.unwrap() - want).abs() <= 1e-4 * want.abs(),
-        "{read:?}, {want}"
-    );
-    let theirs = pollster::block_on(theirs.sample(1, 0, voxel)).unwrap();
-    assert_eq!(theirs, read);
+}
+
+/// The probe's reading of `sources` at `p` once its value arrived.
+fn probed(
+    probe: &mut Probe,
+    sources: &[(String, Arc<dyn BrickSource>)],
+    p: [f32; 3],
+) -> ProbeReading {
+    let hit = Some(Hit {
+        layer: 1,
+        position: glam::Vec3::from(p),
+        item: 0,
+    });
+    let start = std::time::Instant::now();
+    loop {
+        let reading = probe.at(hit, Aim::Solid, sources, 1);
+        if !probe.loading() {
+            return reading.expect("a reading");
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the probe never read"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn the_probe_reads_the_store_at_the_point_it_names() {
+    let (path, remote) = worker();
+    let store = open(&path);
+    for key in ["fields/linear", "cells/ATP"] {
+        let here: Arc<dyn BrickSource> = Arc::new(bricks_here(&store, key));
+        let var = remote
+            .variables()
+            .into_iter()
+            .find(|v| v.key() == key)
+            .unwrap();
+        let theirs: Arc<dyn BrickSource> = Arc::new(
+            MeshBricks::new(remote.clone(), &var, Resampler::Worker(remote.clone()))
+                .expect("a 3D mesh"),
+        );
+        let mut probe = Probe::new();
+        // points off the voxels' centres, the field there in float64
+        for p in [[12.3f32, 1.7, 0.2], [40.9, 0.05, 1.95], [0.6, 1.1, 1.3]] {
+            let at = p.map(f64::from);
+            let want = if key == "fields/linear" {
+                linear(1, at)
+            } else {
+                // the number of the cube holding it
+                (at[0].floor() + 70.0 * (at[1].floor() + 2.0 * at[2].floor())) * 2.0 + 1.0
+            };
+            for (who, bricks) in [("here", &here), ("the worker", &theirs)] {
+                let sources = vec![(key.to_owned(), bricks.clone())];
+                let ProbeReading::Value { per_panel, .. } = probed(&mut probe, &sources, p) else {
+                    panic!("a value");
+                };
+                let read = f64::from(per_panel[0].1.expect("a value"));
+                assert!(
+                    (read - want).abs() <= 1e-6 * want.abs().max(1.0),
+                    "{key} at {p:?} read {who}: {read}, the store {want}"
+                );
+            }
+        }
+    }
 }
 
 /// A window on `dataset`, its panels in 3D.
@@ -399,7 +471,12 @@ fn the_bricks_of_a_mesh_are_made_off_the_window_thread_and_the_probe_says_resamp
     let path = long(dir.path());
     let work = voxstrata_pipeline::mesh::mesh_work_here();
     let mut h = window(Dataset::open(&path, Some("glucose")).unwrap());
+    // panel 1 shows glucose too, its cutaway: what it draws is the mesh's own
+    h.state_mut().show_variables(&["glucose", "glucose"]);
+    h.state_mut().set_all_3d();
     show(&mut h, 0, "glucose");
+    show(&mut h, 1, "glucose");
+    h.state_mut().document_mut().panels[1].settings.mode = Mode3d::Cutaway;
     settle(&mut h);
     let (shown, hidden) = with_and_without(&mut h);
     assert!(differ(&shown, &hidden) > 1000, "the volume is drawn");
@@ -408,6 +485,19 @@ fn the_bricks_of_a_mesh_are_made_off_the_window_thread_and_the_probe_says_resamp
         work,
         "no brick resampled on the window's thread"
     );
+    // the layers name what the panel selected draws
+    use egui_kittest::kittest::Queryable;
+    assert!(
+        h.query_by_label("glucose \u{00b7} volume").is_some(),
+        "the volume's layer"
+    );
+    // over the cutaway the probe does not say resampled
+    let rect = h.state().panel_chrome(1).expect("panel 1").panel;
+    h.hover_at(rect.center());
+    settle(&mut h);
+    let report = h.state().report();
+    assert_eq!(report["probe"]["panel"], 1, "{report}");
+    assert_eq!(report["probe"]["resampled"], false, "{}", report["probe"]);
     // the probe at the panel's centre reads the volume's value, and says it is resampled
     let rect = h.state().panel_chrome(0).expect("the panel").panel;
     h.hover_at(rect.center());
@@ -417,7 +507,6 @@ fn the_bricks_of_a_mesh_are_made_off_the_window_thread_and_the_probe_says_resamp
     assert_eq!(probe["resampled"], true, "{probe}");
     let value = probe["values"][0][1].as_f64();
     assert_eq!(value, Some(1.0), "{probe}");
-    use egui_kittest::kittest::Queryable;
     assert!(
         h.query_by_label_contains("level 0 \u{00b7} resampled")
             .is_some(),

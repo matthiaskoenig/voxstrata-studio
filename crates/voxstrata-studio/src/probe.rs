@@ -1,9 +1,9 @@
 //! The probe: the value of each panel's variable at the point under the pointer, at the time
 //! shown, as stored (float32) at the finest level written then, which it names (`level 0`), and
-//! says where the values shown are resampled from a mesh (`resampled`: the voxel's centre's
-//! value, of the field the mesh's cells interpolate, not a value the store holds); "no
-//! value" where the store holds none (a lumen), "Off the grid" beside the grid, and in the iso
-//! mode, where only a surface gives a point, "Point at a surface". A value is always of the time shown: a new time
+//! says over a panel drawing a mesh's volume that what it draws is resampled (`resampled`; the
+//! value read is the store's at the point, in the cell holding it); "no value" where the store
+//! holds none (a lumen), "Off the grid" beside the grid, and in the iso mode, where only a
+//! surface gives a point, "Point at a surface". A value is always of the time shown: a new time
 //! empties it until its own arrives, while a move keeps the last value until the next.
 
 use std::sync::Arc;
@@ -35,8 +35,6 @@ pub enum ProbeReading {
         per_panel: Vec<(String, Option<f32>)>,
         /// The level read.
         level: u8,
-        /// Whether a value read is of a volume resampled from a mesh.
-        resampled: bool,
         /// The point, um.
         position_um: [f64; 3],
     },
@@ -56,8 +54,9 @@ impl ProbeReading {
         }
     }
 
-    /// The name of the level read: `level 0`, and `level 0 \u{00b7} resampled` where the
-    /// values are of a volume resampled from a mesh.
+    /// The name of the level read: `level 0`, and `level 0 \u{00b7} resampled` over a panel
+    /// drawing a volume resampled from a mesh (its value is the store's at the point; what the
+    /// panel draws there is resampled).
     pub fn level_text(level: u8, resampled: bool) -> String {
         if resampled {
             format!("level {level} \u{00b7} resampled")
@@ -93,8 +92,9 @@ pub fn voxel_at(grid: &VolumeGrid, level: u32, p: [f64; 3]) -> Option<[u32; 3]> 
     })
 }
 
-/// The point, time and level of a read.
-type Key = ([u32; 3], u32, u8);
+/// The voxel, time and level of a read, and the point's bits where a source reads the point
+/// itself ([`BrickSource::resampled`]: its values are at points, not voxels).
+type Key = ([u32; 3], u32, u8, Option<[u64; 3]>);
 
 /// The probe of a window.
 #[derive(Default)]
@@ -149,7 +149,11 @@ impl Probe {
             self.wanted = None;
             return Some(ProbeReading::OffTheGrid);
         };
-        let key = (voxel, time, level);
+        let point = sources
+            .iter()
+            .any(|(_, s)| s.resampled())
+            .then(|| position_um.map(f64::to_bits));
+        let key = (voxel, time, level, point);
         self.wanted = Some(key);
         if self.running.is_none() && self.last.as_ref().map(|l| l.0) != Some(key) {
             self.running = Some(key);
@@ -158,14 +162,15 @@ impl Probe {
             self.reads.spawn(async move {
                 let mut values = Vec::with_capacity(sources.len());
                 for source in &sources {
-                    values.push(source.sample(time, level, voxel).await.ok().flatten());
+                    let read = source.sample_at(time, level, voxel, position_um).await;
+                    values.push(read.ok().flatten());
                 }
                 (key, values)
             });
         }
         // the last values while they are of the time shown
         let values: Vec<Option<f32>> = match &self.last {
-            Some(((_, t, _), values)) if *t == time => values.clone(),
+            Some(((_, t, _, _), values)) if *t == time => values.clone(),
             _ => vec![None; sources.len()],
         };
         Some(ProbeReading::Value {
@@ -175,7 +180,6 @@ impl Probe {
                 .map(|((name, _), v)| (name.clone(), v))
                 .collect(),
             level,
-            resampled: sources.iter().any(|(_, s)| s.resampled()),
             position_um,
         })
     }

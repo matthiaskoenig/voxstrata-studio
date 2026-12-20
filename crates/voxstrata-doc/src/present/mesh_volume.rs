@@ -15,14 +15,17 @@
 use std::sync::Arc;
 
 use glam::Vec3;
-use voxstrata_data::mesh::{BucketGrid, Locator, MeshSource, MeshSummary};
+use voxstrata_data::DataError;
+use voxstrata_data::mesh::{
+    BucketGrid, Location, Locator, MeshSource, MeshSummary, MeshVarKind, NO_INDEX,
+};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::mesh::MeshMaker;
 use voxstrata_render::volume::{BrickKey, CORE, MAX_LEVELS, VolumeGrid, VolumeRefused};
 use voxstrata_render::{Clip, Colormap, Layer, LayerId, LayerKind, Scale, VolumeId, VolumeLayer};
 
 use super::mesh::at_vertices;
-use super::{MeshKept, PanelNote, Presenter, VolumeLook};
+use super::{MeshKept, NOT_WRITTEN, PanelNote, Presenter, VolumeLook};
 use crate::format::{format_count, format_quantity};
 use crate::{Document, Mode3d, ViewKind};
 
@@ -115,35 +118,46 @@ fn read_at(source: &dyn MeshSource, var: &str, time: u32) -> u32 {
     if timed { time } else { 0 }
 }
 
-/// The value of voxel `voxel` of level `level` of `grid` in the volume of the variable of key
-/// `var` of `source` at time index `time`: the field at the voxel's centre, interpolated in
-/// float64 in the cell holding it (found by `locator`) from the values at the vertices the volume
-/// is made of (kept in `kept`), not rounded to the half floats the display holds; none off the
-/// mesh, or where a vertex of its cell has no value.
-#[allow(clippy::too_many_arguments)]
-pub async fn sample_voxel(
-    maker: &MeshMaker,
+/// The value at point `p` (um) of the variable of key `var` of `source` at time index `time`, as
+/// the store holds it (float64): a field's (the pressure's, a property of the points')
+/// interpolated linearly in the cell `locator` finds holding `p`, a cell value's (a property of
+/// the cells') of that cell; none off the mesh, or where it has no value.
+pub async fn sample_point(
     locator: &Locator,
     source: &dyn MeshSource,
-    kept: &MeshKept,
     var: &str,
-    grid: &VolumeGrid,
     time: u32,
-    level: u8,
-    voxel: [u32; 3],
+    p: [f64; 3],
 ) -> Result<Option<f64>, String> {
-    let size = f64::from(grid.voxel_size) * f64::from(1u32 << level);
-    let p = [0, 1, 2].map(|a| f64::from(grid.origin[a]) + (f64::from(voxel[a]) + 0.5) * size);
+    let Some(v) = source.variables().into_iter().find(|v| v.key() == var) else {
+        return Err(format!("The store has no variable {var}."));
+    };
     let Some((cell, weights)) = locator.locate(p) else {
         return Ok(None);
     };
-    let values = at_vertices(maker, source, kept, var, read_at(source, var, time)).await?;
-    let corners = maker.input().cells[cell as usize];
-    let value: f64 = corners
-        .iter()
-        .zip(weights)
-        .map(|(&k, w)| f64::from(values[k as usize]) * w)
-        .sum();
+    let raw = source
+        .values(var, read_at(source, var, time))
+        .await
+        .map_err(|e| match e {
+            DataError::NotWritten => NOT_WRITTEN.to_owned(),
+            e => format!("The values of {} could not be read ({e}).", v.name),
+        })?;
+    let at = |i: usize| raw.get(i).copied().unwrap_or(f64::NAN);
+    let value = match v.kind {
+        MeshVarKind::CellValue => match source.cell_of_value().get(cell as usize) {
+            Some(&i) if i != NO_INDEX => at(i as usize),
+            _ => f64::NAN,
+        },
+        MeshVarKind::Property {
+            location: Location::Cell,
+        } => at(cell as usize),
+        _ => locator
+            .cell(cell)
+            .iter()
+            .zip(weights)
+            .map(|(&k, w)| if w == 0.0 { 0.0 } else { at(k as usize) * w })
+            .sum(),
+    };
     Ok(value.is_finite().then_some(value))
 }
 
@@ -166,6 +180,16 @@ impl Presenter {
             }
         }
         out
+    }
+
+    /// Whether panel `index` of `doc` draws a volume resampled from a mesh (what it draws
+    /// under the probe is not the store's value at the point, which the probe reads).
+    pub fn draws_resampled(&self, doc: &Document, index: usize) -> bool {
+        doc.panels.get(index).is_some_and(|panel| {
+            panel.settings.view == ViewKind::ThreeD
+                && panel.settings.mode == Mode3d::Volume
+                && self.source(&panel.variable).is_some_and(|s| s.resampled())
+        })
     }
 }
 

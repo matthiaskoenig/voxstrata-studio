@@ -234,6 +234,11 @@ impl Locator {
         }
     }
 
+    /// The vertices of cell `cell` (a triangle's fourth is not one).
+    pub fn cell(&self, cell: u32) -> [u32; 4] {
+        self.cells[cell as usize]
+    }
+
     /// The buckets of the cells.
     pub fn grid(&self) -> &BucketGrid {
         &self.grid

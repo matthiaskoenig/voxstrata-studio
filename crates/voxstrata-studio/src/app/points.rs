@@ -321,9 +321,9 @@ impl Studio {
             ProbeReading::Value {
                 per_panel,
                 level,
-                resampled,
                 position_um,
             } => {
+                let resampled = self.presenter.draws_resampled(&self.doc, index);
                 let loading = self.points.probe.loading();
                 for (name, value) in per_panel {
                     let units = self
@@ -345,7 +345,7 @@ impl Studio {
                 ui.label(
                     RichText::new(format!(
                         "{x}, {y}, {z} \u{00b5}m \u{00b7} {}",
-                        ProbeReading::level_text(*level, *resampled)
+                        ProbeReading::level_text(*level, resampled)
                     ))
                     .size(t.text.small)
                     .weak(),

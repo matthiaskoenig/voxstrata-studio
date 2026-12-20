@@ -859,14 +859,13 @@ impl StudioApp {
                 crate::probe::ProbeReading::Value {
                     per_panel,
                     level,
-                    resampled,
                     position_um,
                 },
             )) => serde_json::json!({
                 "panel": panel,
                 "values": per_panel,
                 "level": level,
-                "resampled": resampled,
+                "resampled": s.presenter.draws_resampled(&s.doc, *panel),
                 "at": position_um,
             }),
             Some((_, other)) => serde_json::json!({ "text": other.text() }),
@@ -1539,31 +1538,23 @@ impl Studio {
     /// Show the variables of the mesh whose volume a panel draws as the bricks of its volume
     /// ([`crate::mesh_bricks`]): made on the loader's threads, or by the mesh worker.
     fn open_mesh_volumes(&mut self) {
-        let Some(source) = self.dataset.mesh() else {
+        self.presenter
+            .set_mesh_volumes_made(crate::mesh::volumes_made(&self.dataset));
+        let Some(resampler) = crate::mesh::resampler(&self.dataset, self.mesh_jobs.as_ref()) else {
             return;
         };
         for name in self.presenter.mesh_volumes(&self.doc) {
             if self.vars.contains_key(&name) || self.unopened.contains(&name) {
                 continue;
             }
-            let Some(var) = self.presenter.mesh_var(&name).cloned() else {
-                continue;
-            };
-            let resampler = match (&self.dataset.remote_mesh, &self.mesh_jobs) {
-                (Some(remote), _) => crate::mesh_bricks::Resampler::Worker(remote.clone()),
-                (None, Some(jobs)) => match jobs.volume() {
-                    Some(volume) => crate::mesh_bricks::Resampler::Here(volume),
-                    None => continue,
-                },
-                (None, None) => continue,
-            };
-            let spec = self
-                .dataset
-                .remote_mesh
-                .as_ref()
-                .map(|_| crate::bridge::SourceSpec::Mesh { var: var.key() });
-            match crate::mesh_bricks::MeshBricks::new(source.clone(), &var, resampler) {
-                Some(bricks) => self.add_var(&name, Arc::new(bricks), spec),
+            let opened = crate::mesh::volume_source(
+                &self.dataset,
+                &self.presenter,
+                &name,
+                resampler.clone(),
+            );
+            match opened {
+                Some((bricks, spec)) => self.add_var(&name, bricks, spec),
                 None => self.unopened.push(name),
             }
         }

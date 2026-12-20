@@ -83,7 +83,6 @@ fn the_probe_reads_the_stored_value_and_its_level() {
         ProbeReading::Value {
             per_panel,
             level,
-            resampled,
             position_um,
         } => {
             assert_eq!(
@@ -91,7 +90,6 @@ fn the_probe_reads_the_stored_value_and_its_level() {
                 vec![("glucose".to_owned(), Some(code(1, 3, 5, 2)))]
             );
             assert_eq!(level, 0);
-            assert!(!resampled, "a store's own values");
             assert_eq!(position_um, at.to_array().map(f64::from));
         }
         other => panic!("{other:?}"),

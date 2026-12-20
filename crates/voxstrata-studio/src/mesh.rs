@@ -19,9 +19,11 @@ use voxstrata_pipeline::mesh::MeshMaker;
 use voxstrata_render::Gpu;
 use voxstrata_render::volume::VolumeGrid;
 
-use crate::bridge::FemData;
+use crate::bridge::{FemData, SourceSpec};
 use crate::dataset::{Dataset, Shown};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::mesh_bricks::MeshVolume;
+use crate::mesh_bricks::{MeshBricks, Resampler};
 use crate::mesh_worker::RemoteMesh;
 use crate::stage::Stage;
 
@@ -43,6 +45,7 @@ pub struct MeshJobs {
     /// The maker, once the mesh's copy for the kernels is made.
     maker: Option<Arc<MeshMaker>>,
     /// The mesh's volumes, made here (natively: their maker and values are the pieces').
+    #[cfg(not(target_arch = "wasm32"))]
     volume: Option<Arc<MeshVolume>>,
     makers: Receiver<Arc<MeshMaker>>,
     /// The pieces made which a want names (natively; the mesh worker keeps its own).
@@ -72,39 +75,43 @@ impl MeshJobs {
         let (made_maker, makers) = channel();
         #[cfg(not(target_arch = "wasm32"))]
         let pool = pool::Pool::new(MAKERS);
+        #[cfg(not(target_arch = "wasm32"))]
         let volume = remote.is_none().then(|| MeshVolume::new(source.clone()));
+        #[cfg(not(target_arch = "wasm32"))]
         let kept = volume
             .as_ref()
             .map_or_else(|| Arc::new(MeshKept::new()), |v| v.kept());
+        #[cfg(target_arch = "wasm32")]
+        let kept = Arc::new(MeshKept::new());
+        // the maker of the pieces, where no mesh worker makes them: natively the volumes' (its
+        // values kept for both), shared with them
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(volume) = &volume {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let _ = gpu;
-                let (volume, wake) = (volume.clone(), wake.clone());
-                pool.run(Box::new(move || {
-                    let _ = made_maker.send(volume.maker());
-                    wake();
-                }));
-            }
-            // where the page has no mesh worker, on its own thread
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = volume;
-                let mesh = source.mesh();
-                let (gpu, wake) = (gpu.clone(), wake.clone());
-                wasm_bindgen_futures::spawn_local(async move {
-                    let kernels = Arc::new(voxstrata_kernels::Kernels::new(&gpu));
-                    let input = Arc::new(MeshInput::new(&mesh));
-                    let _ = made_maker.send(Arc::new(MeshMaker::with_gpu(input, gpu, kernels)));
-                    wake();
-                });
-            }
+            let _ = gpu;
+            let (volume, wake) = (volume.clone(), wake.clone());
+            pool.run(Box::new(move || {
+                let _ = made_maker.send(volume.maker());
+                wake();
+            }));
+        }
+        // where the page has no mesh worker, on its own thread
+        #[cfg(target_arch = "wasm32")]
+        if remote.is_none() {
+            let mesh = source.mesh();
+            let (gpu, wake) = (gpu.clone(), wake.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let kernels = Arc::new(voxstrata_kernels::Kernels::new(&gpu));
+                let input = Arc::new(MeshInput::new(&mesh));
+                let _ = made_maker.send(Arc::new(MeshMaker::with_gpu(input, gpu, kernels)));
+                wake();
+            });
         }
         let (sender, results) = channel();
         MeshJobs {
             source,
             remote,
             maker: None,
+            #[cfg(not(target_arch = "wasm32"))]
             volume,
             makers,
             kept,
@@ -126,6 +133,7 @@ impl MeshJobs {
     }
 
     /// The volumes of the mesh, where they are made here (none: by the mesh worker).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn volume(&self) -> Option<Arc<MeshVolume>> {
         self.volume.clone()
     }
@@ -318,6 +326,52 @@ pub fn show(
     stage.prepare_fems();
     presenter.set_mesh(Some(mesh.clone()));
     Some(MeshJobs::new(mesh, dataset.remote_mesh.clone(), gpu, wake))
+}
+
+/// Where the bricks of the volumes of the mesh of `dataset` are made: by its mesh worker, else
+/// natively here (by `jobs`); none in a page whose mesh worker did not start (its panels say so,
+/// [`voxstrata_doc::present::NO_MESH_VOLUMES`]).
+pub fn resampler(dataset: &Dataset, jobs: Option<&MeshJobs>) -> Option<Resampler> {
+    if let Some(remote) = &dataset.remote_mesh {
+        return Some(Resampler::Worker(remote.clone()));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        jobs.and_then(MeshJobs::volume).map(Resampler::Here)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = jobs;
+        None
+    }
+}
+
+/// Whether the volumes of the mesh of `dataset` are made at all: by its mesh worker, or
+/// natively here.
+pub fn volumes_made(dataset: &Dataset) -> bool {
+    dataset.remote_mesh.is_some() || cfg!(not(target_arch = "wasm32"))
+}
+
+/// The volume of the variable `name` of the mesh of `dataset` as a source, its bricks made by
+/// `resampler`, and where a render worker asks for them (the mesh worker); none for a mesh of
+/// triangles, or a variable the presenter does not know.
+pub fn volume_source(
+    dataset: &Dataset,
+    presenter: &Presenter,
+    name: &str,
+    resampler: Resampler,
+) -> Option<(
+    Arc<dyn voxstrata_data::volume::BrickSource>,
+    Option<SourceSpec>,
+)> {
+    let source = dataset.mesh()?;
+    let var = presenter.mesh_var(name)?;
+    let spec = dataset
+        .remote_mesh
+        .as_ref()
+        .map(|_| SourceSpec::Mesh { var: var.key() });
+    let bricks = MeshBricks::new(source, var, resampler)?;
+    Some((Arc::new(bricks), spec))
 }
 
 /// Put on `stage` what the presenter's mesh panels drew since the last call, and tell it the
