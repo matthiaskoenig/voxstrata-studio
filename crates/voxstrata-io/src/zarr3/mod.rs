@@ -266,8 +266,9 @@ pub struct Array {
     /// The codecs of a stored chunk, when it is not sharded.
     chain: Chain,
     sharding: Option<Sharding>,
-    /// The shard indices read so far: (offset, length) per inner chunk, `None` for an empty one.
-    indices: Mutex<HashMap<Vec<u64>, ShardIndex>>,
+    /// The shard indices read, least recently used out first: (offset, length) per inner chunk,
+    /// `None` for an empty one.
+    indices: Mutex<IndexCache>,
     /// Recently decoded chunks: a brick with its apron touches up to eight chunks, which its
     /// neighbours touch again.
     decoded: Mutex<ChunkCache>,
@@ -370,6 +371,82 @@ impl ChunkCache {
     }
 }
 
+/// Shard indices, least recently used out first, within a budget of bytes.
+#[derive(Debug)]
+struct IndexCache {
+    indices: HashMap<Vec<u64>, (ShardIndex, u64)>,
+    tick: u64,
+    bytes: usize,
+    budget: usize,
+}
+
+/// The bytes an index takes in the cache.
+fn index_bytes(index: &ShardIndex) -> usize {
+    64 + index.as_ref().as_ref().map_or(0, |i| i.len() * 24)
+}
+
+impl IndexCache {
+    fn new(budget: usize) -> IndexCache {
+        IndexCache {
+            indices: HashMap::new(),
+            tick: 0,
+            bytes: 0,
+            budget,
+        }
+    }
+
+    fn get(&mut self, shard: &[u64]) -> Option<ShardIndex> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.indices.get_mut(shard).map(|(v, t)| {
+            *t = tick;
+            v.clone()
+        })
+    }
+
+    fn insert(&mut self, shard: Vec<u64>, index: ShardIndex) {
+        self.tick += 1;
+        self.bytes += index_bytes(&index);
+        if let Some((old, _)) = self.indices.insert(shard, (index, self.tick)) {
+            self.bytes -= index_bytes(&old);
+        }
+        if self.bytes > self.budget {
+            // out with the oldest quarter at once (not one scan per index)
+            let mut ticks: Vec<u64> = self.indices.values().map(|(_, t)| *t).collect();
+            ticks.sort_unstable();
+            let mut cut = ticks[ticks.len() / 4];
+            while self.bytes > self.budget && self.indices.len() > 1 {
+                let before = self.indices.len();
+                let bytes = &mut self.bytes;
+                self.indices.retain(|_, (v, t)| {
+                    let keep = *t > cut;
+                    if !keep {
+                        *bytes -= index_bytes(v);
+                    }
+                    keep
+                });
+                if self.indices.len() == before {
+                    cut = self.indices.values().map(|(_, t)| *t).min().unwrap_or(cut);
+                }
+            }
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&ShardIndex) -> bool) {
+        let bytes = &mut self.bytes;
+        self.indices.retain(|_, (v, _)| {
+            let k = keep(v);
+            if !k {
+                *bytes -= index_bytes(v);
+            }
+            k
+        });
+    }
+}
+
+/// The shard indices an array keeps by default, in bytes.
+pub const DEFAULT_INDEX_CACHE: usize = 16 << 20;
+
 /// The decoded chunks an array keeps by default (in bytes of `f32`).
 pub const DEFAULT_CHUNK_CACHE: usize = 128 << 20;
 
@@ -468,7 +545,7 @@ impl Array {
             separator,
             chain,
             sharding,
-            indices: Mutex::new(HashMap::new()),
+            indices: Mutex::new(IndexCache::new(DEFAULT_INDEX_CACHE)),
             reading: Gates::default(),
             decoded: Mutex::new(ChunkCache {
                 budget: DEFAULT_CHUNK_CACHE / 4,
@@ -484,6 +561,17 @@ impl Array {
             budget: bytes / 4,
             ..ChunkCache::default()
         };
+    }
+
+    /// Keep up to `bytes` of shard indices.
+    pub fn set_index_cache(&self, bytes: usize) {
+        *self.indices.lock().expect("the index cache") = IndexCache::new(bytes);
+    }
+
+    /// The bytes of decoded chunks and shard indices kept.
+    pub fn cache_bytes(&self) -> usize {
+        self.decoded.lock().expect("the chunk cache").elements * 4
+            + self.indices.lock().expect("the index cache").bytes
     }
 
     /// The array's shape.
@@ -649,7 +737,7 @@ impl Array {
         self.indices
             .lock()
             .expect("the index cache")
-            .retain(|_, index| {
+            .retain(|index| {
                 index
                     .as_ref()
                     .as_ref()

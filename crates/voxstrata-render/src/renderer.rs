@@ -131,6 +131,16 @@ impl Renderer {
         self.volumes.resident_times(id)
     }
 
+    /// The bricks of volume `id` at `time` in the atlas.
+    pub fn resident_keys(&self, id: VolumeId, time: u32) -> Vec<BrickKey> {
+        self.volumes.resident_keys(id, time)
+    }
+
+    /// Whether brick `key` of volume `id` is in the atlas.
+    pub fn is_resident(&self, id: VolumeId, key: BrickKey) -> bool {
+        self.volumes.is_resident(id, key)
+    }
+
     /// Register a volume: its bricks can then be uploaded and drawn by volume layers.
     pub fn add_volume(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
         self.volumes.add(gpu, id, grid);

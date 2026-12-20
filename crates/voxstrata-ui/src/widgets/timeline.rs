@@ -33,7 +33,9 @@ pub struct Timeline<'a> {
     pub current: &'a mut usize,
     /// Whether it plays.
     pub playing: &'a mut bool,
-    /// Playback speed (times per second at 1x is the host's choice).
+    /// Set while the time is being dragged (playback holds).
+    pub held: &'a mut bool,
+    /// Playback speed, output times per second (one of [`SPEEDS`]).
     pub speed: &'a mut f32,
     /// Times whose bricks are resident at full resolution (index ranges).
     pub resident: &'a [Range<usize>],
@@ -43,7 +45,8 @@ pub struct Timeline<'a> {
     pub unit: &'a str,
 }
 
-const SPEEDS: [f32; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
+/// Playback's speeds, output times per second (voxstrata-viewer's).
+pub const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 5.0, 10.0];
 
 impl Timeline<'_> {
     /// Draw it across the available width.
@@ -97,7 +100,7 @@ impl Timeline<'_> {
                 action = TimelineAction::Seek;
             }
             // speed: click cycles
-            let label = format!("{}\u{00d7}", format_value(*self.speed));
+            let label = format!("{}/s", format_value(*self.speed));
             let g = galley(
                 ui,
                 &label,
@@ -105,7 +108,7 @@ impl Timeline<'_> {
                 p.muted,
                 weight::REGULAR,
             );
-            let (rect, r) = ui.allocate_exact_size(vec2(34.0, t.sizes.control), Sense::click());
+            let (rect, r) = ui.allocate_exact_size(vec2(44.0, t.sizes.control), Sense::click());
             if r.hovered() {
                 ui.painter().rect_filled(rect, t.radii.control, p.raised);
             }
@@ -146,6 +149,7 @@ impl Timeline<'_> {
             let rail =
                 Rect::from_min_size(pos2(rect.left(), rect.top() + 8.0), vec2(rect.width(), 4.0));
             let x_of = |i: f64| rail.left() + rail.width() * (i / (n.max(2) - 1) as f64) as f32;
+            *self.held = track.dragged();
             if let Some(pos) = track.interact_pointer_pos()
                 && (track.dragged() || track.clicked())
                 && n > 0

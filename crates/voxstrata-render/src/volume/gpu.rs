@@ -238,6 +238,18 @@ impl Volumes {
         finest.into_iter().collect()
     }
 
+    /// The resident bricks of volume `id` at `time`.
+    pub(crate) fn resident_keys(&self, id: VolumeId, time: u32) -> Vec<BrickKey> {
+        let mut keys: Vec<BrickKey> = self
+            .allocator
+            .resident()
+            .filter(|((vid, key), _)| *vid == id && key.time == time)
+            .map(|((_, key), _)| key)
+            .collect();
+        keys.sort();
+        keys
+    }
+
     pub(crate) fn add(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
         assert!(
             grid.levels as usize <= MAX_LEVELS,

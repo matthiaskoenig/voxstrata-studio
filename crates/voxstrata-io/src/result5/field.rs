@@ -89,6 +89,18 @@ impl ResultField {
         }
     }
 
+    /// Keep up to `bytes` of shard indices per level.
+    pub fn set_index_cache(&self, bytes: usize) {
+        for level in &self.levels {
+            level.set_index_cache(bytes);
+        }
+    }
+
+    /// The bytes of decoded chunks and shard indices kept, over the levels.
+    pub fn cache_bytes(&self) -> usize {
+        self.levels.iter().map(|l| l.cache_bytes()).sum()
+    }
+
     /// Forget the chunks and shard indices read as missing (the store grew).
     pub(crate) fn forget_missing(&self) {
         for level in &self.levels {

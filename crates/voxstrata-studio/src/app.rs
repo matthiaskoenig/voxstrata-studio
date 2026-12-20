@@ -1,6 +1,6 @@
 //! The main window: title bar, data panel, docked views, inspector, timeline and status bar.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, mpsc};
 
@@ -20,12 +20,12 @@ use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, weight};
 
 use crate::dataset::Dataset;
 use crate::loader::Loader;
+use crate::playback::{Playback, Step};
 use crate::views::{ViewKind, ViewState, allocate, full_uv, pixels};
+use voxstrata_data::schedule::{Priority, Request};
 
 const VOLUME_LAYER: u64 = 1;
 const BOUNDS_LAYER: u64 = 2;
-/// Output times per second at 1x playback.
-const TIMES_PER_SECOND: f64 = 4.0;
 /// Frames kept for the performance plot.
 const STATS: usize = 300;
 
@@ -61,9 +61,9 @@ struct Studio {
     bounds_visible: bool,
     views: Vec<ViewState>,
     time: usize,
-    playing: bool,
-    speed: f32,
-    play_clock: f64,
+    playback: Playback,
+    /// What playback has to say (the store cannot keep its speed).
+    play_note: Option<String>,
     left_tab: usize,
     show_left: bool,
     show_right: bool,
@@ -72,12 +72,11 @@ struct Studio {
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
-    /// Bricks that could not be read, with the time they failed: asked for again only
-    /// [`RETRY_AFTER`] seconds later, so a failing store is not read in a loop.
-    failed: HashMap<BrickKey, f64>,
-    /// Whether the failure to read bricks was told: once until a brick is read again, not once
-    /// per brick or per retry.
+    /// Whether the bricks that failed for good were told: once until none has failed, not once
+    /// per brick.
     failure_told: bool,
+    /// Bricks uploaded since the window opened.
+    uploads_total: u64,
     /// Per frame: seconds since start, frame interval (ms), bricks uploaded.
     stats: VecDeque<(f64, f32, u32)>,
     uploads: u32,
@@ -162,9 +161,8 @@ impl StudioApp {
             bounds_visible: true,
             views: Vec::new(),
             time: 0,
-            playing: false,
-            speed: 1.0,
-            play_clock: 0.0,
+            playback: Playback::new(0),
+            play_note: None,
             left_tab: 0,
             show_left: true,
             show_right: true,
@@ -172,8 +170,8 @@ impl StudioApp {
             palette: CommandPalette::default(),
             toasts: Toasts::default(),
             theme_kind: ThemeKind::GraphiteDark,
-            failed: HashMap::new(),
             failure_told: false,
+            uploads_total: 0,
             stats: VecDeque::new(),
             uploads: 0,
             requests: 0,
@@ -249,7 +247,7 @@ impl StudioApp {
             && self.s.opening.is_none()
             && self.s.loader.pending() == 0
             && self.s.renderer.settled()
-            && !self.s.playing
+            && !self.s.playback.playing
             && !self.s.views.iter().any(ViewState::spinning)
     }
 
@@ -265,7 +263,7 @@ impl StudioApp {
             self.s.renderer.settle_report(),
             self.s.renderer.atlas_used(),
             self.s.renderer.atlas_slots(),
-            self.s.playing,
+            self.s.playback.playing,
             self.s.views.iter().any(ViewState::spinning),
             self.s.adapter,
         )
@@ -301,6 +299,11 @@ impl StudioApp {
     /// The volume layer shown.
     pub fn layer(&self) -> &VolumeLayer {
         &self.s.layer
+    }
+
+    /// The bricks uploaded since the window opened.
+    pub fn uploads_total(&self) -> u64 {
+        self.s.uploads_total
     }
 }
 
@@ -468,43 +471,39 @@ impl Studio {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         self.uploads = 0;
-        let now = ctx.input(|i| i.time);
         for (key, result) in self.loader.poll() {
-            match result {
-                Ok(texels) => {
-                    self.renderer
-                        .upload_brick(&self.gpu, self.volume, key, &texels);
-                    self.uploads += 1;
-                    self.failure_told = false;
-                }
-                Err(e) => {
-                    self.failed.insert(key, now);
-                    if !self.failure_told {
-                        self.failure_told = true;
-                        self.toasts.add(
-                            ctx,
-                            ToastKind::Error,
-                            format!(
-                                "Bricks could not be read (tried again every {RETRY_AFTER:.0} s): {e}"
-                            ),
-                            8.0,
-                        );
-                    }
-                }
+            // a failure counts towards the brick's retries in the loader's scheduler
+            if let Ok(texels) = result {
+                self.renderer
+                    .upload_brick(&self.gpu, self.volume, key, &texels);
+                self.uploads += 1;
+                self.uploads_total += 1;
             }
+        }
+        let failed = self.loader.failed();
+        if failed.is_empty() {
+            self.failure_told = false;
+        } else if !self.failure_told {
+            self.failure_told = true;
+            let (_, why) = &failed[0];
+            self.toasts.add(
+                ctx,
+                ToastKind::Error,
+                format!("Bricks could not be read: {why}"),
+                8.0,
+            );
         }
     }
 
     /// Ask for the bricks the views need, coarse first, the newest list replacing the last;
-    /// bricks that failed less than [`RETRY_AFTER`] seconds ago wait.
+    /// while playing, the same bricks of the times ahead as far as the atlas holds them.
     fn request(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-        self.failed.retain(|_, t| now - *t < RETRY_AFTER);
-        if let Some(first) = self.failed.values().copied().reduce(f64::min) {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                (first + RETRY_AFTER - now).max(0.0),
-            ));
+        if let Some(due) = self.loader.next_due() {
+            ctx.request_repaint_after(due);
         }
+        // the bricks that failed for good are not wished for (until asked to read them again)
+        let failed: std::collections::HashSet<BrickKey> =
+            self.loader.failed().into_iter().map(|(k, _)| k).collect();
         let mut keys: Vec<BrickKey> = Vec::new();
         for i in 0..self.views.len() {
             let view = &self.views[i];
@@ -515,28 +514,61 @@ impl Studio {
             let scene = self.scene(view);
             let id = view.id;
             for (volume, key) in self.renderer.volume_requests(&self.gpu, &scene, id, size) {
-                if volume == self.volume && !keys.contains(&key) && !self.failed.contains_key(&key)
-                {
+                if volume == self.volume && !keys.contains(&key) && !failed.contains(&key) {
                     keys.push(key);
                 }
             }
         }
         keys.sort_by_key(|k| std::cmp::Reverse(k.level));
         self.requests = keys.len();
-        self.loader.request(keys);
+        let mut requests: Vec<Request> = keys
+            .into_iter()
+            .map(|key| Request {
+                key,
+                source: 0,
+                priority: Priority::Visible,
+            })
+            .collect();
+        if self.playback.playing {
+            // the bricks shown now, of the times ahead
+            let shown = self.renderer.resident_keys(self.volume, self.time as u32);
+            let slots = u64::from(self.renderer.atlas_slots());
+            let free = slots.saturating_sub(shown.len() as u64);
+            let per_time = shown.len().max(1) as u64;
+            for (n, t) in self.playback.ahead(free, per_time).into_iter().enumerate() {
+                for key in &shown {
+                    let key = BrickKey { time: t, ..*key };
+                    if !self.renderer.is_resident(self.volume, key) {
+                        requests.push(Request {
+                            key,
+                            source: 0,
+                            priority: Priority::Prefetch(n as u8),
+                        });
+                    }
+                }
+            }
+        }
+        self.loader.request(requests);
     }
 
+    /// A frame of playback: the next time once its bricks arrived (the bricks shown now, at
+    /// their levels).
     fn play(&mut self, ctx: &egui::Context) {
-        if !self.playing || self.times.len() < 2 {
-            self.play_clock = 0.0;
-            return;
+        let now = ctx.input(|i| i.time);
+        self.playback.count = self.times.len() as u32;
+        self.playback.time = self.time as u32;
+        let shown = self.renderer.resident_keys(self.volume, self.time as u32);
+        let (renderer, volume) = (&self.renderer, self.volume);
+        let ready = |t: u32| {
+            !shown.is_empty()
+                && shown
+                    .iter()
+                    .all(|k| renderer.is_resident(volume, BrickKey { time: t, ..*k }))
+        };
+        if let Step::Advance(t) = self.playback.tick(now, ready) {
+            self.time = t as usize;
         }
-        self.play_clock += f64::from(ctx.input(|i| i.stable_dt).min(0.1));
-        let period = 1.0 / (TIMES_PER_SECOND * f64::from(self.speed));
-        while self.play_clock >= period {
-            self.play_clock -= period;
-            self.time = (self.time + 1) % self.times.len();
-        }
+        self.play_note = self.playback.note();
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -545,6 +577,7 @@ impl Studio {
             Command::new("play.toggle", "Time", "Play or pause").shortcut("Space"),
             Command::new("time.first", "Time", "First time"),
             Command::new("time.last", "Time", "Last time"),
+            Command::new("data.retry", "Data", "Read the bricks that failed again"),
             Command::new("mode.composite", "Rendering", "Volume rendering"),
             Command::new(
                 "mode.mip",
@@ -580,12 +613,28 @@ impl Studio {
         out
     }
 
+    /// Play or pause at `now` (s): at the end with looping off, play shows the first time.
+    fn toggle_play(&mut self, now: f64) {
+        self.playback.time = self.time as u32;
+        self.playback.count = self.times.len() as u32;
+        self.playback.toggle(now);
+        self.time = self.playback.time as usize;
+    }
+
+    /// Show time `t` (chosen by the user): playback's beat starts again from it.
+    fn show_time(&mut self, t: usize, now: f64) {
+        self.time = t.min(self.times.len().saturating_sub(1));
+        self.playback.show(self.time as u32, now);
+    }
+
     fn run(&mut self, ctx: &egui::Context, id: &str) {
+        let now = ctx.input(|i| i.time);
         match id {
             "view.reset" => self.views.iter_mut().for_each(ViewState::reset),
-            "play.toggle" => self.playing = !self.playing,
-            "time.first" => self.time = 0,
-            "time.last" => self.time = self.times.len().saturating_sub(1),
+            "play.toggle" => self.toggle_play(now),
+            "time.first" => self.show_time(0, now),
+            "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
+            "data.retry" => self.loader.retry_failed(),
             "mode.composite" => self.layer.mode = VolumeMode::Composite,
             "mode.mip" => self.layer.mode = VolumeMode::Mip,
             "panel.left" => self.show_left = !self.show_left,
@@ -721,10 +770,11 @@ impl Studio {
             let fetching = self.loader.pending();
             let (dot, state) = if let Some(field) = &self.opening {
                 (p.warning, format!("opening {field}"))
+            } else if let Some(note) = &self.play_note {
+                (p.warning, note.clone())
             } else if fetching > 0 {
                 (p.warning, format!("fetching {fetching} bricks"))
-            } else if !self.failed.is_empty() {
-                let n = self.failed.len();
+            } else if let n @ 1.. = self.loader.failed().len() {
                 let bricks = if n == 1 { "brick" } else { "bricks" };
                 (p.error, format!("{n} {bricks} could not be read"))
             } else {
@@ -774,15 +824,23 @@ impl Studio {
         let (_, action) = Timeline {
             times: &self.times,
             current: &mut self.time,
-            playing: &mut self.playing,
-            speed: &mut self.speed,
+            playing: &mut self.playback.playing,
+            held: &mut self.playback.hold,
+            speed: &mut self.playback.speed,
             resident: &resident,
             coarse: &coarse,
             unit: &unit,
         }
         .show(ui);
-        if action == TimelineAction::PlayToggled {
-            self.play_clock = 0.0;
+        let now = ui.ctx().input(|i| i.time);
+        match action {
+            TimelineAction::PlayToggled => {
+                // the widget flipped it; the play command does it as the viewer does
+                self.playback.playing = !self.playback.playing;
+                self.toggle_play(now);
+            }
+            TimelineAction::Seek | TimelineAction::Speed => self.show_time(self.time, now),
+            TimelineAction::None => {}
         }
     }
 
@@ -1306,7 +1364,7 @@ impl eframe::App for StudioApp {
         let busy = s.requests > 0
             || s.loader.pending() > 0
             || !s.renderer.settled()
-            || s.playing
+            || s.playback.playing
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();
@@ -1316,9 +1374,6 @@ impl eframe::App for StudioApp {
         self.take_screenshot(&ctx);
     }
 }
-
-/// Seconds a brick that could not be read waits before it is asked for again.
-const RETRY_AFTER: f64 = 5.0;
 
 /// The adapter in the status bar: its name and its API (a browser names no adapter).
 fn adapter_label(name: &str, backend: wgpu::Backend) -> String {

@@ -4035,6 +4035,7 @@ dependencies = [
  "glam",
  "thiserror 2.0.21",
  "voxstrata-render",
+ "web-time",
 ]
 
 [[package]]
@@ -4123,6 +4124,7 @@ dependencies = [
  "image",
  "js-sys",
  "pollster 0.4.0",
+ "tempfile",
  "voxstrata-data",
  "voxstrata-io",
  "voxstrata-render",

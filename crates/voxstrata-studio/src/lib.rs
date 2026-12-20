@@ -7,6 +7,7 @@
 mod app;
 mod dataset;
 mod loader;
+pub mod playback;
 mod views;
 #[cfg(target_arch = "wasm32")]
 mod web;

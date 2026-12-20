@@ -31,6 +31,8 @@ js-sys.workspace = true
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
 image.workspace = true
+voxstrata-io = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true
