@@ -144,6 +144,8 @@ struct Studio {
     presenter: Presenter,
     /// What the panels said in their last frame.
     notes: Vec<PanelNote>,
+    /// Notes shown besides the panels' own (for tests of their place).
+    extra_notes: Vec<PanelNote>,
     /// The bricks the panels drawn this frame want, by volume.
     wanted: Vec<(VolumeId, BrickKey)>,
     volume_visible: bool,
@@ -995,6 +997,12 @@ impl StudioApp {
     pub fn notes(&self) -> Vec<String> {
         self.st().notes.iter().map(|n| n.text.clone()).collect()
     }
+
+    /// Show `notes` over the panels besides their own, each over its panel (for tests of
+    /// where notes are drawn).
+    pub fn set_extra_notes(&mut self, notes: Vec<PanelNote>) {
+        self.st_mut().extra_notes = notes;
+    }
 }
 
 impl Studio {
@@ -1049,6 +1057,7 @@ impl Studio {
             doc: Document::new(None),
             presenter: Presenter::new(&Document::new(None), Sources::new()),
             notes: Vec::new(),
+            extra_notes: Vec::new(),
             wanted: Vec::new(),
             opening: Vec::new(),
             opened: mpsc::channel(),
@@ -1207,7 +1216,7 @@ pub struct PanelChrome {
     pub scale_bar: Option<egui::Rect>,
     /// The 2D / 3D toggle (none where the panel has none).
     pub view_toggle: Option<egui::Rect>,
-    /// The overlays over the picture, which come and go: the probe's readout.
+    /// The overlays over the picture, which come and go: the notes and the probe's readout.
     pub floating: Vec<(&'static str, egui::Rect)>,
 }
 
@@ -1269,6 +1278,57 @@ fn bands(
             )),
         }
     }
+}
+
+/// The lines of the notes of a panel which fit whole in an overlay in the top left of `room`:
+/// as many notes as fit, in order, and where some do not, a line saying how many are left out
+/// (marked true; none where not even that fits).
+fn fitting_notes(ui: &Ui, notes: &[String], room: egui::Rect) -> Vec<(String, bool)> {
+    let t = theme_in(ui);
+    // the overlay's frame: its margin and its line
+    let (margin, line) = (egui::vec2(8.0, 4.0), 1.0);
+    let width = room.width() - 2.0 * (OVERLAY_INSET + margin.x + line);
+    let mut left = room.height() - 2.0 * (OVERLAY_INSET + margin.y + line);
+    let gap = ui.spacing().item_spacing.y;
+    let height = |text: &str| {
+        egui::WidgetText::from(RichText::new(text).size(t.text.small))
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Wrap),
+                width.max(1.0),
+                egui::FontSelection::Default,
+            )
+            .size()
+            .y
+    };
+    let more = |n: usize| {
+        if n == 1 {
+            "1 more note: a taller panel shows it.".to_owned()
+        } else {
+            format!("{n} more notes: a taller panel shows them.")
+        }
+    };
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for (i, note) in notes.iter().enumerate() {
+        let after = notes.len() - i - 1;
+        // this note, and the line for those after it where they would not fit
+        let need = height(note);
+        let fits = need <= left;
+        let rest_fits = after == 0 || {
+            let rest: f32 = notes[i + 1..].iter().map(|n| gap + height(n)).sum();
+            need + rest <= left || need + gap + height(&more(after)) <= left
+        };
+        if !(fits && rest_fits) {
+            let said = more(notes.len() - i);
+            if height(&said) <= left {
+                out.push((said, true));
+            }
+            break;
+        }
+        out.push((note.clone(), false));
+        left -= need + gap;
+    }
+    out
 }
 
 /// A length in micrometres in its natural unit.
@@ -3090,6 +3150,8 @@ impl Studio {
             .extend(requests.into_iter().map(|r| (r.source, r.key)));
         self.notes.retain(|n| n.panel != index);
         self.notes.extend(notes);
+        let extra = self.extra_notes.iter().filter(|n| n.panel == index);
+        self.notes.extend(extra.cloned());
         let drawn = self
             .stage
             .draw(index as u64, scene.clone(), id, size, three_d);
@@ -3194,24 +3256,6 @@ impl Studio {
                 ui.label(RichText::new(what).weak());
             }
         });
-        // the notes come and go (with the time, the budget): below the title, over the picture,
-        // so that they never move the fitted slice
-        if !notes.is_empty()
-            && let Some(title) = overlay_rect(ui.ctx(), rect, Corner::TopLeft, oid.with("tl"))
-        {
-            let below = rect.with_min_y(title.bottom() + CHROME_GAP - OVERLAY_INSET);
-            overlay(ui, below, Corner::TopLeft, oid.with("notes"), |ui| {
-                ui.vertical(|ui| {
-                    let warning = voxstrata_ui::theme_in(ui).palette.warning;
-                    for note in &notes {
-                        ui.add(
-                            egui::Label::new(RichText::new(note).color(warning).size(t.text.small))
-                                .wrap(),
-                        );
-                    }
-                });
-            });
-        }
         let store_3d = self.store_3d();
         let mut view_toggle = None;
         overlay(ui, rect, Corner::TopRight, oid.with("tr"), |ui| {
@@ -3270,7 +3314,7 @@ impl Studio {
         let mut probe_rect = None;
         if self.reads_on(index) {
             let time = overlay_rect(ui.ctx(), rect, Corner::BottomLeft, oid.with("bl"))
-                .filter(|_| self.times.get(self.time).is_some());
+                .filter(|_| shown[0]);
             let above = time.map_or(rect, |time| {
                 rect.with_max_y(time.top() - CHROME_GAP + OVERLAY_INSET)
             });
@@ -3307,6 +3351,50 @@ impl Studio {
                     .show(ui);
                 });
             });
+        }
+        // the notes come and go (with the time, the budget): below the title and the controls,
+        // over the picture, so that they never move the fitted slice; above the probe and the
+        // overlays at the bottom, as many as there is room for
+        let mut notes_rect = None;
+        if !notes.is_empty() {
+            let ctx = ui.ctx().clone();
+            let at = |corner, key: &str| overlay_rect(&ctx, rect, corner, oid.with(key));
+            let head = [at(Corner::TopLeft, "tl"), at(Corner::TopRight, "tr")]
+                .into_iter()
+                .flatten()
+                .map(|r| r.bottom())
+                .fold(rect.top() + OVERLAY_INSET, f32::max);
+            let floor = [
+                probe_rect,
+                at(Corner::BottomLeft, "bl").filter(|_| shown[0]),
+                at(Corner::BottomRight, "br").filter(|_| shown[1]),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|r| r.top())
+            .fold(rect.bottom() - OVERLAY_INSET, f32::min);
+            let room = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), head + CHROME_GAP - OVERLAY_INSET),
+                egui::pos2(rect.right(), floor - CHROME_GAP + OVERLAY_INSET),
+            );
+            let fitting = fitting_notes(ui, &notes, room);
+            if !fitting.is_empty() {
+                overlay(ui, room, Corner::TopLeft, oid.with("notes"), |ui| {
+                    ui.vertical(|ui| {
+                        let p = voxstrata_ui::theme_in(ui).palette;
+                        for (note, left_out) in &fitting {
+                            let colour = if *left_out { p.muted } else { p.warning };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(note).color(colour).size(t.text.small),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                });
+                notes_rect = overlay_rect(ui.ctx(), room, Corner::TopLeft, oid.with("notes"));
+            }
         }
         // where the slice lies (a 2D panel's)
         let slice = (!three_d)
@@ -3355,13 +3443,17 @@ impl Studio {
             Some((key, overlay_rect(&ctx, rect, corner, oid.with(key))?))
         })
         .collect();
+        let floating = [("notes", notes_rect), ("probe", probe_rect)]
+            .into_iter()
+            .filter_map(|(key, r)| Some((key, r?)))
+            .collect();
         self.chrome[index] = PanelChrome {
             panel: rect,
             slice,
             overlays,
             scale_bar: drawn_bar,
             view_toggle,
-            floating: probe_rect.map(|r| ("probe", r)).into_iter().collect(),
+            floating,
         };
     }
 

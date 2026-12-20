@@ -560,3 +560,74 @@ fn the_probe_readout_leaves_the_pointer_to_the_panel_under_it() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+#[test]
+fn the_notes_sit_below_the_controls_and_never_meet_the_probe() {
+    let (_dir, path) = store(2);
+    let long = "A note long enough to wrap over a few lines in a narrow panel, so that it takes \
+                room down the panel towards the probe's readout at its bottom left.";
+    for (size, shown) in [([480.0, 640.0], 1), ([1440.0, 900.0], 2)] {
+        let mut h = harness_of(&path, size);
+        h.state_mut()
+            .show_variables(&["glucose", "oxygen"][..shown]);
+        settle(&mut h);
+        let notes: Vec<voxstrata_doc::present::PanelNote> = (0..4)
+            .map(|i| voxstrata_doc::present::PanelNote {
+                panel: 0,
+                text: format!("{} {long}", i + 1),
+            })
+            .collect();
+        h.state_mut().set_extra_notes(notes);
+        settle(&mut h);
+        let chrome = h.state().panel_chrome(0).expect("the panel");
+        let what = format!("at {size:?}: {:?}", h.state().notes());
+        let notes =
+            floating(&h, 0, "notes").unwrap_or_else(|| panic!("{what}: no notes in {chrome:?}"));
+        // the token gap below the title and the controls
+        let head = chrome
+            .overlays
+            .iter()
+            .filter(|(k, _)| *k == "tl" || *k == "tr")
+            .map(|(_, r)| r.bottom())
+            .fold(f32::MIN, f32::max);
+        assert!(
+            notes.top() >= head + 4.0 - 0.5,
+            "{what}: the notes ({notes:?}) less than the gap below the controls ({head})"
+        );
+        // with the probe over the panel: the notes and the readout keep apart, and from the
+        // overlays at the bottom
+        for at in [
+            chrome.panel.center(),
+            chrome.panel.left_bottom() + egui::vec2(60.0, -80.0),
+        ] {
+            probe_at(&mut h, at);
+            let chrome = h.state().panel_chrome(0).expect("the panel");
+            let probe = floating(&h, 0, "probe").expect("the readout");
+            let notes = floating(&h, 0, "notes");
+            let mut parts: Vec<(&str, egui::Rect)> = vec![("probe", probe)];
+            parts.extend(notes.map(|n| ("notes", n)));
+            parts.extend(
+                chrome
+                    .overlays
+                    .iter()
+                    .filter(|(k, _)| *k != "tr" && *k != "tl")
+                    .copied(),
+            );
+            for (i, (a, ra)) in parts.iter().enumerate() {
+                assert!(
+                    chrome.panel.contains_rect(*ra),
+                    "{what}: the {a} ({ra:?}) beyond its panel"
+                );
+                for (b, rb) in &parts[i + 1..] {
+                    if (*a == "probe" && *b == "bl") || (*a == "bl" && *b == "probe") {
+                        continue;
+                    }
+                    assert!(
+                        !ra.intersects(*rb),
+                        "{what}, probing at {at:?}: the {a} ({ra:?}) meets the {b} ({rb:?})"
+                    );
+                }
+            }
+        }
+    }
+}
