@@ -45,10 +45,21 @@ struct Uniforms {
 @group(0) @binding(4) var<storage, read> pages: array<u32>;
 @group(0) @binding(5) var<storage, read> ranges: array<vec2<f32>>;
 @group(0) @binding(6) var<storage, read_write> feedback: array<atomic<u32>>;
+// per atlas slot, the guide through the missing values of its brick, four bits a block of
+// BLOCK^3 texels. GUIDE_NECK or GUIDE_VALUE where a texel of the block or next to it has a
+// value (GUIDE_NECK where two voxels which touch only along an edge are within two texels of
+// the block). Else one more than the number of texels around the block within which no texel
+// has a value.
+@group(0) @binding(7) var<storage, read> guide: array<u32>;
 
 const CORE: f32 = 62.0;
 const BRICK: f32 = 64.0;
 const COLORMAP_ROWS: f32 = 5.0;
+// texels per axis of a block of a brick, and blocks per axis of a brick
+const BLOCK: f32 = 2.0;
+const BLOCKS: u32 = 32u;
+const GUIDE_NECK: u32 = 0u;
+const GUIDE_VALUE: u32 = 1u;
 // feedback bits per page
 const MISSING: u32 = 1u;
 const USED: u32 = 2u;
@@ -62,6 +73,8 @@ const EDGE: f32 = 0.49;
 const EDGE_FADE: f32 = 0.5;
 // the most a ray steps, in voxels, where values are missing, whatever its step elsewhere: a wall
 // one voxel thick is met at every step
+const PART_STEP: f32 = 1.0;
+// and the most it steps near a neck, which is found by a place in its cell
 const EDGE_STEP: f32 = 0.5;
 // the same among voxels which touch only along an edge: the neck between them is met
 const NECK_STEP: f32 = 0.125;
@@ -263,6 +276,23 @@ fn mix_at(texel: vec3<f32>) -> Mixed {
     return out;
 }
 
+// The guide of the block holding `cell` (texels from the corner of the brick in atlas slot
+// `slot`).
+fn guide_at(slot: u32, cell: vec3<f32>) -> u32 {
+    let b = vec3<u32>(cell / BLOCK);
+    let n = b.x + BLOCKS * (b.y + BLOCKS * b.z);
+    let word = guide[slot * (BLOCKS * BLOCKS * BLOCKS / 8u) + (n >> 3u)];
+    return (word >> ((n & 7u) * 4u)) & 15u;
+}
+
+// How far along `rd` the block holding `cell` ends, in texels.
+fn block_exit(cell: vec3<f32>, rd: vec3<f32>) -> f32 {
+    let lo = floor(cell / BLOCK) * BLOCK;
+    let inv = 1.0 / rd;
+    let t = max((lo - cell) * inv, (lo + BLOCK - cell) * inv);
+    return min(t.x, min(t.y, t.z));
+}
+
 // How far the field `here` reaches to the side of a ray along `rd`, of EDGE_FADE, going by how
 // its valid weight falls off across the ray there: 1 and more where the ray is clear of the edge
 // of missing values.
@@ -436,11 +466,16 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var ray = Ray(vec4<f32>(0.0), -1.0, 0.0, 0.0, -1.0, -1.0);
     // where the ray was the deepest inside the edge of missing values (w: -1 nowhere)
     var brink = vec4<f32>(0.0, 0.0, 0.0, -1.0);
-    // the parts a sample is read in where values are missing, EDGE_STEP long or less, and the
-    // parts of such a part in a neck, NECK_STEP long or less
-    let parts = u32(clamp(ceil(u.shading.z / EDGE_STEP - 1e-3), 1.0, 8.0));
-    let fine = u32(clamp(ceil(u.shading.z / (f32(parts) * NECK_STEP) - 1e-3), 1.0, 4.0));
+    // the parts a sample is read in where values are missing: PART_STEP long or less, and
+    // near a neck EDGE_STEP long or less, with the pieces of such a part in a neck NECK_STEP
+    // long or less. (The guide tells of a neck within two texels: with longer steps every part
+    // is read as near one.)
+    let narrow_parts = u32(clamp(ceil(u.shading.z / EDGE_STEP - 1e-3), 1.0, 8.0));
+    let pieces = u32(clamp(ceil(u.shading.z / (f32(narrow_parts) * NECK_STEP) - 1e-3), 1.0, 4.0));
+    let wide = select(narrow_parts, u32(ceil(u.shading.z / PART_STEP - 1e-3)), u.shading.z <= 2.0);
     let t_start = max(t_in, 0.0);
+    // how far the ray has been read where values are missing, or is known to meet none
+    var cleared = t_start;
     let jitter = hash(in.position.xy);
     var t = t_start;
     // brick by brick: the level is chosen where the ray enters a brick and kept inside it
@@ -520,32 +555,61 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                 ray.cover = 1.0;
                 take(&ray, stored, ts, k, size, ramp, row);
             } else {
-                // where values are missing the sample is read in parts over its step, each from
-                // its voxels with a value, where they hold the field
-                let part = step / f32(parts);
-                for (var j = 0u; j < parts; j = j + 1u) {
-                    let tj = ts + (f32(j) + 0.5) * part - 0.5 * step;
-                    let at = (ro + rd * tj) * inv_size + base;
-                    // (a part outside the brick's texels, apron and all, cannot be mixed)
-                    let in_slot = at - s * BRICK;
-                    if tj < t_start || tj >= t_out || any(in_slot < vec3<f32>(0.5)) || any(in_slot >= vec3<f32>(BRICK - 0.5)) {
-                        continue;
-                    }
-                    var here = mix_at(at);
-                    // in a neck the part is read in parts again
-                    let fines = select(1u, fine, here.neck);
-                    for (var i = 0u; i < fines; i = i + 1u) {
-                        var ti = tj;
-                        var fine_at = at;
-                        if fines > 1u {
-                            ti = tj + ((f32(i) + 0.5) / f32(fines) - 0.5) * part;
-                            let lo = s * BRICK + 0.5;
-                            fine_at = clamp((ro + rd * ti) * inv_size + base, lo, lo + (BRICK - 1.0 - 1e-3));
-                            here = mix_at(fine_at);
+                // the stretch around the sample where no place is mixed from a value: to the
+                // end of the sample's block, and as far as no texel around the block has one
+                var free = vec2<f32>(ts);
+                let cell = texel - s * BRICK;
+                let told = guide_at(slot, cell);
+                if told > GUIDE_VALUE {
+                    // (a place this far from one in the block is mixed from no value either)
+                    let around = f32(told) - 2.0;
+                    free = vec2<f32>(
+                        ts - around * size,
+                        min(ts + max(block_exit(cell, rd), around) * size, t_exit),
+                    );
+                }
+                // the parts, and the pieces of a part: finer where a neck is near
+                let parts = select(wide, narrow_parts, told == GUIDE_NECK);
+                let fine = select(1u, pieces, told == GUIDE_NECK);
+                let first = max(cleared, ts - 0.5 * step);
+                let last = ts + 0.5 * step;
+                // the rest of the sample is read in parts over its step, each from its voxels
+                // with a value, where they hold the field (nothing is, of a sample which lies
+                // in the stretch whole)
+                if first < free.x || last > free.y {
+                    // (in pieces, `fine` to a part: a part is read as one, or piece by piece)
+                    let piece = step / f32(parts * fine);
+                    var j = 0u;
+                    var narrow = false;
+                    loop {
+                        if j >= parts * fine {
+                            break;
                         }
-                        meet(&ray, &brink, here, fine_at, rd, ti, k / f32(parts * fines), size, ramp, row);
+                        let n = select(fine, 1u, narrow);
+                        let reach = f32(n) * piece;
+                        let tp = ts - 0.5 * step + f32(j) * piece + 0.5 * reach;
+                        let at = (ro + rd * tp) * inv_size + base;
+                        // (a place outside the brick's texels, apron and all, cannot be mixed)
+                        let in_slot = at - s * BRICK;
+                        let read = tp >= t_start && tp < t_out && tp + 0.5 * reach > cleared && (tp < free.x || tp >= free.y) && all(in_slot >= vec3<f32>(0.5)) && all(in_slot < vec3<f32>(BRICK - 0.5));
+                        if read {
+                            let here = mix_at(at);
+                            // a part in a neck which the ray is not clear in is read again,
+                            // piece by piece
+                            if !narrow && fine > 1u && here.neck && (here.weight < EDGE || clearance(here, rd) < 1.0) {
+                                narrow = true;
+                                continue;
+                            }
+                            meet(&ray, &brink, here, at, rd, tp, k * f32(n) / f32(parts * fine), size, ramp, row);
+                        }
+                        j = j + n;
+                        narrow = narrow && j % fine != 0u;
                     }
                 }
+                // on with the last sample which starts in the stretch, read from its end
+                cleared = max(cleared, max(last, free.y));
+                ts = ts + max(floor((free.y - ts) / step + 0.5), 1.0) * step;
+                continue;
             }
             ts = ts + step;
         }
