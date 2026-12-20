@@ -108,6 +108,9 @@ pub fn overlay<R>(
                     w.bg_stroke.color = line;
                 }
                 v.widgets.noninteractive.bg_stroke.color = o.line;
+                // an overlay's text is not selected: over a view, the pointer under it is the
+                // view's (its probe reads on, a click there is the view's)
+                ui.style_mut().interaction.selectable_labels = false;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     content(ui)

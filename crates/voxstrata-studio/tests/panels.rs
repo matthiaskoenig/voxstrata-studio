@@ -468,3 +468,95 @@ fn the_report_places_each_panels_2d_3d_toggle() {
         voxstrata_doc::ViewKind::ThreeD
     );
 }
+
+/// Hover `at` and step until the probe reads a value there.
+fn probe_at(h: &mut Harness<'static, StudioApp>, at: egui::Pos2) {
+    h.hover_at(at);
+    let start = std::time::Instant::now();
+    loop {
+        h.step();
+        let report = h.state().report();
+        if report["probe"]["values"][0][1].is_number() {
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "the probe never read at {at:?}: {}",
+            report["probe"]
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    settle(h);
+}
+
+/// Where the overlay `key` of panel `index` that comes and goes was drawn last.
+fn floating(h: &Harness<'static, StudioApp>, index: usize, key: &str) -> Option<egui::Rect> {
+    let chrome = h.state().panel_chrome(index).expect("the panel's chrome");
+    chrome
+        .floating
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, r)| *r)
+}
+
+#[test]
+fn the_probe_readout_leaves_the_pointer_to_the_panel_under_it() {
+    let (_dir, path) = store(1);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    // the slice zoomed in to fill the panel: a value under the readout too
+    h.state_mut().document_mut().shared.view2d = Some(voxstrata_doc::View2d {
+        axis: voxstrata_doc::Axis::Z,
+        centre_um: [100.0, 60.0],
+        um_per_point: 0.05,
+    });
+    settle(&mut h);
+    let panel = h.state().panel_chrome(0).expect("the panel").panel;
+    probe_at(&mut h, panel.center());
+    let readout = floating(&h, 0, "probe").expect("the readout");
+    // the pointer under the readout's text: the panel keeps it, the probe reads on, frame
+    // after frame
+    let under = h
+        .get_by_label_contains("\u{00b5}m \u{00b7} level")
+        .rect()
+        .center();
+    assert!(readout.contains(under), "{under:?} in {readout:?}");
+    h.hover_at(under);
+    for frame in 0..30 {
+        h.step();
+        let report = h.state().report();
+        assert!(
+            report["probe"]["values"][0][1].is_number(),
+            "frame {frame} under the readout: {}",
+            report["probe"]
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // and a click there is the panel's: it pins the point under it, or says why not
+    h.event(egui::Event::PointerButton {
+        pos: readout.center(),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: readout.center(),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let start = std::time::Instant::now();
+    loop {
+        h.step();
+        let pinned = h.state().report()["pins"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty());
+        if pinned || h.query_by_label_contains("off the grid").is_some() {
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "a click under the readout did not reach the panel"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

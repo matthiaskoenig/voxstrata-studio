@@ -1207,6 +1207,8 @@ pub struct PanelChrome {
     pub scale_bar: Option<egui::Rect>,
     /// The 2D / 3D toggle (none where the panel has none).
     pub view_toggle: Option<egui::Rect>,
+    /// The overlays over the picture, which come and go: the probe's readout.
+    pub floating: Vec<(&'static str, egui::Rect)>,
 }
 
 /// The bands of a panel its overlays and scale bar take, from the overlays as they were drawn
@@ -2982,6 +2984,7 @@ impl Studio {
                     overlays: Vec::new(),
                     scale_bar: None,
                     view_toggle: None,
+                    floating: Vec::new(),
                 },
             );
         }
@@ -3264,6 +3267,7 @@ impl Studio {
         }
         // the probe's readout comes and goes with the pointer: above the time, over the
         // picture, so that it never moves the fitted slice
+        let mut probe_rect = None;
         if self.reads_on(index) {
             let time = overlay_rect(ui.ctx(), rect, Corner::BottomLeft, oid.with("bl"))
                 .filter(|_| self.times.get(self.time).is_some());
@@ -3273,6 +3277,7 @@ impl Studio {
             overlay(ui, above, Corner::BottomLeft, oid.with("probe"), |ui| {
                 ui.vertical(|ui| self.probe_readout(ui, index));
             });
+            probe_rect = overlay_rect(ui.ctx(), above, Corner::BottomLeft, oid.with("probe"));
         }
         if rect.width() > 360.0 {
             let sample = self.sample(index);
@@ -3356,6 +3361,7 @@ impl Studio {
             overlays,
             scale_bar: drawn_bar,
             view_toggle,
+            floating: probe_rect.map(|r| ("probe", r)).into_iter().collect(),
         };
     }
 
