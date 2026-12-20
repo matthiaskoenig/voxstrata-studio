@@ -22,13 +22,19 @@
   <script type="module">
     import init, { start, bench_bricks } from "./voxstrata_studio_web.js";
     const status = document.getElementById("status");
-    if (!navigator.gpu) {
-      status.textContent = "This browser has no WebGPU. Voxstrata Studio needs Chrome or Edge 113+, Safari 26 or Firefox 141+.";
+    // the browsers with WebGPU, as the viewer names them
+    const browsers = "a recent Chrome, Edge or Safari (version 26 or later), or Firefox on Windows or macOS";
+    const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+    if (!adapter) {
+      const reason = navigator.gpu ? "no adapter" : "no navigator.gpu";
+      status.textContent = `WebGPU is not available (${reason}). Voxstrata Studio needs ${browsers}.`;
     } else {
-      await init();
+      // compiled once: the render worker and the decode workers start from the same module
+      const module = await WebAssembly.compileStreaming(fetch("./voxstrata_studio_web_bg.wasm"));
+      await init({ module_or_path: module });
       window.studio_bench = bench_bricks;
       // the handle keeps the app running
-      window.studio = await start("studio");
+      window.studio = await start("studio", module);
     }
   </script>
 </body>

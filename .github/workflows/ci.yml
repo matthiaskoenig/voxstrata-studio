@@ -35,15 +35,22 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - name: Software Vulkan (lavapipe) for the GPU tests
+      - name: Software Vulkan (lavapipe) for the GPU tests; ffmpeg for voxstrata-batch's movies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers ffmpeg
       - run: cargo test --workspace --locked
         env:
           # The golden images are made on lavapipe; other adapters only check that the
           # passes run (renders differ in the last bits between drivers).
           VOXSTRATA_GOLDEN: ${{ runner.os == 'Linux' && 'compare' || 'skip' }}
           WGPU_ADAPTER_NAME: ${{ runner.os == 'Linux' && 'llvmpipe' || '' }}
+      - name: voxstrata-batch on lavapipe, with no display
+        if: runner.os == 'Linux'
+        run: |
+          env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked -p voxstrata-batch
+          cargo run --locked -q -p voxstrata-batch -- adapters
+        env:
+          WGPU_ADAPTER_NAME: llvmpipe
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -60,5 +67,5 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-data -p voxstrata-studio -p voxstrata-studio-web
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-data -p voxstrata-io -p voxstrata-pipeline -p voxstrata-doc -p voxstrata-kernels -p voxstrata-studio -p voxstrata-studio-web
       - run: cargo build --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-studio-web

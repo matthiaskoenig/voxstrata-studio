@@ -1,0 +1,313 @@
+// Tubes: each piece a capsule of its radius, ray cast in the box around it (its back faces, so a
+// camera inside the box still sees it), its depth the hit's. A box and a clip cut them: where
+// the ray meets the kept part first on a cut face, that face is drawn (the cap). As lines, each
+// piece a line from end to end. Coloured by tree or by value, lit as meshes are.
+
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    // xyz: the eye (w 1, perspective) or the view's direction (w 0, orthographic)
+    eye: vec4<f32>,
+    // the half-space the clip keeps: m . p <= c as (m, c)
+    clip: vec4<f32>,
+    // the box kept; lo.w: 1 clipped; hi.w: the opacity
+    lo: vec4<f32>,
+    hi: vec4<f32>,
+    // x: 1 by value, y: 1 log, z: the value of the first colour, w: of the last
+    look: vec4<f32>,
+    // x: the colour map's row, y: the size of the proxy box's diagonal margin
+    look2: vec4<f32>,
+    // x: the trees shown, a bit each
+    trees: vec4<u32>,
+    // the trees' colours, linear
+    colours: array<vec4<f32>, 32>,
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var colormaps: texture_2d<f32>;
+@group(0) @binding(2) var linear_clamp: sampler;
+
+const COLORMAP_ROWS: f32 = 5.0;
+const AMBIENT: f32 = 0.4;
+const DIFFUSE: f32 = 0.6;
+// Where a piece not drawn is put: past the near plane, so nothing of it is rasterised.
+const NOWHERE: vec4<f32> = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+
+// The corners of the box around a piece (bit 0: the end, bit 1 and 2: the sides), as twelve
+// triangles turning counter-clockwise seen from outside.
+const CUBE: array<u32, 36> = array<u32, 36>(
+    0u, 4u, 6u, 0u, 6u, 2u, 3u, 7u, 5u, 3u, 5u, 1u, 1u, 5u, 4u, 1u, 4u, 0u,
+    2u, 6u, 7u, 2u, 7u, 3u, 0u, 2u, 3u, 0u, 3u, 1u, 5u, 7u, 6u, 5u, 6u, 4u,
+);
+
+struct Piece {
+    @location(0) a_radius: vec4<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) tree: u32,
+    @location(3) value: f32,
+};
+
+struct TubeOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) @interpolate(flat) a_radius: vec4<f32>,
+    @location(2) @interpolate(flat) b: vec3<f32>,
+    @location(3) @interpolate(flat) tree: u32,
+    @location(4) @interpolate(flat) value: f32,
+};
+
+struct LineOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) @interpolate(flat) tree: u32,
+    @location(2) @interpolate(flat) value: f32,
+};
+
+fn shown(tree: u32) -> bool {
+    return tree < 32u && ((u.trees.x >> tree) & 1u) == 1u;
+}
+
+// The unit vector along `axis` (0, 1 or 2): no vector is written by a variable index (FXC).
+fn unit(axis: u32) -> vec3<f32> {
+    return vec3<f32>(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
+}
+
+@vertex
+fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
+    var out: TubeOut;
+    out.a_radius = p.a_radius;
+    out.b = p.b;
+    out.tree = p.tree;
+    out.value = p.value;
+    if !shown(p.tree) {
+        out.position = NOWHERE;
+        out.world = vec3<f32>(0.0);
+        return out;
+    }
+    let a = p.a_radius.xyz;
+    // a margin so the box's faces never touch the capsule's silhouette
+    let r = p.a_radius.w * 1.02 + 1e-4;
+    let along = p.b - a;
+    let len = length(along);
+    var axis_u = vec3<f32>(1.0, 0.0, 0.0);
+    if len > 1e-6 {
+        axis_u = along / len;
+    }
+    let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis_u.x) < 0.9);
+    let axis_v = normalize(cross(axis_u, helper));
+    let axis_w = cross(axis_u, axis_v);
+    let c = CUBE[vi];
+    let end = select(a - axis_u * r, p.b + axis_u * r, (c & 1u) == 1u);
+    let sv = select(-r, r, (c & 2u) == 2u);
+    let sw = select(-r, r, (c & 4u) == 4u);
+    let world = end + axis_v * sv + axis_w * sw;
+    out.world = world;
+    out.position = u.view_proj * vec4<f32>(world, 1.0);
+    return out;
+}
+
+@vertex
+fn vs_line(@builtin(vertex_index) vi: u32, p: Piece) -> LineOut {
+    var out: LineOut;
+    out.tree = p.tree;
+    out.value = p.value;
+    let world = select(p.a_radius.xyz, p.b, vi == 1u);
+    out.world = world;
+    if !shown(p.tree) {
+        out.position = NOWHERE;
+        return out;
+    }
+    out.position = u.view_proj * vec4<f32>(world, 1.0);
+    return out;
+}
+
+fn is_nan(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u;
+}
+
+fn place(v: f32) -> f32 {
+    let lo = u.look.z;
+    let hi = u.look.w;
+    if u.look.y > 0.5 {
+        if v <= lo {
+            return 0.0;
+        }
+        return log(v / lo) / log(hi / lo);
+    }
+    if hi == lo {
+        return select(select(0.5, 0.0, v < lo), 1.0, v > lo);
+    }
+    return (v - lo) / (hi - lo);
+}
+
+// The colour of a piece of tree `tree` and value `value`, linear: by its value, or without one
+// by its tree.
+fn colour(tree: u32, value: f32) -> vec3<f32> {
+    if u.look.x > 0.5 && !is_nan(value) {
+        let x = (0.5 + 255.0 * clamp(place(value), 0.0, 1.0)) / 256.0;
+        let row = (u.look2.x + 0.5) / COLORMAP_ROWS;
+        return textureSampleLevel(colormaps, linear_clamp, vec2<f32>(x, row), 0.0).rgb;
+    }
+    return u.colours[min(tree, 31u)].rgb;
+}
+
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+// The first point of the capsule `pa`-`pb` of radius `r` along the ray (`rd` of length 1); -1
+// where the ray misses it (after Inigo Quilez).
+fn capsule(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, r: f32) -> f32 {
+    let ba = pb - pa;
+    let oa = ro - pa;
+    let baba = dot(ba, ba);
+    let bard = dot(ba, rd);
+    let baoa = dot(ba, oa);
+    let rdoa = dot(rd, oa);
+    let oaoa = dot(oa, oa);
+    let a = baba - bard * bard;
+    // the body, unless the ray runs along the axis
+    if a > 1e-9 * max(baba, 1e-12) {
+        let b = baba * rdoa - baoa * bard;
+        let c = baba * oaoa - baoa * baoa - r * r * baba;
+        let h = b * b - a * c;
+        if h < 0.0 {
+            return -1.0;
+        }
+        let t = (-b - sqrt(h)) / a;
+        let y = baoa + t * bard;
+        if y > 0.0 && y < baba {
+            return t;
+        }
+        let oc = select(ro - pb, oa, y <= 0.0);
+        return sphere(oc, rd, r);
+    }
+    // along the axis: the cap the ray meets first
+    let oc = select(ro - pb, oa, bard > 0.0);
+    return sphere(oc, rd, r);
+}
+
+fn sphere(oc: vec3<f32>, rd: vec3<f32>, r: f32) -> f32 {
+    let b = dot(rd, oc);
+    let c = dot(oc, oc) - r * r;
+    let h = b * b - c;
+    if h < 0.0 {
+        return -1.0;
+    }
+    return -b - sqrt(h);
+}
+
+// The capsule's normal at `p` on its surface.
+fn capsule_normal(p: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, r: f32) -> vec3<f32> {
+    let ba = pb - pa;
+    let h = clamp(dot(p - pa, ba) / max(dot(ba, ba), 1e-20), 0.0, 1.0);
+    return (p - pa - ba * h) / r;
+}
+
+struct Lit {
+    @location(0) colour: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_tube(in: TubeOut) -> Lit {
+    let pa = in.a_radius.xyz;
+    let r = in.a_radius.w;
+    let pb = in.b;
+    var ro: vec3<f32>;
+    var rd: vec3<f32>;
+    if u.eye.w > 0.5 {
+        ro = u.eye.xyz;
+        rd = normalize(in.world - ro);
+    } else {
+        rd = normalize(u.eye.xyz);
+        ro = in.world - rd * u.look2.y;
+    }
+    let t0 = capsule(ro, rd, pa, pb, r);
+    if t0 < 0.0 {
+        discard;
+    }
+    // where the ray leaves the capsule: the first point seen from past it, the other way
+    let far = t0 + length(pb - pa) + 2.0 * r + 1.0;
+    let t1 = far - capsule(ro + rd * far, -rd, pa, pb, r);
+    var ta = t0;
+    var tb = t1;
+    var cut = false;
+    var cut_normal = vec3<f32>(0.0);
+    // the box
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        if abs(rd[k]) < 1e-12 {
+            if ro[k] < u.lo[k] || ro[k] > u.hi[k] {
+                discard;
+            }
+        } else {
+            let s0 = (u.lo[k] - ro[k]) / rd[k];
+            let s1 = (u.hi[k] - ro[k]) / rd[k];
+            let enter = min(s0, s1);
+            let leave = max(s0, s1);
+            if enter > ta {
+                ta = enter;
+                cut = true;
+                cut_normal = -sign(rd[k]) * unit(k);
+            }
+            tb = min(tb, leave);
+        }
+    }
+    // the clip
+    if u.lo.w > 0.5 {
+        let m = u.clip.xyz;
+        let d0 = dot(m, ro) - u.clip.w;
+        let dd = dot(m, rd);
+        if abs(dd) < 1e-12 {
+            if d0 > 0.0 {
+                discard;
+            }
+        } else {
+            let tp = -d0 / dd;
+            if dd > 0.0 {
+                tb = min(tb, tp);
+            } else if tp > ta {
+                ta = tp;
+                cut = true;
+                cut_normal = normalize(m);
+            }
+        }
+    }
+    if ta > tb {
+        discard;
+    }
+    let hit = ro + rd * ta;
+    var n = cut_normal;
+    if !cut {
+        n = capsule_normal(hit, pa, pb, r);
+    }
+    let clip = u.view_proj * vec4<f32>(hit, 1.0);
+    let depth = clip.z / clip.w;
+    if depth < 0.0 || depth > 1.0 {
+        discard;
+    }
+    // a cap on the cut face is unlit, as the tissue's cut face is: its colours the legend's
+    let light = select(AMBIENT + DIFFUSE * abs(dot(normalize(n), rd)), 1.0, cut);
+    let rgb = to_linear(to_srgb(colour(in.tree, in.value)) * light);
+    let opacity = u.hi.w;
+    var out: Lit;
+    out.colour = vec4<f32>(rgb * opacity, opacity);
+    out.depth = depth;
+    return out;
+}
+
+@fragment
+fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
+    let p = in.world;
+    if any(p < u.lo.xyz) || any(p > u.hi.xyz) {
+        discard;
+    }
+    if u.lo.w > 0.5 && dot(u.clip.xyz, p) > u.clip.w {
+        discard;
+    }
+    let opacity = u.hi.w;
+    return vec4<f32>(colour(in.tree, in.value) * opacity, opacity);
+}

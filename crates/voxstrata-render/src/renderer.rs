@@ -7,21 +7,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::cutaway::{Cutaways, Faces};
+use crate::glyphs::Glyphs;
+use crate::mesh::Meshes;
+use crate::pick::{DepthProbe, PickFuture};
+use crate::slice::{Slices, plane_bricks};
+use crate::tubes::Tubes;
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{BrickKey, VolumeGrid, select_bricks};
-use crate::{Budgets, Gpu, Layer, LayerKind, RenderScene, View, ViewId, VolumeId};
+use crate::{
+    Budgets, Gpu, Hit, Layer, LayerId, LayerKind, MeshId, RenderScene, TriMesh, Tube, TubesId,
+    View, ViewId, VolumeId,
+};
 
 /// The format of a view's colour texture: what hosts show and captures read.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// The format of [`RenderedView::display`]: [`COLOR_FORMAT`]'s texels read as stored.
+pub const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// The result of rendering a view.
 #[derive(Debug, Clone)]
 pub struct RenderedView {
-    /// The view's colour texture ([`COLOR_FORMAT`]), for the host to show.
+    /// The view's colour texture ([`COLOR_FORMAT`]): sampled, its colours read decoded (linear),
+    /// as a blit to an sRGB surface wants them.
     pub texture: wgpu::TextureView,
+    /// The same texels as [`DISPLAY_FORMAT`]: sampled, its colours read as stored (sRGB
+    /// encoded), as egui, whose textures hold sRGB-encoded colours, wants them.
+    pub display: wgpu::TextureView,
     /// Whether it was drawn this time (false: nothing changed since the last frame).
     pub redrawn: bool,
+    /// Per slice layer of the view: the coarsest level it draws from on the part of the plane
+    /// shown (its own level where every brick of it is in the atlas).
+    pub levels: Vec<(LayerId, u8)>,
+    /// Whether a part of a slice shown has no brick in the atlas at any level (drawn empty).
+    pub missing: bool,
 }
 
 #[repr(C)]
@@ -44,18 +65,32 @@ struct Drawn {
 struct ViewTarget {
     color: wgpu::Texture,
     color_view: wgpu::TextureView,
+    display_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     size: (u32, u32),
     drawn: Option<Drawn>,
+    /// The levels and gaps of the slices last drawn ([`RenderedView`]).
+    levels: Vec<(LayerId, u8)>,
+    missing: bool,
     /// The lower-resolution target volumes are marched into when the view's volume scale is
     /// below 1.
     volume: Option<Box<ViewTarget>>,
 }
 
-/// Draws the views of a [`RenderScene`].
-pub struct Renderer {
+/// The pipelines of a view's passes but the volume's (which [`Volumes`] holds).
+struct Passes {
     lines: wgpu::RenderPipeline,
     view_layout: wgpu::BindGroupLayout,
+    slices: Slices,
+    cutaways: Cutaways,
+}
+
+/// Draws the views of a [`RenderScene`].
+pub struct Renderer {
+    passes: Passes,
+    meshes: Meshes,
+    tubes: Tubes,
+    glyphs: Glyphs,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
     volumes: Volumes,
@@ -70,6 +105,9 @@ pub struct Renderer {
     finished: Arc<AtomicU64>,
     /// Views whose new picture waits for the GPU to catch up.
     held: HashSet<ViewId>,
+    /// The target picks draw into, and the reader of its depths.
+    pick_target: Option<ViewTarget>,
+    probe: DepthProbe,
 }
 
 /// Frames per view the GPU may be behind before views wait to be drawn again: a slow GPU
@@ -83,6 +121,24 @@ impl Renderer {
             gpu,
             Budgets::for_caps(&gpu.caps, cfg!(target_arch = "wasm32")),
         )
+    }
+
+    /// Come back on `gpu` after the device was lost: every GPU resource made again (the
+    /// pipelines, the atlas, the views' targets), the volumes registered again with their grids.
+    /// The meshes are gone (their owner adds them again). Returns the bricks the atlas held, to be
+    /// uploaded again; the next frames draw them as they arrive.
+    pub fn recover(&mut self, gpu: &Gpu) -> Vec<(VolumeId, BrickKey)> {
+        let held = self.volumes.resident_all();
+        let grids = self.volumes.grids();
+        let mut fresh = Renderer::with_budgets(gpu, self.budgets);
+        for (id, grid) in grids {
+            fresh.add_volume(gpu, id, grid);
+        }
+        // the generations go on, so a view drawn before is drawn again
+        fresh.generation = self.generation + 1;
+        fresh.frame = self.frame;
+        *self = fresh;
+        held
     }
 
     /// The budgets the renderer works within.
@@ -131,9 +187,53 @@ impl Renderer {
         self.volumes.resident_times(id)
     }
 
+    /// The bricks of volume `id` at `time` in the atlas.
+    pub fn resident_keys(&self, id: VolumeId, time: u32) -> Vec<BrickKey> {
+        self.volumes.resident_keys(id, time)
+    }
+
+    /// Whether brick `key` of volume `id` is in the atlas.
+    pub fn is_resident(&self, id: VolumeId, key: BrickKey) -> bool {
+        self.volumes.is_resident(id, key)
+    }
+
     /// Register a volume: its bricks can then be uploaded and drawn by volume layers.
     pub fn add_volume(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
         self.volumes.add(gpu, id, grid);
+    }
+
+    /// Upload `mesh` as `id` for [`crate::MeshLayer`]s (replacing the mesh of that id).
+    pub fn add_mesh(&mut self, gpu: &Gpu, id: MeshId, mesh: &TriMesh) {
+        self.meshes.add(gpu, id, mesh);
+        self.generation += 1;
+    }
+
+    /// Upload `tubes` as tubes `id`, replacing the tubes of that id; the number of pieces in
+    /// trees past [`crate::MAX_TREES`], which are not drawn (the host says so).
+    pub fn add_tubes(&mut self, gpu: &Gpu, id: TubesId, tubes: &[Tube]) -> u32 {
+        self.generation += 1;
+        self.tubes.add(gpu, id, tubes)
+    }
+
+    /// Give tubes `id` new values (one per piece, in their order), as a time's lumen
+    /// concentrations.
+    pub fn set_tube_values(&mut self, gpu: &Gpu, id: TubesId, values: &[f32]) {
+        self.tubes.set_values(gpu, id, values);
+        self.generation += 1;
+    }
+
+    /// Forget tubes `id`: their layers draw nothing.
+    pub fn remove_tubes(&mut self, id: TubesId) {
+        if self.tubes.remove(id) {
+            self.generation += 1;
+        }
+    }
+
+    /// Forget mesh `id`: its layers draw nothing.
+    pub fn remove_mesh(&mut self, id: MeshId) {
+        if self.meshes.remove(id) {
+            self.generation += 1;
+        }
     }
 
     /// Upload brick `key` of volume `id`: [`crate::volume::BRICK`]^3 texels, x fastest, core
@@ -144,6 +244,14 @@ impl Renderer {
             self.generation += 1;
         }
         uploaded
+    }
+
+    /// Drop the bricks of volume `id` at `time` (written further since they were read), so that
+    /// none of them stands in for what the store holds now; views showing it are drawn again.
+    pub fn forget_time(&mut self, id: VolumeId, time: u32) {
+        if self.volumes.forget_time(id, time) {
+            self.generation += 1;
+        }
     }
 
     /// Read the bricks the rays missed (`wait`: block until the last frame's feedback arrived).
@@ -169,34 +277,36 @@ impl Renderer {
             .iter()
             .filter_map(|id| scene.layers.iter().find(|l| l.id == *id))
         {
-            let LayerKind::Volume(vol) = &layer.kind else {
-                continue;
+            let (volume, time) = match &layer.kind {
+                LayerKind::Volume(v) => (v.volume, v.time),
+                LayerKind::Cutaway(c) => (c.volume, c.time),
+                _ => continue,
             };
             if !layer.visible {
                 continue;
             }
-            let Some(grid) = self.volumes.grid(vol.volume).copied() else {
+            let Some(grid) = self.volumes.grid(volume).copied() else {
                 continue;
             };
-            self.volumes.show_time(gpu, vol.volume, vol.time);
+            self.volumes.show_time(gpu, volume, time);
             let top = grid.levels.saturating_sub(1) as u8;
             let selected = select_bricks(
                 &grid,
                 &v.camera,
                 size,
-                vol.time,
+                time,
                 self.volumes.capacity() as usize,
             );
             for key in &selected {
-                if self.volumes.is_resident(vol.volume, *key) {
-                    self.volumes.touch(vol.volume, *key, self.frame);
+                if self.volumes.is_resident(volume, *key) {
+                    self.volumes.touch(volume, *key, self.frame);
                 } else if key.level == top {
-                    out.push((vol.volume, *key));
+                    out.push((volume, *key));
                 }
             }
-            for key in self.volumes.misses(vol.volume) {
-                if !self.volumes.is_resident(vol.volume, key) {
-                    out.push((vol.volume, key));
+            for key in self.volumes.misses(volume) {
+                if !self.volumes.is_resident(volume, key) {
+                    out.push((volume, key));
                 }
             }
         }
@@ -267,18 +377,28 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let volumes = Volumes::new(gpu, &budgets);
         Renderer {
-            lines,
-            view_layout,
+            meshes: Meshes::new(gpu),
+            tubes: Tubes::new(gpu),
+            glyphs: Glyphs::new(gpu),
+            passes: Passes {
+                slices: Slices::new(gpu, &volumes),
+                cutaways: Cutaways::new(gpu, &volumes),
+                lines,
+                view_layout,
+            },
             targets: HashMap::new(),
             budgets,
-            volumes: Volumes::new(gpu, &budgets),
+            volumes,
             frame: 0,
             generation: 0,
             drawn_generation: 0,
             submitted: 0,
             finished: Arc::new(AtomicU64::new(0)),
             held: HashSet::new(),
+            pick_target: None,
+            probe: DepthProbe::new(&gpu.device),
         }
     }
 
@@ -317,10 +437,18 @@ impl Renderer {
             .filter_map(|id| scene.layers.iter().find(|l| l.id == *id))
             .cloned()
             .collect();
-        let generation = if layers
-            .iter()
-            .any(|l| matches!(l.kind, LayerKind::Volume(_)))
-        {
+        let generation = if layers.iter().any(|l| {
+            matches!(
+                l.kind,
+                LayerKind::Volume(_)
+                    | LayerKind::Slice(_)
+                    | LayerKind::Cutaway(_)
+                    | LayerKind::Mesh(_)
+                    | LayerKind::Tubes(_)
+                    | LayerKind::Glyphs(_)
+                    | LayerKind::Lines(_)
+            )
+        }) {
             self.generation
         } else {
             0
@@ -345,7 +473,10 @@ impl Renderer {
             self.held.remove(&view);
             return RenderedView {
                 texture: target.color_view.clone(),
+                display: target.display_view.clone(),
                 redrawn: false,
+                levels: target.levels.clone(),
+                missing: target.missing,
             };
         }
         if self.submitted - self.finished.load(Ordering::Acquire) >= limit {
@@ -356,14 +487,48 @@ impl Renderer {
             self.held.insert(view);
             return RenderedView {
                 texture: target.color_view.clone(),
+                display: target.display_view.clone(),
                 redrawn: false,
+                levels: target.levels.clone(),
+                missing: target.missing,
             };
         }
         self.held.remove(&view);
         self.frame += 1;
+        let mut levels = Vec::new();
+        let mut missing = false;
         for layer in drawn.layers.iter().filter(|l| l.visible) {
-            if let LayerKind::Volume(vol) = &layer.kind {
-                self.volumes.show_time(gpu, vol.volume, vol.time);
+            match &layer.kind {
+                LayerKind::Volume(vol) => self.volumes.show_time(gpu, vol.volume, vol.time),
+                LayerKind::Cutaway(cut) => self.volumes.show_time(gpu, cut.volume, cut.time),
+                LayerKind::Mesh(_) => {}
+                LayerKind::Slice(slice) => {
+                    self.volumes.show_time(gpu, slice.volume, slice.time);
+                    let Some(grid) = self.volumes.grid(slice.volume).copied() else {
+                        continue;
+                    };
+                    // the bricks the slice draws are kept: the level of each part shown
+                    let mut coarsest = None;
+                    for key in plane_bricks(&grid, &drawn.view.camera, size, slice) {
+                        let mut at = Some(key);
+                        while let Some(k) = at {
+                            if self.volumes.is_resident(slice.volume, k) {
+                                self.volumes.touch(slice.volume, k, self.frame);
+                                break;
+                            }
+                            at = (u32::from(k.level) + 1 < grid.levels).then(|| k.parent());
+                        }
+                        match at {
+                            Some(k) => coarsest = coarsest.max(Some(k.level)),
+                            None => missing = true,
+                        }
+                    }
+                    levels.push((layer.id, coarsest.unwrap_or(slice.level)));
+                }
+                LayerKind::Box(_)
+                | LayerKind::Tubes(_)
+                | LayerKind::Glyphs(_)
+                | LayerKind::Lines(_) => {}
             }
         }
         if generation != 0 {
@@ -372,13 +537,16 @@ impl Renderer {
         self.volumes.generation = self.generation;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         draw(
-            &self.lines,
-            &self.view_layout,
+            &self.passes,
+            &self.meshes,
+            &self.tubes,
+            &self.glyphs,
             &mut self.volumes,
             gpu,
             &mut encoder,
             target,
             &drawn,
+            None,
         );
         self.volumes.end_frame(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
@@ -389,11 +557,168 @@ impl Renderer {
         });
         self.volumes.after_submit();
         let texture = target.color_view.clone();
+        let display = target.display_view.clone();
         target.drawn = Some(drawn);
+        target.levels = levels.clone();
+        target.missing = missing;
         RenderedView {
             texture,
+            display,
             redrawn: true,
+            levels,
+            missing,
         }
+    }
+
+    /// The nearest layer of `view` under `pixel` (from its top left) as last drawn, and its point
+    /// there: of a slice the plane's, of a volume that of its first opacity, of a cutaway that
+    /// of its faces (see-through or not), of a mesh that of its triangles; nothing where no
+    /// layer is (or the view was not drawn). Only the layers `among` are picked, when given.
+    pub fn pick(
+        &mut self,
+        gpu: &Gpu,
+        view: ViewId,
+        pixel: [u32; 2],
+        among: Option<&[LayerId]>,
+    ) -> PickFuture {
+        let Some(target) = self.targets.get(&view) else {
+            return PickFuture::ready(None);
+        };
+        let Some(drawn) = target.drawn.as_ref() else {
+            return PickFuture::ready(None);
+        };
+        let size = target.size;
+        if pixel[0] >= size.0 || pixel[1] >= size.1 {
+            return PickFuture::ready(None);
+        }
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let view_proj = drawn.view.camera.view_proj(aspect);
+        let ndc = crate::pick::ndc(pixel, size);
+        let wanted = |l: &&Layer| l.visible && among.is_none_or(|a| a.contains(&l.id));
+        let mut computed = Vec::new();
+        let mut layers = Vec::new();
+        for layer in drawn.layers.iter().filter(wanted) {
+            if let LayerKind::Slice(slice) = &layer.kind {
+                let Some(grid) = self.volumes.grid(slice.volume) else {
+                    continue;
+                };
+                if let Some((depth, position)) = crate::pick::on_slice(slice, grid, view_proj, ndc)
+                {
+                    computed.push((
+                        depth,
+                        Hit {
+                            layer: layer.id,
+                            position,
+                            item: 0,
+                        },
+                    ));
+                }
+            } else if let LayerKind::Tubes(t) = &layer.kind {
+                if let Some((depth, position, item)) = self.tubes.pick(t, view_proj, ndc) {
+                    computed.push((
+                        depth,
+                        Hit {
+                            layer: layer.id,
+                            position,
+                            item,
+                        },
+                    ));
+                }
+            } else if let Some(opaque) = crate::pick::opaque(layer) {
+                layers.push(opaque);
+            }
+        }
+        let mut view_drawn = drawn.view.clone();
+        view_drawn.volume_scale = 1.0;
+        if layers.is_empty() {
+            let mut future = PickFuture::ready(None);
+            future.set_computed(computed);
+            return future;
+        }
+        let pick_target = match self.pick_target.take() {
+            Some(t) if t.size == size => t,
+            _ => ViewTarget::new(gpu, size),
+        };
+        let mut pick_target = pick_target;
+        let row = self.probe.row(&gpu.device, layers.len() as u32);
+        let row_view = row.create_view(&Default::default());
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pick"),
+            size: 4 * layers.len() as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for (i, layer) in layers.iter().enumerate() {
+            match &layer.kind {
+                LayerKind::Volume(v) => self.volumes.show_time(gpu, v.volume, v.time),
+                LayerKind::Cutaway(c) => self.volumes.show_time(gpu, c.volume, c.time),
+                _ => {}
+            }
+            let alone = Drawn {
+                view: View {
+                    layers: vec![layer.id],
+                    ..view_drawn.clone()
+                },
+                layers: vec![layer.clone()],
+                size,
+                generation: 0,
+            };
+            draw(
+                &self.passes,
+                &self.meshes,
+                &self.tubes,
+                &self.glyphs,
+                &mut self.volumes,
+                gpu,
+                &mut encoder,
+                &mut pick_target,
+                &alone,
+                Some(pixel),
+            );
+            self.probe.read(
+                gpu,
+                &mut encoder,
+                &pick_target.depth_view,
+                pixel,
+                &row_view,
+                i as u32,
+            );
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &row,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: layers.len() as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        // the pick's rays marked the bricks they used: read like a frame's feedback
+        self.volumes.end_frame(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+        self.volumes.after_submit();
+        self.pick_target = Some(pick_target);
+        crate::pick::pending(
+            gpu,
+            buffer,
+            layers.iter().map(|l| l.id).collect(),
+            computed,
+            view_proj.inverse(),
+            ndc,
+        )
     }
 
     /// Draw `view` and read it back as an image.
@@ -417,7 +742,8 @@ impl ViewTarget {
             height: size.1,
             depth_or_array_layers: 1,
         };
-        let texture = |label, format, usage| {
+        let texture = |label, format: wgpu::TextureFormat, usage| {
+            let display = [DISPLAY_FORMAT];
             gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: extent,
@@ -426,7 +752,11 @@ impl ViewTarget {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,
-                view_formats: &[],
+                view_formats: if format == COLOR_FORMAT {
+                    &display
+                } else {
+                    &[]
+                },
             })
         };
         let color = texture(
@@ -439,28 +769,38 @@ impl ViewTarget {
         let depth = texture(
             "view depth",
             DEPTH_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         ViewTarget {
             color_view: color.create_view(&Default::default()),
+            display_view: color.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(DISPLAY_FORMAT),
+                ..Default::default()
+            }),
             depth_view: depth.create_view(&Default::default()),
             color,
             size,
             drawn: None,
+            levels: Vec::new(),
+            missing: false,
             volume: None,
         }
     }
 }
 
+/// Draw `drawn` into `target`; for a pick only at pixel `pick`, keeping the depth.
 #[allow(clippy::too_many_arguments)]
 fn draw(
-    lines: &wgpu::RenderPipeline,
-    view_layout: &wgpu::BindGroupLayout,
+    passes: &Passes,
+    meshes: &Meshes,
+    tubes: &Tubes,
+    glyphs: &Glyphs,
     volumes: &mut Volumes,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
     target: &mut ViewTarget,
     drawn: &Drawn,
+    pick: Option<[u32; 2]>,
 ) {
     let aspect = drawn.size.0 as f32 / drawn.size.1.max(1) as f32;
     let view_proj = drawn.view.camera.view_proj(aspect);
@@ -473,7 +813,7 @@ fn draw(
         });
     let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("view uniforms"),
-        layout: view_layout,
+        layout: &passes.view_layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
             resource: uniforms.as_entire_binding(),
@@ -528,7 +868,8 @@ fn draw(
                 view: &low.depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
+                    // the depth of the first opacity, for the blit
+                    store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
@@ -556,7 +897,11 @@ fn draw(
             view: &target.depth_view,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Discard,
+                store: if pick.is_some() {
+                    wgpu::StoreOp::Store
+                } else {
+                    wgpu::StoreOp::Discard
+                },
             }),
             stencil_ops: None,
         }),
@@ -564,26 +909,106 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    if let Some([x, y]) = pick {
+        pass.set_scissor_rect(x, y, 1, 1);
+    }
+    // the opaque faces and meshes first, with depth; the flat slices; the volumes, writing the
+    // depth of their first opacity; the lines, under the depth test; what is see-through last,
+    // over all of it: a boundary's far side, then its near side, then see-through meshes
+    let camera = &drawn.view.camera;
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        match &layer.kind {
+            LayerKind::Cutaway(cut) if !Cutaways::see_through(cut) => {
+                // without a cut face the opening the clip makes shows the box's far side
+                let faces: &[Faces] = if cut.cut_face || cut.clip.is_none() {
+                    &[Faces::Near]
+                } else {
+                    &[Faces::Far, Faces::Near]
+                };
+                for &faces in faces {
+                    passes
+                        .cutaways
+                        .draw(gpu, &mut pass, volumes, cut, faces, camera, drawn.size);
+                }
+            }
+            LayerKind::Mesh(mesh) if !Meshes::see_through(mesh) => {
+                meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
+            }
+            _ => {}
+        }
+    }
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Slice(slice) = &layer.kind {
+            passes.slices.draw(
+                gpu,
+                &mut pass,
+                volumes,
+                slice,
+                &drawn.view.camera,
+                drawn.size,
+            );
+        }
+    }
     if low_res {
         let low = target.volume.as_ref().expect("the volume target");
-        volumes.blit(gpu, &mut pass, &low.color_view);
+        volumes.blit(gpu, &mut pass, &low.color_view, &low.depth_view);
     } else {
         for vol in &volume_layers {
             volumes.draw(gpu, &mut pass, vol, &drawn.view.camera, drawn.size);
         }
     }
+    // the opaque tubes, under the depth of what is opaque and of the volumes' first opacity
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Tubes(t) = &layer.kind
+            && !Tubes::see_through(t)
+        {
+            tubes.draw(gpu, &mut pass, t, camera, drawn.size);
+        }
+    }
     if let Some(buffer) = &vertex_buffer {
-        pass.set_pipeline(lines);
+        pass.set_pipeline(&passes.lines);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(0..vertices.len() as u32, 0..1);
+    }
+    // the lines and arrows over what is opaque, under the depth of its faces
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        match &layer.kind {
+            LayerKind::Lines(l) => glyphs.draw_lines(gpu, &mut pass, l, camera, drawn.size),
+            LayerKind::Glyphs(g) => glyphs.draw_arrows(gpu, &mut pass, g, camera, drawn.size),
+            _ => {}
+        }
+    }
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        match &layer.kind {
+            LayerKind::Cutaway(cut) if Cutaways::see_through(cut) => {
+                for faces in [Faces::Far, Faces::Near] {
+                    passes
+                        .cutaways
+                        .draw(gpu, &mut pass, volumes, cut, faces, camera, drawn.size);
+                }
+            }
+            LayerKind::Mesh(mesh) if Meshes::see_through(mesh) => {
+                meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
+            }
+            LayerKind::Tubes(t) if Tubes::see_through(t) => {
+                tubes.draw(gpu, &mut pass, t, camera, drawn.size)
+            }
+            _ => {}
+        }
     }
 }
 
 /// The twelve edges of a box layer as a line list.
 fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
     match &layer.kind {
-        LayerKind::Volume(_) => Vec::new(),
+        LayerKind::Volume(_)
+        | LayerKind::Slice(_)
+        | LayerKind::Cutaway(_)
+        | LayerKind::Mesh(_)
+        | LayerKind::Tubes(_)
+        | LayerKind::Glyphs(_)
+        | LayerKind::Lines(_) => Vec::new(),
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [

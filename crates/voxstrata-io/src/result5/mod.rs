@@ -1,0 +1,330 @@
+//! The stores of the voxel engine, contract `result/5` (voxstrata `docs/contracts.md`): OME-Zarr
+//! 0.5 multiscale images `fields/<name>` (t, z, y, x), `properties/<name>` and `tags` (z, y, x),
+//! the vessel pieces `vessels/*` and the time courses `totals/*`.
+//!
+//! A store may still be written: the root's `written` counts the leading output times done, a
+//! later time reads as [`voxstrata_data::DataError::NotWritten`], and [`ResultStore::refresh`]
+//! sees the times added since.
+
+mod field;
+mod held;
+mod images;
+mod totals;
+mod vessels;
+#[cfg(not(target_arch = "wasm32"))]
+mod zarr;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+
+use contracts::{
+    ContractError, ImageKind, PRE_VOXSTRATA_REFUSED, RESULT_VOXEL_CONTRACT, VoxelResultMeta,
+};
+use glam::Vec3;
+use serde_json::Value;
+use voxstrata_data::ImageInfo;
+use voxstrata_data::volume::BrickSource;
+
+pub use field::ResultField;
+use images::ImageSpec;
+pub use totals::{TotalGroup, TotalSeries, Totals, total_group};
+pub use vessels::Vessels;
+#[cfg(not(target_arch = "wasm32"))]
+pub use zarr::ZarrField;
+
+use crate::IoError;
+use crate::zarr3::{Store, metadata, metadata_if_any};
+
+/// The root key of a store written before the rename to voxstrata.
+const OLD_KEY: &str = "slidesim";
+
+/// An image open whose levels' holdings the store reads again as it grows: its group, the paths
+/// of its levels, its times and what they hold (gone with the image).
+#[derive(Clone)]
+struct Tracked {
+    group: String,
+    paths: Vec<String>,
+    times: u32,
+    held: Weak<RwLock<held::Held>>,
+}
+
+/// A result/5 store: its attributes, the descriptions of its images, its vessels; its images and
+/// totals are read on demand.
+pub struct ResultStore {
+    store: Arc<dyn Store>,
+    /// The root attributes as last read.
+    meta: RwLock<VoxelResultMeta>,
+    /// The record as last read (it gains the runtimes when the run ends).
+    provenance: RwLock<Option<Value>>,
+    images: Vec<ImageInfo>,
+    /// Per image: its group and the paths of its levels.
+    groups: HashMap<String, (String, Option<Vec<String>>)>,
+    vessels: Option<Vessels>,
+    has_totals: bool,
+    written: Arc<AtomicU32>,
+    /// The images open with the pure-Rust reader, whose caches forget what was missing on
+    /// [`ResultStore::refresh`].
+    opened: Mutex<Vec<Weak<ResultField>>>,
+    /// What the levels of the images open hold, read again on [`ResultStore::refresh`].
+    held: Mutex<Vec<Tracked>>,
+}
+
+impl std::fmt::Debug for ResultStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResultStore")
+            .field("images", &self.images)
+            .field("written", &self.written)
+            .finish()
+    }
+}
+
+/// The root attributes of `store`, checked against the contract, and its record of the run as
+/// written (a damaged record leaves `provenance` empty, not the store unread).
+async fn read_meta(store: &dyn Store) -> Result<(VoxelResultMeta, Option<Value>), IoError> {
+    let root = metadata(store, "").await?;
+    let attributes = &root["attributes"];
+    let Some(value) = attributes.get("voxstrata") else {
+        return Err(IoError::Contract(if attributes.get(OLD_KEY).is_some() {
+            PRE_VOXSTRATA_REFUSED.to_owned()
+        } else {
+            "the store has no voxstrata attributes: it is no result/5 store".to_owned()
+        }));
+    };
+    let contract = value["contract"].as_str().unwrap_or_default();
+    if contract != RESULT_VOXEL_CONTRACT {
+        // the contract's own words where the attributes read as its type (an old version)
+        let refused = serde_json::from_value::<VoxelResultMeta>(value.clone())
+            .ok()
+            .and_then(|m| m.check().err());
+        let refused = refused.unwrap_or(ContractError::UnsupportedVersion {
+            found: contract.to_owned(),
+            expected: RESULT_VOXEL_CONTRACT,
+        });
+        return Err(IoError::Contract(refused.to_string()));
+    }
+    let mut value = value.clone();
+    let provenance = value.as_object_mut().and_then(|o| o.remove("provenance"));
+    let mut meta: VoxelResultMeta = serde_json::from_value(value)
+        .map_err(|e| IoError::Contract(format!("result/5 attributes: {e}")))?;
+    meta.provenance = provenance
+        .clone()
+        .and_then(|p| serde_json::from_value(p).ok());
+    meta.check().map_err(|e| IoError::Contract(e.to_string()))?;
+    Ok((meta, provenance))
+}
+
+/// The leading output times written: the root's `written`, else (a store written before the
+/// engine kept it) the times of the coarsest level of the first field with a `range`.
+async fn written(
+    store: &dyn Store,
+    meta: &VoxelResultMeta,
+    groups: &HashMap<String, (String, Option<Vec<String>>)>,
+) -> Result<u32, IoError> {
+    if let Some(w) = meta.written {
+        return Ok(w);
+    }
+    let times = meta.times.len() as u32;
+    let Some((group, Some(levels))) = meta.fields.first().and_then(|f| groups.get(f)) else {
+        return Ok(times);
+    };
+    let Some(coarsest) = levels.last() else {
+        return Ok(times);
+    };
+    let level = metadata(store, &format!("{group}/{coarsest}")).await?;
+    Ok(match level["attributes"]["range"].as_array() {
+        Some(ranges) => ranges.iter().take_while(|r| !r.is_null()).count() as u32,
+        None => times,
+    })
+}
+
+impl ResultStore {
+    /// Open the result/5 store `store`: its root attributes, the descriptions of its images and
+    /// its vessels. A store of another contract is refused, saying which.
+    pub async fn open(store: Arc<dyn Store>) -> Result<ResultStore, IoError> {
+        let (meta, provenance) = read_meta(store.as_ref()).await?;
+        let named = images::named(&meta);
+        let s = store.as_ref();
+        let groups_read =
+            futures_util::future::join_all(named.iter().map(|n| metadata_if_any(s, &n.group)));
+        let (groups_read, totals) =
+            futures_util::future::join(groups_read, metadata_if_any(s, "totals")).await;
+        let mut images = Vec::with_capacity(named.len());
+        let mut groups = HashMap::new();
+        for (n, group) in named.iter().zip(groups_read) {
+            let group = group?;
+            images.push(images::info(n, group.as_ref()));
+            groups.insert(
+                n.name.clone(),
+                (n.group.clone(), images::level_paths(group.as_ref())),
+            );
+        }
+        let written = Arc::new(AtomicU32::new(written(s, &meta, &groups).await?));
+        let vessels = Vessels::open(store.clone(), written.clone()).await?;
+        Ok(ResultStore {
+            meta: RwLock::new(meta),
+            provenance: RwLock::new(provenance),
+            images,
+            groups,
+            vessels,
+            has_totals: totals?.is_some(),
+            written,
+            opened: Mutex::new(Vec::new()),
+            held: Mutex::new(Vec::new()),
+            store,
+        })
+    }
+
+    /// The root attributes, as last read.
+    pub fn meta(&self) -> VoxelResultMeta {
+        self.meta.read().expect("the root attributes").clone()
+    }
+
+    /// The output times there are (written or not).
+    pub fn times(&self) -> u32 {
+        self.meta.read().expect("the root attributes").times.len() as u32
+    }
+
+    /// The record of the run as written (`None`: the store keeps none), each section read on
+    /// its own so a damaged one leaves the others.
+    pub fn provenance_json(&self) -> Option<Value> {
+        self.provenance.read().expect("the record").clone()
+    }
+
+    /// The images: the fields, then the properties, then the tags.
+    pub fn images(&self) -> &[ImageInfo] {
+        &self.images
+    }
+
+    /// The leading output times written.
+    pub fn written(&self) -> u32 {
+        self.written.load(Ordering::Acquire)
+    }
+
+    /// What a reader of image `name` needs, and what the image is.
+    fn spec(&self, name: &str) -> Result<(ImageSpec, ImageKind), IoError> {
+        let (Some(info), Some((group, levels))) = (
+            self.images.iter().find(|i| i.name == name),
+            self.groups.get(name),
+        ) else {
+            return Err(IoError::Contract(format!("the store has no image {name}")));
+        };
+        let meta = self.meta.read().expect("the root attributes");
+        let g = &meta.grid;
+        let spec = ImageSpec {
+            name: name.to_owned(),
+            group: group.clone(),
+            timed: group.starts_with("fields/"),
+            dims: g.dims.map(|d| d as u32),
+            origin: Vec3::from(g.min_um.map(|v| v as f32)),
+            voxel_size: g.voxel_um as f32,
+            time_values: meta.times.clone(),
+            units: info.units.clone(),
+            levels: levels.clone(),
+            written: self.written.clone(),
+            held: Arc::new(RwLock::new(held::Held::default())),
+        };
+        Ok((spec, info.kind))
+    }
+
+    /// The image `name`, read brick by brick: natively from a directory with zarrs, else (the
+    /// browser, and the tags) with the pure-Rust reader.
+    pub async fn field(&self, name: &str) -> Result<Arc<dyn BrickSource>, IoError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = self.store.local_dir() {
+            let (spec, kind) = self.spec(name)?;
+            if !matches!(kind, ImageKind::Tags | ImageKind::Domain) {
+                let field = ZarrField::open(dir, spec.clone())?;
+                self.track(&spec, field.grid().levels);
+                return Ok(Arc::new(field));
+            }
+        }
+        Ok(self.field_zarr3(name).await?)
+    }
+
+    /// The image `name` read with the pure-Rust reader, wherever the store is.
+    pub async fn field_zarr3(&self, name: &str) -> Result<Arc<ResultField>, IoError> {
+        let (spec, _) = self.spec(name)?;
+        let field = Arc::new(ResultField::open(self.store.clone(), spec.clone()).await?);
+        self.track(&spec, field.grid().levels);
+        let mut opened = self.opened.lock().expect("the open images");
+        opened.retain(|f| f.strong_count() > 0);
+        opened.push(Arc::downgrade(&field));
+        Ok(field)
+    }
+
+    /// Keep what the levels of image `spec` (of `levels` levels) hold up to date with the store.
+    fn track(&self, spec: &ImageSpec, levels: u32) {
+        let paths = spec
+            .levels
+            .clone()
+            .unwrap_or_else(|| (0..levels).map(|l| l.to_string()).collect());
+        let mut held = self.held.lock().expect("the images' levels");
+        held.retain(|t| t.held.strong_count() > 0);
+        held.push(Tracked {
+            group: spec.group.clone(),
+            paths,
+            times: spec.times(),
+            held: Arc::downgrade(&spec.held),
+        });
+    }
+
+    /// The vessel pieces (`None`: the store has none).
+    pub fn vessels(&self) -> Option<&Vessels> {
+        self.vessels.as_ref()
+    }
+
+    /// Whether the store has time courses (`totals`).
+    pub fn has_totals(&self) -> bool {
+        self.has_totals
+    }
+
+    /// The time courses as written so far (`None`: the store has none).
+    pub async fn totals(&self) -> Result<Option<Totals>, IoError> {
+        if !self.has_totals {
+            return Ok(None);
+        }
+        totals::read(self.store.as_ref()).await
+    }
+
+    /// Read the root attributes again: the output times written since (true when there are
+    /// more), seen by the images already open too, whose caches forget what was missing.
+    pub async fn refresh(&self) -> Result<bool, IoError> {
+        let (meta, provenance) = read_meta(self.store.as_ref()).await?;
+        {
+            let now = self.meta.read().expect("the root attributes");
+            if meta.times != now.times || meta.grid != now.grid {
+                return Err(IoError::Contract(
+                    "the store was made again with other times or another grid: open it again"
+                        .to_owned(),
+                ));
+            }
+        }
+        let written = written(self.store.as_ref(), &meta, &self.groups).await?;
+        let before = self.written.swap(written, Ordering::AcqRel);
+        *self.meta.write().expect("the root attributes") = meta;
+        *self.provenance.write().expect("the record") = provenance;
+        for field in self
+            .opened
+            .lock()
+            .expect("the open images")
+            .iter()
+            .filter_map(Weak::upgrade)
+        {
+            field.forget_missing();
+        }
+        // what the levels hold at the times written since
+        let tracked: Vec<_> = self.held.lock().expect("the images' levels").clone();
+        for t in tracked {
+            let Some(held) = t.held.upgrade() else {
+                continue;
+            };
+            let mut levels = Vec::with_capacity(t.paths.len());
+            for path in &t.paths {
+                levels.push(metadata(self.store.as_ref(), &format!("{}/{path}", t.group)).await?);
+            }
+            *held.write().expect("the image's levels") = held::Held::from_levels(&levels, t.times);
+        }
+        Ok(written > before)
+    }
+}

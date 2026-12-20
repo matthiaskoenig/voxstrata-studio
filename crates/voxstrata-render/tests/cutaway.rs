@@ -1,0 +1,298 @@
+//! The cutaway: the faces of the box the clip keeps of the grid, the cut face as the slice there,
+//! the grid's sides lit, a lumen in its grey on either theme.
+
+mod common;
+
+use glam::Vec3;
+use voxstrata_render::volume::VolumeGrid;
+use voxstrata_render::{
+    Axis, Camera, Clip, Colormap, CutawayLayer, Layer, LayerKind, Projection, RenderScene, Scale,
+    Side, SliceLayer, View,
+};
+
+const VOLUME: u64 = 9;
+const DARK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const LIGHT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+const LUMEN: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
+
+fn grid() -> VolumeGrid {
+    VolumeGrid::new([40, 30, 20], 1, 1.0, Vec3::ZERO)
+}
+
+/// Values rising along x, y and z, each voxel its own.
+fn ramp([x, y, z]: [u32; 3]) -> f32 {
+    (x as f32 + 40.0 * y as f32 + 1200.0 * z as f32) / 24_000.0
+}
+
+fn cutaway(clip: Option<Clip>) -> CutawayLayer {
+    CutawayLayer {
+        min_level: 0,
+        volume: VOLUME,
+        time: 0,
+        clip,
+        scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+        colormap: Colormap::Viridis,
+        edges: false,
+        lumen_grey: LUMEN,
+        opacity: 1.0,
+        cut_face: true,
+    }
+}
+
+fn scene(camera: Camera, background: [f32; 4], kind: LayerKind) -> RenderScene {
+    RenderScene {
+        views: vec![View {
+            id: 1,
+            camera,
+            background,
+            layers: vec![3],
+            volume_scale: 1.0,
+        }],
+        layers: vec![Layer {
+            id: 3,
+            visible: true,
+            kind,
+        }],
+    }
+}
+
+/// Looking down z at `centre` from above, x to the right and y up, `height` um tall (pixel row
+/// h / 2 - 1 holds the voxels just above the centre's y).
+fn from_above(centre: Vec3, height: f32) -> Camera {
+    Camera {
+        eye: centre + Vec3::Z * 200.0,
+        target: centre,
+        up: Vec3::Y,
+        projection: Projection::Orthographic {
+            height,
+            near: 1.0,
+            far: 1000.0,
+        },
+    }
+}
+
+fn rgb(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 3] {
+    let p = img.get_pixel(x, y).0;
+    [p[0], p[1], p[2]]
+}
+
+#[test]
+fn the_cut_face_equals_the_slice() {
+    let gpu = common::gpu();
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &ramp);
+    // the part above z = 10 seen from below: its face on the plane
+    let camera = Camera::slice(Axis::Z, Vec3::new(20.0, 15.0, 10.0), 30.0);
+    let clip = Clip::across(Axis::Z, 10.0, Side::Above);
+    let cut = pollster::block_on(r.capture(
+        &gpu,
+        &scene(camera, DARK, LayerKind::Cutaway(cutaway(Some(clip)))),
+        1,
+        (80, 60),
+    ));
+    let slice = pollster::block_on(r.capture(
+        &gpu,
+        &scene(
+            camera,
+            DARK,
+            LayerKind::Slice(SliceLayer {
+                volume: VOLUME,
+                time: 0,
+                axis: Axis::Z,
+                position: 10.0,
+                level: 0,
+                scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+                colormap: Colormap::Viridis,
+                edges: false,
+                opacity: 1.0,
+            }),
+        ),
+        1,
+        (80, 60),
+    ));
+    let mut bad = 0;
+    for (a, b) in cut.pixels().zip(slice.pixels()) {
+        if a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 1) {
+            bad += 1;
+        }
+    }
+    assert_eq!(bad, 0, "{bad} of {} pixels differ", 80 * 60);
+}
+
+#[test]
+fn flip_shows_the_other_side() {
+    let gpu = common::gpu();
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &ramp);
+    let camera = from_above(Vec3::new(20.0, 15.0, 10.0), 40.0);
+    let shot = |r: &mut voxstrata_render::Renderer, keep| {
+        let clip = Clip::across(Axis::Z, 10.5, keep);
+        pollster::block_on(r.capture(
+            &gpu,
+            &scene(camera, DARK, LayerKind::Cutaway(cutaway(Some(clip)))),
+            1,
+            (80, 80),
+        ))
+    };
+    // below the plane kept: from above, the cut face, unlit, the slice's colours
+    let low = shot(&mut r, Side::Below);
+    let want = Colormap::Viridis
+        .sample(ramp([20, 15, 10]))
+        .map(|c| (c * 255.0).round() as u8);
+    let got = rgb(&low, 40, 39);
+    assert!(
+        got.iter()
+            .zip(want.iter())
+            .all(|(a, b)| a.abs_diff(*b) <= 2),
+        "{got:?} against {want:?}"
+    );
+    // above it kept: the grid's top face, lit head-on, the colours of its last layer
+    let high = shot(&mut r, Side::Above);
+    let want = Colormap::Viridis
+        .sample(ramp([20, 15, 19]))
+        .map(|c| (c * 255.0).round() as u8);
+    let got = rgb(&high, 40, 39);
+    assert!(
+        got.iter()
+            .zip(want.iter())
+            .all(|(a, b)| a.abs_diff(*b) <= 2),
+        "{got:?} against {want:?}"
+    );
+    // turned, both sides golden
+    let turned = Camera::orbit(Vec3::new(20.0, 15.0, 10.0), 90.0, 0.7, 0.5);
+    for (name, keep) in [("cutaway_low", Side::Below), ("cutaway_high", Side::Above)] {
+        let clip = Clip::across(Axis::Z, 10.5, keep);
+        let img = pollster::block_on(r.capture(
+            &gpu,
+            &scene(turned, DARK, LayerKind::Cutaway(cutaway(Some(clip)))),
+            1,
+            (128, 128),
+        ));
+        common::assert_golden(&gpu, name, &img, 3, 0.01);
+    }
+}
+
+#[test]
+fn clip_off_shows_the_whole_surface() {
+    let gpu = common::gpu();
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &ramp);
+    let camera = from_above(Vec3::new(20.0, 15.0, 10.0), 40.0);
+    let img = pollster::block_on(r.capture(
+        &gpu,
+        &scene(camera, DARK, LayerKind::Cutaway(cutaway(None))),
+        1,
+        (80, 80),
+    ));
+    let want = Colormap::Viridis
+        .sample(ramp([20, 15, 19]))
+        .map(|c| (c * 255.0).round() as u8);
+    let got = rgb(&img, 40, 39);
+    assert!(
+        got.iter()
+            .zip(want.iter())
+            .all(|(a, b)| a.abs_diff(*b) <= 2)
+    );
+    let turned = Camera::orbit(Vec3::new(20.0, 15.0, 10.0), 90.0, 0.7, 0.5);
+    let img = pollster::block_on(r.capture(
+        &gpu,
+        &scene(turned, DARK, LayerKind::Cutaway(cutaway(None))),
+        1,
+        (128, 128),
+    ));
+    common::assert_golden(&gpu, "cutaway_whole", &img, 3, 0.01);
+}
+
+#[test]
+fn a_cut_lumen_reads_as_a_lumen_on_either_theme() {
+    let gpu = common::gpu();
+    // a vessel along z through the middle: no value in its lumen
+    let vessel = |[x, y, z]: [u32; 3]| {
+        let (dx, dy) = (x as f32 + 0.5 - 20.0, y as f32 + 0.5 - 15.0);
+        if dx * dx + dy * dy < 36.0 {
+            f32::NAN
+        } else {
+            ramp([x, y, z])
+        }
+    };
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &vessel);
+    let camera = from_above(Vec3::new(20.0, 15.0, 10.0), 40.0);
+    let clip = Clip::across(Axis::Z, 10.5, Side::Below);
+    let grey = common::srgb(LUMEN[0]);
+    for background in [DARK, LIGHT] {
+        let img = pollster::block_on(r.capture(
+            &gpu,
+            &scene(camera, background, LayerKind::Cutaway(cutaway(Some(clip)))),
+            1,
+            (80, 80),
+        ));
+        // the lumen's middle: its grey, not the page
+        let got = rgb(&img, 40, 39);
+        assert!(
+            got.iter().all(|c| c.abs_diff(grey) <= 1),
+            "{got:?} on {background:?}"
+        );
+        // the tissue beside it: its colour
+        let want = Colormap::Viridis
+            .sample(ramp([32, 15, 10]))
+            .map(|c| (c * 255.0).round() as u8);
+        let got = rgb(&img, 64, 39);
+        assert!(
+            got.iter()
+                .zip(want.iter())
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
+    }
+}
+
+#[test]
+fn the_cut_face_draws_the_voxel_edges_as_the_slice() {
+    let gpu = common::gpu();
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &ramp);
+    // 6 px a voxel: the edges show
+    let camera = Camera::slice(Axis::Z, Vec3::new(20.0, 15.0, 10.0), 10.0);
+    let clip = Clip::across(Axis::Z, 10.0, Side::Above);
+    let mut layer = cutaway(Some(clip));
+    layer.edges = true;
+    let cut = pollster::block_on(r.capture(
+        &gpu,
+        &scene(camera, DARK, LayerKind::Cutaway(layer)),
+        1,
+        (90, 60),
+    ));
+    let slice = pollster::block_on(r.capture(
+        &gpu,
+        &scene(
+            camera,
+            DARK,
+            LayerKind::Slice(SliceLayer {
+                volume: VOLUME,
+                time: 0,
+                axis: Axis::Z,
+                position: 10.0,
+                level: 0,
+                scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+                colormap: Colormap::Viridis,
+                edges: true,
+                opacity: 1.0,
+            }),
+        ),
+        1,
+        (90, 60),
+    ));
+    let darker = |img: &image::RgbaImage| {
+        (0..90)
+            .filter(|&x| {
+                let a = rgb(img, x, 32);
+                let b = rgb(img, (x + 3) % 90, 32);
+                a.iter().map(|&c| u32::from(c)).sum::<u32>() + 30
+                    < b.iter().map(|&c| u32::from(c)).sum::<u32>()
+            })
+            .count()
+    };
+    assert!(darker(&slice) >= 10, "the slice draws its edges");
+    let mut bad = 0;
+    for (a, b) in cut.pixels().zip(slice.pixels()) {
+        if a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 2) {
+            bad += 1;
+        }
+    }
+    assert!(bad <= 90 * 60 / 100, "{bad} of {} pixels differ", 90 * 60);
+}

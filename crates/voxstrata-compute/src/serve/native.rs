@@ -1,0 +1,173 @@
+//! The requests and the event streams of a server natively, over ureq: a request blocks the read
+//! that runs it (each runs on a thread of its own), an event stream reads on a thread.
+
+use std::io::Read;
+use std::time::Duration;
+
+use super::{Ended, ServeError, Sink, SseParser, StreamEvent, after};
+
+/// The longest a request may take.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest the start of an answer may take.
+const CONNECT: Duration = Duration::from_secs(10);
+
+fn agent(timeout: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(timeout)
+        .timeout_connect(Some(CONNECT))
+        .timeout_recv_response(Some(CONNECT))
+        .build()
+        .new_agent()
+}
+
+/// What a failed connection means.
+fn lost(e: ureq::Error) -> ServeError {
+    match e {
+        ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => ServeError::NoServer,
+        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            ServeError::NoServer
+        }
+        ureq::Error::Protocol(_) | ureq::Error::BadUri(_) => ServeError::NoServer,
+        e => ServeError::Network(e.to_string()),
+    }
+}
+
+/// The status and the text of the answer to `method` on `url`.
+pub(super) async fn request(
+    method: &str,
+    url: &str,
+    token: Option<&str>,
+    body: Option<String>,
+) -> Result<(u16, String), ServeError> {
+    let agent = agent(Some(TIMEOUT));
+    let bearer = token.map(|t| format!("Bearer {t}"));
+    let answer = match method {
+        "POST" => {
+            let mut r = agent.post(url).header("Content-Type", "application/json");
+            if let Some(b) = &bearer {
+                r = r.header("Authorization", b);
+            }
+            r.send(body.unwrap_or_default())
+        }
+        "DELETE" => {
+            let mut r = agent.delete(url);
+            if let Some(b) = &bearer {
+                r = r.header("Authorization", b);
+            }
+            r.call()
+        }
+        _ => {
+            let mut r = agent.get(url);
+            if let Some(b) = &bearer {
+                r = r.header("Authorization", b);
+            }
+            r.call()
+        }
+    };
+    let mut answer = answer.map_err(lost)?;
+    let status = answer.status().as_u16();
+    let text = answer
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| ServeError::Network(e.to_string()))?;
+    Ok((status, text))
+}
+
+/// Read the events at `url` into `sink` on a thread, connecting again after each drop.
+pub(super) fn follow(url: String, token: Option<String>, sink: Sink) {
+    std::thread::spawn(move || {
+        let mut drops = 0;
+        while !sink.stopped() {
+            let ended = connect(&url, token.as_deref(), &sink);
+            if sink.stopped() {
+                return;
+            }
+            let retry_in = after(&ended, &mut drops);
+            if !sink.send(StreamEvent::Dropped {
+                error: ended.error,
+                retry_in,
+            }) {
+                return;
+            }
+            let Some(wait) = retry_in else {
+                return;
+            };
+            let until = std::time::Instant::now() + wait;
+            while std::time::Instant::now() < until {
+                if sink.stopped() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
+}
+
+/// One connection of an event stream, until it ends.
+fn connect(url: &str, token: Option<&str>, sink: &Sink) -> Ended {
+    let mut r = agent(None).get(url).header("Accept", "text/event-stream");
+    if let Some(t) = token {
+        r = r.header("Authorization", format!("Bearer {t}"));
+    }
+    let answer = match r.call() {
+        Ok(a) => a,
+        Err(e) => {
+            return Ended {
+                opened: false,
+                error: lost(e),
+            };
+        }
+    };
+    let status = answer.status().as_u16();
+    if !(200..300).contains(&status) {
+        let mut answer = answer;
+        let text = answer.body_mut().read_to_string().unwrap_or_default();
+        return Ended {
+            opened: false,
+            error: super::refusal(status, &text),
+        };
+    }
+    if !sink.send(StreamEvent::Open) {
+        return Ended {
+            opened: true,
+            error: ServeError::Network("closed".into()),
+        };
+    }
+    let mut reader = answer.into_body().into_reader();
+    let mut parser = SseParser::default();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => {
+                return Ended {
+                    opened: true,
+                    error: ServeError::Network("the server ended the events".into()),
+                };
+            }
+            Ok(n) => {
+                for data in parser.push(&buffer[..n]) {
+                    if !sink.data(&data) {
+                        return Ended {
+                            opened: true,
+                            error: ServeError::Network("closed".into()),
+                        };
+                    }
+                }
+                if sink.stopped() {
+                    return Ended {
+                        opened: true,
+                        error: ServeError::Network("closed".into()),
+                    };
+                }
+            }
+            Err(e) => {
+                return Ended {
+                    opened: true,
+                    error: ServeError::Network(e.to_string()),
+                };
+            }
+        }
+    }
+}

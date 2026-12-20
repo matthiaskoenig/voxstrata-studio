@@ -7,9 +7,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-voxstrata-render.workspace = true
+voxstrata-doc.workspace = true
+voxstrata-pipeline.workspace = true
+voxstrata-kernels.workspace = true
+voxstrata-render = { workspace = true, features = ["serde"] }
 voxstrata-data.workspace = true
+voxstrata-io.workspace = true
 voxstrata-ui.workspace = true
+voxstrata-compute.workspace = true
 egui.workspace = true
 eframe.workspace = true
 egui-wgpu.workspace = true
@@ -17,18 +22,31 @@ egui_tiles.workspace = true
 egui_plot.workspace = true
 wgpu.workspace = true
 glam.workspace = true
+contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+postcard.workspace = true
+web-time.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+voxstrata-batch.workspace = true
 image.workspace = true
+pollster.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["Window", "WorkerGlobalScope"] }
 futures-util.workspace = true
 js-sys.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
 image.workspace = true
+voxstrata-io = { workspace = true, features = ["testing"] }
+voxstrata-compute = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+pollster.workspace = true
 
 [lints]
 workspace = true

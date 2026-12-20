@@ -8,9 +8,18 @@ it replaces voxstrata-viewer, the slideviz viewer and visfem.
 Its renderer, `voxstrata-render`, is a standalone wgpu crate with no dependency on any UI toolkit,
 on voxstrata or on a file format, for use in other applications.
 
-Status: milestone M0 (skeleton, spikes and the Graphite look). The design is
-`docs/superpowers/specs/2026-12-19-voxstrata-render-design.md` in the voxstrata repository; the
-plan of M0 is `docs/plans/2026-12-19-m0.md`.
+Status: v0.1.0, milestone M1: parity with voxstrata-viewer for voxel results (result/5
+stores, slices, the 3D cutaway, volume and iso-surfaces, probe and pins, time courses, vessels,
+flow, totals, following a run, the web render worker, headless pictures and movies). The design
+is `docs/superpowers/specs/2026-12-19-voxstrata-render-design.md` in the voxstrata repository;
+the plans are `docs/plans/`, the results of each milestone `docs/results/`.
+
+## Headless
+
+`voxstrata-batch render doc.json -o out.png` and `voxstrata-batch movie doc.json -o out.mp4` draw
+a document's picture or movie without a window (`--size`, `--time`, `--times`, `--fps`,
+`--json`; `--help` says more). `voxstrata-studio <store> <field> --bench 15` measures the desktop
+window.
 
 ## In the browser
 
@@ -27,11 +36,13 @@ and Firefox are not tested yet). Without a store it shows a synthetic field. A s
 | `voxstrata-data` | the dataset model: grids, meshes, graphs, tile pyramids, time, units, frames |
 | `voxstrata-io` | readers: Zarr v3/OME-Zarr, voxstrata contracts, VTK, slides, DICOM, NIfTI |
 | `voxstrata-pipeline` | the demand-driven filter graph |
+| `voxstrata-kernels` | GPU compute kernels with CPU twins: brick statistics, log histograms, marching cubes, contours |
 | `voxstrata-doc` | the view/1 document, commands, undo |
 | `voxstrata-compute` | local, SSH, Slurm, voxstrata serve and browser runs |
 | `voxstrata-ui` | the Graphite design system on egui |
 | `voxstrata-studio` | the application (native) |
 | `voxstrata-studio-web` | the web entry (wasm, WebGPU) |
+| `voxstrata-batch` | headless pictures and movies of a document |
 
 `cargo xtask check-deps` checks that every crate depends only on the crates below it.
 

@@ -3,7 +3,10 @@
 // Each sample picks the level whose voxel is about one pixel at its distance, looks the brick up
 // in the page table, and falls back to the coarser levels while it is missing; the missing bricks
 // are marked in the feedback buffer so the host loads them (ray-guided residency). Bricks whose value
-// range is transparent are skipped whole.
+// range is transparent are skipped whole. A clip keeps the part of the grid on one side of a
+// plane. The depth written is that of the first opacity along the ray (where the composited
+// alpha reaches FIRST_OPACITY, or the peak of a maximum intensity projection), so that lines
+// and surfaces drawn later in the view are hidden behind the opaque parts of the cloud.
 
 struct Uniforms {
     inv_view_proj: mat4x4<f32>,
@@ -20,8 +23,15 @@ struct Uniforms {
     shading: vec4<f32>,
     // x: levels added to the one whose voxel is a pixel (the host raises it when the bricks a view
     // needs outgrow the atlas); y: 0 composite, 1 maximum intensity projection; z: 1 perspective,
-    // 0 orthographic (a voxel's size on screen does not depend on its distance)
+    // 0 orthographic (a voxel's size on screen does not depend on its distance); w: 1 clipped
     lod: vec4<f32>,
+    // x: 1 log, 0 linear (params.xy the values of the ends of the colour map); y: the value
+    // offset; z: 1 / the value scale (a texel holds (value - offset) * scale, in half floats);
+    // w: the finest level held at the time shown
+    scale: vec4<f32>,
+    // the half-space a clip keeps: m . p <= c as (m, c)
+    clip: vec4<f32>,
+    view_proj: mat4x4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
 };
@@ -36,15 +46,34 @@ struct Uniforms {
 
 const CORE: f32 = 62.0;
 const BRICK: f32 = 64.0;
-const COLORMAP_ROWS: f32 = 3.0;
+const COLORMAP_ROWS: f32 = 5.0;
 // feedback bits per page
 const MISSING: u32 = 1u;
 const USED: u32 = 2u;
+// the composited alpha whose depth the volume writes
+const FIRST_OPACITY: f32 = 0.05;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) ndc: vec2<f32>,
 };
+
+struct FragmentOut {
+    @location(0) colour: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+// `colour` at the depth of point `p`, or at the far plane where the ray found no opacity.
+fn fragment(colour: vec4<f32>, p: vec3<f32>, opaque: bool) -> FragmentOut {
+    var out: FragmentOut;
+    out.colour = colour;
+    out.depth = 1.0;
+    if opaque {
+        let clip = u.view_proj * vec4<f32>(p, 1.0);
+        out.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+    }
+    return out;
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
@@ -54,6 +83,30 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
     out.position = vec4<f32>(xy, 0.0, 1.0);
     out.ndc = xy;
     return out;
+}
+
+// The place of value `v` in the colour map, not clamped: linear, or in log `ln(v / lo) /
+// ln(hi / lo)` (a value at or below 0 far below the first colour).
+fn place(v: f32) -> f32 {
+    if u.scale.x > 0.5 {
+        if v <= 0.0 {
+            return -1.0;
+        }
+        return log(v / u.params.x) / log(u.params.y / u.params.x);
+    }
+    return (v - u.params.x) / max(u.params.y - u.params.x, 1e-30);
+}
+
+// The colour of place `t` (clamped): entry k of a row at k / 255, between the texel centres.
+fn colour(t: f32, row: f32) -> vec3<f32> {
+    let x = (0.5 + 255.0 * clamp(t, 0.0, 1.0)) / 256.0;
+    return textureSampleLevel(colormaps, linear_clamp, vec2<f32>(x, row), 0.0).rgb;
+}
+
+// Whether `x` is NaN, by its bits: WGSL lets a compiler assume no float is NaN, so `x != x`
+// may be folded away.
+fn is_nan(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u;
 }
 
 fn level_size(level: u32) -> f32 {
@@ -88,7 +141,7 @@ fn hash(p: vec2<f32>) -> f32 {
 }
 
 @fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOut) -> FragmentOut {
     let near = u.inv_view_proj * vec4<f32>(in.ndc, 0.0, 1.0);
     let far = u.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
     let ro = near.xyz / near.w;
@@ -99,15 +152,27 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let inv = 1.0 / rd;
     let ta = (lo - ro) * inv;
     let tb = (hi - ro) * inv;
-    let t_in = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z));
-    let t_out = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
+    var t_in = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z));
+    var t_out = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
+    if u.lod.w > 0.5 {
+        // the part of the ray in the kept half-space
+        let along = dot(u.clip.xyz, rd);
+        let room = u.clip.w - dot(u.clip.xyz, ro);
+        if abs(along) < 1e-30 {
+            if room < 0.0 {
+                t_out = t_in;
+            }
+        } else if along > 0.0 {
+            t_out = min(t_out, room / along);
+        } else {
+            t_in = max(t_in, room / along);
+        }
+    }
     if t_out <= max(t_in, 0.0) {
-        return vec4<f32>(0.0);
+        return fragment(vec4<f32>(0.0), ro, false);
     }
 
     let levels = u.dims.w;
-    let window = max(u.params.y - u.params.x, 1e-30);
-    let transparent_below = u.params.x + u.shading.x * window;
     let ramp = 1.0 / max(u.shading.y - u.shading.x, 1e-6);
     let row = (u.shading.w + 0.5) / COLORMAP_ROWS;
     let n = u.atlas.xyz;
@@ -115,6 +180,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var acc = vec4<f32>(0.0);
     let mip = u.lod.y > 0.5;
     var peak = -1.0;
+    var t_peak = 0.0;
+    var t_first = -1.0;
     let jitter = hash(in.position.xy);
     var t = max(t_in, 0.0);
     // brick by brick: the level is chosen where the ray enters a brick and kept inside it
@@ -125,7 +192,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let p = ro + rd * t;
         let distance = select(1.0, max(length(p - u.eye.xyz), 1e-3), u.lod.z > 0.5);
         // the level whose voxel is about one pixel here
-        let ideal = log2(distance / (u.origin.w * u.params.w)) + u.lod.x;
+        // no finer than the finest level held at this time (scale.w)
+        let ideal = max(log2(distance / (u.origin.w * u.params.w)) + u.lod.x, u.scale.w);
         let want = u32(clamp(ceil(ideal), 0.0, f32(levels - 1u)));
         // the finest resident level from the wanted one up
         var level = want;
@@ -144,7 +212,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             }
             level = level + 1u;
         }
-        let visible = found && ranges[page].y >= transparent_below;
+        let visible = found && place(ranges[page].y) >= u.shading.x;
         if found {
             atomicOr(&feedback[page], USED);
         }
@@ -186,18 +254,26 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 break;
             }
             let texel = (ro + rd * ts) * inv_size + base;
-            let value = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            let value = stored * u.scale.z + u.scale.y;
             if mip {
-                if value == value {
-                    peak = max(peak, clamp((value - u.params.x) / window, 0.0, 1.0));
+                if !is_nan(stored) {
+                    let norm = clamp(place(value), 0.0, 1.0);
+                    if norm > peak {
+                        peak = norm;
+                        t_peak = ts;
+                    }
                 }
-            } else if value == value {
-                let norm = clamp((value - u.params.x) / window, 0.0, 1.0);
+            } else if !is_nan(stored) {
+                let norm = clamp(place(value), 0.0, 1.0);
                 let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
                 if opacity > 0.0 {
                     let alpha = 1.0 - exp(-k * opacity);
-                    let color = textureSampleLevel(colormaps, linear_clamp, vec2<f32>(norm, row), 0.0).rgb;
+                    let color = colour(norm, row);
                     acc = vec4<f32>(acc.rgb + (1.0 - acc.a) * alpha * color, acc.a + (1.0 - acc.a) * alpha);
+                    if t_first < 0.0 && acc.a >= FIRST_OPACITY {
+                        t_first = ts;
+                    }
                 }
             }
             ts = ts + step;
@@ -206,12 +282,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
     if mip {
         if peak < 0.0 {
-            return vec4<f32>(0.0);
+            return fragment(vec4<f32>(0.0), ro, false);
         }
         // opaque where the peak clears the start of the opacity ramp
         let alpha = smoothstep(u.shading.x, u.shading.x + 0.1, peak);
-        let color = textureSampleLevel(colormaps, linear_clamp, vec2<f32>(peak, row), 0.0).rgb;
-        return vec4<f32>(color * alpha, alpha);
+        let color = colour(peak, row);
+        return fragment(vec4<f32>(color * alpha, alpha), ro + rd * t_peak, alpha >= FIRST_OPACITY);
     }
-    return acc;
+    return fragment(acc, ro + rd * t_first, t_first >= 0.0);
 }

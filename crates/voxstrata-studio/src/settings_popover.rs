@@ -1,0 +1,155 @@
+//! A panel's own settings, in a popover from its settings button (where more than one panel
+//! is shown) and in the inspector: its colour map, range and scale, its view and its edges;
+//! **Apply to all panels** gives every panel the same. A setting the panel cannot draw is off,
+//! with why as its hover text. The popover closes on Escape and on a click outside it.
+
+use egui::{Key, Popup, PopupCloseBehavior, Response, RichText, Ui};
+use voxstrata_doc::present::{PanelCaps, Setting};
+use voxstrata_doc::{Colormap, Document, RangeMode, ViewKind};
+use voxstrata_ui::widgets::{field, segmented, switch};
+use voxstrata_ui::{text, theme, weight};
+
+/// The colour maps offered, with their names.
+const MAPS: [(Colormap, &str); 5] = [
+    (Colormap::Viridis, "viridis"),
+    (Colormap::Cividis, "cividis"),
+    (Colormap::Magma, "magma"),
+    (Colormap::Diverging, "diverging"),
+    (Colormap::Grey, "grey"),
+];
+
+/// The settings of panel `panel` of `doc` (which can draw `caps`); whether a setting changed.
+pub fn settings(ui: &mut Ui, panel: usize, doc: &mut Document, caps: &PanelCaps) -> bool {
+    let Some(settings) = doc.panels.get(panel).map(|p| p.settings.clone()) else {
+        return false;
+    };
+    let mut s = settings.clone();
+    let n = panel + 1;
+    field(ui, "Map", |ui| {
+        let name = MAPS
+            .iter()
+            .find(|(m, _)| *m == s.colormap)
+            .map_or("viridis", |(_, n)| *n);
+        egui::ComboBox::from_id_salt(("panel-colormap", panel))
+            .selected_text(name)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for (map, label) in MAPS {
+                    ui.selectable_value(&mut s.colormap, map, label);
+                }
+            })
+            .response
+            .widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(
+                    egui::Role::ComboBox,
+                    true,
+                    format!("Colour map of panel {n}"),
+                );
+                info.current_text_value = Some(name.to_owned());
+                info
+            });
+    });
+    field(ui, "Range", |ui| {
+        let mut kind = match s.range {
+            RangeMode::AllTimes => 0,
+            RangeMode::ThisTime => 1,
+            RangeMode::Fixed { .. } => 2,
+        };
+        let fixed = match s.range {
+            RangeMode::Fixed { lo, hi } => [lo, hi],
+            _ => caps.range,
+        };
+        if segmented(ui, &mut kind, &["All times", "This time", "Fixed"], None).changed() {
+            s.range = match kind {
+                0 => RangeMode::AllTimes,
+                1 => RangeMode::ThisTime,
+                _ => RangeMode::Fixed {
+                    lo: fixed[0],
+                    hi: fixed[1],
+                },
+            };
+        }
+    });
+    if let RangeMode::Fixed { lo, hi } = &mut s.range {
+        field(ui, "", |ui| {
+            let span = (*hi - *lo).abs().max(1e-9);
+            ui.add(egui::DragValue::new(lo).speed(span / 400.0));
+            ui.add(egui::DragValue::new(hi).speed(span / 400.0))
+        });
+    }
+    let log_reason = caps.reason(Setting::Log);
+    field(ui, "Log", |ui| {
+        ui.add_enabled_ui(log_reason.is_none(), |ui| {
+            switch(ui, &mut s.log, &format!("Log scale of panel {n}"))
+        })
+        .inner
+    })
+    .on_disabled_hover_text(log_reason.unwrap_or_default());
+    let three_d_reason = caps.reason(Setting::ThreeD);
+    field(ui, "View", |ui| {
+        let mut view = usize::from(s.view == ViewKind::ThreeD);
+        let r = ui
+            .add_enabled_ui(three_d_reason.is_none(), |ui| {
+                segmented(ui, &mut view, &["2D", "3D"], Some(84.0))
+            })
+            .inner;
+        if r.changed() {
+            s.view = [ViewKind::TwoD, ViewKind::ThreeD][view];
+        }
+        r
+    })
+    .on_disabled_hover_text(three_d_reason.unwrap_or_default());
+    field(ui, "Edges", |ui| {
+        switch(ui, &mut s.edges, &format!("Voxel edges of panel {n}"))
+    });
+    if caps.vessels && s.view == ViewKind::ThreeD {
+        crate::vessels::panel(ui, &mut s);
+    }
+    let changed = s != settings;
+    if changed {
+        doc.panels[panel].settings = s;
+    }
+    changed
+}
+
+/// Give every panel of `doc` the settings of panel `panel`.
+pub fn apply_to_all(doc: &mut Document, panel: usize) {
+    let Some(settings) = doc.panels.get(panel).map(|p| p.settings.clone()) else {
+        return;
+    };
+    for p in &mut doc.panels {
+        p.settings = settings.clone();
+    }
+}
+
+/// The popover of panel `panel`'s settings under its settings button `button`.
+pub fn show(ui: &mut Ui, button: &Response, panel: usize, doc: &mut Document, caps: &PanelCaps) {
+    let popup = Popup::from_toggle_button_response(button)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .width(280.0);
+    let id = popup.get_id();
+    let open = popup.is_open();
+    popup.show(|ui| {
+        let t = theme(ui.ctx());
+        ui.label(text(
+            format!(
+                "{} \u{00b7} panel {}",
+                doc.panels[panel].variable,
+                panel + 1
+            ),
+            weight::SEMIBOLD,
+        ));
+        ui.add_space(6.0);
+        settings(ui, panel, doc, caps);
+        ui.add_space(6.0);
+        if doc.panels.len() > 1 && ui.button("Apply to all panels").clicked() {
+            apply_to_all(doc, panel);
+        }
+        if let Some(why) = caps.reason(Setting::ThreeD) {
+            ui.label(RichText::new(why).color(t.palette.muted).size(t.text.small));
+        }
+    });
+    if open && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        Popup::close_id(ui.ctx(), id);
+    }
+}

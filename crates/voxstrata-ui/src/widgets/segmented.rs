@@ -10,7 +10,8 @@ use crate::tokens::with_alpha;
 use crate::{theme, weight};
 
 /// A segmented control over `options`; `selected` is the index of the chosen one. Fills the
-/// available width, or `width` when given. Arrow keys move the selection when it has focus.
+/// available width, or `width` when given. Each option is a tab of a tab list (for assistive
+/// technology and agents); the arrow keys move the selection from the focused one.
 pub fn segmented(
     ui: &mut Ui,
     selected: &mut usize,
@@ -20,7 +21,7 @@ pub fn segmented(
     let t = theme(ui.ctx());
     let p = t.palette;
     let width = width.unwrap_or_else(|| ui.available_width());
-    let (rect, mut response) = ui.allocate_exact_size(vec2(width, t.sizes.control), Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, t.sizes.control), Sense::hover());
     let n = options.len().max(1);
     let seg = (rect.width() - 4.0) / n as f32;
     let cell = |i: usize| {
@@ -29,30 +30,59 @@ pub fn segmented(
             vec2(seg, rect.height() - 4.0),
         )
     };
-    if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        let i = (((pos.x - rect.left() - 2.0) / seg).floor() as usize).min(n - 1);
-        if i != *selected {
+    let enabled = ui.is_enabled();
+    let mut focused = false;
+    let mut moved_focus = None;
+    for (i, option) in options.iter().enumerate() {
+        let id = response.id.with(i);
+        let tab = ui.interact(cell(i), id, Sense::click());
+        let on = i == *selected;
+        tab.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, on, *option));
+        if tab.clicked() && !on {
             *selected = i;
             response.mark_changed();
         }
+        if tab.gained_focus() {
+            // egui keeps the arrows for the tab from its second frame with the focus
+            ui.ctx().request_repaint();
+        }
+        if tab.has_focus() {
+            focused = true;
+            // left and right move the selection, not the focus
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        ..Default::default()
+                    },
+                )
+            });
+            let (left, right) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                )
+            });
+            let to = if left && i > 0 {
+                Some(i - 1)
+            } else if right && i + 1 < n {
+                Some(i + 1)
+            } else {
+                None
+            };
+            if let Some(to) = to {
+                *selected = to;
+                moved_focus = Some(response.id.with(to));
+                response.mark_changed();
+            }
+        }
+        if tab.hovered() {
+            response = response.union(tab.clone());
+        }
     }
-    if response.has_focus() {
-        let (left, right) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::ArrowRight),
-            )
-        });
-        if left && *selected > 0 {
-            *selected -= 1;
-            response.mark_changed();
-        }
-        if right && *selected + 1 < n {
-            *selected += 1;
-            response.mark_changed();
-        }
+    if let Some(id) = moved_focus {
+        ui.memory_mut(|m| m.request_focus(id));
     }
     let label = options.get(*selected).copied().unwrap_or_default();
     response.widget_info(|| WidgetInfo::selected(Role::TabList, ui.is_enabled(), true, label));
@@ -96,7 +126,7 @@ pub fn segmented(
         let g = galley(ui, option, FontId::proportional(t.text.body), color, w);
         painter.galley(c.center() - g.size() / 2.0, g, color);
     }
-    if response.has_focus() {
+    if focused {
         painter.rect_stroke(
             rect.expand(1.0),
             radius + 1,

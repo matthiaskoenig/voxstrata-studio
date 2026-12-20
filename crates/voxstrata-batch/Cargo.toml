@@ -1,0 +1,34 @@
+[package]
+name = "voxstrata-batch"
+description = "The headless voxstrata renderer: pictures and movies of documents, with no window system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "voxstrata_batch"
+
+[[bin]]
+name = "voxstrata-batch"
+path = "src/main.rs"
+
+[dependencies]
+voxstrata-render.workspace = true
+voxstrata-kernels.workspace = true
+voxstrata-data.workspace = true
+voxstrata-io.workspace = true
+voxstrata-pipeline.workspace = true
+voxstrata-doc.workspace = true
+wgpu.workspace = true
+glam.workspace = true
+image.workspace = true
+pollster.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+voxstrata-io = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

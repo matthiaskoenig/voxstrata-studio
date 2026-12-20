@@ -6,12 +6,7 @@ use voxstrata_render::{Camera, Projection};
 
 /// The hepatobiliary store at 200 um: 500 x 500 x 100 voxels, 4 levels.
 fn bile_grid() -> VolumeGrid {
-    VolumeGrid {
-        dims: [500, 500, 100],
-        levels: 4,
-        voxel_size: 200.0,
-        origin: Vec3::ZERO,
-    }
+    VolumeGrid::new([500, 500, 100], 4, 200.0, Vec3::ZERO)
 }
 
 #[test]

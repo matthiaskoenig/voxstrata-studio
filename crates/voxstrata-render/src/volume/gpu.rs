@@ -9,7 +9,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::{BRICK, BrickKey, SlotAllocator, VolumeGrid};
 use crate::renderer::COLOR_FORMAT;
-use crate::{Budgets, Camera, Colormap, Gpu, VolumeId, VolumeLayer, VolumeMode};
+use crate::{Budgets, Camera, Colormap, Gpu, Scale, VolumeId, VolumeLayer, VolumeMode};
 
 const BRICK_TEXELS: u64 = (BRICK as u64) * (BRICK as u64) * (BRICK as u64);
 /// Bytes of one brick in the atlas (r16float).
@@ -31,6 +31,11 @@ struct Uniforms {
     params: [f32; 4],
     shading: [f32; 4],
     lod: [f32; 4],
+    // x: 1 log, 0 linear; y: the value offset; z: 1 / the value scale (value = texel * z + y)
+    scale: [f32; 4],
+    // the half-space a clip keeps (m . p <= c)
+    clip: [f32; 4],
+    view_proj: [f32; 16],
     levels: [[u32; 4]; MAX_LEVELS],
 }
 
@@ -174,9 +179,10 @@ impl Volumes {
                 buffers: &[],
             },
             primitive: Default::default(),
+            // the depth of the first opacity, for what is drawn after
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: crate::renderer::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
+                depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -234,6 +240,34 @@ impl Volumes {
             }
         }
         finest.into_iter().collect()
+    }
+
+    /// Every resident brick, by volume.
+    pub(crate) fn resident_all(&self) -> Vec<(VolumeId, BrickKey)> {
+        let mut keys: Vec<(VolumeId, BrickKey)> =
+            self.allocator.resident().map(|(key, _)| key).collect();
+        keys.sort();
+        keys
+    }
+
+    /// The volumes and their grids.
+    pub(crate) fn grids(&self) -> Vec<(VolumeId, VolumeGrid)> {
+        let mut out: Vec<(VolumeId, VolumeGrid)> =
+            self.volumes.iter().map(|(id, v)| (*id, v.grid)).collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    /// The resident bricks of volume `id` at `time`.
+    pub(crate) fn resident_keys(&self, id: VolumeId, time: u32) -> Vec<BrickKey> {
+        let mut keys: Vec<BrickKey> = self
+            .allocator
+            .resident()
+            .filter(|((vid, key), _)| *vid == id && key.time == time)
+            .map(|((_, key), _)| key)
+            .collect();
+        keys.sort();
+        keys
     }
 
     pub(crate) fn add(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
@@ -343,7 +377,11 @@ impl Volumes {
             y: ((slot / nx) % ny) * BRICK,
             z: (slot / (nx * ny)) * BRICK,
         };
-        let halves: Vec<half::f16> = texels.iter().map(|&v| half::f16::from_f32(v)).collect();
+        let grid = self.volumes.get(&id).expect("the volume was added").grid;
+        let halves: Vec<half::f16> = texels
+            .iter()
+            .map(|&v| half::f16::from_f32(grid.texel(v)))
+            .collect();
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.atlas,
@@ -389,6 +427,28 @@ impl Volumes {
         true
     }
 
+    /// Drop the bricks of `id` at `time` (it was written further): its page table is built
+    /// again when next shown. Whether any were resident.
+    pub(crate) fn forget_time(&mut self, id: VolumeId, time: u32) -> bool {
+        let keys: Vec<(VolumeId, BrickKey)> = self
+            .allocator
+            .resident()
+            .filter(|((vid, key), _)| *vid == id && key.time == time)
+            .map(|(key, _)| key)
+            .collect();
+        for key in &keys {
+            self.allocator.remove(*key);
+            self.brick_ranges.remove(key);
+        }
+        if let Some(v) = self.volumes.get_mut(&id)
+            && v.page_time == time
+        {
+            // no time: the next show_time writes the table of `time` anew
+            v.page_time = u32::MAX;
+        }
+        !keys.is_empty()
+    }
+
     /// Point the page table of `id` at `time`: the bricks of that time already in the atlas.
     pub(crate) fn show_time(&mut self, gpu: &Gpu, id: VolumeId, time: u32) {
         let Some(v) = self.volumes.get_mut(&id) else {
@@ -425,11 +485,12 @@ impl Volumes {
         camera: &Camera,
         size: (u32, u32),
     ) {
-        let Some(v) = self.volumes.get_mut(&layer.volume) else {
+        let Some(v) = self.volumes.get(&layer.volume) else {
             return;
         };
         let aspect = size.0 as f32 / size.1.max(1) as f32;
-        let inv = camera.view_proj(aspect).inverse();
+        let view_proj = camera.view_proj(aspect);
+        let inv = view_proj.inverse();
         let ppu = match camera.projection {
             crate::Projection::Perspective { fov_y, .. } => {
                 size.1 as f32 / (2.0 * (fov_y / 2.0).tan())
@@ -449,14 +510,17 @@ impl Volumes {
             dims: [g.dims[0], g.dims[1], g.dims[2], g.levels],
             atlas: [self.slots[0], self.slots[1], self.slots[2], g.page_count()],
             params: {
-                let [lo, hi] = drawable_range(layer.range);
+                let [lo, hi] = match layer.scale {
+                    Scale::Linear { lo, hi } => drawable_range([lo, hi]),
+                    Scale::Log { lo, hi } => [lo, hi],
+                };
                 [lo, hi, layer.density, ppu]
             },
             shading: [
                 layer.opacity[0],
                 layer.opacity[1],
                 layer.step.clamp(0.1, 4.0),
-                colormap_row(layer.colormap),
+                layer.colormap.row() as f32,
             ],
             lod: [
                 v.lod_bias,
@@ -468,20 +532,66 @@ impl Volumes {
                     crate::Projection::Perspective { .. } => 1.0,
                     crate::Projection::Orthographic { .. } => 0.0,
                 },
-                0.0,
+                if layer.clip.is_some() { 1.0 } else { 0.0 },
             ],
+            scale: [
+                if layer.scale.is_log() { 1.0 } else { 0.0 },
+                g.value_offset,
+                1.0 / g.value_scale,
+                f32::from(layer.min_level),
+            ],
+            clip: layer.clip.map_or([0.0; 4], |c| c.half_space()),
+            view_proj: view_proj.to_cols_array(),
             levels,
         };
+        let Some(bind_group) = self.bind(gpu, layer.volume, bytemuck::bytes_of(&uniforms)) else {
+            return;
+        };
+        self.feedback_drawn(layer.volume);
+        encoder_pass.set_pipeline(&self.pipeline);
+        encoder_pass.set_bind_group(0, &bind_group, &[]);
+        encoder_pass.draw(0..3, 0..1);
+    }
+
+    /// A pass which marks the feedback of volume `id` (the bricks its rays used and missed) was
+    /// recorded: the feedback is read after the frame.
+    pub(crate) fn feedback_drawn(&mut self, id: VolumeId) {
+        if let Some(v) = self.volumes.get_mut(&id) {
+            v.feedback_written = true;
+            v.written_generation = self.generation;
+        }
+    }
+
+    /// The levels a pass over volume `id` adds to the one whose voxel is a pixel (raised while
+    /// the bricks its views need outgrow the atlas).
+    pub(crate) fn lod_bias(&self, id: VolumeId) -> f32 {
+        self.volumes.get(&id).map_or(0.0, |v| v.lod_bias)
+    }
+
+    /// The layout of the bind group of a pass over the bricks (the volume's and the slice's).
+    pub(crate) fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
+    }
+
+    /// Bricks per atlas axis.
+    pub(crate) fn slots(&self) -> [u32; 3] {
+        self.slots
+    }
+
+    /// The bind group of a pass over the bricks of volume `id` with `uniforms`, in the layout of
+    /// [`Volumes::layout`]; none for a volume not registered.
+    pub(crate) fn bind(&self, gpu: &Gpu, id: VolumeId, uniforms: &[u8]) -> Option<wgpu::BindGroup> {
+        let v = self.volumes.get(&id)?;
         let uniform_buffer = wgpu::util::DeviceExt::create_buffer_init(
             &gpu.device,
             &wgpu::util::BufferInitDescriptor {
-                label: Some("volume uniforms"),
-                contents: bytemuck::bytes_of(&uniforms),
+                label: Some("brick pass uniforms"),
+                contents: uniforms,
                 usage: wgpu::BufferUsages::UNIFORM,
             },
         );
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("volume"),
+        Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("brick pass"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -513,20 +623,16 @@ impl Volumes {
                     resource: v.feedback.as_entire_binding(),
                 },
             ],
-        });
-        v.feedback_written = true;
-        v.written_generation = self.generation;
-        encoder_pass.set_pipeline(&self.pipeline);
-        encoder_pass.set_bind_group(0, &bind_group, &[]);
-        encoder_pass.draw(0..3, 0..1);
+        }))
     }
 
-    /// Draw `source` (volumes marched at a lower resolution) over the view.
+    /// Draw `source` (volumes marched at a lower resolution) over the view, with its depth.
     pub(crate) fn blit(
         &self,
         gpu: &Gpu,
         pass: &mut wgpu::RenderPass<'_>,
         source: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
     ) {
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("volume blit"),
@@ -539,6 +645,10 @@ impl Volumes {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(depth),
                 },
             ],
         });
@@ -670,16 +780,21 @@ impl Volumes {
     }
 }
 
-/// A colour range of some width: a range of zero width (a constant field) is widened about its
-/// value by 5e-4 of its magnitude (at least 5e-4), so the field draws in the middle colour.
-fn drawable_range([lo, hi]: [f32; 2]) -> [f32; 2] {
+/// A colour range of some width: a range of no width beside its magnitude (a constant field) is
+/// widened about its value by 5e-4 of its magnitude (5e-4 about 0), so the field draws in the
+/// middle colour. Ranges of tiny values (1e-9 mM) are as wide as their values and stay.
+pub(crate) fn drawable_range([lo, hi]: [f32; 2]) -> [f32; 2] {
     let c = 0.5 * (lo + hi);
-    let half = 5e-4 * c.abs().max(1.0);
-    if hi - lo < 2.0 * half * 1e-3 {
-        [c - half, c + half]
-    } else {
-        [lo, hi]
+    let magnitude = lo.abs().max(hi.abs());
+    if hi - lo > 1e-6 * magnitude {
+        return [lo, hi];
     }
+    let half = if magnitude > 0.0 {
+        5e-4 * c.abs()
+    } else {
+        5e-4
+    };
+    [c - half, c + half]
 }
 
 /// The feedback copy has not been mapped yet.
@@ -700,7 +815,7 @@ fn map_readback(v: &VolumeState) {
         });
 }
 
-/// The pipeline drawing a texture over a view, premultiplied, under the view's depth test.
+/// The pipeline drawing a texture over a view, premultiplied, and writing its depth.
 fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
     let device = &gpu.device;
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -720,6 +835,16 @@ fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
                 binding: 1,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],
@@ -742,7 +867,7 @@ fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: crate::renderer::DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
+            depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::Always),
             stencil: Default::default(),
             bias: Default::default(),
@@ -790,23 +915,12 @@ fn key_of_page(grid: &VolumeGrid, time: u32, page: u32) -> Option<BrickKey> {
         })
 }
 
-fn colormap_row(c: Colormap) -> f32 {
-    match c {
-        Colormap::Viridis => 0.0,
-        Colormap::Magma => 1.0,
-        Colormap::Grey => 2.0,
-    }
-}
-
-/// The colour maps as rows of a 256 x 3 sRGB texture: viridis and magma from Matt Zucker's
-/// polynomial fits of the matplotlib maps, and grey.
-fn colormap_texture(gpu: &Gpu) -> wgpu::TextureView {
-    let mut texels = Vec::with_capacity(256 * 3 * 4);
-    for row in 0..3 {
-        for i in 0..256 {
-            let t = i as f32 / 255.0;
-            let c = [Colormap::Viridis, Colormap::Magma, Colormap::Grey][row].sample(t);
-            texels.extend(c.map(|v| (v * 255.0).round() as u8));
+/// The colour maps as rows of a 256-wide sRGB texture, in the order of [`Colormap::ALL`].
+pub(crate) fn colormap_texture(gpu: &Gpu) -> wgpu::TextureView {
+    let mut texels = Vec::with_capacity(256 * Colormap::ALL.len() * 4);
+    for map in Colormap::ALL {
+        for c in map.table() {
+            texels.extend(c);
             texels.push(255);
         }
     }
@@ -817,7 +931,7 @@ fn colormap_texture(gpu: &Gpu) -> wgpu::TextureView {
             label: Some("colour maps"),
             size: wgpu::Extent3d {
                 width: 256,
-                height: 3,
+                height: Colormap::ALL.len() as u32,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,

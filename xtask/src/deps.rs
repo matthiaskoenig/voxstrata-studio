@@ -7,11 +7,12 @@
 /// are free).
 pub const ALLOWED: &[(&str, &[&str])] = &[
     ("voxstrata-render", &[]),
+    ("voxstrata-kernels", &["voxstrata-render"]),
     ("voxstrata-data", &["voxstrata-render"]),
     ("voxstrata-io", &["voxstrata-data", "voxstrata-render"]),
     (
         "voxstrata-pipeline",
-        &["voxstrata-data", "voxstrata-render"],
+        &["voxstrata-data", "voxstrata-kernels", "voxstrata-render"],
     ),
     (
         "voxstrata-doc",
@@ -23,12 +24,27 @@ pub const ALLOWED: &[(&str, &[&str])] = &[
         "voxstrata-studio",
         &[
             "voxstrata-render",
+            "voxstrata-kernels",
             "voxstrata-data",
             "voxstrata-io",
             "voxstrata-pipeline",
             "voxstrata-doc",
             "voxstrata-compute",
             "voxstrata-ui",
+            // its exports call the headless library (design, "Deployment modes")
+            "voxstrata-batch",
+        ],
+    ),
+    // the headless binary: never the window's crates (voxstrata-ui, voxstrata-studio)
+    (
+        "voxstrata-batch",
+        &[
+            "voxstrata-render",
+            "voxstrata-kernels",
+            "voxstrata-data",
+            "voxstrata-io",
+            "voxstrata-pipeline",
+            "voxstrata-doc",
         ],
     ),
     (

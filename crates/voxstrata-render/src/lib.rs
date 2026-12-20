@@ -8,16 +8,27 @@
 
 mod budgets;
 mod camera;
+mod colormap_tables;
 mod context;
+mod cutaway;
+mod glyphs;
+mod mesh;
+mod pick;
 mod renderer;
 mod scene;
+mod slice;
+mod tubes;
 pub mod volume;
 
 pub use budgets::Budgets;
 pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError};
-pub use renderer::{COLOR_FORMAT, RenderedView, Renderer};
+pub use pick::{Hit, PickFuture};
+pub use renderer::{COLOR_FORMAT, DISPLAY_FORMAT, RenderedView, Renderer};
 pub use scene::{
-    BoxLayer, Colormap, Layer, LayerId, LayerKind, RenderScene, View, ViewId, VolumeId,
-    VolumeLayer, VolumeMode,
+    Arrow, Axis, BoxLayer, Clip, Colormap, CutawayLayer, EDGE_MIN_PX, GlyphLayer, Layer, LayerId,
+    LayerKind, LineColour, LinesLayer, MAX_TREES, MeshId, MeshLayer, Plane, RenderScene, Scale,
+    Segment, Side, SliceLayer, TriMesh, Tube, TubeColour, TubeStyle, TubesId, TubesLayer, View,
+    ViewId, VolumeId, VolumeLayer, VolumeMode,
 };
+pub use slice::plane_bricks;

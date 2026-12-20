@@ -7,6 +7,16 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+glam.workspace = true
+voxstrata-pipeline.workspace = true
+voxstrata-render.workspace = true
+voxstrata-data.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+
+[dev-dependencies]
+jsonschema = { version = "0.30", default-features = false }
 
 [lints]
 workspace = true

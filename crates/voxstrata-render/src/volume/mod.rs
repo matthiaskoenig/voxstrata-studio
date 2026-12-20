@@ -22,6 +22,7 @@ pub const CORE: u32 = BRICK - 2;
 
 /// The geometry of a multiscale volume.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VolumeGrid {
     /// Voxels per axis (x, y, z) at level 0.
     pub dims: [u32; 3],
@@ -31,10 +32,16 @@ pub struct VolumeGrid {
     pub voxel_size: f32,
     /// World position of the lower corner of voxel (0, 0, 0).
     pub origin: Vec3,
+    /// The value subtracted before a brick becomes half floats on the GPU (see
+    /// [`VolumeGrid::with_values`]).
+    pub value_offset: f32,
+    /// The factor applied after the offset: texel = (v - offset) * scale.
+    pub value_scale: f32,
 }
 
 /// A brick of a volume at one time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BrickKey {
     /// The output time (index).
     pub time: u32,
@@ -55,7 +62,84 @@ impl BrickKey {
     }
 }
 
+/// The largest finite half float.
+const HALF_MAX: f32 = 65504.0;
+
+/// Where the values of a volume's extent go in half floats: the largest distance from the
+/// offset becomes 2^12, so that values reach 16 times past the extent before they saturate and
+/// half floats keep their relative precision down to 2^-26 of the extent (about 8 decades).
+const VALUE_TOP: f32 = 4096.0;
+
 impl VolumeGrid {
+    /// A grid whose values go to the GPU as they are.
+    pub fn new(dims: [u32; 3], levels: u32, voxel_size: f32, origin: Vec3) -> VolumeGrid {
+        VolumeGrid {
+            dims,
+            levels,
+            voxel_size,
+            origin,
+            value_offset: 0.0,
+            value_scale: 1.0,
+        }
+    }
+
+    /// The grid with its values normalised for half floats from their extent `[lo, hi]` (the
+    /// store's): measured from the end of the extent nearer 0 where it lies on one side of 0 (a
+    /// fraction of 0.80 to 0.82, a pressure of 1e6 Pa varying by 10 Pa), else from 0; scaled by
+    /// a power of two so the extent's far end lies near 2^12. A value's error is then a part of
+    /// its distance from that end, at most of the value itself, so log scales keep the precision
+    /// of small values too. A missing or non-finite extent keeps the values as they are.
+    pub fn with_values(self, [lo, hi]: [f32; 2]) -> VolumeGrid {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return self;
+        }
+        let offset = if lo > 0.0 {
+            lo
+        } else if hi < 0.0 {
+            hi
+        } else {
+            0.0
+        };
+        let reach = (lo - offset).abs().max((hi - offset).abs());
+        if reach == 0.0 || !reach.is_normal() {
+            return VolumeGrid {
+                value_offset: offset,
+                value_scale: 1.0,
+                ..self
+            };
+        }
+        let scale = (VALUE_TOP / reach).log2().floor().exp2();
+        VolumeGrid {
+            value_offset: offset,
+            value_scale: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+            ..self
+        }
+    }
+
+    /// Whether the values of extent `[lo, hi]` keep their colours in this grid's half floats:
+    /// none is clamped, and the normalisation is no more than 16 times coarser than the
+    /// extent's own ([`VolumeGrid::with_values`]).
+    pub fn holds_values(&self, [lo, hi]: [f32; 2]) -> bool {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return true;
+        }
+        let own = self.with_values([lo, hi]);
+        [lo, hi]
+            .iter()
+            .all(|&v| ((v - self.value_offset) * self.value_scale).abs() < HALF_MAX)
+            && own.value_scale <= 16.0 * self.value_scale
+    }
+
+    /// The texel of value `v`: normalised, and within the half floats' finite range (NaN stays
+    /// NaN, no value).
+    pub fn texel(&self, v: f32) -> f32 {
+        ((v - self.value_offset) * self.value_scale).clamp(-HALF_MAX, HALF_MAX)
+    }
+
     /// Voxels per axis at `level`.
     pub fn level_dims(&self, level: u32) -> [u32; 3] {
         self.dims.map(|d| d.div_ceil(1 << level).max(1))

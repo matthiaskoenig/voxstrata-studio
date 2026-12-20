@@ -13,6 +13,11 @@ glam.workspace = true
 thiserror.workspace = true
 image.workspace = true
 half = { version = "2", features = ["bytemuck"] }
+serde = { workspace = true, optional = true }
+
+[features]
+# The scene, its cameras, hits and bricks as serde values (sent to a render worker).
+serde = ["dep:serde", "glam/serde"]
 
 [dev-dependencies]
 pollster.workspace = true

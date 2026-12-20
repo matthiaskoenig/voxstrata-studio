@@ -1,16 +1,21 @@
 //! The main window: title bar, data panel, docked views, inspector, timeline and status bar.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, mpsc};
 
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
-use voxstrata_render::{
-    BoxLayer, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, View, VolumeId, VolumeLayer,
-    VolumeMode,
+use voxstrata_doc::present::{
+    IsoDrawn, IsoWant, PanelNote, Presenter, Sources, VesselTrees, ViewPort, VolumeLook, scale_of,
 };
+use voxstrata_doc::{
+    Document, Iso, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView,
+};
+use voxstrata_kernels::Kernels;
+use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
+use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Scale, Tube, VolumeId, VolumeMode};
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, TimelineAction,
     ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay, pill,
@@ -19,65 +24,158 @@ use voxstrata_ui::widgets::{
 use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, weight};
 
 use crate::dataset::Dataset;
-use crate::loader::Loader;
-use crate::views::{ViewKind, ViewState, allocate, full_uv, pixels};
+use crate::iso_jobs::IsoJobs;
+use crate::playback::{Playback, Step};
+use crate::probe::Aim;
+use crate::stage::{Link, Stage};
+use crate::views::{ScaleController, ViewState, full_uv, pixels};
+use crate::{panel2d, slice_bar};
+use points::Points;
+pub(crate) use points::axis_label;
+use voxstrata_data::schedule::{Priority, Request};
+use voxstrata_data::volume::BrickSource;
 
-const VOLUME_LAYER: u64 = 1;
-const BOUNDS_LAYER: u64 = 2;
-/// Output times per second at 1x playback.
-const TIMES_PER_SECOND: f64 = 4.0;
+mod points;
+
+/// The iso-surfaces kept uploaded beyond those the panels draw (the last levels and times, for
+/// going back).
+const ISO_MESHES: usize = 24;
+
 /// Frames kept for the performance plot.
 const STATS: usize = 300;
 
 /// A pane of the docking area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pane {
-    /// A view (index into the views).
-    View(usize),
+    /// The panels, a variable each, and their chips.
+    Views,
     /// Frame times.
     Performance,
+    /// The pinned points' time courses.
+    Courses,
+    /// The run's totals over time.
+    Totals,
 }
 
 /// A field opened for the window, or why it could not be.
 type Opened = Result<Dataset, String>;
 
+/// An export finished: the file written, or why none was.
+type Exported = Result<String, String>;
+
+/// Where the timeline's controls were last drawn (points, and the page's CSS pixels per point).
+#[derive(Clone, Copy, Debug)]
+struct Marks {
+    zoom: f32,
+    play: egui::Rect,
+    rail: egui::Rect,
+}
+
+impl Default for Marks {
+    fn default() -> Marks {
+        Marks {
+            zoom: 1.0,
+            play: egui::Rect::NOTHING,
+            rail: egui::Rect::NOTHING,
+        }
+    }
+}
+
 /// The window's state apart from its docking tree.
 struct Studio {
     dataset: Dataset,
-    /// The field asked for and not open yet.
-    opening: Option<String>,
+    /// The variables asked for and not open yet.
+    opening: Vec<String>,
     /// Fields opened for the window (switching field).
     opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
+    /// Exports finished: the file written, or why none was.
+    exports: (mpsc::Sender<Exported>, mpsc::Receiver<Exported>),
     gpu: Gpu,
-    renderer: Renderer,
+    /// Where the panels are drawn and their bricks read.
+    stage: Stage,
     egui_renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
     adapter: String,
-    volume: VolumeId,
+    /// The variables open, by name: their volumes in the renderer.
+    vars: std::collections::BTreeMap<String, VolumeId>,
+    /// How each volume's values became half floats on the GPU (from its extent when added).
+    normalised: std::collections::HashMap<VolumeId, VolumeGrid>,
+    /// Where each variable open is read again elsewhere (a render or decode worker).
+    specs: std::collections::HashMap<String, Option<crate::bridge::SourceSpec>>,
+    /// What the status bar says of where the panels are drawn.
+    render_note: Option<String>,
+    /// Whether the render worker's failure was told.
+    worker_failure_told: bool,
+    /// The panels drawn by the render worker this frame: their rects, and the parts shown.
+    canvases: Vec<(usize, egui::Rect, egui::Rect)>,
+    /// Where the timeline's controls are, for a page's tests.
+    marks: Marks,
+    /// The id of the last volume registered.
+    next_volume: VolumeId,
+    /// The variables that could not be opened (not asked for again).
+    unopened: Vec<String>,
+    /// The store's grid (that of its first variable).
     grid: VolumeGrid,
-    loader: Loader,
+    /// The panel the inspector shows.
+    selected: usize,
     times: Vec<f64>,
-    layer: VolumeLayer,
+    /// What the window shows, panel by panel.
+    doc: Document,
+    /// Turns the document into pictures, brick requests and notes.
+    presenter: Presenter,
+    /// What the panels said in their last frame.
+    notes: Vec<PanelNote>,
+    /// The bricks the panels drawn this frame want, by volume.
+    wanted: Vec<(VolumeId, BrickKey)>,
     volume_visible: bool,
     bounds_visible: bool,
     views: Vec<ViewState>,
     time: usize,
-    playing: bool,
-    speed: f32,
-    play_clock: f64,
+    playback: Playback,
+    /// What playback has to say (the store cannot keep its speed).
+    play_note: Option<String>,
     left_tab: usize,
     show_left: bool,
     show_right: bool,
+    /// Whether the window is narrow (a phone): the side panels open over the views on demand.
+    narrow: bool,
+    /// The side panels open in a narrow window.
+    narrow_left: bool,
+    narrow_right: bool,
     /// 0: half resolution while the camera moves, 1: always full.
     motion_quality: usize,
+    /// The resolution moving 3D views draw their volumes at, from the frame times.
+    motion_scale: ScaleController,
+    /// The iso-surfaces on their way.
+    iso_jobs: IsoJobs,
+    /// The iso-surfaces uploaded, oldest first, and their meshes.
+    iso_meshes: Vec<(IsoWant, MeshId)>,
+    /// The id of the next mesh.
+    next_mesh: MeshId,
+    /// The most triangles the device holds.
+    triangle_limit: u32,
+    /// The probe, the pinned points and their time courses.
+    points: Points,
+    /// The lumen concentrations each variable's tubes show, and the time they are of.
+    lumen: std::collections::HashMap<VolumeId, (u32, Vec<f32>)>,
+    /// The lumen reads running, by variable and time.
+    lumen_reads: crate::reads::Reads<(VolumeId, u32, Vec<f32>)>,
+    lumen_running: std::collections::HashSet<(VolumeId, u32)>,
+    /// The panels which drew tubes in the last frame.
+    tubes_drawn: usize,
+    /// The flow's planes and lines read for the presenter.
+    flow: crate::flow::FlowHost,
+    /// The segments of lines and the arrows the panels drew in the last frame.
+    flow_drawn: [usize; 2],
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
-    /// Bricks that could not be read, with the time they failed: asked for again only
-    /// [`RETRY_AFTER`] seconds later, so a failing store is not read in a loop.
-    failed: HashMap<BrickKey, f64>,
-    /// Whether the failure to read bricks was told: once until a brick is read again, not once
-    /// per brick or per retry.
+    /// The theme to set at the next frame.
+    theme_due: bool,
+    /// Whether the bricks that failed for good were told: once until none has failed, not once
+    /// per brick.
     failure_told: bool,
+    /// Bricks uploaded since the window opened.
+    uploads_total: u64,
     /// Per frame: seconds since start, frame interval (ms), bricks uploaded.
     stats: VecDeque<(f64, f32, u32)>,
     uploads: u32,
@@ -86,15 +184,101 @@ struct Studio {
     view_bg: Color32,
     /// Whether the last frame asked for the next.
     busy: bool,
+    /// The run's totals over time.
+    totals: crate::totals::TotalsView,
+    /// Whether About this run is open.
+    about_open: bool,
+    /// The reads of a store still being written.
+    refresh: crate::refresh::StoreRefresh,
+    /// The server the store came from, to go back to (its name).
+    back_label: Option<String>,
+    /// Whether Back was clicked.
+    back_asked: bool,
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        // the views' pictures are the egui renderer's, which outlives the store
+        self.reset_textures();
+    }
+}
+
+/// What a window keeps across the stores it opens: the device, egui's renderer and their name.
+struct Base {
+    gpu: Gpu,
+    egui_renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
+    adapter: String,
+    /// The render worker the panels are drawn in (none: on the window's thread).
+    link: Option<std::rc::Rc<dyn Link>>,
+    /// What the status bar says of where the panels are drawn.
+    render_note: Option<String>,
+}
+
+impl Base {
+    fn new(cc: &eframe::CreationContext<'_>) -> Result<Base, String> {
+        let render_state = cc
+            .wgpu_render_state
+            .as_ref()
+            .ok_or("Voxstrata Studio needs the wgpu renderer")?;
+        voxstrata_ui::install(&cc.egui_ctx, ThemeKind::GraphiteDark);
+        let info = render_state.adapter.get_info();
+        Ok(Base {
+            gpu: Gpu::from_device(
+                &info,
+                render_state.device.clone(),
+                render_state.queue.clone(),
+            ),
+            egui_renderer: render_state.renderer.clone(),
+            adapter: adapter_label(&info.name, info.backend),
+            link: None,
+            render_note: None,
+        })
+    }
 }
 
 /// Voxstrata Studio's main window.
 pub struct StudioApp {
     tree: Tree<Pane>,
-    s: Studio,
+    /// Whether the tree has the totals' pane.
+    tree_totals: bool,
+    base: Base,
+    /// The store open (none: a server's list only, so far).
+    studio: Option<Studio>,
+    /// The server the window follows.
+    server: Option<crate::server_view::ServerView>,
+    /// Whether the window shows the server rather than the store open.
+    showing_server: bool,
+    /// The store on its way from a server: its path there, and the dataset.
+    opening: Option<(Option<String>, mpsc::Receiver<Opened>)>,
+    /// The path on the server of the store open.
+    open_path: Option<String>,
+    /// The messages while no store is open.
+    toasts: Toasts,
+    theme_kind: ThemeKind,
+    /// How often a store being written is read again (tests: sooner).
+    refresh_every: std::time::Duration,
     /// Save a picture of the window once it settled, then close (native).
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<(std::path::PathBuf, std::time::Instant, bool)>,
+    /// Measure the window, then close (native): see [`StudioApp::bench_when_settled`].
+    #[cfg(not(target_arch = "wasm32"))]
+    bench: Option<Bench>,
+    /// The benchmark's result, once measured.
+    #[cfg(not(target_arch = "wasm32"))]
+    bench_report: Option<serde_json::Value>,
+}
+
+/// The benchmark of the window: the first picture, then turning the 3D views while playing.
+#[cfg(not(target_arch = "wasm32"))]
+struct Bench {
+    seconds: f64,
+    started: std::time::Instant,
+    /// The first picture settled, s.
+    first: Option<f64>,
+    /// Since then: when the measuring began, the frames' intervals (ms), the time shown at each
+    /// frame.
+    running: Option<(std::time::Instant, Vec<f64>, Vec<usize>)>,
+    last: Option<std::time::Instant>,
 }
 
 /// The native window options: the device eframe creates is the one the renderer needs.
@@ -116,6 +300,10 @@ pub fn native_options() -> eframe::NativeOptions {
     }
 }
 
+/// The width (points) below which the window is narrow (a phone): the side panels are hidden
+/// until asked for, the title and status bars hold less.
+const NARROW: f32 = 720.0;
+
 fn workers() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(2).clamp(2, 12))
 }
@@ -123,76 +311,92 @@ fn workers() -> usize {
 impl StudioApp {
     /// The window for `dataset`, on the device eframe created.
     pub fn new(cc: &eframe::CreationContext<'_>, dataset: Dataset) -> Result<StudioApp, String> {
-        let render_state = cc
-            .wgpu_render_state
-            .as_ref()
-            .ok_or("Voxstrata Studio needs the wgpu renderer")?;
-        voxstrata_ui::install(&cc.egui_ctx, ThemeKind::GraphiteDark);
-        let info = render_state.adapter.get_info();
-        let gpu = Gpu::from_device(
-            &info,
-            render_state.device.clone(),
-            render_state.queue.clone(),
-        );
-        let renderer = Renderer::new(&gpu);
-        let adapter = adapter_label(&info.name, info.backend);
-        let mut s = Studio {
-            grid: dataset.source.grid(),
-            loader: Loader::new(dataset.source.clone(), workers()),
-            times: Vec::new(),
-            layer: VolumeLayer {
-                volume: 0,
-                time: 0,
-                range: [0.0, 1.0],
-                colormap: Colormap::Viridis,
-                density: 0.02,
-                opacity: [0.04, 0.9],
-                mode: VolumeMode::Composite,
-                step: 0.5,
-            },
+        let base = Base::new(cc)?;
+        let studio = Studio::new(&base, dataset, ThemeKind::GraphiteDark, None);
+        Ok(StudioApp::of(base, Some(studio), None))
+    }
+
+    /// The window for `dataset`, its panels drawn in the render worker at the other end of
+    /// `link` (the web build).
+    pub fn with_link(
+        cc: &eframe::CreationContext<'_>,
+        dataset: Dataset,
+        link: std::rc::Rc<dyn Link>,
+    ) -> Result<StudioApp, String> {
+        let mut base = Base::new(cc)?;
+        base.link = Some(link);
+        let studio = Studio::new(&base, dataset, ThemeKind::GraphiteDark, None);
+        Ok(StudioApp::of(base, Some(studio), None))
+    }
+
+    /// [`StudioApp::server`], the panels of the stores opened drawn in the render worker at the
+    /// other end of `link`.
+    pub fn server_with_link(
+        cc: &eframe::CreationContext<'_>,
+        base: voxstrata_compute::serve::Url,
+        token: Option<String>,
+        link: std::rc::Rc<dyn Link>,
+    ) -> Result<StudioApp, String> {
+        let server = crate::server_view::ServerView::new(&cc.egui_ctx, base, token);
+        let mut base = Base::new(cc)?;
+        base.link = Some(link);
+        Ok(StudioApp::of(base, None, Some(server)))
+    }
+
+    /// The window, whose status bar says where its panels are drawn (`note`: on the window's
+    /// thread, where a render worker could not draw).
+    pub fn with_render_note(mut self, note: &str) -> StudioApp {
+        self.base.render_note = Some(note.to_owned());
+        if let Some(s) = self.studio.as_mut() {
+            s.render_note = Some(note.to_owned());
+        }
+        self
+    }
+
+    /// The window of the server at `base` (`voxstrata serve`), asked with `token`: its stores
+    /// and runs, a store opened from them.
+    pub fn server(
+        cc: &eframe::CreationContext<'_>,
+        base: voxstrata_compute::serve::Url,
+        token: Option<String>,
+    ) -> Result<StudioApp, String> {
+        let server = crate::server_view::ServerView::new(&cc.egui_ctx, base, token);
+        Ok(StudioApp::of(Base::new(cc)?, None, Some(server)))
+    }
+
+    fn of(
+        base: Base,
+        studio: Option<Studio>,
+        server: Option<crate::server_view::ServerView>,
+    ) -> StudioApp {
+        let totals = studio.as_ref().is_some_and(Studio::has_totals);
+        StudioApp {
+            tree: layout(totals),
+            tree_totals: totals,
+            base,
+            showing_server: studio.is_none(),
+            studio,
+            server,
             opening: None,
-            opened: mpsc::channel(),
-            dataset,
-            gpu,
-            renderer,
-            egui_renderer: render_state.renderer.clone(),
-            adapter,
-            volume: 0,
-            volume_visible: true,
-            bounds_visible: true,
-            views: Vec::new(),
-            time: 0,
-            playing: false,
-            speed: 1.0,
-            play_clock: 0.0,
-            left_tab: 0,
-            show_left: true,
-            show_right: true,
-            motion_quality: 0,
-            palette: CommandPalette::default(),
+            open_path: None,
             toasts: Toasts::default(),
             theme_kind: ThemeKind::GraphiteDark,
-            failed: HashMap::new(),
-            failure_told: false,
-            stats: VecDeque::new(),
-            uploads: 0,
-            requests: 0,
-            view_bg: Color32::BLACK,
-            busy: false,
-        };
-        s.show_source();
-        let (lo, hi) = s.grid.bounds();
-        s.views = [ViewKind::Orbit, ViewKind::Top, ViewKind::Front]
-            .into_iter()
-            .enumerate()
-            .map(|(i, kind)| ViewState::new(i as u64 + 1, kind, lo, hi))
-            .collect();
-        Ok(StudioApp {
-            tree: layout(),
-            s,
+            refresh_every: crate::refresh::EVERY,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
-        })
+            #[cfg(not(target_arch = "wasm32"))]
+            bench: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            bench_report: None,
+        }
+    }
+
+    fn st(&self) -> &Studio {
+        self.studio.as_ref().expect("a store is open")
+    }
+
+    fn st_mut(&mut self) -> &mut Studio {
+        self.studio.as_mut().expect("a store is open")
     }
 
     /// The window for the result store at `path` (field `field`, or its first).
@@ -211,6 +415,107 @@ impl StudioApp {
     pub fn screenshot_when_settled(mut self, path: std::path::PathBuf) -> StudioApp {
         self.screenshot = Some((path, std::time::Instant::now(), false));
         self
+    }
+
+    /// Measure the window: the time from `started` (the process's start) to the first settled
+    /// picture, then for `seconds` the 3D
+    /// views of every panel turning (a quarter turn a second) while the times play; print the
+    /// result as one JSON line and close.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bench_when_settled(mut self, seconds: f64, started: std::time::Instant) -> StudioApp {
+        self.bench = Some(Bench {
+            seconds,
+            started,
+            first: None,
+            running: None,
+            last: None,
+        });
+        self
+    }
+
+    /// The benchmark's result, once measured.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bench_report(&self) -> Option<&serde_json::Value> {
+        self.bench_report.as_ref()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_bench(&mut self, ctx: &egui::Context) {
+        let settled = self.settled();
+        let Some(bench) = &mut self.bench else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        ctx.request_repaint();
+        if bench.first.is_none() {
+            if settled {
+                bench.first = Some(bench.started.elapsed().as_secs_f64());
+                bench.running = Some((now, Vec::new(), Vec::new()));
+                let s = self.st_mut();
+                for panel in &mut s.doc.panels {
+                    panel.settings.view = PanelView::ThreeD;
+                }
+                let t = ctx.input(|i| i.time);
+                if !s.playback.playing {
+                    s.toggle_play(t);
+                }
+            }
+            return;
+        }
+        let interval = bench.last.map(|l| (now - l).as_secs_f64() * 1e3);
+        bench.last = Some(now);
+        let Some((since, frames, shown)) = &mut bench.running else {
+            return;
+        };
+        frames.extend(interval);
+        let elapsed = (now - *since).as_secs_f64();
+        let (seconds, first) = (bench.seconds, bench.first.unwrap_or(0.0));
+        let done = elapsed >= seconds;
+        let mut frames = std::mem::take(frames);
+        let mut shown = std::mem::take(shown);
+        let s = self.st_mut();
+        shown.push(s.time);
+        for view in &mut s.views {
+            view.keep_turning(std::f32::consts::FRAC_PI_2);
+        }
+        if !done {
+            if let Some(Bench {
+                running: Some((_, f, t)),
+                ..
+            }) = &mut self.bench
+            {
+                *f = frames;
+                *t = shown;
+            }
+            return;
+        }
+        frames.sort_by(f64::total_cmp);
+        let at = |q: f64| frames[((frames.len() - 1) as f64 * q).round() as usize];
+        let steps = shown.windows(2).filter(|w| w[0] != w[1]).count();
+        let rss_mib = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("VmHWM:"))
+                    .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok())
+            })
+            .map(|kib| kib / 1024.0);
+        let size = ctx.input(|i| i.viewport_rect().size() * i.pixels_per_point);
+        let report = serde_json::json!({
+            "adapter": s.adapter.clone(),
+            "window_px": [size.x.round(), size.y.round()],
+            "first_picture_s": first,
+            "seconds": elapsed,
+            "frames": frames.len(),
+            "fps": frames.len() as f64 / elapsed,
+            "frame_ms": { "p50": at(0.5), "p90": at(0.9), "p99": at(0.99), "max": at(1.0) },
+            "playback": { "speed_per_s": s.playback.speed, "steps_per_s": steps as f64 / elapsed },
+            "peak_rss_mib": rss_mib,
+        });
+        println!("{report}");
+        self.bench = None;
+        self.bench_report = Some(report);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -245,77 +550,528 @@ impl StudioApp {
     /// Whether every brick the views asked for has arrived and nothing moves (for tests and
     /// screenshots).
     pub fn settled(&self) -> bool {
-        self.s.requests == 0
-            && self.s.opening.is_none()
-            && self.s.loader.pending() == 0
-            && self.s.renderer.settled()
-            && !self.s.playing
-            && !self.s.views.iter().any(ViewState::spinning)
+        self.opening.is_none()
+            && self.server.as_ref().is_none_or(|v| !v.busy())
+            && self.studio.as_ref().is_none_or(Studio::settled)
     }
 
     /// What keeps the window from settling, for a test that waited too long.
     pub fn unsettled(&self) -> String {
+        if self.studio.is_none() {
+            return format!(
+                "no store open; opening {}, server busy {}",
+                self.opening.is_some(),
+                self.server.as_ref().is_some_and(|v| v.busy())
+            );
+        }
         format!(
-            "requests {}, opening {:?}, loader pending {}, renderer settled {} ({}), atlas {}/{}, \
-             playing {}, spinning {}, adapter {}",
-            self.s.requests,
-            self.s.opening,
-            self.s.loader.pending(),
-            self.s.renderer.settled(),
-            self.s.renderer.settle_report(),
-            self.s.renderer.atlas_used(),
-            self.s.renderer.atlas_slots(),
-            self.s.playing,
-            self.s.views.iter().any(ViewState::spinning),
-            self.s.adapter,
+            "requests {}, opening {:?}, {}, atlas {}/{}, \
+             playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, flow busy {}, \
+             totals busy {}, adapter {}",
+            self.st().requests,
+            self.st().opening,
+            self.st().stage.report(),
+            self.st().stage.atlas_used(),
+            self.st().stage.atlas_slots(),
+            self.st().playback.playing,
+            self.st().views.iter().any(ViewState::spinning),
+            self.st().iso_jobs.busy(),
+            self.st().points.report(),
+            self.st().lumen_reads.in_flight(),
+            self.st().flow.busy(),
+            self.st().totals.busy(),
+            self.st().adapter,
+        ) + &format!(
+            ", refresh busy {}, opening {}, server busy {}",
+            self.st().refresh.busy(),
+            self.opening.is_some(),
+            self.server.as_ref().is_some_and(|v| v.busy())
         )
     }
 
-    /// The field shown.
+    /// The variable of the first panel.
     pub fn field(&self) -> &str {
-        &self.s.dataset.field
+        self.st()
+            .doc
+            .panels
+            .first()
+            .map_or(self.st().dataset.field.as_str(), |p| p.variable.as_str())
+    }
+
+    /// The totals shown over time: their letters and what they are.
+    pub fn totals_shown(&self) -> Vec<(char, String)> {
+        self.st().totals.shown()
+    }
+
+    /// The lanes of the totals shown (a lane per unit).
+    pub fn totals_lanes(&self) -> usize {
+        self.st().totals.lanes().len()
+    }
+
+    /// Show time `index` (clamped to the last).
+    pub fn set_time(&mut self, index: usize) {
+        let s = self.st_mut();
+        s.time = index.min(s.times.len().saturating_sub(1));
+    }
+
+    /// The output time each panel shows (index).
+    pub fn panel_times(&self) -> Vec<u32> {
+        let mut doc = self.st().doc.clone();
+        doc.shared.time = self.st().times.get(self.st().time).copied();
+        (0..doc.panels.len())
+            .map(|i| {
+                self.st()
+                    .source_of(i)
+                    .map_or(0, |s| Presenter::time_index(&doc, s.as_ref()))
+            })
+            .collect()
+    }
+
+    /// The plane each 2D panel's slice shows (axis, position).
+    pub fn panel_slices(&mut self) -> Vec<(voxstrata_render::Axis, f32)> {
+        let s = self.st_mut();
+        let doc = s.doc.clone();
+        (0..doc.panels.len())
+            .filter_map(|i| {
+                let port = ViewPort {
+                    panel: i,
+                    size: [200, 200],
+                    scale: 1.0,
+                };
+                let (scene, _, _) = s.presenter.frame(&doc, &[port]);
+                scene.layers.iter().find_map(|l| match &l.kind {
+                    LayerKind::Slice(slice) => Some((slice.axis, slice.position)),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+
+    /// The camera of panel `index`'s 3D view.
+    pub fn camera(&self, index: usize) -> voxstrata_render::Camera {
+        self.st().views[index].camera()
+    }
+
+    /// The window with the browser's GPU budgets (for tests of a page's budget).
+    pub fn with_web_budgets(mut self) -> StudioApp {
+        let s = self.st_mut();
+        s.stage.use_web_budgets();
+        let vars: Vec<(String, VolumeId)> = s.vars.iter().map(|(n, &id)| (n.clone(), id)).collect();
+        for (name, id) in vars {
+            if let Some(source) = s.presenter.source(&name).cloned() {
+                let spec = s.spec_of(&name);
+                if let Err(e) = s.add_volume(id, source, spec) {
+                    eprintln!("{name}: {e}");
+                }
+            }
+        }
+        s.presenter.set_atlas_slots(s.stage.atlas_slots());
+        s.reset_textures();
+        self
+    }
+
+    /// Show a panel of each of the variables `names`, in their order.
+    pub fn show_variables(&mut self, names: &[&str]) {
+        let s = self.st_mut();
+        let settings = s
+            .doc
+            .panels
+            .first()
+            .map(|p| p.settings.clone())
+            .unwrap_or_default();
+        s.doc.panels = names
+            .iter()
+            .map(|n| DocPanel {
+                variable: (*n).to_owned(),
+                settings: settings.clone(),
+            })
+            .collect();
+        s.reset_textures();
+        s.fit_views();
+    }
+
+    /// The panels which drew vessel trees in the last frame.
+    pub fn tubes_drawn(&self) -> usize {
+        self.st().tubes_drawn
+    }
+
+    /// The segments of lines (pressure lines, flow lines) and the arrows the panels drew in the
+    /// last frame.
+    pub fn flow_drawn(&self) -> [usize; 2] {
+        self.st().flow_drawn
+    }
+
+    /// The lumen concentrations the tubes of the first panel's variable show.
+    pub fn tube_values(&self) -> Option<Vec<f32>> {
+        let id = self
+            .st()
+            .vars
+            .get(&self.st().doc.panels.first()?.variable)?;
+        self.st().lumen.get(id).map(|(_, v)| v.clone())
+    }
+
+    /// Show the light theme from the next frame.
+    pub fn set_light(&mut self) {
+        self.theme_kind = ThemeKind::GraphiteLight;
+        if let Some(s) = &mut self.studio {
+            s.theme_kind = ThemeKind::GraphiteLight;
+            s.theme_due = true;
+        }
+    }
+
+    /// The times the atlas holds of the first variable shown, as the timeline marks them: all
+    /// of it (from the finest level the store holds at that time), and coarser only.
+    pub fn loaded_times(&self) -> (Vec<usize>, Vec<usize>) {
+        self.st().loaded_times()
+    }
+
+    /// Lose the render worker's device, as a browser does where a tab is put away or the
+    /// driver resets (for tests; nothing where the window draws itself).
+    pub fn lose_worker_device(&mut self) {
+        self.st_mut().stage.lose_worker_device();
     }
 
     /// The number of messages (toasts) the window has shown so far.
     pub fn messages_shown(&self) -> usize {
-        self.s.toasts.added()
+        self.st().toasts.added()
     }
 
     /// Forget the frame times so far (their number depends on how fast bricks arrived: pictures
     /// compared across runs start without them).
     pub fn clear_frame_times(&mut self) {
-        self.s.stats.clear();
+        self.st_mut().stats.clear();
     }
 
     /// The time shown (index).
     pub fn time(&self) -> usize {
-        self.s.time
+        self.st().time
     }
 
     /// Show time `index` (clamped to the last).
     pub fn with_time(mut self, index: usize) -> StudioApp {
-        self.s.time = index.min(self.s.times.len().saturating_sub(1));
+        if let Some(s) = &mut self.studio {
+            s.time = index.min(s.times.len().saturating_sub(1));
+        }
         self
     }
 
-    /// The volume layer shown.
-    pub fn layer(&self) -> &VolumeLayer {
-        &self.s.layer
+    /// How the 3D views draw the volume.
+    pub fn volume_look(&self) -> VolumeLook {
+        self.st().presenter.look.volume
+    }
+
+    /// The document the window shows.
+    pub fn document(&self) -> &Document {
+        &self.st().doc
+    }
+
+    /// The slice's position along its axis (um); none for a 2D result.
+    pub fn slice_position(&self) -> Option<f64> {
+        self.st()
+            .presenter
+            .slice_bar(&self.st().doc)
+            .map(|b| b.position)
+    }
+
+    /// The size of panel `index` on the screen, points.
+    pub fn panel_points(&self, index: usize) -> egui::Vec2 {
+        self.st()
+            .views
+            .get(index)
+            .map_or(egui::Vec2::ZERO, |v| v.rect.size())
+    }
+
+    /// The bricks uploaded since the window opened.
+    pub fn uploads_total(&self) -> u64 {
+        self.st().uploads_total
+    }
+
+    /// What the window shows, for a page's tests (`window.studio.stats()`): whether it rests,
+    /// where its panels are drawn, the time shown, the bricks read, the probe's reading and the
+    /// pinned points with their time courses.
+    pub fn report(&self) -> serde_json::Value {
+        let Some(s) = self.studio.as_ref() else {
+            return serde_json::json!({ "store": null, "settled": self.settled() });
+        };
+        let probe = match &s.points.reading {
+            Some((
+                panel,
+                crate::probe::ProbeReading::Value {
+                    per_panel,
+                    level,
+                    position_um,
+                },
+            )) => serde_json::json!({
+                "panel": panel,
+                "values": per_panel,
+                "level": level,
+                "at": position_um,
+            }),
+            Some((_, other)) => serde_json::json!({ "text": other.text() }),
+            None => serde_json::Value::Null,
+        };
+        // the page's CSS pixels
+        let css = |r: egui::Rect| {
+            let z = s.marks.zoom;
+            [r.min.x * z, r.min.y * z, r.max.x * z, r.max.y * z]
+        };
+        let panels: Vec<[f32; 4]> = s.views.iter().map(|v| css(v.rect)).collect();
+        let places = serde_json::json!({
+            "play": css(s.marks.play),
+            "rail": css(s.marks.rail),
+            "panels": panels,
+        });
+        let pins: Vec<serde_json::Value> = s
+            .points
+            .pins
+            .iter()
+            .map(|p| serde_json::json!({ "number": p.number, "at": p.at }))
+            .collect();
+        let courses: Vec<serde_json::Value> = s
+            .points
+            .lanes
+            .iter()
+            .map(|lane| {
+                let lines: Vec<serde_json::Value> = lane
+                    .lines
+                    .iter()
+                    .map(|l| serde_json::json!({ "pin": l.pin, "values": l.values }))
+                    .collect();
+                serde_json::json!({ "variable": lane.variable, "lines": lines })
+            })
+            .collect();
+        serde_json::json!({
+            "store": s.dataset.name,
+            "settled": self.settled(),
+            "worker": s.stage.is_remote(),
+            "render_note": s.render_note,
+            "time": s.time,
+            "playing": s.playback.playing,
+            "uploads": s.uploads_total,
+            "atlas": [s.stage.atlas_used(), s.stage.atlas_slots()],
+            "failed": s.stage.failed().len(),
+            "probe": probe,
+            "pins": pins,
+            "courses": courses,
+            "course_level": s.points.courses.level(),
+            "places": places,
+        })
+    }
+
+    /// Show every panel in 3D.
+    pub fn set_all_3d(&mut self) {
+        for panel in &mut self.st_mut().doc.panels {
+            panel.settings.view = PanelView::ThreeD;
+        }
+    }
+
+    /// Panel `index`'s picture as the window drew it last, drawn again and read back (none
+    /// where a render worker draws it).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_panel(&mut self, index: usize) -> Option<image::RgbaImage> {
+        self.st_mut().stage.capture(index as u64)
+    }
+
+    /// The document's picture at `size` pixels as it is shown now (its time, look and data), drawn
+    /// by voxstrata-batch with every brick read: what Export picture writes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn export_picture(
+        &mut self,
+        size: [u32; 2],
+    ) -> Result<image::RgbaImage, voxstrata_batch::BatchError> {
+        let mut batch = self.st().export_batch()?;
+        pollster::block_on(batch.frame(size, None))
+    }
+
+    /// What a pick at the middle of panel `index` finds, waiting for it (a few seconds at most).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pick_center(&mut self, index: usize) -> Option<voxstrata_render::Hit> {
+        let s = self.st_mut();
+        let (w, h) = s.stage.size_of(index as u64)?;
+        let mut pick = s
+            .stage
+            .pick(Presenter::view_id(index), [w / 2, h / 2], None);
+        for _ in 0..5000 {
+            if let Some(hit) = pick.try_get() {
+                return hit;
+            }
+            s.stage.receive();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        None
+    }
+
+    /// The server the window follows.
+    pub fn server_view(&self) -> Option<&crate::server_view::ServerView> {
+        self.server.as_ref()
+    }
+
+    /// Whether the window shows the server (its stores and runs) rather than a store.
+    pub fn showing_server(&self) -> bool {
+        self.studio.is_none() || (self.server.is_some() && self.showing_server)
+    }
+
+    /// The name of the store open.
+    pub fn store_name(&self) -> Option<&str> {
+        self.studio.as_ref().map(|s| s.dataset.name.as_str())
+    }
+
+    /// Read the store again (Refresh).
+    pub fn refresh(&mut self) {
+        self.st_mut().refresh.ask();
+    }
+
+    /// Read a store being written again every `every` (rather than every 3 s).
+    pub fn with_refresh_every(mut self, every: std::time::Duration) -> StudioApp {
+        self.refresh_every = every;
+        if let Some(s) = &mut self.studio {
+            s.refresh.set_every(every);
+        }
+        self
+    }
+
+    /// Why the store could not be read again (shown over the views), until it could.
+    pub fn refresh_failed(&self) -> Option<String> {
+        self.st().refresh.failed().map(str::to_owned)
+    }
+
+    /// What the panels say (such as that their time is not written).
+    pub fn notes(&self) -> Vec<String> {
+        self.st().notes.iter().map(|n| n.text.clone()).collect()
     }
 }
 
-/// Views on top (the 3D view twice as wide as the axis views), performance below.
-fn layout() -> Tree<Pane> {
+impl Studio {
+    /// Whether every brick the views asked for has arrived and nothing moves.
+    fn settled(&self) -> bool {
+        self.requests == 0
+            && self.opening.is_empty()
+            && self.stage.settled()
+            && !self.playback.playing
+            && !self.views.iter().any(ViewState::spinning)
+            && !self.iso_jobs.busy()
+            && !self.points.busy()
+            && self.lumen_reads.in_flight() == 0
+            && !self.flow.busy()
+            && !self.totals.busy()
+            && !self.refresh.busy()
+    }
+
+    /// The store `dataset` on the window's device, in `theme_kind`; `back_label`: the server it
+    /// came from.
+    fn new(
+        base: &Base,
+        dataset: Dataset,
+        theme_kind: ThemeKind,
+        back_label: Option<String>,
+    ) -> Studio {
+        let gpu = base.gpu.clone();
+        let stage = match &base.link {
+            Some(link) => Stage::remote(&gpu, link.clone()),
+            None => Stage::local(&gpu, workers()),
+        };
+        let motion_scale = ScaleController::for_class(gpu.caps.class);
+        let iso_jobs = IsoJobs::new(IsoBuilder::new(gpu.clone(), Arc::new(Kernels::new(&gpu))));
+        let triangle_limit = triangle_limit(&gpu.caps);
+        let mut s = Studio {
+            grid: dataset.source.grid(),
+            vars: std::collections::BTreeMap::new(),
+            normalised: Default::default(),
+            specs: std::collections::HashMap::new(),
+            render_note: base.render_note.clone(),
+            worker_failure_told: false,
+            canvases: Vec::new(),
+            marks: Marks::default(),
+            next_volume: 0,
+            unopened: Vec::new(),
+            selected: 0,
+            times: Vec::new(),
+            doc: Document::new(None),
+            presenter: Presenter::new(&Document::new(None), Sources::new()),
+            notes: Vec::new(),
+            wanted: Vec::new(),
+            opening: Vec::new(),
+            opened: mpsc::channel(),
+            exports: mpsc::channel(),
+            dataset,
+            gpu,
+            stage,
+            egui_renderer: base.egui_renderer.clone(),
+            adapter: base.adapter.clone(),
+            volume_visible: true,
+            bounds_visible: true,
+            views: Vec::new(),
+            time: 0,
+            playback: Playback::new(0),
+            play_note: None,
+            left_tab: 0,
+            show_left: true,
+            show_right: true,
+            narrow: false,
+            narrow_left: false,
+            narrow_right: false,
+            motion_quality: 0,
+            motion_scale,
+            iso_jobs,
+            iso_meshes: Vec::new(),
+            points: Points::default(),
+            lumen: Default::default(),
+            lumen_reads: Default::default(),
+            lumen_running: Default::default(),
+            tubes_drawn: 0,
+            flow: Default::default(),
+            flow_drawn: [0; 2],
+            next_mesh: 1,
+            triangle_limit,
+            palette: CommandPalette::default(),
+            toasts: Toasts::default(),
+            theme_kind,
+            theme_due: theme_kind != ThemeKind::GraphiteDark,
+            failure_told: false,
+            uploads_total: 0,
+            stats: VecDeque::new(),
+            uploads: 0,
+            requests: 0,
+            view_bg: Color32::BLACK,
+            busy: false,
+            totals: Default::default(),
+            about_open: false,
+            refresh: Default::default(),
+            back_label,
+            back_asked: false,
+        };
+        s.show_source();
+        // a store still being written opens at its last time written: the run as it goes
+        if let Some(store) = &s.dataset.store
+            && store.written() < store.times()
+        {
+            s.time = store.written().saturating_sub(1) as usize;
+        }
+        s
+    }
+}
+
+/// The panels on top, side by side; below them the time courses and the performance, with
+/// `totals` the run's totals over time, the performance a tab behind them.
+fn layout(totals: bool) -> Tree<Pane> {
     let mut tiles = Tiles::default();
-    let orbit = tiles.insert_pane(Pane::View(0));
-    let top = tiles.insert_pane(Pane::View(1));
-    let front = tiles.insert_pane(Pane::View(2));
-    let axes = tiles.insert_vertical_tile(vec![top, front]);
-    let views = tiles.insert_horizontal_tile(vec![orbit, axes]);
+    let views = tiles.insert_pane(Pane::Views);
+    let courses = tiles.insert_pane(Pane::Courses);
     let performance = tiles.insert_pane(Pane::Performance);
-    let root = tiles.insert_vertical_tile(vec![views, performance]);
-    set_shares(&mut tiles, views, &[(orbit, 2.0), (axes, 1.0)]);
-    set_shares(&mut tiles, root, &[(views, 4.0), (performance, 1.0)]);
+    let dock = if totals {
+        let totals = tiles.insert_pane(Pane::Totals);
+        let tabs = tiles.insert_tab_tile(vec![totals, performance]);
+        let dock = tiles.insert_horizontal_tile(vec![courses, tabs]);
+        set_shares(&mut tiles, dock, &[(courses, 1.0), (tabs, 1.5)]);
+        dock
+    } else {
+        let dock = tiles.insert_horizontal_tile(vec![courses, performance]);
+        set_shares(&mut tiles, dock, &[(courses, 2.0), (performance, 1.0)]);
+        dock
+    };
+    let root = tiles.insert_vertical_tile(vec![views, dock]);
+    let below = if totals { 1.4 } else { 1.0 };
+    set_shares(&mut tiles, root, &[(views, 3.0), (dock, below)]);
     Tree::new(egui::Id::unique("studio-tiles"), root, tiles)
 }
 
@@ -329,7 +1085,7 @@ fn set_shares(tiles: &mut Tiles<Pane>, container: TileId, shares: &[(TileId, f32
     }
 }
 
-fn color(c: [f32; 3]) -> Color32 {
+pub(crate) fn color(c: [f32; 3]) -> Color32 {
     let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     Color32::from_rgb(r, g, b)
 }
@@ -371,170 +1127,740 @@ fn format_length(um: f32) -> String {
 }
 
 impl Studio {
-    /// Register the dataset's source with the renderer and reset what depends on it.
+    /// Show the dataset: its field in the first panel, the store's grid and times.
+    /// Whether the store has totals over time.
+    /// Export the document as shown (`movie`: over every time) into the working directory, in
+    /// the background: voxstrata-batch draws it on the window's GPU with every brick read, at
+    /// the size of the panels on screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export(&mut self, ctx: &egui::Context, movie: bool) {
+        let ppp = ctx.pixels_per_point();
+        let area = self
+            .views
+            .iter()
+            .take(self.doc.panels.len())
+            .map(|v| v.rect)
+            .filter(|r| r.is_positive())
+            .reduce(|a, b| a.union(b));
+        let size = area.map_or([1280, 720], |r| {
+            [r.width(), r.height()].map(|v| ((v * ppp).round() as u32).max(16))
+        });
+        let mut batch = match self.export_batch() {
+            Ok(batch) => batch,
+            Err(e) => {
+                self.toasts.add(
+                    ctx,
+                    ToastKind::Error,
+                    format!("The export failed: {e}."),
+                    8.0,
+                );
+                return;
+            }
+        };
+        let name: String = self
+            .dataset
+            .name
+            .trim_end_matches(".zarr")
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let dir = std::env::current_dir().unwrap_or_default();
+        let (time, last) = (self.time, self.times.len().saturating_sub(1) as u32);
+        let (sender, ctx) = (self.exports.0.clone(), ctx.clone());
+        self.toasts.add(
+            &ctx,
+            ToastKind::Info,
+            if movie {
+                "Exporting the movie\u{2026}"
+            } else {
+                "Exporting the picture\u{2026}"
+            },
+            3.0,
+        );
+        std::thread::spawn(move || {
+            let result = if movie {
+                let path = dir.join(format!("{name}.mp4"));
+                pollster::block_on(voxstrata_batch::movie_of(
+                    &mut batch,
+                    size,
+                    0..=last,
+                    10,
+                    &path,
+                    &mut |_, _| {},
+                ))
+                .map(|made| match made {
+                    voxstrata_batch::MovieOutput::Mp4(p)
+                    | voxstrata_batch::MovieOutput::Frames(p) => p.display().to_string(),
+                })
+                .map_err(|e| e.to_string())
+            } else {
+                let path = dir.join(format!("{name}-t{time}.png"));
+                pollster::block_on(batch.frame(size, None))
+                    .map_err(|e| e.to_string())
+                    .and_then(|picture| picture.save(&path).map_err(|e| e.to_string()))
+                    .map(|()| path.display().to_string())
+            };
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    /// The document as shown, on its sources, for voxstrata-batch (Studio's exports).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_batch(&self) -> Result<voxstrata_batch::Batch, voxstrata_batch::BatchError> {
+        let mut doc = self.doc.clone();
+        doc.shared.time = self.times.get(self.time).copied();
+        let mut sources: Vec<(String, Arc<dyn BrickSource>)> = Vec::new();
+        for panel in &doc.panels {
+            if sources.iter().any(|(n, _)| *n == panel.variable) {
+                continue;
+            }
+            if let Some(source) = self.presenter.source(&panel.variable) {
+                sources.push((panel.variable.clone(), source.clone()));
+            }
+        }
+        let mut batch = voxstrata_batch::Batch::with_sources(
+            &self.gpu,
+            &doc,
+            self.dataset.store.clone(),
+            sources,
+        )?;
+        batch.set_look(self.presenter.look);
+        Ok(batch)
+    }
+
+    /// Volume `id` of `source`, its values normalised for half floats from its extent now.
+    fn add_volume(
+        &mut self,
+        id: VolumeId,
+        source: Arc<dyn BrickSource>,
+        spec: Option<crate::bridge::SourceSpec>,
+    ) -> Result<(), String> {
+        let grid = source.grid().with_values(source.value_range());
+        self.stage.add_volume(id, grid, source, spec)?;
+        self.normalised.insert(id, grid);
+        Ok(())
+    }
+
+    fn spec_of(&self, name: &str) -> Option<crate::bridge::SourceSpec> {
+        self.specs.get(name).cloned().flatten()
+    }
+
+    fn has_totals(&self) -> bool {
+        self.dataset.store.as_ref().is_some_and(|s| s.has_totals())
+    }
+
+    /// Whether the store keeps the record of its run.
+    fn has_record(&self) -> bool {
+        self.dataset
+            .store
+            .as_ref()
+            .is_some_and(|s| s.provenance_json().is_some())
+    }
+
+    /// The run's totals over time.
+    fn totals_ui(&mut self, ui: &mut Ui) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().rect(
+            rect,
+            t.radii.control,
+            p.panel,
+            Stroke::new(1.0, p.line),
+            egui::StrokeKind::Inside,
+        );
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)));
+        let shown = self.times.get(self.time).copied().unwrap_or(0.0);
+        self.totals.show(&mut child, &self.times, shown);
+    }
+
     fn show_source(&mut self) {
         let source = self.dataset.source.clone();
-        self.volume += 1;
-        self.grid = source.grid();
-        self.renderer.add_volume(&self.gpu, self.volume, self.grid);
-        self.loader = Loader::new(source.clone(), workers());
+        // the store's extent sets how its values become half floats on the GPU
+        self.grid = source.grid().with_values(source.value_range());
         self.times = source.time_values();
         self.time = self.time.min(self.times.len().saturating_sub(1));
-        self.layer.volume = self.volume;
-        self.layer.range = source.value_range();
-        // about the same look at any size: an optical depth of a few across the grid
-        let edge = self.grid.dims.into_iter().max().unwrap_or(1) as f32;
-        self.layer.density = (8.0 / edge).clamp(0.002, 0.2);
+        let field = self.dataset.field.clone();
+        if self.doc.panels.is_empty() {
+            self.doc.panels.push(DocPanel {
+                variable: field.clone(),
+                settings: PanelSettings::default(),
+            });
+        }
+        // a panel of no variable yet shows the dataset's field
+        for panel in &mut self.doc.panels {
+            if panel.variable.is_empty() {
+                panel.variable = field.clone();
+            }
+        }
+        let mut look = self.presenter.look;
+        look.volume.density = voxstrata_doc::present::volume_density(&self.grid);
+        self.presenter = Presenter::new(&self.doc, Sources::new());
+        self.presenter.look = look;
+        self.presenter.set_atlas_slots(self.stage.atlas_slots());
+        self.presenter.set_triangle_limit(self.triangle_limit);
+        self.flow.open(self.dataset.store.clone());
+        for (_, id) in std::mem::take(&mut self.vars) {
+            self.stage.remove_volume(id);
+            self.stage.remove_tubes(id);
+            self.lumen.remove(&id);
+        }
+        let spec = self.dataset.spec.clone();
+        self.add_var(&field, source, spec);
+        for (_, mesh) in self.iso_meshes.drain(..) {
+            self.stage.remove_mesh(mesh);
+        }
+        let (lo, hi) = self.grid.bounds();
+        // the points stay (the probe reads no value where the new grid has none)
+        self.points.pins.set_grid(Some((
+            lo.to_array().map(f64::from),
+            hi.to_array().map(f64::from),
+        )));
+        self.views.clear();
+        self.fit_views();
     }
 
-    /// Ask for field `name` of the store; [`Studio::receive`] shows it once open.
-    fn switch_field(&mut self, name: &str) {
-        if name == self.dataset.field {
+    /// Show `source` as variable `name`: a volume of the renderer, read by the loader.
+    fn add_var(
+        &mut self,
+        name: &str,
+        source: Arc<dyn BrickSource>,
+        spec: Option<crate::bridge::SourceSpec>,
+    ) {
+        if self.vars.contains_key(name) {
             return;
         }
-        if let Some(opener) = &self.dataset.opener {
-            self.opening = Some(name.to_owned());
-            opener(name.to_owned(), self.opened.0.clone());
+        self.next_volume += 1;
+        let id = self.next_volume;
+        if let Err(e) = self.add_volume(id, source.clone(), spec.clone()) {
+            // (a store on this machine's disk, which a render worker cannot open)
+            self.unopened.push(name.to_owned());
+            eprintln!("{name}: {e}");
+            return;
+        }
+        self.specs.insert(name.to_owned(), spec);
+        self.presenter.insert_source(name, source, id);
+        self.add_tubes(id);
+        self.vars.insert(name.to_owned(), id);
+    }
+
+    /// The store's vessel pieces as the tubes of volume `id` (their values arrive by time).
+    fn add_tubes(&mut self, id: VolumeId) {
+        let Some(v) = self.dataset.store.as_ref().and_then(|s| s.vessels()) else {
+            return;
+        };
+        let tubes: Vec<Tube> = (0..v.radius.len())
+            .map(|i| Tube {
+                a: glam::Vec3::from(v.start[i]),
+                b: glam::Vec3::from(v.end[i]),
+                radius: v.radius[i],
+                tree: v.tree[i],
+                value: f32::NAN,
+            })
+            .collect();
+        let not_drawn = self.stage.add_tubes(id, &tubes);
+        self.presenter.set_vessels(Some(VesselTrees {
+            trees: v.trees.clone(),
+            not_drawn,
+        }));
+    }
+
+    /// Read the lumen concentrations of the time shown for the variables whose 3D panels draw
+    /// the trees; give the tubes those that arrived.
+    fn update_lumen(&mut self) {
+        for (id, time, values) in self.lumen_reads.take() {
+            self.lumen_running.remove(&(id, time));
+            if self.vars.values().any(|&v| v == id) {
+                self.stage.set_tube_values(id, &values);
+                self.lumen.insert(id, (time, values));
+            }
+        }
+        let Some(store) = self.dataset.store.clone() else {
+            return;
+        };
+        if store.vessels().is_none() {
+            return;
+        }
+        let time = self.time as u32;
+        let wanted: Vec<(String, VolumeId)> = self
+            .doc
+            .panels
+            .iter()
+            .filter(|p| {
+                p.settings.view == PanelView::ThreeD
+                    && p.settings.vessel_style != voxstrata_doc::VesselStyle::Off
+            })
+            .filter_map(|p| {
+                self.vars
+                    .get(&p.variable)
+                    .map(|&id| (p.variable.clone(), id))
+            })
+            .collect();
+        for (name, id) in wanted {
+            let shown = self.lumen.get(&id).map(|(t, _)| *t);
+            let running = self.lumen_running.iter().any(|(v, _)| *v == id);
+            if shown == Some(time) || running {
+                continue;
+            }
+            self.lumen_running.insert((id, time));
+            let store = store.clone();
+            self.lumen_reads.spawn(async move {
+                let values = match store.vessels() {
+                    // a variable without lumen values (a property) draws its trees' colours
+                    Some(v) => v
+                        .lumen(&name, time)
+                        .await
+                        .unwrap_or_else(|_| vec![f32::NAN; v.radius.len()]),
+                    None => Vec::new(),
+                };
+                (id, time, values)
+            });
         }
     }
 
-    fn label(&self) -> String {
-        let units = self.dataset.source.units();
-        if units.is_empty() {
-            self.dataset.field.clone()
-        } else {
-            format!("{} [{units}]", self.dataset.field)
+    /// Open the variables the panels show and the window has not opened yet.
+    fn open_vars(&mut self) {
+        let wanted: Vec<String> = self.doc.panels.iter().map(|p| p.variable.clone()).collect();
+        for name in wanted {
+            if self.vars.contains_key(&name)
+                || self.opening.contains(&name)
+                || self.unopened.contains(&name)
+            {
+                continue;
+            }
+            if let Some(opener) = &self.dataset.opener {
+                self.opening.push(name.clone());
+                opener(name, self.opened.0.clone());
+            } else {
+                self.unopened.push(name);
+            }
         }
     }
 
-    fn sample(&self) -> impl Fn(f32) -> Color32 + use<> {
-        let map = self.layer.colormap;
-        move |t| color(map.sample(t))
-    }
-
-    fn scene(&self, view: &ViewState) -> RenderScene {
+    /// A view state per panel, the 3D panels turned as the first.
+    fn fit_views(&mut self) {
         let (lo, hi) = self.grid.bounds();
-        let moving = view.moving || view.spinning();
-        RenderScene {
-            views: vec![View {
-                id: view.id,
-                camera: view.camera(),
-                background: linear(self.view_bg),
-                layers: vec![VOLUME_LAYER, BOUNDS_LAYER],
-                volume_scale: if moving && self.motion_quality == 0 {
-                    0.5
-                } else {
-                    1.0
-                },
-            }],
-            layers: vec![
-                Layer {
-                    id: VOLUME_LAYER,
-                    visible: self.volume_visible,
-                    kind: LayerKind::Volume(VolumeLayer {
-                        time: self.time as u32,
-                        ..self.layer
-                    }),
-                },
-                Layer {
-                    id: BOUNDS_LAYER,
-                    visible: self.bounds_visible,
-                    kind: LayerKind::Box(BoxLayer {
-                        min: lo,
-                        max: hi,
-                        color: linear(Color32::from_rgb(0x5a, 0x61, 0x6a)),
-                    }),
-                },
-            ],
+        let n = self.doc.panels.len().max(1);
+        self.views.truncate(n);
+        while self.views.len() < n {
+            let mut view = ViewState::new(lo, hi);
+            if let Some(first) = self.views.first() {
+                view.follow(first);
+            }
+            self.views.push(view);
         }
+        self.selected = self.selected.min(n - 1);
+    }
+
+    /// The source of panel `index`'s variable.
+    fn source_of(&self, index: usize) -> Option<Arc<dyn BrickSource>> {
+        self.doc
+            .panels
+            .get(index)
+            .and_then(|p| self.presenter.source(&p.variable))
+            .cloned()
+    }
+
+    /// Ask for the iso-surfaces the panels want and upload those built; forget the oldest
+    /// unwanted ones past [`ISO_MESHES`].
+    fn update_iso(&mut self, ctx: &egui::Context) {
+        let wants = self.presenter.iso_wants(&self.doc);
+        let same = |a: &IsoWant, b: &IsoWant| {
+            (&a.variable, a.time, a.lod, a.value.to_bits())
+                == (&b.variable, b.time, b.lod, b.value.to_bits())
+        };
+        for want in &wants {
+            if self.iso_meshes.iter().any(|(w, _)| same(w, want)) {
+                continue;
+            }
+            if let Some(source) = self.presenter.source(&want.variable).cloned() {
+                self.iso_jobs.ask(want, source, self.triangle_limit);
+            }
+        }
+        for (want, result) in self.iso_jobs.take() {
+            match result {
+                Ok(surface) => {
+                    let mesh = self.next_mesh;
+                    self.next_mesh += 1;
+                    self.stage.add_mesh(mesh, &surface.mesh);
+                    self.presenter.set_iso(
+                        &want,
+                        IsoDrawn {
+                            mesh,
+                            triangles: surface.mesh.triangles() as u32,
+                            complete: surface.complete,
+                            span: surface.span,
+                        },
+                    );
+                    self.iso_meshes.push((want, mesh));
+                }
+                Err(e) => self.toasts.add(
+                    ctx,
+                    ToastKind::Error,
+                    format!("The iso-surfaces could not be drawn ({e})."),
+                    6.0,
+                ),
+            }
+        }
+        while self.iso_meshes.len() > ISO_MESHES {
+            let Some(i) = self
+                .iso_meshes
+                .iter()
+                .position(|(w, _)| !wants.iter().any(|want| same(w, want)))
+            else {
+                break;
+            };
+            let (want, mesh) = self.iso_meshes.remove(i);
+            self.stage.remove_mesh(mesh);
+            self.presenter.forget_iso(&want);
+        }
+    }
+
+    /// The three iso levels of panel `index` in its variable's units: a value entered stays, a
+    /// field emptied turns its level off, the button brings the default levels back.
+    fn iso_fields(&mut self, ui: &mut Ui, index: usize, id: egui::Id) {
+        let Some(settings) = self.doc.panels.get(index).map(|p| p.settings.clone()) else {
+            return;
+        };
+        let raw = match settings.range {
+            voxstrata_doc::RangeMode::Fixed { lo, hi } => [lo, hi],
+            _ => self
+                .source_of(index)
+                .map_or([0.0, 1.0], |s| s.value_range().map(f64::from)),
+        };
+        let values = voxstrata_doc::present::iso_values(&settings.iso, self.scale(index), raw);
+        let mut iso = settings.iso;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(RichText::new("Iso").weak());
+            for (slot, level) in iso.iter_mut().enumerate() {
+                let shown = values
+                    .iter()
+                    .find(|(s, _)| *s == slot)
+                    .map(|&(_, v)| level_text(v))
+                    .unwrap_or_default();
+                let key = id.with(slot);
+                // the text being edited stays as typed until the field is left
+                let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or(shown);
+                let response = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut text)
+                            .id(key.with("edit"))
+                            .desired_width(52.0)
+                            .font(egui::TextStyle::Monospace),
+                    )
+                    .on_hover_text(format!("Iso level {} (empty: off)", slot + 1));
+                if response.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(key, text.clone()));
+                }
+                if response.lost_focus() {
+                    ui.data_mut(|d| d.remove::<String>(key));
+                    let entered = text.trim();
+                    let entered = if entered.is_empty() {
+                        Some(Iso::Off)
+                    } else {
+                        entered
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .map(Iso::At)
+                    };
+                    if let Some(entered) = entered {
+                        *level = entered;
+                    }
+                }
+            }
+            if settings.iso != [Iso::Auto; 3]
+                && icon_button(
+                    ui,
+                    icons::ARROW_COUNTER_CLOCKWISE,
+                    "Default iso levels",
+                    None,
+                )
+                .clicked()
+            {
+                iso = [Iso::Auto; 3];
+            }
+        });
+        self.doc.panels[index].settings.iso = iso;
+        ui.add_space(4.0);
+    }
+
+    /// The colour scale of panel `index`.
+    fn scale(&self, index: usize) -> Scale {
+        self.source_of(index)
+            .and_then(|s| scale_of(&self.doc, index, s.as_ref()))
+            .unwrap_or_default()
+    }
+
+    /// The mode of the 3D panels (the first panel's: they share it).
+    fn mode(&self) -> Mode3d {
+        self.doc
+            .panels
+            .first()
+            .map_or(Mode3d::Cutaway, |p| p.settings.mode)
+    }
+
+    /// Show the 3D panels in `mode`.
+    fn set_mode(&mut self, mode: Mode3d) {
+        for panel in &mut self.doc.panels {
+            panel.settings.mode = mode;
+        }
+    }
+
+    /// The colour map of panel `index`.
+    fn colormap(&self, index: usize) -> Colormap {
+        self.doc
+            .panels
+            .get(index)
+            .map_or(Colormap::Viridis, |p| p.settings.colormap.into())
+    }
+
+    /// Show field `name` in the selected panel (its variable switched in place).
+    fn switch_field(&mut self, name: &str) {
+        let index = self.selected.min(self.doc.panels.len().saturating_sub(1));
+        if let Some(panel) = self.doc.panels.get_mut(index)
+            && panel.variable != name
+        {
+            panel.variable = name.to_owned();
+            panel.settings.range = Default::default();
+            panel.settings.iso = Default::default();
+        }
+    }
+
+    /// The colour bar's label of panel `index`: its variable and units.
+    fn label(&self, index: usize) -> String {
+        let Some(panel) = self.doc.panels.get(index) else {
+            return String::new();
+        };
+        let units = self.source_of(index).map(|s| s.units()).unwrap_or_default();
+        if units.is_empty() {
+            panel.variable.clone()
+        } else {
+            format!("{} [{units}]", panel.variable)
+        }
+    }
+
+    /// The colours of panel `index`'s map.
+    fn sample(&self, index: usize) -> impl Fn(f32) -> Color32 + use<> {
+        let map = self.colormap(index);
+        move |t| color(map.sample(t))
     }
 
     /// Upload the bricks that arrived; report the ones that failed once each.
     fn receive(&mut self, ctx: &egui::Context) {
-        while let Ok(opened) = self.opened.1.try_recv() {
-            self.opening = None;
-            match opened {
-                Ok(dataset) => {
-                    self.dataset = dataset;
-                    self.show_source();
-                }
-                Err(e) => self.toasts.add(ctx, ToastKind::Error, e, 6.0),
+        self.open_vars();
+        while let Ok(exported) = self.exports.1.try_recv() {
+            match exported {
+                Ok(path) => self
+                    .toasts
+                    .add(ctx, ToastKind::Success, format!("Saved {path}."), 6.0),
+                Err(why) => self.toasts.add(
+                    ctx,
+                    ToastKind::Error,
+                    format!("The export failed: {why}."),
+                    8.0,
+                ),
             }
         }
-        if self.opening.is_some() {
+        while let Ok(opened) = self.opened.1.try_recv() {
+            match opened {
+                Ok(dataset) => {
+                    self.opening.retain(|n| *n != dataset.field);
+                    self.add_var(&dataset.field.clone(), dataset.source, dataset.spec);
+                }
+                Err(e) => {
+                    // the variables asked for are not asked for again
+                    self.unopened.append(&mut self.opening);
+                    self.toasts.add(ctx, ToastKind::Error, e, 6.0);
+                }
+            }
+        }
+        if !self.opening.is_empty() {
             // the browser opens a field over the network: look again soon
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
-        self.uploads = 0;
-        let now = ctx.input(|i| i.time);
-        for (key, result) in self.loader.poll() {
-            match result {
-                Ok(texels) => {
-                    self.renderer
-                        .upload_brick(&self.gpu, self.volume, key, &texels);
-                    self.uploads += 1;
-                    self.failure_told = false;
-                }
-                Err(e) => {
-                    self.failed.insert(key, now);
-                    if !self.failure_told {
-                        self.failure_told = true;
-                        self.toasts.add(
-                            ctx,
-                            ToastKind::Error,
-                            format!(
-                                "Bricks could not be read (tried again every {RETRY_AFTER:.0} s): {e}"
-                            ),
-                            8.0,
-                        );
-                    }
-                }
-            }
+        self.uploads = self.stage.receive();
+        self.uploads_total += u64::from(self.uploads);
+        if let Some(why) = self.stage.worker_failed()
+            && !self.worker_failure_told
+        {
+            self.worker_failure_told = true;
+            let text = format!("The panels can no longer be drawn: {why}");
+            self.toasts.add(ctx, ToastKind::Error, text, 8.0);
+        }
+        let failed = self.stage.failed();
+        if failed.is_empty() {
+            self.failure_told = false;
+        } else if !self.failure_told {
+            self.failure_told = true;
+            let (_, _, why) = &failed[0];
+            self.toasts.add(
+                ctx,
+                ToastKind::Error,
+                format!("Bricks could not be read: {why}"),
+                8.0,
+            );
         }
     }
 
     /// Ask for the bricks the views need, coarse first, the newest list replacing the last;
-    /// bricks that failed less than [`RETRY_AFTER`] seconds ago wait.
+    /// while playing, the same bricks of the times ahead as far as the atlas holds them.
     fn request(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-        self.failed.retain(|_, t| now - *t < RETRY_AFTER);
-        if let Some(first) = self.failed.values().copied().reduce(f64::min) {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                (first + RETRY_AFTER - now).max(0.0),
-            ));
+        if let Some(due) = self.stage.next_due() {
+            ctx.request_repaint_after(due);
         }
-        let mut keys: Vec<BrickKey> = Vec::new();
-        for i in 0..self.views.len() {
-            let view = &self.views[i];
-            if !view.rect.is_positive() {
-                continue;
+        // the bricks that failed for good are not wished for (until asked to read them again)
+        let failed: std::collections::HashSet<(VolumeId, BrickKey)> = self
+            .stage
+            .failed()
+            .into_iter()
+            .map(|(v, k, _)| (v, k))
+            .collect();
+        // the times written so far, by volume: a later time is not asked for (the store is
+        // being written; its bricks come once they are)
+        let written: std::collections::HashMap<VolumeId, u32> = self
+            .vars
+            .iter()
+            .filter_map(|(name, &id)| Some((id, self.presenter.source(name)?.written())))
+            .collect();
+        let is_written =
+            |volume: VolumeId, key: BrickKey| written.get(&volume).is_none_or(|&w| key.time < w);
+        // a brick of a level its time does not hold (the store writes its finest levels at some
+        // times only) is the brick of the finest level holding it
+        let sources = self.volume_sources();
+        let held = |volume: VolumeId, key: BrickKey| held_in(&sources, volume, key);
+        // the panels' wishes of this frame, coarse first, without what the atlas holds
+        let mut keys: Vec<(VolumeId, BrickKey)> = Vec::new();
+        for (volume, key) in std::mem::take(&mut self.wanted) {
+            let key = held(volume, key);
+            if !keys.contains(&(volume, key))
+                && is_written(volume, key)
+                && !failed.contains(&(volume, key))
+                && !self.stage.is_resident(volume, key)
+            {
+                keys.push((volume, key));
             }
-            let size = view.texture.map_or((1, 1), |(_, size)| size);
-            let scene = self.scene(view);
-            let id = view.id;
-            for (volume, key) in self.renderer.volume_requests(&self.gpu, &scene, id, size) {
-                if volume == self.volume && !keys.contains(&key) && !self.failed.contains_key(&key)
-                {
-                    keys.push(key);
+        }
+        keys.sort_by_key(|(_, k)| std::cmp::Reverse(k.level));
+        self.requests = keys.len();
+        let mut requests: Vec<Request> = keys
+            .into_iter()
+            .map(|(volume, key)| Request {
+                key,
+                source: volume,
+                priority: Priority::Visible,
+            })
+            .collect();
+        if self.playback.playing {
+            // the bricks shown now, of the times ahead, of every variable shown
+            let volumes = self.shown_volumes();
+            let shown: Vec<(VolumeId, BrickKey)> = volumes
+                .iter()
+                .flat_map(|&v| {
+                    self.stage
+                        .resident_keys(v, self.time as u32)
+                        .into_iter()
+                        .map(move |k| (v, k))
+                })
+                .collect();
+            let slots = u64::from(self.stage.atlas_slots());
+            let free = slots.saturating_sub(shown.len() as u64);
+            let per_time = shown.len().max(1) as u64;
+            for (n, t) in self.playback.ahead(free, per_time).into_iter().enumerate() {
+                for &(volume, key) in &shown {
+                    let key = held(volume, BrickKey { time: t, ..key });
+                    if is_written(volume, key)
+                        && !self.stage.is_resident(volume, key)
+                        && !requests.iter().any(|r| r.source == volume && r.key == key)
+                    {
+                        requests.push(Request {
+                            key,
+                            source: volume,
+                            priority: Priority::Prefetch(n as u8),
+                        });
+                    }
                 }
             }
         }
-        keys.sort_by_key(|k| std::cmp::Reverse(k.level));
-        self.requests = keys.len();
-        self.loader.request(keys);
+        let written = written.into_iter().collect();
+        self.stage.request(requests, written);
     }
 
+    /// The times the atlas holds of the first variable shown, as the timeline marks them: all
+    /// of it (from the finest level the store holds at that time), and coarser only.
+    fn loaded_times(&self) -> (Vec<usize>, Vec<usize>) {
+        let (mut resident, mut coarse) = (Vec::new(), Vec::new());
+        let first = self.shown_volumes().first().copied().unwrap_or_default();
+        let source = self.volume_sources().remove(&first);
+        for (time, finest) in self.stage.resident_times(first) {
+            let held = source.as_ref().map_or(0, |s| s.finest_level(time));
+            if finest <= held {
+                resident.push(time as usize);
+            } else {
+                coarse.push(time as usize);
+            }
+        }
+        (resident, coarse)
+    }
+
+    /// The source of each volume.
+    fn volume_sources(&self) -> std::collections::HashMap<VolumeId, Arc<dyn BrickSource>> {
+        self.vars
+            .iter()
+            .filter_map(|(name, &id)| Some((id, self.presenter.source(name)?.clone())))
+            .collect()
+    }
+
+    /// The volumes of the variables the panels show.
+    fn shown_volumes(&self) -> Vec<VolumeId> {
+        let mut out: Vec<VolumeId> = self
+            .doc
+            .panels
+            .iter()
+            .filter_map(|p| self.vars.get(&p.variable).copied())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// A frame of playback: the next time once its bricks arrived (the bricks shown now, at
+    /// their levels).
     fn play(&mut self, ctx: &egui::Context) {
-        if !self.playing || self.times.len() < 2 {
-            self.play_clock = 0.0;
-            return;
+        let now = ctx.input(|i| i.time);
+        self.playback.count = self.times.len() as u32;
+        self.playback.time = self.time as u32;
+        let shown: Vec<(VolumeId, BrickKey)> = self
+            .shown_volumes()
+            .into_iter()
+            .flat_map(|v| {
+                self.stage
+                    .resident_keys(v, self.time as u32)
+                    .into_iter()
+                    .map(move |k| (v, k))
+            })
+            .collect();
+        let stage = &self.stage;
+        let sources = self.volume_sources();
+        // the bricks shown now, at the time `t`, of the level it holds
+        let ready = |t: u32| {
+            !shown.is_empty()
+                && shown.iter().all(|&(v, k)| {
+                    stage.is_resident(v, held_in(&sources, v, BrickKey { time: t, ..k }))
+                })
+        };
+        if let Step::Advance(t) = self.playback.tick(now, ready) {
+            self.time = t as usize;
         }
-        self.play_clock += f64::from(ctx.input(|i| i.stable_dt).min(0.1));
-        let period = 1.0 / (TIMES_PER_SECOND * f64::from(self.speed));
-        while self.play_clock >= period {
-            self.play_clock -= period;
-            self.time = (self.time + 1) % self.times.len();
-        }
+        self.play_note = self.playback.note();
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -543,6 +1869,14 @@ impl Studio {
             Command::new("play.toggle", "Time", "Play or pause").shortcut("Space"),
             Command::new("time.first", "Time", "First time"),
             Command::new("time.last", "Time", "Last time"),
+            Command::new("data.retry", "Data", "Read the bricks that failed again"),
+            Command::new("data.totals", "Data", "Read the totals again"),
+            Command::new(
+                "data.refresh",
+                "Data",
+                "Read the store again (its times written)",
+            ),
+            Command::new("mode.cutaway", "Rendering", "Cutaway"),
             Command::new("mode.composite", "Rendering", "Volume rendering"),
             Command::new(
                 "mode.mip",
@@ -552,6 +1886,15 @@ impl Studio {
             Command::new("panel.left", "Window", "Show or hide the data panel").shortcut("Ctrl B"),
             Command::new("panel.right", "Window", "Show or hide the inspector").shortcut("Ctrl I"),
         ];
+        #[cfg(not(target_arch = "wasm32"))]
+        out.extend([
+            Command::new("file.export_picture", "File", "Export picture (PNG)"),
+            Command::new(
+                "file.export_movie",
+                "File",
+                "Export movie of every time (MP4)",
+            ),
+        ]);
         for map in Colormap::ALL {
             out.push(Command::new(
                 &format!("colormap.{}", map.label()),
@@ -566,6 +1909,9 @@ impl Studio {
                 &format!("Theme {}", kind.label()),
             ));
         }
+        if self.has_record() {
+            out.push(Command::new("data.about", "Data", crate::about::TITLE));
+        }
         if self.dataset.opener.is_some() {
             for f in &self.dataset.fields {
                 out.push(Command::new(
@@ -578,20 +1924,63 @@ impl Studio {
         out
     }
 
+    /// Play or pause at `now` (s): at the end with looping off, play shows the first time.
+    fn toggle_play(&mut self, now: f64) {
+        self.playback.time = self.time as u32;
+        self.playback.count = self.times.len() as u32;
+        self.playback.toggle(now);
+        self.time = self.playback.time as usize;
+    }
+
+    /// Show time `t` (chosen by the user): playback's beat starts again from it.
+    fn show_time(&mut self, t: usize, now: f64) {
+        self.time = t.min(self.times.len().saturating_sub(1));
+        self.playback.show(self.time as u32, now);
+    }
+
     fn run(&mut self, ctx: &egui::Context, id: &str) {
+        let now = ctx.input(|i| i.time);
         match id {
-            "view.reset" => self.views.iter_mut().for_each(ViewState::reset),
-            "play.toggle" => self.playing = !self.playing,
-            "time.first" => self.time = 0,
-            "time.last" => self.time = self.times.len().saturating_sub(1),
-            "mode.composite" => self.layer.mode = VolumeMode::Composite,
-            "mode.mip" => self.layer.mode = VolumeMode::Mip,
+            "view.reset" => {
+                self.views.iter_mut().for_each(ViewState::reset);
+                self.doc.shared.view2d = None;
+            }
+            "play.toggle" => self.toggle_play(now),
+            "time.first" => self.show_time(0, now),
+            "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
+            "data.retry" => self.stage.retry_failed(),
+            "data.totals" => self.totals.retry(),
+            "data.refresh" => self.refresh.ask(),
+            "data.about" => self.about_open = !self.about_open,
+            #[cfg(not(target_arch = "wasm32"))]
+            "file.export_picture" => self.export(ctx, false),
+            #[cfg(not(target_arch = "wasm32"))]
+            "file.export_movie" => self.export(ctx, true),
+            "mode.cutaway" => self.set_mode(Mode3d::Cutaway),
+            "mode.composite" => {
+                self.presenter.look.volume.mode = VolumeMode::Composite;
+                self.set_mode(Mode3d::Volume);
+            }
+            "mode.mip" => {
+                self.presenter.look.volume.mode = VolumeMode::Mip;
+                self.set_mode(Mode3d::Volume);
+            }
+            "panel.left" if self.narrow => {
+                self.narrow_left = !self.narrow_left;
+                self.narrow_right = false;
+            }
+            "panel.right" if self.narrow => {
+                self.narrow_right = !self.narrow_right;
+                self.narrow_left = false;
+            }
             "panel.left" => self.show_left = !self.show_left,
             "panel.right" => self.show_right = !self.show_right,
             _ => {
                 if let Some(name) = id.strip_prefix("colormap.") {
-                    if let Some(map) = Colormap::ALL.into_iter().find(|m| m.label() == name) {
-                        self.layer.colormap = map;
+                    if let Some(map) = Colormap::ALL.into_iter().find(|m| m.label() == name)
+                        && let Some(panel) = self.doc.panels.get_mut(self.selected)
+                    {
+                        panel.settings.colormap = map.into();
                     }
                 } else if let Some(name) = id.strip_prefix("theme.") {
                     if let Some(kind) = ThemeKind::ALL
@@ -633,6 +2022,37 @@ impl Studio {
         let p = t.palette;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some(server) = &self.back_label
+                && icon_button(
+                    ui,
+                    icons::ARROW_LEFT,
+                    &format!("Back to the server {server}"),
+                    None,
+                )
+                .clicked()
+            {
+                self.back_asked = true;
+            }
+            if self.narrow {
+                // a phone: the panels' buttons, the store's name, the search as an icon
+                for (icon, label, id) in [
+                    (icons::SIDEBAR, "Data", "panel.left"),
+                    (icons::SLIDERS_HORIZONTAL, "Inspector", "panel.right"),
+                ] {
+                    if icon_button(ui, icon, label, None).clicked() {
+                        self.run(ui.ctx(), id);
+                    }
+                }
+                ui.add(
+                    egui::Label::new(text(self.dataset.name.as_str(), weight::MEDIUM)).truncate(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, icons::MAGNIFYING_GLASS, "Search commands", None).clicked() {
+                        self.palette.open = true;
+                    }
+                });
+                return;
+            }
             ui.label(text("voxstrata", weight::SEMIBOLD).size(t.text.title));
             ui.label(RichText::new("studio").color(p.muted).size(t.text.title));
             ui.add_space(8.0);
@@ -716,13 +2136,14 @@ impl Studio {
         };
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            let fetching = self.loader.pending();
-            let (dot, state) = if let Some(field) = &self.opening {
+            let fetching = self.stage.pending();
+            let (dot, state) = if let Some(field) = self.opening.first() {
                 (p.warning, format!("opening {field}"))
+            } else if let Some(note) = &self.play_note {
+                (p.warning, note.clone())
             } else if fetching > 0 {
                 (p.warning, format!("fetching {fetching} bricks"))
-            } else if !self.failed.is_empty() {
-                let n = self.failed.len();
+            } else if let n @ 1.. = self.stage.failed().len() {
                 let bricks = if n == 1 { "brick" } else { "bricks" };
                 (p.error, format!("{n} {bricks} could not be read"))
             } else {
@@ -736,9 +2157,12 @@ impl Studio {
             });
             ui.label(mono(format!(
                 "atlas {} / {} bricks",
-                self.renderer.atlas_used(),
-                self.renderer.atlas_slots()
+                self.stage.atlas_used(),
+                self.stage.atlas_slots()
             )));
+            if self.narrow {
+                return;
+            }
             let g = &self.grid;
             ui.label(mono(format!(
                 "{} \u{00d7} {} \u{00d7} {} \u{00b7} {} levels \u{00b7} {} \u{00b5}m",
@@ -749,7 +2173,11 @@ impl Studio {
                 format_value(g.voxel_size)
             )));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(mono(self.adapter.clone()));
+                let adapter = self.stage.worker_adapter().unwrap_or(&self.adapter);
+                ui.label(mono(adapter.to_owned()));
+                if let Some(note) = &self.render_note {
+                    ui.label(mono(note.clone()));
+                }
                 if let Some(ms) = cpu_ms {
                     ui.label(mono(format!("{ms:.1} ms cpu")));
                 }
@@ -758,29 +2186,55 @@ impl Studio {
     }
 
     fn timeline(&mut self, ui: &mut Ui) {
-        let mut resident = Vec::new();
-        let mut coarse = Vec::new();
-        for (time, finest) in self.renderer.resident_times(self.volume) {
-            if finest == 0 {
-                resident.push(time as usize);
-            } else {
-                coarse.push(time as usize);
+        if self.presenter.slice_bar(&self.doc).is_some() {
+            let (lo, hi) = self.grid.bounds();
+            let bounds = [0, 1, 2].map(|a| [f64::from(lo[a]), f64::from(hi[a])]);
+            let any_3d = self
+                .doc
+                .panels
+                .iter()
+                .any(|p| p.settings.view == PanelView::ThreeD);
+            let mut mode = self.mode();
+            let shared = &mut self.doc.shared;
+            let three_d = any_3d.then_some(slice_bar::ThreeD {
+                mode: &mut mode,
+                clip: &mut shared.clip,
+                side: &mut shared.side,
+            });
+            slice_bar::show(ui, &mut shared.slice, bounds, three_d);
+            if mode != self.mode() {
+                self.set_mode(mode);
             }
+            ui.add_space(6.0);
         }
+        let (resident, coarse) = self.loaded_times();
         let (resident, coarse) = (ranges(resident), ranges(coarse));
         let unit = self.dataset.source.time_unit();
-        let (_, action) = Timeline {
+        let (_, action, [play, rail]) = Timeline {
             times: &self.times,
             current: &mut self.time,
-            playing: &mut self.playing,
-            speed: &mut self.speed,
+            playing: &mut self.playback.playing,
+            held: &mut self.playback.hold,
+            speed: &mut self.playback.speed,
             resident: &resident,
             coarse: &coarse,
             unit: &unit,
         }
-        .show(ui);
-        if action == TimelineAction::PlayToggled {
-            self.play_clock = 0.0;
+        .show_with_rail(ui);
+        self.marks = Marks {
+            zoom: ui.ctx().zoom_factor(),
+            play,
+            rail,
+        };
+        let now = ui.ctx().input(|i| i.time);
+        match action {
+            TimelineAction::PlayToggled => {
+                // the widget flipped it; the play command does it as the viewer does
+                self.playback.playing = !self.playback.playing;
+                self.toggle_play(now);
+            }
+            TimelineAction::Seek | TimelineAction::Speed => self.show_time(self.time, now),
+            TimelineAction::None => {}
         }
     }
 
@@ -796,10 +2250,22 @@ impl Studio {
                     .icon(icons::DATABASE)
                     .mono_tag(&self.dataset.contract)
                     .show(ui);
-                let mid = color(self.layer.colormap.sample(0.6));
+                if self.has_record() {
+                    let about = ListRow::new(crate::about::TITLE)
+                        .indent(1)
+                        .icon(icons::INFO)
+                        .show(ui);
+                    about.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, crate::about::TITLE)
+                    });
+                    if about.clicked() {
+                        self.about_open = true;
+                    }
+                }
+                let mid = color(self.colormap(self.selected).sample(0.6));
                 let fields = self.dataset.fields.clone();
                 for f in &fields {
-                    let shown = f.name == self.dataset.field;
+                    let shown = self.doc.panels.iter().any(|p| p.variable == f.name);
                     let mut row = ListRow::new(&f.name)
                         .indent(1)
                         .tag(&f.units)
@@ -815,7 +2281,13 @@ impl Studio {
                 }
                 ui.add_space(8.0);
                 section(ui, "Layers");
-                let volume_label = format!("{} \u{00b7} volume", self.dataset.field);
+                let volume_label = format!(
+                    "{} \u{00b7} volume",
+                    self.doc
+                        .panels
+                        .get(self.selected)
+                        .map_or("", |p| p.variable.as_str())
+                );
                 let row = ListRow::new(&volume_label)
                     .icon(if self.volume_visible {
                         icons::EYE
@@ -874,48 +2346,88 @@ impl Studio {
     fn inspector(&mut self, ui: &mut Ui) {
         let t = theme(ui.ctx());
         let p = t.palette;
+        let i = self.selected.min(self.doc.panels.len().saturating_sub(1));
+        let variable = self
+            .doc
+            .panels
+            .get(i)
+            .map_or_else(String::new, |p| p.variable.clone());
         ui.horizontal(|ui| {
-            ui.label(text(self.dataset.field.as_str(), weight::SEMIBOLD).size(t.text.title));
-            ui.label(RichText::new("volume").color(p.muted).size(t.text.title));
+            ui.label(text(variable.as_str(), weight::SEMIBOLD).size(t.text.title));
+            let what = if self.doc.panels.len() > 1 {
+                format!("panel {}", i + 1)
+            } else {
+                "volume".to_owned()
+            };
+            ui.label(RichText::new(what).color(p.muted).size(t.text.title));
         });
-        ui.add_space(6.0);
-        let mut mode = match self.layer.mode {
-            VolumeMode::Composite => 0,
-            VolumeMode::Mip => 1,
-        };
-        if segmented(ui, &mut mode, &["Volume", "MIP"], None).changed() {
-            self.layer.mode = [VolumeMode::Composite, VolumeMode::Mip][mode];
+        // what the variable is: its kind, its units, whether it changes over time
+        if let Some(info) = self.dataset.fields.iter().find(|f| f.name == variable) {
+            let line = image_line(info);
+            let response = ui.add(
+                egui::Label::new(RichText::new(&line).color(p.muted).size(t.text.small))
+                    .wrap()
+                    .sense(egui::Sense::hover()),
+            );
+            if !info.description.is_empty() {
+                response.on_hover_text(&info.description);
+            }
         }
-        ui.add_space(8.0);
+        ui.add_space(6.0);
+        // the volume's look, where a panel draws it
+        let volume_mode = self.mode() == Mode3d::Volume
+            && self
+                .doc
+                .panels
+                .iter()
+                .any(|p| p.settings.view == PanelView::ThreeD);
+        if volume_mode {
+            let mut mode = match self.presenter.look.volume.mode {
+                VolumeMode::Composite => 0,
+                VolumeMode::Mip => 1,
+            };
+            if segmented(ui, &mut mode, &["Volume", "MIP"], None).changed() {
+                self.presenter.look.volume.mode = [VolumeMode::Composite, VolumeMode::Mip][mode];
+                self.set_mode(Mode3d::Volume);
+            }
+            ui.add_space(8.0);
+        }
         section(ui, "Colour");
+        let mut colormap = self.colormap(i);
         field(ui, "Map", |ui| {
             egui::ComboBox::from_id_salt("colormap")
-                .selected_text(self.layer.colormap.label())
+                .selected_text(colormap.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for map in Colormap::ALL {
-                        ui.selectable_value(&mut self.layer.colormap, map, map.label());
+                        ui.selectable_value(&mut colormap, map, map.label());
                     }
                 })
                 .response
                 .widget_info(|| {
                     let mut info =
                         egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Colour map");
-                    info.current_text_value = Some(self.layer.colormap.label().to_owned());
+                    info.current_text_value = Some(colormap.label().to_owned());
                     info
                 });
         });
-        let sample = self.sample();
+        if let Some(panel) = self.doc.panels.get_mut(i) {
+            panel.settings.colormap = colormap.into();
+        }
+        let sample = self.sample(i);
         field(ui, "", |ui| {
             voxstrata_ui::widgets::colormap_bar(ui, 10.0, &sample)
         });
-        let units = self.dataset.source.units();
-        let source_range = self.dataset.source.value_range();
+        let source = self.source_of(i);
+        let units = source.as_ref().map(|s| s.units()).unwrap_or_default();
+        let source_range = source.as_ref().map_or([0.0, 1.0], |s| s.value_range());
         let span = (source_range[1] - source_range[0]).abs().max(1e-6);
         field(ui, "Range", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = ((ui.available_width() - 40.0) / 2.0).max(40.0);
-            for (k, end) in self.layer.range.iter_mut().enumerate() {
+            let old = self.scale(i).ends();
+            let mut ends = old;
+            for (k, end) in ends.iter_mut().enumerate() {
                 ui.add_sized(
                     [w, t.sizes.control],
                     egui::DragValue::new(end)
@@ -930,6 +2442,15 @@ impl Studio {
                     )
                 });
             }
+            if ends != old
+                && let Some(panel) = self.doc.panels.get_mut(i)
+            {
+                // a value entered fixes the range
+                panel.settings.range = voxstrata_doc::RangeMode::Fixed {
+                    lo: f64::from(ends[0]),
+                    hi: f64::from(ends[1]),
+                };
+            }
             if icon_button(
                 ui,
                 icons::ARROW_COUNTER_CLOCKWISE,
@@ -937,8 +2458,9 @@ impl Studio {
                 None,
             )
             .clicked()
+                && let Some(panel) = self.doc.panels.get_mut(i)
             {
-                self.layer.range = source_range;
+                panel.settings.range = voxstrata_doc::RangeMode::AllTimes;
             }
         });
         if !units.is_empty() {
@@ -947,38 +2469,97 @@ impl Studio {
             });
         }
         ui.add_space(8.0);
-        section(ui, "Opacity");
-        field(ui, "From", |ui| {
-            ValueSlider::new("Opacity from", &mut self.layer.opacity[0], 0.0..=0.99)
+        if volume_mode {
+            section(ui, "Opacity");
+            field(ui, "From", |ui| {
+                ValueSlider::new(
+                    "Opacity from",
+                    &mut self.presenter.look.volume.opacity[0],
+                    0.0..=0.99,
+                )
                 .decimals(2)
                 .show(ui)
-        });
-        self.layer.opacity[1] = self.layer.opacity[1].max(self.layer.opacity[0] + 0.01);
-        field(ui, "Full at", |ui| {
-            ValueSlider::new("Opacity full at", &mut self.layer.opacity[1], 0.01..=1.0)
+            });
+            self.presenter.look.volume.opacity[1] = self.presenter.look.volume.opacity[1]
+                .max(self.presenter.look.volume.opacity[0] + 0.01);
+            field(ui, "Full at", |ui| {
+                ValueSlider::new(
+                    "Opacity full at",
+                    &mut self.presenter.look.volume.opacity[1],
+                    0.01..=1.0,
+                )
                 .decimals(2)
                 .show(ui)
-        });
-        self.layer.opacity[0] = self.layer.opacity[0].min(self.layer.opacity[1] - 0.01);
-        field(ui, "Density", |ui| {
-            ValueSlider::new("Density", &mut self.layer.density, 0.001..=1.0)
+            });
+            self.presenter.look.volume.opacity[0] = self.presenter.look.volume.opacity[0]
+                .min(self.presenter.look.volume.opacity[1] - 0.01);
+            field(ui, "Density", |ui| {
+                ValueSlider::new(
+                    "Density",
+                    &mut self.presenter.look.volume.density,
+                    0.001..=1.0,
+                )
                 .logarithmic(true)
                 .decimals(3)
                 .show(ui)
-        });
-        ui.add_space(8.0);
-        section(ui, "Quality");
-        field(ui, "Step", |ui| {
-            ValueSlider::new("Step", &mut self.layer.step, 0.25..=2.0)
-                .unit("vx")
+            });
+            ui.add_space(8.0);
+            section(ui, "Quality");
+            field(ui, "Step", |ui| {
+                ValueSlider::new("Step", &mut self.presenter.look.volume.step, 0.25..=2.0)
+                    .unit("vx")
+                    .decimals(2)
+                    .show(ui)
+            });
+            field(ui, "Moving", |ui| {
+                segmented(ui, &mut self.motion_quality, &["Adaptive", "Full"], None)
+            })
+            .on_hover_text(
+                "The volume's resolution while the camera moves: as fine as the frame budget allows, \
+                 or full",
+            );
+            ui.add_space(8.0);
+        }
+        if self.mode() == Mode3d::Iso
+            && self
+                .doc
+                .panels
+                .iter()
+                .any(|p| p.settings.view == PanelView::ThreeD)
+        {
+            section(ui, "Iso-surfaces");
+            field(ui, "Tissue", |ui| {
+                ValueSlider::new(
+                    "Tissue opacity",
+                    &mut self.doc.shared.tissue_opacity,
+                    0.0..=1.0,
+                )
                 .decimals(2)
                 .show(ui)
-        });
-        field(ui, "Moving", |ui| {
-            segmented(ui, &mut self.motion_quality, &["Half", "Full"], None)
-        })
-        .on_hover_text("The resolution while the camera moves");
-        ui.add_space(8.0);
+            })
+            .on_hover_text("The opacity of the boundary over the iso-surfaces");
+            ui.add_space(8.0);
+        }
+        if let Some(trees) = self.presenter.vessels().map(|v| v.trees.clone())
+            && self
+                .doc
+                .panels
+                .get(i)
+                .is_some_and(|p| p.settings.view == PanelView::ThreeD)
+            && self.grid.dims[2] > 1
+        {
+            crate::vessels::show(ui, &mut self.doc.shared, &trees);
+            crate::vessels::panel(ui, &mut self.doc.panels[i].settings);
+            ui.add_space(8.0);
+        }
+        if i < self.doc.panels.len() {
+            let caps = self.presenter.caps(&self.doc, i);
+            let n = (self.doc.panels.len() > 1).then_some(i + 1);
+            let images = self.presenter.flow_images().clone();
+            if crate::flow_ui::show(ui, &mut self.doc.panels[i].settings, &images, &caps, n) {
+                ui.add_space(8.0);
+            }
+        }
         section(ui, "Display");
         field(ui, "Bounds", |ui| {
             switch(ui, &mut self.bounds_visible, "Show bounds")
@@ -990,104 +2571,484 @@ impl Studio {
 
     // --- views ------------------------------------------------------------------------------
 
+    /// Forget the textures egui shows of the panels (the panels changed places).
+    fn reset_textures(&mut self) {
+        for view in &mut self.views {
+            if let Some((id, _)) = view.texture.take() {
+                self.egui_renderer.write().free_texture(&id);
+            }
+        }
+    }
+
+    /// The chips of the variables over the panels, laid out by their number.
+    fn views_ui(&mut self, ui: &mut Ui) {
+        let images = self.dataset.fields.clone();
+        let store_3d = self.grid.dims[2] > 1;
+        let action = ui
+            .horizontal(|ui| {
+                let action = crate::chips::show(ui, &mut self.doc, &images);
+                if store_3d {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        for (icon, label, kind) in [
+                            (icons::CUBE, "Show all panels in 3D", PanelView::ThreeD),
+                            (icons::SQUARE, "Show all panels in 2D", PanelView::TwoD),
+                        ] {
+                            if icon_button(ui, icon, label, None).clicked() {
+                                for panel in &mut self.doc.panels {
+                                    panel.settings.view = kind;
+                                }
+                            }
+                        }
+                    });
+                }
+                action
+            })
+            .inner;
+        match action {
+            crate::chips::ChipAction::Added(i) => {
+                self.reset_textures();
+                let (lo, hi) = self.grid.bounds();
+                let mut view = ViewState::new(lo, hi);
+                if let Some(first) = self.views.first() {
+                    view.follow(first);
+                }
+                self.views.insert(i.min(self.views.len()), view);
+                self.selected = i;
+            }
+            crate::chips::ChipAction::Removed(i) => {
+                self.reset_textures();
+                if i < self.views.len() && self.views.len() > 1 {
+                    self.views.remove(i);
+                }
+                self.notes.clear();
+            }
+            crate::chips::ChipAction::Switched(_) | crate::chips::ChipAction::None => {}
+        }
+        self.fit_views();
+        ui.add_space(4.0);
+        let area = ui.available_rect_before_wrap();
+        let rects = crate::panels::layout(self.doc.panels.len(), area.width());
+        for (i, r) in rects.iter().enumerate() {
+            let rect = egui::Rect::from_min_max(
+                area.min + r.min.to_vec2() * area.size(),
+                area.min + r.max.to_vec2() * area.size(),
+            );
+            // a gap between panels, none at the area's border
+            let gap = 3.0;
+            let rect = egui::Rect::from_min_max(
+                rect.min
+                    + vec2(
+                        if r.min.x > 0.0 { gap } else { 0.0 },
+                        if r.min.y > 0.0 { gap } else { 0.0 },
+                    ),
+                rect.max
+                    - vec2(
+                        if r.max.x < 1.0 { gap } else { 0.0 },
+                        if r.max.y < 1.0 { gap } else { 0.0 },
+                    ),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .id_salt(("panel", i))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            self.view_ui(&mut child, i);
+            if self.doc.panels.len() > 1 && i == self.selected {
+                // the panel the inspector shows
+                let p = theme(ui.ctx()).palette;
+                ui.painter().rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(1.5, p.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        self.place_canvases(ui.ctx());
+        if let Some(why) = self.refresh.failed().map(str::to_owned) {
+            self.refresh_failed_ui(ui, area, &why);
+        }
+        ui.advance_cursor_after_rect(area);
+    }
+
+    /// Why the store could not be read again, over the top of the views, with Retry.
+    fn refresh_failed_ui(&mut self, ui: &Ui, area: egui::Rect, why: &str) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        egui::Area::new(egui::Id::unique("refresh-failed"))
+            .pivot(egui::Align2::CENTER_TOP)
+            // below the panels' own bars
+            .fixed_pos(area.center_top() + vec2(0.0, 48.0))
+            .constrain_to(area.shrink(8.0))
+            .show(ui.ctx(), |ui| {
+                Frame::new()
+                    .fill(p.overlay)
+                    .stroke(Stroke::new(1.0, p.error))
+                    .corner_radius(t.radii.popover)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width((area.width() - 48.0).max(200.0));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icons::WARNING).color(p.error).size(16.0));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{}: {why}", crate::refresh::FAILED))
+                                        .color(p.overlay_text),
+                                )
+                                .wrap(),
+                            );
+                            if ui.button("Retry").clicked() {
+                                self.refresh.ask();
+                            }
+                        });
+                    });
+            });
+    }
+
+    /// Read the store again when due; at more times written, drop what the views hold of them
+    /// and follow them from the last time.
+    fn follow_store(&mut self, ctx: &egui::Context) {
+        let Some((before, after)) = self.refresh.poll(ctx, self.dataset.store.as_ref()) else {
+            return;
+        };
+        for &id in self.vars.values() {
+            for t in before..after {
+                self.stage.forget_time(id, t);
+            }
+        }
+        // a variable whose values grew beyond what its half floats hold is normalised again,
+        // and its bricks read again
+        let vars: Vec<(String, VolumeId)> =
+            self.vars.iter().map(|(n, &id)| (n.clone(), id)).collect();
+        for (name, id) in vars {
+            let Some(source) = self.presenter.source(&name).cloned() else {
+                continue;
+            };
+            let holds = self
+                .normalised
+                .get(&id)
+                .is_none_or(|g| g.holds_values(source.value_range()));
+            if holds {
+                continue;
+            }
+            let spec = self.spec_of(&name);
+            if let Err(e) = self.add_volume(id, source.clone(), spec) {
+                eprintln!("{name}: {e}");
+                continue;
+            }
+            for t in 0..source.times() {
+                self.stage.forget_time(id, t);
+            }
+        }
+        // a view at the last time written follows the run
+        if !self.playback.playing && self.time + 1 >= before as usize && after > 0 {
+            let now = ctx.input(|i| i.time);
+            self.show_time(after as usize - 1, now);
+        }
+        self.stage.retry_failed();
+    }
+
     fn view_ui(&mut self, ui: &mut Ui, index: usize) {
         let t = theme(ui.ctx());
         let p = t.palette;
-        let (rect, response) = allocate(ui);
+        let Some(panel) = self.doc.panels.get(index) else {
+            return;
+        };
+        let variable = panel.variable.clone();
+        let three_d = panel.settings.view == PanelView::ThreeD && self.grid.dims[2] > 1;
+        let panel_mode = panel.settings.mode;
+        let (rect, response) = panel2d::allocate(ui, &format!("Panel {}: {variable}", index + 1));
         let size = pixels(ui, rect);
+        let port = ViewPort {
+            panel: index,
+            size: [size.0, size.1],
+            scale: ui.pixels_per_point(),
+        };
         {
             let view = &mut self.views[index];
             if view.needs_fit() && rect.is_positive() {
                 view.fit(rect.aspect_ratio());
             }
             view.rect = rect;
-            view.interact(ui, &response);
         }
-        let scene = self.scene(&self.views[index]);
-        let rendered = self
-            .renderer
-            .render_view(&self.gpu, &scene, self.views[index].id, size);
-        let view = &mut self.views[index];
-        // the target's texture changes only with its size
-        let texture = match view.texture {
-            Some((id, registered)) => {
-                if registered != size {
-                    self.egui_renderer
-                        .write()
-                        .update_egui_texture_from_wgpu_texture(
-                            &self.gpu.device,
-                            &rendered.texture,
-                            wgpu::FilterMode::Linear,
-                            id,
-                        );
+        let mut points_per_um = None;
+        if response.clicked() || response.drag_started() {
+            self.selected = index;
+        }
+        if three_d {
+            let view = &mut self.views[index];
+            view.interact(ui, &response);
+            points_per_um = Some(view.points_per_unit(rect.height()));
+            // the 3D panels share one camera, which the document keeps
+            if view.moving || view.spinning() || response.double_clicked() {
+                let (head, tail) = self.views.split_at_mut(index);
+                let (this, rest) = tail.split_first_mut().expect("the panel's view");
+                for other in head.iter_mut().chain(rest.iter_mut()) {
+                    other.follow(this);
                 }
-                id
             }
-            None => self.egui_renderer.write().register_native_texture(
-                &self.gpu.device,
-                &rendered.texture,
-                wgpu::FilterMode::Linear,
-            ),
+            self.doc.shared.camera = Some(self.views[index].state());
+        } else if let Some(fitted) = self.presenter.view2d(&self.doc, &port) {
+            panel2d::interact(ui, &response, &mut self.doc.shared, fitted);
+            let framing = self.presenter.view2d(&self.doc, &port).unwrap_or(fitted);
+            points_per_um = Some((1.0 / framing.um_per_point) as f32);
+        }
+        // the document's time and the panel's picture
+        self.doc.shared.time = self.times.get(self.time).copied();
+        self.presenter.look.background = linear(self.view_bg);
+        self.presenter.look.bounds = self
+            .bounds_visible
+            .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
+        let (mut scene, requests, notes) = self.presenter.frame(&self.doc, &[port]);
+        if scene
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, LayerKind::Tubes(_)))
+        {
+            self.tubes_drawn += 1;
+        }
+        for layer in &scene.layers {
+            match &layer.kind {
+                LayerKind::Lines(l) => self.flow_drawn[0] += l.segments.len(),
+                LayerKind::Glyphs(g) => self.flow_drawn[1] += g.arrows.len(),
+                _ => {}
+            }
+        }
+        let id = Presenter::view_id(index);
+        if !scene.views.iter().any(|v| v.id == id) {
+            // the variable is not open (yet)
+            ui.painter().rect_filled(rect, 0.0, self.view_bg);
+            let what = if self.unopened.contains(&variable) {
+                format!("{variable} could not be opened.")
+            } else {
+                format!("Opening {variable}\u{2026}")
+            };
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                what,
+                egui::FontId::proportional(t.text.body),
+                p.muted,
+            );
+            return;
+        }
+        if three_d {
+            // the orbit's camera: the view keeps its inertia
+            let view = &self.views[index];
+            for v in &mut scene.views {
+                v.camera = view.camera();
+                // moving at the scale whose frames meet the target; at rest at full resolution
+                v.volume_scale = if (view.moving || view.spinning()) && self.motion_quality == 0 {
+                    self.motion_scale.scale()
+                } else {
+                    1.0
+                };
+            }
+        }
+        for layer in &mut scene.layers {
+            if matches!(layer.kind, LayerKind::Volume(_) | LayerKind::Cutaway(_)) {
+                layer.visible = self.volume_visible;
+            }
+        }
+        self.wanted
+            .extend(requests.into_iter().map(|r| (r.source, r.key)));
+        self.notes.retain(|n| n.panel != index);
+        self.notes.extend(notes);
+        let drawn = self
+            .stage
+            .draw(index as u64, scene.clone(), id, size, three_d);
+        self.wanted.extend(drawn.requests);
+        match drawn.texture {
+            Some(rendered) => {
+                let view = &mut self.views[index];
+                // the target's texture changes only with its size
+                let texture = match view.texture {
+                    Some((id, registered)) => {
+                        if registered != size {
+                            self.egui_renderer
+                                .write()
+                                .update_egui_texture_from_wgpu_texture(
+                                    &self.gpu.device,
+                                    &rendered,
+                                    wgpu::FilterMode::Linear,
+                                    id,
+                                );
+                        }
+                        id
+                    }
+                    None => self.egui_renderer.write().register_native_texture(
+                        &self.gpu.device,
+                        &rendered,
+                        wgpu::FilterMode::Linear,
+                    ),
+                };
+                view.texture = Some((texture, size));
+                egui::Image::new((texture, rect.size()))
+                    .uv(full_uv())
+                    .corner_radius(t.radii.control)
+                    .paint_at(ui, rect);
+            }
+            None => self.show_canvas(ui, index, rect),
+        }
+        // the probe and the pinned points
+        let aim = match (three_d, panel_mode) {
+            (false, _) => Aim::Plane,
+            (true, Mode3d::Iso) => Aim::Surfaces,
+            (true, _) => Aim::Solid,
         };
-        view.texture = Some((texture, size));
-        egui::Image::new((texture, rect.size()))
-            .uv(full_uv())
-            .corner_radius(t.radii.control)
-            .paint_at(ui, rect);
+        let among = (aim == Aim::Surfaces).then(|| {
+            scene
+                .layers
+                .iter()
+                .filter(|l| matches!(l.kind, LayerKind::Mesh(_)))
+                .map(|l| l.id)
+                .collect::<Vec<_>>()
+        });
+        let plane = if three_d {
+            None
+        } else {
+            self.presenter
+                .slice_bar(&self.doc)
+                .map(|bar| (bar.axis.index(), bar.position))
+        };
+        let markers = scene
+            .views
+            .iter()
+            .find(|v| v.id == id)
+            .map(|v| self.draw_markers(ui, index, rect, &v.camera, plane))
+            .unwrap_or_default();
+        self.point_input(ui, index, &response, aim, among, drawn.redrawn, &markers);
+        let focused = response.has_focus();
         ui.painter().rect_stroke(
             rect,
             t.radii.control,
-            Stroke::new(1.0, p.line),
+            Stroke::new(1.0, if focused { p.accent } else { p.line }),
             egui::StrokeKind::Inside,
         );
-        let kind = view.kind;
-        let id = ui.scope_id().with(("view", index));
-        let mode = match self.layer.mode {
-            VolumeMode::Composite => "volume",
-            VolumeMode::Mip => "MIP",
-        };
-        overlay(ui, rect, Corner::TopLeft, id.with("tl"), |ui| {
-            ui.label(text(self.dataset.field.as_str(), weight::SEMIBOLD));
-            ui.label(RichText::new(format!("{mode} \u{00b7} {}", kind.label())).weak());
-        });
-        overlay(ui, rect, Corner::TopRight, id.with("tr"), |ui| {
-            if icon_button(
-                ui,
-                icons::ARROW_COUNTER_CLOCKWISE,
-                "Reset camera",
-                Some("double-click"),
-            )
-            .clicked()
-            {
-                self.views[index].reset();
+        let oid = ui.scope_id().with(("view", index));
+        let what = if three_d {
+            let mode = match (panel_mode, self.presenter.look.volume.mode) {
+                (Mode3d::Cutaway, _) => "cutaway",
+                (Mode3d::Iso, _) => "iso",
+                (Mode3d::Volume, VolumeMode::Composite) => "volume",
+                (Mode3d::Volume, VolumeMode::Mip) => "MIP",
+            };
+            format!("{mode} \u{00b7} 3D")
+        } else {
+            match self.presenter.slice_bar(&self.doc) {
+                Some(bar) => format!(
+                    "{} = {} \u{00b5}m",
+                    ["x", "y", "z"][bar.axis.index()],
+                    format_value(bar.position as f32)
+                ),
+                None => "2D".to_owned(),
             }
+        };
+        let notes: Vec<String> = self
+            .notes
+            .iter()
+            .filter(|n| n.panel == index)
+            .map(|n| n.text.clone())
+            .collect();
+        // a narrow panel leaves 2D and 3D to the settings and the buttons over the panels, and
+        // the plane to the slice bar
+        let roomy = rect.width() >= 300.0;
+        overlay(ui, rect, Corner::TopLeft, oid.with("tl"), |ui| {
+            ui.label(text(variable.as_str(), weight::SEMIBOLD));
+            if roomy {
+                ui.label(RichText::new(what).weak());
+            }
+            for note in &notes {
+                ui.label(RichText::new(note).color(p.warning).size(t.text.small));
+            }
+        });
+        let store_3d = self.grid.dims[2] > 1;
+        overlay(ui, rect, Corner::TopRight, oid.with("tr"), |ui| {
+            ui.horizontal(|ui| {
+                if store_3d && roomy {
+                    let mut kind = usize::from(three_d);
+                    if segmented(ui, &mut kind, &["2D", "3D"], Some(84.0)).changed() {
+                        self.doc.panels[index].settings.view =
+                            [PanelView::TwoD, PanelView::ThreeD][kind];
+                    }
+                }
+                if icon_button(
+                    ui,
+                    icons::ARROW_COUNTER_CLOCKWISE,
+                    if three_d {
+                        "Reset camera"
+                    } else {
+                        "Fit the slice"
+                    },
+                    Some(if three_d { "double-click" } else { "Home" }),
+                )
+                .clicked()
+                {
+                    if three_d {
+                        self.views.iter_mut().for_each(ViewState::reset);
+                    } else {
+                        self.doc.shared.view2d = None;
+                    }
+                }
+                if self.doc.panels.len() > 1 {
+                    let gear = icon_button(
+                        ui,
+                        icons::GEAR_SIX,
+                        &format!("Settings of panel {}", index + 1),
+                        None,
+                    );
+                    let caps = self.presenter.caps(&self.doc, index);
+                    crate::settings_popover::show(ui, &gear, index, &mut self.doc, &caps);
+                }
+            });
         });
         if let Some(&now) = self.times.get(self.time) {
             let unit = self.dataset.source.time_unit();
-            overlay(ui, rect, Corner::BottomLeft, id.with("bl"), |ui| {
-                ui.label(RichText::new("t").weak());
-                ui.label(RichText::new(format_value(now as f32)).monospace().strong());
-                if !unit.is_empty() {
-                    ui.label(RichText::new(unit).weak());
-                }
+            overlay(ui, rect, Corner::BottomLeft, oid.with("bl"), |ui| {
+                ui.vertical(|ui| {
+                    self.probe_readout(ui, index);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("t").weak());
+                        ui.label(RichText::new(format_value(now as f32)).monospace().strong());
+                        if !unit.is_empty() {
+                            ui.label(RichText::new(unit).weak());
+                        }
+                    });
+                });
             });
         }
-        if kind == ViewKind::Orbit && rect.width() > 360.0 {
-            let sample = self.sample();
-            let label = self.label();
-            overlay(ui, rect, Corner::BottomRight, id.with("br"), |ui| {
-                Colorbar {
-                    sample: &sample,
-                    range: self.layer.range,
-                    label: &label,
-                    width: 150.0,
+        if rect.width() > 360.0 {
+            let sample = self.sample(index);
+            let label = self.label(index);
+            let range = self.scale(index).ends();
+            let iso_mode = three_d && panel_mode == Mode3d::Iso;
+            let flow = self.presenter.flow_legend(index);
+            overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
+                if iso_mode {
+                    self.iso_fields(ui, index, oid.with("iso"));
                 }
-                .show(ui);
+                // the flow's legend above the field's colour bar
+                ui.vertical(|ui| {
+                    if let Some(legend) = &flow {
+                        crate::flow_ui::legend(ui, legend);
+                    }
+                    Colorbar {
+                        sample: &sample,
+                        range,
+                        label: &label,
+                        width: 150.0,
+                    }
+                    .show(ui);
+                });
             });
         }
         // a scale bar of about a sixth of the view's width
-        let ppu = self.views[index].points_per_unit(rect.height());
-        if ppu.is_finite() && ppu > 0.0 && rect.width() > 200.0 {
+        if let Some(ppu) = points_per_um
+            && ppu.is_finite()
+            && ppu > 0.0
+            && rect.width() > 200.0
+        {
             let length = nice_length(rect.width() / 6.0 / ppu);
             let bar = length * ppu;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
@@ -1098,6 +3059,52 @@ impl Studio {
             ));
             scale_bar(&mut child, bar, &format_length(length));
         }
+    }
+
+    /// Panel `index`'s picture is its canvas under the window (drawn by the render worker):
+    /// egui leaves the panel's `rect` clear and says where the canvas goes. Its corners take the
+    /// colour around the panel, as the picture's do on the window's own thread.
+    fn show_canvas(&mut self, ui: &mut Ui, index: usize, rect: egui::Rect) {
+        let t = theme(ui.ctx());
+        let radius = f32::from(t.radii.control);
+        ui.painter().add(egui::Shape::Clear(rect));
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .rect_stroke(
+                rect,
+                t.radii.control,
+                Stroke::new(radius, t.palette.bg),
+                egui::StrokeKind::Outside,
+            );
+        self.canvases
+            .push((index, rect.intersect(ui.clip_rect()), rect));
+    }
+
+    /// The panels' canvases of this frame, in a layer behind the window's: the panels' own
+    /// widgets, in front, keep the pointer over them (the canvases take none).
+    fn place_canvases(&mut self, ctx: &egui::Context) {
+        let canvases = std::mem::take(&mut self.canvases);
+        if canvases.is_empty() {
+            return;
+        }
+        let radius = f32::from(theme(ctx).radii.control);
+        let area = egui::Id::unique("studio-view-canvases");
+        let layer = egui::Area::new(area)
+            .order(egui::Order::Background)
+            .fixed_pos(egui::Pos2::ZERO)
+            .interactable(false)
+            .show(ctx, |ui| {
+                for &(index, clip, rect) in &canvases {
+                    let id = egui::Id::unique(("studio-view-canvas", index));
+                    ui.set_clip_rect(clip);
+                    egui::EmbeddedView::new(id).clear(false).show_in(ui, rect);
+                    self.stage.show_below(id, index as u64, radius);
+                }
+            })
+            .response
+            .layer_id;
+        // the window's own layer goes right after the canvases' (in front of them)
+        ctx.set_sublayer(layer, egui::LayerId::background());
     }
 
     fn performance_ui(&mut self, ui: &mut Ui) {
@@ -1121,6 +3128,9 @@ impl Studio {
                         .monospace()
                         .color(p.muted),
                 );
+            }
+            if ui.available_width() < 120.0 {
+                return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("60 fps").color(p.muted).size(t.text.small));
@@ -1179,21 +3189,27 @@ fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str) {
 
 struct Panes<'a> {
     s: &'a mut Studio,
+    /// The theme's colours (the tab bars').
+    p: voxstrata_ui::tokens::Palette,
 }
 
 impl Behavior<Pane> for Panes<'_> {
     fn pane_ui(&mut self, ui: &mut Ui, _tile_id: TileId, pane: &mut Pane) -> UiResponse {
         match *pane {
-            Pane::View(i) => self.s.view_ui(ui, i),
+            Pane::Views => self.s.views_ui(ui),
             Pane::Performance => self.s.performance_ui(ui),
+            Pane::Courses => self.s.courses_ui(ui),
+            Pane::Totals => self.s.totals_ui(ui),
         }
         UiResponse::None
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
         match *pane {
-            Pane::View(i) => self.s.views[i].kind.label().into(),
+            Pane::Views => "Views".into(),
             Pane::Performance => "Performance".into(),
+            Pane::Courses => "Time courses".into(),
+            Pane::Totals => "Totals over time".into(),
         }
     }
 
@@ -1208,6 +3224,64 @@ impl Behavior<Pane> for Panes<'_> {
         6.0
     }
 
+    fn tab_bar_height(&self, _style: &egui::Style) -> f32 {
+        28.0
+    }
+
+    fn tab_bar_color(&self, _visuals: &egui::Visuals) -> Color32 {
+        self.p.bg
+    }
+
+    fn tab_bg_color(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> Color32 {
+        if state.active {
+            self.p.panel
+        } else {
+            Color32::TRANSPARENT
+        }
+    }
+
+    fn tab_outline_stroke(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> Stroke {
+        if state.active {
+            Stroke::new(1.0, self.p.line)
+        } else {
+            Stroke::NONE
+        }
+    }
+
+    fn tab_bar_hline_stroke(&self, _visuals: &egui::Visuals) -> Stroke {
+        Stroke::new(1.0, self.p.line)
+    }
+
+    fn tab_text_color(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> Color32 {
+        if state.active {
+            self.p.text
+        } else {
+            self.p.muted
+        }
+    }
+
+    fn tab_title_spacing(&self, _visuals: &egui::Visuals) -> f32 {
+        12.0
+    }
+
     fn resize_stroke(&self, ui: &Ui, _resize_id: egui::Id, state: egui::HighlightState) -> Stroke {
         let p = theme(ui.ctx()).palette;
         match state {
@@ -1219,16 +3293,60 @@ impl Behavior<Pane> for Panes<'_> {
 }
 
 impl eframe::App for StudioApp {
+    /// The page's handle reaches the app (its `stats`).
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(&mut *self)
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        // the panels' canvases under the window go where egui put them
+        if let Some(s) = self.studio.as_mut() {
+            s.stage
+                .place(&output.platform_output.embedded_views, ctx.zoom_factor());
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let s = &mut self.s;
+        self.follow_server(&ctx);
+        if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
+            self.server_ui(ui);
+        } else {
+            self.store_ui(ui, frame);
+        }
+        if let Some(view) = &mut self.server {
+            view.dialogs(&ctx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.take_screenshot(&ctx);
+            self.run_bench(&ctx);
+        }
+    }
+}
+
+impl StudioApp {
+    /// The window of the store open.
+    fn store_ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let Some(s) = self.studio.as_mut() else {
+            return;
+        };
         let t = theme(&ctx);
         let p = t.palette;
         s.view_bg = p.view;
-        s.renderer.collect_feedback(&s.gpu, false);
+        if s.theme_due {
+            s.theme_due = false;
+            set_theme(&ctx, s.theme_kind);
+        }
+        s.tubes_drawn = 0;
+        s.flow_drawn = [0; 2];
         s.receive(&ctx);
+        s.follow_store(&ctx);
         s.play(&ctx);
         s.shortcuts(&ctx);
+        s.update_points(&ctx);
         if let Some(id) = s.palette.show(&ctx, &s.commands()) {
             s.run(&ctx, &id);
         }
@@ -1255,7 +3373,13 @@ impl eframe::App for StudioApp {
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| s.timeline(ui));
-        if s.show_left {
+        s.narrow = ui.ctx().content_rect().width() < NARROW;
+        let (left, right) = if s.narrow {
+            (s.narrow_left, s.narrow_right)
+        } else {
+            (s.show_left, s.show_right)
+        };
+        if left {
             Panel::left("data-panel")
                 .resizable(true)
                 .default_size(240.0)
@@ -1265,7 +3389,7 @@ impl eframe::App for StudioApp {
                     egui::ScrollArea::vertical().show(ui, |ui| s.data_panel(ui));
                 });
         }
-        if s.show_right {
+        if right {
             Panel::right("inspector")
                 .resizable(true)
                 .default_size(260.0)
@@ -1275,43 +3399,281 @@ impl eframe::App for StudioApp {
                     egui::ScrollArea::vertical().show(ui, |ui| s.inspector(ui));
                 });
         }
+        s.totals.poll(s.dataset.store.as_ref());
+        if s.has_totals() != self.tree_totals {
+            self.tree_totals = s.has_totals();
+            self.tree = layout(self.tree_totals);
+        }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(6))
             .show(ui, |ui| {
-                self.tree.ui(&mut Panes { s }, ui);
+                self.tree.ui(&mut Panes { s, p }, ui);
             });
-        let s = &mut self.s;
+        let Some(s) = self.studio.as_mut() else {
+            return;
+        };
+        s.update_iso(&ctx);
+        s.update_lumen();
+        for failed in s.flow.update(&mut s.presenter) {
+            s.toasts.add(&ctx, ToastKind::Error, failed, 6.0);
+        }
         s.request(&ctx);
+        s.stage.end_frame();
+        if s.about_open
+            && let Some(record) = s.dataset.store.as_ref().and_then(|st| st.provenance_json())
+        {
+            crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, &record);
+        }
         s.toasts.show(&ctx);
 
-        // frame intervals while the window repaints continuously (idle gaps are not frames)
+        // frame intervals while the window repaints continuously (idle gaps are not frames);
+        // with a render worker, the worker's frames
         let now = ctx.input(|i| i.time);
-        let dt = ctx.input(|i| i.unstable_dt) * 1000.0;
-        if s.busy {
-            s.stats.push_back((now, dt, s.uploads));
+        let moving = s.views.iter().any(|v| v.moving || v.spinning());
+        if s.stage.is_remote() {
+            let mut uploads = s.uploads;
+            for f in s.stage.take_frames() {
+                if f.interval_ms > 0.0 {
+                    s.stats
+                        .push_back((now, f.interval_ms, std::mem::take(&mut uploads)));
+                    if moving {
+                        s.motion_scale.next(f.interval_ms);
+                    }
+                }
+            }
+        } else {
+            let dt = ctx.input(|i| i.unstable_dt) * 1000.0;
+            if s.busy {
+                s.stats.push_back((now, dt, s.uploads));
+            }
+            if moving {
+                s.motion_scale.next(dt);
+            }
         }
         while s.stats.len() > STATS {
             s.stats.pop_front();
         }
         let busy = s.requests > 0
-            || s.loader.pending() > 0
-            || !s.renderer.settled()
-            || s.playing
+            || !s.stage.settled()
+            || s.playback.playing
+            || s.iso_jobs.busy()
+            || s.points.busy()
+            || s.lumen_reads.in_flight() > 0
+            || s.flow.busy()
+            || s.totals.busy()
+            || s.refresh.busy()
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();
         }
         s.busy = busy;
+        self.theme_kind = s.theme_kind;
+        if std::mem::take(&mut s.back_asked) {
+            self.showing_server = true;
+        }
+    }
+
+    /// The window of the server: its stores and runs.
+    fn server_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let t = theme(&ctx);
+        let p = t.palette;
+        Panel::top("title-bar")
+            .exact_size(40.0)
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(text("voxstrata", weight::SEMIBOLD).size(t.text.title));
+                    ui.label(RichText::new("studio").color(p.muted).size(t.text.title));
+                });
+            });
+        let back = self.studio.is_some();
+        let mut action = crate::server_view::ServerAction::None;
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg).inner_margin(24))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(view) = &mut self.server {
+                            action = view.ui(ui, back);
+                        }
+                    });
+            });
+        match action {
+            crate::server_view::ServerAction::None => {}
+            crate::server_view::ServerAction::Back => self.showing_server = false,
+            crate::server_view::ServerAction::Open { url, path } => {
+                self.start_open(&ctx, url, Some(path));
+            }
+            crate::server_view::ServerAction::Address(address) => {
+                self.open_address(&ctx, &address);
+            }
+        }
+        match &mut self.studio {
+            Some(s) => s.toasts.show(&ctx),
+            None => self.toasts.show(&ctx),
+        }
+    }
+
+    /// Take what came from the server, and the store opened from it.
+    fn follow_server(&mut self, ctx: &egui::Context) {
+        if let Some((path, opened)) = &self.opening {
+            match opened.try_recv() {
+                Ok(Ok(dataset)) => {
+                    let path = path.clone();
+                    self.opening = None;
+                    self.open_dataset(dataset, path);
+                }
+                Ok(Err(e)) => {
+                    self.opening = None;
+                    self.note(
+                        ctx,
+                        ToastKind::Error,
+                        format!("The store could not be opened: {e}"),
+                    );
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.opening = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            if self.opening.is_none()
+                && let Some(view) = &mut self.server
+            {
+                view.set_opening(None);
+            }
+        }
+        let Some(view) = &mut self.server else {
+            return;
+        };
+        view.poll(ctx);
+        let grown = view.take_grown();
+        let notes = view.take_notes();
+        if view.busy() {
+            ctx.request_repaint();
+        }
+        if let Some(s) = &mut self.studio
+            && grown.iter().any(|p| Some(p) == self.open_path.as_ref())
+        {
+            s.refresh.ask();
+        }
+        for (kind, text) in notes {
+            self.note(ctx, kind, text);
+        }
+    }
+
+    /// Say `text` in a message.
+    fn note(&mut self, ctx: &egui::Context, kind: ToastKind, text: String) {
+        match &mut self.studio {
+            Some(s) => s.toasts.add(ctx, kind, text, 6.0),
+            None => self.toasts.add(ctx, kind, text, 6.0),
+        }
+    }
+
+    /// Open the store at `url` (`path` on the server it came from) off the window's thread.
+    fn start_open(&mut self, ctx: &egui::Context, url: String, path: Option<String>) {
+        let token = self.server.as_ref().and_then(|v| v.token());
+        let (sender, opened) = mpsc::channel();
+        let wake = ctx.clone();
         #[cfg(not(target_arch = "wasm32"))]
-        self.take_screenshot(&ctx);
+        std::thread::spawn(move || {
+            let _ = sender.send(pollster::block_on(Dataset::open_url(&url, token, None)));
+            wake.request_repaint();
+        });
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(Dataset::open_url(&url, token, None).await);
+            wake.request_repaint();
+        });
+        if let Some(view) = &mut self.server {
+            view.set_opening(path.clone());
+        }
+        self.opening = Some((path, opened));
+    }
+
+    /// Open `address`: a store, or a server whose stores to list.
+    fn open_address(&mut self, ctx: &egui::Context, address: &str) {
+        let url = match voxstrata_compute::serve::Url::parse(address) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") => url,
+            _ => {
+                self.note(
+                    ctx,
+                    ToastKind::Error,
+                    format!("{address} is not the address of a server or a store (http://…)."),
+                );
+                return;
+            }
+        };
+        let token = crate::server_view::token_of(&url);
+        if crate::server_view::is_store_url(url.as_str()) {
+            let mut store = url.clone();
+            store.set_fragment(None);
+            if self.server.is_none() || token.is_some() {
+                // the token of a store given by its address is the one to read it with
+                let mut root = url.clone();
+                root.set_path("/");
+                root.set_fragment(None);
+                self.server = Some(crate::server_view::ServerView::new(ctx, root, token));
+            }
+            self.start_open(ctx, store.to_string(), None);
+        } else {
+            self.server = Some(crate::server_view::ServerView::new(ctx, url, token));
+            self.showing_server = true;
+        }
+    }
+
+    /// Show the store `dataset` opened (`path` on the server).
+    fn open_dataset(&mut self, dataset: Dataset, path: Option<String>) {
+        let theme_kind = self
+            .studio
+            .as_ref()
+            .map_or(self.theme_kind, |s| s.theme_kind);
+        // the last store's GPU memory goes before the next takes its own
+        self.studio = None;
+        let label = self.server.as_ref().map(|v| v.label().to_owned());
+        let mut studio = Studio::new(&self.base, dataset, theme_kind, label);
+        studio.refresh.set_every(self.refresh_every);
+        self.tree_totals = studio.has_totals();
+        self.tree = layout(self.tree_totals);
+        self.studio = Some(studio);
+        self.open_path = path;
+        self.showing_server = false;
     }
 }
 
-/// Seconds a brick that could not be read waits before it is asked for again.
-const RETRY_AFTER: f64 = 5.0;
+/// What an image is, in a line: its kind, its units and, for an image the same at every time,
+/// so (`property · Pa · the same at every time`).
+fn image_line(info: &voxstrata_data::ImageInfo) -> String {
+    use voxstrata_data::ImageKind;
+    let kind = match info.kind {
+        ImageKind::Field => "field",
+        ImageKind::CellState => "cell state",
+        ImageKind::Observation => "observation",
+        ImageKind::Property => "property",
+        ImageKind::Tags => "tags",
+        ImageKind::Domain => "domain",
+    };
+    let units = match info.units.as_str() {
+        "" | "1" => "no units".to_owned(),
+        u => voxstrata_doc::format::display_units(u),
+    };
+    let steady = matches!(
+        info.kind,
+        ImageKind::Property | ImageKind::Tags | ImageKind::Domain
+    );
+    if steady {
+        format!("{kind} \u{b7} {units} \u{b7} the same at every time")
+    } else {
+        format!("{kind} \u{b7} {units}")
+    }
+}
 
 /// The adapter in the status bar: its name and its API (a browser names no adapter).
-fn adapter_label(name: &str, backend: wgpu::Backend) -> String {
+pub(crate) fn adapter_label(name: &str, backend: wgpu::Backend) -> String {
     let api = match backend {
         wgpu::Backend::Vulkan => "Vulkan",
         wgpu::Backend::Metal => "Metal",
@@ -1327,9 +3689,63 @@ fn adapter_label(name: &str, backend: wgpu::Backend) -> String {
     }
 }
 
+/// The text of an iso level's field: 3 significant digits, or as many more as say it exactly
+/// (2.00, 0.900, 4.991), in fixed point.
+fn level_text(v: f32) -> String {
+    for digits in 3..=9 {
+        let r = voxstrata_pipeline::iso::to_precision(f64::from(v), digits);
+        if r as f32 == v || digits == 9 {
+            let exponent = if r == 0.0 {
+                0
+            } else {
+                r.abs().log10().floor() as i32
+            };
+            let decimals = (digits as i32 - 1 - exponent).max(0) as usize;
+            return format!("{r:.decimals$}");
+        }
+    }
+    v.to_string()
+}
+
+/// Brick `key` of `volume`, of the level its time holds (see [`held_key`]).
+fn held_in(
+    sources: &std::collections::HashMap<VolumeId, Arc<dyn BrickSource>>,
+    volume: VolumeId,
+    key: BrickKey,
+) -> BrickKey {
+    match sources.get(&volume) {
+        Some(source) => held_key(key, source.finest_level(key.time)),
+        None => key,
+    }
+}
+
+/// Brick `key`, or where its time holds no level finer than `finest`, the brick of level
+/// `finest` holding its voxels.
+fn held_key(key: BrickKey, finest: u8) -> BrickKey {
+    if key.level >= finest {
+        return key;
+    }
+    let up = finest - key.level;
+    BrickKey {
+        level: finest,
+        brick: key.brick.map(|b| b >> up),
+        ..key
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::adapter_label;
+    use super::{adapter_label, level_text};
+
+    #[test]
+    fn an_iso_level_shows_three_digits_or_as_many_as_say_it() {
+        assert_eq!(level_text(2.0), "2.00");
+        assert_eq!(level_text(0.9), "0.900");
+        assert_eq!(level_text(4.991), "4.991");
+        assert_eq!(level_text(178.0), "178");
+        assert_eq!(level_text(5.62), "5.62");
+        assert_eq!(level_text(1234.0), "1234");
+    }
 
     #[test]
     fn the_status_bar_names_the_adapter_and_its_api() {

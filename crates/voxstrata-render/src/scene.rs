@@ -11,6 +11,7 @@ pub type LayerId = u64;
 
 /// Everything the renderer draws: views and the layers they show.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RenderScene {
     /// The views.
     pub views: Vec<View>,
@@ -20,6 +21,7 @@ pub struct RenderScene {
 
 /// One view: a camera, a background and the layers it shows.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct View {
     /// Its id.
     pub id: ViewId,
@@ -36,6 +38,7 @@ pub struct View {
 
 /// One layer of the scene.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Layer {
     /// Its id.
     pub id: LayerId,
@@ -47,89 +50,596 @@ pub struct Layer {
 
 /// The kinds of layers.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LayerKind {
     /// The outline of an axis-aligned box (bounds, hull).
     Box(BoxLayer),
     /// A volume ray marched from its bricks.
     Volume(VolumeLayer),
+    /// A plane across a volume, its voxels drawn from the bricks.
+    Slice(SliceLayer),
+    /// The faces of the part of a volume's grid a clip keeps, coloured by their voxels.
+    Cutaway(CutawayLayer),
+    /// A mesh of triangles in one colour (an iso-surface).
+    Mesh(MeshLayer),
+    /// Tubes of their radius, or lines (vessel trees).
+    Tubes(TubesLayer),
+    /// Arrows of a vector field (flow arrows), coloured by their speed.
+    Glyphs(GlyphLayer),
+    /// Segments of a given width in pixels (pressure lines, flow lines).
+    Lines(LinesLayer),
 }
+
+/// An arrow of a vector field: centred on `at`, along `dir` (of length 1), `length` world units
+/// long, of the speed `speed` (its colour). Its head is two strokes from its tip, back a third of
+/// its length and a fifth aside.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Arrow {
+    /// Its centre.
+    pub at: Vec3,
+    /// Its direction.
+    pub dir: Vec3,
+    /// Its length.
+    pub length: f32,
+    /// The speed it is coloured by.
+    pub speed: f32,
+}
+
+impl Arrow {
+    /// The arrow's strokes on the plane of normal `normal`: its shaft and the two of its head.
+    pub fn strokes(&self, normal: Vec3) -> [[Vec3; 2]; 3] {
+        let half = self.dir * (0.5 * self.length);
+        let (tail, tip) = (self.at - half, self.at + half);
+        let side = normal.cross(self.dir).normalize_or_zero();
+        let back = tip - self.dir * (0.35 * self.length);
+        let aside = side * (0.2 * self.length);
+        [[tail, tip], [tip, back + aside], [tip, back - aside]]
+    }
+}
+
+/// Arrows, drawn as strokes a pixel and a half wide, coloured by their speed on `scale` in
+/// `colormap` from `from` (0 to 1) of the map on (magma from 0.4: no dark arrow on a dark
+/// background), over what is opaque.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct GlyphLayer {
+    /// The arrows.
+    pub arrows: std::sync::Arc<[Arrow]>,
+    /// The scale of their speeds.
+    pub scale: Scale,
+    /// The colour map.
+    pub colormap: Colormap,
+    /// Where on the map the scale's low end is (0 to 1).
+    pub from: f32,
+    /// Their opacity, 0 to 1 (0 draws none).
+    pub opacity: f32,
+    /// The normal of the plane they lie on (their heads open in it).
+    pub normal: Vec3,
+}
+
+/// A segment with a value (what colours it by value; never NaN, which would make a scene unequal
+/// to itself and redraw its view each frame).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Segment {
+    /// One end.
+    pub a: Vec3,
+    /// The other.
+    pub b: Vec3,
+    /// Its value (its colour by value).
+    pub value: f32,
+}
+
+/// What colours lines.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum LineColour {
+    /// One colour (linear RGBA, not premultiplied).
+    Fixed([f32; 4]),
+    /// Their values on `scale` in `colormap` from `from` of the map on.
+    Value {
+        /// The scale of the values.
+        scale: Scale,
+        /// The colour map.
+        colormap: Colormap,
+        /// Where on the map the scale's low end is (0 to 1).
+        from: f32,
+    },
+}
+
+/// Segments `width_px` pixels wide (antialiased), over a halo (a colour, a width in pixels)
+/// beneath them; depth tested against what is opaque, drawn just in front of a surface they lie
+/// on (a slice's plane, a cut face).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LinesLayer {
+    /// The segments.
+    pub segments: std::sync::Arc<[Segment]>,
+    /// Their colour.
+    pub colour: LineColour,
+    /// Their width.
+    pub width_px: f32,
+    /// The halo beneath them: its colour (linear RGBA) and width.
+    pub halo: Option<([f32; 4], f32)>,
+    /// Their opacity, 0 to 1.
+    pub opacity: f32,
+}
+
+/// The id of a set of tubes the host added to the renderer.
+pub type TubesId = u64;
+
+/// The most trees tubes are drawn of: a tree from this index on is not drawn.
+pub const MAX_TREES: u16 = 32;
+
+/// A piece of a tree: a capsule from `a` to `b` of radius `radius` (world units).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Tube {
+    /// The end towards its tree's root.
+    pub a: Vec3,
+    /// The other end.
+    pub b: Vec3,
+    /// Its radius.
+    pub radius: f32,
+    /// Its tree (below [`MAX_TREES`] to be drawn).
+    pub tree: u16,
+    /// The value colouring it by [`TubeColour::Value`] (NaN: none).
+    pub value: f32,
+}
+
+/// How tubes are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TubeStyle {
+    /// As capsules of their radius, lit by the light at the camera.
+    #[default]
+    Tubes,
+    /// As lines of a pixel from end to end.
+    Lines,
+}
+
+/// What colours tubes.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TubeColour {
+    /// The colour of their tree (linear RGBA, by tree; a tree past the list is grey).
+    Tree(Vec<[f32; 4]>),
+    /// Their value in a colour map; a piece without a value (NaN) in its tree's colour.
+    Value {
+        /// The scale of the values.
+        scale: Scale,
+        /// The colour map.
+        colormap: Colormap,
+        /// The trees' colours (linear RGBA, by tree; a tree past the list is grey).
+        trees: Vec<[f32; 4]>,
+    },
+}
+
+/// Tubes ([`crate::Renderer::add_tubes`]) as one layer: cut by a clip and a box with caps on the
+/// cut faces, depth tested against what is opaque, see-through below an opacity of 1.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TubesLayer {
+    /// The tubes.
+    pub tubes: TubesId,
+    /// Capsules or lines.
+    pub style: TubeStyle,
+    /// What colours them.
+    pub colour: TubeColour,
+    /// Their opacity, 0 to 1.
+    pub opacity: f32,
+    /// The trees drawn, a bit per tree (bit `t` for tree `t`).
+    pub visible_trees: u32,
+    /// The cut; none draws them whole.
+    pub clip: Option<Clip>,
+    /// The box they are cut to (`min`, `max`); a box past them draws them whole.
+    pub bounds: (Vec3, Vec3),
+}
+
+/// The id of a mesh the host added to the renderer.
+pub type MeshId = u64;
+
+/// A mesh of triangles.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TriMesh {
+    /// The vertices' positions.
+    pub positions: Vec<[f32; 3]>,
+    /// Their normals, of length 1 (0 where there is none).
+    pub normals: Vec<[f32; 3]>,
+    /// Three vertices per triangle.
+    pub indices: Vec<u32>,
+}
+
+impl TriMesh {
+    /// The number of triangles.
+    pub fn triangles(&self) -> usize {
+        self.indices.len() / 3
+    }
+}
+
+/// A mesh drawn in one colour, lit by the light at the camera on either side (so its shape
+/// reads; a face turned to the camera shows the colour whole), cut by a clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MeshLayer {
+    /// The mesh ([`crate::Renderer::add_mesh`]).
+    pub mesh: MeshId,
+    /// Its colour (linear RGBA; alpha below 1 draws it see-through).
+    pub colour: [f32; 4],
+    /// The cut; none draws it whole.
+    pub clip: Option<Clip>,
+    /// Whether the light at the camera shades it (else flat).
+    pub lit: bool,
+}
+
+/// An axis of the grid: a slice's normal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Axis {
+    /// The first axis.
+    X,
+    /// The second axis.
+    Y,
+    /// The third axis (up in the 3D view).
+    #[default]
+    Z,
+}
+
+impl Axis {
+    /// The axes in order.
+    pub const ALL: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
+
+    /// 0, 1 or 2.
+    pub fn index(self) -> usize {
+        match self {
+            Axis::X => 0,
+            Axis::Y => 1,
+            Axis::Z => 2,
+        }
+    }
+
+    /// The two others in increasing order: the picture's axes on a slice across this one.
+    pub fn in_plane(self) -> [usize; 2] {
+        match self {
+            Axis::X => [1, 2],
+            Axis::Y => [0, 2],
+            Axis::Z => [0, 1],
+        }
+    }
+
+    /// "x", "y" or "z".
+    pub fn label(self) -> &'static str {
+        ["x", "y", "z"][self.index()]
+    }
+}
+
+/// A plane in world units: the points `p` with `normal · p = offset`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Plane {
+    /// The normal (any length but zero).
+    pub normal: Vec3,
+    /// The plane's value of `normal · p`.
+    pub offset: f32,
+}
+
+/// The side of a plane kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Side {
+    /// The points with `normal · p <= offset` (below a plane across an axis).
+    #[default]
+    Below,
+    /// The points with `normal · p >= offset` (above it).
+    Above,
+}
+
+impl Side {
+    /// The other side.
+    pub fn flipped(self) -> Side {
+        match self {
+            Side::Below => Side::Above,
+            Side::Above => Side::Below,
+        }
+    }
+}
+
+/// A cut through what a view draws: the part on the side `keep` of `plane` stays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Clip {
+    /// The cutting plane.
+    pub plane: Plane,
+    /// The side kept.
+    pub keep: Side,
+}
+
+impl Clip {
+    /// The cut by the plane across `axis` at `position` (world units), keeping `keep`.
+    pub fn across(axis: Axis, position: f32, keep: Side) -> Clip {
+        let mut normal = Vec3::ZERO;
+        normal[axis.index()] = 1.0;
+        Clip {
+            plane: Plane {
+                normal,
+                offset: position,
+            },
+            keep,
+        }
+    }
+
+    /// The kept half-space as `m · p <= c`: `[m, c]`, `m` of unit length.
+    pub fn half_space(&self) -> [f32; 4] {
+        let length = self.plane.normal.length().max(1e-30);
+        let sign = match self.keep {
+            Side::Below => 1.0,
+            Side::Above => -1.0,
+        };
+        let m = self.plane.normal * (sign / length);
+        [m.x, m.y, m.z, self.plane.offset * sign / length]
+    }
+
+    /// Whether the clip keeps point `p`.
+    pub fn keeps(&self, p: Vec3) -> bool {
+        let [x, y, z, c] = self.half_space();
+        Vec3::new(x, y, z).dot(p) <= c
+    }
+}
+
+/// The surface of the part of a volume's grid that `clip` keeps (the whole grid's box without
+/// one): the cut face unlit, its voxels' colours those of the slice there, and the grid's
+/// boundary lit by a light at the camera. The faces are drawn at about a voxel a pixel, from
+/// coarser bricks where finer ones are missing; the bricks the faces need are asked for as the
+/// volume's rays ask for theirs. A voxel without a value (NaN) shows `lumen_grey` at the depth
+/// of the first voxel with a value behind it (a vessel's lumen and its floor); with
+/// `lumen_grey` transparent, the face is looked through to the field's surface behind it, lit
+/// as the boundary is, or to nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CutawayLayer {
+    /// The volume.
+    pub volume: VolumeId,
+    /// The output time shown.
+    pub time: u32,
+    /// The finest level the volume holds at `time` (a store may write its finest levels at
+    /// some times only): no finer level is drawn or asked for.
+    pub min_level: u8,
+    /// The cut; none shows the whole grid's surface.
+    pub clip: Option<Clip>,
+    /// How values map to the colour map.
+    pub scale: Scale,
+    /// The colour map.
+    pub colormap: Colormap,
+    /// Whether the voxels' edges are drawn where a voxel is [`EDGE_MIN_PX`] or more.
+    pub edges: bool,
+    /// The colour of a voxel without a value (linear RGBA, as the background): opaque for a
+    /// lumen, transparent to look through it.
+    pub lumen_grey: [f32; 4],
+    /// The faces' opacity: 1 draws the cutaway; less draws the boundary see-through, both its
+    /// sides (of each side the face nearest the eye, the far side under the near one), over
+    /// what lies inside, without the lumens.
+    pub opacity: f32,
+    /// Whether the cut face is drawn (the cutaway's); without it the part kept is a box seen
+    /// into (the iso-surfaces' boundary).
+    pub cut_face: bool,
+}
+
+/// A plane across a volume at `position` along `axis` (world units), its voxels drawn flat in
+/// their colours: from the bricks of `level` (about one voxel a pixel, or coarser where the
+/// budget holds no finer), from coarser ones where those are missing; no value (NaN) and the
+/// outside of the grid draw nothing. A plane at the grid's upper bound shows its last layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SliceLayer {
+    /// The volume cut.
+    pub volume: VolumeId,
+    /// The output time shown.
+    pub time: u32,
+    /// The plane's normal.
+    pub axis: Axis,
+    /// The plane's place along `axis`, world units (clamped to the grid's bounds).
+    pub position: f32,
+    /// The finest level drawn.
+    pub level: u8,
+    /// How values map onto the colour map.
+    pub scale: Scale,
+    /// The colour map.
+    pub colormap: Colormap,
+    /// The voxels' edges at the level drawn, where its voxels are [`EDGE_MIN_PX`] px or more.
+    pub edges: bool,
+    /// The opacity of the slice's colours (the tissue's opacity).
+    pub opacity: f32,
+}
+
+/// The least width of a voxel on the screen, px, whose edges a slice draws (voxstrata-viewer's
+/// `EDGE_MIN_PX`): a grid finer than that would hide the values under it.
+pub const EDGE_MIN_PX: f32 = 4.0;
 
 /// The id of a volume registered with [`crate::Renderer::add_volume`].
 pub type VolumeId = u64;
 
-/// The colour maps of the renderer (perceptually uniform, sRGB).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The colour maps of the renderer: 256-entry sRGB tables (those of voxstrata-viewer), sampled
+/// linearly between their entries by every pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Colormap {
-    /// viridis
+    /// viridis (matplotlib)
+    #[default]
     Viridis,
-    /// magma
+    /// cividis (matplotlib)
+    Cividis,
+    /// magma (matplotlib)
     Magma,
+    /// Moreland's cool to warm (matplotlib `coolwarm`, ParaView's default), about the middle
+    Diverging,
     /// grey, black to white
     Grey,
 }
 
-impl Colormap {
-    /// Every colour map.
-    pub const ALL: [Colormap; 3] = [Colormap::Viridis, Colormap::Magma, Colormap::Grey];
+/// A colour table: 256 sRGB entries.
+type Table = [[u8; 3]; 256];
 
-    /// The colour at `t` (0..1) as sRGB in 0..1: viridis and magma from Matt Zucker's polynomial
-    /// fits of the matplotlib maps.
-    // the coefficients are the published fits, digit for digit
-    #[allow(clippy::excessive_precision)]
+/// The table of 256 colours of `hex` (`rrggbb` each).
+fn decode(hex: &str) -> Table {
+    let bytes = hex.as_bytes();
+    assert_eq!(bytes.len(), 256 * 6, "a colour table has 256 colours");
+    let digit = |b: u8| (b as char).to_digit(16).expect("a hex digit") as u8;
+    std::array::from_fn(|k| {
+        std::array::from_fn(|c| 16 * digit(bytes[6 * k + 2 * c]) + digit(bytes[6 * k + 2 * c + 1]))
+    })
+}
+
+/// The tables of the maps, in the order of [`Colormap::ALL`].
+fn tables() -> &'static [Table; 5] {
+    static TABLES: std::sync::OnceLock<[Table; 5]> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        use crate::colormap_tables::{CIVIDIS, DIVERGING, MAGMA, VIRIDIS};
+        [
+            decode(VIRIDIS),
+            decode(CIVIDIS),
+            decode(MAGMA),
+            decode(DIVERGING),
+            std::array::from_fn(|k| [k as u8; 3]),
+        ]
+    })
+}
+
+impl Colormap {
+    /// Every colour map, in the order of their rows in the colour texture.
+    pub const ALL: [Colormap; 5] = [
+        Colormap::Viridis,
+        Colormap::Cividis,
+        Colormap::Magma,
+        Colormap::Diverging,
+        Colormap::Grey,
+    ];
+
+    /// The row of the map in the colour texture.
+    pub fn row(self) -> usize {
+        Colormap::ALL
+            .iter()
+            .position(|m| *m == self)
+            .expect("every map is in ALL")
+    }
+
+    /// The map's 256 sRGB entries: entry k is the colour at k / 255.
+    pub fn table(self) -> &'static [[u8; 3]; 256] {
+        &tables()[self.row()]
+    }
+
+    /// The colour at `t` (clamped to 0..1) as sRGB in 0..1: entry k at k / 255, linear between
+    /// the entries (as the texture's linear filter between texel centres).
     pub fn sample(self, t: f32) -> [f32; 3] {
-        const VIRIDIS: [[f32; 3]; 7] = [
-            [0.277_727_33, 0.005_407_344_5, 0.334_099_8],
-            [0.105_093_04, 1.404_613_5, 1.384_590_2],
-            [-0.330_861_83, 0.214_847_56, 0.095_095_16],
-            [-4.634_230_6, -5.799_101, -19.332_441],
-            [6.228_27, 14.179_933, 56.690_553],
-            [4.776_385, -13.745_146, -65.353_035],
-            [-5.435_456, 4.645_852_6, 26.312_435],
-        ];
-        const MAGMA: [[f32; 3]; 7] = [
-            [-0.002_136_485, -0.000_749_655, -0.005_386_128],
-            [0.251_660_54, 0.677_523_2, 2.494_026_6],
-            [8.353_717, -3.577_719_4, 0.314_467_9],
-            [-27.668_733, 14.264_731, -13.649_213],
-            [52.176_14, -27.943_606, 12.944_169],
-            [-50.768_524, 29.046_583, 4.234_153],
-            [18.655_705, -11.489_774, -5.601_961_5],
-        ];
-        let t = t.clamp(0.0, 1.0);
-        let poly = |c: &[[f32; 3]; 7]| {
-            [0, 1, 2].map(|k| {
-                c.iter()
-                    .rev()
-                    .fold(0.0, |acc, row| acc * t + row[k])
-                    .clamp(0.0, 1.0)
-            })
-        };
-        match self {
-            Colormap::Viridis => poly(&VIRIDIS),
-            Colormap::Magma => poly(&MAGMA),
-            Colormap::Grey => [t; 3],
-        }
+        let x = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) } * 255.0;
+        let k = (x.floor() as usize).min(254);
+        let f = x - k as f32;
+        let table = self.table();
+        std::array::from_fn(|c| {
+            let (a, b) = (f32::from(table[k][c]), f32::from(table[k + 1][c]));
+            (a + (b - a) * f) / 255.0
+        })
     }
 
     /// The name shown to users.
     pub fn label(self) -> &'static str {
         match self {
             Colormap::Viridis => "viridis",
+            Colormap::Cividis => "cividis",
             Colormap::Magma => "magma",
+            Colormap::Diverging => "diverging",
             Colormap::Grey => "grey",
         }
     }
 }
 
+/// How values map to the colour map: the place of a value, 0 at the low end and 1 at the high
+/// end, clamped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Scale {
+    /// `(v - lo) / (hi - lo)`; a range of no width puts its value in the middle.
+    Linear {
+        /// The value of the first colour.
+        lo: f32,
+        /// The value of the last colour.
+        hi: f32,
+    },
+    /// `ln(v / lo) / ln(hi / lo)`: decades evenly; a value at or below `lo` (or at or below 0)
+    /// takes the first colour. `lo` is above 0 and below `hi`.
+    Log {
+        /// The value of the first colour (above 0).
+        lo: f32,
+        /// The value of the last colour.
+        hi: f32,
+    },
+}
+
+impl Default for Scale {
+    fn default() -> Scale {
+        Scale::Linear { lo: 0.0, hi: 1.0 }
+    }
+}
+
+impl Scale {
+    /// The values of the first and the last colour.
+    pub fn ends(self) -> [f32; 2] {
+        match self {
+            Scale::Linear { lo, hi } | Scale::Log { lo, hi } => [lo, hi],
+        }
+    }
+
+    /// Whether the scale is log.
+    pub fn is_log(self) -> bool {
+        matches!(self, Scale::Log { .. })
+    }
+
+    /// The place of `v` in the colour map, 0 to 1; none for NaN (no value).
+    pub fn map(self, v: f32) -> Option<f32> {
+        if v.is_nan() {
+            return None;
+        }
+        let t = match self {
+            Scale::Linear { lo, hi } => {
+                let width = hi - lo;
+                if width == 0.0 {
+                    if v > lo {
+                        1.0
+                    } else if v < lo {
+                        0.0
+                    } else {
+                        0.5
+                    }
+                } else {
+                    (v - lo) / width
+                }
+            }
+            Scale::Log { lo, hi } => {
+                if v <= lo {
+                    0.0
+                } else {
+                    ((f64::from(v) / f64::from(lo)).ln() / (f64::from(hi) / f64::from(lo)).ln())
+                        as f32
+                }
+            }
+        };
+        Some(t.clamp(0.0, 1.0))
+    }
+}
+
 /// A volume drawn by ray marching.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VolumeLayer {
     /// The volume.
     pub volume: VolumeId,
     /// The output time shown (index).
     pub time: u32,
-    /// The values mapped to the ends of the colour map.
-    pub range: [f32; 2],
+    /// The finest level the volume holds at `time`: no finer level is drawn or asked for.
+    pub min_level: u8,
+    /// How values map to the colour map.
+    pub scale: Scale,
     /// The colour map.
     pub colormap: Colormap,
     /// Opacity per level-0 voxel at full transfer-function opacity.
@@ -141,10 +651,13 @@ pub struct VolumeLayer {
     pub mode: VolumeMode,
     /// The distance between samples in voxels of the level sampled (0.5 is fine, 1 is fast).
     pub step: f32,
+    /// The cut; none marches the whole grid.
+    pub clip: Option<Clip>,
 }
 
 /// How the samples along a ray combine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum VolumeMode {
     /// Front-to-back compositing through the transfer function.
     #[default]
@@ -155,6 +668,7 @@ pub enum VolumeMode {
 
 /// The outline of an axis-aligned box.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BoxLayer {
     /// The lower corner.
     pub min: Vec3,

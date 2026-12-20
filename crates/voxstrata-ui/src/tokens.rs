@@ -263,3 +263,93 @@ impl Theme {
         self.kind != ThemeKind::GraphiteLight
     }
 }
+
+/// The pinned points' colours by number (voxstrata-viewer's categorical set of eight hues: at
+/// least 3:1 on the background, told apart also with protanopia and deuteranopia), each as
+/// (on the light background, on the dark one).
+pub const PIN_COLOURS: [(Color32, Color32); 8] = [
+    (
+        Color32::from_rgb(37, 125, 224),
+        Color32::from_rgb(51, 140, 237),
+    ),
+    (
+        Color32::from_rgb(208, 88, 20),
+        Color32::from_rgb(231, 102, 36),
+    ),
+    (
+        Color32::from_rgb(0, 140, 112),
+        Color32::from_rgb(0, 168, 136),
+    ),
+    (
+        Color32::from_rgb(176, 120, 0),
+        Color32::from_rgb(210, 142, 5),
+    ),
+    (
+        Color32::from_rgb(204, 64, 132),
+        Color32::from_rgb(226, 77, 139),
+    ),
+    (
+        Color32::from_rgb(0, 138, 23),
+        Color32::from_rgb(10, 172, 35),
+    ),
+    (
+        Color32::from_rgb(106, 76, 226),
+        Color32::from_rgb(152, 135, 239),
+    ),
+    (
+        Color32::from_rgb(236, 70, 71),
+        Color32::from_rgb(235, 98, 99),
+    ),
+];
+
+/// The ink of the number written on each pinned point's colour, (light, dark).
+pub const PIN_INKS: [(Color32, Color32); 8] = {
+    const DARK: Color32 = Color32::from_rgb(11, 11, 11);
+    const WHITE: Color32 = Color32::WHITE;
+    [
+        (DARK, DARK),
+        (DARK, DARK),
+        (DARK, DARK),
+        (DARK, DARK),
+        (WHITE, DARK),
+        (WHITE, DARK),
+        (WHITE, DARK),
+        (DARK, DARK),
+    ]
+};
+
+/// The totals' colours by letter (a categorical set apart from the points'), (light, dark).
+pub const TOTAL_COLOURS: [(Color32, Color32); 8] = [
+    (
+        Color32::from_rgb(136, 34, 85),
+        Color32::from_rgb(240, 160, 170),
+    ),
+    (
+        Color32::from_rgb(70, 110, 170),
+        Color32::from_rgb(136, 204, 238),
+    ),
+    (
+        Color32::from_rgb(170, 90, 70),
+        Color32::from_rgb(221, 204, 119),
+    ),
+    (
+        Color32::from_rgb(51, 34, 136),
+        Color32::from_rgb(185, 185, 250),
+    ),
+    (
+        Color32::from_rgb(25, 85, 45),
+        Color32::from_rgb(100, 175, 95),
+    ),
+    (
+        Color32::from_rgb(150, 60, 140),
+        Color32::from_rgb(215, 125, 200),
+    ),
+    (
+        Color32::from_rgb(115, 115, 30),
+        Color32::from_rgb(185, 180, 60),
+    ),
+    (
+        Color32::from_rgb(20, 95, 105),
+        Color32::from_rgb(110, 205, 190),
+    ),
+];

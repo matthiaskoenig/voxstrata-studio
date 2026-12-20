@@ -206,6 +206,13 @@ impl<K: Copy + Eq + Hash> SlotAllocator<K> {
         })
     }
 
+    /// Free the slot of `key`; the slot it held.
+    pub fn remove(&mut self, key: K) -> Option<u32> {
+        let slot = self.index.remove(&key)?;
+        self.slots[slot as usize] = None;
+        Some(slot)
+    }
+
     /// The bricks held, with their slots.
     pub fn resident(&self) -> impl Iterator<Item = (K, u32)> + '_ {
         self.index.iter().map(|(k, s)| (*k, *s))

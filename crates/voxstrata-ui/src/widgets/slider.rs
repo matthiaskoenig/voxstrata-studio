@@ -17,6 +17,8 @@ pub struct ValueSlider<'a> {
     unit: &'a str,
     decimals: usize,
     logarithmic: bool,
+    fine_step: Option<f32>,
+    box_width: f32,
 }
 
 impl<'a> ValueSlider<'a> {
@@ -29,6 +31,8 @@ impl<'a> ValueSlider<'a> {
             unit: "",
             decimals: 2,
             logarithmic: false,
+            fine_step: None,
+            box_width: 64.0,
         }
     }
     /// The unit shown after the value.
@@ -39,6 +43,17 @@ impl<'a> ValueSlider<'a> {
     /// Decimals shown.
     pub fn decimals(mut self, decimals: usize) -> Self {
         self.decimals = decimals;
+        self
+    }
+    /// The step of Shift and an arrow key, in the value's units (without: a hundredth of the
+    /// track, as an arrow alone).
+    pub fn fine_step(mut self, step: f32) -> Self {
+        self.fine_step = Some(step);
+        self
+    }
+    /// The width of the value's box, points.
+    pub fn box_width(mut self, width: f32) -> Self {
+        self.box_width = width;
         self
     }
     /// A logarithmic track (the range must be positive).
@@ -70,7 +85,7 @@ impl<'a> ValueSlider<'a> {
     pub fn show(self, ui: &mut Ui) -> Response {
         let th = theme(ui.ctx());
         let p = th.palette;
-        let box_width = 64.0;
+        let box_width = self.box_width;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let track_width = (ui.available_width() - box_width - 8.0).max(40.0);
@@ -86,14 +101,53 @@ impl<'a> ValueSlider<'a> {
                     response.mark_changed();
                 }
             }
+            if response.gained_focus() {
+                // egui keeps the arrows for the slider from its second frame with the focus
+                ui.ctx().request_repaint();
+            }
             if response.has_focus() {
-                let step = ui.input(|i| {
-                    i.key_pressed(egui::Key::ArrowRight) as i32
-                        - i.key_pressed(egui::Key::ArrowLeft) as i32
+                // the arrows are the slider's, not the focus's
+                ui.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        response.id,
+                        egui::EventFilter {
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            ..Default::default()
+                        },
+                    )
                 });
-                if step != 0 {
-                    let t = (self.to_t(*self.value) + step as f32 * 0.01).clamp(0.0, 1.0);
-                    *self.value = self.value_at(t);
+                // an arrow moves a hundredth of the track (Shift: the fine step), Page Up and
+                // Down a tenth, Home and End to the ends
+                let (step, page, shift, home, end) = ui.input(|i| {
+                    let pressed = |k| i.key_pressed(k) as i32;
+                    (
+                        pressed(egui::Key::ArrowRight) + pressed(egui::Key::ArrowUp)
+                            - pressed(egui::Key::ArrowLeft)
+                            - pressed(egui::Key::ArrowDown),
+                        pressed(egui::Key::PageUp) - pressed(egui::Key::PageDown),
+                        i.modifiers.shift,
+                        i.key_pressed(egui::Key::Home),
+                        i.key_pressed(egui::Key::End),
+                    )
+                });
+                let (lo, hi) = (*self.range.start(), *self.range.end());
+                let old = *self.value;
+                if let (true, Some(fine)) = (shift && step != 0, self.fine_step) {
+                    // rounded to the step, so that 64 + 0.1 is 64.1
+                    let v = ((old + step as f32 * fine) / fine).round() * fine;
+                    *self.value = v.clamp(lo, hi);
+                } else if step != 0 || page != 0 {
+                    let t = self.to_t(old) + step as f32 * 0.01 + page as f32 * 0.1;
+                    *self.value = self.value_at(t.clamp(0.0, 1.0));
+                }
+                if home {
+                    *self.value = lo;
+                }
+                if end {
+                    *self.value = hi;
+                }
+                if *self.value != old {
                     response.mark_changed();
                 }
             }

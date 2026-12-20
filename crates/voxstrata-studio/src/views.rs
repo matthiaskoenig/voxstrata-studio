@@ -1,42 +1,16 @@
-//! The views: a camera per view, mouse interaction with inertia, and the renderer's texture shown
-//! in the view's rect.
+//! The 3D panels: an orbit camera each, mouse interaction with inertia, and the renderer's texture
+//! shown in the panel's rect.
 
-use egui::{Pos2, Rect, Response, Sense, TextureId, Ui, Vec2};
+use egui::{Pos2, Rect, Response, TextureId, Ui, Vec2};
 use glam::Vec3;
-use voxstrata_render::{Camera, Projection, ViewId};
+use voxstrata_render::{Camera, Projection};
 
 /// The part of the view (in normalized device coordinates, from the centre) the box fills when
 /// fitted.
 pub const FIT: f32 = 0.72;
 
-/// How a view looks at the volume.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ViewKind {
-    /// Free orbit in perspective.
-    Orbit,
-    /// From above.
-    Top,
-    /// From the front.
-    Front,
-}
-
-impl ViewKind {
-    /// Its name in the view's title overlay.
-    pub fn label(self) -> &'static str {
-        match self {
-            ViewKind::Orbit => "3D",
-            ViewKind::Top => "top",
-            ViewKind::Front => "front",
-        }
-    }
-}
-
-/// One view of the volume.
+/// The orbit of a 3D panel.
 pub struct ViewState {
-    /// Its id in the render scene.
-    pub id: ViewId,
-    /// How it looks at the volume.
-    pub kind: ViewKind,
     target: Vec3,
     distance: f32,
     yaw: f32,
@@ -57,24 +31,13 @@ pub struct ViewState {
 }
 
 impl ViewState {
-    /// A view of the box `lo..hi`.
-    pub fn new(id: ViewId, kind: ViewKind, lo: Vec3, hi: Vec3) -> ViewState {
+    /// An orbit about the box `lo..hi`.
+    pub fn new(lo: Vec3, hi: Vec3) -> ViewState {
         let target = (lo + hi) * 0.5;
-        let extent = hi - lo;
         // the box fills about two thirds of the view
-        let distance = match kind {
-            ViewKind::Orbit => extent.length() * 1.6,
-            ViewKind::Top => extent.x.max(extent.y) * 1.25 / 0.75,
-            ViewKind::Front => extent.x.max(extent.z) * 1.25 / 0.75,
-        };
-        let (yaw, pitch) = match kind {
-            ViewKind::Orbit => (0.7, 0.45),
-            ViewKind::Top => (-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2),
-            ViewKind::Front => (-std::f32::consts::FRAC_PI_2, 0.0),
-        };
+        let distance = (hi - lo).length() * 1.6;
+        let (yaw, pitch) = (0.7, 0.45);
         ViewState {
-            id,
-            kind,
             target,
             distance,
             yaw,
@@ -89,32 +52,32 @@ impl ViewState {
         }
     }
 
-    /// Whether it projects orthographically (the axis views).
-    pub fn orthographic(&self) -> bool {
-        self.kind != ViewKind::Orbit
-    }
-
-    /// The height of the view in world units at the target (the orthographic height).
-    fn height(&self) -> f32 {
-        self.distance * 0.75
-    }
-
     /// The camera now.
     pub fn camera(&self) -> Camera {
-        let mut camera = Camera::orbit(self.target, self.distance, self.yaw, self.pitch);
-        if self.kind == ViewKind::Top {
-            // straight down, y up on screen
-            camera.eye = self.target + Vec3::Z * self.distance;
-            camera.up = Vec3::Y;
+        Camera::orbit(self.target, self.distance, self.yaw, self.pitch)
+    }
+
+    /// Turn as `other` is turned (the 3D panels share one camera): its target, distance,
+    /// angles, inertia and home.
+    pub fn follow(&mut self, other: &ViewState) {
+        self.target = other.target;
+        self.distance = other.distance;
+        self.yaw = other.yaw;
+        self.pitch = other.pitch;
+        self.spin = other.spin;
+        self.home = other.home;
+        self.fitted = other.fitted;
+        self.moving = other.moving;
+    }
+
+    /// The camera as the document keeps it: the target in um, the angles in degrees.
+    pub fn state(&self) -> voxstrata_doc::CameraState {
+        voxstrata_doc::CameraState {
+            target: self.target.to_array().map(f64::from),
+            yaw: f64::from(self.yaw.to_degrees()),
+            pitch: f64::from(self.pitch.to_degrees()),
+            distance: f64::from(self.distance),
         }
-        if self.orthographic() {
-            camera.projection = Projection::Orthographic {
-                height: self.height(),
-                near: self.distance * 0.01,
-                far: self.distance * 100.0,
-            };
-        }
-        camera
     }
 
     /// Screen points per world unit at the target, for a view `height` points tall.
@@ -182,28 +145,32 @@ impl ViewState {
         self.fitted.is_none()
     }
 
+    /// Keep turning about the vertical at `rate` radians a second (as after a release, without
+    /// slowing down): the benchmark's interaction.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn keep_turning(&mut self, rate: f32) {
+        self.spin = Vec2::new(rate, 0.0);
+    }
+
     /// Whether it still turns after a release.
     pub fn spinning(&self) -> bool {
         self.spin.length() > 0.02
     }
 
-    /// Mouse and touch: drag turns (orbit views) or pans (others), the secondary button pans,
+    /// Mouse and touch: a drag turns, the secondary button pans,
     /// the wheel zooms; a release keeps the turn going and lets it slow down.
     pub fn interact(&mut self, ui: &Ui, response: &Response) {
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         let size = response.rect.height().max(1.0);
         let mut moved = false;
-        let turn = self.kind == ViewKind::Orbit;
-        if response.dragged_by(egui::PointerButton::Primary) && turn {
+        if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta();
             let rate = Vec2::new(-d.x, d.y) * (3.0 / size);
             self.yaw += rate.x;
             self.pitch = (self.pitch + rate.y).clamp(-1.54, 1.54);
             self.spin = rate / dt.max(1e-3);
             moved = d != Vec2::ZERO;
-        } else if response.dragged_by(egui::PointerButton::Secondary)
-            || (response.dragged_by(egui::PointerButton::Primary) && !turn)
-        {
+        } else if response.dragged_by(egui::PointerButton::Secondary) {
             let d = response.drag_delta();
             let cam = self.camera();
             let forward = (cam.target - cam.eye).normalize();
@@ -240,13 +207,6 @@ impl ViewState {
     }
 }
 
-/// Allocate the view's rect, sensing drags and clicks.
-pub fn allocate(ui: &mut Ui) -> (Rect, Response) {
-    let rect = ui.available_rect_before_wrap();
-    let response = ui.allocate_rect(rect, Sense::click_and_drag());
-    (rect, response)
-}
-
 /// The size in physical pixels of `rect`.
 pub fn pixels(ui: &Ui, rect: Rect) -> (u32, u32) {
     let ppp = ui.pixels_per_point();
@@ -259,6 +219,56 @@ pub fn pixels(ui: &Ui, rect: Rect) -> (u32, u32) {
 /// The uv rect of a full texture.
 pub fn full_uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
+}
+
+/// The resolution a moving 3D view draws its volumes at: from the frame times, the scale whose
+/// frames meet the target (16.7 ms on a discrete GPU, 33 ms on an integrated one), assuming a
+/// frame's time grows with the volume's pixels; at rest the host draws at full resolution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScaleController {
+    target_ms: f32,
+    scale: f32,
+}
+
+impl ScaleController {
+    /// The coarsest scale.
+    pub const MIN: f32 = 0.25;
+
+    /// A controller aiming at frames of `target_ms`, starting at full resolution.
+    pub fn new(target_ms: f32) -> ScaleController {
+        ScaleController {
+            target_ms,
+            scale: 1.0,
+        }
+    }
+
+    /// The controller of an adapter of `class`: 60 frames a second on a discrete GPU, 30 on
+    /// the others.
+    pub fn for_class(class: voxstrata_render::AdapterClass) -> ScaleController {
+        match class {
+            voxstrata_render::AdapterClass::Discrete => ScaleController::new(16.7),
+            _ => ScaleController::new(33.3),
+        }
+    }
+
+    /// The scale of the next frame, after one of `frame_ms` drawn at the current scale (none
+    /// measured, 0, keeps it).
+    pub fn next(&mut self, frame_ms: f32) -> f32 {
+        if frame_ms.is_nan() || frame_ms <= 0.0 {
+            return self.scale;
+        }
+        // pixels in proportion to the time, a tenth under the target; a step halfway there (in
+        // the ratio) so that one slow frame does not halve the picture
+        let wanted = self.scale * (0.9 * self.target_ms / frame_ms).sqrt();
+        let next = (self.scale * (wanted / self.scale).sqrt()).clamp(Self::MIN, 1.0);
+        self.scale = if next > 0.98 { 1.0 } else { next };
+        self.scale
+    }
+
+    /// The current scale.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
 }
 
 #[cfg(test)]
@@ -283,22 +293,65 @@ mod tests {
     }
 
     #[test]
-    fn every_view_fits_the_box_to_its_shape() {
+    fn the_orbit_fits_the_box_to_its_shape() {
         let slab = (Vec3::ZERO, Vec3::new(100.0, 100.0, 20.0));
         let cube = (Vec3::ZERO, Vec3::splat(128.0));
         for (lo, hi) in [slab, cube] {
-            for kind in [ViewKind::Orbit, ViewKind::Top, ViewKind::Front] {
-                for aspect in [0.6, 1.0, 1.8] {
-                    let mut v = ViewState::new(1, kind, lo, hi);
-                    v.fit(aspect);
-                    let e = extent(&v, aspect);
-                    assert!((e - FIT).abs() < 0.01, "{kind:?} at {aspect}: {e}");
-                    // reset returns to the fit
-                    v.distance *= 3.0;
-                    v.reset();
-                    assert!((extent(&v, aspect) - FIT).abs() < 0.01);
-                }
+            for aspect in [0.6, 1.0, 1.8] {
+                let mut v = ViewState::new(lo, hi);
+                v.fit(aspect);
+                let e = extent(&v, aspect);
+                assert!((e - FIT).abs() < 0.01, "at {aspect}: {e}");
+                // reset returns to the fit
+                v.distance *= 3.0;
+                v.reset();
+                assert!((extent(&v, aspect) - FIT).abs() < 0.01);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::ScaleController;
+
+    /// A view whose frame takes `base` ms plus `full` ms for the volume at full resolution,
+    /// in proportion to its pixels.
+    fn settle(controller: &mut ScaleController, base: f32, full: f32) -> (f32, f32) {
+        let mut scale = 1.0;
+        let mut frame = base + full;
+        for _ in 0..40 {
+            scale = controller.next(frame);
+            frame = base + full * scale * scale;
+        }
+        (scale, frame)
+    }
+
+    #[test]
+    fn the_scale_controller_meets_the_frame_budget() {
+        // a discrete GPU's 16.7 ms: a heavy volume is drawn coarser until the frame fits
+        let mut dgpu = ScaleController::new(16.7);
+        let (scale, frame) = settle(&mut dgpu, 4.0, 40.0);
+        assert!(frame <= 16.7, "{frame} ms at scale {scale}");
+        assert!(
+            frame >= 0.7 * 16.7,
+            "the budget is used: {frame} ms at scale {scale}"
+        );
+        // an integrated GPU's 33 ms holds more of it
+        let mut igpu = ScaleController::new(33.3);
+        let (finer, frame) = settle(&mut igpu, 4.0, 40.0);
+        assert!(
+            frame <= 33.3 && finer > scale,
+            "{frame} ms at scale {finer}"
+        );
+        // a light volume is drawn whole
+        let mut light = ScaleController::new(16.7);
+        assert_eq!(settle(&mut light, 2.0, 6.0).0, 1.0);
+        // one too heavy for any scale stops at the coarsest
+        let mut heavy = ScaleController::new(16.7);
+        assert_eq!(settle(&mut heavy, 20.0, 400.0).0, ScaleController::MIN);
+        // a frame of no time (no sample yet) keeps the scale
+        let mut idle = ScaleController::new(16.7);
+        assert_eq!(idle.next(0.0), 1.0);
     }
 }

@@ -346,6 +346,7 @@ pub fn gallery(ui: &mut Ui, s: &mut GalleryState) -> bool {
             times: &s.times,
             current: &mut s.current,
             playing: &mut s.playing,
+            held: &mut false,
             speed: &mut s.speed,
             resident: &resident,
             coarse: &coarse,

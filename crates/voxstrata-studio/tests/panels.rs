@@ -1,0 +1,350 @@
+//! Panels: one per variable, laid out by their number; chips to add, switch and remove them;
+//! shared time, slice and camera; per-panel settings in a popover, applied to all at will.
+
+mod common;
+
+use common::settle;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, SnapshotResults};
+use voxstrata_io::testing::Result5Builder;
+use voxstrata_studio::panels::layout;
+use voxstrata_studio::{Dataset, StudioApp};
+
+#[test]
+fn layout_by_the_number_of_variables() {
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    for width in [1280.0, 600.0] {
+        for n in 1..=9usize {
+            let rects = layout(n, width);
+            assert_eq!(rects.len(), n);
+            // within the area, none overlapping
+            for (i, r) in rects.iter().enumerate() {
+                assert!(r.min.x >= 0.0 && r.max.x <= 1.0 + 1e-6 && r.max.y <= 1.0 + 1e-6);
+                for s in &rects[i + 1..] {
+                    assert!(r.intersect(*s).area() < 1e-6, "{n} at {width}: {r:?} {s:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        layout(1, 1280.0)[0],
+        egui::Rect::from_min_max([0.0, 0.0].into(), [1.0, 1.0].into())
+    );
+    // two: side by side, stacked when narrow
+    let wide = layout(2, 1280.0);
+    assert!(close(wide[0].width(), 0.5) && close(wide[0].height(), 1.0));
+    let narrow = layout(2, 600.0);
+    assert!(close(narrow[0].width(), 1.0) && close(narrow[0].height(), 0.5));
+    // three and four: a 2 x 2 grid
+    for n in [3, 4] {
+        assert!(
+            layout(n, 1280.0)
+                .iter()
+                .all(|r| close(r.width(), 0.5) && close(r.height(), 0.5))
+        );
+    }
+    // more: ceil(sqrt(n)) columns
+    assert!(
+        layout(5, 1280.0)
+            .iter()
+            .all(|r| close(r.width(), 1.0 / 3.0))
+    );
+    assert!(
+        layout(9, 1280.0)
+            .iter()
+            .all(|r| close(r.width(), 1.0 / 3.0) && close(r.height(), 1.0 / 3.0))
+    );
+    assert!(
+        layout(8, 1280.0)
+            .iter()
+            .all(|r| close(r.height(), 1.0 / 3.0))
+    );
+}
+
+/// A store of three fields and a property (40 x 24 x 9 voxels of 5 um, four times).
+fn store(fields: usize) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lobule.zarr");
+    let names = [
+        "glucose", "oxygen", "lactate", "urea", "bile", "ammonia", "ATP", "insulin",
+    ];
+    let mut builder = Result5Builder::new([40, 24, 9], 5.0, &[0.0, 1.0, 2.0, 4.0]);
+    for (k, name) in names.iter().take(fields).enumerate() {
+        builder = builder.field(name, "mM", move |t, z, y, x| {
+            (k as u32 * 7 + t + x + y + z) as f32 / 10.0
+        });
+    }
+    builder = builder.property("pressure", "Pa", |z, y, x| (x + y + z) as f32);
+    builder.write(&path);
+    (dir, path)
+}
+
+fn harness_of(path: &std::path::Path, size: [f32; 2]) -> Harness<'static, StudioApp> {
+    let path = path.to_owned();
+    Harness::builder()
+        .with_size(size)
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| {
+            let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
+            StudioApp::new(cc, dataset).expect("the window")
+        })
+}
+
+fn variables(h: &Harness<'static, StudioApp>) -> Vec<String> {
+    h.state()
+        .document()
+        .panels
+        .iter()
+        .map(|p| p.variable.clone())
+        .collect()
+}
+
+/// Add variable `name` by the Add chip's list.
+fn add(h: &mut Harness<'static, StudioApp>, name: &str) {
+    h.get_by_role_and_label(Role::Button, "Add a variable")
+        .click();
+    settle(h);
+    h.get_by_label(&format!("Add {name}")).click();
+    settle(h);
+}
+
+#[test]
+fn variables_are_added_removed_and_in_the_document() {
+    let (_dir, path) = store(3);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    assert_eq!(variables(&h), vec!["glucose"]);
+    // the last variable has no remove button
+    assert!(h.query_by_label("Remove glucose").is_none());
+    add(&mut h, "oxygen");
+    settle(&mut h);
+    assert_eq!(variables(&h), vec!["glucose", "oxygen"]);
+    assert!(h.query_by_label_contains("Panel 2: oxygen").is_some());
+    // a chip's list switches its panel in place
+    h.get_by_role_and_label(Role::Button, "Variable oxygen")
+        .click();
+    settle(&mut h);
+    h.get_by_label("Show lactate in panel 2").click();
+    settle(&mut h);
+    assert_eq!(variables(&h), vec!["glucose", "lactate"]);
+    h.get_by_role_and_label(Role::Button, "Remove glucose")
+        .click();
+    settle(&mut h);
+    assert_eq!(variables(&h), vec!["lactate"]);
+}
+
+#[test]
+fn adding_the_last_variable_focuses_its_chip() {
+    let (_dir, path) = store(2);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    add(&mut h, "oxygen");
+    settle(&mut h);
+    // the last of the store's variables (a property): Add is off, its chip has the focus
+    add(&mut h, "pressure");
+    settle(&mut h);
+    assert_eq!(variables(&h), vec!["glucose", "oxygen", "pressure"]);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Variable pressure")
+            .is_focused()
+    );
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Add a variable")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn variables_by_keyboard() {
+    let (_dir, path) = store(3);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    add(&mut h, "oxygen");
+    settle(&mut h);
+    // the chip focused, Delete removes its variable and the focus goes to the chip before it
+    h.get_by_role_and_label(Role::Button, "Variable oxygen")
+        .focus();
+    settle(&mut h);
+    h.key_press(egui::Key::Delete);
+    settle(&mut h);
+    settle(&mut h);
+    assert_eq!(variables(&h), vec!["glucose"]);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Variable glucose")
+            .is_focused()
+    );
+}
+
+#[test]
+fn panels_share_the_time_and_the_slice() {
+    let (_dir, path) = store(2);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    add(&mut h, "oxygen");
+    settle(&mut h);
+    h.state_mut().set_time(2);
+    settle(&mut h);
+    // every panel's label shows the one time, every panel's slice the one plane
+    let shown = h.state().panel_times();
+    assert_eq!(shown, vec![2, 2]);
+    let planes = h.state_mut().panel_slices();
+    assert_eq!(planes.len(), 2);
+    assert_eq!(planes[0], planes[1]);
+}
+
+#[test]
+fn turning_one_panel_turns_all_3d_panels() {
+    let (_dir, path) = store(2);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    add(&mut h, "oxygen");
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Show all panels in 3D")
+        .click();
+    settle(&mut h);
+    let before = h.state().camera(1);
+    let canvas = h
+        .get_by_role_and_label(Role::Canvas, "Panel 1: glucose")
+        .rect();
+    h.drag_at(canvas.center());
+    h.step();
+    h.hover_at(canvas.center() + egui::vec2(80.0, 10.0));
+    h.step();
+    h.drop_at(canvas.center() + egui::vec2(80.0, 10.0));
+    settle(&mut h);
+    let (first, second) = (h.state().camera(0), h.state().camera(1));
+    assert_ne!(before, second, "the second panel turned too");
+    assert_eq!(first, second);
+    assert!(h.state().document().shared.camera.is_some());
+}
+
+#[test]
+fn apply_to_all_panels_copies_a_panels_settings() {
+    let (_dir, path) = store(2);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    add(&mut h, "oxygen");
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Settings of panel 2")
+        .click();
+    settle(&mut h);
+    h.get_by_label("Log scale of panel 2").click();
+    settle(&mut h);
+    assert!(h.state().document().panels[1].settings.log);
+    assert!(!h.state().document().panels[0].settings.log);
+    h.get_by_role_and_label(Role::Button, "Apply to all panels")
+        .click();
+    settle(&mut h);
+    assert!(h.state().document().panels.iter().all(|p| p.settings.log));
+}
+
+#[test]
+fn the_settings_popover_closes_on_escape_and_outside() {
+    let (_dir, path) = store(2);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    add(&mut h, "oxygen");
+    settle(&mut h);
+    let open = |h: &Harness<'static, StudioApp>| h.query_by_label("Apply to all panels").is_some();
+    h.get_by_role_and_label(Role::Button, "Settings of panel 2")
+        .click();
+    settle(&mut h);
+    assert!(open(&h));
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(!open(&h));
+    h.get_by_role_and_label(Role::Button, "Settings of panel 2")
+        .click();
+    settle(&mut h);
+    assert!(open(&h));
+    click_at(&h, egui::pos2(5.0, 795.0));
+    settle(&mut h);
+    assert!(!open(&h));
+}
+
+/// A click of the primary button at `pos`.
+fn click_at(h: &Harness<'static, StudioApp>, pos: egui::Pos2) {
+    h.hover_at(pos);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
+
+#[test]
+fn eight_panels_share_the_atlas_without_thrashing() {
+    let (_dir, path) = store(8);
+    let path2 = path.clone();
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| {
+            let dataset = Dataset::open(&path2, Some("glucose")).expect("the store opens");
+            StudioApp::new(cc, dataset)
+                .expect("the window")
+                .with_web_budgets()
+        });
+    let names = [
+        "glucose", "oxygen", "lactate", "urea", "bile", "ammonia", "ATP", "insulin",
+    ];
+    h.state_mut().show_variables(&names);
+    settle(&mut h);
+    assert_eq!(variables(&h), names);
+    let uploads = h.state().uploads_total();
+    for _ in 0..60 {
+        h.step();
+    }
+    assert_eq!(
+        h.state().uploads_total(),
+        uploads,
+        "no brick was uploaded again"
+    );
+}
+
+fn snapshot(path: &std::path::Path, size: [f32; 2], dark: bool, name: &str) -> SnapshotResults {
+    let mut h = harness_of(path, size);
+    if !dark {
+        h.state_mut().set_light();
+    }
+    settle(&mut h);
+    h.state_mut()
+        .show_variables(&["glucose", "oxygen", "lactate"]);
+    settle(&mut h);
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    let mut results = SnapshotResults::new();
+    results.add(h.try_snapshot(name));
+    results
+}
+
+#[test]
+fn layout_at_390_px_and_1280_px() {
+    let (_dir, path) = store(3);
+    let mut all = SnapshotResults::new();
+    for (size, label) in [([390.0, 844.0], "390"), ([1280.0, 800.0], "1280")] {
+        for (dark, theme) in [(true, "dark"), (false, "light")] {
+            let results = snapshot(&path, size, dark, &format!("panels_{label}_{theme}"));
+            all.extend(results);
+        }
+    }
+    check(all);
+}
+
+/// The snapshots compared, unless the run compares none (a GPU other than the reference's).
+fn check(results: SnapshotResults) {
+    if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
+        let _ = results.into_inner();
+    } else {
+        results.unwrap();
+    }
+}
