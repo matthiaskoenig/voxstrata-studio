@@ -369,6 +369,37 @@ fn the_slice_bar_moves_the_plane_by_keys() {
 }
 
 #[test]
+fn the_fitted_slice_stays_put_while_the_probe_reads() {
+    let mut h = harness();
+    settle(&mut h);
+    let slice = |h: &Harness<'static, StudioApp>| {
+        h.state()
+            .panel_chrome(0)
+            .and_then(|c| c.slice)
+            .expect("a slice")
+    };
+    let before = slice(&h);
+    let centre = h
+        .get_by_role_and_label(Role::Canvas, "Panel 1: blobs")
+        .rect()
+        .center();
+    h.hover_at(centre);
+    let start = std::time::Instant::now();
+    while h.query_by_label_contains("level 0").is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the probe never read"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(slice(&h), before, "the slice moved for the probe's readout");
+}
+
+#[test]
 fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
     let mut h = harness();
     settle(&mut h);

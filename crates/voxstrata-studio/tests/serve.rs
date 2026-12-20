@@ -7,7 +7,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::settle;
+use common::{assert_apart, settle};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -32,9 +32,13 @@ fn store_of(b: &Result5Builder) -> (tempfile::TempDir, PathBuf) {
 }
 
 fn harness_of(path: &Path, every: Duration) -> Harness<'static, StudioApp> {
+    harness_sized(path, every, [1280.0, 800.0])
+}
+
+fn harness_sized(path: &Path, every: Duration, size: [f32; 2]) -> Harness<'static, StudioApp> {
     let path = path.to_owned();
     Harness::builder()
-        .with_size([1280.0, 800.0])
+        .with_size(size)
         .with_max_steps(64)
         .wgpu()
         .build_eframe(move |cc| {
@@ -367,4 +371,30 @@ fn a_followed_store_draws_its_new_times_as_a_store_opened_afresh() {
         .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 2))
         .count();
     assert_eq!(differ, 0, "pixels differ");
+}
+
+#[test]
+fn a_note_leaves_the_fitted_slice_where_it_is() {
+    let (_dir, path) = store_of(&builder().written(2));
+    // a narrow window: the note does not fit beside the panel's title
+    let mut h = harness_sized(&path, Duration::from_secs(1), [400.0, 800.0]);
+    settle(&mut h);
+    let slice = |h: &Harness<'static, StudioApp>| {
+        h.state()
+            .panel_chrome(0)
+            .and_then(|c| c.slice)
+            .expect("a slice")
+    };
+    let before = slice(&h);
+    assert!(!h.state().notes().iter().any(|n| n == NOT_WRITTEN));
+    // the next time is not written yet: the panel says so, over the picture
+    h.get_by_label("Next time").click();
+    settle(&mut h);
+    assert!(
+        h.state().notes().iter().any(|n| n == NOT_WRITTEN),
+        "{:?}",
+        h.state().notes()
+    );
+    assert_eq!(slice(&h), before, "the slice moved for the note");
+    assert_apart(&h, 0, "with the note");
 }

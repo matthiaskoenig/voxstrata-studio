@@ -3130,11 +3130,25 @@ impl Studio {
             if roomy {
                 ui.label(RichText::new(what).weak());
             }
-            let warning = voxstrata_ui::theme_in(ui).palette.warning;
-            for note in &notes {
-                ui.label(RichText::new(note).color(warning).size(t.text.small));
-            }
         });
+        // the notes come and go (with the time, the budget): below the title, over the picture,
+        // so that they never move the fitted slice
+        if !notes.is_empty()
+            && let Some(title) = overlay_rect(ui.ctx(), rect, Corner::TopLeft, oid.with("tl"))
+        {
+            let below = rect.with_min_y(title.bottom() + CHROME_GAP - OVERLAY_INSET);
+            overlay(ui, below, Corner::TopLeft, oid.with("notes"), |ui| {
+                ui.vertical(|ui| {
+                    let warning = voxstrata_ui::theme_in(ui).palette.warning;
+                    for note in &notes {
+                        ui.add(
+                            egui::Label::new(RichText::new(note).color(warning).size(t.text.small))
+                                .wrap(),
+                        );
+                    }
+                });
+            });
+        }
         let store_3d = self.store_3d();
         overlay(ui, rect, Corner::TopRight, oid.with("tr"), |ui| {
             ui.horizontal(|ui| {
@@ -3178,16 +3192,23 @@ impl Studio {
         if let Some(&now) = self.times.get(self.time) {
             let unit = self.dataset.time_unit();
             overlay(ui, rect, Corner::BottomLeft, oid.with("bl"), |ui| {
-                ui.vertical(|ui| {
-                    self.probe_readout(ui, index);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("t").weak());
-                        ui.label(RichText::new(format_value(now as f32)).monospace().strong());
-                        if !unit.is_empty() {
-                            ui.label(RichText::new(unit).weak());
-                        }
-                    });
-                });
+                ui.label(RichText::new("t").weak());
+                ui.label(RichText::new(format_value(now as f32)).monospace().strong());
+                if !unit.is_empty() {
+                    ui.label(RichText::new(unit).weak());
+                }
+            });
+        }
+        // the probe's readout comes and goes with the pointer: above the time, over the
+        // picture, so that it never moves the fitted slice
+        if self.reads_on(index) {
+            let time = overlay_rect(ui.ctx(), rect, Corner::BottomLeft, oid.with("bl"))
+                .filter(|_| self.times.get(self.time).is_some());
+            let above = time.map_or(rect, |time| {
+                rect.with_max_y(time.top() - CHROME_GAP + OVERLAY_INSET)
+            });
+            overlay(ui, above, Corner::BottomLeft, oid.with("probe"), |ui| {
+                ui.vertical(|ui| self.probe_readout(ui, index));
             });
         }
         if rect.width() > 360.0 {

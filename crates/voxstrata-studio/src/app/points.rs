@@ -300,6 +300,14 @@ impl Studio {
         out
     }
 
+    /// Whether the probe reads on panel `index` (its readout shown there).
+    pub(super) fn reads_on(&self, index: usize) -> bool {
+        self.points
+            .reading
+            .as_ref()
+            .is_some_and(|(panel, _)| *panel == index)
+    }
+
     /// The probe's readout over panel `index`, where it probes.
     pub(super) fn probe_readout(&self, ui: &mut Ui, index: usize) {
         let Some((panel, reading)) = &self.points.reading else {
