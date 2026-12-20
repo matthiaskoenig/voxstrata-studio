@@ -1,5 +1,6 @@
 //! The time courses of the pinned points: a lane per variable, in it a line per point, read from
-//! the store a brick per time and distinct brick of the points (none kept). [`AT_ONCE`] times are
+//! the store a brick per time and distinct brick of the points (none kept); of a mesh, the store's
+//! value at each point, as the probe reads it. [`AT_ONCE`] times are
 //! read at once for all lanes together, those nearest the time shown first, so that every lane
 //! fills around it before any lane's far times; a time counts once every lane has it. All points
 //! are read at one level: the finest whose reads fit [`COURSE_READS`], else the coarsest, and no
@@ -67,6 +68,9 @@ pub struct Courses {
     /// The sources' identities the courses are of.
     sources: Vec<usize>,
     level: Option<u8>,
+    /// Whether a source is resampled from a mesh: its values are the mesh's at the points, of no
+    /// level.
+    resampled: bool,
     /// Per point: per variable its values; and the times read for it.
     values: HashMap<PinKey, PinValues>,
     in_flight: BTreeSet<u32>,
@@ -130,6 +134,7 @@ impl Courses {
             self.generation += 1;
             self.sources = identities;
             self.level = Some(level);
+            self.resampled = sources.iter().any(|(_, s)| s.resampled());
             self.values.clear();
             self.in_flight.clear();
             self.failure = None;
@@ -240,10 +245,14 @@ impl Courses {
             .then(|| format!("Loading {loaded} of {} times", self.written))
     }
 
-    /// The level read, as the plot names it: `Values from level 1`; none after a failure.
+    /// The level read, as the plot names it: `Values from level 1`, or `Values from the mesh` of
+    /// a mesh (read at the points themselves); none after a failure.
     pub fn level_text(&self) -> Option<String> {
         if self.failure.is_some() || self.values.is_empty() {
             return None;
+        }
+        if self.resampled {
+            return self.level.map(|_| "Values from the mesh".to_owned());
         }
         self.level.map(|l| format!("Values from level {l}"))
     }
@@ -265,7 +274,8 @@ impl Courses {
 }
 
 /// The values of `points` at `time` of each variable of `sources` at `level`: a brick read per
-/// distinct brick of the points.
+/// distinct brick of the points; of a source resampled from a mesh, the store's value at each
+/// point ([`BrickSource::sample_at`], a store chunk), as the probe reads it.
 async fn read_time(
     sources: &[(String, Arc<dyn BrickSource>)],
     points: &[(PinKey, [f64; 3])],
@@ -280,6 +290,21 @@ async fn read_time(
             .iter()
             .map(|(_, p)| voxel_at(&grid, u32::from(level), *p))
             .collect();
+        if source.resampled() {
+            // the store's value at the point itself, as the probe reads it: not the voxel's
+            // resampled one
+            for (slot, (voxel, (_, p))) in out.iter_mut().zip(voxels.iter().zip(points)) {
+                let value = match voxel {
+                    Some(voxel) => source
+                        .sample_at(time, level, *voxel, *p)
+                        .await
+                        .map_err(|e| format!("The time course of {name} could not be read: {e}"))?,
+                    None => None,
+                };
+                slot.1.push(value);
+            }
+            continue;
+        }
         let bricks: BTreeSet<[u32; 3]> = voxels
             .iter()
             .flatten()

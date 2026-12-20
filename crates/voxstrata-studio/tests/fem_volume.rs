@@ -21,8 +21,10 @@ use voxstrata_io::zarr3::FsStore;
 use voxstrata_render::Hit;
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
 use voxstrata_studio::bridge::{decode, encode};
+use voxstrata_studio::courses::Courses;
 use voxstrata_studio::mesh_bricks::{MeshBricks, MeshVolume, Resampler};
 use voxstrata_studio::mesh_worker::{Answered, FromMesh, MeshServer, RemoteMesh, ToMesh};
+use voxstrata_studio::pins::Pins;
 use voxstrata_studio::probe::{Aim, Probe, ProbeReading};
 use voxstrata_studio::{Dataset, StudioApp};
 
@@ -182,6 +184,16 @@ fn probed(
     sources: &[(String, Arc<dyn BrickSource>)],
     p: [f32; 3],
 ) -> ProbeReading {
+    probed_at(probe, sources, p, 1)
+}
+
+/// The probe's reading of `sources` at `p` at time `time` once its value arrived.
+fn probed_at(
+    probe: &mut Probe,
+    sources: &[(String, Arc<dyn BrickSource>)],
+    p: [f32; 3],
+    time: u32,
+) -> ProbeReading {
     let hit = Some(Hit {
         layer: 1,
         position: glam::Vec3::from(p),
@@ -189,7 +201,7 @@ fn probed(
     });
     let start = std::time::Instant::now();
     loop {
-        let reading = probe.at(hit, Aim::Solid, sources, 1);
+        let reading = probe.at(hit, Aim::Solid, sources, time);
         if !probe.loading() {
             return reading.expect("a reading");
         }
@@ -235,6 +247,63 @@ fn the_probe_reads_the_store_at_the_point_it_names() {
                 assert!(
                     (read - want).abs() <= 1e-6 * want.abs().max(1.0),
                     "{key} at {p:?} read {who}: {read}, the store {want}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pins_course_is_the_probe_at_its_point_at_every_time() {
+    let (path, remote) = worker();
+    let store = open(&path);
+    for key in ["fields/linear", "cells/ATP"] {
+        let here: Arc<dyn BrickSource> = Arc::new(bricks_here(&store, key));
+        let var = remote
+            .variables()
+            .into_iter()
+            .find(|v| v.key() == key)
+            .unwrap();
+        let theirs: Arc<dyn BrickSource> = Arc::new(
+            MeshBricks::new(remote.clone(), &var, Resampler::Worker(remote.clone()))
+                .expect("a 3D mesh"),
+        );
+        // a point off the voxels' centres
+        let p = [12.3f32, 1.7, 0.2];
+        for (who, bricks) in [("here", &here), ("the worker", &theirs)] {
+            let sources = vec![(key.to_owned(), bricks.clone())];
+            let mut pins = Pins::default();
+            pins.set_grid(Some(([0.0; 3], [70.0, 2.0, 2.0])));
+            pins.add(p.map(f64::from)).unwrap();
+            let mut courses = Courses::default();
+            let start = std::time::Instant::now();
+            let lanes = loop {
+                let lanes = courses.poll(&pins, &sources, 0);
+                if courses.failure().is_none() && courses.status().is_none() && !courses.busy() {
+                    break lanes;
+                }
+                assert!(courses.failure().is_none(), "{:?}", courses.failure());
+                assert!(start.elapsed() < Duration::from_secs(20), "{lanes:?}");
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            let course = &lanes[0].lines[0].values;
+            assert_eq!(course.len(), 2);
+            assert_eq!(
+                courses.level_text().as_deref(),
+                Some("Values from the mesh")
+            );
+            let mut probe = Probe::new();
+            for (time, value) in course.iter().enumerate() {
+                let ProbeReading::Value { per_panel, .. } =
+                    probed_at(&mut probe, &sources, p, time as u32)
+                else {
+                    panic!("a value");
+                };
+                let probed = f64::from(per_panel[0].1.expect("a value"));
+                let course = f64::from(value.expect("a value"));
+                assert!(
+                    (course - probed).abs() <= 1e-6 * probed.abs().max(1.0),
+                    "{key} at time {time} read {who}: the course {course}, the probe {probed}"
                 );
             }
         }
