@@ -1,0 +1,669 @@
+//! Where the window's panels are drawn and their bricks read: on the window's own thread (its
+//! renderer on eframe's device, its loader), or in a render worker over the [`crate::bridge`].
+//!
+//! With a worker the window keeps everything but the drawing: it sends the worker the volumes,
+//! meshes and tubes, and each frame the panels' scenes with the bricks it wishes for; the worker
+//! draws each panel into a canvas under the window's own (egui clears the panel's rect to
+//! transparent there) and answers with which bricks its atlas holds, what failed and whether it
+//! rests, which the window shows as it shows its own renderer's.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use voxstrata_data::schedule::{Priority, Request};
+use voxstrata_data::volume::BrickSource;
+use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::{
+    Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, RenderScene, Renderer, TriMesh, Tube, ViewId,
+    VolumeId,
+};
+
+use crate::bridge::{
+    FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, ViewFrame, Wish, WorkerFrame,
+};
+use crate::loader::Loader;
+
+/// Where a panel's canvas goes under the window, as egui placed it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    /// The panel's canvas.
+    pub key: u64,
+    /// Its rect (the page's CSS pixels).
+    pub rect: egui::Rect,
+    /// The part of it shown.
+    pub visible: egui::Rect,
+    /// Its order among the canvases.
+    pub z_index: usize,
+    /// The radius of its corners (points).
+    pub radius: f32,
+}
+
+/// The window's end of the bridge to a render worker.
+pub trait Link {
+    /// Send `message` to the worker.
+    fn send(&self, message: &ToWorker);
+    /// The messages that arrived since the last call.
+    fn receive(&self) -> Vec<FromWorker>;
+    /// Show the panels' canvases at `views` and hide the others.
+    fn place(&self, views: &[Placement]);
+    /// The worker's adapter, as the status bar names it.
+    fn adapter(&self) -> String;
+    /// The bricks the worker's atlas holds.
+    fn atlas_slots(&self) -> u32;
+}
+
+/// A pick on its way, on the window's device or in the worker.
+pub enum PendingPick {
+    /// Read back from the window's device.
+    Local(Box<PickFuture>),
+    /// Answered by the worker.
+    Remote(Rc<RefCell<Option<Option<Hit>>>>),
+}
+
+impl PendingPick {
+    /// The pick, without waiting: none while it has not been answered.
+    pub fn try_get(&mut self) -> Option<Option<Hit>> {
+        match self {
+            PendingPick::Local(pick) => pick.try_get(),
+            PendingPick::Remote(slot) => *slot.borrow(),
+        }
+    }
+}
+
+/// What drawing a panel gave the window.
+pub struct Drawn {
+    /// The panel's picture for egui to show, its colours read as stored (none: its canvas
+    /// under the window shows it).
+    pub texture: Option<wgpu::TextureView>,
+    /// Whether the picture changed.
+    pub redrawn: bool,
+    /// The bricks its rays asked for (drawn on the window's thread).
+    pub requests: Vec<(VolumeId, BrickKey)>,
+}
+
+struct Local {
+    renderer: Renderer,
+    loader: Loader,
+}
+
+struct Remote {
+    link: Rc<dyn Link>,
+    adapter: String,
+    status: Status,
+    resident: HashMap<VolumeId, BTreeSet<BrickKey>>,
+    /// The panels of this frame, and the bricks wished for.
+    views: Vec<ViewFrame>,
+    three_d: Vec<u64>,
+    wishes: Vec<Wish>,
+    written: Vec<(VolumeId, u32)>,
+    /// The last frame sent (its seq, and what it held).
+    seq: u64,
+    sent: Option<WorkerFrame>,
+    /// The picks asked for, by id.
+    picks: HashMap<u64, Rc<RefCell<Option<Option<Hit>>>>>,
+    next_pick: u64,
+    /// The worker's uploads counted so far, and its frames since the last look.
+    uploads_seen: u64,
+    frames: Vec<FrameTime>,
+    /// The panels' rects this frame (egui's ids, their canvases).
+    shown: Vec<(egui::Id, u64, f32)>,
+    /// Whether the worker stopped answering (its device failed).
+    failed: Option<String>,
+}
+
+enum Kind {
+    Local(Box<Local>),
+    Remote(Box<Remote>),
+}
+
+/// The window's panels' pictures and bricks.
+pub struct Stage {
+    gpu: Gpu,
+    kind: Kind,
+    /// Each panel's last scene (its view and size), for a picture of it.
+    last: HashMap<u64, (ViewId, (u32, u32), RenderScene)>,
+}
+
+impl Stage {
+    /// Draw on the window's own thread, reading with `workers` threads.
+    pub fn local(gpu: &Gpu, workers: usize) -> Stage {
+        Stage {
+            gpu: gpu.clone(),
+            kind: Kind::Local(Box::new(Local {
+                renderer: Renderer::new(gpu),
+                loader: Loader::new(workers),
+            })),
+            last: HashMap::new(),
+        }
+    }
+
+    /// Draw in the worker at the other end of `link` (it forgets what it held).
+    pub fn remote(gpu: &Gpu, link: Rc<dyn Link>) -> Stage {
+        link.send(&ToWorker::Reset);
+        let adapter = link.adapter();
+        let status = Status {
+            atlas_slots: link.atlas_slots(),
+            ..Status::default()
+        };
+        Stage {
+            gpu: gpu.clone(),
+            kind: Kind::Remote(Box::new(Remote {
+                link,
+                adapter,
+                status,
+                resident: HashMap::new(),
+                views: Vec::new(),
+                three_d: Vec::new(),
+                wishes: Vec::new(),
+                written: Vec::new(),
+                seq: 0,
+                sent: None,
+                picks: HashMap::new(),
+                next_pick: 1,
+                uploads_seen: 0,
+                frames: Vec::new(),
+                shown: Vec::new(),
+                failed: None,
+            })),
+            last: HashMap::new(),
+        }
+    }
+
+    /// Whether the panels are drawn in a worker.
+    pub fn is_remote(&self) -> bool {
+        matches!(self.kind, Kind::Remote(_))
+    }
+
+    /// The worker's adapter (none: the window's own).
+    pub fn worker_adapter(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Local(_) => None,
+            Kind::Remote(r) => Some(&r.adapter),
+        }
+    }
+
+    /// The renderer on the window's thread with the browser's budgets (tests of a page).
+    pub fn use_web_budgets(&mut self) {
+        if let Kind::Local(l) = &mut self.kind {
+            let budgets = voxstrata_render::Budgets::for_caps(&self.gpu.caps, true);
+            l.renderer = Renderer::with_budgets(&self.gpu, budgets);
+        }
+    }
+
+    /// A volume of `grid` (the values' scale on the GPU) read from `source`, which `spec` says
+    /// where to find again (a worker reads it there). Fails where a worker draws and nothing
+    /// says where the source is.
+    pub fn add_volume(
+        &mut self,
+        id: VolumeId,
+        grid: VolumeGrid,
+        source: Arc<dyn BrickSource>,
+        spec: Option<SourceSpec>,
+    ) -> Result<(), String> {
+        let desc = spec.map(|spec| SourceDesc {
+            spec,
+            grid: source.grid(),
+            times: source.times(),
+            written: source.written(),
+            value_range: source.value_range(),
+        });
+        match &mut self.kind {
+            Kind::Local(l) => {
+                l.renderer.add_volume(&self.gpu, id, grid);
+                l.loader.add_source(id, source, desc);
+                Ok(())
+            }
+            Kind::Remote(r) => {
+                let source = desc.ok_or("the render worker cannot read this source")?;
+                r.link.send(&ToWorker::Volume { id, grid, source });
+                Ok(())
+            }
+        }
+    }
+
+    /// Read no more bricks of volume `id`.
+    pub fn remove_volume(&mut self, id: VolumeId) {
+        match &mut self.kind {
+            Kind::Local(l) => l.loader.remove_source(id),
+            Kind::Remote(r) => {
+                r.resident.remove(&id);
+                r.link.send(&ToWorker::RemoveVolume { id });
+            }
+        }
+    }
+
+    /// The tubes of volume `id`; the pieces not drawn (in trees past [`MAX_TREES`]).
+    pub fn add_tubes(&mut self, id: VolumeId, tubes: &[Tube]) -> u32 {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.add_tubes(&self.gpu, id, tubes),
+            Kind::Remote(r) => {
+                r.link.send(&ToWorker::Tubes {
+                    id,
+                    tubes: tubes.to_vec(),
+                });
+                tubes.iter().filter(|t| t.tree >= MAX_TREES).count() as u32
+            }
+        }
+    }
+
+    /// New values of volume `id`'s tubes.
+    pub fn set_tube_values(&mut self, id: VolumeId, values: &[f32]) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.set_tube_values(&self.gpu, id, values),
+            Kind::Remote(r) => r.link.send(&ToWorker::TubeValues {
+                id,
+                values: values.to_vec(),
+            }),
+        }
+    }
+
+    /// Forget volume `id`'s tubes.
+    pub fn remove_tubes(&mut self, id: VolumeId) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.remove_tubes(id),
+            Kind::Remote(r) => r.link.send(&ToWorker::RemoveTubes { id }),
+        }
+    }
+
+    /// Mesh `id`, replacing the one of that id.
+    pub fn add_mesh(&mut self, id: MeshId, mesh: &TriMesh) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.add_mesh(&self.gpu, id, mesh),
+            Kind::Remote(r) => r.link.send(&ToWorker::Mesh {
+                id,
+                mesh: mesh.clone(),
+            }),
+        }
+    }
+
+    /// Forget mesh `id`.
+    pub fn remove_mesh(&mut self, id: MeshId) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.remove_mesh(id),
+            Kind::Remote(r) => r.link.send(&ToWorker::RemoveMesh { id }),
+        }
+    }
+
+    /// Drop volume `id`'s bricks of `time` (written further since they were read).
+    pub fn forget_time(&mut self, id: VolumeId, time: u32) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.forget_time(id, time),
+            Kind::Remote(r) => {
+                if let Some(keys) = r.resident.get_mut(&id) {
+                    keys.retain(|k| k.time != time);
+                }
+                r.link.send(&ToWorker::ForgetTime { id, time });
+            }
+        }
+    }
+
+    /// The bricks the atlas holds.
+    pub fn atlas_slots(&self) -> u32 {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.atlas_slots(),
+            Kind::Remote(r) => r.status.atlas_slots,
+        }
+    }
+
+    /// The bricks in the atlas now.
+    pub fn atlas_used(&self) -> u32 {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.atlas_used(),
+            Kind::Remote(r) => r.status.atlas_used,
+        }
+    }
+
+    /// Whether brick `key` of volume `id` is in the atlas (as the worker last said).
+    pub fn is_resident(&self, id: VolumeId, key: BrickKey) -> bool {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.is_resident(id, key),
+            Kind::Remote(r) => r.resident.get(&id).is_some_and(|keys| keys.contains(&key)),
+        }
+    }
+
+    /// The bricks of volume `id` at `time` in the atlas.
+    pub fn resident_keys(&self, id: VolumeId, time: u32) -> Vec<BrickKey> {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.resident_keys(id, time),
+            Kind::Remote(r) => r.resident.get(&id).map_or_else(Vec::new, |keys| {
+                keys.iter().filter(|k| k.time == time).copied().collect()
+            }),
+        }
+    }
+
+    /// For each time of volume `id` with bricks in the atlas, the finest level among them.
+    pub fn resident_times(&self, id: VolumeId) -> Vec<(u32, u8)> {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.resident_times(id),
+            Kind::Remote(r) => {
+                let mut finest: std::collections::BTreeMap<u32, u8> = Default::default();
+                for k in r.resident.get(&id).into_iter().flatten() {
+                    let level = finest.entry(k.time).or_insert(k.level);
+                    *level = (*level).min(k.level);
+                }
+                finest.into_iter().collect()
+            }
+        }
+    }
+
+    /// The bricks wished for and not arrived.
+    pub fn pending(&self) -> usize {
+        match &self.kind {
+            Kind::Local(l) => l.loader.pending(),
+            Kind::Remote(r) => r.status.pending as usize,
+        }
+    }
+
+    /// The bricks that failed for good, with why.
+    pub fn failed(&self) -> Vec<(VolumeId, BrickKey, String)> {
+        match &self.kind {
+            Kind::Local(l) => l.loader.failed(),
+            Kind::Remote(r) => r.status.failed.clone(),
+        }
+    }
+
+    /// Ask again for the bricks that failed for good.
+    pub fn retry_failed(&mut self) {
+        match &mut self.kind {
+            Kind::Local(l) => l.loader.retry_failed(),
+            Kind::Remote(r) => r.link.send(&ToWorker::RetryFailed),
+        }
+    }
+
+    /// How long until a retry or a timeout is due.
+    pub fn next_due(&self) -> Option<Duration> {
+        match &self.kind {
+            Kind::Local(l) => l.loader.next_due(),
+            Kind::Remote(r) => r
+                .status
+                .next_due_ms
+                .map(|ms| Duration::from_millis(u64::from(ms))),
+        }
+    }
+
+    /// Whether every brick asked for arrived and was drawn (and, with a worker, it drew the
+    /// last frame sent).
+    pub fn settled(&self) -> bool {
+        match &self.kind {
+            Kind::Local(l) => l.loader.pending() == 0 && l.renderer.settled(),
+            Kind::Remote(r) => {
+                r.failed.is_some()
+                    || (r.status.settled
+                        && r.status.frame == r.seq
+                        && r.picks.values().all(|p| p.borrow().is_some()))
+            }
+        }
+    }
+
+    /// Why it does not rest (for diagnostics).
+    pub fn report(&self) -> String {
+        match &self.kind {
+            Kind::Local(l) => format!(
+                "loader pending {}, renderer settled {} ({})",
+                l.loader.pending(),
+                l.renderer.settled(),
+                l.renderer.settle_report()
+            ),
+            Kind::Remote(r) => format!(
+                "worker: frame {} of {}, settled {}, pending {}, picks {} ({})",
+                r.status.frame,
+                r.seq,
+                r.status.settled,
+                r.status.pending,
+                r.picks.len(),
+                r.status.report
+            ),
+        }
+    }
+
+    /// What failed in the worker (it draws no more).
+    pub fn worker_failed(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Remote(r) => r.failed.as_deref(),
+            Kind::Local(_) => None,
+        }
+    }
+
+    /// Start a frame: read the bricks that arrived (on the window's thread, uploaded) or the
+    /// worker's messages; the bricks uploaded since the last frame.
+    pub fn receive(&mut self) -> u32 {
+        match &mut self.kind {
+            Kind::Local(l) => {
+                l.renderer.collect_feedback(&self.gpu, false);
+                let mut uploads = 0;
+                for (volume, key, result) in l.loader.poll() {
+                    // a failure counts towards the brick's retries in the loader's scheduler
+                    if let Ok(texels) = result {
+                        l.renderer.upload_brick(&self.gpu, volume, key, &texels);
+                        uploads += 1;
+                    }
+                }
+                uploads
+            }
+            Kind::Remote(r) => {
+                for message in r.link.receive() {
+                    match message {
+                        FromWorker::Status(status) => {
+                            if let Some(resident) = &status.resident {
+                                r.resident = resident
+                                    .iter()
+                                    .map(|(id, keys)| (*id, keys.iter().copied().collect()))
+                                    .collect();
+                            }
+                            r.status = Status {
+                                resident: None,
+                                ..status
+                            };
+                        }
+                        FromWorker::Picked { id, hit } => {
+                            if let Some(slot) = r.picks.remove(&id) {
+                                *slot.borrow_mut() = Some(hit);
+                            }
+                        }
+                        FromWorker::Frames(frames) => r.frames.extend(frames),
+                        FromWorker::Failed { why } => r.failed = Some(why),
+                        FromWorker::Ready { adapter, .. } => r.adapter = adapter,
+                    }
+                }
+                let uploads = r.status.uploads.saturating_sub(r.uploads_seen);
+                r.uploads_seen = r.status.uploads;
+                uploads as u32
+            }
+        }
+    }
+
+    /// The frames the worker drew since the last call (none on the window's thread).
+    pub fn take_frames(&mut self) -> Vec<FrameTime> {
+        match &mut self.kind {
+            Kind::Local(_) => Vec::new(),
+            Kind::Remote(r) => std::mem::take(&mut r.frames),
+        }
+    }
+
+    /// Draw `view` of `scene` at `size` (device pixels) for panel `key`; `three_d`: its rays
+    /// ask for their bricks.
+    pub fn draw(
+        &mut self,
+        key: u64,
+        scene: RenderScene,
+        view: ViewId,
+        size: (u32, u32),
+        three_d: bool,
+    ) -> Drawn {
+        let drawn = match &mut self.kind {
+            Kind::Local(l) => {
+                let requests = if three_d {
+                    l.renderer.volume_requests(&self.gpu, &scene, view, size)
+                } else {
+                    Vec::new()
+                };
+                let rendered = l.renderer.render_view(&self.gpu, &scene, view, size);
+                Drawn {
+                    texture: Some(rendered.display),
+                    redrawn: rendered.redrawn,
+                    requests,
+                }
+            }
+            Kind::Remote(r) => {
+                let frame = ViewFrame {
+                    key,
+                    view,
+                    size: [size.0, size.1],
+                    scene: scene.clone(),
+                };
+                let redrawn = r
+                    .sent
+                    .as_ref()
+                    .is_none_or(|sent| !sent.views.contains(&frame));
+                r.views.push(frame);
+                if three_d {
+                    r.three_d.push(key);
+                }
+                Drawn {
+                    texture: None,
+                    redrawn,
+                    requests: Vec::new(),
+                }
+            }
+        };
+        self.last.insert(key, (view, size, scene));
+        drawn
+    }
+
+    /// Panel `key`'s size as last drawn (device pixels).
+    pub fn size_of(&self, key: u64) -> Option<(u32, u32)> {
+        self.last.get(&key).map(|(_, size, _)| *size)
+    }
+
+    /// Panel `key`'s canvas goes under the window at `rect` (egui's `id`), its corners of
+    /// `radius`.
+    pub fn show_below(&mut self, id: egui::Id, key: u64, radius: f32) {
+        if let Kind::Remote(r) = &mut self.kind {
+            r.shown.push((id, key, radius));
+        }
+    }
+
+    /// The bricks wished for this frame (most needed first), replacing the last frame's;
+    /// `written`: the times written so far by volume.
+    pub fn request(&mut self, requests: Vec<Request>, written: Vec<(VolumeId, u32)>) {
+        match &mut self.kind {
+            Kind::Local(l) => l.loader.request(requests),
+            Kind::Remote(r) => {
+                r.wishes = requests
+                    .into_iter()
+                    .map(|q| Wish {
+                        volume: q.source,
+                        key: q.key,
+                        prefetch: match q.priority {
+                            Priority::Prefetch(n) => Some(n),
+                            Priority::Visible | Priority::NearFocus => None,
+                        },
+                    })
+                    .collect();
+                r.written = written;
+            }
+        }
+    }
+
+    /// End the frame: send the worker what to draw, if it changed.
+    pub fn end_frame(&mut self) {
+        if let Kind::Remote(r) = &mut self.kind {
+            let frame = WorkerFrame {
+                seq: r.seq,
+                views: std::mem::take(&mut r.views),
+                wishes: std::mem::take(&mut r.wishes),
+                written: std::mem::take(&mut r.written),
+                three_d: std::mem::take(&mut r.three_d),
+            };
+            let same = r.sent.as_ref().is_some_and(|sent| {
+                sent.views == frame.views
+                    && sent.wishes == frame.wishes
+                    && sent.written == frame.written
+                    && sent.three_d == frame.three_d
+            });
+            if !same {
+                r.seq += 1;
+                let frame = WorkerFrame {
+                    seq: r.seq,
+                    ..frame
+                };
+                r.link.send(&ToWorker::Frame(frame.clone()));
+                r.sent = Some(frame);
+            }
+        }
+    }
+
+    /// Move the panels' canvases to where egui put them this pass (`zoom`: the page's pixels
+    /// per point of egui's).
+    pub fn place(&mut self, outputs: &[egui::EmbeddedViewOutput], zoom: f32) {
+        if let Kind::Remote(r) = &mut self.kind {
+            let placements: Vec<Placement> = r
+                .shown
+                .drain(..)
+                .filter_map(|(id, key, radius)| {
+                    let out = outputs.iter().find(|o| o.id == id)?;
+                    let scale = |r: egui::Rect| {
+                        egui::Rect::from_min_max(
+                            (r.min.to_vec2() * zoom).to_pos2(),
+                            (r.max.to_vec2() * zoom).to_pos2(),
+                        )
+                    };
+                    Some(Placement {
+                        key,
+                        rect: scale(out.rect),
+                        visible: scale(out.visible),
+                        z_index: out.z_index,
+                        radius: radius * zoom,
+                    })
+                })
+                .collect();
+            r.link.place(&placements);
+        }
+    }
+
+    /// What is under `pixel` of `view`, among the layers `among` (none: all).
+    pub fn pick(
+        &mut self,
+        view: ViewId,
+        pixel: [u32; 2],
+        among: Option<&[LayerId]>,
+    ) -> PendingPick {
+        match &mut self.kind {
+            Kind::Local(l) => {
+                PendingPick::Local(Box::new(l.renderer.pick(&self.gpu, view, pixel, among)))
+            }
+            Kind::Remote(r) => {
+                let id = r.next_pick;
+                r.next_pick += 1;
+                let slot = Rc::new(RefCell::new(None));
+                if r.failed.is_some() {
+                    *slot.borrow_mut() = Some(None);
+                } else {
+                    r.picks.insert(id, slot.clone());
+                    r.link.send(&ToWorker::Pick {
+                        id,
+                        view,
+                        pixel,
+                        among: among.map(<[LayerId]>::to_vec),
+                    });
+                }
+                PendingPick::Remote(slot)
+            }
+        }
+    }
+
+    /// Panel `key`'s last picture, drawn again and read back (on the window's thread).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture(&mut self, key: u64) -> Option<image::RgbaImage> {
+        let (view, size, scene) = self.last.get(&key)?.clone();
+        match &mut self.kind {
+            Kind::Local(l) => Some(pollster::block_on(
+                l.renderer.capture(&self.gpu, &scene, view, size),
+            )),
+            Kind::Remote(_) => None,
+        }
+    }
+}

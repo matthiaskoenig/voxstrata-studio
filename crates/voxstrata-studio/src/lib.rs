@@ -6,11 +6,13 @@
 
 pub mod about;
 mod app;
+pub mod bridge;
 pub mod chips;
 pub mod courses;
 mod dataset;
 pub mod flow;
 pub mod flow_ui;
+pub mod host;
 pub mod iso_jobs;
 mod loader;
 pub mod new_run;
@@ -24,6 +26,7 @@ pub mod refresh;
 pub mod server_view;
 pub mod settings_popover;
 pub mod slice_bar;
+pub mod stage;
 pub mod ticker;
 pub mod token;
 pub mod totals;
@@ -38,6 +41,8 @@ pub use app::native_options;
 pub use dataset::{Dataset, FieldOpener};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;
+#[cfg(target_arch = "wasm32")]
+pub use loader::{ReadFn, set_reader};
 pub use voxstrata_compute::serve::Url;
 #[cfg(target_arch = "wasm32")]
 pub use web::bench_bricks;

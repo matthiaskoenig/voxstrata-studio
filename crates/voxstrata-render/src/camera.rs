@@ -5,6 +5,7 @@ use glam::{Mat4, Vec3};
 
 /// How a camera projects.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Projection {
     /// Perspective with a vertical field of view in radians.
     Perspective {
@@ -28,6 +29,7 @@ pub enum Projection {
 
 /// A camera in the world frame (micrometres for voxstrata data).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Camera {
     /// Where the camera is.
     pub eye: Vec3,

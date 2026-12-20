@@ -4,7 +4,7 @@
 use egui::{Pos2, Rect, Response, RichText, Stroke, Ui};
 use glam::Vec3;
 use voxstrata_data::volume::BrickSource;
-use voxstrata_render::{Camera, Hit, LayerId, PickFuture};
+use voxstrata_render::{Camera, Hit, LayerId};
 use voxstrata_ui::widgets::icon_button;
 use voxstrata_ui::{icons, text, theme, weight};
 
@@ -16,7 +16,7 @@ use crate::probe::{Aim, ProbeReading, value_text};
 pub(super) struct PendingPick {
     panel: usize,
     aim: Aim,
-    pick: PickFuture,
+    pick: crate::stage::PendingPick,
 }
 
 /// A click waiting for the double click which would make it a reset, then a pick.
@@ -132,9 +132,7 @@ impl Studio {
         if let Some(click) = points.click.take() {
             if now - click.at >= delay {
                 let id = voxstrata_doc::present::Presenter::view_id(click.panel);
-                let pick = self
-                    .renderer
-                    .pick(&self.gpu, id, click.pixel, click.among.as_deref());
+                let pick = self.stage.pick(id, click.pixel, click.among.as_deref());
                 self.points.click_pick = Some(PendingPick {
                     panel: click.panel,
                     aim: click.aim,
@@ -210,7 +208,7 @@ impl Studio {
                 let moved = points.last_hover != Some((index, px));
                 if (moved || redrawn) && points.hover.is_none() {
                     points.last_hover = Some((index, px));
-                    let pick = self.renderer.pick(&self.gpu, id, px, among.as_deref());
+                    let pick = self.stage.pick(id, px, among.as_deref());
                     self.points.hover = Some(PendingPick {
                         panel: index,
                         aim,

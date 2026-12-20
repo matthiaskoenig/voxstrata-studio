@@ -11,7 +11,7 @@ voxstrata-render.workspace = true
 contracts.workspace = true
 glam.workspace = true
 thiserror.workspace = true
-web-time = "1"
+web-time.workspace = true
 
 [lints]
 workspace = true

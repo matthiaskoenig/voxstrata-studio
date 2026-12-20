@@ -1,0 +1,167 @@
+//! The web build's render worker, natively: the window sends its panels' scenes over the bridge
+//! (encoded as for `postMessage`) to a host that owns another device, renderer and loader, as
+//! the worker does; the host draws what the window draws itself on its own thread.
+
+mod common;
+
+use common::settle;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use voxstrata_studio::host::InProcess;
+use voxstrata_studio::{Dataset, StudioApp};
+
+fn local() -> Harness<'static, StudioApp> {
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(64, 2, 4)).expect("the window"))
+}
+
+fn remote(link: InProcess) -> Harness<'static, StudioApp> {
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| {
+            StudioApp::with_link(cc, Dataset::synthetic(64, 2, 4), std::rc::Rc::new(link))
+                .expect("the window")
+        })
+}
+
+#[test]
+fn a_panel_drawn_by_the_worker_matches_the_window() {
+    let mut h = local();
+    settle(&mut h);
+    let mine = h.state_mut().capture_panel(0).expect("the panel's picture");
+
+    let link = InProcess::new();
+    let host = link.host();
+    let mut h = remote(link);
+    settle(&mut h);
+    assert!(
+        host.borrow().uploads() > 0,
+        "the worker read the bricks itself"
+    );
+    let theirs = host.borrow_mut().capture(0).expect("the worker's picture");
+    assert_eq!(mine.dimensions(), theirs.dimensions());
+    let corner = *mine.get_pixel(0, 0);
+    assert!(
+        mine.pixels().any(|p| *p != corner),
+        "the panel shows the field"
+    );
+    assert!(
+        mine == theirs,
+        "the worker draws the panel as the window does"
+    );
+}
+
+#[test]
+fn a_3d_panel_drawn_by_the_worker_matches_the_window() {
+    let mut h = local();
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let mine = h.state_mut().capture_panel(0).expect("the panel's picture");
+
+    let link = InProcess::new();
+    let host = link.host();
+    let mut h = remote(link);
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let theirs = host.borrow_mut().capture(0).expect("the worker's picture");
+    assert!(mine == theirs, "the worker's rays ask for their own bricks");
+}
+
+#[test]
+fn a_pick_in_the_worker_finds_what_the_window_finds() {
+    let link = InProcess::new();
+    let mut h = remote(link);
+    settle(&mut h);
+    let remote_hit = h.state_mut().pick_center(0);
+    let mut l = local();
+    settle(&mut l);
+    let local_hit = l.state_mut().pick_center(0);
+    assert!(local_hit.is_some());
+    assert_eq!(remote_hit, local_hit);
+}
+
+#[test]
+fn a_worker_panel_is_a_clear_rect_whose_pointer_stays_the_window_s() {
+    let mut h = remote(InProcess::new());
+    settle(&mut h);
+    let views = &h.output().platform_output.embedded_views;
+    assert_eq!(views.len(), 1, "one canvas, of the one panel");
+    let view = &views[0];
+    assert!(view.rect.width() > 400.0 && view.rect.height() > 300.0);
+    assert!(
+        view.view_input_areas().is_empty(),
+        "the panel's own widgets take the pointer over its canvas: {:?}",
+        view.egui_input_areas
+    );
+}
+
+#[test]
+fn the_probe_reads_under_the_pointer_over_a_worker_panel() {
+    let mut h = remote(InProcess::new());
+    settle(&mut h);
+    let centre = h
+        .get_by_role_and_label(egui::accesskit::Role::Canvas, "Panel 1: blobs")
+        .rect()
+        .center();
+    h.hover_at(centre);
+    let start = std::time::Instant::now();
+    while h.query_by_label_contains("level 0").is_none() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the probe never read: {}",
+            h.state().report()["probe"]
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    settle(&mut h);
+    let report = h.state().report();
+    assert!(report["probe"]["values"][0][1].is_number(), "{report}");
+}
+
+/// The most common colour of `image` in `[x0, x1) x [y0, y1)`.
+fn commonest(image: &image::RgbaImage, [x0, y0, x1, y1]: [u32; 4]) -> [u8; 3] {
+    let mut counts = std::collections::HashMap::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = image.get_pixel(x, y).0;
+            *counts.entry([p[0], p[1], p[2]]).or_insert(0usize) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(c, _)| c)
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_window_shows_a_panel_in_the_colours_it_was_drawn_in() {
+    // the window paints the panel's picture as the worker's canvas shows it: the colours drawn,
+    // not darkened by reading the stored sRGB colours as linear ones
+    let mut h = local();
+    settle(&mut h);
+    let drawn = h.state_mut().capture_panel(0).expect("the panel's picture");
+    let shown = h.render().expect("the window's picture");
+    let rect = h
+        .get_by_role_and_label(egui::accesskit::Role::Canvas, "Panel 1: blobs")
+        .rect();
+    let scale = shown.width() as f32 / 1280.0;
+    let c = rect.center();
+    let at = |x: f32, y: f32| [(x * scale) as u32, (y * scale) as u32];
+    let [x0, y0] = at(c.x - 60.0, c.y - 60.0);
+    let [x1, y1] = at(c.x + 60.0, c.y + 60.0);
+    let window = commonest(&shown, [x0, y0, x1, y1]);
+    let (w, h2) = drawn.dimensions();
+    let picture = commonest(&drawn, [w / 2 - 60, h2 / 2 - 60, w / 2 + 60, h2 / 2 + 60]);
+    let close = (0..3).all(|i| window[i].abs_diff(picture[i]) <= 3);
+    assert!(
+        close,
+        "the window shows {window:?} where the picture is {picture:?}"
+    );
+}

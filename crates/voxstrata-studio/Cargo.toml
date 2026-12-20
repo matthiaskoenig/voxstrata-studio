@@ -10,7 +10,7 @@ repository.workspace = true
 voxstrata-doc.workspace = true
 voxstrata-pipeline.workspace = true
 voxstrata-kernels.workspace = true
-voxstrata-render.workspace = true
+voxstrata-render = { workspace = true, features = ["serde"] }
 voxstrata-data.workspace = true
 voxstrata-io.workspace = true
 voxstrata-ui.workspace = true
@@ -25,6 +25,8 @@ glam.workspace = true
 contracts.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+postcard.workspace = true
+web-time.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 image.workspace = true

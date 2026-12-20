@@ -1,0 +1,237 @@
+//! The messages between the window and the render worker of the web build, as bytes
+//! (postcard over `postMessage`).
+//!
+//! The window keeps the document, the interface and the presenter; it sends the worker what to
+//! draw: the volumes (and where their bricks are read), the meshes and tubes, and each frame the
+//! scenes of the panels with the bricks they wish for. The worker owns the device, the renderer
+//! and the brick loader (its reads go to the decode workers); it draws each panel into the
+//! panel's canvas on its own frame clock, and sends back what the window shows about it: which
+//! bricks the atlas holds, what failed, whether it rests, the picks, its frame times.
+
+use serde::{Deserialize, Serialize};
+use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::{Hit, LayerId, MeshId, RenderScene, TriMesh, Tube, ViewId, VolumeId};
+
+/// Where the bricks of a source come from, so that another wasm instance (a decode worker)
+/// opens the same source.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SourceSpec {
+    /// The analytic field ([`voxstrata_data::volume::Synthetic`]).
+    Synthetic {
+        /// Voxels per axis.
+        edge: u32,
+        /// Levels.
+        levels: u32,
+        /// Output times.
+        times: u32,
+    },
+    /// A field of a result store over HTTP.
+    Store {
+        /// The store's address.
+        url: String,
+        /// The bearer token of `voxstrata serve`.
+        token: Option<String>,
+        /// The field.
+        field: String,
+    },
+}
+
+/// A source as a reader elsewhere sees it: where it is read and what the loader needs of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceDesc {
+    /// Where its bricks are read.
+    pub spec: SourceSpec,
+    /// Its grid.
+    pub grid: VolumeGrid,
+    /// Its output times.
+    pub times: u32,
+    /// The leading times written.
+    pub written: u32,
+    /// The values it takes.
+    pub value_range: [f32; 2],
+}
+
+/// A brick a panel wishes for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wish {
+    /// The volume.
+    pub volume: VolumeId,
+    /// The brick.
+    pub key: BrickKey,
+    /// None: shown now; else for playback, the times nearer first.
+    pub prefetch: Option<u8>,
+}
+
+/// A panel's picture of this frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewFrame {
+    /// The panel's canvas.
+    pub key: u64,
+    /// The view of the scene it shows.
+    pub view: ViewId,
+    /// Its size in device pixels.
+    pub size: [u32; 2],
+    /// What it shows.
+    pub scene: RenderScene,
+}
+
+/// What the window draws this frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkerFrame {
+    /// Counts the frames sent: [`Status::frame`] says which one the worker drew last.
+    pub seq: u64,
+    /// The panels shown.
+    pub views: Vec<ViewFrame>,
+    /// The bricks the panels wish for besides those the 3D views' rays ask for themselves.
+    pub wishes: Vec<Wish>,
+    /// The times written so far, by volume: a later time is not asked for.
+    pub written: Vec<(VolumeId, u32)>,
+    /// The panels (keys) whose rays ask for their bricks.
+    pub three_d: Vec<u64>,
+}
+
+/// A message from the window to the render worker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ToWorker {
+    /// Forget every volume, mesh and tube: another store opens.
+    Reset,
+    /// A volume of the renderer and where its bricks are read.
+    Volume {
+        /// Its id.
+        id: VolumeId,
+        /// Its grid (with the values' scale on the GPU).
+        grid: VolumeGrid,
+        /// Its source.
+        source: SourceDesc,
+    },
+    /// Read no more bricks of a volume.
+    RemoveVolume {
+        /// Its id.
+        id: VolumeId,
+    },
+    /// A mesh (an iso-surface), replacing the one of its id.
+    Mesh {
+        /// Its id.
+        id: MeshId,
+        /// Its triangles.
+        mesh: TriMesh,
+    },
+    /// Forget a mesh.
+    RemoveMesh {
+        /// Its id.
+        id: MeshId,
+    },
+    /// The tubes (vessel pieces) of a volume.
+    Tubes {
+        /// The volume's id.
+        id: VolumeId,
+        /// The pieces.
+        tubes: Vec<Tube>,
+    },
+    /// New values of a volume's tubes.
+    TubeValues {
+        /// The volume's id.
+        id: VolumeId,
+        /// A value per piece.
+        values: Vec<f32>,
+    },
+    /// Forget a volume's tubes.
+    RemoveTubes {
+        /// The volume's id.
+        id: VolumeId,
+    },
+    /// Drop a volume's bricks of a time (written further since they were read).
+    ForgetTime {
+        /// The volume's id.
+        id: VolumeId,
+        /// The time.
+        time: u32,
+    },
+    /// Ask again for the bricks that failed for good.
+    RetryFailed,
+    /// What to draw.
+    Frame(WorkerFrame),
+    /// What is under a pixel of a view.
+    Pick {
+        /// Answered with this id.
+        id: u64,
+        /// The view.
+        view: ViewId,
+        /// The pixel (device pixels from the top left).
+        pixel: [u32; 2],
+        /// Only these layers (none: all).
+        among: Option<Vec<LayerId>>,
+    },
+}
+
+/// The state of the worker's renderer and loader that the window shows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    /// The last [`WorkerFrame::seq`] drawn.
+    pub frame: u64,
+    /// Whether every brick wished for arrived and was drawn, and the rays' feedback read.
+    pub settled: bool,
+    /// The bricks wished for and not arrived.
+    pub pending: u32,
+    /// The bricks that failed for good, with why.
+    pub failed: Vec<(VolumeId, BrickKey, String)>,
+    /// The bricks in the atlas.
+    pub atlas_used: u32,
+    /// The bricks the atlas holds.
+    pub atlas_slots: u32,
+    /// The bricks uploaded since the worker started.
+    pub uploads: u64,
+    /// How long until a retry or a timeout is due.
+    pub next_due_ms: Option<u32>,
+    /// Why it does not rest (for diagnostics).
+    pub report: String,
+    /// The bricks in the atlas by volume, when they changed.
+    pub resident: Option<Vec<(VolumeId, Vec<BrickKey>)>>,
+}
+
+/// A frame the worker drew.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameTime {
+    /// Its time on the worker's thread.
+    pub cpu_ms: f32,
+    /// The time since the frame before.
+    pub interval_ms: f32,
+}
+
+/// A message from the render worker to the window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FromWorker {
+    /// The worker has its device and draws.
+    Ready {
+        /// Its adapter, as the status bar names it.
+        adapter: String,
+        /// The bricks its atlas holds.
+        atlas_slots: u32,
+    },
+    /// The worker cannot draw (no WebGPU in workers): the window draws on its own thread.
+    Failed {
+        /// Why.
+        why: String,
+    },
+    /// The renderer's and loader's state, when it changed.
+    Status(Status),
+    /// A pick's answer.
+    Picked {
+        /// The pick's id.
+        id: u64,
+        /// What it hit.
+        hit: Option<Hit>,
+    },
+    /// The frames drawn since the last such message.
+    Frames(Vec<FrameTime>),
+}
+
+/// `message` as bytes.
+pub fn encode<T: Serialize>(message: &T) -> Vec<u8> {
+    postcard::to_allocvec(message).expect("a message of the bridge serializes")
+}
+
+/// The message in `bytes`.
+pub fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
+    postcard::from_bytes(bytes).map_err(|e| format!("a message of the bridge: {e}"))
+}

@@ -245,6 +245,11 @@ impl Courses {
         self.failure.as_deref()
     }
 
+    /// The level the courses read (none before the first).
+    pub fn level(&self) -> Option<u8> {
+        self.level
+    }
+
     /// Whether reads are running.
     pub fn busy(&self) -> bool {
         !self.in_flight.is_empty()

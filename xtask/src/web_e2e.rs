@@ -1,0 +1,539 @@
+//! `cargo xtask web-e2e`: build the web app, serve it, and drive it in headless Chrome
+//! (chrome-devtools-axi) through open, scrub, play, probe and pin, with the panels drawn in the
+//! render worker; then once more drawn on the page (`?render=main`), the fallback. It fails on
+//! a console error, and on a gap above 50 ms between the render worker's frames while the
+//! page's thread is blocked for 200 ms.
+//!
+//! The checks: `opens_and_draws`, `scrubs_and_plays`, `main_thread_blocks_do_not_stall_the_view`,
+//! `a_pin_reads_the_same_value_as_native` (against `values_at`, the native reader), and
+//! `the_fallback_says_where_it_draws`. It prints what `docs/results/m1-web.md` records.
+//!
+//! Chrome gets WebGPU flags unless `CHROME_DEVTOOLS_AXI_CHROME_ARGS` says otherwise.
+
+use std::path::Path;
+use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// The worst gap allowed between two of the render worker's frames, ms.
+const MAX_GAP_MS: f64 = 50.0;
+
+/// How long the page's thread is blocked, ms.
+const BLOCK_MS: f64 = 200.0;
+
+/// The synthetic field the page opens (its default): edge, levels, times.
+const SYNTHETIC: (u32, u32, u32) = (256, 3, 16);
+
+const CHROME_ARGS: &str =
+    "--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-features=Vulkan --use-angle=vulkan";
+
+const SESSION: &str = "voxstrata-web-e2e";
+
+/// Runs chrome-devtools-axi in this E2E's own session.
+fn axi(args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new("npx");
+    command
+        .args(["-y", "chrome-devtools-axi"])
+        .args(args)
+        .env("CHROME_DEVTOOLS_AXI_SESSION", SESSION);
+    if std::env::var_os("CHROME_DEVTOOLS_AXI_CHROME_ARGS").is_none() {
+        command.env("CHROME_DEVTOOLS_AXI_CHROME_ARGS", CHROME_ARGS);
+    }
+    let out = command
+        .output()
+        .map_err(|e| format!("chrome-devtools-axi could not start (npx: {e})"))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(format!(
+            "chrome-devtools-axi {}: {}{}",
+            args.first().unwrap_or(&""),
+            text,
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+
+/// The value of `js` (an expression, or a function) in the page: what it returns, as JSON.
+fn eval(js: &str) -> Result<Value, String> {
+    let out = axi(&["eval", js])?;
+    let line = out
+        .lines()
+        .find_map(|l| l.strip_prefix("result: "))
+        .ok_or_else(|| format!("no result from {js}: {out}"))?;
+    // the result is a JSON string of the value's JSON; a string value is JSON again
+    let mut value: Value =
+        serde_json::from_str(line).map_err(|e| format!("the result of {js}: {e}"))?;
+    for _ in 0..2 {
+        match &value {
+            Value::String(s) => match serde_json::from_str(s) {
+                Ok(v) => value = v,
+                Err(_) => break,
+            },
+            _ => break,
+        }
+    }
+    Ok(value)
+}
+
+/// What the window shows (`WebHandle::stats`), once the app runs.
+fn stats() -> Result<Value, String> {
+    eval("() => window.studio ? window.studio.stats() : 'null'")
+}
+
+/// Wait up to `limit` for `ok` to hold of the window's stats; the last stats.
+fn wait_for(what: &str, limit: Duration, ok: impl Fn(&Value) -> bool) -> Result<Value, String> {
+    let start = Instant::now();
+    loop {
+        let s = stats()?;
+        if ok(&s) {
+            return Ok(s);
+        }
+        if start.elapsed() > limit {
+            return Err(format!("{what}: not within {limit:?}; the window: {s}"));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// A pointer gesture at (x, y), sent where the browser's hit-testing sends a user's (over the
+/// panels, eframe's input element in front of egui's canvas): a move, and a click when `click`.
+fn pointer_js(x: f64, y: f64, click: bool) -> String {
+    format!(
+        "const c = document.elementFromPoint({x}, {y}) ?? document.getElementById('studio');
+         const at = {{ clientX: {x}, clientY: {y}, bubbles: true, pointerId: 1, pointerType: 'mouse', isPrimary: true }};
+         c.dispatchEvent(new PointerEvent('pointermove', at));
+         c.dispatchEvent(new MouseEvent('mousemove', at));
+         if ({click}) {{
+           c.dispatchEvent(new PointerEvent('pointerdown', {{ ...at, button: 0, buttons: 1 }}));
+           c.dispatchEvent(new PointerEvent('pointerup', {{ ...at, button: 0, buttons: 0 }}));
+         }}"
+    )
+}
+
+fn point(x: f64, y: f64, click: bool) -> Result<(), String> {
+    eval(&format!(
+        "() => {{ {} ; return 1 }}",
+        pointer_js(x, y, click)
+    ))
+    .map(|_| ())
+}
+
+fn rect(v: &Value) -> Option<[f64; 4]> {
+    let a = v.as_array()?;
+    Some([
+        a.first()?.as_f64()?,
+        a.get(1)?.as_f64()?,
+        a.get(2)?.as_f64()?,
+        a.get(3)?.as_f64()?,
+    ])
+}
+
+/// The x of time `index` of `n` on the timeline's rail, and its y.
+fn rail_at(s: &Value, index: usize, n: usize) -> Result<(f64, f64), String> {
+    let [x0, y0, x1, y1] = rect(&s["places"]["rail"]).ok_or("no timeline")?;
+    let x = x0 + (x1 - x0) * index as f64 / (n.max(2) - 1) as f64;
+    Ok((x, 0.5 * (y0 + y1)))
+}
+
+fn centre(r: [f64; 4]) -> (f64, f64) {
+    (0.5 * (r[0] + r[2]), 0.5 * (r[1] + r[3]))
+}
+
+fn settled(s: &Value) -> bool {
+    s["settled"] == true
+}
+
+/// The console's errors (the page's and its workers').
+fn console_errors() -> Result<Vec<String>, String> {
+    let out = axi(&["console", "--type", "error"])?;
+    Ok(out
+        .lines()
+        .filter(|l| l.trim_start().starts_with("msgid="))
+        .map(|l| l.trim().to_owned())
+        .collect())
+}
+
+/// What the run measured, for `docs/results/m1-web.md`.
+#[derive(Default, Debug)]
+struct Measured {
+    adapter: String,
+    open_s: f64,
+    bricks: u64,
+    block_gap_ms: f64,
+    calm_gap_ms: f64,
+    block_bricks: u64,
+    main_open_s: f64,
+    main_bricks: u64,
+    seek_ms: f64,
+    seek_bricks: u64,
+    main_seek_ms: f64,
+    main_seek_bricks: u64,
+}
+
+fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
+    match result {
+        Ok(()) => println!("ok   {name}"),
+        Err(why) => {
+            println!("FAIL {name}: {why}");
+            failed.push(name.to_owned());
+        }
+    }
+}
+
+/// `cargo xtask web-e2e`.
+pub fn web_e2e() -> ExitCode {
+    let Some(out) = crate::web::build() else {
+        return ExitCode::FAILURE;
+    };
+    let port = match crate::web::serve_in_background(out.clone(), 0) {
+        Ok(port) => port,
+        Err(e) => {
+            eprintln!("serving: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let base = format!("http://127.0.0.1:{port}/");
+    let mut m = Measured::default();
+    let mut failed = Vec::new();
+    let result = drive(&base, &out, &mut m, &mut failed);
+    let _ = axi(&["stop"]);
+    if let Err(why) = result {
+        println!("FAIL the run stopped: {why}");
+        failed.push("run".to_owned());
+    }
+    println!();
+    println!("adapter: {}", m.adapter);
+    println!(
+        "open to settled (worker): {:.2} s, {} bricks, {:.0} bricks/s",
+        m.open_s,
+        m.bricks,
+        m.bricks as f64 / m.open_s.max(1e-3)
+    );
+    println!(
+        "open to settled (page): {:.2} s, {} bricks, {:.0} bricks/s",
+        m.main_open_s,
+        m.main_bricks,
+        m.main_bricks as f64 / m.main_open_s.max(1e-3)
+    );
+    let rate = |ms: f64, bricks: u64| bricks as f64 / (ms / 1000.0).max(1e-3);
+    println!(
+        "a seek (worker): {:.0} ms, {} bricks, {:.0} bricks/s",
+        m.seek_ms,
+        m.seek_bricks,
+        rate(m.seek_ms, m.seek_bricks)
+    );
+    println!(
+        "a seek (page): {:.0} ms, {} bricks, {:.0} bricks/s",
+        m.main_seek_ms,
+        m.main_seek_bricks,
+        rate(m.main_seek_ms, m.main_seek_bricks)
+    );
+    println!(
+        "worker frame gaps: {:.1} ms at rest, {:.1} ms with the page blocked {BLOCK_MS} ms ({} bricks uploaded meanwhile)",
+        m.calm_gap_ms, m.block_gap_ms, m.block_bricks
+    );
+    if failed.is_empty() {
+        println!("web-e2e: all checks passed");
+        ExitCode::SUCCESS
+    } else {
+        println!("web-e2e: failed: {}", failed.join(", "));
+        ExitCode::FAILURE
+    }
+}
+
+fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> Result<(), String> {
+    let _ = axi(&["stop"]);
+    axi(&["open", base])?;
+    let start = Instant::now();
+
+    // opens_and_draws: the panels drawn in the worker, every brick of the view read
+    let opened = wait_for("the window opens", Duration::from_secs(60), |s| {
+        s["store"].is_string()
+    });
+    let opened = opened.and_then(|_| {
+        wait_for("the view settles", Duration::from_secs(120), |s| {
+            settled(s) && s["uploads"].as_u64().unwrap_or(0) > 0
+        })
+    });
+    let first = match opened {
+        Ok(s) => {
+            m.open_s = start.elapsed().as_secs_f64();
+            m.bricks = s["uploads"].as_u64().unwrap_or(0);
+            let worker = s["worker"] == true && s["render_note"].is_null();
+            check(
+                "opens_and_draws",
+                if worker {
+                    Ok(())
+                } else {
+                    Err(format!("the panels are not drawn in the worker: {s}"))
+                },
+                failed,
+            );
+            s
+        }
+        Err(why) => {
+            check("opens_and_draws", Err(why.clone()), failed);
+            return Err(why);
+        }
+    };
+    m.adapter = eval(
+        "async () => { const i = (await navigator.gpu.requestAdapter())?.info; \
+         return i ? `${i.vendor} ${i.architecture} ${i.description}`.trim() : '' }",
+    )
+    .ok()
+    .and_then(|v| v.as_str().map(str::to_owned))
+    .unwrap_or_default();
+    let _ = axi(&["screenshot", &out.join("e2e-opened.png").to_string_lossy()]);
+    let n = SYNTHETIC.2 as usize;
+
+    // scrubs_and_plays: a click on the rail seeks, the play button plays and pauses
+    check("scrubs_and_plays", scrub_and_play(&first, n, m), failed);
+
+    // main_thread_blocks_do_not_stall_the_view: a seek (bricks to load), then the page blocks
+    check(
+        "main_thread_blocks_do_not_stall_the_view",
+        blocks(n, m),
+        failed,
+    );
+
+    // a_pin_reads_the_same_value_as_native: probe and pin the first panel's centre
+    check("a_pin_reads_the_same_value_as_native", pin(), failed);
+    let _ = axi(&["screenshot", &out.join("e2e-pinned.png").to_string_lossy()]);
+
+    let errors = console_errors()?;
+    check(
+        "no_console_errors",
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        },
+        failed,
+    );
+
+    // the_fallback_says_where_it_draws: drawn on the page, decoded in the pool
+    axi(&["open", &format!("{base}?render=main")])?;
+    let start = Instant::now();
+    let fallback = wait_for("the page's view settles", Duration::from_secs(120), |s| {
+        s["store"].is_string() && settled(s) && s["uploads"].as_u64().unwrap_or(0) > 0
+    })
+    .and_then(|s| {
+        m.main_open_s = start.elapsed().as_secs_f64();
+        m.main_bricks = s["uploads"].as_u64().unwrap_or(0);
+        (m.main_seek_ms, m.main_seek_bricks) =
+            seek_timed(SYNTHETIC.2 as usize / 2, SYNTHETIC.2 as usize)?;
+        let note = s["render_note"].as_str() == Some("rendering on the main thread");
+        // egui draws its text in its canvas: the note is checked as the window holds it
+        if s["worker"] == false && note {
+            Ok(())
+        } else {
+            Err(format!("the page should draw and say so: {s}"))
+        }
+    });
+    check("the_fallback_says_where_it_draws", fallback, failed);
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-fallback.png").to_string_lossy(),
+    ]);
+    let errors = console_errors()?;
+    check(
+        "no_console_errors_in_the_fallback",
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        },
+        failed,
+    );
+    Ok(())
+}
+
+/// A click on the rail at time `target` (not read yet), timed in the page until the view rests
+/// again: ms, and the bricks read.
+fn seek_timed(target: usize, n: usize) -> Result<(f64, u64), String> {
+    let s = stats()?;
+    let (x, y) = rail_at(&s, target, n)?;
+    let timed = eval(&format!(
+        "async () => {{
+           const before = JSON.parse(window.studio.stats()).uploads;
+           const t0 = performance.now();
+           {}
+           for (;;) {{
+             await new Promise(r => setTimeout(r, 5));
+             const s = JSON.parse(window.studio.stats());
+             if (s.time === {target} && s.settled && s.uploads > before)
+               return JSON.stringify([performance.now() - t0, s.uploads - before]);
+             if (performance.now() - t0 > 120000) return JSON.stringify(s);
+           }}
+         }}",
+        pointer_js(x, y, true)
+    ))?;
+    match (timed[0].as_f64(), timed[1].as_u64()) {
+        (Some(ms), Some(bricks)) => Ok((ms, bricks)),
+        _ => Err(format!("the seek to {target} did not settle: {timed}")),
+    }
+}
+
+fn scrub_and_play(first: &Value, n: usize, m: &mut Measured) -> Result<(), String> {
+    (m.seek_ms, m.seek_bricks) = seek_timed(n / 2, n)?;
+    let [px0, py0, px1, py1] = rect(&first["places"]["play"]).ok_or("no play button")?;
+    let (px, py) = centre([px0, py0, px1, py1]);
+    point(px, py, true)?;
+    let playing = wait_for("the play button plays", Duration::from_secs(10), |s| {
+        s["playing"] == true
+    })?;
+    let from = playing["time"].as_u64().unwrap_or(0);
+    wait_for("playback moves on", Duration::from_secs(30), |s| {
+        s["time"].as_u64().is_some_and(|t| t != from)
+    })?;
+    point(px, py, true)?;
+    wait_for("the play button pauses", Duration::from_secs(10), |s| {
+        s["playing"] == false
+    })?;
+    wait_for("the paused view settles", Duration::from_secs(120), settled)?;
+    Ok(())
+}
+
+fn blocks(n: usize, m: &mut Measured) -> Result<(), String> {
+    let s = stats()?;
+    let time = s["time"].as_u64().unwrap_or(0) as usize;
+    let before = s["uploads"].as_u64().unwrap_or(0);
+    // a time not read yet: its bricks load while the page is blocked
+    let target = (time + n / 3) % n;
+    let (x, y) = rail_at(&s, target, n)?;
+    let blocked = eval(&format!(
+        "async () => {{
+           {}
+           await new Promise(r => setTimeout(r, 80));
+           const from = performance.timeOrigin + performance.now();
+           const t0 = performance.now();
+           while (performance.now() - t0 < {BLOCK_MS}) {{}}
+           return JSON.stringify([from, performance.timeOrigin + performance.now()]);
+         }}",
+        pointer_js(x, y, true)
+    ))?;
+    let from = blocked[0].as_f64().ok_or("no block start")?;
+    let to = blocked[1].as_f64().ok_or("no block end")?;
+    // the worker reports each second: wait for the seconds after the block
+    std::thread::sleep(Duration::from_millis(2500));
+    let s = stats()?;
+    let seconds = s["worker_ticks"].as_array().cloned().unwrap_or_default();
+    let mut during = 0.0f64;
+    let mut calm = 0.0f64;
+    let mut covered = false;
+    for second in &seconds {
+        let at = second["at_ms"].as_f64().unwrap_or(0.0);
+        let gap = second["max_gap_ms"].as_f64().unwrap_or(0.0);
+        // a report covers about the second before it
+        if at >= from && at - 1100.0 <= to {
+            during = during.max(gap);
+            covered |= at >= to;
+        } else if at < from && at > from - 2100.0 {
+            // the two seconds before: the view at rest
+            calm = calm.max(gap);
+        }
+    }
+    m.block_gap_ms = during;
+    m.calm_gap_ms = calm;
+    let settled = wait_for("the seek settles", Duration::from_secs(120), settled)?;
+    m.block_bricks = settled["uploads"].as_u64().unwrap_or(0) - before;
+    if !covered {
+        return Err(format!(
+            "the worker told no frame clock over the block ({from:.0}..{to:.0}): {seconds:?}"
+        ));
+    }
+    if during > MAX_GAP_MS {
+        return Err(format!(
+            "a gap of {during:.1} ms between the worker's frames while the page was blocked"
+        ));
+    }
+    Ok(())
+}
+
+fn pin() -> Result<(), String> {
+    let s = stats()?;
+    let panel = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+    let (x, y) = centre(panel);
+    point(x, y, false)?;
+    let probed = wait_for("the probe reads", Duration::from_secs(30), |s| {
+        s["probe"]["values"][0][1].is_number()
+    })?;
+    point(x, y, true)?;
+    let pinned = wait_for("the pin's course loads", Duration::from_secs(120), |s| {
+        s["pins"].as_array().is_some_and(|p| p.len() == 1)
+            && s["courses"][0]["lines"][0]["values"]
+                .as_array()
+                .is_some_and(|v| v.len() == SYNTHETIC.2 as usize && v.iter().all(Value::is_number))
+    })?;
+    let at = &pinned["pins"][0]["at"];
+    let level = pinned["course_level"].as_u64().ok_or("no course level")?;
+    let course: Vec<f64> = pinned["courses"][0]["lines"][0]["values"]
+        .as_array()
+        .map(|v| v.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    let native = values_at(at, level)?;
+    compare("the pin's course", &course, &native)?;
+    // the probe at the same point, at its level and time
+    let probe_at = &probed["probe"]["at"];
+    let probe_level = probed["probe"]["level"].as_u64().unwrap_or(0);
+    let time = probed["time"].as_u64().unwrap_or(0) as usize;
+    let native = values_at(probe_at, probe_level)?;
+    let probe = probed["probe"]["values"][0][1].as_f64().unwrap_or(f64::NAN);
+    compare(
+        "the probe",
+        &[probe],
+        &[native.get(time).copied().unwrap_or(f64::NAN)],
+    )
+}
+
+fn compare(what: &str, web: &[f64], native: &[f64]) -> Result<(), String> {
+    let same = web.len() == native.len()
+        && web
+            .iter()
+            .zip(native)
+            .all(|(a, b)| (a - b).abs() <= 1e-6 * b.abs().max(1.0));
+    if same {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what}: the web reads {web:?}, the native reader {native:?}"
+        ))
+    }
+}
+
+/// The native reader's values at `at` (um), per time, of the synthetic field at `level`.
+fn values_at(at: &Value, level: u64) -> Result<Vec<f64>, String> {
+    let (edge, levels, times) = SYNTHETIC;
+    let spec = format!(r#"{{"Synthetic":{{"edge":{edge},"levels":{levels},"times":{times}}}}}"#);
+    let coord = |i: usize| at[i].as_f64().map(|v| v.to_string()).ok_or("no point");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args([
+            "run",
+            "-q",
+            "-p",
+            "voxstrata-studio",
+            "--example",
+            "values_at",
+            "--",
+            &spec,
+            &level.to_string(),
+            &coord(0)?,
+            &coord(1)?,
+            &coord(2)?,
+        ])
+        .output()
+        .map_err(|e| format!("values_at: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "values_at: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let values: Vec<Option<f64>> = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("values_at printed no values: {e}"))?;
+    Ok(values.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect())
+}

@@ -15,9 +15,7 @@ use voxstrata_doc::{
 use voxstrata_kernels::Kernels;
 use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
-use voxstrata_render::{
-    Colormap, Gpu, LayerKind, MeshId, Renderer, Scale, Tube, VolumeId, VolumeMode,
-};
+use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Scale, Tube, VolumeId, VolumeMode};
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, TimelineAction,
     ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay, pill,
@@ -27,9 +25,9 @@ use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, weight};
 
 use crate::dataset::Dataset;
 use crate::iso_jobs::IsoJobs;
-use crate::loader::Loader;
 use crate::playback::{Playback, Step};
 use crate::probe::Aim;
+use crate::stage::{Link, Stage};
 use crate::views::{ScaleController, ViewState, full_uv, pixels};
 use crate::{panel2d, slice_bar};
 use points::Points;
@@ -62,6 +60,24 @@ enum Pane {
 /// A field opened for the window, or why it could not be.
 type Opened = Result<Dataset, String>;
 
+/// Where the timeline's controls were last drawn (points, and the page's CSS pixels per point).
+#[derive(Clone, Copy, Debug)]
+struct Marks {
+    zoom: f32,
+    play: egui::Rect,
+    rail: egui::Rect,
+}
+
+impl Default for Marks {
+    fn default() -> Marks {
+        Marks {
+            zoom: 1.0,
+            play: egui::Rect::NOTHING,
+            rail: egui::Rect::NOTHING,
+        }
+    }
+}
+
 /// The window's state apart from its docking tree.
 struct Studio {
     dataset: Dataset,
@@ -70,18 +86,28 @@ struct Studio {
     /// Fields opened for the window (switching field).
     opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
     gpu: Gpu,
-    renderer: Renderer,
+    /// Where the panels are drawn and their bricks read.
+    stage: Stage,
     egui_renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
     adapter: String,
     /// The variables open, by name: their volumes in the renderer.
     vars: std::collections::BTreeMap<String, VolumeId>,
+    /// Where each variable open is read again elsewhere (a render or decode worker).
+    specs: std::collections::HashMap<String, Option<crate::bridge::SourceSpec>>,
+    /// What the status bar says of where the panels are drawn.
+    render_note: Option<String>,
+    /// Whether the render worker's failure was told.
+    worker_failure_told: bool,
+    /// The panels drawn by the render worker this frame: their rects, and the parts shown.
+    canvases: Vec<(usize, egui::Rect, egui::Rect)>,
+    /// Where the timeline's controls are, for a page's tests.
+    marks: Marks,
     /// The id of the last volume registered.
     next_volume: VolumeId,
     /// The variables that could not be opened (not asked for again).
     unopened: Vec<String>,
     /// The store's grid (that of its first variable).
     grid: VolumeGrid,
-    loader: Loader,
     /// The panel the inspector shows.
     selected: usize,
     times: Vec<f64>,
@@ -175,6 +201,10 @@ struct Base {
     gpu: Gpu,
     egui_renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
     adapter: String,
+    /// The render worker the panels are drawn in (none: on the window's thread).
+    link: Option<std::rc::Rc<dyn Link>>,
+    /// What the status bar says of where the panels are drawn.
+    render_note: Option<String>,
 }
 
 impl Base {
@@ -193,6 +223,8 @@ impl Base {
             ),
             egui_renderer: render_state.renderer.clone(),
             adapter: adapter_label(&info.name, info.backend),
+            link: None,
+            render_note: None,
         })
     }
 }
@@ -256,6 +288,43 @@ impl StudioApp {
         let base = Base::new(cc)?;
         let studio = Studio::new(&base, dataset, ThemeKind::GraphiteDark, None);
         Ok(StudioApp::of(base, Some(studio), None))
+    }
+
+    /// The window for `dataset`, its panels drawn in the render worker at the other end of
+    /// `link` (the web build).
+    pub fn with_link(
+        cc: &eframe::CreationContext<'_>,
+        dataset: Dataset,
+        link: std::rc::Rc<dyn Link>,
+    ) -> Result<StudioApp, String> {
+        let mut base = Base::new(cc)?;
+        base.link = Some(link);
+        let studio = Studio::new(&base, dataset, ThemeKind::GraphiteDark, None);
+        Ok(StudioApp::of(base, Some(studio), None))
+    }
+
+    /// [`StudioApp::server`], the panels of the stores opened drawn in the render worker at the
+    /// other end of `link`.
+    pub fn server_with_link(
+        cc: &eframe::CreationContext<'_>,
+        base: voxstrata_compute::serve::Url,
+        token: Option<String>,
+        link: std::rc::Rc<dyn Link>,
+    ) -> Result<StudioApp, String> {
+        let server = crate::server_view::ServerView::new(&cc.egui_ctx, base, token);
+        let mut base = Base::new(cc)?;
+        base.link = Some(link);
+        Ok(StudioApp::of(base, None, Some(server)))
+    }
+
+    /// The window, whose status bar says where its panels are drawn (`note`: on the window's
+    /// thread, where a render worker could not draw).
+    pub fn with_render_note(mut self, note: &str) -> StudioApp {
+        self.base.render_note = Some(note.to_owned());
+        if let Some(s) = self.studio.as_mut() {
+            s.render_note = Some(note.to_owned());
+        }
+        self
     }
 
     /// The window of the server at `base` (`voxstrata serve`), asked with `token`: its stores
@@ -365,16 +434,14 @@ impl StudioApp {
             );
         }
         format!(
-            "requests {}, opening {:?}, loader pending {}, renderer settled {} ({}), atlas {}/{}, \
+            "requests {}, opening {:?}, {}, atlas {}/{}, \
              playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, flow busy {}, \
              totals busy {}, adapter {}",
             self.st().requests,
             self.st().opening,
-            self.st().loader.pending(),
-            self.st().renderer.settled(),
-            self.st().renderer.settle_report(),
-            self.st().renderer.atlas_used(),
-            self.st().renderer.atlas_slots(),
+            self.st().stage.report(),
+            self.st().stage.atlas_used(),
+            self.st().stage.atlas_slots(),
             self.st().playback.playing,
             self.st().views.iter().any(ViewState::spinning),
             self.st().iso_jobs.busy(),
@@ -457,15 +524,18 @@ impl StudioApp {
     /// The window with the browser's GPU budgets (for tests of a page's budget).
     pub fn with_web_budgets(mut self) -> StudioApp {
         let s = self.st_mut();
-        let budgets = voxstrata_render::Budgets::for_caps(&s.gpu.caps, true);
-        s.renderer = Renderer::with_budgets(&s.gpu, budgets);
-        for (name, &id) in &s.vars {
-            if let Some(source) = s.presenter.source(name) {
+        s.stage.use_web_budgets();
+        let vars: Vec<(String, VolumeId)> = s.vars.iter().map(|(n, &id)| (n.clone(), id)).collect();
+        for (name, id) in vars {
+            if let Some(source) = s.presenter.source(&name).cloned() {
                 let grid = source.grid().with_values(source.value_range());
-                s.renderer.add_volume(&s.gpu, id, grid);
+                let spec = s.spec_of(&name);
+                if let Err(e) = s.stage.add_volume(id, grid, source, spec) {
+                    eprintln!("{name}: {e}");
+                }
             }
         }
-        s.presenter.set_atlas_slots(s.renderer.atlas_slots());
+        s.presenter.set_atlas_slots(s.stage.atlas_slots());
         s.reset_textures();
         self
     }
@@ -574,6 +644,110 @@ impl StudioApp {
         self.st().uploads_total
     }
 
+    /// What the window shows, for a page's tests (`window.studio.stats()`): whether it rests,
+    /// where its panels are drawn, the time shown, the bricks read, the probe's reading and the
+    /// pinned points with their time courses.
+    pub fn report(&self) -> serde_json::Value {
+        let Some(s) = self.studio.as_ref() else {
+            return serde_json::json!({ "store": null, "settled": self.settled() });
+        };
+        let probe = match &s.points.reading {
+            Some((
+                panel,
+                crate::probe::ProbeReading::Value {
+                    per_panel,
+                    level,
+                    position_um,
+                },
+            )) => serde_json::json!({
+                "panel": panel,
+                "values": per_panel,
+                "level": level,
+                "at": position_um,
+            }),
+            Some((_, other)) => serde_json::json!({ "text": other.text() }),
+            None => serde_json::Value::Null,
+        };
+        // the page's CSS pixels
+        let css = |r: egui::Rect| {
+            let z = s.marks.zoom;
+            [r.min.x * z, r.min.y * z, r.max.x * z, r.max.y * z]
+        };
+        let panels: Vec<[f32; 4]> = s.views.iter().map(|v| css(v.rect)).collect();
+        let places = serde_json::json!({
+            "play": css(s.marks.play),
+            "rail": css(s.marks.rail),
+            "panels": panels,
+        });
+        let pins: Vec<serde_json::Value> = s
+            .points
+            .pins
+            .iter()
+            .map(|p| serde_json::json!({ "number": p.number, "at": p.at }))
+            .collect();
+        let courses: Vec<serde_json::Value> = s
+            .points
+            .lanes
+            .iter()
+            .map(|lane| {
+                let lines: Vec<serde_json::Value> = lane
+                    .lines
+                    .iter()
+                    .map(|l| serde_json::json!({ "pin": l.pin, "values": l.values }))
+                    .collect();
+                serde_json::json!({ "variable": lane.variable, "lines": lines })
+            })
+            .collect();
+        serde_json::json!({
+            "store": s.dataset.name,
+            "settled": self.settled(),
+            "worker": s.stage.is_remote(),
+            "render_note": s.render_note,
+            "time": s.time,
+            "playing": s.playback.playing,
+            "uploads": s.uploads_total,
+            "atlas": [s.stage.atlas_used(), s.stage.atlas_slots()],
+            "failed": s.stage.failed().len(),
+            "probe": probe,
+            "pins": pins,
+            "courses": courses,
+            "course_level": s.points.courses.level(),
+            "places": places,
+        })
+    }
+
+    /// Show every panel in 3D.
+    pub fn set_all_3d(&mut self) {
+        for panel in &mut self.st_mut().doc.panels {
+            panel.settings.view = PanelView::ThreeD;
+        }
+    }
+
+    /// Panel `index`'s picture as the window drew it last, drawn again and read back (none
+    /// where a render worker draws it).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_panel(&mut self, index: usize) -> Option<image::RgbaImage> {
+        self.st_mut().stage.capture(index as u64)
+    }
+
+    /// What a pick at the middle of panel `index` finds, waiting for it (a few seconds at most).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pick_center(&mut self, index: usize) -> Option<voxstrata_render::Hit> {
+        let s = self.st_mut();
+        let (w, h) = s.stage.size_of(index as u64)?;
+        let mut pick = s
+            .stage
+            .pick(Presenter::view_id(index), [w / 2, h / 2], None);
+        for _ in 0..5000 {
+            if let Some(hit) = pick.try_get() {
+                return hit;
+            }
+            s.stage.receive();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        None
+    }
+
     /// The server the window follows.
     pub fn server_view(&self) -> Option<&crate::server_view::ServerView> {
         self.server.as_ref()
@@ -619,8 +793,7 @@ impl Studio {
     fn settled(&self) -> bool {
         self.requests == 0
             && self.opening.is_empty()
-            && self.loader.pending() == 0
-            && self.renderer.settled()
+            && self.stage.settled()
             && !self.playback.playing
             && !self.views.iter().any(ViewState::spinning)
             && !self.iso_jobs.busy()
@@ -640,14 +813,21 @@ impl Studio {
         back_label: Option<String>,
     ) -> Studio {
         let gpu = base.gpu.clone();
-        let renderer = Renderer::new(&gpu);
+        let stage = match &base.link {
+            Some(link) => Stage::remote(&gpu, link.clone()),
+            None => Stage::local(&gpu, workers()),
+        };
         let motion_scale = ScaleController::for_class(gpu.caps.class);
         let iso_jobs = IsoJobs::new(IsoBuilder::new(gpu.clone(), Arc::new(Kernels::new(&gpu))));
         let triangle_limit = triangle_limit(&gpu.caps);
         let mut s = Studio {
             grid: dataset.source.grid(),
-            loader: Loader::new(workers()),
             vars: std::collections::BTreeMap::new(),
+            specs: std::collections::HashMap::new(),
+            render_note: base.render_note.clone(),
+            worker_failure_told: false,
+            canvases: Vec::new(),
+            marks: Marks::default(),
             next_volume: 0,
             unopened: Vec::new(),
             selected: 0,
@@ -660,7 +840,7 @@ impl Studio {
             opened: mpsc::channel(),
             dataset,
             gpu,
-            renderer,
+            stage,
             egui_renderer: base.egui_renderer.clone(),
             adapter: base.adapter.clone(),
             volume_visible: true,
@@ -794,6 +974,10 @@ fn format_length(um: f32) -> String {
 impl Studio {
     /// Show the dataset: its field in the first panel, the store's grid and times.
     /// Whether the store has totals over time.
+    fn spec_of(&self, name: &str) -> Option<crate::bridge::SourceSpec> {
+        self.specs.get(name).cloned().flatten()
+    }
+
     fn has_totals(&self) -> bool {
         self.dataset.store.as_ref().is_some_and(|s| s.has_totals())
     }
@@ -848,17 +1032,18 @@ impl Studio {
         look.volume.density = (8.0 / edge).clamp(0.002, 0.2);
         self.presenter = Presenter::new(&self.doc, Sources::new());
         self.presenter.look = look;
-        self.presenter.set_atlas_slots(self.renderer.atlas_slots());
+        self.presenter.set_atlas_slots(self.stage.atlas_slots());
         self.presenter.set_triangle_limit(self.triangle_limit);
         self.flow.open(self.dataset.store.clone());
         for (_, id) in std::mem::take(&mut self.vars) {
-            self.loader.remove_source(id);
-            self.renderer.remove_tubes(id);
+            self.stage.remove_volume(id);
+            self.stage.remove_tubes(id);
             self.lumen.remove(&id);
         }
-        self.add_var(&field, source);
+        let spec = self.dataset.spec.clone();
+        self.add_var(&field, source, spec);
         for (_, mesh) in self.iso_meshes.drain(..) {
-            self.renderer.remove_mesh(mesh);
+            self.stage.remove_mesh(mesh);
         }
         let (lo, hi) = self.grid.bounds();
         // the points stay (the probe reads no value where the new grid has none)
@@ -871,15 +1056,28 @@ impl Studio {
     }
 
     /// Show `source` as variable `name`: a volume of the renderer, read by the loader.
-    fn add_var(&mut self, name: &str, source: Arc<dyn BrickSource>) {
+    fn add_var(
+        &mut self,
+        name: &str,
+        source: Arc<dyn BrickSource>,
+        spec: Option<crate::bridge::SourceSpec>,
+    ) {
         if self.vars.contains_key(name) {
             return;
         }
         self.next_volume += 1;
         let id = self.next_volume;
         let grid = source.grid().with_values(source.value_range());
-        self.renderer.add_volume(&self.gpu, id, grid);
-        self.loader.add_source(id, source.clone());
+        if let Err(e) = self
+            .stage
+            .add_volume(id, grid, source.clone(), spec.clone())
+        {
+            // (a store on this machine's disk, which a render worker cannot open)
+            self.unopened.push(name.to_owned());
+            eprintln!("{name}: {e}");
+            return;
+        }
+        self.specs.insert(name.to_owned(), spec);
         self.presenter.insert_source(name, source, id);
         self.add_tubes(id);
         self.vars.insert(name.to_owned(), id);
@@ -899,7 +1097,7 @@ impl Studio {
                 value: f32::NAN,
             })
             .collect();
-        let not_drawn = self.renderer.add_tubes(&self.gpu, id, &tubes);
+        let not_drawn = self.stage.add_tubes(id, &tubes);
         self.presenter.set_vessels(Some(VesselTrees {
             trees: v.trees.clone(),
             not_drawn,
@@ -912,7 +1110,7 @@ impl Studio {
         for (id, time, values) in self.lumen_reads.take() {
             self.lumen_running.remove(&(id, time));
             if self.vars.values().any(|&v| v == id) {
-                self.renderer.set_tube_values(&self.gpu, id, &values);
+                self.stage.set_tube_values(id, &values);
                 self.lumen.insert(id, (time, values));
             }
         }
@@ -1023,7 +1221,7 @@ impl Studio {
                 Ok(surface) => {
                     let mesh = self.next_mesh;
                     self.next_mesh += 1;
-                    self.renderer.add_mesh(&self.gpu, mesh, &surface.mesh);
+                    self.stage.add_mesh(mesh, &surface.mesh);
                     self.presenter.set_iso(
                         &want,
                         IsoDrawn {
@@ -1052,7 +1250,7 @@ impl Studio {
                 break;
             };
             let (want, mesh) = self.iso_meshes.remove(i);
-            self.renderer.remove_mesh(mesh);
+            self.stage.remove_mesh(mesh);
             self.presenter.forget_iso(&want);
         }
     }
@@ -1195,7 +1393,7 @@ impl Studio {
             match opened {
                 Ok(dataset) => {
                     self.opening.retain(|n| *n != dataset.field);
-                    self.add_var(&dataset.field.clone(), dataset.source);
+                    self.add_var(&dataset.field.clone(), dataset.source, dataset.spec);
                 }
                 Err(e) => {
                     // the variables asked for are not asked for again
@@ -1208,16 +1406,16 @@ impl Studio {
             // the browser opens a field over the network: look again soon
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
-        self.uploads = 0;
-        for (volume, key, result) in self.loader.poll() {
-            // a failure counts towards the brick's retries in the loader's scheduler
-            if let Ok(texels) = result {
-                self.renderer.upload_brick(&self.gpu, volume, key, &texels);
-                self.uploads += 1;
-                self.uploads_total += 1;
-            }
+        self.uploads = self.stage.receive();
+        self.uploads_total += u64::from(self.uploads);
+        if let Some(why) = self.stage.worker_failed()
+            && !self.worker_failure_told
+        {
+            self.worker_failure_told = true;
+            let text = format!("The panels can no longer be drawn: {why}");
+            self.toasts.add(ctx, ToastKind::Error, text, 8.0);
         }
-        let failed = self.loader.failed();
+        let failed = self.stage.failed();
         if failed.is_empty() {
             self.failure_told = false;
         } else if !self.failure_told {
@@ -1235,12 +1433,12 @@ impl Studio {
     /// Ask for the bricks the views need, coarse first, the newest list replacing the last;
     /// while playing, the same bricks of the times ahead as far as the atlas holds them.
     fn request(&mut self, ctx: &egui::Context) {
-        if let Some(due) = self.loader.next_due() {
+        if let Some(due) = self.stage.next_due() {
             ctx.request_repaint_after(due);
         }
         // the bricks that failed for good are not wished for (until asked to read them again)
         let failed: std::collections::HashSet<(VolumeId, BrickKey)> = self
-            .loader
+            .stage
             .failed()
             .into_iter()
             .map(|(v, k, _)| (v, k))
@@ -1260,7 +1458,7 @@ impl Studio {
             if !keys.contains(&(volume, key))
                 && is_written(volume, key)
                 && !failed.contains(&(volume, key))
-                && !self.renderer.is_resident(volume, key)
+                && !self.stage.is_resident(volume, key)
             {
                 keys.push((volume, key));
             }
@@ -1281,19 +1479,19 @@ impl Studio {
             let shown: Vec<(VolumeId, BrickKey)> = volumes
                 .iter()
                 .flat_map(|&v| {
-                    self.renderer
+                    self.stage
                         .resident_keys(v, self.time as u32)
                         .into_iter()
                         .map(move |k| (v, k))
                 })
                 .collect();
-            let slots = u64::from(self.renderer.atlas_slots());
+            let slots = u64::from(self.stage.atlas_slots());
             let free = slots.saturating_sub(shown.len() as u64);
             let per_time = shown.len().max(1) as u64;
             for (n, t) in self.playback.ahead(free, per_time).into_iter().enumerate() {
                 for &(volume, key) in &shown {
                     let key = BrickKey { time: t, ..key };
-                    if is_written(volume, key) && !self.renderer.is_resident(volume, key) {
+                    if is_written(volume, key) && !self.stage.is_resident(volume, key) {
                         requests.push(Request {
                             key,
                             source: volume,
@@ -1303,7 +1501,8 @@ impl Studio {
                 }
             }
         }
-        self.loader.request(requests);
+        let written = written.into_iter().collect();
+        self.stage.request(requests, written);
     }
 
     /// The volumes of the variables the panels show.
@@ -1329,18 +1528,18 @@ impl Studio {
             .shown_volumes()
             .into_iter()
             .flat_map(|v| {
-                self.renderer
+                self.stage
                     .resident_keys(v, self.time as u32)
                     .into_iter()
                     .map(move |k| (v, k))
             })
             .collect();
-        let renderer = &self.renderer;
+        let stage = &self.stage;
         let ready = |t: u32| {
             !shown.is_empty()
                 && shown
                     .iter()
-                    .all(|&(v, k)| renderer.is_resident(v, BrickKey { time: t, ..k }))
+                    .all(|&(v, k)| stage.is_resident(v, BrickKey { time: t, ..k }))
         };
         if let Step::Advance(t) = self.playback.tick(now, ready) {
             self.time = t as usize;
@@ -1424,7 +1623,7 @@ impl Studio {
             "play.toggle" => self.toggle_play(now),
             "time.first" => self.show_time(0, now),
             "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
-            "data.retry" => self.loader.retry_failed(),
+            "data.retry" => self.stage.retry_failed(),
             "data.totals" => self.totals.retry(),
             "data.refresh" => self.refresh.ask(),
             "data.about" => self.about_open = !self.about_open,
@@ -1608,14 +1807,14 @@ impl Studio {
         };
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            let fetching = self.loader.pending();
+            let fetching = self.stage.pending();
             let (dot, state) = if let Some(field) = self.opening.first() {
                 (p.warning, format!("opening {field}"))
             } else if let Some(note) = &self.play_note {
                 (p.warning, note.clone())
             } else if fetching > 0 {
                 (p.warning, format!("fetching {fetching} bricks"))
-            } else if let n @ 1.. = self.loader.failed().len() {
+            } else if let n @ 1.. = self.stage.failed().len() {
                 let bricks = if n == 1 { "brick" } else { "bricks" };
                 (p.error, format!("{n} {bricks} could not be read"))
             } else {
@@ -1629,8 +1828,8 @@ impl Studio {
             });
             ui.label(mono(format!(
                 "atlas {} / {} bricks",
-                self.renderer.atlas_used(),
-                self.renderer.atlas_slots()
+                self.stage.atlas_used(),
+                self.stage.atlas_slots()
             )));
             if self.narrow {
                 return;
@@ -1645,7 +1844,11 @@ impl Studio {
                 format_value(g.voxel_size)
             )));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(mono(self.adapter.clone()));
+                let adapter = self.stage.worker_adapter().unwrap_or(&self.adapter);
+                ui.label(mono(adapter.to_owned()));
+                if let Some(note) = &self.render_note {
+                    ui.label(mono(note.clone()));
+                }
                 if let Some(ms) = cpu_ms {
                     ui.label(mono(format!("{ms:.1} ms cpu")));
                 }
@@ -1678,7 +1881,7 @@ impl Studio {
         let mut resident = Vec::new();
         let mut coarse = Vec::new();
         let first = self.shown_volumes().first().copied().unwrap_or_default();
-        for (time, finest) in self.renderer.resident_times(first) {
+        for (time, finest) in self.stage.resident_times(first) {
             if finest == 0 {
                 resident.push(time as usize);
             } else {
@@ -1687,7 +1890,7 @@ impl Studio {
         }
         let (resident, coarse) = (ranges(resident), ranges(coarse));
         let unit = self.dataset.source.time_unit();
-        let (_, action) = Timeline {
+        let (_, action, [play, rail]) = Timeline {
             times: &self.times,
             current: &mut self.time,
             playing: &mut self.playback.playing,
@@ -1697,7 +1900,12 @@ impl Studio {
             coarse: &coarse,
             unit: &unit,
         }
-        .show(ui);
+        .show_with_rail(ui);
+        self.marks = Marks {
+            zoom: ui.ctx().zoom_factor(),
+            play,
+            rail,
+        };
         let now = ui.ctx().input(|i| i.time);
         match action {
             TimelineAction::PlayToggled => {
@@ -2137,6 +2345,7 @@ impl Studio {
                 );
             }
         }
+        self.place_canvases(ui.ctx());
         if let Some(why) = self.refresh.failed().map(str::to_owned) {
             self.refresh_failed_ui(ui, area, &why);
         }
@@ -2185,7 +2394,7 @@ impl Studio {
         };
         for &id in self.vars.values() {
             for t in before..after {
-                self.renderer.forget_time(id, t);
+                self.stage.forget_time(id, t);
             }
         }
         // a view at the last time written follows the run
@@ -2193,7 +2402,7 @@ impl Studio {
             let now = ctx.input(|i| i.time);
             self.show_time(after as usize - 1, now);
         }
-        self.loader.retry_failed();
+        self.stage.retry_failed();
     }
 
     fn view_ui(&mut self, ui: &mut Ui, index: usize) {
@@ -2300,41 +2509,44 @@ impl Studio {
         }
         self.wanted
             .extend(requests.into_iter().map(|r| (r.source, r.key)));
-        if three_d {
-            for (volume, key) in self.renderer.volume_requests(&self.gpu, &scene, id, size) {
-                self.wanted.push((volume, key));
-            }
-        }
         self.notes.retain(|n| n.panel != index);
         self.notes.extend(notes);
-        let rendered = self.renderer.render_view(&self.gpu, &scene, id, size);
-        let view = &mut self.views[index];
-        // the target's texture changes only with its size
-        let texture = match view.texture {
-            Some((id, registered)) => {
-                if registered != size {
-                    self.egui_renderer
-                        .write()
-                        .update_egui_texture_from_wgpu_texture(
-                            &self.gpu.device,
-                            &rendered.texture,
-                            wgpu::FilterMode::Linear,
-                            id,
-                        );
-                }
-                id
+        let drawn = self
+            .stage
+            .draw(index as u64, scene.clone(), id, size, three_d);
+        self.wanted.extend(drawn.requests);
+        match drawn.texture {
+            Some(rendered) => {
+                let view = &mut self.views[index];
+                // the target's texture changes only with its size
+                let texture = match view.texture {
+                    Some((id, registered)) => {
+                        if registered != size {
+                            self.egui_renderer
+                                .write()
+                                .update_egui_texture_from_wgpu_texture(
+                                    &self.gpu.device,
+                                    &rendered,
+                                    wgpu::FilterMode::Linear,
+                                    id,
+                                );
+                        }
+                        id
+                    }
+                    None => self.egui_renderer.write().register_native_texture(
+                        &self.gpu.device,
+                        &rendered,
+                        wgpu::FilterMode::Linear,
+                    ),
+                };
+                view.texture = Some((texture, size));
+                egui::Image::new((texture, rect.size()))
+                    .uv(full_uv())
+                    .corner_radius(t.radii.control)
+                    .paint_at(ui, rect);
             }
-            None => self.egui_renderer.write().register_native_texture(
-                &self.gpu.device,
-                &rendered.texture,
-                wgpu::FilterMode::Linear,
-            ),
-        };
-        view.texture = Some((texture, size));
-        egui::Image::new((texture, rect.size()))
-            .uv(full_uv())
-            .corner_radius(t.radii.control)
-            .paint_at(ui, rect);
+            None => self.show_canvas(ui, index, rect),
+        }
         // the probe and the pinned points
         let aim = match (three_d, panel_mode) {
             (false, _) => Aim::Plane,
@@ -2362,7 +2574,7 @@ impl Studio {
             .find(|v| v.id == id)
             .map(|v| self.draw_markers(ui, index, rect, &v.camera, plane))
             .unwrap_or_default();
-        self.point_input(ui, index, &response, aim, among, rendered.redrawn, &markers);
+        self.point_input(ui, index, &response, aim, among, drawn.redrawn, &markers);
         let focused = response.has_focus();
         ui.painter().rect_stroke(
             rect,
@@ -2503,6 +2715,52 @@ impl Studio {
             ));
             scale_bar(&mut child, bar, &format_length(length));
         }
+    }
+
+    /// Panel `index`'s picture is its canvas under the window (drawn by the render worker):
+    /// egui leaves the panel's `rect` clear and says where the canvas goes. Its corners take the
+    /// colour around the panel, as the picture's do on the window's own thread.
+    fn show_canvas(&mut self, ui: &mut Ui, index: usize, rect: egui::Rect) {
+        let t = theme(ui.ctx());
+        let radius = f32::from(t.radii.control);
+        ui.painter().add(egui::Shape::Clear(rect));
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .rect_stroke(
+                rect,
+                t.radii.control,
+                Stroke::new(radius, t.palette.bg),
+                egui::StrokeKind::Outside,
+            );
+        self.canvases
+            .push((index, rect.intersect(ui.clip_rect()), rect));
+    }
+
+    /// The panels' canvases of this frame, in a layer behind the window's: the panels' own
+    /// widgets, in front, keep the pointer over them (the canvases take none).
+    fn place_canvases(&mut self, ctx: &egui::Context) {
+        let canvases = std::mem::take(&mut self.canvases);
+        if canvases.is_empty() {
+            return;
+        }
+        let radius = f32::from(theme(ctx).radii.control);
+        let area = egui::Id::unique("studio-view-canvases");
+        let layer = egui::Area::new(area)
+            .order(egui::Order::Background)
+            .fixed_pos(egui::Pos2::ZERO)
+            .interactable(false)
+            .show(ctx, |ui| {
+                for &(index, clip, rect) in &canvases {
+                    let id = egui::Id::unique(("studio-view-canvas", index));
+                    ui.set_clip_rect(clip);
+                    egui::EmbeddedView::new(id).clear(false).show_in(ui, rect);
+                    self.stage.show_below(id, index as u64, radius);
+                }
+            })
+            .response
+            .layer_id;
+        // the window's own layer goes right after the canvases' (in front of them)
+        ctx.set_sublayer(layer, egui::LayerId::background());
     }
 
     fn performance_ui(&mut self, ui: &mut Ui) {
@@ -2691,6 +2949,20 @@ impl Behavior<Pane> for Panes<'_> {
 }
 
 impl eframe::App for StudioApp {
+    /// The page's handle reaches the app (its `stats`).
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(&mut *self)
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        // the panels' canvases under the window go where egui put them
+        if let Some(s) = self.studio.as_mut() {
+            s.stage
+                .place(&output.platform_output.embedded_views, ctx.zoom_factor());
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.follow_server(&ctx);
@@ -2721,7 +2993,6 @@ impl StudioApp {
             s.theme_due = false;
             set_theme(&ctx, s.theme_kind);
         }
-        s.renderer.collect_feedback(&s.gpu, false);
         s.tubes_drawn = 0;
         s.flow_drawn = [0; 2];
         s.receive(&ctx);
@@ -2800,6 +3071,7 @@ impl StudioApp {
             s.toasts.add(&ctx, ToastKind::Error, failed, 6.0);
         }
         s.request(&ctx);
+        s.stage.end_frame();
         if s.about_open
             && let Some(record) = s.dataset.store.as_ref().and_then(|st| st.provenance_json())
         {
@@ -2807,21 +3079,35 @@ impl StudioApp {
         }
         s.toasts.show(&ctx);
 
-        // frame intervals while the window repaints continuously (idle gaps are not frames)
+        // frame intervals while the window repaints continuously (idle gaps are not frames);
+        // with a render worker, the worker's frames
         let now = ctx.input(|i| i.time);
-        let dt = ctx.input(|i| i.unstable_dt) * 1000.0;
-        if s.busy {
-            s.stats.push_back((now, dt, s.uploads));
-        }
-        if s.views.iter().any(|v| v.moving || v.spinning()) {
-            s.motion_scale.next(dt);
+        let moving = s.views.iter().any(|v| v.moving || v.spinning());
+        if s.stage.is_remote() {
+            let mut uploads = s.uploads;
+            for f in s.stage.take_frames() {
+                if f.interval_ms > 0.0 {
+                    s.stats
+                        .push_back((now, f.interval_ms, std::mem::take(&mut uploads)));
+                    if moving {
+                        s.motion_scale.next(f.interval_ms);
+                    }
+                }
+            }
+        } else {
+            let dt = ctx.input(|i| i.unstable_dt) * 1000.0;
+            if s.busy {
+                s.stats.push_back((now, dt, s.uploads));
+            }
+            if moving {
+                s.motion_scale.next(dt);
+            }
         }
         while s.stats.len() > STATS {
             s.stats.pop_front();
         }
         let busy = s.requests > 0
-            || s.loader.pending() > 0
-            || !s.renderer.settled()
+            || !s.stage.settled()
             || s.playback.playing
             || s.iso_jobs.busy()
             || s.points.busy()
@@ -3040,7 +3326,7 @@ fn image_line(info: &voxstrata_data::ImageInfo) -> String {
 }
 
 /// The adapter in the status bar: its name and its API (a browser names no adapter).
-fn adapter_label(name: &str, backend: wgpu::Backend) -> String {
+pub(crate) fn adapter_label(name: &str, backend: wgpu::Backend) -> String {
     let api = match backend {
         wgpu::Backend::Vulkan => "Vulkan",
         wgpu::Backend::Metal => "Metal",

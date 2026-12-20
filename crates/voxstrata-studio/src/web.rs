@@ -8,6 +8,7 @@ use voxstrata_io::result5::ResultStore;
 use voxstrata_io::zarr3::HttpStore;
 use voxstrata_render::volume::BrickKey;
 
+use crate::bridge::SourceSpec;
 use crate::dataset::{Dataset, FieldOpener, chosen, shown, store_name};
 use crate::loader::IN_FLIGHT;
 
@@ -19,31 +20,51 @@ impl Dataset {
         token: Option<String>,
         field: Option<String>,
     ) -> Result<Dataset, String> {
-        let store = ResultStore::open(Arc::new(HttpStore::new(url, token)))
+        let store = ResultStore::open(Arc::new(HttpStore::new(url, token.clone())))
             .await
             .map_err(|e| e.to_string())?;
-        open(Arc::new(store), store_name(url), field).await
+        let at = Where {
+            url: url.to_owned(),
+            token,
+        };
+        open(Arc::new(store), store_name(url), field, Arc::new(at)).await
     }
+}
+
+/// Where a store is read: a decode worker opens its fields there again.
+struct Where {
+    url: String,
+    token: Option<String>,
 }
 
 async fn open(
     store: Arc<ResultStore>,
     name: String,
     field: Option<String>,
+    at: Arc<Where>,
 ) -> Result<Dataset, String> {
     let fields = shown(&store);
     let field = chosen(field.as_deref(), &fields)?;
     let source = store.field(&field).await.map_err(|e| e.to_string())?;
     let opener: FieldOpener = {
-        let (store, name) = (store.clone(), name.clone());
+        let (store, name, at) = (store.clone(), name.clone(), at.clone());
         Arc::new(move |field, sender| {
-            let (store, name) = (store.clone(), name.clone());
+            let (store, name, at) = (store.clone(), name.clone(), at.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let _ = sender.send(open(store, name, Some(field)).await);
+                let _ = sender.send(open(store, name, Some(field), at).await);
             });
         })
     };
-    Ok(Dataset::new(&name, "result/5", fields, &field, source, Some(opener)).with_store(store))
+    let spec = SourceSpec::Store {
+        url: at.url.clone(),
+        token: at.token.clone(),
+        field: field.clone(),
+    };
+    Ok(
+        Dataset::new(&name, "result/5", fields, &field, source, Some(opener))
+            .with_store(store)
+            .with_spec(spec),
+    )
 }
 
 /// Read every brick of `level` at time index `time` of field `field` of the store at `url`,

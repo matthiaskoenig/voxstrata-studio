@@ -1,6 +1,7 @@
 //! `cargo xtask web [--serve <port>]`: build the web app into `<target>/web` (cargo for
-//! wasm32-unknown-unknown, then wasm-bindgen, whose version must match the crate's), and serve
-//! it on 127.0.0.1.
+//! wasm32-unknown-unknown in the `web-release` profile, fat LTO; then wasm-bindgen, whose
+//! version must match the crate's; then wasm-opt where it is installed), and serve it on
+//! 127.0.0.1.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -35,14 +36,29 @@ fn run(command: &mut Command) -> bool {
     }
 }
 
+/// The page and the workers' scripts, beside the wasm.
+const PAGE_FILES: [&str; 3] = ["index.html", "render-worker.js", "decode-worker.js"];
+
+/// The features the wasm uses (Rust's defaults for wasm32 and SIMD): what wasm-opt may keep.
+const WASM_FEATURES: [&str; 7] = [
+    "--enable-simd",
+    "--enable-bulk-memory",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-reference-types",
+    "--enable-multivalue",
+];
+
 /// Build the web app; its directory.
-fn build() -> Option<PathBuf> {
+pub fn build() -> Option<PathBuf> {
     let target = target_dir();
     let out = target.join("web");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     if !run(Command::new(&cargo).args([
         "build",
-        "--release",
+        "--profile",
+        "web-release",
         "--target",
         "wasm32-unknown-unknown",
         "-p",
@@ -50,7 +66,7 @@ fn build() -> Option<PathBuf> {
     ])) {
         return None;
     }
-    let wasm = target.join("wasm32-unknown-unknown/release/voxstrata_studio_web.wasm");
+    let wasm = target.join("wasm32-unknown-unknown/web-release/voxstrata_studio_web.wasm");
     if !run(Command::new("wasm-bindgen")
         .args(["--target", "web", "--no-typescript", "--out-dir"])
         .arg(&out)
@@ -61,11 +77,47 @@ fn build() -> Option<PathBuf> {
         );
         return None;
     }
-    let html =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/voxstrata-studio-web/web/index.html");
-    std::fs::copy(&html, out.join("index.html")).expect("index.html copied");
-    println!("built {}", out.display());
+    let bg = out.join("voxstrata_studio_web_bg.wasm");
+    let optimised = Command::new("wasm-opt")
+        .arg("-O3")
+        .args(WASM_FEATURES)
+        .arg(&bg)
+        .arg("-o")
+        .arg(&bg)
+        .status();
+    match optimised {
+        Ok(s) if s.success() => println!("wasm-opt -O3: done"),
+        Ok(s) => {
+            eprintln!("wasm-opt failed: {s}");
+            return None;
+        }
+        Err(_) => println!("wasm-opt is not installed: the wasm is not optimised further"),
+    }
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/voxstrata-studio-web/web");
+    for name in PAGE_FILES {
+        if let Err(e) = std::fs::copy(web.join(name), out.join(name)) {
+            eprintln!("{name}: {e}");
+            return None;
+        }
+    }
+    let size = std::fs::metadata(&bg).map_or(0, |m| m.len());
+    println!("built {} (wasm {:.1} MB)", out.display(), size as f64 / 1e6);
     Some(out)
+}
+
+/// Serve `out` on 127.0.0.1 (`port`, 0: any free one) in the background; the port.
+pub fn serve_in_background(out: PathBuf, port: u16) -> std::io::Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let port = listener.local_addr()?.port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let out = out.clone();
+            std::thread::spawn(move || {
+                let _ = answer(stream, &out);
+            });
+        }
+    });
+    Ok(port)
 }
 
 pub fn web(args: &[String]) -> ExitCode {
@@ -77,21 +129,18 @@ pub fn web(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     };
     let port: u16 = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or(8080);
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => l,
+    match serve_in_background(out.clone(), port) {
+        Ok(port) => {
+            println!("serving {} on http://127.0.0.1:{port}/", out.display());
+            loop {
+                std::thread::park();
+            }
+        }
         Err(e) => {
             eprintln!("127.0.0.1:{port}: {e}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
-    };
-    println!("serving {} on http://127.0.0.1:{port}/", out.display());
-    for stream in listener.incoming().flatten() {
-        let out = out.clone();
-        std::thread::spawn(move || {
-            let _ = answer(stream, &out);
-        });
     }
-    ExitCode::SUCCESS
 }
 
 /// Answer one GET with a file of `root` (no listing, nothing outside it).

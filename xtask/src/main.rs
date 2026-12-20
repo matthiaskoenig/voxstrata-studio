@@ -3,6 +3,7 @@
 
 mod deps;
 mod web;
+mod web_e2e;
 
 use std::process::{Command, ExitCode};
 
@@ -11,8 +12,9 @@ fn main() -> ExitCode {
     match task.as_str() {
         "check-deps" => check_deps(),
         "web" => web::web(&std::env::args().skip(2).collect::<Vec<_>>()),
+        "web-e2e" => web_e2e::web_e2e(),
         _ => {
-            eprintln!("usage: cargo xtask check-deps | web [--serve <port>]");
+            eprintln!("usage: cargo xtask check-deps | web [--serve <port>] | web-e2e");
             ExitCode::from(2)
         }
     }

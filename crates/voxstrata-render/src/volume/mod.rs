@@ -22,6 +22,7 @@ pub const CORE: u32 = BRICK - 2;
 
 /// The geometry of a multiscale volume.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VolumeGrid {
     /// Voxels per axis (x, y, z) at level 0.
     pub dims: [u32; 3],
@@ -40,6 +41,7 @@ pub struct VolumeGrid {
 
 /// A brick of a volume at one time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BrickKey {
     /// The output time (index).
     pub time: u32,

@@ -22,13 +22,20 @@ use crate::{
 
 /// The format of a view's colour texture: what hosts show and captures read.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// The format of [`RenderedView::display`]: [`COLOR_FORMAT`]'s texels read as stored.
+pub const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// The result of rendering a view.
 #[derive(Debug, Clone)]
 pub struct RenderedView {
-    /// The view's colour texture ([`COLOR_FORMAT`]), for the host to show.
+    /// The view's colour texture ([`COLOR_FORMAT`]): sampled, its colours read decoded (linear),
+    /// as a blit to an sRGB surface wants them.
     pub texture: wgpu::TextureView,
+    /// The same texels as [`DISPLAY_FORMAT`]: sampled, its colours read as stored (sRGB
+    /// encoded), as egui, whose textures hold sRGB-encoded colours, wants them.
+    pub display: wgpu::TextureView,
     /// Whether it was drawn this time (false: nothing changed since the last frame).
     pub redrawn: bool,
     /// Per slice layer of the view: the coarsest level it draws from on the part of the plane
@@ -58,6 +65,7 @@ struct Drawn {
 struct ViewTarget {
     color: wgpu::Texture,
     color_view: wgpu::TextureView,
+    display_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     size: (u32, u32),
     drawn: Option<Drawn>,
@@ -465,6 +473,7 @@ impl Renderer {
             self.held.remove(&view);
             return RenderedView {
                 texture: target.color_view.clone(),
+                display: target.display_view.clone(),
                 redrawn: false,
                 levels: target.levels.clone(),
                 missing: target.missing,
@@ -478,6 +487,7 @@ impl Renderer {
             self.held.insert(view);
             return RenderedView {
                 texture: target.color_view.clone(),
+                display: target.display_view.clone(),
                 redrawn: false,
                 levels: target.levels.clone(),
                 missing: target.missing,
@@ -547,11 +557,13 @@ impl Renderer {
         });
         self.volumes.after_submit();
         let texture = target.color_view.clone();
+        let display = target.display_view.clone();
         target.drawn = Some(drawn);
         target.levels = levels.clone();
         target.missing = missing;
         RenderedView {
             texture,
+            display,
             redrawn: true,
             levels,
             missing,
@@ -730,7 +742,8 @@ impl ViewTarget {
             height: size.1,
             depth_or_array_layers: 1,
         };
-        let texture = |label, format, usage| {
+        let texture = |label, format: wgpu::TextureFormat, usage| {
+            let display = [DISPLAY_FORMAT];
             gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: extent,
@@ -739,7 +752,11 @@ impl ViewTarget {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,
-                view_formats: &[],
+                view_formats: if format == COLOR_FORMAT {
+                    &display
+                } else {
+                    &[]
+                },
             })
         };
         let color = texture(
@@ -756,6 +773,10 @@ impl ViewTarget {
         );
         ViewTarget {
             color_view: color.create_view(&Default::default()),
+            display_view: color.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(DISPLAY_FORMAT),
+                ..Default::default()
+            }),
             depth_view: depth.create_view(&Default::default()),
             color,
             size,

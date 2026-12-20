@@ -18,6 +18,7 @@ use crate::volume::VolumeGrid;
 
 /// What a pick found.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Hit {
     /// The layer.
     pub layer: LayerId,

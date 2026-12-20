@@ -11,6 +11,7 @@ pub type LayerId = u64;
 
 /// Everything the renderer draws: views and the layers they show.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RenderScene {
     /// The views.
     pub views: Vec<View>,
@@ -20,6 +21,7 @@ pub struct RenderScene {
 
 /// One view: a camera, a background and the layers it shows.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct View {
     /// Its id.
     pub id: ViewId,
@@ -36,6 +38,7 @@ pub struct View {
 
 /// One layer of the scene.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Layer {
     /// Its id.
     pub id: LayerId,
@@ -47,6 +50,7 @@ pub struct Layer {
 
 /// The kinds of layers.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LayerKind {
     /// The outline of an axis-aligned box (bounds, hull).
     Box(BoxLayer),
@@ -70,6 +74,7 @@ pub enum LayerKind {
 /// long, of the speed `speed` (its colour). Its head is two strokes from its tip, back a third of
 /// its length and a fifth aside.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Arrow {
     /// Its centre.
     pub at: Vec3,
@@ -97,6 +102,7 @@ impl Arrow {
 /// `colormap` from `from` (0 to 1) of the map on (magma from 0.4: no dark arrow on a dark
 /// background), over what is opaque.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GlyphLayer {
     /// The arrows.
     pub arrows: std::sync::Arc<[Arrow]>,
@@ -115,6 +121,7 @@ pub struct GlyphLayer {
 /// A segment with a value (what colours it by value; never NaN, which would make a scene unequal
 /// to itself and redraw its view each frame).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Segment {
     /// One end.
     pub a: Vec3,
@@ -126,6 +133,7 @@ pub struct Segment {
 
 /// What colours lines.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LineColour {
     /// One colour (linear RGBA, not premultiplied).
     Fixed([f32; 4]),
@@ -144,6 +152,7 @@ pub enum LineColour {
 /// beneath them; depth tested against what is opaque, drawn just in front of a surface they lie
 /// on (a slice's plane, a cut face).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinesLayer {
     /// The segments.
     pub segments: std::sync::Arc<[Segment]>,
@@ -165,6 +174,7 @@ pub const MAX_TREES: u16 = 32;
 
 /// A piece of a tree: a capsule from `a` to `b` of radius `radius` (world units).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Tube {
     /// The end towards its tree's root.
     pub a: Vec3,
@@ -180,6 +190,7 @@ pub struct Tube {
 
 /// How tubes are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TubeStyle {
     /// As capsules of their radius, lit by the light at the camera.
     #[default]
@@ -190,6 +201,7 @@ pub enum TubeStyle {
 
 /// What colours tubes.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TubeColour {
     /// The colour of their tree (linear RGBA, by tree; a tree past the list is grey).
     Tree(Vec<[f32; 4]>),
@@ -207,6 +219,7 @@ pub enum TubeColour {
 /// Tubes ([`crate::Renderer::add_tubes`]) as one layer: cut by a clip and a box with caps on the
 /// cut faces, depth tested against what is opaque, see-through below an opacity of 1.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TubesLayer {
     /// The tubes.
     pub tubes: TubesId,
@@ -229,6 +242,7 @@ pub type MeshId = u64;
 
 /// A mesh of triangles.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TriMesh {
     /// The vertices' positions.
     pub positions: Vec<[f32; 3]>,
@@ -248,6 +262,7 @@ impl TriMesh {
 /// A mesh drawn in one colour, lit by the light at the camera on either side (so its shape
 /// reads; a face turned to the camera shows the colour whole), cut by a clip.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MeshLayer {
     /// The mesh ([`crate::Renderer::add_mesh`]).
     pub mesh: MeshId,
@@ -261,6 +276,7 @@ pub struct MeshLayer {
 
 /// An axis of the grid: a slice's normal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Axis {
     /// The first axis.
     X,
@@ -301,6 +317,7 @@ impl Axis {
 
 /// A plane in world units: the points `p` with `normal · p = offset`.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Plane {
     /// The normal (any length but zero).
     pub normal: Vec3,
@@ -310,6 +327,7 @@ pub struct Plane {
 
 /// The side of a plane kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Side {
     /// The points with `normal · p <= offset` (below a plane across an axis).
     #[default]
@@ -330,6 +348,7 @@ impl Side {
 
 /// A cut through what a view draws: the part on the side `keep` of `plane` stays.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Clip {
     /// The cutting plane.
     pub plane: Plane,
@@ -378,6 +397,7 @@ impl Clip {
 /// `lumen_grey` transparent, the face is looked through to the field's surface behind it, lit
 /// as the boundary is, or to nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CutawayLayer {
     /// The volume.
     pub volume: VolumeId,
@@ -408,6 +428,7 @@ pub struct CutawayLayer {
 /// budget holds no finer), from coarser ones where those are missing; no value (NaN) and the
 /// outside of the grid draw nothing. A plane at the grid's upper bound shows its last layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SliceLayer {
     /// The volume cut.
     pub volume: VolumeId,
@@ -439,6 +460,7 @@ pub type VolumeId = u64;
 /// The colour maps of the renderer: 256-entry sRGB tables (those of voxstrata-viewer), sampled
 /// linearly between their entries by every pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Colormap {
     /// viridis (matplotlib)
     #[default]
@@ -532,6 +554,7 @@ impl Colormap {
 /// How values map to the colour map: the place of a value, 0 at the low end and 1 at the high
 /// end, clamped.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Scale {
     /// `(v - lo) / (hi - lo)`; a range of no width puts its value in the middle.
     Linear {
@@ -604,6 +627,7 @@ impl Scale {
 
 /// A volume drawn by ray marching.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VolumeLayer {
     /// The volume.
     pub volume: VolumeId,
@@ -628,6 +652,7 @@ pub struct VolumeLayer {
 
 /// How the samples along a ray combine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum VolumeMode {
     /// Front-to-back compositing through the transfer function.
     #[default]
@@ -638,6 +663,7 @@ pub enum VolumeMode {
 
 /// The outline of an axis-aligned box.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BoxLayer {
     /// The lower corner.
     pub min: Vec3,

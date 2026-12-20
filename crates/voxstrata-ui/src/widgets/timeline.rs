@@ -51,7 +51,15 @@ pub const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 5.0, 10.0];
 impl Timeline<'_> {
     /// Draw it across the available width.
     pub fn show(self, ui: &mut Ui) -> (Response, TimelineAction) {
+        let (row, action, _) = self.show_with_rail(ui);
+        (row, action)
+    }
+
+    /// [`Timeline::show`], and where the play button and the rail (its first time at the left
+    /// end, its last at the right) are: where a page's tests click.
+    pub fn show_with_rail(self, ui: &mut Ui) -> (Response, TimelineAction, [Rect; 2]) {
         let t = theme(ui.ctx());
+        let mut places = [Rect::NOTHING; 2];
         let p = t.palette;
         let n = self.times.len();
         let mut action = TimelineAction::None;
@@ -71,6 +79,7 @@ impl Timeline<'_> {
             r.widget_info(|| {
                 WidgetInfo::selected(Role::Button, ui.is_enabled(), *self.playing, "Play")
             });
+            places[0] = rect;
             let hover = ui
                 .ctx()
                 .animate_bool_with_time(r.id, r.hovered(), t.motion.fast);
@@ -148,6 +157,7 @@ impl Timeline<'_> {
                 ui.allocate_exact_size(vec2(track_width, 30.0), Sense::click_and_drag());
             let rail =
                 Rect::from_min_size(pos2(rect.left(), rect.top() + 8.0), vec2(rect.width(), 4.0));
+            places[1] = rail;
             let x_of = |i: f64| rail.left() + rail.width() * (i / (n.max(2) - 1) as f64) as f32;
             *self.held = track.dragged();
             if let Some(pos) = track.interact_pointer_pos()
@@ -266,7 +276,7 @@ impl Timeline<'_> {
             *self.playing = !*self.playing;
             action = TimelineAction::PlayToggled;
         }
-        (row.response, action)
+        (row.response, action, places)
     }
 }
 

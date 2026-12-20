@@ -3,7 +3,8 @@
 //! frame's wishes replace the last's, visible bricks first, a hung read ends with the store's
 //! timeout and a failed one is asked for again later. Natively worker threads take
 //! [`Scheduler::next`]; in the browser the reads are fetches on the page's event loop, as many at
-//! once as the scheduler allows ([`IN_FLIGHT`]). Finished bricks wait for the next frame.
+//! once as the scheduler allows ([`IN_FLIGHT`]), each in a decode worker where the page has
+//! them ([`set_reader`]). Finished bricks wait for the next frame.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -31,7 +32,30 @@ pub type Fetched = (SourceId, BrickKey, Result<Vec<f32>, String>);
 struct Shared {
     scheduler: Scheduler,
     sources: HashMap<SourceId, Arc<dyn BrickSource>>,
+    /// Where another wasm instance reads the sources' bricks (the browser's decode workers).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    descs: HashMap<SourceId, crate::bridge::SourceDesc>,
     closed: bool,
+}
+
+/// Reads brick `key` of the source `desc` describes elsewhere: in a decode worker.
+#[cfg(target_arch = "wasm32")]
+pub type ReadFn =
+    fn(
+        &crate::bridge::SourceDesc,
+        BrickKey,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<f32>, String>>>>;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static READER: std::cell::Cell<Option<ReadFn>> = const { std::cell::Cell::new(None) };
+}
+
+/// Read the bricks of the sources with a description through `read` (the page's decode
+/// workers) rather than on this thread.
+#[cfg(target_arch = "wasm32")]
+pub fn set_reader(read: ReadFn) {
+    READER.with(|r| r.set(Some(read)));
 }
 
 /// The brick reader of the window's volume sources.
@@ -70,12 +94,13 @@ fn finish(
 
 impl Loader {
     /// A loader with `workers` threads (natively; in the browser [`IN_FLIGHT`] fetches at
-    /// once), of no source yet.
+    /// once, whichever thread it runs on), of no source yet.
     pub fn new(workers: usize) -> Loader {
-        Loader::with_scheduler(
-            workers,
-            Scheduler::new(workers.max(1) * BRICK_BYTES, READ_TIMEOUT),
-        )
+        #[cfg(target_arch = "wasm32")]
+        let slots = IN_FLIGHT;
+        #[cfg(not(target_arch = "wasm32"))]
+        let slots = workers.max(1);
+        Loader::with_scheduler(workers, Scheduler::new(slots * BRICK_BYTES, READ_TIMEOUT))
     }
 
     /// A loader on `scheduler` (its bytes in flight set how many reads run at once).
@@ -93,6 +118,7 @@ impl Loader {
             Mutex::new(Shared {
                 scheduler,
                 sources: HashMap::new(),
+                descs: HashMap::new(),
                 closed: false,
             }),
             Condvar::new(),
@@ -156,24 +182,27 @@ impl Loader {
         }
     }
 
-    /// Read the bricks of `source` for requests of source id `id`.
-    pub fn add_source(&self, id: SourceId, source: Arc<dyn BrickSource>) {
-        self.shared
-            .0
-            .lock()
-            .expect("the scheduler lock")
-            .sources
-            .insert(id, source);
+    /// Read the bricks of `source` for requests of source id `id`; `desc` says where another
+    /// wasm instance reads them (the browser reads them there, when it has a reader).
+    pub fn add_source(
+        &self,
+        id: SourceId,
+        source: Arc<dyn BrickSource>,
+        desc: Option<crate::bridge::SourceDesc>,
+    ) {
+        let mut s = self.shared.0.lock().expect("the scheduler lock");
+        s.sources.insert(id, source);
+        match desc {
+            Some(desc) => s.descs.insert(id, desc),
+            None => s.descs.remove(&id),
+        };
     }
 
     /// Read no more of source `id`.
     pub fn remove_source(&self, id: SourceId) {
-        self.shared
-            .0
-            .lock()
-            .expect("the scheduler lock")
-            .sources
-            .remove(&id);
+        let mut s = self.shared.0.lock().expect("the scheduler lock");
+        s.sources.remove(&id);
+        s.descs.remove(&id);
     }
 
     /// The wishes of this frame (most needed first within a priority), replacing the last
@@ -233,17 +262,24 @@ impl Loader {
     pub fn poll(&self) -> Vec<Fetched> {
         #[cfg(target_arch = "wasm32")]
         {
-            let requests: Vec<(Request, Option<Arc<dyn BrickSource>>)> = {
+            type Taken = (
+                Request,
+                Option<Arc<dyn BrickSource>>,
+                Option<crate::bridge::SourceDesc>,
+            );
+            let reader = READER.with(std::cell::Cell::get);
+            let requests: Vec<Taken> = {
                 let mut s = self.shared.0.lock().expect("the scheduler lock");
                 let next: Vec<Request> = std::iter::from_fn(|| s.scheduler.next()).collect();
                 next.into_iter()
                     .map(|r| {
                         let source = s.sources.get(&r.source).cloned();
-                        (r, source)
+                        let desc = s.descs.get(&r.source).cloned();
+                        (r, source, desc)
                     })
                     .collect()
             };
-            for (request, source) in requests {
+            for (request, source, desc) in requests {
                 let (shared, sender) = (self.shared.clone(), self.sender.clone());
                 let Some(source) = source else {
                     let _ = finish(
@@ -255,7 +291,12 @@ impl Loader {
                     continue;
                 };
                 wasm_bindgen_futures::spawn_local(async move {
-                    let result = source.brick_async(request.key).await;
+                    let result = match (reader, desc) {
+                        (Some(read), Some(desc)) => {
+                            read(&desc, request.key).await.map_err(DataError::Metadata)
+                        }
+                        _ => source.brick_async(request.key).await,
+                    };
                     let _ = sender.send(finish(&shared, request.source, request.key, result));
                 });
             }
