@@ -285,8 +285,10 @@ pub struct Extents {
 pub struct MeshState {
     /// The mesh's summary.
     pub summary: MeshSummary,
-    /// The output times in s.
+    /// The output times.
     pub times: Vec<f64>,
+    /// The unit of the output times.
+    pub time_unit: String,
     /// The leading times written.
     pub written: u32,
     /// The variables.
@@ -302,6 +304,7 @@ impl MeshState {
         MeshState {
             summary: source.summary(),
             times: source.times(),
+            time_unit: source.time_unit(),
             written: source.written(),
             extents: variables
                 .iter()
@@ -449,6 +452,10 @@ impl MeshSource for RemoteMesh {
 
     fn times(&self) -> Vec<f64> {
         self.state().times.clone()
+    }
+
+    fn time_unit(&self) -> String {
+        self.state().time_unit.clone()
     }
 
     fn written(&self) -> u32 {

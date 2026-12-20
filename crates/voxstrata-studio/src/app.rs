@@ -1578,6 +1578,21 @@ impl Studio {
         }
     }
 
+    /// What panel `index` draws of the store's data: its volume (of voxels, or a mesh's in the
+    /// volume mode), or its mesh.
+    fn drawn_noun(&self, index: usize) -> &'static str {
+        let volume_of_mesh = self.doc.panels.get(index).is_some_and(|p| {
+            p.settings.view == voxstrata_doc::ViewKind::ThreeD
+                && p.settings.mode == voxstrata_doc::Mode3d::Volume
+                && self.store_3d()
+        });
+        if volume_of_mesh {
+            "volume"
+        } else {
+            self.data_noun()
+        }
+    }
+
     /// The box of the store: of its grid, or of its mesh.
     fn store_bounds(&self) -> (glam::Vec3, glam::Vec3) {
         self.store_box().0
@@ -2488,7 +2503,7 @@ impl Studio {
                         .panels
                         .get(self.selected)
                         .map_or("", |p| p.variable.as_str()),
-                    self.data_noun()
+                    self.drawn_noun(self.selected)
                 );
                 let row = ListRow::new(&volume_label)
                     .icon(if self.volume_visible {

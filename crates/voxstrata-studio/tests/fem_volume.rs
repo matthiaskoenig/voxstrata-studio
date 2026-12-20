@@ -281,6 +281,10 @@ impl MeshSource for Gated {
     fn times(&self) -> Vec<f64> {
         self.store.times()
     }
+    /// A unit of its own: its volume's times are in it.
+    fn time_unit(&self) -> String {
+        "min".to_owned()
+    }
     fn written(&self) -> u32 {
         self.store.written()
     }
@@ -319,6 +323,18 @@ fn a_texture_is_missing_everywhere_until_it_is_filled() {
         store: open(&path),
         gate: gate.clone(),
     });
+    let var = gated
+        .variables()
+        .into_iter()
+        .find(|v| v.name == "glucose")
+        .unwrap();
+    let bricks = MeshBricks::new(
+        gated.clone(),
+        &var,
+        Resampler::Here(MeshVolume::new(gated.clone())),
+    )
+    .expect("a 3D mesh");
+    assert_eq!(bricks.time_unit(), "min", "the store's time unit");
     let dataset =
         Dataset::of_mesh_source("long".to_owned(), gated, Some("glucose")).expect("the store");
     let mut h = window(dataset);

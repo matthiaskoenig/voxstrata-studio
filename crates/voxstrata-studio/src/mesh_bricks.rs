@@ -168,7 +168,7 @@ impl BrickSource for MeshBricks {
     }
 
     fn time_unit(&self) -> String {
-        "s".to_owned()
+        self.source.time_unit()
     }
 
     fn units(&self) -> String {

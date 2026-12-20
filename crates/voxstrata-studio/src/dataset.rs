@@ -156,11 +156,11 @@ impl Dataset {
         }
     }
 
-    /// The unit of the output times ("s").
+    /// The unit of the output times, as the store gives it.
     pub fn time_unit(&self) -> String {
         match &self.source {
             Shown::Bricks(source) => source.time_unit(),
-            Shown::Mesh(_) => "s".to_owned(),
+            Shown::Mesh(source) => source.time_unit(),
         }
     }
 

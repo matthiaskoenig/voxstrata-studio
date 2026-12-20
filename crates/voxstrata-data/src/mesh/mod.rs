@@ -187,8 +187,12 @@ pub trait MeshSource: Send + Sync {
     fn summary(&self) -> MeshSummary {
         self.mesh().summary()
     }
-    /// The output times in s (written or not).
+    /// The output times, in [`MeshSource::time_unit`] (written or not).
     fn times(&self) -> Vec<f64>;
+    /// The unit of the output times: seconds, as result/4 writes them.
+    fn time_unit(&self) -> String {
+        "s".to_owned()
+    }
     /// The number of leading output times written (all of them but in a store still being
     /// written): the values of a later time are [`DataError::NotWritten`].
     fn written(&self) -> u32;
