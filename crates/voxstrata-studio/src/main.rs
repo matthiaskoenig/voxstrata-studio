@@ -6,9 +6,12 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    let started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut synthetic: u32 = 512;
     let mut screenshot: Option<std::path::PathBuf> = None;
+    let mut bench: Option<f64> = None;
+    let mut size: Option<[f32; 2]> = None;
     let mut time: usize = 0;
     let mut positional = Vec::new();
     let mut it = args.iter();
@@ -29,12 +32,31 @@ fn main() -> eframe::Result {
             "--screenshot" => {
                 screenshot = it.next().map(Into::into);
             }
+            "--bench" => {
+                bench = Some(it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("--bench needs the seconds to measure");
+                    std::process::exit(2)
+                }));
+            }
+            "--size" => {
+                size = it
+                    .next()
+                    .and_then(|v| v.split_once('x'))
+                    .and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]))
+                    .or_else(|| {
+                        eprintln!("--size needs WxH in points");
+                        std::process::exit(2)
+                    });
+            }
             "-h" | "--help" => {
                 println!(
-                    "voxstrata-studio [<store> [<field>]] [--synthetic <edge>] [--time <index>] [--screenshot <png>]\n\n\
+                    "voxstrata-studio [<store> [<field>]] [--synthetic <edge>] [--time <index>] [--screenshot <png>] [--bench <s>] [--size <WxH>]\n\n\
                      <store>: a directory, or the address of a store or of a server (voxstrata serve);\n\
                      \x20 a server's token: #token=<token> in its address, or VOXSTRATA_TOKEN\n\
-                     --screenshot: save the window once every brick arrived, then close"
+                     --screenshot: save the window once every brick arrived, then close\n\
+                     --bench: after the first picture, turn the 3D views while playing for <s> seconds;\n\
+                     \x20 print the first picture's time, the frame times and the playback rate as JSON\n\
+                     --size: the window's inner size in points"
                 );
                 return Ok(());
             }
@@ -43,7 +65,15 @@ fn main() -> eframe::Result {
     }
     eframe::run_native(
         "Voxstrata Studio",
-        voxstrata_studio::native_options(),
+        {
+            let mut options = voxstrata_studio::native_options();
+            if let Some(size) = size {
+                options.viewport = options.viewport.with_inner_size(size);
+                // the size asked for, not the one the last window was left at
+                options.persist_window = false;
+            }
+            options
+        },
         Box::new(move |cc| {
             let app = match positional.first() {
                 Some(address)
@@ -63,8 +93,12 @@ fn main() -> eframe::Result {
             };
             let app = app.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             let app = app.with_time(time);
-            Ok(Box::new(match screenshot {
+            let app = match screenshot {
                 Some(path) => app.screenshot_when_settled(path),
+                None => app,
+            };
+            Ok(Box::new(match bench {
+                Some(seconds) => app.bench_when_settled(seconds, started),
                 None => app,
             }))
         }),

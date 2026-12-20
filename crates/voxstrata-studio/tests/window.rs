@@ -398,3 +398,35 @@ fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
     results.extend_harness(&mut h);
     check(results);
 }
+
+#[test]
+fn the_benchmark_turns_the_3d_views_while_playing_and_says_how_fast() {
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .wgpu()
+        .build_eframe(|cc| {
+            StudioApp::new(cc, Dataset::synthetic(64, 2, 6))
+                .expect("the window")
+                .bench_when_settled(1.0, std::time::Instant::now())
+        });
+    let start = std::time::Instant::now();
+    while h.state().bench_report().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(60), "no benchmark");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let report = h.state().bench_report().unwrap().clone();
+    assert!(report["first_picture_s"].as_f64().unwrap() > 0.0);
+    // a loaded machine (the whole suite at once) draws few frames in the second
+    assert!(report["frames"].as_u64().unwrap() >= 2);
+    assert!(report["frame_ms"]["p50"].as_f64().unwrap() > 0.0);
+    assert!(report["playback"]["steps_per_s"].as_f64().is_some());
+    // the panels were turned in 3D
+    assert!(
+        h.state()
+            .document()
+            .panels
+            .iter()
+            .all(|p| p.settings.view == voxstrata_doc::ViewKind::ThreeD)
+    );
+}

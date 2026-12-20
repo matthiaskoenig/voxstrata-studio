@@ -145,6 +145,13 @@ impl ViewState {
         self.fitted.is_none()
     }
 
+    /// Keep turning about the vertical at `rate` radians a second (as after a release, without
+    /// slowing down): the benchmark's interaction.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn keep_turning(&mut self, rate: f32) {
+        self.spin = Vec2::new(rate, 0.0);
+    }
+
     /// Whether it still turns after a release.
     pub fn spinning(&self) -> bool {
         self.spin.length() > 0.02

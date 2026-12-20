@@ -258,6 +258,25 @@ pub struct StudioApp {
     /// Save a picture of the window once it settled, then close (native).
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<(std::path::PathBuf, std::time::Instant, bool)>,
+    /// Measure the window, then close (native): see [`StudioApp::bench_when_settled`].
+    #[cfg(not(target_arch = "wasm32"))]
+    bench: Option<Bench>,
+    /// The benchmark's result, once measured.
+    #[cfg(not(target_arch = "wasm32"))]
+    bench_report: Option<serde_json::Value>,
+}
+
+/// The benchmark of the window: the first picture, then turning the 3D views while playing.
+#[cfg(not(target_arch = "wasm32"))]
+struct Bench {
+    seconds: f64,
+    started: std::time::Instant,
+    /// The first picture settled, s.
+    first: Option<f64>,
+    /// Since then: when the measuring began, the frames' intervals (ms), the time shown at each
+    /// frame.
+    running: Option<(std::time::Instant, Vec<f64>, Vec<usize>)>,
+    last: Option<std::time::Instant>,
 }
 
 /// The native window options: the device eframe creates is the one the renderer needs.
@@ -363,6 +382,10 @@ impl StudioApp {
             refresh_every: crate::refresh::EVERY,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            bench: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            bench_report: None,
         }
     }
 
@@ -390,6 +413,107 @@ impl StudioApp {
     pub fn screenshot_when_settled(mut self, path: std::path::PathBuf) -> StudioApp {
         self.screenshot = Some((path, std::time::Instant::now(), false));
         self
+    }
+
+    /// Measure the window: the time from `started` (the process's start) to the first settled
+    /// picture, then for `seconds` the 3D
+    /// views of every panel turning (a quarter turn a second) while the times play; print the
+    /// result as one JSON line and close.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bench_when_settled(mut self, seconds: f64, started: std::time::Instant) -> StudioApp {
+        self.bench = Some(Bench {
+            seconds,
+            started,
+            first: None,
+            running: None,
+            last: None,
+        });
+        self
+    }
+
+    /// The benchmark's result, once measured.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bench_report(&self) -> Option<&serde_json::Value> {
+        self.bench_report.as_ref()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_bench(&mut self, ctx: &egui::Context) {
+        let settled = self.settled();
+        let Some(bench) = &mut self.bench else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        ctx.request_repaint();
+        if bench.first.is_none() {
+            if settled {
+                bench.first = Some(bench.started.elapsed().as_secs_f64());
+                bench.running = Some((now, Vec::new(), Vec::new()));
+                let s = self.st_mut();
+                for panel in &mut s.doc.panels {
+                    panel.settings.view = PanelView::ThreeD;
+                }
+                let t = ctx.input(|i| i.time);
+                if !s.playback.playing {
+                    s.toggle_play(t);
+                }
+            }
+            return;
+        }
+        let interval = bench.last.map(|l| (now - l).as_secs_f64() * 1e3);
+        bench.last = Some(now);
+        let Some((since, frames, shown)) = &mut bench.running else {
+            return;
+        };
+        frames.extend(interval);
+        let elapsed = (now - *since).as_secs_f64();
+        let (seconds, first) = (bench.seconds, bench.first.unwrap_or(0.0));
+        let done = elapsed >= seconds;
+        let mut frames = std::mem::take(frames);
+        let mut shown = std::mem::take(shown);
+        let s = self.st_mut();
+        shown.push(s.time);
+        for view in &mut s.views {
+            view.keep_turning(std::f32::consts::FRAC_PI_2);
+        }
+        if !done {
+            if let Some(Bench {
+                running: Some((_, f, t)),
+                ..
+            }) = &mut self.bench
+            {
+                *f = frames;
+                *t = shown;
+            }
+            return;
+        }
+        frames.sort_by(f64::total_cmp);
+        let at = |q: f64| frames[((frames.len() - 1) as f64 * q).round() as usize];
+        let steps = shown.windows(2).filter(|w| w[0] != w[1]).count();
+        let rss_mib = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("VmHWM:"))
+                    .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok())
+            })
+            .map(|kib| kib / 1024.0);
+        let size = ctx.input(|i| i.viewport_rect().size() * i.pixels_per_point);
+        let report = serde_json::json!({
+            "adapter": s.adapter.clone(),
+            "window_px": [size.x.round(), size.y.round()],
+            "first_picture_s": first,
+            "seconds": elapsed,
+            "frames": frames.len(),
+            "fps": frames.len() as f64 / elapsed,
+            "frame_ms": { "p50": at(0.5), "p90": at(0.9), "p99": at(0.99), "max": at(1.0) },
+            "playback": { "speed_per_s": s.playback.speed, "steps_per_s": steps as f64 / elapsed },
+            "peak_rss_mib": rss_mib,
+        });
+        println!("{report}");
+        self.bench = None;
+        self.bench_report = Some(report);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3122,7 +3246,10 @@ impl eframe::App for StudioApp {
             view.dialogs(&ctx);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.take_screenshot(&ctx);
+        {
+            self.take_screenshot(&ctx);
+            self.run_bench(&ctx);
+        }
     }
 }
 
