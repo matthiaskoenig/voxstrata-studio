@@ -231,11 +231,13 @@ fn tokens(text: &str) -> Vec<(usize, String)> {
 }
 
 /// Where WGSL `text` mixes operators WGSL wants parenthesised (a bitwise operator with any
-/// other, `&&` with `||`): naga reads them by precedence, Tint (Chrome's WebGPU) refuses the
+/// other, `&&` with `||`, a shift with any operator but a comparison or a logical one, two
+/// comparisons in a chain): naga reads them by precedence, Tint (Chrome's WebGPU) refuses the
 /// shader. By line, with the operators mixed.
 fn unparenthesised(text: &str) -> Vec<String> {
+    // what takes a template (`var<uniform>`, `vec4<f32>`, `array<u32, 4>`, ...)
     let templated = |w: &str| {
-        [
+        const NAMES: [&str; 8] = [
             "vec",
             "mat",
             "array",
@@ -244,9 +246,8 @@ fn unparenthesised(text: &str) -> Vec<String> {
             "bitcast",
             "texture",
             "binding_array",
-        ]
-        .iter()
-        .any(|p| w.starts_with(p))
+        ];
+        w == "var" || NAMES.iter().any(|p| w.starts_with(p))
     };
     let bitwise = ["|", "&", "^"];
     let binary = [
@@ -260,7 +261,22 @@ fn unparenthesised(text: &str) -> Vec<String> {
         let mixed_bits =
             ops.iter().any(|o| bitwise.contains(&o.as_str())) && ops.iter().any(|o| *o != ops[0]);
         let mixed_logic = ops.iter().any(|o| o == "&&") && ops.iter().any(|o| o == "||");
-        if mixed_bits || mixed_logic {
+        // between `&&` and `||`: one comparison at most, and between comparisons a shift's
+        // operands are unary (no other operator beside it, nor a second shift)
+        let relational = ["<", ">", "<=", ">=", "==", "!="];
+        let mut chained = false;
+        let mut shifted = false;
+        for logical in ops.split(|o| o == "&&" || o == "||") {
+            chained |= logical
+                .iter()
+                .filter(|o| relational.contains(&o.as_str()))
+                .count()
+                > 1;
+            for piece in logical.split(|o| relational.contains(&o.as_str())) {
+                shifted |= piece.len() > 1 && piece.iter().any(|o| o == "<<" || o == ">>");
+            }
+        }
+        if mixed_bits || mixed_logic || chained || shifted {
             found.push(format!("line {line}: {}", ops.join(" ")));
         }
     };
@@ -316,6 +332,12 @@ fn every_mixing_wgsl_wants_parenthesised_is_found() {
         "fn f(a: u32, b: u32) -> u32 { return a | b & 1u; }",
         "fn f(a: bool, b: bool) -> bool { return a && b || a; }",
         "fn f(a: u32) -> bool { return a & 1u == 1u; }",
+        "fn f(a: u32, b: u32) -> u32 { return a << b + 1u; }",
+        "fn f(a: u32, b: u32) -> u32 { return a + b >> 1u; }",
+        "fn f(a: u32, b: u32) -> u32 { return a << b << 1u; }",
+        "fn f(a: u32, b: u32) -> u32 { return a * 2u >> b; }",
+        "fn f(a: u32, b: u32, c: u32) -> bool { return a < b < c; }",
+        "fn f(a: bool, b: bool, c: bool) -> bool { return a == b != c; }",
     ] {
         assert!(!unparenthesised(text).is_empty(), "found in {text:?}");
     }
@@ -326,6 +348,11 @@ fn every_mixing_wgsl_wants_parenthesised_is_found() {
         "fn f(p: ptr<function, u32>, a: array<f32, 4>) -> f32 { return a[*p & 3u] - -a[0]; }",
         "fn f(a: u32) -> vec2<f32> { return bitcast<vec2<f32>>(vec2<u32>(a, a >> 1u)); }",
         "fn f(a: f32) -> f32 { return a * 2.0 + 1.0 - a / 3.0; }",
+        "fn f(a: u32, b: u32) -> bool { return a << 1u < b; }",
+        "fn f(a: u32, b: u32) -> u32 { return (a << b) + (a >> 1u); }",
+        "fn f(a: u32, b: u32, c: u32) -> bool { return a < b && b < c && a != c; }",
+        "@group(0) @binding(0) var<storage, read_write> v: array<vec4<u32>, 4>;",
+        "fn f(a: u32, b: u32) -> bool { return a >> 1u == b && (a & 1u) == 0u; }",
     ] {
         assert!(
             unparenthesised(text).is_empty(),
