@@ -158,3 +158,35 @@ fn a_cut_of_a_wall_outlines_it_and_its_edges_are_the_cells_sides() {
     }
     assert!(diagonals > 0, "the cut has quads");
 }
+
+#[test]
+fn the_gpu_resamples_what_the_cpu_resamples() {
+    let gpu = gpu();
+    let input = Arc::new(cubes(3));
+    let mesh = voxstrata_data::mesh::FemMesh {
+        dim: 3,
+        vertices: input.vertices.iter().map(|v| v.map(f64::from)).collect(),
+        cells: input.cells.clone(),
+        ..Default::default()
+    };
+    let locator = voxstrata_data::mesh::Locator::new(&mesh);
+    let cpu = MeshMaker::new(input.clone());
+    let on_gpu = MeshMaker::with_gpu(input.clone(), gpu.clone(), Arc::new(Kernels::new(&gpu)));
+    // voxels of a quarter, from beside the mesh, so that some voxels are off it
+    let grid = voxstrata_render::volume::VolumeGrid::new([14; 3], 2, 0.25, [-0.3; 3].into());
+    let values: Vec<f32> = input.vertices.iter().map(|v| v[0] - 2.0 * v[2]).collect();
+    for level in [0, 1] {
+        let a = pollster::block_on(cpu.resample(&values, locator.grid(), &grid, level, [0; 3]))
+            .expect("a brick");
+        let b = pollster::block_on(on_gpu.resample(&values, locator.grid(), &grid, level, [0; 3]))
+            .expect("a brick on the GPU");
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().any(|v| v.is_nan()) && a.iter().any(|v| v.is_finite()));
+        for (x, y) in a.iter().zip(&b) {
+            assert!(
+                (x.is_nan() && y.is_nan()) || (x - y).abs() <= 1e-4,
+                "{x} against {y}"
+            );
+        }
+    }
+}

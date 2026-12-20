@@ -1,6 +1,7 @@
 //! Finite element meshes made for drawing: the surface of a mesh (its boundary and the walls
 //! inside it), its cuts by the slice's plane with the outlines of the walls on them, its
-//! iso-surfaces and its values as the GPU draws them.
+//! iso-surfaces, its values as the GPU draws them and its fields resampled into the bricks of a
+//! volume.
 //!
 //! A [`MeshMaker`] makes them off the frame: natively on a thread of the host with the kernels'
 //! CPU paths, in the browser with their GPU paths where the device holds the work (the CPU paths
@@ -15,12 +16,13 @@
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use voxstrata_data::mesh::{FemMesh, Location, MeshVar, MeshVarKind, NO_INDEX};
+use voxstrata_data::mesh::{BucketGrid, FemMesh, Location, MeshVar, MeshVarKind, NO_INDEX};
 pub use voxstrata_kernels::MeshError;
 use voxstrata_kernels::{
-    Cut, GpuMesh, Kernels, MeshKernel, SURFACE_TAGS, boundary, cell_to_vertex, contours_on, cut,
-    marching_tets,
+    CellBuckets, Cut, GpuMesh, Kernels, MeshKernel, SURFACE_TAGS, boundary, cell_to_vertex,
+    contours_on, cut, marching_tets, resample,
 };
+use voxstrata_render::volume::VolumeGrid;
 use voxstrata_render::{Axis, FemGeometry, Gpu, TriMesh};
 
 /// A segment of an outline, its ends in um.
@@ -36,8 +38,8 @@ fn worked() {
     WORK.with(|w| w.set(w.get() + 1));
 }
 
-/// The pieces of work on a mesh (its copy for the kernels, surfaces, cuts, iso-surfaces, means
-/// and interpolations) done on the calling thread so far: a host's tests see that its window's
+/// The pieces of work on a mesh (its copy for the kernels, surfaces, cuts, iso-surfaces, means,
+/// interpolations and resampled bricks) done on the calling thread so far: a host's tests see that its window's
 /// thread does none.
 pub fn mesh_work_here() -> u64 {
     WORK.with(std::cell::Cell::get)
@@ -487,6 +489,44 @@ impl MeshMaker {
             complete: made.complete,
             span: span(values),
         })
+    }
+
+    /// Brick `brick` of level `level` of `grid` of the P1 field `values` (one per vertex, NaN
+    /// where missing), its texels the field at their voxels' centres and NaN off the mesh; the
+    /// cells found through `buckets` (the mesh's, as its locator holds them).
+    pub async fn resample(
+        &self,
+        values: &[f32],
+        buckets: &BucketGrid,
+        grid: &VolumeGrid,
+        level: u8,
+        brick: [u32; 3],
+    ) -> Result<Vec<f32>, MeshError> {
+        worked();
+        let input = &self.input;
+        let buckets = CellBuckets {
+            bounds: buckets.bounds,
+            size: buckets.size,
+            dims: buckets.dims,
+            start: &buckets.start,
+            cells: &buckets.cells,
+        };
+        match self.on_gpu(MeshKernel::Resample) {
+            Some((gpu, kernels, mesh)) => {
+                kernels
+                    .resample(gpu, mesh, values, &buckets, grid, level, brick)
+                    .await
+            }
+            None => resample(
+                &input.vertices,
+                &input.cells,
+                values,
+                &buckets,
+                grid,
+                level,
+                brick,
+            ),
+        }
     }
 
     /// The mean at each vertex of the values of the cells around it, `per_cell` one per cell
