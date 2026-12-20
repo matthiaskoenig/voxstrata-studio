@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 voxstrata-render.workspace = true
 voxstrata-data.workspace = true
+voxstrata-io.workspace = true
 voxstrata-ui.workspace = true
 egui.workspace = true
 eframe.workspace = true
@@ -20,6 +21,7 @@ glam.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 image.workspace = true
+pollster.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures.workspace = true

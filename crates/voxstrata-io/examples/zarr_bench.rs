@@ -1,15 +1,16 @@
 //! The pure-Rust Zarr reader against zarrs on a result store (spike c): every brick of one level
 //! and time must match bit for bit; then the time to cut them, on one thread and on all.
 //!
-//! `cargo run --release -p voxstrata-data --example zarr_bench -- <store> <field> [--level L]
+//! `cargo run --release -p voxstrata-io --example zarr_bench -- <store> <field> [--level L]
 //! [--time T]`
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use rayon::prelude::*;
-use voxstrata_data::volume::{BrickSource, ResultField, ZarrField};
-use voxstrata_data::zarr3::FsStore;
+use voxstrata_data::volume::BrickSource;
+use voxstrata_io::result5::ResultStore;
+use voxstrata_io::zarr3::FsStore;
 use voxstrata_render::volume::BrickKey;
 
 fn same(a: &[f32], b: &[f32]) -> bool {
@@ -30,9 +31,10 @@ fn main() {
             .unwrap_or(default)
     };
     let (level, time) = (flag("--level", 0) as u8, flag("--time", 0));
-    let ours = pollster::block_on(ResultField::open(Arc::new(FsStore::new(&store)), &field))
-        .expect("the store");
-    let zarrs = ZarrField::open(std::path::Path::new(&store), &field).expect("the store");
+    let result =
+        pollster::block_on(ResultStore::open(Arc::new(FsStore::new(&store)))).expect("the store");
+    let ours = pollster::block_on(result.field_zarr3(&field)).expect("the field");
+    let zarrs = pollster::block_on(result.field(&field)).expect("the field");
     let g = ours.grid();
     let [bx, by, bz] = g.bricks(level.into());
     let keys: Vec<BrickKey> = (0..bz)
@@ -72,15 +74,15 @@ fn main() {
         );
     };
     // every measurement starts with an empty chunk cache
-    let ours = &ours;
+    let ours = ours.as_ref();
     let cache = |bytes: usize| move || ours.set_chunk_cache(bytes);
     for _ in 0..2 {
         measure(
             "ours",
             ours,
-            &cache(voxstrata_data::zarr3::DEFAULT_CHUNK_CACHE),
+            &cache(voxstrata_io::zarr3::DEFAULT_CHUNK_CACHE),
         );
         measure("no cache", ours, &cache(0));
-        measure("zarrs", &zarrs, &|| {});
+        measure("zarrs", zarrs.as_ref(), &|| {});
     }
 }

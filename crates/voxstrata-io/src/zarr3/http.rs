@@ -6,7 +6,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortSignal, Request, RequestInit, Response};
 
 use super::{BoxFuture, ByteRange, Store};
-use crate::DataError;
+use voxstrata_data::DataError;
 
 /// Seconds a read may take before it is given up (a server that never answers would otherwise
 /// hold the read, and every brick waiting on its chunk, for good).

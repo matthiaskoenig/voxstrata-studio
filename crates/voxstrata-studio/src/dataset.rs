@@ -2,7 +2,9 @@
 
 use std::sync::{Arc, mpsc};
 
-use voxstrata_data::volume::{BrickSource, FieldInfo, Synthetic};
+use voxstrata_data::volume::{BrickSource, Synthetic};
+use voxstrata_data::{ImageInfo, ImageKind};
+use voxstrata_io::result5::ResultStore;
 
 /// Opens another field of the same store and sends the dataset (at once natively, when its
 /// metadata arrived in the browser).
@@ -14,8 +16,8 @@ pub struct Dataset {
     pub name: String,
     /// The contract or kind ("result/5", "synthetic").
     pub contract: String,
-    /// The fields of the store.
-    pub fields: Vec<FieldInfo>,
+    /// The images of the store that can be shown (fields and properties).
+    pub fields: Vec<ImageInfo>,
     /// The field shown.
     pub field: String,
     /// Its bricks.
@@ -29,7 +31,7 @@ impl Dataset {
     pub fn new(
         name: &str,
         contract: &str,
-        fields: Vec<FieldInfo>,
+        fields: Vec<ImageInfo>,
         field: &str,
         source: Arc<dyn BrickSource>,
         opener: Option<FieldOpener>,
@@ -49,26 +51,19 @@ impl Dataset {
         Dataset {
             name: format!("synthetic-{edge}"),
             contract: "synthetic".to_owned(),
-            fields: vec![FieldInfo {
-                name: "blobs".to_owned(),
-                units: String::new(),
-            }],
+            fields: vec![ImageInfo::field("blobs", "")],
             field: "blobs".to_owned(),
             source: Arc::new(Synthetic::new(edge, levels, times)),
             opener: None,
         }
     }
 
-    /// Field `field` of the result store at `path`.
+    /// Field `field` (or the first) of the result store at `path`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: &std::path::Path, field: Option<&str>) -> Result<Dataset, String> {
-        use voxstrata_data::volume::{ZarrField, result_fields};
-        let fields = result_fields(path).map_err(|e| e.to_string())?;
-        let field = field
-            .map(str::to_owned)
-            .or_else(|| fields.first().map(|f| f.name.clone()))
-            .ok_or("the store has no fields")?;
-        let source = ZarrField::open(path, &field).map_err(|e| e.to_string())?;
+        use voxstrata_io::zarr3::FsStore;
+        let store = pollster::block_on(ResultStore::open(Arc::new(FsStore::new(path))))
+            .map_err(|e| e.to_string())?;
         let name = path
             .file_name()
             .filter(|n| *n != "result.zarr")
@@ -77,17 +72,54 @@ impl Dataset {
                 || path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
-        let path = path.to_owned();
-        let opener: FieldOpener = Arc::new(move |field, sender| {
-            let _ = sender.send(Dataset::open(&path, Some(&field)));
-        });
-        Ok(Dataset {
-            name,
-            contract: "result/5".to_owned(),
-            fields,
-            field,
-            source: Arc::new(source),
-            opener: Some(opener),
-        })
+        Dataset::of_result(name, Arc::new(store), field)
     }
+
+    /// Field `field` (or the first) of the open result store `store`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn of_result(
+        name: String,
+        store: Arc<ResultStore>,
+        field: Option<&str>,
+    ) -> Result<Dataset, String> {
+        let fields = shown(&store);
+        let field = chosen(field, &fields)?;
+        let source = pollster::block_on(store.field(&field)).map_err(|e| e.to_string())?;
+        let opener: FieldOpener = {
+            let (name, store) = (name.clone(), store.clone());
+            Arc::new(move |field, sender| {
+                let _ = sender.send(Dataset::of_result(
+                    name.clone(),
+                    store.clone(),
+                    Some(&field),
+                ));
+            })
+        };
+        Ok(Dataset::new(
+            &name,
+            "result/5",
+            fields,
+            &field,
+            source,
+            Some(opener),
+        ))
+    }
+}
+
+/// The images of a result store the window shows: every one but the tags.
+pub(crate) fn shown(store: &ResultStore) -> Vec<ImageInfo> {
+    store
+        .images()
+        .iter()
+        .filter(|i| !matches!(i.kind, ImageKind::Tags | ImageKind::Domain))
+        .cloned()
+        .collect()
+}
+
+/// The field asked for, or the first.
+pub(crate) fn chosen(field: Option<&str>, fields: &[ImageInfo]) -> Result<String, String> {
+    field
+        .map(str::to_owned)
+        .or_else(|| fields.first().map(|f| f.name.clone()))
+        .ok_or_else(|| "the store has no fields".to_owned())
 }

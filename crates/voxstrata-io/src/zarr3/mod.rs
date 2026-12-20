@@ -12,24 +12,16 @@ mod fs;
 mod http;
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use crate::DataError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsStore;
 #[cfg(target_arch = "wasm32")]
 pub use http::HttpStore;
-
-/// A boxed future, `Send` off the web (browser futures hold JavaScript values).
-#[cfg(not(target_arch = "wasm32"))]
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-/// A boxed future, `Send` off the web (browser futures hold JavaScript values).
-#[cfg(target_arch = "wasm32")]
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+pub use voxstrata_data::BoxFuture;
+use voxstrata_data::DataError;
 
 /// The bytes of a key to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +47,11 @@ pub trait Store: Send + Sync {
         key: &'a str,
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>>;
+
+    /// The directory the keys are files of, where they are (a store on this machine's disk).
+    fn local_dir(&self) -> Option<&std::path::Path> {
+        None
+    }
 }
 
 fn meta_error(what: &str, message: impl std::fmt::Display) -> DataError {
@@ -69,6 +66,17 @@ pub async fn metadata(store: &dyn Store, path: &str) -> Result<Value, DataError>
         .await?
         .ok_or_else(|| DataError::Metadata(format!("{key} does not exist")))?;
     serde_json::from_slice(&bytes).map_err(|e| meta_error(&key, e))
+}
+
+/// Read and parse `<path>/zarr.json`; `None` where the node does not exist.
+pub async fn metadata_if_any(store: &dyn Store, path: &str) -> Result<Option<Value>, DataError> {
+    let key = join(path, "zarr.json");
+    match store.get(&key, ByteRange::All).await? {
+        None => Ok(None),
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| meta_error(&key, e)),
+    }
 }
 
 fn join(path: &str, key: &str) -> String {
@@ -111,6 +119,29 @@ impl DataType {
             DataType::F32 | DataType::I32 => 4,
             DataType::F64 => 8,
         }
+    }
+
+    /// Every element of `bytes` as `f64`, exactly.
+    fn to_f64(self, bytes: &[u8], little: bool) -> Vec<f64> {
+        let size = self.size();
+        bytes
+            .chunks_exact(size)
+            .map(|b| {
+                let mut e = [0u8; 8];
+                e[..size].copy_from_slice(b);
+                if !little {
+                    e[..size].reverse();
+                }
+                match self {
+                    DataType::F32 => f64::from(f32::from_le_bytes(e[..4].try_into().expect("4"))),
+                    DataType::F64 => f64::from_le_bytes(e),
+                    DataType::U8 => f64::from(e[0]),
+                    DataType::U16 => f64::from(u16::from_le_bytes(e[..2].try_into().expect("2"))),
+                    DataType::I16 => f64::from(i16::from_le_bytes(e[..2].try_into().expect("2"))),
+                    DataType::I32 => f64::from(i32::from_le_bytes(e[..4].try_into().expect("4"))),
+                }
+            })
+            .collect()
     }
 
     /// Every element of `bytes` as `f32` (a tight loop per type, which the compiler vectorizes).
@@ -309,6 +340,11 @@ impl ChunkCache {
             *t = tick;
             v.clone()
         })
+    }
+
+    /// Forget the chunks read as missing.
+    fn forget_missing(&mut self) {
+        self.chunks.retain(|_, (v, _)| v.is_some());
     }
 
     fn insert(&mut self, coords: Vec<u64>, values: Decoded) {
@@ -542,6 +578,18 @@ impl Array {
         store: &dyn Store,
         coords: &[u64],
     ) -> Result<Option<Vec<f32>>, DataError> {
+        Ok(self
+            .read_chunk_bytes(store, coords)
+            .await?
+            .map(|(bytes, little)| self.dtype.to_f32(&bytes, little)))
+    }
+
+    /// The decoded bytes of the read chunk at `coords` with their endianness (little: true).
+    async fn read_chunk_bytes(
+        &self,
+        store: &dyn Store,
+        coords: &[u64],
+    ) -> Result<Option<(Vec<u8>, bool)>, DataError> {
         let shape = self.read_chunk_shape();
         let elements: u64 = shape.iter().product();
         let size = elements as usize * self.dtype.size();
@@ -588,7 +636,25 @@ impl Array {
                 format!("{} bytes decoded, {size} expected", bytes.len()),
             ));
         }
-        Ok(Some(self.dtype.to_f32(&bytes, chain.little)))
+        Ok(Some((bytes, chain.little)))
+    }
+
+    /// Forget what was read as missing: the chunks that did not exist, and the shard indices of
+    /// shards that did not exist or had an empty inner chunk. A store being written adds them.
+    pub fn forget_missing(&self) {
+        self.decoded
+            .lock()
+            .expect("the chunk cache")
+            .forget_missing();
+        self.indices
+            .lock()
+            .expect("the index cache")
+            .retain(|_, index| {
+                index
+                    .as_ref()
+                    .as_ref()
+                    .is_some_and(|i| i.iter().all(Option::is_some))
+            });
     }
 
     async fn read_chunk_cached(
@@ -619,6 +685,51 @@ impl Array {
         lo: &[u64],
         hi: &[u64],
     ) -> Result<Vec<f32>, DataError> {
+        let chunks = self.chunks_of(lo, hi)?;
+        let decoded =
+            futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_cached(store, c)))
+                .await;
+        let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
+        let total: u64 = extent.iter().product();
+        let mut out = vec![self.fill; total as usize];
+        let cs = self.read_chunk_shape();
+        for (chunk, values) in chunks.iter().zip(decoded) {
+            let Some(values) = values? else {
+                continue;
+            };
+            copy_overlap(&values, cs, chunk, &mut out, lo, &extent);
+        }
+        Ok(out)
+    }
+
+    /// The elements in `[lo, hi)` per axis as `f64`, exactly (time courses, positions), C order;
+    /// not kept in the chunk cache.
+    pub async fn read_region_f64(
+        &self,
+        store: &dyn Store,
+        lo: &[u64],
+        hi: &[u64],
+    ) -> Result<Vec<f64>, DataError> {
+        let chunks = self.chunks_of(lo, hi)?;
+        let decoded =
+            futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_bytes(store, c)))
+                .await;
+        let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
+        let total: u64 = extent.iter().product();
+        let mut out = vec![f64::from(self.fill); total as usize];
+        let cs = self.read_chunk_shape();
+        for (chunk, values) in chunks.iter().zip(decoded) {
+            let Some((bytes, little)) = values? else {
+                continue;
+            };
+            let values = self.dtype.to_f64(&bytes, little);
+            copy_overlap(&values, cs, chunk, &mut out, lo, &extent);
+        }
+        Ok(out)
+    }
+
+    /// The read chunks the region `[lo, hi)` touches, last axis fastest.
+    fn chunks_of(&self, lo: &[u64], hi: &[u64]) -> Result<Vec<Vec<u64>>, DataError> {
         let nd = self.shape.len();
         if lo.len() != nd
             || hi.len() != nd
@@ -653,29 +764,17 @@ impl Array {
                 break;
             }
         }
-        let decoded =
-            futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_cached(store, c)))
-                .await;
-        let extent: Vec<u64> = (0..nd).map(|a| hi[a] - lo[a]).collect();
-        let total: u64 = extent.iter().product();
-        let mut out = vec![self.fill; total as usize];
-        for (chunk, values) in chunks.iter().zip(decoded) {
-            let Some(values) = values? else {
-                continue;
-            };
-            copy_overlap(&values, &cs, chunk, &mut out, lo, &extent);
-        }
-        Ok(out)
+        Ok(chunks)
     }
 }
 
 /// Copy the part of chunk `chunk` (of shape `cs`, values `values`) inside the region at `lo` of
 /// `extent` into `out`, row by row along the last axis.
-fn copy_overlap(
-    values: &[f32],
+fn copy_overlap<T: Copy>(
+    values: &[T],
     cs: &[u64],
     chunk: &[u64],
-    out: &mut [f32],
+    out: &mut [T],
     lo: &[u64],
     extent: &[u64],
 ) {

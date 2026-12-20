@@ -1,0 +1,454 @@
+//! result/5 stores: their images, written times, vessels and totals, read by both readers.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use voxstrata_data::DataError;
+use voxstrata_io::result5::{ResultStore, TotalGroup};
+use voxstrata_io::testing::{Result5Builder, TotalSpec, VesselSpec};
+use voxstrata_io::zarr3::{BoxFuture, ByteRange, FsStore, Store};
+use voxstrata_render::volume::{BRICK, BrickKey};
+
+/// The value of voxel (x, y, z) at time t: every voxel distinct, exact in f32.
+fn code(t: u32, x: u32, y: u32, z: u32) -> f32 {
+    (x + 100 * y + 10_000 * z) as f32 + 1e6 * t as f32
+}
+
+fn texel(b: &[f32], i: u32, j: u32, k: u32) -> f32 {
+    b[(i + BRICK * (j + BRICK * k)) as usize]
+}
+
+/// A store of 40 x 24 x 9 voxels of 5 um (three levels in chunks of 16) with four output times.
+fn builder() -> Result5Builder {
+    Result5Builder::new([40, 24, 9], 5.0, &[0.0, 1.0, 2.0, 4.0])
+        .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
+        .property("pressure", "Pa", |z, y, x| 100.0 + code(0, x, y, z))
+}
+
+/// The files of a directory without its path: the pure-Rust reader reads them, as in the browser.
+struct Plain(FsStore);
+
+impl Store for Plain {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: ByteRange,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        self.0.get(key, range)
+    }
+}
+
+fn open(dir: &Path) -> ResultStore {
+    pollster::block_on(ResultStore::open(Arc::new(FsStore::new(dir)))).unwrap()
+}
+
+fn open_plain(dir: &Path) -> ResultStore {
+    pollster::block_on(ResultStore::open(Arc::new(Plain(FsStore::new(dir))))).unwrap()
+}
+
+fn error_of(dir: &Path) -> String {
+    match pollster::block_on(ResultStore::open(Arc::new(FsStore::new(dir)))) {
+        Ok(_) => panic!("the store opened"),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Change the root attributes of the store in `dir`.
+fn patch_root(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+    let path = dir.join("zarr.json");
+    let mut root: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut root["attributes"]);
+    std::fs::write(&path, root.to_string()).unwrap();
+}
+
+#[test]
+fn a_result5_store_lists_its_images_with_names_units_and_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    builder().write(dir.path());
+    let store = open(dir.path());
+    let images = store.images();
+    let names: Vec<&str> = images.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["glucose", "pressure"]);
+    assert_eq!(images[0].long_name, "glucose (long)");
+    assert_eq!(images[0].units, "mM");
+    assert_eq!(images[0].kind, contracts::ImageKind::Field);
+    assert_eq!(images[1].units, "Pa");
+    assert_eq!(images[1].kind, contracts::ImageKind::Property);
+    assert_eq!(store.meta().times, vec![0.0, 1.0, 2.0, 4.0]);
+    let field = pollster::block_on(store.field("glucose")).unwrap();
+    let g = field.grid();
+    assert_eq!((g.dims, g.levels, g.voxel_size), ([40, 24, 9], 3, 5.0));
+    assert_eq!(field.units(), "mM");
+    let pressure = pollster::block_on(store.field("pressure")).unwrap();
+    assert_eq!((pressure.times(), pressure.written()), (1, 1));
+    let b = pressure
+        .brick(BrickKey {
+            time: 0,
+            level: 0,
+            brick: [0, 0, 0],
+        })
+        .unwrap();
+    assert_eq!(texel(&b, 1 + 3, 1 + 2, 1 + 1), 100.0 + code(0, 3, 2, 1));
+    assert!(pollster::block_on(store.field("missing")).is_err());
+}
+
+#[test]
+fn another_contract_is_refused_naming_its_version() {
+    let dir = tempfile::tempdir().unwrap();
+    builder().write(dir.path());
+    patch_root(dir.path(), |a| {
+        a["voxstrata"]["contract"] = "result/9".into()
+    });
+    let e = error_of(dir.path());
+    assert!(e.contains("result/9"), "{e}");
+}
+
+#[test]
+fn a_slidesim_store_is_refused_with_the_contracts_message() {
+    let dir = tempfile::tempdir().unwrap();
+    builder().write(dir.path());
+    patch_root(dir.path(), |a| {
+        let meta = a["voxstrata"].take();
+        *a = serde_json::json!({ "slidesim": meta });
+    });
+    assert_eq!(error_of(dir.path()), contracts::PRE_VOXSTRATA_REFUSED);
+}
+
+#[test]
+fn a_time_not_written_reads_as_missing_not_as_nan() {
+    let dir = tempfile::tempdir().unwrap();
+    builder().written(2).write(dir.path());
+    for store in [open(dir.path()), open_plain(dir.path())] {
+        let field = pollster::block_on(store.field("glucose")).unwrap();
+        assert_eq!((field.times(), field.written()), (4, 2));
+        let key = |time| BrickKey {
+            time,
+            level: 0,
+            brick: [0, 0, 0],
+        };
+        assert!(matches!(field.brick(key(3)), Err(DataError::NotWritten)));
+        assert!(matches!(
+            pollster::block_on(field.brick_async(key(2))),
+            Err(DataError::NotWritten)
+        ));
+        assert!(matches!(
+            pollster::block_on(field.sample(2, 0, [1, 1, 1])),
+            Err(DataError::NotWritten)
+        ));
+        assert_eq!(
+            texel(&field.brick(key(1)).unwrap(), 2, 2, 2),
+            code(1, 1, 1, 1)
+        );
+    }
+}
+
+#[test]
+fn refresh_sees_new_times() {
+    let dir = tempfile::tempdir().unwrap();
+    builder().written(2).write(dir.path());
+    let mut store = open(dir.path());
+    let field = pollster::block_on(store.field("glucose")).unwrap();
+    assert!(!pollster::block_on(store.refresh()).unwrap(), "nothing new");
+    builder().written(3).write(dir.path());
+    assert!(pollster::block_on(store.refresh()).unwrap());
+    assert_eq!(field.written(), 3, "a field already open sees it too");
+    assert_eq!(store.meta().written, Some(3));
+    let b = field
+        .brick(BrickKey {
+            time: 2,
+            level: 0,
+            brick: [0, 0, 0],
+        })
+        .unwrap();
+    assert_eq!(texel(&b, 1, 1, 1), code(2, 0, 0, 0));
+}
+
+#[test]
+fn refresh_forgets_missing_chunks_and_changed_shard_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    // at first time 1 is empty (no shard) and time 0 has values only below x = 16 (a shard
+    // index with empty inner chunks)
+    let partial = |t: u32, z: u32, y: u32, x: u32| {
+        if t == 1 || x >= 16 {
+            f32::NAN
+        } else {
+            code(t, x, y, z)
+        }
+    };
+    Result5Builder::new([40, 24, 9], 5.0, &[0.0, 1.0, 2.0, 4.0])
+        .field("glucose", "mM", partial)
+        .written(2)
+        .write(dir.path());
+    let mut store = open_plain(dir.path());
+    let field = pollster::block_on(store.field("glucose")).unwrap();
+    let key = |time| BrickKey {
+        time,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    assert!(texel(&field.brick(key(1)).unwrap(), 2, 2, 2).is_nan());
+    assert!(texel(&field.brick(key(0)).unwrap(), 1 + 20, 1, 1).is_nan());
+    builder().written(2).write(dir.path());
+    assert!(!pollster::block_on(store.refresh()).unwrap());
+    assert_eq!(
+        texel(&field.brick(key(1)).unwrap(), 2, 2, 2),
+        code(1, 1, 1, 1),
+        "the shard that was missing"
+    );
+    assert_eq!(
+        texel(&field.brick(key(0)).unwrap(), 1 + 20, 1, 1),
+        code(0, 20, 0, 0),
+        "the shard with more inner chunks"
+    );
+}
+
+#[test]
+fn both_readers_agree_on_a_partly_written_store() {
+    let dir = tempfile::tempdir().unwrap();
+    builder().written(2).write(dir.path());
+    let (zarrs, ours) = (open(dir.path()), open_plain(dir.path()));
+    for name in ["glucose", "pressure"] {
+        let a = pollster::block_on(zarrs.field(name)).unwrap();
+        let b = pollster::block_on(ours.field(name)).unwrap();
+        assert_eq!(a.grid(), b.grid());
+        assert_eq!(a.time_values(), b.time_values());
+        assert_eq!(a.value_range(), b.value_range());
+        assert_eq!((a.times(), a.written()), (b.times(), b.written()));
+        let g = a.grid();
+        for level in 0..g.levels as u8 {
+            let [bx, by, bz] = g.bricks(level.into());
+            for time in 0..a.times() {
+                for x in 0..bx {
+                    for y in 0..by {
+                        for z in 0..bz {
+                            let key = BrickKey {
+                                time,
+                                level,
+                                brick: [x, y, z],
+                            };
+                            match (a.brick(key), b.brick(key)) {
+                                (Ok(p), Ok(q)) => assert!(
+                                    p.iter().zip(&q).all(|(p, q)| p.to_bits() == q.to_bits()),
+                                    "{name} {key:?}"
+                                ),
+                                (Err(DataError::NotWritten), Err(DataError::NotWritten)) => {}
+                                (p, q) => panic!("{name} {key:?}: {p:?} against {q:?}"),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn vessels_and_totals_read_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let vessels = VesselSpec {
+        start: vec![[0.0, 0.0, 0.0], [10.0, 5.0, 2.5]],
+        end: vec![[10.0, 5.0, 2.5], [30.0, 5.0, 2.5]],
+        radius: vec![4.0, 2.5],
+        tree: vec![0, 1],
+        flow: vec![1.5e3, -2.0e3],
+        trees: vec!["A".into(), "V".into()],
+        lumen: vec![("glucose".into(), vec![vec![1.0, 2.0]; 4])],
+    };
+    let totals = vec![
+        TotalSpec {
+            name: "glucose.amount.blood".into(),
+            long_name: Some("glucose in the blood".into()),
+            units: "mM um^3".into(),
+            values: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+        },
+        TotalSpec {
+            name: "glucose.residual".into(),
+            long_name: None,
+            units: "1".into(),
+            values: vec![0.0, 1e-15, 2e-15, 3e-15, 4e-15],
+        },
+    ];
+    builder()
+        .vessels(vessels.clone())
+        .totals(vec![0.0, 0.5, 1.0, 2.0, 4.0], totals)
+        .written(3)
+        .write(dir.path());
+    let store = open(dir.path());
+    let v = store.vessels().expect("the vessels");
+    assert_eq!(v.start, vec![[0.0, 0.0, 0.0], [10.0, 5.0, 2.5]]);
+    assert_eq!(v.end, vec![[10.0, 5.0, 2.5], [30.0, 5.0, 2.5]]);
+    assert_eq!(v.radius, vec![4.0, 2.5]);
+    assert_eq!(v.tree, vec![0, 1]);
+    assert_eq!(v.flow, vec![1.5e3, -2.0e3]);
+    assert_eq!(v.trees, vec!["A", "V"]);
+    assert_eq!(
+        pollster::block_on(v.lumen("glucose", 2)).unwrap(),
+        vec![1.0, 2.0]
+    );
+    assert!(
+        pollster::block_on(v.lumen("glucose", 3)).is_err(),
+        "not written"
+    );
+    let t = pollster::block_on(store.totals())
+        .unwrap()
+        .expect("the totals");
+    assert_eq!(t.time, vec![0.0, 0.5, 1.0, 2.0, 4.0]);
+    assert_eq!(t.series.len(), 2);
+    assert_eq!(t.series[0].name, "glucose.amount.blood");
+    assert_eq!(
+        t.series[0].long_name.as_deref(),
+        Some("glucose in the blood")
+    );
+    assert_eq!(t.series[0].units, "mM um^3");
+    assert_eq!(t.series[0].group, TotalGroup::Amounts);
+    assert_eq!(t.series[0].values, vec![1.0, 2.0, 3.0, 4.0, 5.0]);
+    assert_eq!(t.series[1].long_name, None);
+    assert_eq!(t.series[1].group, TotalGroup::Balance);
+    assert_eq!(t.series[1].values[1], 1e-15, "f64, not f32");
+    // a store without them
+    let bare = tempfile::tempdir().unwrap();
+    builder().write(bare.path());
+    let store = open(bare.path());
+    assert!(store.vessels().is_none());
+    assert!(pollster::block_on(store.totals()).unwrap().is_none());
+}
+
+#[test]
+fn sample_reads_the_float32_value_and_none_in_lumens() {
+    let dir = tempfile::tempdir().unwrap();
+    let odd = |t: u32, z: u32, y: u32, x: u32| {
+        if (x, y, z) == (5, 6, 7) {
+            f32::NAN
+        } else {
+            1e-9 * (1.0 + code(t, x, y, z))
+        }
+    };
+    Result5Builder::new([40, 24, 9], 5.0, &[0.0, 1.0])
+        .field("tiny", "mM", odd)
+        .write(dir.path());
+    for store in [open(dir.path()), open_plain(dir.path())] {
+        let field = pollster::block_on(store.field("tiny")).unwrap();
+        let v = pollster::block_on(field.sample(1, 0, [33, 20, 8]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.to_bits(), odd(1, 8, 20, 33).to_bits());
+        assert_eq!(
+            pollster::block_on(field.sample(1, 0, [5, 6, 7])).unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
+fn the_classes_of_totals_follow_their_names() {
+    use voxstrata_io::result5::total_group;
+    assert_eq!(total_group("ged.amount.blood"), TotalGroup::Amounts);
+    assert_eq!(total_group("ged.amount.lumen"), TotalGroup::Amounts);
+    assert_eq!(total_group("ged.inflow.A_root"), TotalGroup::Flows);
+    assert_eq!(total_group("ged.outflow.V_root"), TotalGroup::Flows);
+    assert_eq!(total_group("ged.amount.cells"), TotalGroup::Uptake);
+    assert_eq!(total_group("ged.exchanged.cells"), TotalGroup::Uptake);
+    assert_eq!(total_group("cells.ged_c.amount"), TotalGroup::Uptake);
+    assert_eq!(total_group("ged.residual"), TotalGroup::Balance);
+    assert_eq!(total_group("ged.continuity"), TotalGroup::Balance);
+    assert_eq!(
+        total_group("region.all.ged.amount.blood"),
+        TotalGroup::Regions
+    );
+    assert_eq!(total_group("region.all.mri"), TotalGroup::Regions);
+}
+
+/// A store that records the keys and byte ranges it was asked for; with `slow`, its reads arrive
+/// a poll later, as fetches do.
+struct Recording {
+    inner: Plain,
+    asked: std::sync::Mutex<Vec<String>>,
+    slow: bool,
+}
+
+impl Store for Recording {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: ByteRange,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        self.asked.lock().unwrap().push(format!("{key} {range:?}"));
+        let read = self.inner.get(key, range);
+        if !self.slow {
+            return read;
+        }
+        let mut yielded = false;
+        Box::pin(async move {
+            std::future::poll_fn(|cx| {
+                if yielded {
+                    std::task::Poll::Ready(())
+                } else {
+                    yielded = true;
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            read.await
+        })
+    }
+}
+
+fn recording(dir: &Path, slow: bool) -> Arc<Recording> {
+    Arc::new(Recording {
+        inner: Plain(FsStore::new(dir)),
+        asked: Default::default(),
+        slow,
+    })
+}
+
+#[test]
+fn an_image_opens_the_levels_its_multiscales_list_and_asks_for_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    builder().write(dir.path());
+    let store = recording(dir.path(), false);
+    let result = pollster::block_on(ResultStore::open(store.clone())).unwrap();
+    let field = pollster::block_on(result.field("glucose")).unwrap();
+    assert_eq!(field.grid().levels, 3);
+    let asked = store.asked.lock().unwrap().clone();
+    // in a browser every missing key is a 404 in the console
+    assert!(
+        !asked.iter().any(|k| k.starts_with("fields/glucose/3")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn bricks_read_at_once_fetch_and_decode_each_chunk_once() {
+    let dir = tempfile::tempdir().unwrap();
+    Result5Builder::new([130, 70, 9], 5.0, &[0.0, 1.0])
+        .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
+        .write(dir.path());
+    let store = recording(dir.path(), true);
+    let result = pollster::block_on(ResultStore::open(store.clone())).unwrap();
+    let field = pollster::block_on(result.field("glucose")).unwrap();
+    store.asked.lock().unwrap().clear();
+    let [bx, by, bz] = field.grid().bricks(0);
+    let keys: Vec<BrickKey> = (0..bz)
+        .flat_map(|z| (0..by).flat_map(move |y| (0..bx).map(move |x| [x, y, z])))
+        .map(|brick| BrickKey {
+            time: 1,
+            level: 0,
+            brick,
+        })
+        .collect();
+    assert!(keys.len() > 1);
+    let bricks = pollster::block_on(futures_util::future::join_all(
+        keys.iter().map(|k| field.brick_async(*k)),
+    ));
+    for (k, b) in keys.iter().zip(bricks) {
+        assert_eq!(b.unwrap(), field.brick(*k).unwrap());
+    }
+    let asked = store.asked.lock().unwrap().clone();
+    let mut unique = asked.clone();
+    unique.sort();
+    unique.dedup();
+    // each shard index and inner chunk once; the second pass (brick) came from the cache
+    assert_eq!(asked.len(), unique.len(), "{asked:?}");
+}

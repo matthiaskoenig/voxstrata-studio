@@ -8,29 +8,9 @@ repository.workspace = true
 
 [dependencies]
 voxstrata-render.workspace = true
+contracts.workspace = true
 glam.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
-ruzstd.workspace = true
-crc32c.workspace = true
-futures-util.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-zarrs.workspace = true
-pollster.workspace = true
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen.workspace = true
-wasm-bindgen-futures.workspace = true
-js-sys.workspace = true
-web-sys = { workspace = true, features = ["AbortSignal", "Headers", "Request", "RequestInit", "RequestMode", "Response", "Window", "WorkerGlobalScope"] }
-
-[dev-dependencies]
-pollster.workspace = true
-rayon.workspace = true
-tempfile.workspace = true
-wgpu.workspace = true
-zarrs.workspace = true
 
 [lints]
 workspace = true

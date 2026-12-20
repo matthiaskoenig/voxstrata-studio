@@ -4,29 +4,13 @@
 //! [`CORE`]^3 voxels of the brick plus a one-voxel apron, repeated at the edge of the grid
 //! ([`assemble_brick`]). Sources are shared across fetch threads.
 
-mod result;
 mod synthetic;
-#[cfg(not(target_arch = "wasm32"))]
-mod zarr;
 
-pub use result::{ResultField, store_fields};
 pub use synthetic::Synthetic;
-#[cfg(not(target_arch = "wasm32"))]
-pub use zarr::{ZarrField, result_fields};
 
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
 
-use crate::DataError;
-use crate::zarr3::BoxFuture;
-
-/// A field a result store lists: its name and the units of its values (empty: none).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldInfo {
-    /// The field's name, its group under `fields/`.
-    pub name: String,
-    /// The units of its values ("mM").
-    pub units: String,
-}
+use crate::{BoxFuture, DataError};
 
 /// A multiscale scalar field over time, read brick by brick.
 pub trait BrickSource: Send + Sync {
@@ -34,6 +18,11 @@ pub trait BrickSource: Send + Sync {
     fn grid(&self) -> VolumeGrid;
     /// The number of output times.
     fn times(&self) -> u32;
+    /// The number of leading output times written (all of them but in a store still being
+    /// written): a brick of a later time is [`DataError::NotWritten`].
+    fn written(&self) -> u32 {
+        self.times()
+    }
     /// The output times in the source's time unit (default: their indices).
     fn time_values(&self) -> Vec<f64> {
         (0..self.times()).map(f64::from).collect()
@@ -54,6 +43,27 @@ pub trait BrickSource: Send + Sync {
     /// [`BrickSource::brick`].
     fn brick_async(&self, key: BrickKey) -> BoxFuture<'_, Result<Vec<f32>, DataError>> {
         Box::pin(std::future::ready(self.brick(key)))
+    }
+    /// The value of voxel `voxel` (x, y, z) of `level` at time index `time`, as stored (float32);
+    /// `None` where it has none (NaN: outside the field's phase, a lumen). By default read from
+    /// the brick holding it.
+    fn sample(
+        &self,
+        time: u32,
+        level: u8,
+        voxel: [u32; 3],
+    ) -> BoxFuture<'_, Result<Option<f32>, DataError>> {
+        let key = BrickKey {
+            time,
+            level,
+            brick: voxel.map(|v| v / CORE),
+        };
+        let [i, j, k] = [0, 1, 2].map(|a| voxel[a] % CORE + 1);
+        Box::pin(async move {
+            let brick = self.brick_async(key).await?;
+            let v = brick[(i + BRICK * (j + BRICK * k)) as usize];
+            Ok((!v.is_nan()).then_some(v))
+        })
     }
 }
 

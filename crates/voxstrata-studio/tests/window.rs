@@ -130,17 +130,8 @@ fn a_result_store() {
 /// Two fields, the second opened by the dataset's opener (as a store's other field is).
 fn two_fields(field: &str) -> Dataset {
     use std::sync::Arc;
-    use voxstrata_data::volume::FieldInfo;
-    let fields = vec![
-        FieldInfo {
-            name: "a".to_owned(),
-            units: "mM".to_owned(),
-        },
-        FieldInfo {
-            name: "b".to_owned(),
-            units: String::new(),
-        },
-    ];
+    use voxstrata_data::ImageInfo;
+    let fields = vec![ImageInfo::field("a", "mM"), ImageInfo::field("b", "")];
     let source = Dataset::synthetic(64, 2, 6).source;
     let opener: voxstrata_studio::FieldOpener = Arc::new(|name, sender| {
         let _ = sender.send(Ok(two_fields(&name)));

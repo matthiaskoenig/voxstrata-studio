@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use voxstrata_data::zarr3::{Array, FsStore};
+use voxstrata_io::zarr3::{Array, FsStore};
 use zarrs::array::{Array as ZArray, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 

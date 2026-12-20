@@ -1,0 +1,535 @@
+//! Small result/5 stores for tests, written as the voxel engine writes them (voxstrata
+//! `docs/contracts.md`): sharded float32 pyramids with the `range` of each level, a time not
+//! written holding no chunk, the vessel pieces and the totals.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use contracts::{Derivation, GridMeta, ImageKind, RESULT_VOXEL_CONTRACT, VoxelResultMeta};
+use serde_json::{Value, json};
+use zarrs::array::{Array, ArraySubset};
+use zarrs::filesystem::FilesystemStore;
+
+/// The value of a field at (t, z, y, x).
+type FieldFn = Box<dyn Fn(u32, u32, u32, u32) -> f32>;
+/// The value of a property at (z, y, x).
+type PropertyFn = Box<dyn Fn(u32, u32, u32) -> f32>;
+
+/// The vessel pieces of a store.
+#[derive(Clone, Debug, Default)]
+pub struct VesselSpec {
+    /// The end of each piece towards its tree's root in um.
+    pub start: Vec<[f64; 3]>,
+    /// The other end of each piece in um.
+    pub end: Vec<[f64; 3]>,
+    /// The radius of each piece in um.
+    pub radius: Vec<f64>,
+    /// The tree of each piece, an index into `trees`.
+    pub tree: Vec<u8>,
+    /// The flow into each piece in um^3/s.
+    pub flow: Vec<f64>,
+    /// The letters of the trees.
+    pub trees: Vec<String>,
+    /// Per field its concentration in the lumen of each piece at each output time.
+    pub lumen: Vec<(String, Vec<Vec<f32>>)>,
+}
+
+/// A time course of the totals.
+#[derive(Clone, Debug)]
+pub struct TotalSpec {
+    /// Its name.
+    pub name: String,
+    /// Its attribute `long_name` (`None`: as a store before the engine named them).
+    pub long_name: Option<String>,
+    /// Its units.
+    pub units: String,
+    /// Its values at the totals' times.
+    pub values: Vec<f64>,
+}
+
+/// Writes a small result/5 store.
+pub struct Result5Builder {
+    dims: [u32; 3],
+    voxel_um: f64,
+    times: Vec<f64>,
+    chunk: u32,
+    fields: Vec<(String, String, FieldFn)>,
+    properties: Vec<(String, String, PropertyFn)>,
+    vessels: Option<VesselSpec>,
+    totals: Option<(Vec<f64>, Vec<TotalSpec>)>,
+    written: Option<u32>,
+}
+
+/// The voxels of each level: halving (rounding up) until a level fits one chunk.
+fn level_dims(dims: [u32; 3], chunk: u32) -> Vec<[u32; 3]> {
+    let mut levels = vec![dims];
+    let mut d = dims;
+    while d.iter().any(|&n| n > chunk) {
+        d = d.map(|n| n.div_ceil(2));
+        levels.push(d);
+    }
+    levels
+}
+
+fn write_json(dir: &Path, node: &str, value: &Value) {
+    let path = dir.join(node);
+    std::fs::create_dir_all(&path).expect("the node's directory");
+    std::fs::write(path.join("zarr.json"), value.to_string()).expect("zarr.json");
+}
+
+fn group(attributes: Value) -> Value {
+    json!({"zarr_format": 3, "node_type": "group", "attributes": attributes})
+}
+
+/// The values of level `k` (dims `d`) from those of level 0 (dims `d0`, x fastest): the plain
+/// mean of the finite voxels of level 0 in each block, NaN where there is none.
+fn downsample(level0: &[f32], d0: [u32; 3], k: usize, d: [u32; 3]) -> Vec<f32> {
+    let b = 1u32 << k;
+    let mut out = Vec::with_capacity((d[0] * d[1] * d[2]) as usize);
+    for z in 0..d[2] {
+        for y in 0..d[1] {
+            for x in 0..d[0] {
+                let (mut sum, mut n) = (0f64, 0u32);
+                for zz in z * b..((z + 1) * b).min(d0[2]) {
+                    for yy in y * b..((y + 1) * b).min(d0[1]) {
+                        for xx in x * b..((x + 1) * b).min(d0[0]) {
+                            let v = level0[(xx + d0[0] * (yy + d0[1] * zz)) as usize];
+                            if v.is_finite() {
+                                sum += f64::from(v);
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+                out.push(if n == 0 {
+                    f32::NAN
+                } else {
+                    (sum / f64::from(n)) as f32
+                });
+            }
+        }
+    }
+    out
+}
+
+/// `[min, max]` of the finite values, `null` without one.
+fn range(values: &[f32]) -> Value {
+    let finite = values.iter().filter(|v| v.is_finite());
+    let lo = finite.clone().copied().fold(f32::INFINITY, f32::min);
+    let hi = finite.copied().fold(f32::NEG_INFINITY, f32::max);
+    if lo > hi {
+        Value::Null
+    } else {
+        json!([lo, hi])
+    }
+}
+
+impl Result5Builder {
+    /// A store of `dims` voxels (x, y, z) of `voxel_um` um at the output times `times` (s), in
+    /// chunks of 16 voxels per axis, every time written.
+    pub fn new(dims: [u32; 3], voxel_um: f64, times: &[f64]) -> Result5Builder {
+        Result5Builder {
+            dims,
+            voxel_um,
+            times: times.to_vec(),
+            chunk: 16,
+            fields: Vec::new(),
+            properties: Vec::new(),
+            vessels: None,
+            totals: None,
+            written: None,
+        }
+    }
+
+    /// Chunks of `edge` voxels per axis (shards of two chunks per axis).
+    pub fn chunk(mut self, edge: u32) -> Self {
+        self.chunk = edge;
+        self
+    }
+
+    /// The field `name` in `units` of value `f(t, z, y, x)`.
+    pub fn field(
+        mut self,
+        name: &str,
+        units: &str,
+        f: impl Fn(u32, u32, u32, u32) -> f32 + 'static,
+    ) -> Self {
+        self.fields
+            .push((name.to_owned(), units.to_owned(), Box::new(f)));
+        self
+    }
+
+    /// The property `name` in `units` of value `f(z, y, x)`.
+    pub fn property(
+        mut self,
+        name: &str,
+        units: &str,
+        f: impl Fn(u32, u32, u32) -> f32 + 'static,
+    ) -> Self {
+        self.properties
+            .push((name.to_owned(), units.to_owned(), Box::new(f)));
+        self
+    }
+
+    /// The vessel pieces.
+    pub fn vessels(mut self, vessels: VesselSpec) -> Self {
+        self.vessels = Some(vessels);
+        self
+    }
+
+    /// The totals at the times `time`.
+    pub fn totals(mut self, time: Vec<f64>, series: Vec<TotalSpec>) -> Self {
+        self.totals = Some((time, series));
+        self
+    }
+
+    /// Only the first `n` output times written (a run still going).
+    pub fn written(mut self, n: u32) -> Self {
+        self.written = Some(n);
+        self
+    }
+
+    /// Write the store into `dir` (over what is there: a run that went on).
+    pub fn write(&self, dir: &Path) {
+        let written = self.written.unwrap_or(self.times.len() as u32);
+        let meta = VoxelResultMeta {
+            contract: RESULT_VOXEL_CONTRACT.to_owned(),
+            grid: GridMeta {
+                min_um: [10.0, 20.0, 30.0],
+                voxel_um: self.voxel_um,
+                dims: self.dims.map(|d| d as usize),
+            },
+            times: self.times.clone(),
+            fields: self.fields.iter().map(|f| f.0.clone()).collect(),
+            properties: self.properties.iter().map(|p| p.0.clone()).collect(),
+            tags: Vec::new(),
+            tag_kinds: Vec::new(),
+            domain: false,
+            mri_level: None,
+            written: Some(written),
+            provenance: None,
+        };
+        meta.check().expect("the builder writes valid attributes");
+        write_json(dir, "", &group(json!({"voxstrata": meta})));
+        let storage = Arc::new(FilesystemStore::new(dir).expect("the store"));
+        write_json(dir, "fields", &group(json!({})));
+        write_json(dir, "properties", &group(json!({})));
+        for (name, units, f) in &self.fields {
+            let values = |t: u32| {
+                let mut out = Vec::new();
+                let [nx, ny, nz] = self.dims;
+                for z in 0..nz {
+                    for y in 0..ny {
+                        for x in 0..nx {
+                            out.push(f(t, z, y, x));
+                        }
+                    }
+                }
+                out
+            };
+            let times: Vec<Vec<f32>> = (0..written).map(values).collect();
+            self.image(
+                &storage,
+                dir,
+                &format!("fields/{name}"),
+                name,
+                units,
+                ImageKind::Field,
+                Some(&times),
+            );
+        }
+        for (name, units, f) in &self.properties {
+            let mut out = Vec::new();
+            let [nx, ny, nz] = self.dims;
+            for z in 0..nz {
+                for y in 0..ny {
+                    for x in 0..nx {
+                        out.push(f(z, y, x));
+                    }
+                }
+            }
+            self.image(
+                &storage,
+                dir,
+                &format!("properties/{name}"),
+                name,
+                units,
+                ImageKind::Property,
+                None,
+            );
+            self.levels(&storage, dir, &format!("properties/{name}"), &[out], false);
+        }
+        if let Some(v) = &self.vessels {
+            self.write_vessels(&storage, dir, v, written);
+        }
+        if let Some((time, series)) = &self.totals {
+            self.write_totals(&storage, dir, time, series);
+        }
+    }
+
+    /// The group of an image and, for a field, its levels (`times`: the values of each time
+    /// written).
+    #[allow(clippy::too_many_arguments)]
+    fn image(
+        &self,
+        storage: &Arc<FilesystemStore>,
+        dir: &Path,
+        node: &str,
+        name: &str,
+        units: &str,
+        kind: ImageKind,
+        times: Option<&[Vec<f32>]>,
+    ) {
+        let levels = level_dims(self.dims, self.chunk).len();
+        let info = contracts::ImageInfo {
+            long_name: format!("{name} (long)"),
+            units: units.to_owned(),
+            kind,
+            description: format!("What {name} shows."),
+            derivation: Derivation {
+                method: String::new(),
+                inputs: Vec::new(),
+                parameters: Vec::new(),
+                level: None,
+            },
+        };
+        let datasets: Vec<Value> = (0..levels)
+            .map(|k| json!({"path": k.to_string()}))
+            .collect();
+        write_json(
+            dir,
+            node,
+            &group(json!({
+                "voxstrata": info,
+                "ome": {"version": "0.5", "multiscales": [{"name": name, "datasets": datasets}]}
+            })),
+        );
+        if let Some(times) = times {
+            self.levels(storage, dir, node, times, true);
+        }
+    }
+
+    /// The levels of an image from the values of level 0 at each time written.
+    fn levels(
+        &self,
+        storage: &Arc<FilesystemStore>,
+        dir: &Path,
+        node: &str,
+        times: &[Vec<f32>],
+        timed: bool,
+    ) {
+        let all = level_dims(self.dims, self.chunk);
+        let c = u64::from(self.chunk);
+        for (k, d) in all.iter().enumerate() {
+            let values: Vec<Vec<f32>> = times
+                .iter()
+                .map(|v| downsample(v, self.dims, k, *d))
+                .collect();
+            let space = [d[2], d[1], d[0]].map(u64::from);
+            let shard = space.map(|n| (n.div_ceil(c) * c).min(2 * c));
+            let (shape, chunk, inner, ranges) = if timed {
+                let mut ranges: Vec<Value> = values.iter().map(|v| range(v)).collect();
+                ranges.resize(self.times.len(), Value::Null);
+                (
+                    [&[self.times.len() as u64][..], &space].concat(),
+                    [&[1][..], &shard].concat(),
+                    vec![1, c, c, c],
+                    Value::Array(ranges),
+                )
+            } else {
+                (
+                    space.to_vec(),
+                    shard.to_vec(),
+                    vec![c, c, c],
+                    range(&values[0]),
+                )
+            };
+            let meta = json!({
+                "zarr_format": 3,
+                "node_type": "array",
+                "shape": shape,
+                "data_type": "float32",
+                "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": chunk}},
+                "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                "fill_value": "NaN",
+                "codecs": [{"name": "sharding_indexed", "configuration": {
+                    "chunk_shape": inner,
+                    "codecs": [
+                        {"name": "bytes", "configuration": {"endian": "little"}},
+                        {"name": "zstd", "configuration": {"level": 3, "checksum": false}}
+                    ],
+                    "index_codecs": [
+                        {"name": "bytes", "configuration": {"endian": "little"}},
+                        {"name": "crc32c"}
+                    ],
+                    "index_location": "end"
+                }}],
+                "dimension_names": if timed { json!(["t", "z", "y", "x"]) } else { json!(["z", "y", "x"]) },
+                "attributes": {"range": ranges}
+            });
+            let path = format!("{node}/{k}");
+            write_json(dir, &path, &meta);
+            if values.is_empty() {
+                continue;
+            }
+            let array = Array::open(storage.clone(), &format!("/{path}")).expect("the level");
+            let flat: Vec<f32> = values.concat();
+            let mut ranges: Vec<_> = space.iter().map(|&n| 0..n).collect();
+            if timed {
+                ranges.insert(0, 0..values.len() as u64);
+            }
+            array
+                .store_array_subset(&ArraySubset::new_with_ranges(&ranges), flat.as_slice())
+                .expect("the level's values");
+        }
+    }
+
+    fn array_1d(
+        storage: &Arc<FilesystemStore>,
+        dir: &Path,
+        path: &str,
+        shape: &[u64],
+        dtype: &str,
+        attributes: Value,
+    ) -> Array<FilesystemStore> {
+        let fill = if dtype == "uint8" {
+            json!(0)
+        } else {
+            json!("NaN")
+        };
+        let chunk: Vec<u64> = shape.iter().map(|&n| n.max(1)).collect();
+        write_json(
+            dir,
+            path,
+            &json!({
+                "zarr_format": 3,
+                "node_type": "array",
+                "shape": shape,
+                "data_type": dtype,
+                "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": chunk}},
+                "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                "fill_value": fill,
+                "codecs": [
+                    {"name": "bytes", "configuration": {"endian": "little"}},
+                    {"name": "zstd", "configuration": {"level": 3, "checksum": false}}
+                ],
+                "attributes": attributes
+            }),
+        );
+        Array::open(storage.clone(), &format!("/{path}")).expect("the array")
+    }
+
+    fn write_vessels(
+        &self,
+        storage: &Arc<FilesystemStore>,
+        dir: &Path,
+        v: &VesselSpec,
+        written: u32,
+    ) {
+        write_json(dir, "vessels", &group(json!({"trees": v.trees})));
+        let n = v.radius.len() as u64;
+        let all = |shape: &[u64]| {
+            ArraySubset::new_with_ranges(&shape.iter().map(|&s| 0..s).collect::<Vec<_>>())
+        };
+        let um = json!({"units": "um"});
+        for (name, points) in [("start", &v.start), ("end", &v.end)] {
+            let a = Self::array_1d(
+                storage,
+                dir,
+                &format!("vessels/{name}"),
+                &[n, 3],
+                "float64",
+                um.clone(),
+            );
+            a.store_array_subset(&all(&[n, 3]), points.concat().as_slice())
+                .expect("points");
+        }
+        let a = Self::array_1d(storage, dir, "vessels/radius", &[n], "float64", um);
+        a.store_array_subset(&all(&[n]), v.radius.as_slice())
+            .expect("radius");
+        let a = Self::array_1d(storage, dir, "vessels/tree", &[n], "uint8", json!({}));
+        a.store_array_subset(&all(&[n]), v.tree.as_slice())
+            .expect("tree");
+        let a = Self::array_1d(
+            storage,
+            dir,
+            "vessels/flow",
+            &[n],
+            "float64",
+            json!({"units": "um^3/s"}),
+        );
+        a.store_array_subset(&all(&[n]), v.flow.as_slice())
+            .expect("flow");
+        let t = self.times.len() as u64;
+        for (field, values) in &v.lumen {
+            let path = format!("vessels/{field}");
+            write_json(
+                dir,
+                &path,
+                &json!({
+                    "zarr_format": 3,
+                    "node_type": "array",
+                    "shape": [t, n],
+                    "data_type": "float32",
+                    "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1, n.max(1)]}},
+                    "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                    "fill_value": "NaN",
+                    "codecs": [
+                        {"name": "bytes", "configuration": {"endian": "little"}},
+                        {"name": "zstd", "configuration": {"level": 3, "checksum": false}}
+                    ],
+                    "attributes": {"units": "mM"}
+                }),
+            );
+            let a = Array::open(storage.clone(), &format!("/{path}")).expect("the lumen");
+            let w = u64::from(written).min(values.len() as u64);
+            if w > 0 {
+                let flat: Vec<f32> = values[..w as usize].concat();
+                a.store_array_subset(
+                    &ArraySubset::new_with_ranges(&[0..w, 0..n]),
+                    flat.as_slice(),
+                )
+                .expect("the lumen's values");
+            }
+        }
+    }
+
+    fn write_totals(
+        &self,
+        storage: &Arc<FilesystemStore>,
+        dir: &Path,
+        time: &[f64],
+        series: &[TotalSpec],
+    ) {
+        let names: Vec<&str> = series.iter().map(|s| s.name.as_str()).collect();
+        write_json(dir, "totals", &group(json!({"names": names})));
+        let c = time.len() as u64;
+        let all = ArraySubset::new_with_shape(vec![c]);
+        let a = Self::array_1d(
+            storage,
+            dir,
+            "totals/time",
+            &[c],
+            "float64",
+            json!({"units": "s"}),
+        );
+        a.store_array_subset(&all, time).expect("the times");
+        for s in series {
+            let mut attributes =
+                json!({"units": s.units, "description": format!("The total {}.", s.name)});
+            if let Some(long) = &s.long_name {
+                attributes["long_name"] = json!(long);
+            }
+            let a = Self::array_1d(
+                storage,
+                dir,
+                &format!("totals/{}", s.name),
+                &[c],
+                "float64",
+                attributes,
+            );
+            a.store_array_subset(&all, s.values.as_slice())
+                .expect("the course");
+        }
+    }
+}

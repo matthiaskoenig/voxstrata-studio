@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use super::{BoxFuture, ByteRange, Store};
-use crate::DataError;
+use voxstrata_data::DataError;
 
 /// A store in a directory: key `a/b` is the file `<root>/a/b`.
 #[derive(Debug, Clone)]
@@ -69,5 +69,9 @@ impl Store for FsStore {
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
         Box::pin(std::future::ready(self.read(key, range)))
+    }
+
+    fn local_dir(&self) -> Option<&Path> {
+        Some(&self.root)
     }
 }

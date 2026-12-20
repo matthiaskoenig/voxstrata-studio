@@ -2,8 +2,8 @@
 //! picture, then the frame time while orbiting and while playing the time course.
 //!
 //! ```text
-//! cargo run --release -p voxstrata-data --example volume_bench -- synthetic [options]
-//! cargo run --release -p voxstrata-data --example volume_bench -- <result.zarr> <field> [options]
+//! cargo run --release -p voxstrata-io --example volume_bench -- synthetic [options]
+//! cargo run --release -p voxstrata-io --example volume_bench -- <result.zarr> <field> [options]
 //!   --size WxH      view size (default 2560x1440)
 //!   --frames N      frames per measured phase (default 120)
 //!   --time T        the output time shown first (default 0)
@@ -14,7 +14,11 @@
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
-use voxstrata_data::volume::{BrickSource, Synthetic, ZarrField};
+use std::sync::Arc;
+
+use voxstrata_data::volume::{BrickSource, Synthetic};
+use voxstrata_io::result5::ResultStore;
+use voxstrata_io::zarr3::FsStore;
 use voxstrata_render::volume::{BRICK, BrickKey};
 use voxstrata_render::{
     Camera, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, View, VolumeLayer, VolumeMode,
@@ -23,7 +27,7 @@ use voxstrata_render::{
 const VOLUME: u64 = 1;
 
 struct Options {
-    source: Box<dyn BrickSource>,
+    source: Arc<dyn BrickSource>,
     label: String,
     size: (u32, u32),
     frames: u32,
@@ -38,15 +42,17 @@ fn options() -> Options {
             .position(|a| a == name)
             .map(|i| args[i + 1].clone())
     };
-    let (source, label): (Box<dyn BrickSource>, String) = match args.first().map(String::as_str) {
+    let (source, label): (Arc<dyn BrickSource>, String) = match args.first().map(String::as_str) {
         Some("synthetic") | None => (
-            Box::new(Synthetic::new(1170, 6, 50)),
+            Arc::new(Synthetic::new(1170, 6, 50)),
             "synthetic 1170^3".into(),
         ),
         Some(path) => {
             let field = args.get(1).expect("a field name after the store");
-            let f = ZarrField::open(path.as_ref(), field).expect("the field opens");
-            (Box::new(f), format!("{path} {field}"))
+            let store = pollster::block_on(ResultStore::open(Arc::new(FsStore::new(path))))
+                .expect("the store opens");
+            let f = pollster::block_on(store.field(field)).expect("the field opens");
+            (f, format!("{path} {field}"))
         }
     };
     let size = flag("--size").map_or((2560, 1440), |s| {
