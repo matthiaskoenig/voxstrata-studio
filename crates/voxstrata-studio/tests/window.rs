@@ -1,8 +1,11 @@
 //! The main window on a small synthetic field: a snapshot once every brick arrived (made on
 //! lavapipe), and the window operated through its accessibility tree.
 
+mod common;
+
 use std::time::Duration;
 
+use common::settle;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -15,28 +18,6 @@ fn harness() -> Harness<'static, StudioApp> {
         .with_max_steps(64)
         .wgpu()
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(128, 2, 6)).expect("the window"))
-}
-
-/// Step until every brick the views asked for arrived and was drawn (a software rasterizer,
-/// WARP on Windows CI, takes up to minutes).
-fn settle(h: &mut Harness<'static, StudioApp>) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(300) {
-        h.step();
-        if h.state().settled() {
-            // one more frame draws what arrived last
-            h.step();
-            if h.state().settled() {
-                return;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!(
-        "the window did not settle in {:?}: {}",
-        start.elapsed(),
-        h.state().unsettled()
-    );
 }
 
 /// Snapshots are compared unless VOXSTRATA_GOLDEN=skip (CI off Linux: other rasterizers).
@@ -75,10 +56,10 @@ fn the_3d_panel_opens_on_the_cutaway_with_its_clip() {
     let _ = h.get_by_role_and_label(Role::Tab, "Cutaway");
     assert!(h.state().document().shared.clip);
     h.get_by_label("Keep the part above the plane").click();
-    h.run();
+    settle(&mut h);
     assert_eq!(h.state().document().shared.side, voxstrata_doc::Side::High);
     h.get_by_role_and_label(Role::Switch, "Clip").click();
-    h.run();
+    settle(&mut h);
     assert!(!h.state().document().shared.clip);
     h.get_by_role_and_label(Role::Switch, "Clip").click();
     h.get_by_label("Keep the part below the plane").click();
@@ -97,7 +78,7 @@ fn the_iso_mode_draws_three_levels_inside_the_see_through_boundary() {
     let mut h = harness();
     settle(&mut h);
     h.get_by_role_and_label(Role::Tab, "3D").click();
-    h.run();
+    settle(&mut h);
     h.get_by_role_and_label(Role::Tab, "Iso").click();
     settle(&mut h);
     assert!(h.query_all_by_label("iso \u{00b7} 3D").next().is_some());
@@ -121,9 +102,9 @@ fn the_command_palette_switches_to_mip() {
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Search commands")
         .click();
-    h.run();
+    settle(&mut h);
     h.get_by_role(Role::TextInput).type_text("intensity");
-    h.run();
+    settle(&mut h);
     h.key_press(egui::Key::Enter);
     // one frame applies the command; the volume then refines (settle below), which a slow
     // rasterizer (WARP on Windows CI) takes more than `max_steps` frames for

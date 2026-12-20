@@ -2,8 +2,9 @@
 //! whole trees; per panel tubes, lines or off, by lumen or by tree; nothing for a store without
 //! trees.
 
-use std::time::Duration;
+mod common;
 
+use common::settle;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -75,21 +76,6 @@ fn harness_of(path: &std::path::Path) -> Harness<'static, StudioApp> {
         })
 }
 
-fn settle(h: &mut Harness<'static, StudioApp>) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(120) {
-        h.step();
-        if h.state().settled() {
-            h.step();
-            if h.state().settled() {
-                return;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("the window never settled: {}", h.state().unsettled());
-}
-
 fn in_3d(h: &mut Harness<'static, StudioApp>) {
     h.get_by_role_and_label(Role::Button, "Show all panels in 3D")
         .click();
@@ -131,22 +117,22 @@ fn the_trees_are_shown_hidden_and_drawn_as_the_panel_says() {
     // the lumen's values of the time shown arrived
     assert_eq!(h.state().tube_values(), Some(vec![4.0, 5.5, 2.0]));
     h.get_by_label("Show the tree A").click();
-    h.run();
+    settle(&mut h);
     assert_eq!(
         h.state().document().shared.trees,
         Some(vec!["V".to_owned()])
     );
     h.get_by_label("Whole trees").click();
-    h.run();
+    settle(&mut h);
     assert!(h.state().document().shared.whole_trees);
     h.get_by_label("Lines").click();
-    h.run();
+    settle(&mut h);
     assert_eq!(
         h.state().document().panels[0].settings.vessel_style,
         voxstrata_doc::VesselStyle::Lines
     );
     h.get_by_label("By tree").click();
-    h.run();
+    settle(&mut h);
     assert_eq!(
         h.state().document().panels[0].settings.vessel_colour,
         voxstrata_doc::VesselColour::Tree

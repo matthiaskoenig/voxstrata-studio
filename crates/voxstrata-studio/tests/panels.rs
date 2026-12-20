@@ -1,8 +1,9 @@
 //! Panels: one per variable, laid out by their number; chips to add, switch and remove them;
 //! shared time, slice and camera; per-panel settings in a popover, applied to all at will.
 
-use std::time::Duration;
+mod common;
 
+use common::settle;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -91,21 +92,6 @@ fn harness_of(path: &std::path::Path, size: [f32; 2]) -> Harness<'static, Studio
         })
 }
 
-fn settle(h: &mut Harness<'static, StudioApp>) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(60) {
-        h.step();
-        if h.state().settled() {
-            h.step();
-            if h.state().settled() {
-                return;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("the window never settled: {}", h.state().unsettled());
-}
-
 fn variables(h: &Harness<'static, StudioApp>) -> Vec<String> {
     h.state()
         .document()
@@ -119,9 +105,9 @@ fn variables(h: &Harness<'static, StudioApp>) -> Vec<String> {
 fn add(h: &mut Harness<'static, StudioApp>, name: &str) {
     h.get_by_role_and_label(Role::Button, "Add a variable")
         .click();
-    h.run();
+    settle(h);
     h.get_by_label(&format!("Add {name}")).click();
-    h.run();
+    settle(h);
 }
 
 #[test]
@@ -139,7 +125,7 @@ fn variables_are_added_removed_and_in_the_document() {
     // a chip's list switches its panel in place
     h.get_by_role_and_label(Role::Button, "Variable oxygen")
         .click();
-    h.run();
+    settle(&mut h);
     h.get_by_label("Show lactate in panel 2").click();
     settle(&mut h);
     assert_eq!(variables(&h), vec!["glucose", "lactate"]);
@@ -158,7 +144,7 @@ fn adding_the_last_variable_focuses_its_chip() {
     settle(&mut h);
     // the last of the store's variables (a property): Add is off, its chip has the focus
     add(&mut h, "pressure");
-    h.run();
+    settle(&mut h);
     assert_eq!(variables(&h), vec!["glucose", "oxygen", "pressure"]);
     assert!(
         h.get_by_role_and_label(Role::Button, "Variable pressure")
@@ -181,10 +167,10 @@ fn variables_by_keyboard() {
     // the chip focused, Delete removes its variable and the focus goes to the chip before it
     h.get_by_role_and_label(Role::Button, "Variable oxygen")
         .focus();
-    h.run();
+    settle(&mut h);
     h.key_press(egui::Key::Delete);
-    h.run();
-    h.run();
+    settle(&mut h);
+    settle(&mut h);
     assert_eq!(variables(&h), vec!["glucose"]);
     assert!(
         h.get_by_role_and_label(Role::Button, "Variable glucose")
@@ -244,14 +230,14 @@ fn apply_to_all_panels_copies_a_panels_settings() {
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Settings of panel 2")
         .click();
-    h.run();
+    settle(&mut h);
     h.get_by_label("Log scale of panel 2").click();
-    h.run();
+    settle(&mut h);
     assert!(h.state().document().panels[1].settings.log);
     assert!(!h.state().document().panels[0].settings.log);
     h.get_by_role_and_label(Role::Button, "Apply to all panels")
         .click();
-    h.run();
+    settle(&mut h);
     assert!(h.state().document().panels.iter().all(|p| p.settings.log));
 }
 
@@ -265,17 +251,17 @@ fn the_settings_popover_closes_on_escape_and_outside() {
     let open = |h: &Harness<'static, StudioApp>| h.query_by_label("Apply to all panels").is_some();
     h.get_by_role_and_label(Role::Button, "Settings of panel 2")
         .click();
-    h.run();
+    settle(&mut h);
     assert!(open(&h));
     h.key_press(egui::Key::Escape);
-    h.run();
+    settle(&mut h);
     assert!(!open(&h));
     h.get_by_role_and_label(Role::Button, "Settings of panel 2")
         .click();
-    h.run();
+    settle(&mut h);
     assert!(open(&h));
     click_at(&h, egui::pos2(5.0, 795.0));
-    h.run();
+    settle(&mut h);
     assert!(!open(&h));
 }
 
