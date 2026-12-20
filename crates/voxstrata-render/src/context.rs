@@ -1,5 +1,17 @@
 //! The GPU a renderer runs on: device, queue and what the adapter can do.
 
+/// What a host is told of an error of a device which no error scope caught (on the web: a
+/// shader module or a pipeline WebGPU refused), as text.
+pub type GpuErrorHook = fn(String);
+
+static GPU_ERROR_HOOK: std::sync::OnceLock<GpuErrorHook> = std::sync::OnceLock::new();
+
+/// Tell `hook` the errors of the devices made from now on ([`Gpu::from_device`]) which no error
+/// scope caught, in place of wgpu's handler (which panics). The first hook set stays.
+pub fn set_gpu_error_hook(hook: GpuErrorHook) {
+    let _ = GPU_ERROR_HOOK.set(hook);
+}
+
 /// What kind of adapter renders: it chooses the default budgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterClass {
@@ -121,6 +133,9 @@ impl Gpu {
     /// [`Gpu::with_downlevel`].
     pub fn from_device(info: &wgpu::AdapterInfo, device: wgpu::Device, queue: wgpu::Queue) -> Gpu {
         let caps = Caps::new(info, &device.limits(), device.features());
+        if let Some(&hook) = GPU_ERROR_HOOK.get() {
+            device.on_uncaptured_error(std::sync::Arc::new(move |e| hook(e.to_string())));
+        }
         Gpu {
             device,
             queue,

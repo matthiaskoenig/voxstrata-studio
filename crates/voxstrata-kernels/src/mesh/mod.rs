@@ -287,17 +287,50 @@ pub(crate) struct Programs {
     pub(crate) resample: gpu::Program,
 }
 
+/// The mesh kernels' programs: name, WGSL (after the shared WGSL) and entry points.
+fn programs() -> [(&'static str, String, &'static [&'static str]); 5] {
+    [
+        (
+            "boundary",
+            include_str!("boundary.wgsl").to_owned(),
+            boundary::ENTRIES,
+        ),
+        ("cut", cut::source(), cut::ENTRIES),
+        (
+            "contours",
+            include_str!("tets.wgsl").to_owned(),
+            tets::ENTRIES,
+        ),
+        (
+            "average",
+            include_str!("average.wgsl").to_owned(),
+            average::ENTRIES,
+        ),
+        ("resample", resample::source(), resample::ENTRIES),
+    ]
+}
+
+/// The WGSL of the mesh kernels' shaders by name, whole.
+pub(crate) fn shader_sources() -> Vec<(&'static str, String)> {
+    programs()
+        .into_iter()
+        .map(|(name, source, _)| (name, source))
+        .chain(gpu::Plumbing::sources())
+        .map(|(name, source)| (name, gpu::whole(&source)))
+        .collect()
+}
+
 impl Programs {
     pub(crate) fn new(device: &wgpu::Device) -> Programs {
-        let program =
-            |label, source: &str, entries| gpu::Program::new(device, label, source, entries);
+        let [boundary, cut, contours, average, resample] = programs()
+            .map(|(label, source, entries)| gpu::Program::new(device, label, &source, entries));
         Programs {
             plumbing: gpu::Plumbing::new(device),
-            boundary: program("boundary", include_str!("boundary.wgsl"), boundary::ENTRIES),
-            cut: program("cut", &cut::source(), cut::ENTRIES),
-            contours: program("contours", include_str!("tets.wgsl"), tets::ENTRIES),
-            average: program("average", include_str!("average.wgsl"), average::ENTRIES),
-            resample: program("resample", &resample::source(), resample::ENTRIES),
+            boundary,
+            cut,
+            contours,
+            average,
+            resample,
         }
     }
 }

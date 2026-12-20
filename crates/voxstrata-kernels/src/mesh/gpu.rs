@@ -77,6 +77,11 @@ pub(crate) fn upload<T: bytemuck::Pod>(
 /// The shared WGSL of the mesh shaders, before each.
 const COMMON: &str = include_str!("common.wgsl");
 
+/// The WGSL of a mesh shader whole: `source` after the shared WGSL.
+pub(crate) fn whole(source: &str) -> String {
+    format!("{COMMON}\n{source}")
+}
+
 /// The entry points of a shader, each with the layout of the bindings it uses.
 pub(crate) struct Program {
     pipelines: HashMap<&'static str, wgpu::ComputePipeline>,
@@ -92,7 +97,7 @@ impl Program {
     ) -> Program {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(format!("{COMMON}\n{source}").into()),
+            source: wgpu::ShaderSource::Wgsl(whole(source).into()),
         });
         let pipelines = entries
             .iter()
@@ -125,18 +130,22 @@ pub(crate) struct Plumbing {
 }
 
 impl Plumbing {
+    /// The WGSL of the plumbing's shaders by name (before the shared WGSL).
+    pub(crate) fn sources() -> [(&'static str, String); 2] {
+        [
+            ("scan", include_str!("scan.wgsl").to_owned()),
+            ("group", include_str!("group.wgsl").to_owned()),
+        ]
+    }
+
     pub(crate) fn new(device: &wgpu::Device) -> Plumbing {
+        let [(_, scan), (_, group)] = Plumbing::sources();
         Plumbing {
-            scan: Program::new(
-                device,
-                "scan",
-                include_str!("scan.wgsl"),
-                &["blocks", "add"],
-            ),
+            scan: Program::new(device, "scan", &scan, &["blocks", "add"]),
             group: Program::new(
                 device,
                 "group",
-                include_str!("group.wgsl"),
+                &group,
                 &["count", "scatter", "find", "lookup"],
             ),
         }

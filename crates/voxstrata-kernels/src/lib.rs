@@ -25,6 +25,17 @@ pub use mesh::{
 };
 pub use stats::{BLOCK, BrickStats, LogHistogram, brick_stats, log_histogram};
 
+/// The WGSL of the kernels' shaders by name, as their pipelines are made of them (for the
+/// tests of the shaders: Chrome's WebGPU refuses some which naga takes).
+pub fn shader_sources() -> Vec<(&'static str, String)> {
+    let mut all = vec![
+        ("stats", include_str!("shaders/stats.wgsl").to_owned()),
+        ("mc", include_str!("shaders/mc.wgsl").to_owned()),
+    ];
+    all.extend(mesh::shader_sources());
+    all
+}
+
 /// The texels of a brick.
 const BRICK_TEXELS: u64 = (BRICK * BRICK * BRICK) as u64;
 /// The blocks of [`BLOCK`]^3 texels of a brick.

@@ -23,7 +23,7 @@ pub mod volume;
 
 pub use budgets::Budgets;
 pub use camera::{Camera, Projection};
-pub use context::{AdapterClass, Caps, Gpu, GpuError};
+pub use context::{AdapterClass, Caps, Gpu, GpuError, GpuErrorHook, set_gpu_error_hook};
 pub use fem::FemError;
 pub use pick::{Hit, PickFuture};
 pub use renderer::{COLOR_FORMAT, DISPLAY_FORMAT, RenderedView, Renderer};
@@ -35,3 +35,23 @@ pub use scene::{
     VolumeMode,
 };
 pub use slice::plane_bricks;
+
+/// The WGSL of the renderer's shaders by name, as its pipelines are made of them (for the
+/// tests of the shaders: Chrome's WebGPU refuses some which naga takes).
+pub fn shader_sources() -> Vec<(&'static str, String)> {
+    [
+        ("blit", include_str!("shaders/blit.wgsl")),
+        ("cutaway", include_str!("shaders/cutaway.wgsl")),
+        ("depth_probe", include_str!("shaders/depth_probe.wgsl")),
+        ("fem", include_str!("shaders/fem.wgsl")),
+        ("glyphs", include_str!("shaders/glyphs.wgsl")),
+        ("lines", include_str!("shaders/lines.wgsl")),
+        ("mesh", include_str!("shaders/mesh.wgsl")),
+        ("slice", include_str!("shaders/slice.wgsl")),
+        ("tubes", include_str!("shaders/tubes.wgsl")),
+        ("volume", include_str!("shaders/volume.wgsl")),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name, source.to_owned()))
+    .collect()
+}
