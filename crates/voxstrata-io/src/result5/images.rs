@@ -71,12 +71,7 @@ impl ImageSpec {
 
     /// The grid of `levels` levels.
     pub fn grid(&self, levels: usize) -> VolumeGrid {
-        VolumeGrid {
-            dims: self.dims,
-            levels: levels as u32,
-            voxel_size: self.voxel_size,
-            origin: self.origin,
-        }
+        VolumeGrid::new(self.dims, levels as u32, self.voxel_size, self.origin)
     }
 
     /// An error where time index `time` is not written.

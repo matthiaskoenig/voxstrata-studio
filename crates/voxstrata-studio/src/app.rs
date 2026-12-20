@@ -8,8 +8,8 @@ use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, St
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{
-    BoxLayer, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, View, VolumeId, VolumeLayer,
-    VolumeMode,
+    BoxLayer, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeId,
+    VolumeLayer, VolumeMode,
 };
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, TimelineAction,
@@ -143,7 +143,7 @@ impl StudioApp {
             layer: VolumeLayer {
                 volume: 0,
                 time: 0,
-                range: [0.0, 1.0],
+                scale: Scale::Linear { lo: 0.0, hi: 1.0 },
                 colormap: Colormap::Viridis,
                 density: 0.02,
                 opacity: [0.04, 0.9],
@@ -375,13 +375,15 @@ impl Studio {
     fn show_source(&mut self) {
         let source = self.dataset.source.clone();
         self.volume += 1;
-        self.grid = source.grid();
+        // the store's extent sets how its values become half floats on the GPU
+        self.grid = source.grid().with_values(source.value_range());
         self.renderer.add_volume(&self.gpu, self.volume, self.grid);
         self.loader = Loader::new(source.clone(), workers());
         self.times = source.time_values();
         self.time = self.time.min(self.times.len().saturating_sub(1));
         self.layer.volume = self.volume;
-        self.layer.range = source.value_range();
+        let [lo, hi] = source.value_range();
+        self.layer.scale = Scale::Linear { lo, hi };
         // about the same look at any size: an optical depth of a few across the grid
         let edge = self.grid.dims.into_iter().max().unwrap_or(1) as f32;
         self.layer.density = (8.0 / edge).clamp(0.002, 0.2);
@@ -915,7 +917,8 @@ impl Studio {
         field(ui, "Range", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = ((ui.available_width() - 40.0) / 2.0).max(40.0);
-            for (k, end) in self.layer.range.iter_mut().enumerate() {
+            let mut ends = self.layer.scale.ends();
+            for (k, end) in ends.iter_mut().enumerate() {
                 ui.add_sized(
                     [w, t.sizes.control],
                     egui::DragValue::new(end)
@@ -930,6 +933,10 @@ impl Studio {
                     )
                 });
             }
+            self.layer.scale = Scale::Linear {
+                lo: ends[0],
+                hi: ends[1],
+            };
             if icon_button(
                 ui,
                 icons::ARROW_COUNTER_CLOCKWISE,
@@ -938,7 +945,10 @@ impl Studio {
             )
             .clicked()
             {
-                self.layer.range = source_range;
+                self.layer.scale = Scale::Linear {
+                    lo: source_range[0],
+                    hi: source_range[1],
+                };
             }
         });
         if !units.is_empty() {
@@ -1078,7 +1088,7 @@ impl Studio {
             overlay(ui, rect, Corner::BottomRight, id.with("br"), |ui| {
                 Colorbar {
                     sample: &sample,
-                    range: self.layer.range,
+                    range: self.layer.scale.ends(),
                     label: &label,
                     width: 150.0,
                 }

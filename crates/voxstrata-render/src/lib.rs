@@ -8,6 +8,7 @@
 
 mod budgets;
 mod camera;
+mod colormap_tables;
 mod context;
 mod renderer;
 mod scene;
@@ -18,6 +19,6 @@ pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError};
 pub use renderer::{COLOR_FORMAT, RenderedView, Renderer};
 pub use scene::{
-    BoxLayer, Colormap, Layer, LayerId, LayerKind, RenderScene, View, ViewId, VolumeId,
+    BoxLayer, Colormap, Layer, LayerId, LayerKind, RenderScene, Scale, View, ViewId, VolumeId,
     VolumeLayer, VolumeMode,
 };

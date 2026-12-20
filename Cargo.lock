@@ -4046,6 +4046,8 @@ dependencies = [
  "serde",
  "serde_json",
  "voxstrata-data",
+ "voxstrata-pipeline",
+ "voxstrata-render",
 ]
 
 [[package]]
@@ -4086,6 +4088,12 @@ dependencies = [
 [[package]]
 name = "voxstrata-pipeline"
 version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "voxstrata-kernels",
+ "voxstrata-render",
+]
 
 [[package]]
 name = "voxstrata-render"

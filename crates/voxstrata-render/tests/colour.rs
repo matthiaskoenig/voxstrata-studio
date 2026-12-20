@@ -1,0 +1,220 @@
+//! Colour: the five colour maps, linear and log scales, and values far from 1 drawn as their own
+//! colours (the bricks are normalised before they become half floats).
+
+mod common;
+
+use glam::Vec3;
+use voxstrata_render::volume::{BRICK, BrickKey, VolumeGrid};
+use voxstrata_render::{
+    Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
+    VolumeMode,
+};
+
+#[test]
+fn the_log_switch_colours_decades_evenly() {
+    let log = Scale::Log {
+        lo: 1.0,
+        hi: 1000.0,
+    };
+    let near = |a: Option<f32>, b: f32| (a.expect("a place") - b).abs() < 1e-6;
+    assert!(near(log.map(10.0), 1.0 / 3.0));
+    assert!(near(log.map(100.0), 2.0 / 3.0));
+    assert!(near(log.map(1.0), 0.0));
+    assert!(near(log.map(1000.0), 1.0));
+    // at or below the low end, and at or below 0: the first colour
+    assert!(near(log.map(0.5), 0.0));
+    assert!(near(log.map(0.0), 0.0));
+    assert!(near(log.map(-3.0), 0.0));
+    assert!(near(log.map(1e9), 1.0));
+    assert_eq!(log.map(f32::NAN), None);
+    let linear = Scale::Linear { lo: -1.0, hi: 3.0 };
+    assert!(near(linear.map(0.0), 0.25));
+    assert!(near(linear.map(9.0), 1.0));
+    assert_eq!(linear.map(f32::NAN), None);
+    // a range of no width puts its value in the middle
+    assert!(near(Scale::Linear { lo: 2.0, hi: 2.0 }.map(2.0), 0.5));
+}
+
+#[test]
+fn each_colormap_matches_its_reference_at_eleven_points() {
+    // `round(255 * cmap(k))` of matplotlib 3.6.3 at k = 0, 25, 51, ..., 255 (t = k / 255); the
+    // diverging map is matplotlib's `coolwarm`, the table of voxstrata-viewer
+    let ks = [0u32, 25, 51, 76, 102, 127, 153, 178, 204, 229, 255];
+    let references: [(Colormap, [[u8; 3]; 11]); 4] = [
+        (
+            Colormap::Viridis,
+            [
+                [68, 1, 84],
+                [72, 36, 117],
+                [65, 68, 135],
+                [53, 95, 141],
+                [42, 120, 142],
+                [33, 144, 141],
+                [34, 168, 132],
+                [66, 190, 113],
+                [122, 209, 81],
+                [186, 222, 40],
+                [253, 231, 37],
+            ],
+        ),
+        (
+            Colormap::Cividis,
+            [
+                [0, 34, 78],
+                [8, 51, 112],
+                [53, 69, 108],
+                [79, 87, 108],
+                [102, 105, 112],
+                [124, 123, 120],
+                [148, 142, 119],
+                [173, 162, 114],
+                [200, 184, 102],
+                [228, 206, 83],
+                [254, 232, 56],
+            ],
+        ),
+        (
+            Colormap::Magma,
+            [
+                [0, 0, 4],
+                [20, 14, 54],
+                [59, 15, 112],
+                [100, 26, 128],
+                [140, 41, 129],
+                [181, 54, 122],
+                [222, 73, 104],
+                [246, 110, 92],
+                [254, 159, 109],
+                [254, 205, 144],
+                [252, 253, 191],
+            ],
+        ),
+        (
+            Colormap::Diverging,
+            [
+                [59, 76, 192],
+                [89, 119, 227],
+                [123, 159, 249],
+                [158, 190, 255],
+                [192, 212, 245],
+                [220, 221, 221],
+                [242, 203, 183],
+                [247, 173, 144],
+                [238, 132, 104],
+                [215, 84, 69],
+                [180, 4, 38],
+            ],
+        ),
+    ];
+    for (map, colours) in references {
+        for (k, want) in ks.iter().zip(colours) {
+            let got = map
+                .sample(*k as f32 / 255.0)
+                .map(|c| (c * 255.0).round() as u8);
+            assert_eq!(got, want, "{} at {k}", map.label());
+        }
+    }
+    for k in ks {
+        let t = k as f32 / 255.0;
+        assert_eq!(Colormap::Grey.sample(t), [t; 3]);
+    }
+    assert_eq!(Colormap::ALL.len(), 5);
+}
+
+const VOLUME: u64 = 1;
+
+/// A volume of 32^3 unit voxels about the origin, one level, holding `value` everywhere.
+fn constant(r: &mut Renderer, gpu: &voxstrata_render::Gpu, value: f32, extent: [f32; 2]) {
+    let grid = VolumeGrid::new([32, 32, 32], 1, 1.0, Vec3::splat(-16.0)).with_values(extent);
+    r.add_volume(gpu, VOLUME, grid);
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(
+        gpu,
+        VOLUME,
+        key,
+        &vec![value; (BRICK * BRICK * BRICK) as usize],
+    );
+}
+
+fn scene(scale: Scale, colormap: Colormap) -> RenderScene {
+    RenderScene {
+        views: vec![View {
+            id: 1,
+            camera: Camera::orbit(Vec3::ZERO, 80.0, 0.3, 0.2),
+            background: [0.0, 0.0, 0.0, 1.0],
+            layers: vec![10],
+            volume_scale: 1.0,
+        }],
+        layers: vec![Layer {
+            id: 10,
+            visible: true,
+            kind: LayerKind::Volume(VolumeLayer {
+                volume: VOLUME,
+                time: 0,
+                scale,
+                colormap,
+                density: 1.0,
+                opacity: [0.0, 1.0],
+                mode: VolumeMode::Mip,
+                step: 0.5,
+            }),
+        }],
+    }
+}
+
+#[test]
+fn tiny_and_huge_values_draw_as_their_float32_colours() {
+    let gpu = common::gpu();
+    // (value, the store's extent, the scale): an amount of 1e-9 mM, a pressure of 1e6 Pa with a
+    // small variation about it, a log scale over the decades of a concentration
+    let cases = [
+        (
+            1.3e-9f32,
+            [0.0, 2e-9],
+            Scale::Linear { lo: 0.0, hi: 2e-9 },
+            Colormap::Viridis,
+        ),
+        (
+            1.000_25e6,
+            [0.9995e6, 1.0005e6],
+            Scale::Linear {
+                lo: 0.9995e6,
+                hi: 1.0005e6,
+            },
+            Colormap::Magma,
+        ),
+        (
+            3e-7,
+            [1e-12, 1e-3],
+            Scale::Log { lo: 1e-9, hi: 1e-3 },
+            Colormap::Cividis,
+        ),
+        (
+            -2.5e-5,
+            [-1e-4, 1e-4],
+            Scale::Linear {
+                lo: -1e-4,
+                hi: 1e-4,
+            },
+            Colormap::Diverging,
+        ),
+    ];
+    for (value, extent, scale, colormap) in cases {
+        let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+        constant(&mut r, &gpu, value, extent);
+        let img = pollster::block_on(r.capture(&gpu, &scene(scale, colormap), 1, (48, 48)));
+        let got = img.get_pixel(24, 24).0;
+        let t = scale.map(value).expect("a place");
+        let want = colormap.sample(t).map(|c| c * 255.0);
+        for k in 0..3 {
+            assert!(
+                (f32::from(got[k]) - want[k]).abs() <= 2.0,
+                "{value} in {scale:?}: {got:?} against {want:?} (t = {t})"
+            );
+        }
+    }
+}

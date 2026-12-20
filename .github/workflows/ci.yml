@@ -60,5 +60,5 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-data -p voxstrata-io -p voxstrata-doc -p voxstrata-kernels -p voxstrata-studio -p voxstrata-studio-web
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-data -p voxstrata-io -p voxstrata-pipeline -p voxstrata-doc -p voxstrata-kernels -p voxstrata-studio -p voxstrata-studio-web
       - run: cargo build --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-studio-web

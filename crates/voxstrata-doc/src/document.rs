@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use voxstrata_data::{ImageInfo, ImageKind};
+pub use voxstrata_pipeline::range::RangeMode;
 
 /// The format of the document, `view/1`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -72,22 +73,16 @@ pub enum Colormap {
     Grey,
 }
 
-/// What the colour range spans.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum RangeMode {
-    /// The values at all output times (the default).
-    #[default]
-    AllTimes,
-    /// The values at the time shown.
-    ThisTime,
-    /// A range given.
-    Fixed {
-        /// Its low end.
-        lo: f64,
-        /// Its high end.
-        hi: f64,
-    },
+impl From<Colormap> for voxstrata_render::Colormap {
+    fn from(c: Colormap) -> voxstrata_render::Colormap {
+        match c {
+            Colormap::Viridis => voxstrata_render::Colormap::Viridis,
+            Colormap::Cividis => voxstrata_render::Colormap::Cividis,
+            Colormap::Magma => voxstrata_render::Colormap::Magma,
+            Colormap::Diverging => voxstrata_render::Colormap::Diverging,
+            Colormap::Grey => voxstrata_render::Colormap::Grey,
+        }
+    }
 }
 
 /// A panel's view.

@@ -9,7 +9,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::{BRICK, BrickKey, SlotAllocator, VolumeGrid};
 use crate::renderer::COLOR_FORMAT;
-use crate::{Budgets, Camera, Colormap, Gpu, VolumeId, VolumeLayer, VolumeMode};
+use crate::{Budgets, Camera, Colormap, Gpu, Scale, VolumeId, VolumeLayer, VolumeMode};
 
 const BRICK_TEXELS: u64 = (BRICK as u64) * (BRICK as u64) * (BRICK as u64);
 /// Bytes of one brick in the atlas (r16float).
@@ -31,6 +31,8 @@ struct Uniforms {
     params: [f32; 4],
     shading: [f32; 4],
     lod: [f32; 4],
+    // x: 1 log, 0 linear; y: the value offset; z: 1 / the value scale (value = texel * z + y)
+    scale: [f32; 4],
     levels: [[u32; 4]; MAX_LEVELS],
 }
 
@@ -343,7 +345,11 @@ impl Volumes {
             y: ((slot / nx) % ny) * BRICK,
             z: (slot / (nx * ny)) * BRICK,
         };
-        let halves: Vec<half::f16> = texels.iter().map(|&v| half::f16::from_f32(v)).collect();
+        let grid = self.volumes.get(&id).expect("the volume was added").grid;
+        let halves: Vec<half::f16> = texels
+            .iter()
+            .map(|&v| half::f16::from_f32(grid.texel(v)))
+            .collect();
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.atlas,
@@ -449,14 +455,17 @@ impl Volumes {
             dims: [g.dims[0], g.dims[1], g.dims[2], g.levels],
             atlas: [self.slots[0], self.slots[1], self.slots[2], g.page_count()],
             params: {
-                let [lo, hi] = drawable_range(layer.range);
+                let [lo, hi] = match layer.scale {
+                    Scale::Linear { lo, hi } => drawable_range([lo, hi]),
+                    Scale::Log { lo, hi } => [lo, hi],
+                };
                 [lo, hi, layer.density, ppu]
             },
             shading: [
                 layer.opacity[0],
                 layer.opacity[1],
                 layer.step.clamp(0.1, 4.0),
-                colormap_row(layer.colormap),
+                layer.colormap.row() as f32,
             ],
             lod: [
                 v.lod_bias,
@@ -468,6 +477,12 @@ impl Volumes {
                     crate::Projection::Perspective { .. } => 1.0,
                     crate::Projection::Orthographic { .. } => 0.0,
                 },
+                0.0,
+            ],
+            scale: [
+                if layer.scale.is_log() { 1.0 } else { 0.0 },
+                g.value_offset,
+                1.0 / g.value_scale,
                 0.0,
             ],
             levels,
@@ -670,16 +685,21 @@ impl Volumes {
     }
 }
 
-/// A colour range of some width: a range of zero width (a constant field) is widened about its
-/// value by 5e-4 of its magnitude (at least 5e-4), so the field draws in the middle colour.
+/// A colour range of some width: a range of no width beside its magnitude (a constant field) is
+/// widened about its value by 5e-4 of its magnitude (5e-4 about 0), so the field draws in the
+/// middle colour. Ranges of tiny values (1e-9 mM) are as wide as their values and stay.
 fn drawable_range([lo, hi]: [f32; 2]) -> [f32; 2] {
     let c = 0.5 * (lo + hi);
-    let half = 5e-4 * c.abs().max(1.0);
-    if hi - lo < 2.0 * half * 1e-3 {
-        [c - half, c + half]
-    } else {
-        [lo, hi]
+    let magnitude = lo.abs().max(hi.abs());
+    if hi - lo > 1e-6 * magnitude {
+        return [lo, hi];
     }
+    let half = if magnitude > 0.0 {
+        5e-4 * c.abs()
+    } else {
+        5e-4
+    };
+    [c - half, c + half]
 }
 
 /// The feedback copy has not been mapped yet.
@@ -790,23 +810,12 @@ fn key_of_page(grid: &VolumeGrid, time: u32, page: u32) -> Option<BrickKey> {
         })
 }
 
-fn colormap_row(c: Colormap) -> f32 {
-    match c {
-        Colormap::Viridis => 0.0,
-        Colormap::Magma => 1.0,
-        Colormap::Grey => 2.0,
-    }
-}
-
-/// The colour maps as rows of a 256 x 3 sRGB texture: viridis and magma from Matt Zucker's
-/// polynomial fits of the matplotlib maps, and grey.
+/// The colour maps as rows of a 256-wide sRGB texture, in the order of [`Colormap::ALL`].
 fn colormap_texture(gpu: &Gpu) -> wgpu::TextureView {
-    let mut texels = Vec::with_capacity(256 * 3 * 4);
-    for row in 0..3 {
-        for i in 0..256 {
-            let t = i as f32 / 255.0;
-            let c = [Colormap::Viridis, Colormap::Magma, Colormap::Grey][row].sample(t);
-            texels.extend(c.map(|v| (v * 255.0).round() as u8));
+    let mut texels = Vec::with_capacity(256 * Colormap::ALL.len() * 4);
+    for map in Colormap::ALL {
+        for c in map.table() {
+            texels.extend(c);
             texels.push(255);
         }
     }
@@ -817,7 +826,7 @@ fn colormap_texture(gpu: &Gpu) -> wgpu::TextureView {
             label: Some("colour maps"),
             size: wgpu::Extent3d {
                 width: 256,
-                height: 3,
+                height: Colormap::ALL.len() as u32,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,

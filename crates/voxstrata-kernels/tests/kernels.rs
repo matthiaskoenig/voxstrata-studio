@@ -199,3 +199,17 @@ fn the_bulk_low_end_ignores_a_far_outlier() {
     let low = h.bulk_low(0.01);
     assert!((1.0..1.3).contains(&low), "{low}");
 }
+
+#[test]
+fn a_quantile_of_a_log_histogram_lies_where_its_values_are() {
+    // 10^-6 to 10^0 evenly in log
+    let values: Vec<f32> = (0..=6000)
+        .map(|i| 10f32.powf(-6.0 + i as f32 / 1000.0))
+        .collect();
+    let h = log_histogram(&values, 10);
+    for (q, want) in [(0.0, -6.0), (0.5, -3.0), (0.05, -5.7), (1.0, 0.0)] {
+        let got = h.quantile(q).expect("a quantile").log10();
+        assert!((got - want).abs() < 0.11, "{q}: {got} against {want}");
+    }
+    assert_eq!(log_histogram(&[0.0, f32::NAN], 10).quantile(0.5), None);
+}

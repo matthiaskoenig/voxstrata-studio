@@ -31,6 +31,11 @@ pub struct VolumeGrid {
     pub voxel_size: f32,
     /// World position of the lower corner of voxel (0, 0, 0).
     pub origin: Vec3,
+    /// The value subtracted before a brick becomes half floats on the GPU (see
+    /// [`VolumeGrid::with_values`]).
+    pub value_offset: f32,
+    /// The factor applied after the offset: texel = (v - offset) * scale.
+    pub value_scale: f32,
 }
 
 /// A brick of a volume at one time.
@@ -55,7 +60,65 @@ impl BrickKey {
     }
 }
 
+/// The largest finite half float.
+const HALF_MAX: f32 = 65504.0;
+
+/// Where the values of a volume's extent go in half floats: the largest distance from the
+/// offset becomes 2^12, so that values reach 16 times past the extent before they saturate and
+/// half floats keep their relative precision down to 2^-26 of the extent (about 8 decades).
+const VALUE_TOP: f32 = 4096.0;
+
 impl VolumeGrid {
+    /// A grid whose values go to the GPU as they are.
+    pub fn new(dims: [u32; 3], levels: u32, voxel_size: f32, origin: Vec3) -> VolumeGrid {
+        VolumeGrid {
+            dims,
+            levels,
+            voxel_size,
+            origin,
+            value_offset: 0.0,
+            value_scale: 1.0,
+        }
+    }
+
+    /// The grid with its values normalised for half floats from their extent `[lo, hi]` (the
+    /// store's): about the middle of the extent where it is narrow beside its magnitude (a
+    /// pressure of 1e6 Pa varying by 10 Pa) or holds both signs' magnitudes alike, else about 0
+    /// (so that log scales keep the precision of small values); scaled by a power of two so the
+    /// extent's ends lie near 2^12. A missing or non-finite extent keeps the values as they are.
+    pub fn with_values(self, [lo, hi]: [f32; 2]) -> VolumeGrid {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return self;
+        }
+        let magnitude = lo.abs().max(hi.abs());
+        let narrow = (hi - lo) < 0.01 * magnitude;
+        let offset = if narrow { 0.5 * (lo + hi) } else { 0.0 };
+        let reach = (lo - offset).abs().max((hi - offset).abs());
+        if reach == 0.0 || !reach.is_normal() {
+            return VolumeGrid {
+                value_offset: offset,
+                value_scale: 1.0,
+                ..self
+            };
+        }
+        let scale = (VALUE_TOP / reach).log2().floor().exp2();
+        VolumeGrid {
+            value_offset: offset,
+            value_scale: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+            ..self
+        }
+    }
+
+    /// The texel of value `v`: normalised, and within the half floats' finite range (NaN stays
+    /// NaN, no value).
+    pub fn texel(&self, v: f32) -> f32 {
+        ((v - self.value_offset) * self.value_scale).clamp(-HALF_MAX, HALF_MAX)
+    }
+
     /// Voxels per axis at `level`.
     pub fn level_dims(&self, level: u32) -> [u32; 3] {
         self.dims.map(|d| d.div_ceil(1 << level).max(1))

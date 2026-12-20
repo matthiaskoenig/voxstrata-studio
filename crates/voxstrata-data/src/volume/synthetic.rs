@@ -101,12 +101,7 @@ impl Synthetic {
 
 impl BrickSource for Synthetic {
     fn grid(&self) -> VolumeGrid {
-        VolumeGrid {
-            dims: [self.edge; 3],
-            levels: self.levels,
-            voxel_size: 1.0,
-            origin: Vec3::ZERO,
-        }
+        VolumeGrid::new([self.edge; 3], self.levels, 1.0, Vec3::ZERO)
     }
 
     fn times(&self) -> u32 {

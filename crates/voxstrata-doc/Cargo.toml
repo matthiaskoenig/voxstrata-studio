@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+voxstrata-pipeline.workspace = true
+voxstrata-render.workspace = true
 voxstrata-data.workspace = true
 serde.workspace = true
 serde_json.workspace = true

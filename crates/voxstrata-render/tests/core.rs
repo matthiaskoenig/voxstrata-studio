@@ -137,8 +137,14 @@ fn rendering_a_view_twice_reuses_its_texture_when_nothing_changed() {
 #[test]
 fn colormaps_run_from_dark_to_light() {
     use voxstrata_render::Colormap;
+    let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     for map in Colormap::ALL {
-        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        if map == Colormap::Diverging {
+            // light in the middle, darker to either end
+            let mid = lum(map.sample(0.5));
+            assert!(mid > lum(map.sample(0.0)) + 0.3 && mid > lum(map.sample(1.0)) + 0.3);
+            continue;
+        }
         let (lo, hi) = (map.sample(0.0), map.sample(1.0));
         assert!(lum(hi) > lum(lo) + 0.5, "{map:?}: {lo:?} to {hi:?}");
         assert!(map.sample(0.5).iter().all(|v| (0.0..=1.0).contains(v)));

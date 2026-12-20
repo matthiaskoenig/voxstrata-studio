@@ -57,67 +57,169 @@ pub enum LayerKind {
 /// The id of a volume registered with [`crate::Renderer::add_volume`].
 pub type VolumeId = u64;
 
-/// The colour maps of the renderer (perceptually uniform, sRGB).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The colour maps of the renderer: 256-entry sRGB tables (those of voxstrata-viewer), sampled
+/// linearly between their entries by every pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Colormap {
-    /// viridis
+    /// viridis (matplotlib)
+    #[default]
     Viridis,
-    /// magma
+    /// cividis (matplotlib)
+    Cividis,
+    /// magma (matplotlib)
     Magma,
+    /// Moreland's cool to warm (matplotlib `coolwarm`, ParaView's default), about the middle
+    Diverging,
     /// grey, black to white
     Grey,
 }
 
-impl Colormap {
-    /// Every colour map.
-    pub const ALL: [Colormap; 3] = [Colormap::Viridis, Colormap::Magma, Colormap::Grey];
+/// A colour table: 256 sRGB entries.
+type Table = [[u8; 3]; 256];
 
-    /// The colour at `t` (0..1) as sRGB in 0..1: viridis and magma from Matt Zucker's polynomial
-    /// fits of the matplotlib maps.
-    // the coefficients are the published fits, digit for digit
-    #[allow(clippy::excessive_precision)]
+/// The table of 256 colours of `hex` (`rrggbb` each).
+fn decode(hex: &str) -> Table {
+    let bytes = hex.as_bytes();
+    assert_eq!(bytes.len(), 256 * 6, "a colour table has 256 colours");
+    let digit = |b: u8| (b as char).to_digit(16).expect("a hex digit") as u8;
+    std::array::from_fn(|k| {
+        std::array::from_fn(|c| 16 * digit(bytes[6 * k + 2 * c]) + digit(bytes[6 * k + 2 * c + 1]))
+    })
+}
+
+/// The tables of the maps, in the order of [`Colormap::ALL`].
+fn tables() -> &'static [Table; 5] {
+    static TABLES: std::sync::OnceLock<[Table; 5]> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        use crate::colormap_tables::{CIVIDIS, DIVERGING, MAGMA, VIRIDIS};
+        [
+            decode(VIRIDIS),
+            decode(CIVIDIS),
+            decode(MAGMA),
+            decode(DIVERGING),
+            std::array::from_fn(|k| [k as u8; 3]),
+        ]
+    })
+}
+
+impl Colormap {
+    /// Every colour map, in the order of their rows in the colour texture.
+    pub const ALL: [Colormap; 5] = [
+        Colormap::Viridis,
+        Colormap::Cividis,
+        Colormap::Magma,
+        Colormap::Diverging,
+        Colormap::Grey,
+    ];
+
+    /// The row of the map in the colour texture.
+    pub fn row(self) -> usize {
+        Colormap::ALL
+            .iter()
+            .position(|m| *m == self)
+            .expect("every map is in ALL")
+    }
+
+    /// The map's 256 sRGB entries: entry k is the colour at k / 255.
+    pub fn table(self) -> &'static [[u8; 3]; 256] {
+        &tables()[self.row()]
+    }
+
+    /// The colour at `t` (clamped to 0..1) as sRGB in 0..1: entry k at k / 255, linear between
+    /// the entries (as the texture's linear filter between texel centres).
     pub fn sample(self, t: f32) -> [f32; 3] {
-        const VIRIDIS: [[f32; 3]; 7] = [
-            [0.277_727_33, 0.005_407_344_5, 0.334_099_8],
-            [0.105_093_04, 1.404_613_5, 1.384_590_2],
-            [-0.330_861_83, 0.214_847_56, 0.095_095_16],
-            [-4.634_230_6, -5.799_101, -19.332_441],
-            [6.228_27, 14.179_933, 56.690_553],
-            [4.776_385, -13.745_146, -65.353_035],
-            [-5.435_456, 4.645_852_6, 26.312_435],
-        ];
-        const MAGMA: [[f32; 3]; 7] = [
-            [-0.002_136_485, -0.000_749_655, -0.005_386_128],
-            [0.251_660_54, 0.677_523_2, 2.494_026_6],
-            [8.353_717, -3.577_719_4, 0.314_467_9],
-            [-27.668_733, 14.264_731, -13.649_213],
-            [52.176_14, -27.943_606, 12.944_169],
-            [-50.768_524, 29.046_583, 4.234_153],
-            [18.655_705, -11.489_774, -5.601_961_5],
-        ];
-        let t = t.clamp(0.0, 1.0);
-        let poly = |c: &[[f32; 3]; 7]| {
-            [0, 1, 2].map(|k| {
-                c.iter()
-                    .rev()
-                    .fold(0.0, |acc, row| acc * t + row[k])
-                    .clamp(0.0, 1.0)
-            })
-        };
-        match self {
-            Colormap::Viridis => poly(&VIRIDIS),
-            Colormap::Magma => poly(&MAGMA),
-            Colormap::Grey => [t; 3],
-        }
+        let x = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) } * 255.0;
+        let k = (x.floor() as usize).min(254);
+        let f = x - k as f32;
+        let table = self.table();
+        std::array::from_fn(|c| {
+            let (a, b) = (f32::from(table[k][c]), f32::from(table[k + 1][c]));
+            (a + (b - a) * f) / 255.0
+        })
     }
 
     /// The name shown to users.
     pub fn label(self) -> &'static str {
         match self {
             Colormap::Viridis => "viridis",
+            Colormap::Cividis => "cividis",
             Colormap::Magma => "magma",
+            Colormap::Diverging => "diverging",
             Colormap::Grey => "grey",
         }
+    }
+}
+
+/// How values map to the colour map: the place of a value, 0 at the low end and 1 at the high
+/// end, clamped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scale {
+    /// `(v - lo) / (hi - lo)`; a range of no width puts its value in the middle.
+    Linear {
+        /// The value of the first colour.
+        lo: f32,
+        /// The value of the last colour.
+        hi: f32,
+    },
+    /// `ln(v / lo) / ln(hi / lo)`: decades evenly; a value at or below `lo` (or at or below 0)
+    /// takes the first colour. `lo` is above 0 and below `hi`.
+    Log {
+        /// The value of the first colour (above 0).
+        lo: f32,
+        /// The value of the last colour.
+        hi: f32,
+    },
+}
+
+impl Default for Scale {
+    fn default() -> Scale {
+        Scale::Linear { lo: 0.0, hi: 1.0 }
+    }
+}
+
+impl Scale {
+    /// The values of the first and the last colour.
+    pub fn ends(self) -> [f32; 2] {
+        match self {
+            Scale::Linear { lo, hi } | Scale::Log { lo, hi } => [lo, hi],
+        }
+    }
+
+    /// Whether the scale is log.
+    pub fn is_log(self) -> bool {
+        matches!(self, Scale::Log { .. })
+    }
+
+    /// The place of `v` in the colour map, 0 to 1; none for NaN (no value).
+    pub fn map(self, v: f32) -> Option<f32> {
+        if v.is_nan() {
+            return None;
+        }
+        let t = match self {
+            Scale::Linear { lo, hi } => {
+                let width = hi - lo;
+                if width == 0.0 {
+                    if v > lo {
+                        1.0
+                    } else if v < lo {
+                        0.0
+                    } else {
+                        0.5
+                    }
+                } else {
+                    (v - lo) / width
+                }
+            }
+            Scale::Log { lo, hi } => {
+                if v <= lo {
+                    0.0
+                } else {
+                    ((f64::from(v) / f64::from(lo)).ln() / (f64::from(hi) / f64::from(lo)).ln())
+                        as f32
+                }
+            }
+        };
+        Some(t.clamp(0.0, 1.0))
     }
 }
 
@@ -128,8 +230,8 @@ pub struct VolumeLayer {
     pub volume: VolumeId,
     /// The output time shown (index).
     pub time: u32,
-    /// The values mapped to the ends of the colour map.
-    pub range: [f32; 2],
+    /// How values map to the colour map.
+    pub scale: Scale,
     /// The colour map.
     pub colormap: Colormap,
     /// Opacity per level-0 voxel at full transfer-function opacity.

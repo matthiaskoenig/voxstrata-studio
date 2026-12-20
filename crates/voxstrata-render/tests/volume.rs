@@ -6,7 +6,7 @@ mod common;
 use glam::Vec3;
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
 use voxstrata_render::{
-    Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, View, VolumeLayer,
+    Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
     VolumeMode,
 };
 
@@ -14,12 +14,7 @@ const VOLUME: u64 = 3;
 
 /// A ball of radius 50 in a 120^3 grid of unit voxels centred at the origin, two levels.
 fn grid() -> VolumeGrid {
-    VolumeGrid {
-        dims: [120, 120, 120],
-        levels: 2,
-        voxel_size: 1.0,
-        origin: Vec3::splat(-60.0),
-    }
+    VolumeGrid::new([120, 120, 120], 2, 1.0, Vec3::splat(-60.0))
 }
 
 fn ball(p: Vec3) -> f32 {
@@ -78,7 +73,7 @@ fn scene() -> RenderScene {
             kind: LayerKind::Volume(VolumeLayer {
                 volume: VOLUME,
                 time: 0,
-                range: [0.0, 1.0],
+                scale: Scale::Linear { lo: 0.0, hi: 1.0 },
                 colormap: Colormap::Viridis,
                 density: 0.08,
                 opacity: [0.05, 1.0],
@@ -240,12 +235,7 @@ fn converge(
 #[test]
 fn a_view_needing_more_bricks_than_the_atlas_holds_settles_on_coarser_levels() {
     let gpu = common::gpu();
-    let g = VolumeGrid {
-        dims: [240, 240, 240],
-        levels: 3,
-        voxel_size: 0.5,
-        origin: Vec3::splat(-60.0),
-    };
+    let g = VolumeGrid::new([240, 240, 240], 3, 0.5, Vec3::splat(-60.0));
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 12 * u64::from(BRICK).pow(3) * 2; // 12 slots: far fewer than 64 + 8 + 1
     let mut r = Renderer::with_budgets(&gpu, budgets);
@@ -265,12 +255,7 @@ fn a_view_needing_more_bricks_than_the_atlas_holds_settles_on_coarser_levels() {
 fn bricks_under_a_transparent_coarse_brick_are_not_asked_for() {
     let gpu = common::gpu();
     // the ball fills one octant of a 240^3 grid of half-unit voxels: 3 levels
-    let g = VolumeGrid {
-        dims: [240, 240, 240],
-        levels: 3,
-        voxel_size: 0.5,
-        origin: Vec3::new(-30.0, -30.0, -30.0),
-    };
+    let g = VolumeGrid::new([240, 240, 240], 3, 0.5, Vec3::new(-30.0, -30.0, -30.0));
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 128 * u64::from(BRICK).pow(3) * 2;
     let mut r = Renderer::with_budgets(&gpu, budgets);
@@ -554,7 +539,10 @@ fn a_constant_field_with_a_range_of_zero_width_is_drawn() {
     }
     let draw = |r: &mut Renderer, range: [f32; 2]| {
         let s = with_layer(|v| {
-            v.range = range;
+            v.scale = Scale::Linear {
+                lo: range[0],
+                hi: range[1],
+            };
             v.opacity = [0.0, 1.0];
         });
         pollster::block_on(r.capture(&gpu, &s, 1, (64, 64)))

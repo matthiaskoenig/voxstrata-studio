@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+voxstrata-render.workspace = true
+voxstrata-kernels.workspace = true
+serde.workspace = true
+schemars.workspace = true
 
 [lints]
 workspace = true

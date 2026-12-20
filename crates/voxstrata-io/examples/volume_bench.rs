@@ -21,7 +21,8 @@ use voxstrata_io::result5::ResultStore;
 use voxstrata_io::zarr3::FsStore;
 use voxstrata_render::volume::{BRICK, BrickKey};
 use voxstrata_render::{
-    Camera, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, View, VolumeLayer, VolumeMode,
+    Camera, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
+    VolumeMode,
 };
 
 const VOLUME: u64 = 1;
@@ -87,7 +88,10 @@ fn scene(source: &dyn BrickSource, yaw: f32, time: u32, volume_scale: f32) -> Re
             kind: LayerKind::Volume(VolumeLayer {
                 volume: VOLUME,
                 time,
-                range: source.value_range(),
+                scale: {
+                    let [lo, hi] = source.value_range();
+                    Scale::Linear { lo, hi }
+                },
                 colormap: Colormap::Viridis,
                 density: 0.02,
                 opacity: [0.04, 0.9],
@@ -147,7 +151,7 @@ fn main() {
     let o = options();
     let gpu = pollster::block_on(Gpu::headless()).expect("a GPU");
     let mut renderer = Renderer::new(&gpu);
-    let grid = o.source.grid();
+    let grid = o.source.grid().with_values(o.source.value_range());
     renderer.add_volume(&gpu, VOLUME, grid);
     let voxels: u64 = grid.dims.iter().map(|&d| u64::from(d)).product();
     let b = renderer.budgets();

@@ -108,6 +108,27 @@ pub fn log_histogram(values: &[f32], bins_per_decade: u32) -> LogHistogram {
 }
 
 impl LogHistogram {
+    /// The value at fraction `q` (0 to 1) of the positive values, between the edges of its bin
+    /// evenly in log; none without a positive value.
+    pub fn quantile(&self, q: f64) -> Option<f64> {
+        let total: u64 = self.counts.iter().map(|&c| u64::from(c)).sum();
+        if total == 0 {
+            return None;
+        }
+        let per = self.counts.len() as f64 / (self.decades[1] - self.decades[0]);
+        let target = q.clamp(0.0, 1.0) * total as f64;
+        let mut below = 0.0;
+        for (i, &c) in self.counts.iter().enumerate() {
+            let c = f64::from(c);
+            if c > 0.0 && below + c >= target {
+                let within = ((target - below) / c).clamp(0.0, 1.0);
+                return Some(10f64.powf(self.decades[0] + (i as f64 + within) / per));
+            }
+            below += c;
+        }
+        Some(10f64.powf(self.decades[1]))
+    }
+
     /// The low end of the bulk of the values: the lower edge of the first bin at which more than
     /// `fraction` of the positive values lie at or below it, so that a few far outliers do not
     /// set a log scale's low end. 1 without a positive value.

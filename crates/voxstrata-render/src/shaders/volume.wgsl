@@ -22,6 +22,9 @@ struct Uniforms {
     // needs outgrow the atlas); y: 0 composite, 1 maximum intensity projection; z: 1 perspective,
     // 0 orthographic (a voxel's size on screen does not depend on its distance)
     lod: vec4<f32>,
+    // x: 1 log, 0 linear (params.xy the values of the ends of the colour map); y: the value
+    // offset; z: 1 / the value scale (a texel holds (value - offset) * scale, in half floats)
+    scale: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
 };
@@ -36,7 +39,7 @@ struct Uniforms {
 
 const CORE: f32 = 62.0;
 const BRICK: f32 = 64.0;
-const COLORMAP_ROWS: f32 = 3.0;
+const COLORMAP_ROWS: f32 = 5.0;
 // feedback bits per page
 const MISSING: u32 = 1u;
 const USED: u32 = 2u;
@@ -54,6 +57,24 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
     out.position = vec4<f32>(xy, 0.0, 1.0);
     out.ndc = xy;
     return out;
+}
+
+// The place of value `v` in the colour map, not clamped: linear, or in log `ln(v / lo) /
+// ln(hi / lo)` (a value at or below 0 far below the first colour).
+fn place(v: f32) -> f32 {
+    if u.scale.x > 0.5 {
+        if v <= 0.0 {
+            return -1.0;
+        }
+        return log(v / u.params.x) / log(u.params.y / u.params.x);
+    }
+    return (v - u.params.x) / max(u.params.y - u.params.x, 1e-30);
+}
+
+// The colour of place `t` (clamped): entry k of a row at k / 255, between the texel centres.
+fn colour(t: f32, row: f32) -> vec3<f32> {
+    let x = (0.5 + 255.0 * clamp(t, 0.0, 1.0)) / 256.0;
+    return textureSampleLevel(colormaps, linear_clamp, vec2<f32>(x, row), 0.0).rgb;
 }
 
 fn level_size(level: u32) -> f32 {
@@ -106,8 +127,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     let levels = u.dims.w;
-    let window = max(u.params.y - u.params.x, 1e-30);
-    let transparent_below = u.params.x + u.shading.x * window;
     let ramp = 1.0 / max(u.shading.y - u.shading.x, 1e-6);
     let row = (u.shading.w + 0.5) / COLORMAP_ROWS;
     let n = u.atlas.xyz;
@@ -144,7 +163,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             }
             level = level + 1u;
         }
-        let visible = found && ranges[page].y >= transparent_below;
+        let visible = found && place(ranges[page].y) >= u.shading.x;
         if found {
             atomicOr(&feedback[page], USED);
         }
@@ -186,17 +205,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 break;
             }
             let texel = (ro + rd * ts) * inv_size + base;
-            let value = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            let value = stored * u.scale.z + u.scale.y;
             if mip {
                 if value == value {
-                    peak = max(peak, clamp((value - u.params.x) / window, 0.0, 1.0));
+                    peak = max(peak, clamp(place(value), 0.0, 1.0));
                 }
             } else if value == value {
-                let norm = clamp((value - u.params.x) / window, 0.0, 1.0);
+                let norm = clamp(place(value), 0.0, 1.0);
                 let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
                 if opacity > 0.0 {
                     let alpha = 1.0 - exp(-k * opacity);
-                    let color = textureSampleLevel(colormaps, linear_clamp, vec2<f32>(norm, row), 0.0).rgb;
+                    let color = colour(norm, row);
                     acc = vec4<f32>(acc.rgb + (1.0 - acc.a) * alpha * color, acc.a + (1.0 - acc.a) * alpha);
                 }
             }
@@ -210,7 +230,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
         // opaque where the peak clears the start of the opacity ramp
         let alpha = smoothstep(u.shading.x, u.shading.x + 0.1, peak);
-        let color = textureSampleLevel(colormaps, linear_clamp, vec2<f32>(peak, row), 0.0).rgb;
+        let color = colour(peak, row);
         return vec4<f32>(color * alpha, alpha);
     }
     return acc;

@@ -14,12 +14,7 @@ fn code(x: u32, y: u32, z: u32) -> f32 {
 
 #[test]
 fn a_brick_is_its_core_plus_an_apron_clamped_at_the_grid() {
-    let grid = VolumeGrid {
-        dims: [100, 70, 10],
-        levels: 1,
-        voxel_size: 1.0,
-        origin: glam::Vec3::ZERO,
-    };
+    let grid = VolumeGrid::new([100, 70, 10], 1, 1.0, glam::Vec3::ZERO);
     let fetch = |lo: [u32; 3], hi: [u32; 3]| {
         let mut out = Vec::new();
         for z in lo[2]..hi[2] {
