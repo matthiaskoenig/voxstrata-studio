@@ -68,6 +68,8 @@ pub enum LayerKind {
     Glyphs(GlyphLayer),
     /// Segments of a given width in pixels (pressure lines, flow lines).
     Lines(LinesLayer),
+    /// The surface of a mesh or a cut of it, coloured by its values (FEM results).
+    Fem(FemLayer),
 }
 
 /// An arrow of a vector field: centred on `at`, along `dir` (of length 1), `length` world units
@@ -272,6 +274,95 @@ pub struct MeshLayer {
     pub clip: Option<Clip>,
     /// Whether the light at the camera shades it (else flat).
     pub lit: bool,
+}
+
+/// The id of a FEM surface the host added to the renderer.
+pub type FemId = u64;
+
+/// The tags a triangle of a FEM surface carries, as the bits of a u32.
+pub const FEM_TAGS: u32 = 32;
+
+/// The triangles of a FEM surface: a mesh's boundary with its walls inside, or a cut of it.
+/// Its fields are those of the kernels' surfaces and cuts, so that either converts as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FemGeometry {
+    /// The points the triangles span (a mesh's vertices, or a cut's points), world units.
+    pub positions: Vec<[f32; 3]>,
+    /// The triangles, indices into `positions`, wound counterclockwise seen from the side they
+    /// face.
+    pub triangles: Vec<[u32; 3]>,
+    /// The mesh cell of each triangle: what its cell value is and what a pick names.
+    pub cell_of: Vec<u32>,
+    /// The tags of each triangle: bit `k` for the wall of tag `k` (below [`FEM_TAGS`]).
+    pub tags: Vec<u32>,
+    /// The triangles of the boundary: the first `boundary` of `triangles`, always drawn. Those
+    /// after it are walls inside the mesh, each face twice (wound out of the cell on each of its
+    /// sides): drawn from the side each faces, and only while one of its tags is shown. A cut is
+    /// all boundary.
+    pub boundary: u32,
+    /// The edges [`EdgeStyle::Boundary`] draws, each a pair of indices into `positions` which
+    /// is a side of a triangle: a surface's feature edges, a cut's outline.
+    pub edges: Vec<[u32; 2]>,
+}
+
+/// The values of a FEM surface at one time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FemValues<'a> {
+    /// One value per position of the geometry (a P1 field; for a cut, interpolated to its
+    /// points), interpolated linearly across each triangle.
+    Nodal(&'a [f32]),
+    /// One value per cell of the mesh, indexed by the triangles' `cell_of`: each triangle flat.
+    PerCell(&'a [f32]),
+}
+
+/// Which edges of a FEM surface are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum EdgeStyle {
+    /// None.
+    #[default]
+    Off,
+    /// The geometry's `edges`: a surface's feature edges, a cut's outline.
+    Boundary,
+    /// Every side of every triangle.
+    All,
+}
+
+/// A FEM surface ([`crate::Renderer::add_fem`]) coloured by its values
+/// ([`crate::Renderer::set_fem_values`]): P1 values interpolated per pixel, cell values flat,
+/// the scale (log too) applied per pixel. A value which is not finite is missing: drawn in
+/// `missing`, or not at all where its alpha is 0; a triangle with a missing P1 value at a
+/// corner is missing whole. Edges are drawn in the same pass from the triangles' barycentric
+/// coordinates, a pixel wide and 0.3 black over the colours, their width fading out below
+/// about 9 px of length (so a dense mesh is not dark). The clip keeps a point exactly on its
+/// plane above it (as a cut of the mesh at the plane does), so that a face on the plane is
+/// either the cut's or the boundary's, never both.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FemLayer {
+    /// The surface.
+    pub fem: FemId,
+    /// How values map to the colour map.
+    pub scale: Scale,
+    /// The colour map.
+    pub colormap: Colormap,
+    /// The edges drawn.
+    pub edges: EdgeStyle,
+    /// The tags shown, a bit per tag: a wall inside is drawn while one of its tags is.
+    pub tags_shown: u32,
+    /// Whether the faces of a tag shown are tinted: half its colour over the field.
+    pub tag_tint: bool,
+    /// The tags' colours (linear RGBA, by tag; a tag past the list is grey).
+    pub tag_colours: Vec<[f32; 4]>,
+    /// Whether the light at the camera shades it (else flat).
+    pub lit: bool,
+    /// Its opacity, 0 to 1 (below 1 see-through).
+    pub opacity: f32,
+    /// The cut; none draws it whole.
+    pub clip: Option<Clip>,
+    /// The colour of a missing value (linear RGBA, not premultiplied; alpha 0 draws nothing).
+    pub missing: [f32; 4],
 }
 
 /// An axis of the grid: a slice's normal.

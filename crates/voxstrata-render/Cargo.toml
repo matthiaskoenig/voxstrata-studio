@@ -17,7 +17,7 @@ serde = { workspace = true, optional = true }
 
 [features]
 # The scene, its cameras, hits and bricks as serde values (sent to a render worker).
-serde = ["dep:serde", "glam/serde"]
+serde = ["dep:serde", "serde/rc", "glam/serde"]
 
 [dev-dependencies]
 pollster.workspace = true

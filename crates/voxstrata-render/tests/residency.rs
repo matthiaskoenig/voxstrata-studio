@@ -151,3 +151,27 @@ fn slots_used_in_this_frame_are_never_evicted() {
     );
     assert!(a.get(key(0, 0)).is_some());
 }
+
+#[test]
+fn withheld_slots_hold_no_bricks() {
+    let mut a = SlotAllocator::new(4);
+    for x in 0..4 {
+        a.insert(key(0, x), u64::from(x) + 1).expect("a free slot");
+    }
+    // two slots lent: the two least recently used bricks go
+    let evicted = a.withhold(2);
+    assert_eq!(evicted, vec![key(0, 0), key(0, 1)]);
+    assert_eq!(a.usable(), 2);
+    assert!(a.get(key(0, 2)).is_some() && a.get(key(0, 3)).is_some());
+    // two bricks fill what is left: a third takes the place of the least recently used
+    let s = a.insert(key(0, 9), 10).expect("an evicted slot");
+    assert_eq!(s.evicted, Some(key(0, 2)));
+    // given back, the slots take bricks again without evicting
+    assert!(a.withhold(0).is_empty());
+    let s = a.insert(key(0, 10), 11).expect("a free slot");
+    assert_eq!(s.evicted, None);
+    // all withheld: no brick at all
+    assert_eq!(a.withhold(9).len(), 3);
+    assert_eq!(a.usable(), 0);
+    assert!(a.insert(key(0, 11), 12).is_none());
+}

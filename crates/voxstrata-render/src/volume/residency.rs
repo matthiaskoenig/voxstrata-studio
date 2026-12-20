@@ -136,11 +136,13 @@ pub struct Allocation<K = BrickKey> {
     pub evicted: Option<K>,
 }
 
-/// The atlas slots: which brick each holds and when it was last used.
+/// The atlas slots: which brick each holds and when it was last used; some may be withheld
+/// (their bytes lent to other data on the GPU), so that fewer bricks are held.
 #[derive(Debug, Clone)]
 pub struct SlotAllocator<K = BrickKey> {
     slots: Vec<Option<(K, u64)>>,
     index: HashMap<K, u32>,
+    withheld: u32,
 }
 
 impl<K: Copy + Eq + Hash> SlotAllocator<K> {
@@ -149,12 +151,43 @@ impl<K: Copy + Eq + Hash> SlotAllocator<K> {
         SlotAllocator {
             slots: vec![None; capacity as usize],
             index: HashMap::new(),
+            withheld: 0,
         }
     }
 
     /// The number of slots.
     pub fn capacity(&self) -> u32 {
         self.slots.len() as u32
+    }
+
+    /// The number of slots bricks may hold: those not withheld.
+    pub fn usable(&self) -> u32 {
+        self.capacity() - self.withheld
+    }
+
+    /// Withhold `n` slots (at most all of them) from the bricks: the least recently used bricks
+    /// past the slots left are evicted, and returned.
+    pub fn withhold(&mut self, n: u32) -> Vec<K> {
+        self.withheld = n.min(self.capacity());
+        let excess = self.index.len().saturating_sub(self.usable() as usize);
+        if excess == 0 {
+            return Vec::new();
+        }
+        // least recently used first, then by slot
+        let mut held: Vec<(u64, usize, K)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, s)| s.map(|(k, used)| (used, slot, k)))
+            .collect();
+        held.sort_unstable_by_key(|&(used, slot, _)| (used, slot));
+        held.truncate(excess);
+        held.into_iter()
+            .map(|(_, _, k)| {
+                self.remove(k);
+                k
+            })
+            .collect()
     }
 
     /// The slot holding `key`.
@@ -171,8 +204,9 @@ impl<K: Copy + Eq + Hash> SlotAllocator<K> {
         }
     }
 
-    /// A slot for `key` in `frame`: a free one, else the least recently used one not used in
-    /// `frame`; `None` when every slot holds a brick of this frame.
+    /// A slot for `key` in `frame`: a free one while fewer than the usable slots hold bricks,
+    /// else the least recently used one not used in `frame`; `None` when every brick held is of
+    /// this frame (or no slot is usable).
     pub fn insert(&mut self, key: K, frame: u64) -> Option<Allocation<K>> {
         if let Some(slot) = self.get(key) {
             self.touch(key, frame);
@@ -181,7 +215,10 @@ impl<K: Copy + Eq + Hash> SlotAllocator<K> {
                 evicted: None,
             });
         }
-        let slot = match self.slots.iter().position(Option::is_none) {
+        let free = (self.index.len() < self.usable() as usize)
+            .then(|| self.slots.iter().position(Option::is_none))
+            .flatten();
+        let slot = match free {
             Some(free) => free,
             None => {
                 let (i, _) = self

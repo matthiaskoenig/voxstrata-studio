@@ -220,9 +220,34 @@ impl Volumes {
         }
     }
 
-    /// The number of atlas slots.
+    /// The number of atlas slots bricks may hold.
     pub(crate) fn capacity(&self) -> u32 {
-        self.allocator.capacity()
+        self.allocator.usable()
+    }
+
+    /// Lend `bytes` of the atlas's budget to other data on the GPU: as many slots fewer hold
+    /// bricks (the least recently used bricks past them are evicted).
+    pub(crate) fn lend(&mut self, gpu: &Gpu, bytes: u64) {
+        let slots = u32::try_from(bytes.div_ceil(BRICK_BYTES)).unwrap_or(u32::MAX);
+        for key in self.allocator.withhold(slots) {
+            self.unmap(gpu, key);
+        }
+    }
+
+    /// Take brick `key`, evicted from the atlas, out of its volume's page table.
+    fn unmap(&mut self, gpu: &Gpu, (id, key): (VolumeId, BrickKey)) {
+        self.brick_ranges.remove(&(id, key));
+        if let Some(v) = self.volumes.get_mut(&id)
+            && key.time == v.page_time
+        {
+            let page = v.grid.page_index(key.level, key.brick);
+            v.pages[page as usize] = 0;
+            gpu.queue.write_buffer(
+                &v.page_buffer,
+                u64::from(page) * 4,
+                bytemuck::bytes_of(&0u32),
+            );
+        }
     }
 
     /// The number of atlas slots holding a brick.
@@ -356,19 +381,8 @@ impl Volumes {
         let Some(allocation) = self.allocator.insert((id, key), frame) else {
             return false;
         };
-        if let Some((old_id, old_key)) = allocation.evicted {
-            self.brick_ranges.remove(&(old_id, old_key));
-            if let Some(old) = self.volumes.get_mut(&old_id)
-                && old_key.time == old.page_time
-            {
-                let page = old.grid.page_index(old_key.level, old_key.brick);
-                old.pages[page as usize] = 0;
-                gpu.queue.write_buffer(
-                    &old.page_buffer,
-                    u64::from(page) * 4,
-                    bytemuck::bytes_of(&0u32),
-                );
-            }
+        if let Some(evicted) = allocation.evicted {
+            self.unmap(gpu, evicted);
         }
         let [nx, ny, _] = self.slots;
         let slot = allocation.slot;
@@ -695,7 +709,7 @@ impl Volumes {
             wgpu::PollType::Poll
         };
         let _ = gpu.device.poll(poll);
-        let capacity = self.allocator.capacity() as usize;
+        let capacity = self.allocator.usable() as usize;
         for (&id, v) in self.volumes.iter_mut() {
             if !v.readback_pending {
                 continue;

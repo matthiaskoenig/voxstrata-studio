@@ -3,7 +3,8 @@
 //! A slice's point is its plane's under the pixel, computed. The others are drawn again, each
 //! alone and opaque, into a target of the view's size cut to the one pixel, and their depths
 //! there read back: a volume's is that of its first opacity, a cutaway's that of its faces, a
-//! mesh's that of its triangles. The nearest depth wins.
+//! mesh's that of its triangles. A FEM surface writes the cell of its triangle under the pixel
+//! too, read back with the depths as the hit's item. The nearest depth wins.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,7 +25,7 @@ pub struct Hit {
     pub layer: LayerId,
     /// The point, world units.
     pub position: Vec3,
-    /// The part of the layer (0 but for layers of many parts).
+    /// The part of the layer: a FEM surface's cell, a piece of tubes; 0 for the others.
     pub item: u32,
 }
 
@@ -231,11 +232,13 @@ impl PickFuture {
                             .slice(..)
                             .get_mapped_range()
                             .expect("the mapped range is readable");
+                        let n = self.drawn.len();
+                        let word = |at: usize| -> [u8; 4] {
+                            data[at..at + 4].try_into().expect("four bytes")
+                        };
                         for (i, &layer) in self.drawn.iter().enumerate() {
-                            let at = i * 4;
-                            let depth = f32::from_le_bytes(
-                                data[at..at + 4].try_into().expect("four bytes"),
-                            );
+                            let depth = f32::from_le_bytes(word(4 * i));
+                            let item = u32::from_le_bytes(word(4 * (n + i)));
                             if depth < 1.0 {
                                 let [x, y] = self.ndc;
                                 let p = self.inverse * Vec4::new(x, y, depth, 1.0);
@@ -244,7 +247,7 @@ impl PickFuture {
                                     Hit {
                                         layer,
                                         position: p.truncate() / p.w,
-                                        item: 0,
+                                        item,
                                     },
                                 ));
                             }
@@ -344,6 +347,10 @@ pub(crate) fn opaque(layer: &Layer) -> Option<Layer> {
             m.colour[3] = 1.0;
             LayerKind::Mesh(m)
         }
+        LayerKind::Fem(f) => LayerKind::Fem(crate::FemLayer {
+            opacity: 1.0,
+            ..f.clone()
+        }),
         // a slice's and tubes' points are computed on the CPU
         LayerKind::Slice(_)
         | LayerKind::Box(_)
@@ -372,7 +379,8 @@ pub(crate) fn map(buffer: &wgpu::Buffer) -> Arc<Mutex<Mapped>> {
     state
 }
 
-/// A pick of the layers `drawn`, read back into `buffer`, and the slices' points `computed`.
+/// A pick of the layers `drawn`, read back into `buffer` (their depths, then their items), and
+/// the slices' points `computed`.
 pub(crate) fn pending(
     gpu: &Gpu,
     buffer: wgpu::Buffer,

@@ -8,6 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::cutaway::{Cutaways, Faces};
+use crate::fem::Fems;
 use crate::glyphs::Glyphs;
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
@@ -16,8 +17,8 @@ use crate::tubes::Tubes;
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{BrickKey, VolumeGrid, select_bricks};
 use crate::{
-    Budgets, Gpu, Hit, Layer, LayerId, LayerKind, MeshId, RenderScene, TriMesh, Tube, TubesId,
-    View, ViewId, VolumeId,
+    Budgets, FemGeometry, FemId, FemValues, Gpu, Hit, Layer, LayerId, LayerKind, MeshId,
+    RenderScene, TriMesh, Tube, TubesId, View, ViewId, VolumeId,
 };
 
 /// The format of a view's colour texture: what hosts show and captures read.
@@ -89,6 +90,7 @@ struct Passes {
 pub struct Renderer {
     passes: Passes,
     meshes: Meshes,
+    fems: Fems,
     tubes: Tubes,
     glyphs: Glyphs,
     targets: HashMap<ViewId, ViewTarget>,
@@ -107,6 +109,8 @@ pub struct Renderer {
     held: HashSet<ViewId>,
     /// The target picks draw into, and the reader of its depths.
     pick_target: Option<ViewTarget>,
+    /// The target a pick of a FEM surface writes its cell into (the pick target's size).
+    pick_cells: Option<wgpu::Texture>,
     probe: DepthProbe,
 }
 
@@ -125,8 +129,8 @@ impl Renderer {
 
     /// Come back on `gpu` after the device was lost: every GPU resource made again (the
     /// pipelines, the atlas, the views' targets), the volumes registered again with their grids.
-    /// The meshes are gone (their owner adds them again). Returns the bricks the atlas held, to be
-    /// uploaded again; the next frames draw them as they arrive.
+    /// The meshes, tubes and FEM surfaces are gone (their owner adds them again). Returns the
+    /// bricks the atlas held, to be uploaded again; the next frames draw them as they arrive.
     pub fn recover(&mut self, gpu: &Gpu) -> Vec<(VolumeId, BrickKey)> {
         let held = self.volumes.resident_all();
         let grids = self.volumes.grids();
@@ -159,7 +163,8 @@ impl Renderer {
         )
     }
 
-    /// The number of bricks the atlas holds.
+    /// The number of bricks the atlas holds: its budget less what it lends the FEM surfaces
+    /// ([`Renderer::fem_bytes`]), in bricks.
     pub fn atlas_slots(&self) -> u32 {
         self.volumes.capacity()
     }
@@ -234,6 +239,45 @@ impl Renderer {
         if self.meshes.remove(id) {
             self.generation += 1;
         }
+    }
+
+    /// Upload `geometry` as FEM surface `id` for [`crate::FemLayer`]s, replacing the surface of
+    /// that id and its values (missing until [`Renderer::set_fem_values`] gives them). Which
+    /// sides of its triangles carry an edge, and which are a border, is decided here.
+    ///
+    /// # Panics
+    /// If a triangle names a position past those given, if `cell_of` (or `tags`, unless empty)
+    /// has not one entry per triangle, or if a buffer exceeds the device's limits.
+    pub fn add_fem(&mut self, gpu: &Gpu, id: FemId, geometry: &FemGeometry) {
+        self.fems.add(gpu, id, geometry);
+        self.fems_changed(gpu);
+    }
+
+    /// Give FEM surface `id` its values at a time (a position or cell past those given has
+    /// none).
+    pub fn set_fem_values(&mut self, gpu: &Gpu, id: FemId, values: FemValues<'_>) {
+        self.fems.set_values(gpu, id, values);
+        self.fems_changed(gpu);
+    }
+
+    /// Forget FEM surface `id`: its layers draw nothing.
+    pub fn remove_fem(&mut self, gpu: &Gpu, id: FemId) {
+        if self.fems.remove(id) {
+            self.fems_changed(gpu);
+        }
+    }
+
+    /// The bytes the FEM surfaces hold on the GPU: lent by the atlas, which holds as many
+    /// bricks fewer ([`Renderer::atlas_slots`]).
+    pub fn fem_bytes(&self) -> u64 {
+        self.fems.bytes()
+    }
+
+    /// After the FEM surfaces changed: the atlas lends them their bytes, the views are drawn
+    /// again.
+    fn fems_changed(&mut self, gpu: &Gpu) {
+        self.volumes.lend(gpu, self.fems.bytes());
+        self.generation += 1;
     }
 
     /// Upload brick `key` of volume `id`: [`crate::volume::BRICK`]^3 texels, x fastest, core
@@ -380,6 +424,7 @@ impl Renderer {
         let volumes = Volumes::new(gpu, &budgets);
         Renderer {
             meshes: Meshes::new(gpu),
+            fems: Fems::new(gpu),
             tubes: Tubes::new(gpu),
             glyphs: Glyphs::new(gpu),
             passes: Passes {
@@ -398,6 +443,7 @@ impl Renderer {
             finished: Arc::new(AtomicU64::new(0)),
             held: HashSet::new(),
             pick_target: None,
+            pick_cells: None,
             probe: DepthProbe::new(&gpu.device),
         }
     }
@@ -444,6 +490,7 @@ impl Renderer {
                     | LayerKind::Slice(_)
                     | LayerKind::Cutaway(_)
                     | LayerKind::Mesh(_)
+                    | LayerKind::Fem(_)
                     | LayerKind::Tubes(_)
                     | LayerKind::Glyphs(_)
                     | LayerKind::Lines(_)
@@ -501,7 +548,7 @@ impl Renderer {
             match &layer.kind {
                 LayerKind::Volume(vol) => self.volumes.show_time(gpu, vol.volume, vol.time),
                 LayerKind::Cutaway(cut) => self.volumes.show_time(gpu, cut.volume, cut.time),
-                LayerKind::Mesh(_) => {}
+                LayerKind::Mesh(_) | LayerKind::Fem(_) => {}
                 LayerKind::Slice(slice) => {
                     self.volumes.show_time(gpu, slice.volume, slice.time);
                     let Some(grid) = self.volumes.grid(slice.volume).copied() else {
@@ -539,6 +586,7 @@ impl Renderer {
         draw(
             &self.passes,
             &self.meshes,
+            &self.fems,
             &self.tubes,
             &self.glyphs,
             &mut self.volumes,
@@ -572,8 +620,9 @@ impl Renderer {
 
     /// The nearest layer of `view` under `pixel` (from its top left) as last drawn, and its point
     /// there: of a slice the plane's, of a volume that of its first opacity, of a cutaway that
-    /// of its faces (see-through or not), of a mesh that of its triangles; nothing where no
-    /// layer is (or the view was not drawn). Only the layers `among` are picked, when given.
+    /// of its faces (see-through or not), of a mesh that of its triangles, of a FEM surface that
+    /// of its triangles with their cell as the hit's item; nothing where no layer is (or the
+    /// view was not drawn). Only the layers `among` are picked, when given.
     pub fn pick(
         &mut self,
         gpu: &Gpu,
@@ -642,9 +691,11 @@ impl Renderer {
         let mut pick_target = pick_target;
         let row = self.probe.row(&gpu.device, layers.len() as u32);
         let row_view = row.create_view(&Default::default());
+        // the layers' depths, then the items of those which name one (a FEM surface's cell)
+        let n = layers.len() as u64;
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("pick"),
-            size: 4 * layers.len() as u64,
+            size: 8 * n,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -655,27 +706,90 @@ impl Renderer {
                 LayerKind::Cutaway(c) => self.volumes.show_time(gpu, c.volume, c.time),
                 _ => {}
             }
-            let alone = Drawn {
-                view: View {
-                    layers: vec![layer.id],
-                    ..view_drawn.clone()
-                },
-                layers: vec![layer.clone()],
-                size,
-                generation: 0,
-            };
-            draw(
-                &self.passes,
-                &self.meshes,
-                &self.tubes,
-                &self.glyphs,
-                &mut self.volumes,
-                gpu,
-                &mut encoder,
-                &mut pick_target,
-                &alone,
-                Some(pixel),
-            );
+            if let LayerKind::Fem(fem) = &layer.kind {
+                let cells = match self.pick_cells.take() {
+                    Some(t) if (t.width(), t.height()) == size => t,
+                    _ => pick_cells(gpu, size),
+                };
+                let cells_view = cells.create_view(&Default::default());
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("fem pick"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &cells_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &pick_target.depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_scissor_rect(pixel[0], pixel[1], 1, 1);
+                    self.fems
+                        .draw(gpu, &mut pass, fem, &view_drawn.camera, size, true);
+                }
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &cells,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: pixel[0],
+                            y: pixel[1],
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 4 * (n + i as u64),
+                            bytes_per_row: None,
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.pick_cells = Some(cells);
+            } else {
+                let alone = Drawn {
+                    view: View {
+                        layers: vec![layer.id],
+                        ..view_drawn.clone()
+                    },
+                    layers: vec![layer.clone()],
+                    size,
+                    generation: 0,
+                };
+                draw(
+                    &self.passes,
+                    &self.meshes,
+                    &self.fems,
+                    &self.tubes,
+                    &self.glyphs,
+                    &mut self.volumes,
+                    gpu,
+                    &mut encoder,
+                    &mut pick_target,
+                    &alone,
+                    Some(pixel),
+                );
+            }
             self.probe.read(
                 gpu,
                 &mut encoder,
@@ -793,6 +907,7 @@ impl ViewTarget {
 fn draw(
     passes: &Passes,
     meshes: &Meshes,
+    fems: &Fems,
     tubes: &Tubes,
     glyphs: &Glyphs,
     volumes: &mut Volumes,
@@ -912,9 +1027,10 @@ fn draw(
     if let Some([x, y]) = pick {
         pass.set_scissor_rect(x, y, 1, 1);
     }
-    // the opaque faces and meshes first, with depth; the flat slices; the volumes, writing the
-    // depth of their first opacity; the lines, under the depth test; what is see-through last,
-    // over all of it: a boundary's far side, then its near side, then see-through meshes
+    // the opaque faces, meshes and FEM surfaces first, with depth; the flat slices; the
+    // volumes, writing the depth of their first opacity; the lines, under the depth test; what
+    // is see-through last, over all of it: a boundary's far side, then its near side, then
+    // see-through meshes and FEM surfaces
     let camera = &drawn.view.camera;
     for layer in drawn.layers.iter().filter(|l| l.visible) {
         match &layer.kind {
@@ -933,6 +1049,9 @@ fn draw(
             }
             LayerKind::Mesh(mesh) if !Meshes::see_through(mesh) => {
                 meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
+            }
+            LayerKind::Fem(fem) if !Fems::see_through(fem) => {
+                fems.draw(gpu, &mut pass, fem, camera, drawn.size, false)
             }
             _ => {}
         }
@@ -991,6 +1110,9 @@ fn draw(
             LayerKind::Mesh(mesh) if Meshes::see_through(mesh) => {
                 meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
             }
+            LayerKind::Fem(fem) if Fems::see_through(fem) => {
+                fems.draw(gpu, &mut pass, fem, camera, drawn.size, false)
+            }
             LayerKind::Tubes(t) if Tubes::see_through(t) => {
                 tubes.draw(gpu, &mut pass, t, camera, drawn.size)
             }
@@ -1006,6 +1128,7 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
         | LayerKind::Slice(_)
         | LayerKind::Cutaway(_)
         | LayerKind::Mesh(_)
+        | LayerKind::Fem(_)
         | LayerKind::Tubes(_)
         | LayerKind::Glyphs(_)
         | LayerKind::Lines(_) => Vec::new(),
@@ -1035,6 +1158,24 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
             out
         }
     }
+}
+
+/// The target a pick of a FEM surface writes the cell under its pixel into, of `size` px.
+fn pick_cells(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pick cells"),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: crate::fem::PICK_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
 }
 
 /// Read an RGBA8 texture back to the host.
