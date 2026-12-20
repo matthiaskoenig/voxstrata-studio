@@ -822,3 +822,69 @@ fn a_grid_beyond_the_device_is_refused_with_why() {
     assert_eq!(grid().refusal(&limits), None);
     assert_eq!(r.add_volume(&gpu, VOLUME, grid()), Ok(()));
 }
+
+#[test]
+fn a_field_missing_outside_a_shape_is_drawn_to_its_edge() {
+    // A square turned 30 degrees, of values inside and missing outside (the volume of a mesh,
+    // whose voxel centres off the mesh have no value): the volume draws to the square's edges
+    // within half a voxel and a quarter, not a voxel in from them, with no hole along its rim.
+    let gpu = common::gpu();
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    let g = VolumeGrid::new([32, 32, 8], 1, 1.0, Vec3::ZERO);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
+    let (sin, cos) = 30f32.to_radians().sin_cos();
+    // the distance of `p` (x, y) inside the square's edges (negative outside)
+    let inside = |x: f32, y: f32| {
+        let (dx, dy) = (x - 16.0, y - 16.0);
+        let (u, v) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+        9.0 - u.abs().max(v.abs())
+    };
+    let texels: Vec<f32> = (0..BRICK.pow(3))
+        .map(|n| {
+            let [i, j] = [n % BRICK, n / BRICK % BRICK].map(|t| (t as f32 - 1.0).clamp(0.0, 31.0));
+            if inside(i + 0.5, j + 0.5) >= 0.0 {
+                0.5
+            } else {
+                f32::NAN
+            }
+        })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(&gpu, VOLUME, key, &texels);
+    let mut layer = slab_layer(Colormap::Viridis, 1.0, VolumeMode::Mip);
+    layer.scale = Scale::Linear { lo: 0.0, hi: 1.0 };
+    let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+    // two pixels a voxel
+    let img = pollster::block_on(r.capture(&gpu, &scene, 1, (64, 64)));
+    let (mut holes, mut bleeds) = (Vec::new(), Vec::new());
+    for (px, py, p) in img.enumerate_pixels() {
+        let (x, y) = ((px as f32 + 0.5) / 2.0, 32.0 - (py as f32 + 0.5) / 2.0);
+        let drawn = p.0[..3].iter().any(|&c| c > 8);
+        let d = inside(x, y);
+        if d > 0.75 && !drawn {
+            holes.push((px, py, d));
+        }
+        if d < -0.75 && drawn {
+            bleeds.push((px, py, d));
+        }
+    }
+    assert!(
+        holes.is_empty(),
+        "{} pixels inside not drawn: {:?}",
+        holes.len(),
+        &holes[..holes.len().min(8)]
+    );
+    assert!(
+        bleeds.is_empty(),
+        "{} pixels outside drawn: {:?}",
+        bleeds.len(),
+        &bleeds[..bleeds.len().min(8)]
+    );
+}

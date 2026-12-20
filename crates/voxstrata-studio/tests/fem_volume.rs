@@ -440,3 +440,73 @@ fn a_grid_beyond_the_device_is_refused_and_says_why() {
     let (shown, hidden) = with_and_without(&mut h);
     assert_eq!(differ(&shown, &hidden), 0, "no cloud");
 }
+
+#[test]
+fn the_volume_of_a_mesh_reaches_its_faces() {
+    // A box of 6^3 cubes turned 30 degrees about z: no face lies on the grid's voxels. Its
+    // volume's outline is the cutaway's within a few pixels on average, with no part of a voxel
+    // lost along its faces (which drew 4.9 px in from them).
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("turned.zarr");
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    Result4Builder::cubes([6, 6, 6], 1.0, &[0.0])
+        .moved(|p| [cos * p[0] - sin * p[1], sin * p[0] + cos * p[1], p[2]])
+        .field("glucose", |_, _| 1.0)
+        .write(&path);
+    let mut h = window(Dataset::open(&path, None).unwrap());
+    show(&mut h, 0, "glucose");
+    h.state_mut().document_mut().shared.clip = false;
+    h.state_mut().document_mut().panels[0].settings.mode = Mode3d::Cutaway;
+    settle(&mut h);
+    let cutaway = h.state_mut().capture_panel(0).expect("the panel");
+    h.state_mut().document_mut().panels[0].settings.mode = Mode3d::Volume;
+    settle(&mut h);
+    let volume = h.state_mut().capture_panel(0).expect("the panel");
+    let (w, ht) = cutaway.dimensions();
+    // a voxel in pixels, at the box's centre
+    let camera = h.state().camera(0);
+    let edge = f64::from(bricks_grid(&path).voxel_size);
+    let view_proj = camera.view_proj(w as f32 / ht as f32);
+    let px = |p: glam::Vec3| {
+        let c = view_proj * p.extend(1.0);
+        glam::Vec2::new(c.x / c.w * w as f32 / 2.0, c.y / c.w * ht as f32 / 2.0)
+    };
+    let centre = glam::Vec3::new(0.0, 3.0, 3.0);
+    let voxel = (px(centre + glam::Vec3::X * edge as f32) - px(centre)).length();
+    let background = *cutaway.get_pixel(1, 1);
+    let mask = |p: &RgbaImage| -> Vec<bool> {
+        p.pixels()
+            .map(|q| q.0.iter().zip(background.0).any(|(a, b)| a.abs_diff(b) > 6))
+            .collect()
+    };
+    let (cut, vol) = (mask(&cutaway), mask(&volume));
+    let at = |m: &[bool], x: i64, y: i64| {
+        x >= 0 && y >= 0 && x < w as i64 && y < ht as i64 && m[(y as u32 * w + x as u32) as usize]
+    };
+    let mut edges = 0;
+    for y in 0..ht as i64 {
+        for x in 0..w as i64 {
+            if at(&cut, x, y)
+                && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .any(|(dx, dy)| !at(&cut, x + dx, y + dy))
+            {
+                edges += 1;
+            }
+        }
+    }
+    let missing = cut.iter().zip(&vol).filter(|(c, v)| **c && !**v).count();
+    let bleed = cut.iter().zip(&vol).filter(|(c, v)| !**c && **v).count();
+    let (missing, bleed) = (missing as f32 / edges as f32, bleed as f32 / edges as f32);
+    // on average along the outline: a voxel lost at a face would be a large part of one
+    assert!(
+        missing <= 2.5 && bleed <= 2.5,
+        "the outline within 2.5 px of the faces (a voxel {voxel:.1} px): {missing:.1} px in, \
+         {bleed:.1} px out"
+    );
+}
+
+/// The grid of the volume of the store at `path`.
+fn bricks_grid(path: &Path) -> VolumeGrid {
+    bricks_here(&open(path), "fields/glucose").grid()
+}

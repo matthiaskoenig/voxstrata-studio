@@ -155,6 +155,38 @@ fn brick_exit(p: vec3<f32>, rd: vec3<f32>, level: u32) -> f32 {
     return min(t.x, min(t.y, t.z));
 }
 
+// The stored value at atlas texel `texel` (texel units), trilinear, and whether it has one (y
+// 1): where a voxel it would mix has no value (NaN), the mix of those that have one, weighed
+// again; none where those hold less than half its weight. The edge of a field with missing
+// values (a mesh's, a lumen's) lies halfway between a voxel with a value and one without, not a
+// voxel in from it. (A NaN is not returned: WGSL lets a compiler assume there is none.)
+fn sample_stored(texel: vec3<f32>, inv_atlas: vec3<f32>) -> vec2<f32> {
+    let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+    if !is_nan(stored) {
+        return vec2<f32>(stored, 1.0);
+    }
+    let f = texel - 0.5;
+    let i0 = vec3<i32>(floor(f));
+    let w = f - floor(f);
+    let top = vec3<i32>(textureDimensions(atlas)) - 1;
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var c = 0u; c < 8u; c = c + 1u) {
+        let o = vec3<u32>(c & 1u, (c >> 1u) & 1u, (c >> 2u) & 1u);
+        let v = textureLoad(atlas, clamp(i0 + vec3<i32>(o), vec3<i32>(0), top), 0).r;
+        let k = select(1.0 - w, w, vec3<bool>(o == vec3<u32>(1u)));
+        let wk = k.x * k.y * k.z;
+        if !is_nan(v) {
+            sum = sum + wk * v;
+            weight = weight + wk;
+        }
+    }
+    if weight < 0.5 {
+        return vec2<f32>(0.0, 0.0);
+    }
+    return vec2<f32>(sum / weight, 1.0);
+}
+
 fn hash(p: vec2<f32>) -> f32 {
     // interleaved gradient noise: jitters the first sample per pixel
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
@@ -275,16 +307,17 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                 break;
             }
             let texel = (ro + rd * ts) * inv_size + base;
-            let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            let sampled = sample_stored(texel, inv_atlas);
+            let stored = sampled.x;
             if mip {
-                if !is_nan(stored) {
+                if sampled.y > 0.5 {
                     let norm = clamp(place_stored(stored), 0.0, 1.0);
                     if norm > peak {
                         peak = norm;
                         t_peak = ts;
                     }
                 }
-            } else if !is_nan(stored) {
+            } else if sampled.y > 0.5 {
                 let norm = clamp(place_stored(stored), 0.0, 1.0);
                 let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
                 if opacity > 0.0 {
