@@ -1,0 +1,265 @@
+//! Design tokens: the colours, sizes, type and motion every component takes its look from.
+//!
+//! UI colours are kept apart from data colours: colormaps never use these, and the chrome never
+//! uses colormap colours.
+
+use egui::Color32;
+
+/// Which variant of the design system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ThemeKind {
+    /// Graphite: dense, neutral dark chrome (the default).
+    #[default]
+    GraphiteDark,
+    /// The light variant of the same system, for documents and figures.
+    GraphiteLight,
+    /// A high-contrast dark variant.
+    HighContrast,
+}
+
+impl ThemeKind {
+    /// Every variant, for pickers and the gallery.
+    pub const ALL: [ThemeKind; 3] = [
+        ThemeKind::GraphiteDark,
+        ThemeKind::GraphiteLight,
+        ThemeKind::HighContrast,
+    ];
+
+    /// The name shown to users.
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeKind::GraphiteDark => "Graphite dark",
+            ThemeKind::GraphiteLight => "Graphite light",
+            ThemeKind::HighContrast => "High contrast",
+        }
+    }
+}
+
+/// The colours of a theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    /// Window background, behind the panels.
+    pub bg: Color32,
+    /// Panels.
+    pub panel: Color32,
+    /// Raised surfaces inside panels: selected rows, active tabs, tracks.
+    pub raised: Color32,
+    /// 1 px lines between and around panels.
+    pub line: Color32,
+    /// Text.
+    pub text: Color32,
+    /// Secondary text: labels, units, captions.
+    pub muted: Color32,
+    /// Behind rendered views (dark in every theme: data reads best on dark).
+    pub view: Color32,
+    /// Inputs and buttons.
+    pub control: Color32,
+    /// Hovered inputs and buttons.
+    pub control_hover: Color32,
+    /// Focus, selection and the primary action; nothing else.
+    pub accent: Color32,
+    /// The accent as a wash behind selected items.
+    pub accent_soft: Color32,
+    /// Text on the accent.
+    pub on_accent: Color32,
+    /// Translucent surfaces floating over views.
+    pub overlay: Color32,
+    /// The hairline around overlays.
+    pub overlay_line: Color32,
+    /// Text on overlays (they sit on dark views in every theme).
+    pub overlay_text: Color32,
+    /// Secondary text on overlays.
+    pub overlay_muted: Color32,
+    /// Success, live.
+    pub success: Color32,
+    /// Warning, refining.
+    pub warning: Color32,
+    /// Error.
+    pub error: Color32,
+    /// Drop shadow colour.
+    pub shadow: Color32,
+}
+
+/// Corner radii.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Radii {
+    /// Controls and panels.
+    pub control: u8,
+    /// Popovers and modals.
+    pub popover: u8,
+}
+
+/// The type scale (five steps) in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TypeScale {
+    /// Section labels, ticks, tags.
+    pub caption: f32,
+    /// Overlays, status bar, secondary rows.
+    pub small: f32,
+    /// Body text and controls.
+    pub body: f32,
+    /// Panel titles.
+    pub title: f32,
+    /// Headings in documents and empty states.
+    pub heading: f32,
+}
+
+/// Sizes on the 4 px grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sizes {
+    /// The grid unit.
+    pub grid: f32,
+    /// Padding inside panels.
+    pub panel_padding: f32,
+    /// Height of dense controls (rows, inputs, buttons).
+    pub control: f32,
+    /// Height of the larger controls (toolbar buttons, primary actions).
+    pub control_large: f32,
+    /// Icon size in controls.
+    pub icon: f32,
+    /// Width of field labels in inspector rows.
+    pub label_width: f32,
+}
+
+/// Motion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    /// Hover and press transitions, in seconds.
+    pub fast: f32,
+    /// Panels, popovers, toasts, in seconds.
+    pub normal: f32,
+}
+
+/// Everything a component needs to draw itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+    /// Which variant.
+    pub kind: ThemeKind,
+    /// Colours.
+    pub palette: Palette,
+    /// Corner radii.
+    pub radii: Radii,
+    /// Type scale.
+    pub text: TypeScale,
+    /// Sizes.
+    pub sizes: Sizes,
+    /// Motion.
+    pub motion: Motion,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// A colour with straight (not premultiplied) alpha in 0..1.
+pub fn with_alpha(c: Color32, alpha: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha * 255.0).round() as u8)
+}
+
+const ACCENT: Color32 = rgb(0xd2462a);
+
+impl Theme {
+    /// The theme of a variant.
+    pub fn new(kind: ThemeKind) -> Theme {
+        let palette = match kind {
+            ThemeKind::GraphiteDark => Palette {
+                bg: rgb(0x141518),
+                panel: rgb(0x1b1d21),
+                raised: rgb(0x22252a),
+                line: rgb(0x2c3036),
+                text: rgb(0xe6e8eb),
+                muted: rgb(0x8b929b),
+                view: rgb(0x0b0c0e),
+                control: rgb(0x2a2e34),
+                control_hover: rgb(0x33383f),
+                accent: ACCENT,
+                accent_soft: with_alpha(ACCENT, 0.16),
+                on_accent: Color32::WHITE,
+                overlay: Color32::from_rgba_unmultiplied(20, 21, 24, 200),
+                overlay_line: with_alpha(Color32::WHITE, 0.08),
+                overlay_text: rgb(0xe9ecf0),
+                overlay_muted: rgb(0x9aa3ad),
+                success: rgb(0x5ec962),
+                warning: rgb(0xe8b931),
+                error: rgb(0xe5484d),
+                shadow: Color32::from_black_alpha(115),
+            },
+            ThemeKind::GraphiteLight => Palette {
+                bg: rgb(0xeef0f3),
+                panel: rgb(0xfbfbfc),
+                raised: rgb(0xeceef1),
+                line: rgb(0xdcdfe4),
+                text: rgb(0x1d2024),
+                muted: rgb(0x646b74),
+                view: rgb(0x101114),
+                control: rgb(0xffffff),
+                control_hover: rgb(0xf2f3f5),
+                accent: ACCENT,
+                accent_soft: with_alpha(ACCENT, 0.12),
+                on_accent: Color32::WHITE,
+                overlay: Color32::from_rgba_unmultiplied(16, 17, 20, 190),
+                overlay_line: with_alpha(Color32::WHITE, 0.10),
+                overlay_text: rgb(0xe9ecf0),
+                overlay_muted: rgb(0x9aa3ad),
+                success: rgb(0x2f9e44),
+                warning: rgb(0xb7791f),
+                error: rgb(0xd12f35),
+                shadow: Color32::from_black_alpha(40),
+            },
+            ThemeKind::HighContrast => Palette {
+                bg: rgb(0x000000),
+                panel: rgb(0x0a0a0b),
+                raised: rgb(0x1c1d20),
+                line: rgb(0x6b717a),
+                text: rgb(0xffffff),
+                muted: rgb(0xc9ced5),
+                view: rgb(0x000000),
+                control: rgb(0x16171a),
+                control_hover: rgb(0x26282c),
+                accent: rgb(0xff6a3d),
+                accent_soft: with_alpha(rgb(0xff6a3d), 0.28),
+                on_accent: Color32::BLACK,
+                overlay: Color32::from_rgba_unmultiplied(0, 0, 0, 230),
+                overlay_line: with_alpha(Color32::WHITE, 0.45),
+                overlay_text: rgb(0xffffff),
+                overlay_muted: rgb(0xc9ced5),
+                success: rgb(0x7ee787),
+                warning: rgb(0xffd33d),
+                error: rgb(0xff7b72),
+                shadow: Color32::from_black_alpha(160),
+            },
+        };
+        Theme {
+            kind,
+            palette,
+            radii: Radii {
+                control: 4,
+                popover: 8,
+            },
+            text: TypeScale {
+                caption: 10.0,
+                small: 11.0,
+                body: 12.0,
+                title: 14.0,
+                heading: 18.0,
+            },
+            sizes: Sizes {
+                grid: 4.0,
+                panel_padding: 6.0,
+                control: 24.0,
+                control_large: 28.0,
+                icon: 16.0,
+                label_width: 64.0,
+            },
+            motion: Motion {
+                fast: 0.12,
+                normal: 0.18,
+            },
+        }
+    }
+
+    /// Whether the chrome is dark.
+    pub fn is_dark(&self) -> bool {
+        self.kind != ThemeKind::GraphiteLight
+    }
+}

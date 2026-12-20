@@ -9,11 +9,26 @@ repository.workspace = true
 [dependencies]
 voxstrata-render.workspace = true
 voxstrata-data.workspace = true
-voxstrata-io.workspace = true
-voxstrata-pipeline.workspace = true
-voxstrata-doc.workspace = true
-voxstrata-compute.workspace = true
 voxstrata-ui.workspace = true
+egui.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+egui_tiles.workspace = true
+egui_plot.workspace = true
+wgpu.workspace = true
+glam.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures.workspace = true
+futures-util.workspace = true
+js-sys.workspace = true
+
+[dev-dependencies]
+egui_kittest = { workspace = true, features = ["eframe"] }
+image.workspace = true
 
 [lints]
 workspace = true

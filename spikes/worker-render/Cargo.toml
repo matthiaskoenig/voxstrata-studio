@@ -1,0 +1,20 @@
+[package]
+name = "worker-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+voxstrata-render = { path = "../../crates/voxstrata-render" }
+voxstrata-data = { path = "../../crates/voxstrata-data" }
+wgpu = "30"
+glam = "0.33"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["OffscreenCanvas", "DedicatedWorkerGlobalScope", "WorkerGlobalScope", "Performance"] }
+
+[workspace]

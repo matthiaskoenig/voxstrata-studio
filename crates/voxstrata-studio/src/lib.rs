@@ -1,1 +1,21 @@
-//! Voxstrata Studio: the viewer and model builder for voxel, mesh, slide and imaging data across scales
+//! Voxstrata Studio: the viewer and model builder for voxel, mesh, slide and imaging data across
+//! scales.
+//!
+//! M0 builds the main window in the Graphite look around live volume views: the shell, docking,
+//! panels, inspector, timeline and command palette, on `voxstrata-render` and `voxstrata-ui`.
+
+mod app;
+mod dataset;
+mod loader;
+mod views;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+pub use app::StudioApp;
+#[cfg(not(target_arch = "wasm32"))]
+pub use app::native_options;
+pub use dataset::{Dataset, FieldOpener};
+#[cfg(target_arch = "wasm32")]
+pub use loader::IN_FLIGHT;
+#[cfg(target_arch = "wasm32")]
+pub use web::bench_bricks;

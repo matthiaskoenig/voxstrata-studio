@@ -2,3 +2,7 @@
 target/
 .claude/
 *.png.new
+
+# spikes: lockfiles and wasm-bindgen output are made again
+spikes/*/Cargo.lock
+spikes/worker-render/web/worker_spike*

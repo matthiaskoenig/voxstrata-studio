@@ -1,0 +1,161 @@
+//! Toasts: short notices stacked at the bottom right that fade out.
+
+use egui::{Align2, Context, CornerRadius, FontId, Frame, Id, Margin, Order, Shadow, Stroke};
+
+use crate::{icons, theme};
+
+/// The kind of a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    /// Information.
+    Info,
+    /// Something finished well.
+    Success,
+    /// Something needs attention.
+    Warning,
+    /// Something failed.
+    Error,
+}
+
+#[derive(Debug, Clone)]
+struct Toast {
+    kind: ToastKind,
+    text: String,
+    /// Seconds since the context started when it was shown.
+    shown: f64,
+    seconds: f64,
+}
+
+/// The toasts of a window.
+#[derive(Debug, Clone, Default)]
+pub struct Toasts {
+    toasts: Vec<Toast>,
+}
+
+impl Toasts {
+    /// The most toasts shown at once: older ones give way to newer ones.
+    pub const MAX: usize = 4;
+
+    /// Show `text` for `seconds`; a toast already showing the same text is shown again from
+    /// now instead of twice.
+    pub fn add(&mut self, ctx: &Context, kind: ToastKind, text: impl Into<String>, seconds: f64) {
+        let now = ctx.input(|i| i.time);
+        let text = text.into();
+        self.toasts.retain(|t| !(t.kind == kind && t.text == text));
+        self.toasts.push(Toast {
+            kind,
+            text,
+            shown: now,
+            seconds,
+        });
+        let excess = self.toasts.len().saturating_sub(Self::MAX);
+        self.toasts.drain(..excess);
+        ctx.request_repaint();
+    }
+
+    /// The number of toasts showing.
+    pub fn len(&self) -> usize {
+        self.toasts.len()
+    }
+
+    /// Whether none are showing.
+    pub fn is_empty(&self) -> bool {
+        self.toasts.is_empty()
+    }
+
+    /// Draw them; drop the expired ones.
+    pub fn show(&mut self, ctx: &Context) {
+        let t = theme(ctx);
+        let p = t.palette;
+        let now = ctx.input(|i| i.time);
+        let fade = f64::from(t.motion.normal);
+        self.toasts
+            .retain(|toast| now < toast.shown + toast.seconds + fade);
+        if self.toasts.is_empty() {
+            return;
+        }
+        egui::Area::new(Id::unique("voxstrata-ui-toasts"))
+            .order(Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for toast in &self.toasts {
+                    let age = now - toast.shown;
+                    let alpha = (age / fade)
+                        .min((toast.shown + toast.seconds + fade - now) / fade)
+                        .clamp(0.0, 1.0) as f32;
+                    let (icon, color) = match toast.kind {
+                        ToastKind::Info => (icons::INFO, p.muted),
+                        ToastKind::Success => (icons::CHECK_CIRCLE, p.success),
+                        ToastKind::Warning => (icons::WARNING, p.warning),
+                        ToastKind::Error => (icons::X_CIRCLE, p.error),
+                    };
+                    ui.set_opacity(alpha);
+                    Frame::new()
+                        .fill(p.raised)
+                        .stroke(Stroke::new(1.0, p.line))
+                        .corner_radius(CornerRadius::same(t.radii.popover))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .shadow(Shadow {
+                            offset: [0, 6],
+                            blur: 20,
+                            spread: 0,
+                            color: p.shadow,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_max_width(320.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(icon)
+                                        .font(FontId::proportional(16.0))
+                                        .color(color),
+                                );
+                                ui.label(egui::RichText::new(&toast.text).color(p.text));
+                            });
+                        });
+                }
+            });
+        // repaint every frame only while one fades; otherwise when the next one starts fading
+        let next_change = self
+            .toasts
+            .iter()
+            .map(|toast| {
+                let age = now - toast.shown;
+                if age < fade || age > toast.seconds {
+                    0.0
+                } else {
+                    toast.seconds - age
+                }
+            })
+            .fold(f64::INFINITY, f64::min);
+        if next_change <= 0.0 {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(next_change));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toasts_merge_repeats_and_keep_at_most_four() {
+        let ctx = Context::default();
+        let mut toasts = Toasts::default();
+        for _ in 0..3 {
+            toasts.add(&ctx, ToastKind::Error, "the same", 5.0);
+        }
+        assert_eq!(toasts.len(), 1, "a repeat shows once");
+        for k in 0..10 {
+            toasts.add(&ctx, ToastKind::Error, format!("message {k}"), 5.0);
+        }
+        assert_eq!(toasts.len(), Toasts::MAX);
+        assert_eq!(
+            toasts.toasts.last().map(|t| t.text.as_str()),
+            Some("message 9")
+        );
+    }
+}

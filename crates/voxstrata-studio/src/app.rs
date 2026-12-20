@@ -1,0 +1,1331 @@
+//! The main window: title bar, data panel, docked views, inspector, timeline and status bar.
+
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
+use std::sync::{Arc, mpsc};
+
+use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
+use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
+use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::{
+    BoxLayer, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, View, VolumeId, VolumeLayer,
+    VolumeMode,
+};
+use voxstrata_ui::widgets::{
+    Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, TimelineAction,
+    ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay, pill,
+    primary_button, scale_bar, section, segmented, switch,
+};
+use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, weight};
+
+use crate::dataset::Dataset;
+use crate::loader::Loader;
+use crate::views::{ViewKind, ViewState, allocate, full_uv, pixels};
+
+const VOLUME_LAYER: u64 = 1;
+const BOUNDS_LAYER: u64 = 2;
+/// Output times per second at 1x playback.
+const TIMES_PER_SECOND: f64 = 4.0;
+/// Frames kept for the performance plot.
+const STATS: usize = 300;
+
+/// A pane of the docking area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    /// A view (index into the views).
+    View(usize),
+    /// Frame times.
+    Performance,
+}
+
+/// A field opened for the window, or why it could not be.
+type Opened = Result<Dataset, String>;
+
+/// The window's state apart from its docking tree.
+struct Studio {
+    dataset: Dataset,
+    /// The field asked for and not open yet.
+    opening: Option<String>,
+    /// Fields opened for the window (switching field).
+    opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
+    gpu: Gpu,
+    renderer: Renderer,
+    egui_renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
+    adapter: String,
+    volume: VolumeId,
+    grid: VolumeGrid,
+    loader: Loader,
+    times: Vec<f64>,
+    layer: VolumeLayer,
+    volume_visible: bool,
+    bounds_visible: bool,
+    views: Vec<ViewState>,
+    time: usize,
+    playing: bool,
+    speed: f32,
+    play_clock: f64,
+    left_tab: usize,
+    show_left: bool,
+    show_right: bool,
+    /// 0: half resolution while the camera moves, 1: always full.
+    motion_quality: usize,
+    palette: CommandPalette,
+    toasts: Toasts,
+    theme_kind: ThemeKind,
+    /// Bricks that could not be read, with the time they failed: asked for again only
+    /// [`RETRY_AFTER`] seconds later, so a failing store is not read in a loop.
+    failed: HashMap<BrickKey, f64>,
+    /// When a failure was last told (one message per [`RETRY_AFTER`], not one per brick).
+    failure_told: Option<f64>,
+    /// Per frame: seconds since start, frame interval (ms), bricks uploaded.
+    stats: VecDeque<(f64, f32, u32)>,
+    uploads: u32,
+    requests: usize,
+    /// The views' background (the theme's).
+    view_bg: Color32,
+    /// Whether the last frame asked for the next.
+    busy: bool,
+}
+
+/// Voxstrata Studio's main window.
+pub struct StudioApp {
+    tree: Tree<Pane>,
+    s: Studio,
+    /// Save a picture of the window once it settled, then close (native).
+    #[cfg(not(target_arch = "wasm32"))]
+    screenshot: Option<(std::path::PathBuf, std::time::Instant, bool)>,
+}
+
+/// The native window options: the device eframe creates is the one the renderer needs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn native_options() -> eframe::NativeOptions {
+    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        setup.device_descriptor = Arc::new(Gpu::device_descriptor);
+        setup.power_preference = wgpu::PowerPreference::HighPerformance;
+    }
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Voxstrata Studio")
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([960.0, 600.0]),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options,
+        ..Default::default()
+    }
+}
+
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(2).clamp(2, 12))
+}
+
+impl StudioApp {
+    /// The window for `dataset`, on the device eframe created.
+    pub fn new(cc: &eframe::CreationContext<'_>, dataset: Dataset) -> Result<StudioApp, String> {
+        let render_state = cc
+            .wgpu_render_state
+            .as_ref()
+            .ok_or("Voxstrata Studio needs the wgpu renderer")?;
+        voxstrata_ui::install(&cc.egui_ctx, ThemeKind::GraphiteDark);
+        let info = render_state.adapter.get_info();
+        let gpu = Gpu::from_device(
+            &info,
+            render_state.device.clone(),
+            render_state.queue.clone(),
+        );
+        let renderer = Renderer::new(&gpu);
+        let adapter = adapter_label(&info.name, info.backend);
+        let mut s = Studio {
+            grid: dataset.source.grid(),
+            loader: Loader::new(dataset.source.clone(), workers()),
+            times: Vec::new(),
+            layer: VolumeLayer {
+                volume: 0,
+                time: 0,
+                range: [0.0, 1.0],
+                colormap: Colormap::Viridis,
+                density: 0.02,
+                opacity: [0.04, 0.9],
+                mode: VolumeMode::Composite,
+                step: 0.5,
+            },
+            opening: None,
+            opened: mpsc::channel(),
+            dataset,
+            gpu,
+            renderer,
+            egui_renderer: render_state.renderer.clone(),
+            adapter,
+            volume: 0,
+            volume_visible: true,
+            bounds_visible: true,
+            views: Vec::new(),
+            time: 0,
+            playing: false,
+            speed: 1.0,
+            play_clock: 0.0,
+            left_tab: 0,
+            show_left: true,
+            show_right: true,
+            motion_quality: 0,
+            palette: CommandPalette::default(),
+            toasts: Toasts::default(),
+            theme_kind: ThemeKind::GraphiteDark,
+            failed: HashMap::new(),
+            failure_told: None,
+            stats: VecDeque::new(),
+            uploads: 0,
+            requests: 0,
+            view_bg: Color32::BLACK,
+            busy: false,
+        };
+        s.show_source();
+        let (lo, hi) = s.grid.bounds();
+        s.views = [ViewKind::Orbit, ViewKind::Top, ViewKind::Front]
+            .into_iter()
+            .enumerate()
+            .map(|(i, kind)| ViewState::new(i as u64 + 1, kind, lo, hi))
+            .collect();
+        Ok(StudioApp {
+            tree: layout(),
+            s,
+            #[cfg(not(target_arch = "wasm32"))]
+            screenshot: None,
+        })
+    }
+
+    /// The window for the result store at `path` (field `field`, or its first).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open(
+        cc: &eframe::CreationContext<'_>,
+        path: &std::path::Path,
+        field: Option<&str>,
+    ) -> Result<StudioApp, String> {
+        StudioApp::new(cc, Dataset::open(path, field)?)
+    }
+
+    /// Save a picture of the window to `path` once every brick arrived, report the time that
+    /// took, and close.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn screenshot_when_settled(mut self, path: std::path::PathBuf) -> StudioApp {
+        self.screenshot = Some((path, std::time::Instant::now(), false));
+        self
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_screenshot(&mut self, ctx: &egui::Context) {
+        let settled = self.settled();
+        let Some((path, started, requested)) = &mut self.screenshot else {
+            return;
+        };
+        if *requested {
+            return;
+        }
+        if !settled {
+            ctx.request_repaint();
+            return;
+        }
+        *requested = true;
+        let (path, seconds) = (path.clone(), started.elapsed().as_secs_f64());
+        let window = ctx.clone();
+        ctx.request_screenshot(move |shot| {
+            let [w, h] = shot.resolution();
+            let bytes: Vec<u8> = shot.pixels().iter().flat_map(|c| c.to_array()).collect();
+            match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|i| i.save(&path)) {
+                Some(Ok(())) => println!("settled in {seconds:.2} s; saved {}", path.display()),
+                _ => eprintln!("the picture could not be saved to {}", path.display()),
+            }
+            window.send_viewport_cmd(egui::ViewportCommand::Close);
+            window.request_repaint();
+        });
+        ctx.request_repaint();
+    }
+
+    /// Whether every brick the views asked for has arrived and nothing moves (for tests and
+    /// screenshots).
+    pub fn settled(&self) -> bool {
+        self.s.requests == 0
+            && self.s.opening.is_none()
+            && self.s.loader.pending() == 0
+            && self.s.renderer.settled()
+            && !self.s.playing
+            && !self.s.views.iter().any(ViewState::spinning)
+    }
+
+    /// What keeps the window from settling, for a test that waited too long.
+    pub fn unsettled(&self) -> String {
+        format!(
+            "requests {}, opening {:?}, loader pending {}, renderer settled {} ({}), atlas {}/{}, \
+             playing {}, spinning {}, adapter {}",
+            self.s.requests,
+            self.s.opening,
+            self.s.loader.pending(),
+            self.s.renderer.settled(),
+            self.s.renderer.settle_report(),
+            self.s.renderer.atlas_used(),
+            self.s.renderer.atlas_slots(),
+            self.s.playing,
+            self.s.views.iter().any(ViewState::spinning),
+            self.s.adapter,
+        )
+    }
+
+    /// The field shown.
+    pub fn field(&self) -> &str {
+        &self.s.dataset.field
+    }
+
+    /// Forget the frame times so far (their number depends on how fast bricks arrived: pictures
+    /// compared across runs start without them).
+    pub fn clear_frame_times(&mut self) {
+        self.s.stats.clear();
+    }
+
+    /// The time shown (index).
+    pub fn time(&self) -> usize {
+        self.s.time
+    }
+
+    /// Show time `index` (clamped to the last).
+    pub fn with_time(mut self, index: usize) -> StudioApp {
+        self.s.time = index.min(self.s.times.len().saturating_sub(1));
+        self
+    }
+
+    /// The volume layer shown.
+    pub fn layer(&self) -> &VolumeLayer {
+        &self.s.layer
+    }
+}
+
+/// Views on top (the 3D view twice as wide as the axis views), performance below.
+fn layout() -> Tree<Pane> {
+    let mut tiles = Tiles::default();
+    let orbit = tiles.insert_pane(Pane::View(0));
+    let top = tiles.insert_pane(Pane::View(1));
+    let front = tiles.insert_pane(Pane::View(2));
+    let axes = tiles.insert_vertical_tile(vec![top, front]);
+    let views = tiles.insert_horizontal_tile(vec![orbit, axes]);
+    let performance = tiles.insert_pane(Pane::Performance);
+    let root = tiles.insert_vertical_tile(vec![views, performance]);
+    set_shares(&mut tiles, views, &[(orbit, 2.0), (axes, 1.0)]);
+    set_shares(&mut tiles, root, &[(views, 4.0), (performance, 1.0)]);
+    Tree::new(egui::Id::unique("studio-tiles"), root, tiles)
+}
+
+fn set_shares(tiles: &mut Tiles<Pane>, container: TileId, shares: &[(TileId, f32)]) {
+    if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Linear(linear))) =
+        tiles.get_mut(container)
+    {
+        for &(id, share) in shares {
+            linear.shares.set_share(id, share);
+        }
+    }
+}
+
+fn color(c: [f32; 3]) -> Color32 {
+    let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    Color32::from_rgb(r, g, b)
+}
+
+fn linear(c: Color32) -> [f32; 4] {
+    egui::Rgba::from(c).to_array()
+}
+
+/// Consecutive indices as ranges.
+fn ranges(mut indices: Vec<usize>) -> Vec<Range<usize>> {
+    indices.sort_unstable();
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for i in indices {
+        match out.last_mut() {
+            Some(r) if r.end == i => r.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
+    }
+    out
+}
+
+/// A length near `target` of the form 1, 2 or 5 times a power of ten.
+fn nice_length(target: f32) -> f32 {
+    let base = 10f32.powf(target.log10().floor());
+    [5.0, 2.0, 1.0]
+        .into_iter()
+        .map(|m| m * base)
+        .find(|&l| l <= target)
+        .unwrap_or(base)
+}
+
+/// A length in micrometres in its natural unit.
+fn format_length(um: f32) -> String {
+    if um >= 1000.0 {
+        format!("{} mm", um / 1000.0)
+    } else {
+        format!("{um} \u{00b5}m")
+    }
+}
+
+impl Studio {
+    /// Register the dataset's source with the renderer and reset what depends on it.
+    fn show_source(&mut self) {
+        let source = self.dataset.source.clone();
+        self.volume += 1;
+        self.grid = source.grid();
+        self.renderer.add_volume(&self.gpu, self.volume, self.grid);
+        self.loader = Loader::new(source.clone(), workers());
+        self.times = source.time_values();
+        self.time = self.time.min(self.times.len().saturating_sub(1));
+        self.layer.volume = self.volume;
+        self.layer.range = source.value_range();
+        // about the same look at any size: an optical depth of a few across the grid
+        let edge = self.grid.dims.into_iter().max().unwrap_or(1) as f32;
+        self.layer.density = (8.0 / edge).clamp(0.002, 0.2);
+    }
+
+    /// Ask for field `name` of the store; [`Studio::receive`] shows it once open.
+    fn switch_field(&mut self, name: &str) {
+        if name == self.dataset.field {
+            return;
+        }
+        if let Some(opener) = &self.dataset.opener {
+            self.opening = Some(name.to_owned());
+            opener(name.to_owned(), self.opened.0.clone());
+        }
+    }
+
+    fn label(&self) -> String {
+        let units = self.dataset.source.units();
+        if units.is_empty() {
+            self.dataset.field.clone()
+        } else {
+            format!("{} [{units}]", self.dataset.field)
+        }
+    }
+
+    fn sample(&self) -> impl Fn(f32) -> Color32 + use<> {
+        let map = self.layer.colormap;
+        move |t| color(map.sample(t))
+    }
+
+    fn scene(&self, view: &ViewState) -> RenderScene {
+        let (lo, hi) = self.grid.bounds();
+        let moving = view.moving || view.spinning();
+        RenderScene {
+            views: vec![View {
+                id: view.id,
+                camera: view.camera(),
+                background: linear(self.view_bg),
+                layers: vec![VOLUME_LAYER, BOUNDS_LAYER],
+                volume_scale: if moving && self.motion_quality == 0 {
+                    0.5
+                } else {
+                    1.0
+                },
+            }],
+            layers: vec![
+                Layer {
+                    id: VOLUME_LAYER,
+                    visible: self.volume_visible,
+                    kind: LayerKind::Volume(VolumeLayer {
+                        time: self.time as u32,
+                        ..self.layer
+                    }),
+                },
+                Layer {
+                    id: BOUNDS_LAYER,
+                    visible: self.bounds_visible,
+                    kind: LayerKind::Box(BoxLayer {
+                        min: lo,
+                        max: hi,
+                        color: linear(Color32::from_rgb(0x5a, 0x61, 0x6a)),
+                    }),
+                },
+            ],
+        }
+    }
+
+    /// Upload the bricks that arrived; report the ones that failed once each.
+    fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(opened) = self.opened.1.try_recv() {
+            self.opening = None;
+            match opened {
+                Ok(dataset) => {
+                    self.dataset = dataset;
+                    self.show_source();
+                }
+                Err(e) => self.toasts.add(ctx, ToastKind::Error, e, 6.0),
+            }
+        }
+        if self.opening.is_some() {
+            // the browser opens a field over the network: look again soon
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        self.uploads = 0;
+        let now = ctx.input(|i| i.time);
+        for (key, result) in self.loader.poll() {
+            match result {
+                Ok(texels) => {
+                    self.renderer
+                        .upload_brick(&self.gpu, self.volume, key, &texels);
+                    self.uploads += 1;
+                }
+                Err(e) => {
+                    self.failed.insert(key, now);
+                    if self.failure_told.is_none_or(|t| now - t >= RETRY_AFTER) {
+                        self.failure_told = Some(now);
+                        self.toasts.add(
+                            ctx,
+                            ToastKind::Error,
+                            format!(
+                                "Bricks could not be read (tried again in {RETRY_AFTER:.0} s): {e}"
+                            ),
+                            8.0,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ask for the bricks the views need, coarse first, the newest list replacing the last;
+    /// bricks that failed less than [`RETRY_AFTER`] seconds ago wait.
+    fn request(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        self.failed.retain(|_, t| now - *t < RETRY_AFTER);
+        if let Some(first) = self.failed.values().copied().reduce(f64::min) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                (first + RETRY_AFTER - now).max(0.0),
+            ));
+        }
+        let mut keys: Vec<BrickKey> = Vec::new();
+        for i in 0..self.views.len() {
+            let view = &self.views[i];
+            if !view.rect.is_positive() {
+                continue;
+            }
+            let size = view.texture.map_or((1, 1), |(_, size)| size);
+            let scene = self.scene(view);
+            let id = view.id;
+            for (volume, key) in self.renderer.volume_requests(&self.gpu, &scene, id, size) {
+                if volume == self.volume && !keys.contains(&key) && !self.failed.contains_key(&key)
+                {
+                    keys.push(key);
+                }
+            }
+        }
+        keys.sort_by_key(|k| std::cmp::Reverse(k.level));
+        self.requests = keys.len();
+        self.loader.request(keys);
+    }
+
+    fn play(&mut self, ctx: &egui::Context) {
+        if !self.playing || self.times.len() < 2 {
+            self.play_clock = 0.0;
+            return;
+        }
+        self.play_clock += f64::from(ctx.input(|i| i.stable_dt).min(0.1));
+        let period = 1.0 / (TIMES_PER_SECOND * f64::from(self.speed));
+        while self.play_clock >= period {
+            self.play_clock -= period;
+            self.time = (self.time + 1) % self.times.len();
+        }
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        let mut out = vec![
+            Command::new("view.reset", "View", "Reset cameras").shortcut("Home"),
+            Command::new("play.toggle", "Time", "Play or pause").shortcut("Space"),
+            Command::new("time.first", "Time", "First time"),
+            Command::new("time.last", "Time", "Last time"),
+            Command::new("mode.composite", "Rendering", "Volume rendering"),
+            Command::new(
+                "mode.mip",
+                "Rendering",
+                "Maximum intensity projection (MIP)",
+            ),
+            Command::new("panel.left", "Window", "Show or hide the data panel").shortcut("Ctrl B"),
+            Command::new("panel.right", "Window", "Show or hide the inspector").shortcut("Ctrl I"),
+        ];
+        for map in Colormap::ALL {
+            out.push(Command::new(
+                &format!("colormap.{}", map.label()),
+                "Rendering",
+                &format!("Colour map {}", map.label()),
+            ));
+        }
+        for kind in ThemeKind::ALL {
+            out.push(Command::new(
+                &format!("theme.{kind:?}"),
+                "Window",
+                &format!("Theme {}", kind.label()),
+            ));
+        }
+        if self.dataset.opener.is_some() {
+            for f in &self.dataset.fields {
+                out.push(Command::new(
+                    &format!("field.{}", f.name),
+                    "Data",
+                    &format!("Show field {}", f.name),
+                ));
+            }
+        }
+        out
+    }
+
+    fn run(&mut self, ctx: &egui::Context, id: &str) {
+        match id {
+            "view.reset" => self.views.iter_mut().for_each(ViewState::reset),
+            "play.toggle" => self.playing = !self.playing,
+            "time.first" => self.time = 0,
+            "time.last" => self.time = self.times.len().saturating_sub(1),
+            "mode.composite" => self.layer.mode = VolumeMode::Composite,
+            "mode.mip" => self.layer.mode = VolumeMode::Mip,
+            "panel.left" => self.show_left = !self.show_left,
+            "panel.right" => self.show_right = !self.show_right,
+            _ => {
+                if let Some(name) = id.strip_prefix("colormap.") {
+                    if let Some(map) = Colormap::ALL.into_iter().find(|m| m.label() == name) {
+                        self.layer.colormap = map;
+                    }
+                } else if let Some(name) = id.strip_prefix("theme.") {
+                    if let Some(kind) = ThemeKind::ALL
+                        .into_iter()
+                        .find(|k| format!("{k:?}") == name)
+                    {
+                        self.theme_kind = kind;
+                        set_theme(ctx, kind);
+                    }
+                } else if let Some(name) = id.strip_prefix("field.") {
+                    self.switch_field(name);
+                }
+            }
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let pressed = |key, modifiers| {
+            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
+        };
+        if pressed(Key::B, Modifiers::COMMAND) {
+            self.run(ctx, "panel.left");
+        }
+        if pressed(Key::I, Modifiers::COMMAND) {
+            self.run(ctx, "panel.right");
+        }
+        if pressed(Key::Home, Modifiers::NONE) {
+            self.run(ctx, "view.reset");
+        }
+    }
+
+    // --- chrome -----------------------------------------------------------------------------
+
+    fn title_bar(&mut self, ui: &mut Ui) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(text("voxstrata", weight::SEMIBOLD).size(t.text.title));
+            ui.label(RichText::new("studio").color(p.muted).size(t.text.title));
+            ui.add_space(8.0);
+            ui.label(RichText::new("/").color(p.line));
+            ui.label(text(self.dataset.name.as_str(), weight::MEDIUM));
+            pill(ui, &self.dataset.contract, p.muted, false);
+            // the search field opens the command palette
+            let available = ui.available_width();
+            let search_width = 320.0f32.min(available - 260.0).max(120.0);
+            ui.add_space(((available - search_width) / 2.0 - 140.0).max(8.0));
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(search_width, 26.0), egui::Sense::click());
+            let response = response.on_hover_text("Search commands");
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Search commands")
+            });
+            let fill = if response.hovered() {
+                p.control_hover
+            } else {
+                p.control
+            };
+            ui.painter().rect(
+                rect,
+                t.radii.control,
+                fill,
+                Stroke::new(1.0, p.line),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                rect.left_center() + vec2(10.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{}   Search commands", icons::MAGNIFYING_GLASS),
+                egui::FontId::proportional(t.text.body),
+                p.muted,
+            );
+            let mut k = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        rect.right_top() - vec2(54.0, 0.0),
+                        rect.max,
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            kbd(&mut k, "Ctrl K");
+            if response.clicked() {
+                self.palette.open = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let gear = icon_button(ui, icons::GEAR_SIX, "Settings", None);
+                egui::Popup::menu(&gear).show(|ui| {
+                    ui.set_min_width(260.0);
+                    section(ui, "Theme");
+                    let mut index = ThemeKind::ALL
+                        .iter()
+                        .position(|k| *k == self.theme_kind)
+                        .unwrap_or(0);
+                    let labels: Vec<&str> = ThemeKind::ALL.iter().map(|k| k.label()).collect();
+                    if segmented(ui, &mut index, &labels, None).changed() {
+                        self.theme_kind = ThemeKind::ALL[index];
+                        set_theme(ui.ctx(), self.theme_kind);
+                    }
+                });
+                ui.add_enabled_ui(false, |ui| {
+                    primary_button(ui, &format!("{}  Run study", icons::PLAY))
+                        .on_disabled_hover_text(
+                            "Studies run with remote compute, which comes in M4",
+                        );
+                });
+            });
+        });
+    }
+
+    fn status_bar(&self, ui: &mut Ui, cpu_ms: Option<f32>) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        let mono = |s: String| {
+            RichText::new(s)
+                .monospace()
+                .size(t.text.small)
+                .color(p.muted)
+        };
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let fetching = self.loader.pending();
+            let (dot, state) = if let Some(field) = &self.opening {
+                (p.warning, format!("opening {field}"))
+            } else if fetching > 0 {
+                (p.warning, format!("fetching {fetching} bricks"))
+            } else {
+                (p.success, "ready".to_owned())
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.0, dot);
+                ui.label(mono(state));
+            });
+            ui.label(mono(format!(
+                "atlas {} / {} bricks",
+                self.renderer.atlas_used(),
+                self.renderer.atlas_slots()
+            )));
+            let g = &self.grid;
+            ui.label(mono(format!(
+                "{} \u{00d7} {} \u{00d7} {} \u{00b7} {} levels \u{00b7} {} \u{00b5}m",
+                g.dims[0],
+                g.dims[1],
+                g.dims[2],
+                g.levels,
+                format_value(g.voxel_size)
+            )));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(mono(self.adapter.clone()));
+                if let Some(ms) = cpu_ms {
+                    ui.label(mono(format!("{ms:.1} ms cpu")));
+                }
+            });
+        });
+    }
+
+    fn timeline(&mut self, ui: &mut Ui) {
+        let mut resident = Vec::new();
+        let mut coarse = Vec::new();
+        for (time, finest) in self.renderer.resident_times(self.volume) {
+            if finest == 0 {
+                resident.push(time as usize);
+            } else {
+                coarse.push(time as usize);
+            }
+        }
+        let (resident, coarse) = (ranges(resident), ranges(coarse));
+        let unit = self.dataset.source.time_unit();
+        let (_, action) = Timeline {
+            times: &self.times,
+            current: &mut self.time,
+            playing: &mut self.playing,
+            speed: &mut self.speed,
+            resident: &resident,
+            coarse: &coarse,
+            unit: &unit,
+        }
+        .show(ui);
+        if action == TimelineAction::PlayToggled {
+            self.play_clock = 0.0;
+        }
+    }
+
+    fn data_panel(&mut self, ui: &mut Ui) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        segmented(ui, &mut self.left_tab, &["Data", "Pipeline", "Model"], None);
+        ui.add_space(8.0);
+        match self.left_tab {
+            0 => {
+                section(ui, "Sources");
+                ListRow::new(&self.dataset.name)
+                    .icon(icons::DATABASE)
+                    .mono_tag(&self.dataset.contract)
+                    .show(ui);
+                let mid = color(self.layer.colormap.sample(0.6));
+                let fields = self.dataset.fields.clone();
+                for f in &fields {
+                    let shown = f.name == self.dataset.field;
+                    let mut row = ListRow::new(&f.name)
+                        .indent(1)
+                        .tag(&f.units)
+                        .state(if shown {
+                            RowState::Selected
+                        } else {
+                            RowState::Normal
+                        });
+                    row = row.dot(if shown { mid } else { p.muted });
+                    if row.show(ui).clicked() {
+                        self.switch_field(&f.name);
+                    }
+                }
+                ui.add_space(8.0);
+                section(ui, "Layers");
+                let volume_label = format!("{} \u{00b7} volume", self.dataset.field);
+                let row = ListRow::new(&volume_label)
+                    .icon(if self.volume_visible {
+                        icons::EYE
+                    } else {
+                        icons::EYE_SLASH
+                    })
+                    .state(if self.volume_visible {
+                        RowState::Active
+                    } else {
+                        RowState::Off
+                    })
+                    .show(ui)
+                    .on_hover_text("Click to show or hide");
+                if row.clicked() {
+                    self.volume_visible = !self.volume_visible;
+                }
+                let row = ListRow::new("bounds \u{00b7} box")
+                    .icon(if self.bounds_visible {
+                        icons::EYE
+                    } else {
+                        icons::EYE_SLASH
+                    })
+                    .state(if self.bounds_visible {
+                        RowState::Normal
+                    } else {
+                        RowState::Off
+                    })
+                    .show(ui)
+                    .on_hover_text("Click to show or hide");
+                if row.clicked() {
+                    self.bounds_visible = !self.bounds_visible;
+                }
+                ui.add_space(8.0);
+                section(ui, "Remote");
+                ui.label(
+                    RichText::new("No hosts. SSH and Slurm hosts come with remote compute.")
+                        .color(p.muted)
+                        .size(t.text.small),
+                );
+            }
+            1 => empty_state(
+                ui,
+                icons::FLOW_ARROW,
+                "Pipelines",
+                "Derived fields and filters come with the pipeline milestone.",
+            ),
+            _ => empty_state(
+                ui,
+                icons::CUBE_TRANSPARENT,
+                "Model",
+                "The model builder follows FEM parity.",
+            ),
+        }
+    }
+
+    fn inspector(&mut self, ui: &mut Ui) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        ui.horizontal(|ui| {
+            ui.label(text(self.dataset.field.as_str(), weight::SEMIBOLD).size(t.text.title));
+            ui.label(RichText::new("volume").color(p.muted).size(t.text.title));
+        });
+        ui.add_space(6.0);
+        let mut mode = match self.layer.mode {
+            VolumeMode::Composite => 0,
+            VolumeMode::Mip => 1,
+        };
+        if segmented(ui, &mut mode, &["Volume", "MIP"], None).changed() {
+            self.layer.mode = [VolumeMode::Composite, VolumeMode::Mip][mode];
+        }
+        ui.add_space(8.0);
+        section(ui, "Colour");
+        field(ui, "Map", |ui| {
+            egui::ComboBox::from_id_salt("colormap")
+                .selected_text(self.layer.colormap.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for map in Colormap::ALL {
+                        ui.selectable_value(&mut self.layer.colormap, map, map.label());
+                    }
+                })
+                .response
+                .widget_info(|| {
+                    let mut info =
+                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Colour map");
+                    info.current_text_value = Some(self.layer.colormap.label().to_owned());
+                    info
+                });
+        });
+        let sample = self.sample();
+        field(ui, "", |ui| {
+            voxstrata_ui::widgets::colormap_bar(ui, 10.0, &sample)
+        });
+        let units = self.dataset.source.units();
+        let source_range = self.dataset.source.value_range();
+        let span = (source_range[1] - source_range[0]).abs().max(1e-6);
+        field(ui, "Range", |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let w = ((ui.available_width() - 40.0) / 2.0).max(40.0);
+            for (k, end) in self.layer.range.iter_mut().enumerate() {
+                ui.add_sized(
+                    [w, t.sizes.control],
+                    egui::DragValue::new(end)
+                        .speed(span / 400.0)
+                        .custom_formatter(|v, _| format_value(v as f32)),
+                )
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::SpinButton,
+                        true,
+                        if k == 0 { "Range from" } else { "Range to" },
+                    )
+                });
+            }
+            if icon_button(
+                ui,
+                icons::ARROW_COUNTER_CLOCKWISE,
+                "Full range of the data",
+                None,
+            )
+            .clicked()
+            {
+                self.layer.range = source_range;
+            }
+        });
+        if !units.is_empty() {
+            field(ui, "", |ui| {
+                ui.label(RichText::new(&units).color(p.muted).size(t.text.small))
+            });
+        }
+        ui.add_space(8.0);
+        section(ui, "Opacity");
+        field(ui, "From", |ui| {
+            ValueSlider::new("Opacity from", &mut self.layer.opacity[0], 0.0..=0.99)
+                .decimals(2)
+                .show(ui)
+        });
+        self.layer.opacity[1] = self.layer.opacity[1].max(self.layer.opacity[0] + 0.01);
+        field(ui, "Full at", |ui| {
+            ValueSlider::new("Opacity full at", &mut self.layer.opacity[1], 0.01..=1.0)
+                .decimals(2)
+                .show(ui)
+        });
+        self.layer.opacity[0] = self.layer.opacity[0].min(self.layer.opacity[1] - 0.01);
+        field(ui, "Density", |ui| {
+            ValueSlider::new("Density", &mut self.layer.density, 0.001..=1.0)
+                .logarithmic(true)
+                .decimals(3)
+                .show(ui)
+        });
+        ui.add_space(8.0);
+        section(ui, "Quality");
+        field(ui, "Step", |ui| {
+            ValueSlider::new("Step", &mut self.layer.step, 0.25..=2.0)
+                .unit("vx")
+                .decimals(2)
+                .show(ui)
+        });
+        field(ui, "Moving", |ui| {
+            segmented(ui, &mut self.motion_quality, &["Half", "Full"], None)
+        })
+        .on_hover_text("The resolution while the camera moves");
+        ui.add_space(8.0);
+        section(ui, "Display");
+        field(ui, "Bounds", |ui| {
+            switch(ui, &mut self.bounds_visible, "Show bounds")
+        });
+        field(ui, "Volume", |ui| {
+            switch(ui, &mut self.volume_visible, "Show volume")
+        });
+    }
+
+    // --- views ------------------------------------------------------------------------------
+
+    fn view_ui(&mut self, ui: &mut Ui, index: usize) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        let (rect, response) = allocate(ui);
+        let size = pixels(ui, rect);
+        {
+            let view = &mut self.views[index];
+            if view.needs_fit() && rect.is_positive() {
+                view.fit(rect.aspect_ratio());
+            }
+            view.rect = rect;
+            view.interact(ui, &response);
+        }
+        let scene = self.scene(&self.views[index]);
+        let rendered = self
+            .renderer
+            .render_view(&self.gpu, &scene, self.views[index].id, size);
+        let view = &mut self.views[index];
+        // the target's texture changes only with its size
+        let texture = match view.texture {
+            Some((id, registered)) => {
+                if registered != size {
+                    self.egui_renderer
+                        .write()
+                        .update_egui_texture_from_wgpu_texture(
+                            &self.gpu.device,
+                            &rendered.texture,
+                            wgpu::FilterMode::Linear,
+                            id,
+                        );
+                }
+                id
+            }
+            None => self.egui_renderer.write().register_native_texture(
+                &self.gpu.device,
+                &rendered.texture,
+                wgpu::FilterMode::Linear,
+            ),
+        };
+        view.texture = Some((texture, size));
+        egui::Image::new((texture, rect.size()))
+            .uv(full_uv())
+            .corner_radius(t.radii.control)
+            .paint_at(ui, rect);
+        ui.painter().rect_stroke(
+            rect,
+            t.radii.control,
+            Stroke::new(1.0, p.line),
+            egui::StrokeKind::Inside,
+        );
+        let kind = view.kind;
+        let id = ui.scope_id().with(("view", index));
+        let mode = match self.layer.mode {
+            VolumeMode::Composite => "volume",
+            VolumeMode::Mip => "MIP",
+        };
+        overlay(ui, rect, Corner::TopLeft, id.with("tl"), |ui| {
+            ui.label(text(self.dataset.field.as_str(), weight::SEMIBOLD));
+            ui.label(RichText::new(format!("{mode} \u{00b7} {}", kind.label())).weak());
+        });
+        overlay(ui, rect, Corner::TopRight, id.with("tr"), |ui| {
+            if icon_button(
+                ui,
+                icons::ARROW_COUNTER_CLOCKWISE,
+                "Reset camera",
+                Some("double-click"),
+            )
+            .clicked()
+            {
+                self.views[index].reset();
+            }
+        });
+        if let Some(&now) = self.times.get(self.time) {
+            let unit = self.dataset.source.time_unit();
+            overlay(ui, rect, Corner::BottomLeft, id.with("bl"), |ui| {
+                ui.label(RichText::new("t").weak());
+                ui.label(RichText::new(format_value(now as f32)).monospace().strong());
+                if !unit.is_empty() {
+                    ui.label(RichText::new(unit).weak());
+                }
+            });
+        }
+        if kind == ViewKind::Orbit && rect.width() > 360.0 {
+            let sample = self.sample();
+            let label = self.label();
+            overlay(ui, rect, Corner::BottomRight, id.with("br"), |ui| {
+                Colorbar {
+                    sample: &sample,
+                    range: self.layer.range,
+                    label: &label,
+                    width: 150.0,
+                }
+                .show(ui);
+            });
+        }
+        // a scale bar of about a sixth of the view's width
+        let ppu = self.views[index].points_per_unit(rect.height());
+        if ppu.is_finite() && ppu > 0.0 && rect.width() > 200.0 {
+            let length = nice_length(rect.width() / 6.0 / ppu);
+            let bar = length * ppu;
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                egui::Rect::from_center_size(
+                    rect.center_bottom() - vec2(0.0, 22.0),
+                    vec2(bar.max(60.0) + 8.0, 20.0),
+                ),
+            ));
+            scale_bar(&mut child, bar, &format_length(length));
+        }
+    }
+
+    fn performance_ui(&mut self, ui: &mut Ui) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().rect(
+            rect,
+            t.radii.control,
+            p.panel,
+            Stroke::new(1.0, p.line),
+            egui::StrokeKind::Inside,
+        );
+        let inner = rect.shrink(8.0);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        ui.horizontal(|ui| {
+            ui.label(text("Frame time", weight::SEMIBOLD));
+            if let Some(&(_, last, _)) = self.stats.back() {
+                ui.label(
+                    RichText::new(format!("{last:.1} ms"))
+                        .monospace()
+                        .color(p.muted),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new("60 fps").color(p.muted).size(t.text.small));
+                let (r, _) = ui.allocate_exact_size(vec2(14.0, 8.0), egui::Sense::hover());
+                ui.painter()
+                    .hline(r.x_range(), r.center().y, Stroke::new(1.0, p.muted));
+            });
+        });
+        let points: egui_plot::PlotPoints = self
+            .stats
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, ms, _))| [i as f64, f64::from(ms)])
+            .collect();
+        egui_plot::Plot::new("frame-times")
+            .allow_drag(false)
+            .allow_zoom(false)
+            .allow_scroll(false)
+            .allow_boxed_zoom(false)
+            .show_background(false)
+            .show_grid([false, true])
+            .include_y(0.0)
+            .include_y(20.0)
+            .y_axis_min_width(28.0)
+            .show_x(false)
+            .show_axes([false, true])
+            .include_x(0.0)
+            .include_x(STATS as f64)
+            .y_axis_formatter(|m, _| format!("{:.0}", m.value))
+            .show(&mut ui, |plot| {
+                plot.hline(
+                    egui_plot::HLine::new("60 fps", 1000.0 / 60.0)
+                        .color(p.muted)
+                        .style(egui_plot::LineStyle::dashed_dense()),
+                );
+                plot.line(
+                    egui_plot::Line::new("frame time", points)
+                        .color(p.accent)
+                        .width(1.5),
+                );
+            });
+    }
+}
+
+fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str) {
+    let t = theme(ui.ctx());
+    let p = t.palette;
+    ui.add_space(40.0);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(icon).size(28.0).color(p.muted));
+        ui.add_space(6.0);
+        ui.label(text(title, weight::SEMIBOLD));
+        ui.label(RichText::new(body).color(p.muted).size(t.text.small));
+    });
+}
+
+struct Panes<'a> {
+    s: &'a mut Studio,
+}
+
+impl Behavior<Pane> for Panes<'_> {
+    fn pane_ui(&mut self, ui: &mut Ui, _tile_id: TileId, pane: &mut Pane) -> UiResponse {
+        match *pane {
+            Pane::View(i) => self.s.view_ui(ui, i),
+            Pane::Performance => self.s.performance_ui(ui),
+        }
+        UiResponse::None
+    }
+
+    fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
+        match *pane {
+            Pane::View(i) => self.s.views[i].kind.label().into(),
+            Pane::Performance => "Performance".into(),
+        }
+    }
+
+    fn simplification_options(&self) -> SimplificationOptions {
+        SimplificationOptions {
+            all_panes_must_have_tabs: false,
+            ..Default::default()
+        }
+    }
+
+    fn gap_width(&self, _style: &egui::Style) -> f32 {
+        6.0
+    }
+
+    fn resize_stroke(&self, ui: &Ui, _resize_id: egui::Id, state: egui::HighlightState) -> Stroke {
+        let p = theme(ui.ctx()).palette;
+        match state {
+            egui::HighlightState::Idle => Stroke::NONE,
+            egui::HighlightState::Hovered => Stroke::new(1.0, p.line),
+            egui::HighlightState::Active => Stroke::new(1.0, p.accent),
+        }
+    }
+}
+
+impl eframe::App for StudioApp {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let s = &mut self.s;
+        let t = theme(&ctx);
+        let p = t.palette;
+        s.view_bg = p.view;
+        s.renderer.collect_feedback(&s.gpu, false);
+        s.receive(&ctx);
+        s.play(&ctx);
+        s.shortcuts(&ctx);
+        if let Some(id) = s.palette.show(&ctx, &s.commands()) {
+            s.run(&ctx, &id);
+        }
+
+        let bar = |fill: Color32, x: f32| {
+            Frame::new()
+                .fill(fill)
+                .inner_margin(egui::Margin::symmetric(x as i8, 0))
+        };
+        Panel::top("title-bar")
+            .exact_size(40.0)
+            .frame(bar(p.panel, 12.0))
+            .show(ui, |ui| s.title_bar(ui));
+        Panel::bottom("status-bar")
+            .exact_size(24.0)
+            .frame(bar(p.panel, 12.0))
+            .show(ui, |ui| {
+                s.status_bar(ui, frame.info().cpu_usage.map(|c| c * 1000.0))
+            });
+        Panel::bottom("timeline")
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ui, |ui| s.timeline(ui));
+        if s.show_left {
+            Panel::left("data-panel")
+                .resizable(true)
+                .default_size(240.0)
+                .size_range(200.0..=360.0)
+                .frame(Frame::new().fill(p.panel).inner_margin(10))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| s.data_panel(ui));
+                });
+        }
+        if s.show_right {
+            Panel::right("inspector")
+                .resizable(true)
+                .default_size(260.0)
+                .size_range(220.0..=380.0)
+                .frame(Frame::new().fill(p.panel).inner_margin(10))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| s.inspector(ui));
+                });
+        }
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg).inner_margin(6))
+            .show(ui, |ui| {
+                self.tree.ui(&mut Panes { s }, ui);
+            });
+        let s = &mut self.s;
+        s.request(&ctx);
+        s.toasts.show(&ctx);
+
+        // frame intervals while the window repaints continuously (idle gaps are not frames)
+        let now = ctx.input(|i| i.time);
+        let dt = ctx.input(|i| i.unstable_dt) * 1000.0;
+        if s.busy {
+            s.stats.push_back((now, dt, s.uploads));
+        }
+        while s.stats.len() > STATS {
+            s.stats.pop_front();
+        }
+        let busy = s.requests > 0
+            || s.loader.pending() > 0
+            || !s.renderer.settled()
+            || s.playing
+            || s.views.iter().any(|v| v.moving || v.spinning());
+        if busy {
+            ctx.request_repaint();
+        }
+        s.busy = busy;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_screenshot(&ctx);
+    }
+}
+
+/// Seconds a brick that could not be read waits before it is asked for again.
+const RETRY_AFTER: f64 = 5.0;
+
+/// The adapter in the status bar: its name and its API (a browser names no adapter).
+fn adapter_label(name: &str, backend: wgpu::Backend) -> String {
+    let api = match backend {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Dx12 => "DirectX 12",
+        wgpu::Backend::Gl => "OpenGL",
+        wgpu::Backend::BrowserWebGpu => "WebGPU",
+        wgpu::Backend::Noop => "no GPU",
+    };
+    if name.is_empty() {
+        api.to_owned()
+    } else {
+        format!("{name} \u{00b7} {api}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adapter_label;
+
+    #[test]
+    fn the_status_bar_names_the_adapter_and_its_api() {
+        assert_eq!(adapter_label("", wgpu::Backend::BrowserWebGpu), "WebGPU");
+        assert_eq!(
+            adapter_label("llvmpipe", wgpu::Backend::Vulkan),
+            "llvmpipe \u{00b7} Vulkan"
+        );
+    }
+}

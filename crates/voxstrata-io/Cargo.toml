@@ -7,7 +7,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-voxstrata-data.workspace = true
 
 [lints]
 workspace = true

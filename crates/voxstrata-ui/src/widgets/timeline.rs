@@ -1,0 +1,297 @@
+//! The timeline: transport buttons, a scrubber that shows which times are resident, the time.
+
+use std::ops::Range;
+
+use egui::{
+    Align2, CornerRadius, FontId, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    pos2, vec2,
+};
+
+use super::colorbar::format_value;
+use super::galley;
+use crate::tokens::with_alpha;
+use crate::{icons, theme, weight};
+
+/// What the user did with the timeline this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineAction {
+    /// Nothing.
+    None,
+    /// Moved to another time (drag, click, step buttons, arrow keys).
+    Seek,
+    /// Started or stopped playback.
+    PlayToggled,
+    /// Changed the playback speed.
+    Speed,
+}
+
+/// The timeline of a document over its output times.
+pub struct Timeline<'a> {
+    /// The output times (in `unit`), ascending.
+    pub times: &'a [f64],
+    /// The time shown (index into `times`).
+    pub current: &'a mut usize,
+    /// Whether it plays.
+    pub playing: &'a mut bool,
+    /// Playback speed (times per second at 1x is the host's choice).
+    pub speed: &'a mut f32,
+    /// Times whose bricks are resident at full resolution (index ranges).
+    pub resident: &'a [Range<usize>],
+    /// Times resident only at coarse levels.
+    pub coarse: &'a [Range<usize>],
+    /// The time unit ("s").
+    pub unit: &'a str,
+}
+
+const SPEEDS: [f32; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
+
+impl Timeline<'_> {
+    /// Draw it across the available width.
+    pub fn show(self, ui: &mut Ui) -> (Response, TimelineAction) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        let n = self.times.len();
+        let mut action = TimelineAction::None;
+        let row = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if super::icon_button(ui, icons::SKIP_BACK, "Previous time", Some("Left")).clicked()
+                && *self.current > 0
+            {
+                *self.current -= 1;
+                action = TimelineAction::Seek;
+            }
+            // play: the round accent button
+            let (rect, r) = ui.allocate_exact_size(
+                vec2(t.sizes.control_large, t.sizes.control_large),
+                Sense::click(),
+            );
+            r.widget_info(|| {
+                WidgetInfo::selected(Role::Button, ui.is_enabled(), *self.playing, "Play")
+            });
+            let hover = ui
+                .ctx()
+                .animate_bool_with_time(r.id, r.hovered(), t.motion.fast);
+            let fill = p.accent.lerp_to_gamma(egui::Color32::WHITE, 0.08 * hover);
+            ui.painter()
+                .circle_filled(rect.center(), rect.width() / 2.0 - 1.0, fill);
+            let icon = if *self.playing {
+                icons::PAUSE
+            } else {
+                icons::PLAY
+            };
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                icon,
+                FontId::proportional(13.0),
+                p.on_accent,
+            );
+            if r.on_hover_text("Play or pause  (Space)").clicked() {
+                *self.playing = !*self.playing;
+                action = TimelineAction::PlayToggled;
+            }
+            if super::icon_button(ui, icons::SKIP_FORWARD, "Next time", Some("Right")).clicked()
+                && *self.current + 1 < n
+            {
+                *self.current += 1;
+                action = TimelineAction::Seek;
+            }
+            // speed: click cycles
+            let label = format!("{}\u{00d7}", format_value(*self.speed));
+            let g = galley(
+                ui,
+                &label,
+                FontId::monospace(t.text.small),
+                p.muted,
+                weight::REGULAR,
+            );
+            let (rect, r) = ui.allocate_exact_size(vec2(34.0, t.sizes.control), Sense::click());
+            if r.hovered() {
+                ui.painter().rect_filled(rect, t.radii.control, p.raised);
+            }
+            ui.painter().galley(
+                rect.center() - g.size() / 2.0,
+                g,
+                if r.hovered() { p.text } else { p.muted },
+            );
+            if r.on_hover_text("Playback speed").clicked() {
+                let i = SPEEDS.iter().position(|s| *s >= *self.speed).unwrap_or(2);
+                *self.speed = SPEEDS[(i + 1) % SPEEDS.len()];
+                action = TimelineAction::Speed;
+            }
+            ui.add_space(10.0);
+
+            // the time, right aligned: reserve its width first
+            let last = self.times.last().copied().unwrap_or(0.0);
+            let now = self.times.get(*self.current).copied().unwrap_or(0.0);
+            let value = galley(
+                ui,
+                &format!("{now:.1} {}", self.unit),
+                FontId::monospace(t.text.body),
+                p.text,
+                weight::SEMIBOLD,
+            );
+            let total = galley(
+                ui,
+                &format!(" / {} {}", format_value(last as f32), self.unit),
+                FontId::monospace(t.text.body),
+                p.muted,
+                weight::REGULAR,
+            );
+            let label_width = 150.0f32.max(value.size().x + total.size().x + 8.0);
+            let track_width = (ui.available_width() - label_width - 12.0).max(60.0);
+
+            let (rect, mut track) =
+                ui.allocate_exact_size(vec2(track_width, 30.0), Sense::click_and_drag());
+            let rail =
+                Rect::from_min_size(pos2(rect.left(), rect.top() + 8.0), vec2(rect.width(), 4.0));
+            let x_of = |i: f64| rail.left() + rail.width() * (i / (n.max(2) - 1) as f64) as f32;
+            if let Some(pos) = track.interact_pointer_pos()
+                && (track.dragged() || track.clicked())
+                && n > 0
+            {
+                let i = (((pos.x - rail.left()) / rail.width()) * (n - 1) as f32)
+                    .round()
+                    .clamp(0.0, (n - 1) as f32) as usize;
+                if i != *self.current {
+                    *self.current = i;
+                    action = TimelineAction::Seek;
+                    track.mark_changed();
+                }
+            }
+            if track.has_focus() {
+                let step = ui.input(|i| {
+                    i.key_pressed(egui::Key::ArrowRight) as i64
+                        - i.key_pressed(egui::Key::ArrowLeft) as i64
+                });
+                let target =
+                    (*self.current as i64 + step).clamp(0, n.saturating_sub(1) as i64) as usize;
+                if step != 0 && target != *self.current {
+                    *self.current = target;
+                    action = TimelineAction::Seek;
+                }
+            }
+            let current = *self.current;
+            track.widget_info(|| {
+                let mut info = WidgetInfo::labeled(Role::Slider, true, "Time");
+                info.value = Some(now);
+                info
+            });
+            let painter = ui.painter();
+            painter.rect(
+                rail,
+                CornerRadius::same(2),
+                p.raised,
+                Stroke::new(1.0, p.line),
+                StrokeKind::Inside,
+            );
+            // each time owns the cell around it on the rail
+            let cell = |r: &Range<usize>| {
+                let a = x_of(r.start as f64 - 0.5).max(rail.left());
+                let b = x_of(r.end as f64 - 0.5).min(rail.right());
+                (a, b.max(a + 2.0))
+            };
+            for r in self.resident {
+                let (a, b) = cell(r);
+                let seg = Rect::from_min_max(pos2(a, rail.top()), pos2(b, rail.bottom()));
+                painter.rect_filled(seg, CornerRadius::same(2), with_alpha(p.muted, 0.55));
+            }
+            for r in self.coarse {
+                let (a, b) = cell(r);
+                let mut x = a;
+                while x < b {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            pos2(x, rail.top()),
+                            pos2((x + 3.0).min(b), rail.bottom()),
+                        ),
+                        CornerRadius::ZERO,
+                        with_alpha(p.muted, 0.45),
+                    );
+                    x += 6.0;
+                }
+            }
+            // ticks: about one per 80 px, at round values
+            let font = FontId::proportional(t.text.caption);
+            let count = (rail.width() / 80.0).floor().max(2.0) as usize;
+            let step = nice_step(last / count as f64);
+            if step > 0.0 {
+                let mut v = 0.0;
+                // labels that would touch the one before are left out
+                let mut free = f32::NEG_INFINITY;
+                while v <= last + 1e-9 {
+                    let x = x_of(fractional_index(self.times, v));
+                    let text = if (v - last).abs() < step * 0.5 && v != 0.0 {
+                        format!("{} {}", format_value(v as f32), self.unit)
+                    } else {
+                        format_value(v as f32)
+                    };
+                    let g = galley(ui, &text, font.clone(), p.muted, weight::REGULAR);
+                    let gx = (x - g.size().x / 2.0).clamp(rail.left(), rail.right() - g.size().x);
+                    if gx >= free {
+                        free = gx + g.size().x + 12.0;
+                        painter.galley(pos2(gx, rail.bottom() + 5.0), g, p.muted);
+                    }
+                    v += step;
+                }
+            }
+            // the play head
+            let hx = x_of(current as f64);
+            let head = Rect::from_center_size(pos2(hx, rail.center().y), vec2(3.0, 16.0));
+            painter.rect_filled(head.expand(3.0), CornerRadius::same(4), p.accent_soft);
+            painter.rect_filled(head, CornerRadius::same(2), p.accent);
+            if track.has_focus() {
+                painter.rect_stroke(
+                    rect.expand(2.0),
+                    t.radii.control,
+                    Stroke::new(1.0, p.accent),
+                    StrokeKind::Outside,
+                );
+            }
+
+            ui.add_space(12.0);
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(label_width, t.sizes.control), Sense::hover());
+            let y = rect.center().y - value.size().y / 2.0;
+            let x = rect.right() - value.size().x - total.size().x;
+            ui.painter().galley(pos2(x, y), value.clone(), p.text);
+            ui.painter()
+                .galley(pos2(x + value.size().x, y), total, p.muted);
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Space)) && ui.memory(|m| m.focused().is_none()) {
+            *self.playing = !*self.playing;
+            action = TimelineAction::PlayToggled;
+        }
+        (row.response, action)
+    }
+}
+
+/// Where `value` falls among `times` (ascending) as a fractional index: the scrubber spaces the
+/// output times evenly, so a tick between two of them sits between them in proportion.
+pub fn fractional_index(times: &[f64], value: f64) -> f64 {
+    let n = times.len();
+    if n < 2 {
+        return 0.0;
+    }
+    let j = times.partition_point(|t| *t < value).clamp(1, n - 1);
+    let (a, b) = (times[j - 1], times[j]);
+    let f = if b > a {
+        ((value - a) / (b - a)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (j - 1) as f64 + f
+}
+
+/// 1, 2 or 5 times a power of ten, at least `raw`.
+fn nice_step(raw: f64) -> f64 {
+    if raw <= 0.0 || !raw.is_finite() {
+        return 0.0;
+    }
+    let p = 10f64.powf(raw.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * p)
+        .find(|s| *s >= raw)
+        .unwrap_or(10.0 * p)
+}

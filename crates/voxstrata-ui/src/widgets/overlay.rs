@@ -1,0 +1,164 @@
+//! Translucent overlays floating over rendered views: titles, view tools, probe readouts, colour
+//! bars, scale bars.
+
+use egui::{
+    CornerRadius, FontId, Frame, Id, Margin, Rect, Response, Role, Sense, Shadow, Stroke, Ui,
+    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+};
+
+use super::galley;
+use crate::tokens::with_alpha;
+use crate::{theme, weight};
+
+/// Where an overlay sits in its view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Corner {
+    /// Top left.
+    TopLeft,
+    /// Top right.
+    TopRight,
+    /// Bottom left.
+    BottomLeft,
+    /// Bottom right.
+    BottomRight,
+}
+
+/// An overlay in `corner` of `view` (the view's rect), 8 px in from its edges. Its content is laid
+/// out left to right.
+pub fn overlay<R>(
+    ui: &mut Ui,
+    view: Rect,
+    corner: Corner,
+    id: Id,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let t = theme(ui.ctx());
+    let p = t.palette;
+    // the size from the last frame places the overlay; a change asks for one more frame
+    let size: Vec2 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(Vec2::ZERO);
+    let inset = 8.0;
+    let min = match corner {
+        Corner::TopLeft => view.min + Vec2::splat(inset),
+        Corner::TopRight => pos2(view.right() - inset - size.x, view.top() + inset),
+        Corner::BottomLeft => pos2(view.left() + inset, view.bottom() - inset - size.y),
+        Corner::BottomRight => view.max - Vec2::splat(inset) - size,
+    };
+    let max_rect = Rect::from_min_max(min, view.max - Vec2::splat(inset));
+    let inner = ui.scope_builder(UiBuilder::new().max_rect(max_rect).id_salt(id), |ui| {
+        ui.set_clip_rect(view.intersect(ui.clip_rect()));
+        Frame::new()
+            .fill(p.overlay)
+            .stroke(Stroke::new(1.0, p.overlay_line))
+            .corner_radius(CornerRadius::same(t.radii.control))
+            .inner_margin(Margin::symmetric(8, 4))
+            .shadow(Shadow {
+                offset: [0, 4],
+                blur: 14,
+                spread: 0,
+                color: p.shadow,
+            })
+            .show(ui, |ui| {
+                // overlays sit on dark views in every theme: their text is light
+                let v = &mut ui.style_mut().visuals;
+                v.override_text_color = Some(p.overlay_text);
+                v.weak_text_color = Some(p.overlay_muted);
+                for w in [
+                    &mut v.widgets.noninteractive,
+                    &mut v.widgets.inactive,
+                    &mut v.widgets.hovered,
+                    &mut v.widgets.active,
+                ] {
+                    w.fg_stroke.color = p.overlay_text;
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    content(ui)
+                })
+                .inner
+            })
+    });
+    let measured = inner.inner.response.rect.size();
+    if (measured - size).length() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(id, measured));
+        ui.ctx().request_repaint();
+    }
+    inner.inner.inner
+}
+
+/// The tool row of a view (inside an overlay): one of `modes` is on.
+pub fn view_toolbar(ui: &mut Ui, selected: &mut usize, modes: &[&str]) -> Response {
+    let t = theme(ui.ctx());
+    let p = t.palette;
+    let mut changed = false;
+    let mut row = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (i, mode) in modes.iter().enumerate() {
+                let g = galley(
+                    ui,
+                    mode,
+                    FontId::proportional(t.text.small),
+                    p.overlay_text,
+                    weight::MEDIUM,
+                );
+                let (rect, r) = ui.allocate_exact_size(g.size() + vec2(14.0, 6.0), Sense::click());
+                r.widget_info(|| {
+                    WidgetInfo::selected(Role::Tab, ui.is_enabled(), i == *selected, mode)
+                });
+                if r.clicked() && i != *selected {
+                    *selected = i;
+                    changed = true;
+                }
+                let fill = if i == *selected {
+                    with_alpha(egui::Color32::WHITE, 0.14)
+                } else if r.hovered() {
+                    with_alpha(egui::Color32::WHITE, 0.07)
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(t.radii.control - 2), fill);
+                let color = if i == *selected {
+                    p.overlay_text
+                } else {
+                    p.overlay_muted
+                };
+                ui.painter()
+                    .galley(rect.center() - g.size() / 2.0, g, color);
+            }
+        })
+        .response;
+    if changed {
+        row.mark_changed();
+    }
+    row
+}
+
+/// A scale bar of `pixels` length labelled `label` (inside an overlay or bare on a view).
+pub fn scale_bar(ui: &mut Ui, pixels: f32, label: &str) -> Response {
+    let t = theme(ui.ctx());
+    let p = t.palette;
+    let g = galley(
+        ui,
+        label,
+        FontId::monospace(t.text.small),
+        p.overlay_text,
+        weight::REGULAR,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(pixels.max(g.size().x), g.size().y + 6.0),
+        Sense::hover(),
+    );
+    ui.painter().galley(
+        pos2(rect.center().x - g.size().x / 2.0, rect.top()),
+        g,
+        p.overlay_text,
+    );
+    let y = rect.bottom() - 1.0;
+    let x0 = rect.center().x - pixels / 2.0;
+    ui.painter().line_segment(
+        [pos2(x0, y), pos2(x0 + pixels, y)],
+        Stroke::new(2.0, p.overlay_text),
+    );
+    response
+}

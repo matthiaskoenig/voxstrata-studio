@@ -7,6 +7,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+wgpu.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+thiserror.workspace = true
+image.workspace = true
+half = { version = "2", features = ["bytemuck"] }
+
+[dev-dependencies]
+pollster.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,102 @@
+//! Volume sources: multiscale scalar fields cut into the bricks the renderer streams.
+//!
+//! A source knows its grid and hands out bricks of [`BRICK`]^3 texels (x fastest): the
+//! [`CORE`]^3 voxels of the brick plus a one-voxel apron, repeated at the edge of the grid
+//! ([`assemble_brick`]). Sources are shared across fetch threads.
+
+mod result;
+mod synthetic;
+#[cfg(not(target_arch = "wasm32"))]
+mod zarr;
+
+pub use result::{ResultField, store_fields};
+pub use synthetic::Synthetic;
+#[cfg(not(target_arch = "wasm32"))]
+pub use zarr::{ZarrField, result_fields};
+
+use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+
+use crate::DataError;
+use crate::zarr3::BoxFuture;
+
+/// A field a result store lists: its name and the units of its values (empty: none).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldInfo {
+    /// The field's name, its group under `fields/`.
+    pub name: String,
+    /// The units of its values ("mM").
+    pub units: String,
+}
+
+/// A multiscale scalar field over time, read brick by brick.
+pub trait BrickSource: Send + Sync {
+    /// The grid of the field.
+    fn grid(&self) -> VolumeGrid;
+    /// The number of output times.
+    fn times(&self) -> u32;
+    /// The output times in the source's time unit (default: their indices).
+    fn time_values(&self) -> Vec<f64> {
+        (0..self.times()).map(f64::from).collect()
+    }
+    /// The time unit ("s"; default none).
+    fn time_unit(&self) -> String {
+        String::new()
+    }
+    /// The unit of the values ("mM"; default none).
+    fn units(&self) -> String {
+        String::new()
+    }
+    /// The values the field takes (for the default colour range).
+    fn value_range(&self) -> [f32; 2];
+    /// Brick `key`: [`BRICK`]^3 texels, x fastest, core plus apron.
+    fn brick(&self, key: BrickKey) -> Result<Vec<f32>, DataError>;
+    /// Brick `key` without blocking (the browser, where reads are fetches): by default
+    /// [`BrickSource::brick`].
+    fn brick_async(&self, key: BrickKey) -> BoxFuture<'_, Result<Vec<f32>, DataError>> {
+        Box::pin(std::future::ready(self.brick(key)))
+    }
+}
+
+/// The voxels of brick `key` that [`assemble_brick`] reads: `[lo, hi)` per axis, x first.
+pub fn brick_region(grid: &VolumeGrid, key: BrickKey) -> ([u32; 3], [u32; 3]) {
+    let dims = grid.level_dims(key.level.into());
+    let start = key.brick.map(|b| b * CORE);
+    let lo = [0, 1, 2].map(|a| start[a].saturating_sub(1).min(dims[a] - 1));
+    let hi = [0, 1, 2].map(|a| (start[a] + BRICK - 1).min(dims[a]));
+    (lo, hi)
+}
+
+/// The texels of brick `key` of `grid` from `fetch`, which reads the voxels of the brick's level
+/// in `[lo, hi)` per axis (x fastest). The apron repeats the voxels at the edge of the grid.
+pub fn assemble_brick(
+    grid: &VolumeGrid,
+    key: BrickKey,
+    fetch: impl FnOnce([u32; 3], [u32; 3]) -> Result<Vec<f32>, DataError>,
+) -> Result<Vec<f32>, DataError> {
+    let dims = grid.level_dims(key.level.into());
+    let start = key.brick.map(|b| b * CORE);
+    let (lo, hi) = brick_region(grid, key);
+    let region = fetch(lo, hi)?;
+    let n = [0, 1, 2].map(|a| (hi[a] - lo[a]) as usize);
+    if region.len() != n[0] * n[1] * n[2] {
+        return Err(DataError::Metadata(format!(
+            "a region of {n:?} voxels came back as {} values",
+            region.len()
+        )));
+    }
+    // the region voxel holding texel t along axis a
+    let index = |a: usize, t: u32| {
+        let v = (i64::from(start[a]) + i64::from(t) - 1).clamp(0, i64::from(dims[a]) - 1) as u32;
+        (v - lo[a]) as usize
+    };
+    let columns: Vec<usize> = (0..BRICK).map(|i| index(0, i)).collect();
+    let mut out = Vec::with_capacity((BRICK * BRICK * BRICK) as usize);
+    for k in 0..BRICK {
+        let z = index(2, k);
+        for j in 0..BRICK {
+            let row = (z * n[1] + index(1, j)) * n[0];
+            out.extend(columns.iter().map(|&x| region[row + x]));
+        }
+    }
+    Ok(out)
+}
