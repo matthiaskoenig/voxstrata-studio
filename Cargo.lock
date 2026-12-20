@@ -4074,6 +4074,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxstrata-kernels"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "pollster 0.4.0",
+ "voxstrata-render",
+ "wgpu",
+]
+
+[[package]]
 name = "voxstrata-pipeline"
 version = "0.1.0"
 
