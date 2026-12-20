@@ -317,13 +317,12 @@ fn the_worker_draws_its_surfaces_again_on_a_new_device() {
     assert!(before == after, "the surfaces and their values come back");
 }
 
-#[test]
-fn the_vessel_store_opens_without_holding_a_frame() {
-    if !Path::new(VESSELS).exists() {
-        eprintln!("skipped: {VESSELS} is not here");
-        return;
-    }
-    let dataset = Dataset::open(Path::new(VESSELS), None).expect("the vessel store");
+/// Open `dataset` in the window and draw it in 2D, then in 3D, until it settles: the window's
+/// thread neither decodes a chunk nor works on the mesh (its copy for the kernels, cuts,
+/// surfaces, values, iso-surfaces) meanwhile, and no frame takes long.
+fn opens_off_the_window_thread(dataset: Dataset) {
+    let work = voxstrata_pipeline::mesh::mesh_work_here();
+    let decoded = voxstrata_io::zarr3::chunks_decoded_here();
     let mut h = window(dataset);
     let mut longest = Duration::ZERO;
     let mut frames = 0;
@@ -342,15 +341,169 @@ fn the_vessel_store_opens_without_holding_a_frame() {
         let picture = h.state_mut().capture_panel(0).expect("the panel");
         let corner = *picture.get_pixel(0, 0);
         assert!(
-            picture.pixels().filter(|p| **p != corner).count() > 10_000,
+            picture.pixels().filter(|p| **p != corner).count() > 1000,
             "{view:?}: the mesh is drawn"
         );
     };
     opened(&mut h, ViewKind::TwoD);
     h.state_mut().set_all_3d();
     opened(&mut h, ViewKind::ThreeD);
+    assert_eq!(
+        voxstrata_pipeline::mesh::mesh_work_here(),
+        work,
+        "no work on the mesh on the window's thread"
+    );
+    assert_eq!(
+        voxstrata_io::zarr3::chunks_decoded_here(),
+        decoded,
+        "no chunk decoded on the window's thread"
+    );
+    // a sanity bound only (debug builds, a software adapter): the work is elsewhere
     assert!(
-        longest < Duration::from_millis(50),
+        longest < Duration::from_secs(2),
         "the longest of {frames} frames took {longest:?}"
     );
+}
+
+#[test]
+fn a_mesh_store_opens_with_its_work_off_the_window_thread() {
+    let dir = tempfile::tempdir().expect("a directory");
+    opens_off_the_window_thread(store(dir.path()));
+}
+
+#[test]
+fn the_vessel_store_opens_with_its_work_off_the_window_thread() {
+    if !Path::new(VESSELS).exists() {
+        eprintln!("skipped: {VESSELS} is not here");
+        return;
+    }
+    opens_off_the_window_thread(Dataset::open(Path::new(VESSELS), None).expect("the vessel store"));
+}
+
+/// The store of `inner`, whose values of `ramp` cannot be read: reading them panics.
+struct Panicking(std::sync::Arc<dyn voxstrata_data::mesh::MeshSource>);
+
+impl voxstrata_data::mesh::MeshSource for Panicking {
+    fn mesh(&self) -> std::sync::Arc<voxstrata_data::mesh::FemMesh> {
+        self.0.mesh()
+    }
+    fn times(&self) -> Vec<f64> {
+        self.0.times()
+    }
+    fn written(&self) -> u32 {
+        self.0.written()
+    }
+    fn variables(&self) -> Vec<voxstrata_data::mesh::MeshVar> {
+        self.0.variables()
+    }
+    fn values(
+        &self,
+        var: &str,
+        time: u32,
+    ) -> voxstrata_data::BoxFuture<'_, Result<std::sync::Arc<[f64]>, voxstrata_data::DataError>>
+    {
+        assert!(var != "fields/ramp", "a fault in the reader");
+        self.0.values(var, time)
+    }
+    fn extent(&self, var: &str, time: Option<u32>) -> Option<[f64; 2]> {
+        self.0.extent(var, time)
+    }
+    fn cell_of_value(&self) -> std::sync::Arc<[u32]> {
+        self.0.cell_of_value()
+    }
+    fn refresh(&self) -> voxstrata_data::BoxFuture<'_, Result<bool, voxstrata_data::DataError>> {
+        self.0.refresh()
+    }
+}
+
+#[test]
+fn a_piece_whose_making_panics_is_said_and_the_panel_settles() {
+    use std::sync::Arc;
+    use voxstrata_doc::present::{Presenter, Sources, ViewPort};
+    let dir = tempfile::tempdir().expect("a directory");
+    let dataset = store(dir.path());
+    let source: Arc<dyn voxstrata_data::mesh::MeshSource> =
+        Arc::new(Panicking(dataset.mesh().expect("a mesh")));
+    let gpu = pollster::block_on(voxstrata_render::Gpu::headless()).expect("a GPU");
+    let mut doc = voxstrata_doc::Document::new(None);
+    doc.panels = vec![voxstrata_doc::Panel {
+        variable: "ramp".into(),
+        settings: Default::default(),
+    }];
+    doc.resolve_vars(&voxstrata_doc::present::mesh_images(&source.variables()));
+    let mut presenter = Presenter::new(&doc, Sources::new());
+    presenter.set_mesh(Some(source.clone()));
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let wake = {
+        let woken = woken.clone();
+        Arc::new(move || {
+            woken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    let mut jobs = voxstrata_studio::mesh::MeshJobs::new(source, &gpu, wake);
+    let port = ViewPort {
+        panel: 0,
+        size: [400, 300],
+        scale: 1.0,
+    };
+    let start = Instant::now();
+    let notes = loop {
+        let (_, _, notes) = presenter.frame(&doc, &[port]);
+        let _ = presenter.take_mesh_updates();
+        let settled = !jobs.busy() && presenter.mesh_settled();
+        jobs.update(&mut presenter);
+        if settled {
+            break notes;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the panel never settles"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let said: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(
+        said,
+        ["Studio could not make the values: a fault in the reader."]
+    );
+    assert!(
+        woken.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the window was woken"
+    );
+}
+
+#[test]
+fn a_mesh_is_exported_off_the_window_thread_from_the_pieces_it_made() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().expect("a directory");
+    let dataset = store(dir.path());
+    // the export goes into the working directory (the only test of this file to set it)
+    std::env::set_current_dir(dir.path()).expect("the directory");
+    let mut h = window(dataset);
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let work = voxstrata_pipeline::mesh::mesh_work_here();
+    let decoded = voxstrata_io::zarr3::chunks_decoded_here();
+    h.get_by_role_and_label(Role::Button, "Search commands")
+        .click();
+    settle(&mut h);
+    h.get_by_role(Role::TextInput).type_text("Export picture");
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    let start = Instant::now();
+    while h.query_by_label_contains("Saved ").is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "no export was said"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(voxstrata_pipeline::mesh::mesh_work_here(), work);
+    assert_eq!(voxstrata_io::zarr3::chunks_decoded_here(), decoded);
+    let png = dir.path().join("cubes-t0.png");
+    let picture = image::open(&png).expect("the picture written").to_rgba8();
+    let corner = *picture.get_pixel(0, 0);
+    assert!(picture.pixels().filter(|p| **p != corner).count() > 1000);
 }

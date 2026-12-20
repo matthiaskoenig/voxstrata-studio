@@ -87,6 +87,24 @@ pub enum MeshWant {
         /// The output time.
         time: u32,
     },
+    /// The mean at the vertices of the cell values of `var` at `time` (what its iso-surfaces
+    /// are of), made once for every level.
+    Vertices {
+        /// The variable's key.
+        var: String,
+        /// The output time.
+        time: u32,
+    },
+    /// The values at the vertices of `var` at `time` on the points of `geometry` (a cut's
+    /// points interpolated along their edges).
+    OnGeometry {
+        /// The geometry.
+        geometry: GeometryKey,
+        /// The variable's key.
+        var: String,
+        /// The output time.
+        time: u32,
+    },
     /// The iso-surface at `level` (the bits of an `f32`) of the variable of key `var` at
     /// output time `time` (of the values of cells: of their mean at the vertices).
     Iso {
@@ -99,15 +117,34 @@ pub enum MeshWant {
     },
 }
 
+/// A [`MeshWant`] with what the presenter already holds for it (the values an iso-surface or
+/// an interpolation is made of): what a host makes with [`make`].
+#[derive(Clone, Debug)]
+pub struct MeshJob {
+    /// What is wanted.
+    pub want: MeshWant,
+    input: Input,
+}
+
+/// What a job is made of besides the mesh and the store.
+#[derive(Clone, Debug)]
+enum Input {
+    None,
+    /// Values at the vertices (an iso-surface's) or of the cells (their means').
+    Values(Arc<[f32]>),
+    /// A geometry and the values at the vertices to interpolate to its points.
+    OnShape(Arc<MeshShape>, Arc<[f32]>),
+}
+
 /// What was made for a [`MeshWant`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeshMade {
     /// A geometry.
     Geometry(MeshShape),
-    /// Values: one per vertex, or one per cell (`per_cell`).
+    /// Values: one per vertex (or point of a geometry), or one per cell (`per_cell`).
     Values {
         /// The values in float32.
-        values: Vec<f32>,
+        values: Arc<[f32]>,
         /// Whether one per cell.
         per_cell: bool,
     },
@@ -220,8 +257,9 @@ fn image_of(var: &MeshVar) -> ImageInfo {
 pub async fn make(
     maker: &MeshMaker,
     source: &dyn MeshSource,
-    want: &MeshWant,
+    job: &MeshJob,
 ) -> Result<MeshMade, String> {
+    let want = &job.want;
     let values = |var: &str, time: u32| {
         let var = var.to_owned();
         async move {
@@ -255,26 +293,48 @@ pub async fn make(
             .map_err(|e| failed("cut", e)),
         MeshWant::Values { var, time } => {
             let (values, per_cell) = values(var, *time).await?;
-            Ok(MeshMade::Values { values, per_cell })
+            Ok(MeshMade::Values {
+                values: values.into(),
+                per_cell,
+            })
         }
-        MeshWant::Iso { var, time, level } => {
-            let (values, per_cell) = values(var, *time).await?;
-            let nodal = if per_cell {
-                maker
-                    .averaged(&values)
-                    .await
-                    .map_err(|e| failed("mean at the vertices", e))?
-            } else {
-                values
+        MeshWant::Vertices { .. } => {
+            let Input::Values(per_cell) = &job.input else {
+                return Err("The means at the vertices were asked for without values.".into());
             };
             maker
-                .iso(&nodal, f32::from_bits(*level))
+                .averaged(per_cell)
+                .await
+                .map(|v| MeshMade::Values {
+                    values: v.into(),
+                    per_cell: false,
+                })
+                .map_err(|e| failed("mean at the vertices", e))
+        }
+        MeshWant::OnGeometry { .. } => {
+            let Input::OnShape(shape, nodal) = &job.input else {
+                return Err("The values on a cut were asked for without values.".into());
+            };
+            Ok(MeshMade::Values {
+                values: shape.nodal(nodal).into(),
+                per_cell: false,
+            })
+        }
+        MeshWant::Iso { level, .. } => {
+            let Input::Values(nodal) = &job.input else {
+                return Err("An iso-surface was asked for without values.".into());
+            };
+            maker
+                .iso(nodal, f32::from_bits(*level))
                 .await
                 .map(MeshMade::Iso)
                 .map_err(|e| failed("iso-surface", e))
         }
     }
 }
+
+/// How often a piece which could not be made is asked for again.
+const TRIES: u32 = 3;
 
 /// A surface on the renderer: its geometry and variable, the values it holds and whether it
 /// was refused.
@@ -286,6 +346,8 @@ struct Fem {
     values: Option<u32>,
     /// Why the renderer refused it.
     refused: Option<String>,
+    /// Whether it was offered again after a refusal (once, when idle surfaces were dropped).
+    retried: bool,
     /// The frame it was last drawn in.
     used: u64,
 }
@@ -304,6 +366,27 @@ struct IsoMade {
 /// cell.
 type MadeValues = ((String, u32), Arc<[f32]>, bool);
 
+/// The means at the vertices of cell values made: by variable and time.
+type MadeVertices = ((String, u32), Arc<[f32]>);
+
+/// Values at the points of a geometry made: by geometry, variable and time.
+type MadeOnShape = ((GeometryKey, String, u32), Arc<[f32]>);
+
+/// An iso-surface made, as another presenter takes it: by variable, time and level, its
+/// triangles (none: no surface there), whether complete and the span of the values.
+type SharedIso = ((String, u32, u32), Option<Arc<TriMesh>>, bool, Option<[f32; 2]>);
+
+/// What a presenter made of its mesh (cuts, values, iso-surfaces), shared: another presenter
+/// of the same store starts from it ([`Presenter::mesh_pieces`], [`Presenter::seed_mesh`]).
+#[derive(Clone, Default)]
+pub struct MeshPieces {
+    shapes: Vec<(GeometryKey, Arc<MeshShape>)>,
+    values: Vec<MadeValues>,
+    vertices: Vec<MadeVertices>,
+    on_shapes: Vec<MadeOnShape>,
+    isos: Vec<SharedIso>,
+}
+
 /// The mesh a presenter shows and what was made of it.
 pub(super) struct MeshShown {
     pub(super) source: Arc<dyn MeshSource>,
@@ -317,12 +400,21 @@ pub(super) struct MeshShown {
     shapes: Vec<(GeometryKey, Arc<MeshShape>)>,
     /// The values made by variable and time, the most recent last.
     values: Vec<MadeValues>,
+    /// The means at the vertices of cell values by variable and time, the most recent last.
+    vertices: Vec<MadeVertices>,
+    /// The values at the points of a geometry by geometry, variable and time, the most recent
+    /// last.
+    on_shapes: Vec<MadeOnShape>,
     isos: HashMap<(String, u32, u32), IsoMade>,
-    /// Why a want could not be made.
-    failed: HashMap<MeshWant, String>,
-    /// The wants to take, and those taken and not made yet.
-    wants: Vec<MeshWant>,
+    /// Why a want could not be made, and how often it was tried.
+    failed: HashMap<MeshWant, (String, u32)>,
+    /// The jobs to take, and the wants taken and not made yet.
+    wants: Vec<MeshJob>,
     asked: HashSet<MeshWant>,
+    /// The panels drawn in the window's frame so far (a panel drawn again starts the next).
+    drawn: HashSet<usize>,
+    /// The geometries made since the window's frame began (not drawn yet: kept).
+    fresh: Vec<GeometryKey>,
     fems: Vec<Fem>,
     updates: Vec<MeshUpdate>,
     /// The geometry each panel drew last, by its role (0: the surface or the 2D cut, 1: the
@@ -353,10 +445,14 @@ impl MeshShown {
             source,
             shapes: Vec::new(),
             values: Vec::new(),
+            vertices: Vec::new(),
+            on_shapes: Vec::new(),
             isos: HashMap::new(),
             failed: HashMap::new(),
             wants: Vec::new(),
             asked: HashSet::new(),
+            drawn: HashSet::new(),
+            fresh: Vec::new(),
             fems: Vec::new(),
             updates: Vec::new(),
             last: HashMap::new(),
@@ -369,19 +465,35 @@ impl MeshShown {
 
     /// Whether `want` is to be taken or on its way.
     fn pending(&self, want: &MeshWant) -> bool {
-        self.asked.contains(want) || self.wants.contains(want)
+        self.asked.contains(want) || self.wants.iter().any(|j| j.want == *want)
     }
 
-    /// Ask for `want` unless it is on its way or failed; with `alone`, only while no other want
-    /// like it (by `like`) is (the latest of a slider's positions is made, not each).
+    /// The wants on their way or to be taken.
+    fn in_flight(&self) -> impl Iterator<Item = &MeshWant> {
+        self.asked.iter().chain(self.wants.iter().map(|j| &j.want))
+    }
+
+    /// Ask for `want` made of `input` unless it is on its way or failed [`TRIES`] times; with
+    /// `alone`, only while no other want like it is (the latest of a slider's positions is
+    /// made, not each).
+    fn ask_with(&mut self, want: MeshWant, input: Input, alone: impl Fn(&MeshWant) -> bool) {
+        if self.pending(&want) || self.failed.get(&want).is_some_and(|f| f.1 >= TRIES) {
+            return;
+        }
+        if self.in_flight().any(alone) {
+            return;
+        }
+        self.wants.push(MeshJob { want, input });
+    }
+
+    /// [`MeshShown::ask_with`] of nothing but the mesh and the store.
     fn ask(&mut self, want: MeshWant, alone: impl Fn(&MeshWant) -> bool) {
-        if self.pending(&want) || self.failed.contains_key(&want) {
-            return;
-        }
-        if self.asked.iter().chain(&self.wants).any(alone) {
-            return;
-        }
-        self.wants.push(want);
+        self.ask_with(want, Input::None, alone);
+    }
+
+    /// Why `want` could not be made (it may be on its way again).
+    fn why(&self, want: &MeshWant) -> Option<&String> {
+        self.failed.get(want).map(|f| &f.0)
     }
 
     /// The geometry `key`, if made (marked as the most recent).
@@ -424,36 +536,78 @@ impl MeshShown {
             var: var.to_owned(),
             values: None,
             refused: None,
+            retried: false,
             used: frame,
         });
         self.fems.len() - 1
     }
 
-    /// Give surface `fem` on `shape` the values of `var` at `time` (else those of the latest
-    /// time made, while they are made): whether it holds values.
-    fn fill(&mut self, fem: usize, shape: &MeshShape, var: &str, time: u32) -> bool {
+    /// The values of `var` at `time` as surface `fem` of `geometry` (`shape`) draws them: one
+    /// per cell, or interpolated to its points (made off the frame, asked for here).
+    fn drawn_at(
+        &mut self,
+        geometry: GeometryKey,
+        shape: &Arc<MeshShape>,
+        var: &str,
+        time: u32,
+    ) -> Option<(Arc<[f32]>, bool)> {
+        let (values, per_cell) = self.values_at(var, time)?;
+        if per_cell {
+            return Some((values, true));
+        }
+        let key = (geometry, var.to_owned(), time);
+        if let Some((_, v)) = self.on_shapes.iter().find(|(k, _)| *k == key) {
+            return Some((v.clone(), false));
+        }
+        let want = MeshWant::OnGeometry {
+            geometry,
+            var: var.to_owned(),
+            time,
+        };
+        let var = var.to_owned();
+        self.ask_with(
+            want,
+            Input::OnShape(shape.clone(), values),
+            |w| matches!(w, MeshWant::OnGeometry { geometry: g, var: v, .. } if *g == geometry && *v == var),
+        );
+        None
+    }
+
+    /// Give surface `fem` of `geometry` (`shape`) the values of `var` at `time` (else those of
+    /// the latest time made, while they are made): whether it holds values.
+    fn fill(
+        &mut self,
+        fem: usize,
+        geometry: GeometryKey,
+        shape: &Arc<MeshShape>,
+        var: &str,
+        time: u32,
+    ) -> bool {
         if self.fems[fem].values == Some(time) {
             return true;
         }
-        let made = self.values_at(var, time).map(|v| (time, v)).or_else(|| {
+        let made = self.drawn_at(geometry, shape, var, time).map(|v| (time, v));
+        let made = made.or_else(|| {
             // the last values made of the variable, while this time's are made
-            match self.fems[fem].values {
-                Some(_) => None,
-                None => self
-                    .values
+            if self.fems[fem].values.is_some() {
+                return None;
+            }
+            let per_cell = self
+                .values
+                .iter()
+                .rev()
+                .find(|((v, _), _, p)| v == var && *p)
+                .map(|((_, t), values, _)| (*t, (values.clone(), true)));
+            per_cell.or_else(|| {
+                self.on_shapes
                     .iter()
                     .rev()
-                    .find(|((v, _), _, _)| v == var)
-                    .map(|((_, t), values, per_cell)| (*t, (values.clone(), *per_cell))),
-            }
+                    .find(|((g, v, _), _)| *g == geometry && v == var)
+                    .map(|((_, _, t), values)| (*t, (values.clone(), false)))
+            })
         });
         let Some((at, (values, per_cell))) = made else {
             return self.fems[fem].values.is_some();
-        };
-        let values: Arc<[f32]> = if per_cell {
-            values
-        } else {
-            shape.nodal(&values).into()
         };
         self.updates.push(MeshUpdate::FemValues {
             id: self.fems[fem].id,
@@ -484,6 +638,25 @@ impl MeshShown {
             self.updates.push(MeshUpdate::RemoveFem(id));
         }
         self.fems.retain(|f| !gone.contains(&f.id));
+        // a surface refused is offered again, once, where idle ones were dropped
+        if !gone.is_empty() {
+            for f in self
+                .fems
+                .iter_mut()
+                .filter(|f| f.refused.is_some() && !f.retried)
+            {
+                let Some((_, shape)) = self.shapes.iter().find(|(k, _)| *k == f.geometry) else {
+                    continue;
+                };
+                f.refused = None;
+                f.retried = true;
+                f.values = None;
+                self.updates.push(MeshUpdate::AddFem {
+                    id: f.id,
+                    shape: shape.clone(),
+                });
+            }
+        }
         // the cuts made: those on the renderer, and the last few
         let cuts: Vec<GeometryKey> = self
             .shapes
@@ -494,10 +667,11 @@ impl MeshShown {
         let drop = cuts.len().saturating_sub(CUTS_KEPT);
         let dropped: Vec<GeometryKey> = cuts
             .into_iter()
-            .filter(|k| !self.fems.iter().any(|f| f.geometry == *k))
+            .filter(|k| !self.fems.iter().any(|f| f.geometry == *k) && !self.fresh.contains(k))
             .take(drop)
             .collect();
         self.shapes.retain(|(k, _)| !dropped.contains(k));
+        self.fresh.clear();
         // the values of each variable: the last few times
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut keep = vec![false; self.values.len()];
@@ -511,6 +685,24 @@ impl MeshShown {
             i += 1;
             keep[i - 1]
         });
+        // the means at the vertices, and the values on the geometries kept: the last few
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        self.vertices.reverse();
+        self.vertices.retain(|((var, _), _)| {
+            let n = seen.entry(var.clone()).or_default();
+            *n += 1;
+            *n <= VALUES_KEPT
+        });
+        self.vertices.reverse();
+        let shapes: Vec<GeometryKey> = self.shapes.iter().map(|(k, _)| *k).collect();
+        let mut seen: HashMap<(GeometryKey, String), usize> = HashMap::new();
+        self.on_shapes.reverse();
+        self.on_shapes.retain(|((g, var, _), _)| {
+            let n = seen.entry((*g, var.clone())).or_default();
+            *n += 1;
+            *n <= VALUES_KEPT && shapes.contains(g)
+        });
+        self.on_shapes.reverse();
         // the iso-surfaces
         let mut idle: Vec<(u64, (String, u32, u32))> = self
             .isos
@@ -625,13 +817,13 @@ impl Presenter {
 
     /// What the mesh panels of the last frames need made, each asked for once: the host makes
     /// each with [`make`] and gives it back with [`Presenter::set_mesh_made`].
-    pub fn take_mesh_wants(&mut self) -> Vec<MeshWant> {
+    pub fn take_mesh_wants(&mut self) -> Vec<MeshJob> {
         let Some(m) = &mut self.mesh else {
             return Vec::new();
         };
-        let wants = std::mem::take(&mut m.wants);
-        m.asked.extend(wants.iter().cloned());
-        wants
+        let jobs = std::mem::take(&mut m.wants);
+        m.asked.extend(jobs.iter().map(|j| j.want.clone()));
+        jobs
     }
 
     /// What was made of `want` (or why it could not be).
@@ -641,9 +833,13 @@ impl Presenter {
         };
         m.asked.remove(want);
         let made = match made {
-            Ok(made) => made,
+            Ok(made) => {
+                m.failed.remove(want);
+                made
+            }
             Err(why) => {
-                m.failed.insert(want.clone(), why);
+                let tries = m.failed.get(want).map_or(0, |f| f.1) + 1;
+                m.failed.insert(want.clone(), (why, tries));
                 return;
             }
         };
@@ -651,11 +847,27 @@ impl Presenter {
             (MeshWant::Geometry(key), MeshMade::Geometry(shape)) => {
                 m.shapes.retain(|(k, _)| k != key);
                 m.shapes.push((*key, Arc::new(shape)));
+                m.fresh.push(*key);
             }
             (MeshWant::Values { var, time }, MeshMade::Values { values, per_cell }) => {
                 m.values.retain(|((v, t), _, _)| !(v == var && t == time));
-                m.values
-                    .push(((var.clone(), *time), values.into(), per_cell));
+                m.values.push(((var.clone(), *time), values, per_cell));
+            }
+            (MeshWant::Vertices { var, time }, MeshMade::Values { values, .. }) => {
+                m.vertices.retain(|((v, t), _)| !(v == var && t == time));
+                m.vertices.push(((var.clone(), *time), values));
+            }
+            (
+                MeshWant::OnGeometry {
+                    geometry,
+                    var,
+                    time,
+                },
+                MeshMade::Values { values, .. },
+            ) => {
+                let key = (*geometry, var.clone(), *time);
+                m.on_shapes.retain(|(k, _)| *k != key);
+                m.on_shapes.push((key, values));
             }
             (MeshWant::Iso { var, time, level }, MeshMade::Iso(iso)) => {
                 let mesh = (iso.mesh.triangles() > 0).then(|| {
@@ -714,6 +926,64 @@ impl Presenter {
                 .mesh
                 .as_ref()
                 .is_none_or(|m| m.wants.is_empty() && m.asked.is_empty() && m.updates.is_empty())
+    }
+
+    /// What was made of the mesh so far, shared (cheap: the pieces are not copied).
+    pub fn mesh_pieces(&self) -> MeshPieces {
+        let Some(m) = &self.mesh else {
+            return MeshPieces::default();
+        };
+        MeshPieces {
+            shapes: m.shapes.clone(),
+            values: m.values.clone(),
+            vertices: m.vertices.clone(),
+            on_shapes: m.on_shapes.clone(),
+            isos: m
+                .isos
+                .iter()
+                .map(|(k, i)| {
+                    let mesh = i.mesh.as_ref().map(|(_, mesh)| mesh.clone());
+                    (k.clone(), mesh, i.complete, i.span)
+                })
+                .collect(),
+        }
+    }
+
+    /// Start from `pieces` another presenter made of the same mesh: what it made is not made
+    /// again.
+    pub fn seed_mesh(&mut self, pieces: MeshPieces) {
+        let Some(m) = &mut self.mesh else {
+            return;
+        };
+        m.shapes.extend(pieces.shapes);
+        m.values.extend(pieces.values);
+        m.vertices.extend(pieces.vertices);
+        m.on_shapes.extend(pieces.on_shapes);
+        for (key, mesh, complete, span) in pieces.isos {
+            let mesh = mesh.map(|mesh| {
+                let id = m.next_mesh;
+                m.next_mesh += 1;
+                (id, mesh)
+            });
+            m.isos.insert(
+                key,
+                IsoMade {
+                    mesh,
+                    complete,
+                    span,
+                    uploaded: false,
+                    used: m.frame,
+                },
+            );
+        }
+    }
+
+    /// Whether the presenter has mesh work for the next frame (what it asked for is not taken
+    /// yet, or what it drew is not on the renderer): what is being made wakes the host itself.
+    pub fn mesh_needs_frame(&self) -> bool {
+        self.mesh
+            .as_ref()
+            .is_some_and(|m| !m.wants.is_empty() || !m.updates.is_empty())
     }
 
     /// What panel `panel`'s legend says of its iso-surfaces in the last frame (that those of
@@ -786,7 +1056,7 @@ impl Presenter {
                     |w| matches!(w, MeshWant::Values { var, .. } if *var == key),
                 );
             }
-            if let Some(why) = m.failed.get(&want) {
+            if let Some(why) = m.why(&want) {
                 notes.push(say(why.clone()));
             }
         }
@@ -836,7 +1106,7 @@ impl Presenter {
                         matches!(w, MeshWant::Geometry(GeometryKey::Cut { .. }))
                             && geometry != GeometryKey::Surface
                     });
-                    if let Some(why) = m.failed.get(&want) {
+                    if let Some(why) = m.why(&want) {
                         notes.push(say(why.clone()));
                     }
                     m.last
@@ -857,7 +1127,7 @@ impl Presenter {
                 notes.push(say(why.clone()));
                 return;
             }
-            if !m.fill(fem, &shape, &key, time) {
+            if !m.fill(fem, geometry, &shape, &key, time) {
                 return;
             }
             layers.push(Layer {
@@ -1071,18 +1341,22 @@ impl Presenter {
     }
 
     /// Start a frame of the mesh panels: their legends are said again.
-    pub(super) fn mesh_frame_start(&mut self) {
-        if let Some(m) = &mut self.mesh {
+    pub(super) fn mesh_frame_start(&mut self, panels: &[usize]) {
+        let Some(m) = &mut self.mesh else {
+            return;
+        };
+        // a host draws its panels with a call each, or all with one: the window's frame ends
+        // where a panel is drawn again, and what that frame left idle is forgotten past a few
+        if m.frame == 0 || panels.iter().any(|p| m.drawn.contains(p)) {
+            if m.frame > 0 {
+                m.trim();
+            }
             m.frame += 1;
-            m.legends.clear();
+            m.drawn.clear();
         }
-    }
-
-    /// End a frame of the mesh panels: forget what was made and drawn beyond what it drew and
-    /// a few more.
-    pub(super) fn mesh_frame_end(&mut self) {
-        if let Some(m) = &mut self.mesh {
-            m.trim();
+        for p in panels {
+            m.drawn.insert(*p);
+            m.legends.remove(p);
         }
     }
 }
@@ -1137,6 +1411,41 @@ fn iso_layers(
     }
     let colormap: voxstrata_render::Colormap = p.settings.colormap.into();
     let levels = iso_values(&p.settings.iso, p.scale, raw);
+    // the values at the vertices the iso-surfaces are of: of cells, their means (made once
+    // for every level)
+    let vertices = match m.values_at(p.key, p.time) {
+        Some((values, false)) => Some(values),
+        Some((values, true)) => {
+            let found = m
+                .vertices
+                .iter()
+                .find(|((v, t), _)| v == p.key && *t == p.time)
+                .map(|(_, v)| v.clone());
+            if found.is_none() {
+                let want = MeshWant::Vertices {
+                    var: p.key.to_owned(),
+                    time: p.time,
+                };
+                let var = p.key.to_owned();
+                m.ask_with(
+                    want.clone(),
+                    Input::Values(values),
+                    |w| matches!(w, MeshWant::Vertices { var: v, .. } if *v == var),
+                );
+                if let Some(why) = m.why(&want) {
+                    notes.push(say(why.clone()));
+                }
+            }
+            found
+        }
+        None => None,
+    };
+    // the levels wanted now: an iso-surface of the variable at another level or time on its
+    // way holds the next back (the latest levels of a dragged range are made, not each)
+    let wanted: Vec<(u32, u32)> = levels
+        .iter()
+        .map(|&(_, value)| (p.time, value.to_bits()))
+        .collect();
     let mut all_made = true;
     let mut drawn: Vec<IsoMade> = Vec::new();
     let frame = m.frame;
@@ -1149,12 +1458,14 @@ fn iso_layers(
         };
         let Some(made) = m.isos.get_mut(&key) else {
             all_made = false;
-            let (var, time) = (p.key.to_owned(), p.time);
-            m.ask(
-                want.clone(),
-                |w| matches!(w, MeshWant::Iso { var: v, time: t, .. } if *v == var && *t != time),
-            );
-            if let Some(why) = m.failed.get(&want) {
+            if let Some(values) = &vertices {
+                let var = p.key.to_owned();
+                m.ask_with(want.clone(), Input::Values(values.clone()), |w| {
+                    matches!(w, MeshWant::Iso { var: v, time, level }
+                        if *v == var && !wanted.contains(&(*time, *level)))
+                });
+            }
+            if let Some(why) = m.why(&want) {
                 notes.push(say(why.clone()));
             }
             continue;

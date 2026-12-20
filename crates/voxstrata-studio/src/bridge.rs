@@ -8,6 +8,8 @@
 //! panel's canvas on its own frame clock, and sends back what the window shows about it: which
 //! bricks the atlas holds, what failed, whether it rests, the picks, its frame times.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{
@@ -97,9 +99,9 @@ pub struct WorkerFrame {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FemData {
     /// One per position of the surface's geometry.
-    Nodal(Vec<f32>),
+    Nodal(Arc<[f32]>),
     /// One per cell of the mesh.
-    PerCell(Vec<f32>),
+    PerCell(Arc<[f32]>),
 }
 
 impl FemData {

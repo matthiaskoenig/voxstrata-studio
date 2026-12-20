@@ -26,6 +26,23 @@ use voxstrata_render::{Axis, FemGeometry, Gpu, TriMesh};
 /// A segment of an outline, its ends in um.
 pub type Segment = [[f32; 3]; 2];
 
+thread_local! {
+    /// The pieces of work on a mesh done on this thread.
+    static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count a piece of work on a mesh on this thread.
+fn worked() {
+    WORK.with(|w| w.set(w.get() + 1));
+}
+
+/// The pieces of work on a mesh (its copy for the kernels, surfaces, cuts, iso-surfaces, means
+/// and interpolations) done on the calling thread so far: a host's tests see that its window's
+/// thread does none.
+pub fn mesh_work_here() -> u64 {
+    WORK.with(std::cell::Cell::get)
+}
+
 /// A mesh as the kernels take it: its vertices in float32, its cells and the faces (3D) or
 /// edges (2D) of its facet tags.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,6 +60,7 @@ pub struct MeshInput {
 impl MeshInput {
     /// The mesh `mesh` as the kernels take it.
     pub fn new(mesh: &FemMesh) -> MeshInput {
+        worked();
         MeshInput {
             dim: mesh.dim,
             vertices: mesh.vertices.iter().map(|v| v.map(|x| x as f32)).collect(),
@@ -92,6 +110,7 @@ impl MeshShape {
     /// as they are on a surface, interpolated along their edges on a cut. A value missing at
     /// either end of an edge which a point does not lie on the end of is missing there.
     pub fn nodal(&self, per_vertex: &[f32]) -> Vec<f32> {
+        worked();
         if self.edge.is_empty() {
             return per_vertex.to_vec();
         }
@@ -109,23 +128,6 @@ impl MeshShape {
                 }
             })
             .collect()
-    }
-
-    /// The bytes it holds on the host.
-    pub fn bytes(&self) -> usize {
-        let g = &self.geometry;
-        std::mem::size_of_val(g.positions.as_slice())
-            + std::mem::size_of_val(g.triangles.as_slice())
-            + std::mem::size_of_val(g.cell_of.as_slice())
-            + std::mem::size_of_val(g.tags.as_slice())
-            + std::mem::size_of_val(g.edges.as_slice())
-            + std::mem::size_of_val(self.edge.as_slice())
-            + std::mem::size_of_val(self.weight.as_slice())
-            + self
-                .outlines
-                .iter()
-                .map(|o| std::mem::size_of_val(o.as_slice()))
-                .sum::<usize>()
     }
 }
 
@@ -385,6 +387,7 @@ impl MeshMaker {
     /// of tetrahedra), each triangle with its tags; its edges the feature edges. A mesh of
     /// triangles is its own surface, its tagged edges the outlines.
     pub async fn surface(&self) -> Result<MeshShape, MeshError> {
+        worked();
         let input = &self.input;
         let walls = input.walls();
         let surface = match self.on_gpu(MeshKernel::Boundary) {
@@ -435,6 +438,7 @@ impl MeshMaker {
         at: f32,
         keeps_plane: bool,
     ) -> Result<MeshShape, MeshError> {
+        worked();
         let input = &self.input;
         let made = match self.on_gpu(MeshKernel::Cut) {
             Some((gpu, kernels, mesh)) => {
@@ -454,6 +458,7 @@ impl MeshMaker {
 
     /// The iso-surface at `level` of `values` (one per vertex).
     pub async fn iso(&self, values: &[f32], level: f32) -> Result<IsoShape, MeshError> {
+        worked();
         let input = &self.input;
         let made = match self.on_gpu(MeshKernel::Cut) {
             Some((gpu, kernels, mesh)) => {
@@ -473,6 +478,7 @@ impl MeshMaker {
     /// The mean at each vertex of the values of the cells around it, `per_cell` one per cell
     /// (NaN: none); NaN at a vertex without a value around it.
     pub async fn averaged(&self, per_cell: &[f32]) -> Result<Vec<f32>, MeshError> {
+        worked();
         let input = &self.input;
         let each: Vec<u32> = (0..input.cells.len() as u32).collect();
         match self.on_gpu(MeshKernel::Average) {

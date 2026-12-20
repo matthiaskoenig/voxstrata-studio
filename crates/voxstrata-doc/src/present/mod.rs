@@ -23,8 +23,8 @@ mod mesh;
 mod voxels;
 
 pub use mesh::{
-    FIRST_MESH_ISO, GeometryKey, MeshMade, MeshUpdate, MeshWant, fem_refusal, make, mesh_images,
-    time_of,
+    FIRST_MESH_ISO, GeometryKey, MeshJob, MeshMade, MeshPieces, MeshUpdate, MeshWant, fem_refusal,
+    make, mesh_images, time_of,
 };
 
 use crate::flow::Flow;
@@ -683,7 +683,8 @@ impl Presenter {
         let mut requests: Vec<Request> = Vec::new();
         let mut notes = Vec::new();
         self.flow.legends.clear();
-        self.mesh_frame_start();
+        let panels: Vec<usize> = views.iter().map(|v| v.panel).collect();
+        self.mesh_frame_start(&panels);
         // the atlas is shared by the document's panels, whichever of them this frame presents
         let panels = doc.panels.len().max(views.len()).max(1) as u32;
         let share = (self.slots / panels).max(1);
@@ -718,7 +719,6 @@ impl Presenter {
             });
             scene.layers.extend(layers);
         }
-        self.mesh_frame_end();
         // the coarsest bricks first, whichever panel wants them
         requests.sort_by_key(|r| std::cmp::Reverse(r.key.level));
         (scene, requests, notes)

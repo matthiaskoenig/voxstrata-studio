@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use voxstrata_data::mesh::{MeshSource, NO_INDEX};
-use voxstrata_doc::present::{MeshUpdate, Presenter, Sources, ViewPort, make, mesh_images};
+use voxstrata_doc::present::{
+    GeometryKey, MeshJob, MeshUpdate, MeshWant, Presenter, Sources, ViewPort, make, mesh_images,
+};
 use voxstrata_doc::{Axis, Document, Mode3d, Panel, PanelSettings, Side, ViewKind};
 use voxstrata_io::result4::Result4Store;
 use voxstrata_io::testing::Result4Builder;
@@ -111,35 +113,77 @@ impl Shown {
             .collect();
         for _ in 0..64 {
             let (scene, _, notes) = self.presenter.frame(&self.doc, &ports);
-            for update in self.presenter.take_mesh_updates() {
-                match update {
-                    MeshUpdate::AddFem { id, shape } => {
-                        self.fems.insert(id, (shape, None));
-                    }
-                    MeshUpdate::FemValues {
-                        id,
-                        values,
-                        per_cell,
-                    } => {
-                        self.fems.get_mut(&id).expect("added first").1 = Some((values, per_cell));
-                    }
-                    MeshUpdate::RemoveFem(id) => {
-                        self.fems.remove(&id);
-                    }
-                    MeshUpdate::AddMesh { id, .. } => self.meshes.push(id),
-                    MeshUpdate::RemoveMesh(id) => self.meshes.retain(|m| *m != id),
-                }
-            }
+            self.apply();
             let wants = self.presenter.take_mesh_wants();
-            for want in &wants {
-                let made = pollster::block_on(make(&self.maker, self.source.as_ref(), want));
-                self.presenter.set_mesh_made(want, made);
-            }
+            self.make(&wants);
             if wants.is_empty() && self.presenter.mesh_settled() {
                 return (scene, notes.into_iter().map(|n| n.text).collect());
             }
         }
         panic!("the panels never settled");
+    }
+
+    /// One frame of the panels `panels`, each drawn by a call of its own as the window draws
+    /// them: the updates for the renderer (applied) and the jobs asked for (not made).
+    fn frame_each(&mut self, panels: &[usize]) -> (Vec<MeshUpdate>, Vec<MeshJob>) {
+        let mut updates = Vec::new();
+        for &panel in panels {
+            let port = ViewPort {
+                panel,
+                size: [400, 300],
+                scale: 1.0,
+            };
+            let _ = self.presenter.frame(&self.doc, &[port]);
+            updates.extend(self.apply());
+        }
+        (updates, self.presenter.take_mesh_wants())
+    }
+
+    /// One frame of every panel in one call: the scene, and the jobs asked for (not made).
+    fn frame(&mut self) -> (RenderScene, Vec<MeshJob>) {
+        let ports: Vec<ViewPort> = (0..self.doc.panels.len())
+            .map(|panel| ViewPort {
+                panel,
+                size: [400, 300],
+                scale: 1.0,
+            })
+            .collect();
+        let (scene, _, _) = self.presenter.frame(&self.doc, &ports);
+        self.apply();
+        (scene, self.presenter.take_mesh_wants())
+    }
+
+    /// Make `jobs` and give them to the presenter.
+    fn make(&mut self, jobs: &[MeshJob]) {
+        for job in jobs {
+            let made = pollster::block_on(make(&self.maker, self.source.as_ref(), job));
+            self.presenter.set_mesh_made(&job.want, made);
+        }
+    }
+
+    /// Put the presenter's updates on the "renderer"; them.
+    fn apply(&mut self) -> Vec<MeshUpdate> {
+        let updates = self.presenter.take_mesh_updates();
+        for update in updates.clone() {
+            match update {
+                MeshUpdate::AddFem { id, shape } => {
+                    self.fems.insert(id, (shape, None));
+                }
+                MeshUpdate::FemValues {
+                    id,
+                    values,
+                    per_cell,
+                } => {
+                    self.fems.get_mut(&id).expect("added first").1 = Some((values, per_cell));
+                }
+                MeshUpdate::RemoveFem(id) => {
+                    self.fems.remove(&id);
+                }
+                MeshUpdate::AddMesh { id, .. } => self.meshes.push(id),
+                MeshUpdate::RemoveMesh(id) => self.meshes.retain(|m| *m != id),
+            }
+        }
+        updates
     }
 
     /// The FEM layers of panel `panel` in `scene`, in order.
@@ -518,4 +562,276 @@ fn a_wall_on_the_clip_plane_is_drawn_once() {
         assert_eq!(once.len(), faces.len(), "{side:?}: no face twice");
         assert_eq!(faces.len(), 32, "{side:?}: the plane's 16 squares");
     }
+}
+
+/// Whether `update` puts something on the renderer or takes it off (not values).
+fn churn(update: &MeshUpdate) -> bool {
+    !matches!(update, MeshUpdate::FemValues { .. })
+}
+
+#[test]
+fn many_panels_keep_what_they_draw_across_frames() {
+    // seven panels drawn each by a call of its own, as the window does: cutaways, slices and
+    // iso-surfaces of a field and of cell values
+    let mut s = Shown::new(
+        cubes(),
+        &[
+            "glucose",
+            "cells.ATP",
+            "glucose",
+            "cells.ATP",
+            "glucose",
+            "cells.ATP",
+            "glucose",
+        ],
+    );
+    s.doc.shared.side = Side::High;
+    for p in 0..2 {
+        three_d(&mut s.doc, p, Mode3d::Cutaway);
+    }
+    for p in 4..7 {
+        three_d(&mut s.doc, p, Mode3d::Iso);
+    }
+    s.doc.panels[6].settings.iso = [5.0, 15.0, 25.0].map(voxstrata_doc::Iso::At);
+    let panels: Vec<usize> = (0..7).collect();
+    let mut settled = false;
+    for _ in 0..64 {
+        let (_, jobs) = s.frame_each(&panels);
+        if jobs.is_empty() && s.presenter.mesh_settled() {
+            settled = true;
+            break;
+        }
+        s.make(&jobs);
+    }
+    assert!(settled, "the panels settle");
+    assert!(
+        s.fems.len() > 4,
+        "more surfaces than kept idle: {}",
+        s.fems.len()
+    );
+    assert!(
+        s.meshes.len() > 6,
+        "more iso-surfaces than kept idle: {}",
+        s.meshes.len()
+    );
+    for frame in 0..8 {
+        let (updates, jobs) = s.frame_each(&panels);
+        assert!(
+            jobs.is_empty(),
+            "frame {frame}: nothing asked again: {jobs:?}"
+        );
+        assert!(
+            !updates.iter().any(churn),
+            "frame {frame}: nothing removed and added again: {updates:?}"
+        );
+    }
+}
+
+#[test]
+fn a_range_dragged_makes_the_latest_iso_levels_only() {
+    let mut s = Shown::new(cubes(), &["glucose"]);
+    three_d(&mut s.doc, 0, Mode3d::Iso);
+    s.settle();
+    // a slow host: what is asked for is made every fifth frame of a drag of 20 frames
+    let mut pending: Vec<MeshJob> = Vec::new();
+    let mut isos = 0;
+    for i in 0..20 {
+        s.doc.panels[0].settings.range = voxstrata_doc::RangeMode::Fixed {
+            lo: 0.0,
+            hi: 41.0 + f64::from(i),
+        };
+        let (_, jobs) = s.frame();
+        isos += jobs
+            .iter()
+            .filter(|j| matches!(j.want, MeshWant::Iso { .. }))
+            .count();
+        pending.extend(jobs);
+        if i % 5 == 4 {
+            let jobs = std::mem::take(&mut pending);
+            s.make(&jobs);
+        }
+    }
+    assert!(
+        isos <= 4 * 3 + 3,
+        "a bounded number of iso-surfaces made: {isos}"
+    );
+    let jobs = std::mem::take(&mut pending);
+    s.make(&jobs);
+    let (scene, _) = s.settle();
+    // the iso-surfaces drawn are those of the last range, 0 to 60
+    let colours = |scene: &RenderScene| -> Vec<[f32; 4]> {
+        scene
+            .layers
+            .iter()
+            .filter_map(|l| match &l.kind {
+                LayerKind::Mesh(m) => Some(m.colour),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut last = Shown::new(cubes(), &["glucose"]);
+    three_d(&mut last.doc, 0, Mode3d::Iso);
+    last.doc.panels[0].settings.range = s.doc.panels[0].settings.range;
+    let (want, _) = last.settle();
+    assert!(!colours(&want).is_empty());
+    assert_eq!(colours(&scene), colours(&want));
+}
+
+#[test]
+fn a_piece_which_could_not_be_made_is_asked_for_again_a_few_times() {
+    let mut s = Shown::new(cubes(), &["glucose"]);
+    let mut tries = 0;
+    for _ in 0..12 {
+        let (_, jobs) = s.frame();
+        for job in &jobs {
+            if matches!(job.want, MeshWant::Geometry(GeometryKey::Cut { .. })) {
+                tries += 1;
+                s.presenter
+                    .set_mesh_made(&job.want, Err("The disk was busy.".to_owned()));
+            } else {
+                s.make(std::slice::from_ref(job));
+            }
+        }
+    }
+    assert_eq!(tries, 3, "asked again, a bounded number of times");
+    let (_, notes) = s.settle();
+    assert_eq!(notes, ["The disk was busy."], "and said");
+    // made at last on another try
+    let mut s = Shown::new(cubes(), &["glucose"]);
+    let mut failed = false;
+    for _ in 0..12 {
+        let (_, jobs) = s.frame();
+        for job in &jobs {
+            if !failed && matches!(job.want, MeshWant::Geometry(_)) {
+                failed = true;
+                s.presenter
+                    .set_mesh_made(&job.want, Err("The disk was busy.".to_owned()));
+            } else {
+                s.make(std::slice::from_ref(job));
+            }
+        }
+    }
+    let (scene, notes) = s.settle();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(Shown::fem_layers(&scene, 0).len(), 1);
+}
+
+#[test]
+fn a_surface_refused_is_offered_again_once_idle_ones_are_dropped() {
+    let mut s = Shown::new(cubes(), &["glucose", "glucose"]);
+    three_d(&mut s.doc, 0, Mode3d::Cutaway);
+    let (scene, _) = s.settle();
+    let surface = Shown::fem_layers(&scene, 0)[0].fem;
+    s.presenter
+        .fem_refused(surface, "Too large for this adapter.".to_owned());
+    s.fems.remove(&surface);
+    let (_, notes) = s.settle();
+    assert!(notes.contains(&"Too large for this adapter.".to_owned()));
+    // the slice moves: the cuts left behind are idle, and past a few they are dropped
+    let mut offered = false;
+    for z in [5.0, 10.0, 15.0, 25.0, 30.0, 35.0, 12.5, 27.5] {
+        s.doc.shared.slice.position_um[2] = Some(z);
+        s.settle();
+        offered |= s.fems.contains_key(&surface);
+    }
+    assert!(offered, "the refused surface is added again");
+}
+
+#[test]
+fn the_cut_face_holds_the_p1_values_off_the_lattice() {
+    // glucose = x: on a plane between the lattice's, each point of the cut holds its x
+    let mut s = Shown::new(cubes(), &["glucose"]);
+    s.doc.shared.slice.position_um[2] = Some(17.5);
+    let (scene, _) = s.settle();
+    let fem = Shown::fem_layers(&scene, 0)[0].fem;
+    let shape = s.shape(fem);
+    let (values, per_cell) = s.values(fem);
+    assert!(!per_cell);
+    assert_eq!(values.len(), shape.geometry.positions.len());
+    let mut off_lattice = 0;
+    for (p, v) in shape.geometry.positions.iter().zip(values.iter()) {
+        assert_eq!(p[2], 17.5);
+        assert!((v - p[0]).abs() < 1e-4, "{v} at x = {}", p[0]);
+        off_lattice += usize::from(p[0] % 10.0 != 0.0);
+    }
+    assert!(off_lattice > 0, "points between the lattice's vertices");
+}
+
+#[test]
+fn a_cut_is_drawn_while_the_next_is_made_and_the_latest_position_wins() {
+    let mut s = Shown::new(cubes(), &["glucose"]);
+    let (scene, _) = s.settle();
+    let first = Shown::fem_layers(&scene, 0)[0].fem;
+    let cut_at = |job: &MeshJob| match job.want {
+        MeshWant::Geometry(GeometryKey::Cut { at, .. }) => Some(f32::from_bits(at)),
+        _ => None,
+    };
+    let mut asked = Vec::new();
+    // the slice dragged 25, 30, 35 with nothing made meanwhile: the first cut stays drawn
+    let mut pending = Vec::new();
+    for z in [25.0, 30.0, 35.0] {
+        s.doc.shared.slice.position_um[2] = Some(z);
+        let (scene, jobs) = s.frame();
+        assert_eq!(
+            Shown::fem_layers(&scene, 0)[0].fem,
+            first,
+            "z = {z}: the last cut"
+        );
+        asked.extend(jobs.iter().filter_map(cut_at));
+        pending.extend(jobs);
+    }
+    s.make(&pending);
+    for _ in 0..4 {
+        let (_, jobs) = s.frame();
+        asked.extend(jobs.iter().filter_map(cut_at));
+        s.make(&jobs);
+    }
+    assert_eq!(
+        asked,
+        [25.0, 35.0],
+        "one cut on its way; the latest position next"
+    );
+    let (scene, _) = s.settle();
+    let shape = s.shape(Shown::fem_layers(&scene, 0)[0].fem);
+    assert!(shape.geometry.positions.iter().all(|p| p[2] == 35.0));
+}
+
+#[test]
+fn the_means_of_cells_are_made_once_for_every_iso_level() {
+    let mut s = Shown::new(cubes(), &["cells.ATP"]);
+    three_d(&mut s.doc, 0, Mode3d::Iso);
+    s.doc.panels[0].settings.iso = [0.5, 1.5, 2.5].map(voxstrata_doc::Iso::At);
+    let mut jobs = Vec::new();
+    for _ in 0..16 {
+        let (_, made) = s.frame();
+        s.make(&made);
+        jobs.extend(made.into_iter().map(|j| j.want));
+    }
+    let count = |f: fn(&MeshWant) -> bool| jobs.iter().filter(|w| f(w)).count();
+    assert_eq!(count(|w| matches!(w, MeshWant::Values { .. })), 1);
+    assert_eq!(count(|w| matches!(w, MeshWant::Vertices { .. })), 1);
+    assert_eq!(count(|w| matches!(w, MeshWant::Iso { .. })), 3);
+    assert_eq!(s.meshes.len(), 3, "three iso-surfaces");
+}
+
+#[test]
+fn a_presenter_seeded_with_anothers_pieces_makes_nothing_again() {
+    let mut s = Shown::new(cubes(), &["glucose", "cells.ATP"]);
+    three_d(&mut s.doc, 0, Mode3d::Cutaway);
+    three_d(&mut s.doc, 1, Mode3d::Iso);
+    s.doc.panels[1].settings.iso = [0.5, 1.5, 2.5].map(voxstrata_doc::Iso::At);
+    let (want, _) = s.settle();
+    // an export's presenter of the same store and document
+    let pieces = s.presenter.mesh_pieces();
+    let mut other = Presenter::new(&s.doc, Sources::new());
+    other.set_mesh(Some(s.source.clone()));
+    other.seed_mesh(pieces);
+    s.presenter = other;
+    s.fems.clear();
+    s.meshes.clear();
+    let (_, jobs) = s.frame();
+    assert!(jobs.is_empty(), "nothing made again: {jobs:?}");
+    let (scene, _) = s.settle();
+    assert_eq!(scene.layers.len(), want.layers.len());
+    assert_eq!(s.meshes.len(), 3, "its iso-surfaces put on its renderer");
 }

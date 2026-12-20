@@ -117,6 +117,8 @@ struct Studio {
     grid: VolumeGrid,
     /// What the mesh panels want made, made off the frame (a mesh store).
     mesh_jobs: Option<crate::mesh::MeshJobs>,
+    /// The window's context: what is made off the frame wakes it.
+    ctx: egui::Context,
     /// The panel the inspector shows.
     selected: usize,
     times: Vec<f64>,
@@ -214,6 +216,8 @@ struct Base {
     link: Option<std::rc::Rc<dyn Link>>,
     /// What the status bar says of where the panels are drawn.
     render_note: Option<String>,
+    /// The window's context: what is made off the frame wakes it.
+    ctx: egui::Context,
 }
 
 impl Base {
@@ -235,9 +239,15 @@ impl Base {
             adapter: adapter_label(&info.name, info.backend),
             link: None,
             render_note: None,
+            ctx: cc.egui_ctx.clone(),
         })
     }
 }
+
+/// What makes an export's batch, on the export's thread.
+#[cfg(not(target_arch = "wasm32"))]
+type ExportBatch =
+    Box<dyn FnOnce() -> Result<voxstrata_batch::Batch, voxstrata_batch::BatchError> + Send>;
 
 /// Voxstrata Studio's main window.
 pub struct StudioApp {
@@ -898,7 +908,7 @@ impl StudioApp {
         &mut self,
         size: [u32; 2],
     ) -> Result<image::RgbaImage, voxstrata_batch::BatchError> {
-        let mut batch = self.st().export_batch()?;
+        let mut batch = (self.st().export_batch()?)()?;
         pollster::block_on(batch.frame(size, None))
     }
 
@@ -997,6 +1007,7 @@ impl Studio {
         let mut s = Studio {
             grid: crate::mesh::grid_of(&dataset),
             mesh_jobs: None,
+            ctx: base.ctx.clone(),
             vars: std::collections::BTreeMap::new(),
             normalised: Default::default(),
             specs: std::collections::HashMap::new(),
@@ -1167,8 +1178,8 @@ impl Studio {
         let size = area.map_or([1280, 720], |r| {
             [r.width(), r.height()].map(|v| ((v * ppp).round() as u32).max(16))
         });
-        let mut batch = match self.export_batch() {
-            Ok(batch) => batch,
+        let made = match self.export_batch() {
+            Ok(made) => made,
             Err(e) => {
                 self.toasts.add(
                     ctx,
@@ -1206,6 +1217,15 @@ impl Studio {
             3.0,
         );
         std::thread::spawn(move || {
+            // a mesh's batch is made here: its presenter starts from the window's pieces
+            let mut batch = match made() {
+                Ok(batch) => batch,
+                Err(e) => {
+                    let _ = sender.send(Err(e.to_string()));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
             let result = if movie {
                 let path = dir.join(format!("{name}.mp4"));
                 pollster::block_on(voxstrata_batch::movie_of(
@@ -1233,15 +1253,27 @@ impl Studio {
         });
     }
 
-    /// The document as shown, on its sources, for voxstrata-batch (Studio's exports).
+    /// The document as shown, on its sources, for voxstrata-batch (Studio's exports): what
+    /// makes it off the window's thread. A mesh's batch makes its pieces with the window's
+    /// maker, from the pieces the window made.
     #[cfg(not(target_arch = "wasm32"))]
-    fn export_batch(&self) -> Result<voxstrata_batch::Batch, voxstrata_batch::BatchError> {
+    fn export_batch(&self) -> Result<ExportBatch, voxstrata_batch::BatchError> {
         let mut doc = self.doc.clone();
         doc.shared.time = self.times.get(self.time).copied();
+        let look = self.presenter.look;
         if let Some(mesh) = self.dataset.mesh() {
-            let mut batch = voxstrata_batch::Batch::with_mesh(&self.gpu, &doc, mesh)?;
-            batch.set_look(self.presenter.look);
-            return Ok(batch);
+            let gpu = self.gpu.clone();
+            let maker = self
+                .mesh_jobs
+                .as_ref()
+                .and_then(crate::mesh::MeshJobs::maker);
+            let pieces = self.presenter.mesh_pieces();
+            return Ok(Box::new(move || {
+                let mut batch = voxstrata_batch::Batch::with_mesh(&gpu, &doc, mesh, maker)?;
+                batch.seed_mesh(pieces);
+                batch.set_look(look);
+                Ok(batch)
+            }));
         }
         let mut sources: Vec<(String, Arc<dyn BrickSource>)> = Vec::new();
         for panel in &doc.panels {
@@ -1258,8 +1290,8 @@ impl Studio {
             self.dataset.store.clone(),
             sources,
         )?;
-        batch.set_look(self.presenter.look);
-        Ok(batch)
+        batch.set_look(look);
+        Ok(Box::new(move || Ok(batch)))
     }
 
     /// Volume `id` of `source`, its values normalised for half floats from its extent now.
@@ -1362,7 +1394,9 @@ impl Studio {
             }
             self.stage.prepare_fems();
             self.presenter.set_mesh(Some(mesh.clone()));
-            self.mesh_jobs = Some(crate::mesh::MeshJobs::new(mesh, &self.gpu));
+            let ctx = self.ctx.clone();
+            let wake: crate::mesh::Wake = Arc::new(move || ctx.request_repaint());
+            self.mesh_jobs = Some(crate::mesh::MeshJobs::new(mesh, &self.gpu, wake));
         }
         let (lo, hi) = self.store_bounds();
         // the points stay (the probe reads no value where the new grid has none)
@@ -3571,8 +3605,8 @@ impl StudioApp {
             || s.refresh.busy()
             || s.mesh_jobs
                 .as_ref()
-                .is_some_and(crate::mesh::MeshJobs::busy)
-            || !s.presenter.mesh_settled()
+                .is_some_and(crate::mesh::MeshJobs::needs_frame)
+            || s.presenter.mesh_needs_frame()
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();

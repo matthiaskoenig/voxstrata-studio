@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::FutureExt;
 use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::Document;
@@ -179,7 +180,7 @@ pub struct Batch {
     flow_opened: bool,
     levels: Vec<u8>,
     /// The mesh store shown and its maker (none: a voxel store).
-    mesh: Option<(Arc<dyn MeshSource>, MeshMaker)>,
+    mesh: Option<(Arc<dyn MeshSource>, Arc<MeshMaker>)>,
 }
 
 /// Whether two surfaces wanted are the same.
@@ -194,7 +195,7 @@ impl Batch {
         let store = match open_store(doc).await? {
             Opened::Voxels(store) => store,
             Opened::Mesh(store) => {
-                let mut batch = Batch::with_mesh(gpu, doc, store)?;
+                let mut batch = Batch::with_mesh(gpu, doc, store, None)?;
                 batch.set_look(theme_look());
                 return Ok(batch);
             }
@@ -312,11 +313,13 @@ impl Batch {
     }
 
     /// The document's data from the mesh store `source` (Studio's exports, or one opened):
-    /// the panels' variables are its images ([`mesh_images`]).
+    /// the panels' variables are its images ([`mesh_images`]). Its pieces are made by `maker`
+    /// (Studio's window's), else by a maker of its own.
     pub fn with_mesh(
         gpu: &Gpu,
         doc: &Document,
         source: Arc<dyn MeshSource>,
+        maker: Option<Arc<MeshMaker>>,
     ) -> Result<Batch, BatchError> {
         let images = mesh_images(&source.variables());
         if let Some(unknown) = doc
@@ -335,7 +338,8 @@ impl Batch {
         let mut presenter = Presenter::new(&doc, Sources::new());
         presenter.set_atlas_slots(renderer.atlas_slots());
         presenter.set_mesh(Some(source.clone()));
-        let maker = MeshMaker::new(Arc::new(MeshInput::new(&source.mesh())));
+        let maker = maker
+            .unwrap_or_else(|| Arc::new(MeshMaker::new(Arc::new(MeshInput::new(&source.mesh())))));
         let limit = triangle_limit(&gpu.caps);
         Ok(Batch {
             gpu: gpu.clone(),
@@ -354,6 +358,12 @@ impl Batch {
             levels: Vec::new(),
             mesh: Some((source, maker)),
         })
+    }
+
+    /// Start from the pieces of the mesh another presenter made (Studio's window's): what it
+    /// made is not made again.
+    pub fn seed_mesh(&mut self, pieces: voxstrata_doc::present::MeshPieces) {
+        self.presenter.seed_mesh(pieces);
     }
 
     /// Draw with `look` (Studio's exports: the window's).
@@ -569,12 +579,24 @@ impl Batch {
             return Ok(false);
         };
         let wants = self.presenter.take_mesh_wants();
-        for want in &wants {
-            let made = voxstrata_doc::present::make(maker, source.as_ref(), want).await;
+        for job in &wants {
+            let making = voxstrata_doc::present::make(maker, source.as_ref(), job);
+            // a fault in making a piece is the document's error, not a hang or a crash
+            let made = std::panic::AssertUnwindSafe(making)
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|panic| {
+                    let why = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "an unknown fault".to_owned());
+                    Err(format!("A piece of the mesh could not be made: {why}"))
+                });
             if let Err(why) = &made {
                 return Err(BatchError::Data(why.clone()));
             }
-            self.presenter.set_mesh_made(want, made);
+            self.presenter.set_mesh_made(&job.want, made);
         }
         Ok(!wants.is_empty())
     }
@@ -595,10 +617,11 @@ impl Batch {
                     values,
                     per_cell,
                 } => {
+                    let values: &[f32] = &values;
                     let values = if per_cell {
-                        voxstrata_render::FemValues::PerCell(&values)
+                        voxstrata_render::FemValues::PerCell(values)
                     } else {
-                        voxstrata_render::FemValues::Nodal(&values)
+                        voxstrata_render::FemValues::Nodal(values)
                     };
                     if let Err(e) = self.renderer.set_fem_values(gpu, id, values) {
                         return Err(BatchError::Gpu(fem_refusal(&e)));

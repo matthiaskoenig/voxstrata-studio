@@ -1,16 +1,18 @@
 //! The mesh store shown: what its panels want made (its surface, cuts, values and
 //! iso-surfaces), made off the frame, and what the presenter draws put on the stage.
 //!
-//! Natively each piece is made on a thread of its own by the kernels' CPU paths; in the browser
-//! as a task of its event loop by their GPU paths where the device holds the mesh. The mesh's
-//! own copy for the kernels is made off the frame too: a large store opens without holding one.
+//! Natively the pieces are made by a few threads of a pool ([`MAKERS`]) by the kernels' CPU
+//! paths; in the browser as tasks of its event loop by their GPU paths where the device holds
+//! the mesh. The mesh's own copy for the kernels is made off the frame too: a large store
+//! opens without holding one. A piece made wakes the window ([`MeshJobs::new`]'s `wake`): it
+//! does not repaint while it waits.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use glam::Vec3;
 use voxstrata_data::mesh::{FemMesh, MeshSource};
-use voxstrata_doc::present::{MeshMade, MeshUpdate, MeshWant, Presenter, TAG_COLOURS};
+use voxstrata_doc::present::{MeshJob, MeshMade, MeshUpdate, MeshWant, Presenter, TAG_COLOURS};
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
 use voxstrata_render::volume::VolumeGrid;
@@ -22,16 +24,26 @@ use crate::stage::Stage;
 /// A piece made, or why it could not be.
 type Made = (MeshWant, Result<MeshMade, String>);
 
+/// What wakes the window: a piece was made.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// The threads making the pieces of a mesh natively: a few, however many are asked for (a
+/// dragged slider asks for one at a time; a document of many panels for several).
+pub const MAKERS: usize = 3;
+
 /// The makers of the pieces of the mesh shown and the pieces asked for and not yet back.
 pub struct MeshJobs {
     source: Arc<dyn MeshSource>,
     /// The maker, once the mesh's copy for the kernels is made.
     maker: Option<Arc<MeshMaker>>,
     makers: Receiver<Arc<MeshMaker>>,
-    /// The wants taken before the maker was there.
-    waiting: Vec<MeshWant>,
+    /// The jobs taken before the maker was there.
+    waiting: Vec<MeshJob>,
     sender: Sender<Made>,
     results: Receiver<Made>,
+    wake: Wake,
+    #[cfg(not(target_arch = "wasm32"))]
+    pool: pool::Pool,
     in_flight: usize,
     /// Whether pieces arrived at the last update (the next frame draws them).
     arrived: bool,
@@ -39,28 +51,31 @@ pub struct MeshJobs {
 
 impl MeshJobs {
     /// Jobs for the mesh of `source`; its copy for the kernels is made at once, off the frame.
-    /// In the browser the kernels run on `gpu` where it holds the mesh.
-    pub fn new(source: Arc<dyn MeshSource>, gpu: &Gpu) -> MeshJobs {
+    /// In the browser the kernels run on `gpu` where it holds the mesh. `wake` is called when
+    /// the copy or a piece is made.
+    pub fn new(source: Arc<dyn MeshSource>, gpu: &Gpu, wake: Wake) -> MeshJobs {
         let (made_maker, makers) = channel();
         let mesh = source.mesh();
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        let pool = {
             let _ = gpu;
-            std::thread::Builder::new()
-                .name("mesh".into())
-                .spawn(move || {
-                    let maker = MeshMaker::new(Arc::new(MeshInput::new(&mesh)));
-                    let _ = made_maker.send(Arc::new(maker));
-                })
-                .expect("a thread for the mesh");
-        }
+            let pool = pool::Pool::new(MAKERS);
+            let wake = wake.clone();
+            pool.run(Box::new(move || {
+                let maker = MeshMaker::new(Arc::new(MeshInput::new(&mesh)));
+                let _ = made_maker.send(Arc::new(maker));
+                wake();
+            }));
+            pool
+        };
         #[cfg(target_arch = "wasm32")]
         {
-            let gpu = gpu.clone();
+            let (gpu, wake) = (gpu.clone(), wake.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let kernels = Arc::new(voxstrata_kernels::Kernels::new(&gpu));
                 let input = Arc::new(MeshInput::new(&mesh));
                 let _ = made_maker.send(Arc::new(MeshMaker::with_gpu(input, gpu, kernels)));
+                wake();
             });
         }
         let (sender, results) = channel();
@@ -71,14 +86,34 @@ impl MeshJobs {
             waiting: Vec::new(),
             sender,
             results,
+            wake,
+            #[cfg(not(target_arch = "wasm32"))]
+            pool,
             in_flight: 0,
             arrived: false,
         }
     }
 
+    /// The maker of the pieces, once the mesh's copy for the kernels is made (an export
+    /// makes its pieces with it too).
+    pub fn maker(&self) -> Option<Arc<MeshMaker>> {
+        self.maker.clone()
+    }
+
     /// Whether a piece (or the mesh's copy) is being made, or arrived and is not drawn yet.
     pub fn busy(&self) -> bool {
         self.maker.is_none() || self.in_flight > 0 || !self.waiting.is_empty() || self.arrived
+    }
+
+    /// Whether the window draws a frame for the jobs: pieces arrived and are not drawn yet
+    /// (what is being made wakes it when it is).
+    pub fn needs_frame(&self) -> bool {
+        self.arrived
+    }
+
+    /// The pieces being made now.
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
     }
 
     /// Give the presenter the pieces made since the last frame and start those its panels
@@ -97,23 +132,116 @@ impl MeshJobs {
         let Some(maker) = &self.maker else {
             return;
         };
-        for want in std::mem::take(&mut self.waiting) {
+        for job in std::mem::take(&mut self.waiting) {
             self.in_flight += 1;
-            let (maker, source, sender) = (maker.clone(), self.source.clone(), self.sender.clone());
+            let (maker, source) = (maker.clone(), self.source.clone());
+            let (sender, wake) = (self.sender.clone(), self.wake.clone());
             #[cfg(not(target_arch = "wasm32"))]
-            std::thread::spawn(move || {
-                let made = pollster::block_on(voxstrata_doc::present::make(
-                    &maker,
-                    source.as_ref(),
-                    &want,
-                ));
-                let _ = sender.send((want, made));
-            });
+            self.pool.run(Box::new(move || {
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    pollster::block_on(voxstrata_doc::present::make(&maker, source.as_ref(), &job))
+                }))
+                .unwrap_or_else(|panic| Err(failed_by(&job.want, panic.as_ref())));
+                let _ = sender.send((job.want, made));
+                wake();
+            }));
             #[cfg(target_arch = "wasm32")]
             wasm_bindgen_futures::spawn_local(async move {
-                let made = voxstrata_doc::present::make(&maker, source.as_ref(), &want).await;
-                let _ = sender.send((want, made));
+                let made = voxstrata_doc::present::make(&maker, source.as_ref(), &job).await;
+                let _ = sender.send((job.want, made));
+                wake();
             });
+        }
+    }
+}
+
+/// What a panel says of `want` whose making panicked with `panic`.
+#[cfg(not(target_arch = "wasm32"))]
+fn failed_by(want: &MeshWant, panic: &(dyn std::any::Any + Send)) -> String {
+    let why = panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "an unknown fault".to_owned());
+    let what = match want {
+        MeshWant::Geometry(_) => "the cut",
+        MeshWant::Values { .. } | MeshWant::OnGeometry { .. } | MeshWant::Vertices { .. } => {
+            "the values"
+        }
+        MeshWant::Iso { .. } => "the iso-surface",
+    };
+    format!("Studio could not make {what}: {why}.")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod pool {
+    //! A few threads running the jobs given them, the oldest first, until the pool is dropped.
+
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Condvar, Mutex};
+
+    type Task = Box<dyn FnOnce() + Send>;
+
+    #[derive(Default)]
+    struct Queue {
+        tasks: VecDeque<Task>,
+        closed: bool,
+    }
+
+    /// The threads and their queue.
+    pub struct Pool {
+        queue: Arc<(Mutex<Queue>, Condvar)>,
+    }
+
+    impl Pool {
+        /// A pool of `threads` threads.
+        pub fn new(threads: usize) -> Pool {
+            let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
+            for i in 0..threads.max(1) {
+                let queue = queue.clone();
+                std::thread::Builder::new()
+                    .name(format!("mesh-{i}"))
+                    .spawn(move || {
+                        loop {
+                            let task = {
+                                let (lock, ready) = &*queue;
+                                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                loop {
+                                    if let Some(task) = q.tasks.pop_front() {
+                                        break task;
+                                    }
+                                    if q.closed {
+                                        return;
+                                    }
+                                    q = ready.wait(q).unwrap_or_else(|e| e.into_inner());
+                                }
+                            };
+                            task();
+                        }
+                    })
+                    .expect("a thread for the mesh");
+            }
+            Pool { queue }
+        }
+
+        /// Run `task` on a thread of the pool when one is free.
+        pub fn run(&self, task: Task) {
+            let (lock, ready) = &*self.queue;
+            lock.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .push_back(task);
+            ready.notify_one();
+        }
+    }
+
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            let (lock, ready) = &*self.queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            q.closed = true;
+            q.tasks.clear();
+            ready.notify_all();
         }
     }
 }
@@ -130,9 +258,9 @@ pub fn apply(presenter: &mut Presenter, stage: &mut Stage) {
                 per_cell,
             } => {
                 let values = if per_cell {
-                    FemData::PerCell(values.to_vec())
+                    FemData::PerCell(values)
                 } else {
-                    FemData::Nodal(values.to_vec())
+                    FemData::Nodal(values)
                 };
                 stage.set_fem_values(id, values);
             }

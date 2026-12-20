@@ -227,9 +227,21 @@ struct Chain {
     after: Vec<BytesCodec>,
 }
 
+thread_local! {
+    /// The chunks decoded on this thread.
+    static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The chunks decoded on the calling thread so far: a host's tests see that its window's
+/// thread decodes none.
+pub fn chunks_decoded_here() -> u64 {
+    DECODED.with(std::cell::Cell::get)
+}
+
 impl Chain {
     /// Undo the bytes-to-bytes codecs, last first; `size` is the decoded size when known.
     fn decode(&self, mut bytes: Vec<u8>, size: usize, what: &str) -> Result<Vec<u8>, DataError> {
+        DECODED.with(|d| d.set(d.get() + 1));
         for codec in self.after.iter().rev() {
             bytes = match codec {
                 BytesCodec::Crc32c => checked(bytes, what)?,

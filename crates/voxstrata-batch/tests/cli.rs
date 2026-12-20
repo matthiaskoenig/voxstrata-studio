@@ -439,3 +439,60 @@ fn a_result4_document_renders_headless() {
     let b = pollster::block_on(voxstrata_batch::render(&gpu, &doc, [96, 64], Some(1.0))).unwrap();
     assert!(a == b, "repeatable");
 }
+
+/// A mesh store whose values cannot be read: reading them panics.
+struct Faulty(Arc<dyn voxstrata_data::mesh::MeshSource>);
+
+impl voxstrata_data::mesh::MeshSource for Faulty {
+    fn mesh(&self) -> Arc<voxstrata_data::mesh::FemMesh> {
+        self.0.mesh()
+    }
+    fn times(&self) -> Vec<f64> {
+        self.0.times()
+    }
+    fn written(&self) -> u32 {
+        self.0.written()
+    }
+    fn variables(&self) -> Vec<voxstrata_data::mesh::MeshVar> {
+        self.0.variables()
+    }
+    fn values(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> voxstrata_data::BoxFuture<'_, Result<Arc<[f64]>, DataError>> {
+        panic!("a fault in the reader")
+    }
+    fn extent(&self, var: &str, time: Option<u32>) -> Option<[f64; 2]> {
+        self.0.extent(var, time)
+    }
+    fn cell_of_value(&self) -> Arc<[u32]> {
+        self.0.cell_of_value()
+    }
+    fn refresh(&self) -> voxstrata_data::BoxFuture<'_, Result<bool, DataError>> {
+        self.0.refresh()
+    }
+}
+
+#[test]
+fn a_piece_of_a_mesh_whose_making_panics_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mesh.zarr");
+    voxstrata_io::testing::Result4Builder::cubes([4, 4, 4], 10.0, &TIMES)
+        .field("glucose", |_, p| p[0])
+        .write(&path);
+    let store = pollster::block_on(voxstrata_io::result4::Result4Store::open(Arc::new(
+        voxstrata_io::zarr3::FsStore::new(&path),
+    )))
+    .unwrap();
+    let source: Arc<dyn voxstrata_data::mesh::MeshSource> = Arc::new(Faulty(Arc::new(store)));
+    let doc = document(&path, ViewKind::TwoD);
+    let gpu = gpu();
+    let mut b = Batch::with_mesh(&gpu, &doc, source, None).unwrap();
+    let e = pollster::block_on(b.frame([64, 48], Some(1.0))).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("A piece of the mesh could not be made: a fault in the reader"),
+        "{e}"
+    );
+}
