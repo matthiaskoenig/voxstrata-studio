@@ -955,7 +955,8 @@ fn the_surfaces_count_against_the_atlas_budget() {
     assert_eq!(r.fem_bytes(), 0);
     // a brick of a volume in the atlas before: x / 32 over 32 x 32 voxels
     let grid = VolumeGrid::new([32, 32, 1], 1, 1.0, Vec3::ZERO);
-    r.add_volume(&gpu, 4, grid);
+    r.add_volume(&gpu, 4, grid)
+        .expect("a grid the device holds");
     let key = BrickKey {
         time: 0,
         level: 0,
@@ -1154,7 +1155,7 @@ fn with_a_brick(gpu: &voxstrata_render::Gpu) -> (Renderer, BrickKey) {
     budgets.gpu_atlas_bytes = 16 * brick;
     let mut r = Renderer::with_budgets(gpu, budgets);
     let grid = VolumeGrid::new([32, 32, 1], 1, 1.0, Vec3::ZERO);
-    r.add_volume(gpu, 4, grid);
+    r.add_volume(gpu, 4, grid).expect("a grid the device holds");
     let key = BrickKey {
         time: 0,
         level: 0,

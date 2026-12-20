@@ -98,7 +98,9 @@ pub fn resident(
     f: &dyn Fn([u32; 3]) -> f32,
 ) -> Renderer {
     let mut renderer = Renderer::with_budgets(gpu, Budgets::for_caps(&gpu.caps, false));
-    renderer.add_volume(gpu, volume, grid);
+    renderer
+        .add_volume(gpu, volume, grid)
+        .expect("a grid the device holds");
     let [bx, by, bz] = grid.bricks(level.into());
     for z in 0..bz {
         for y in 0..by {

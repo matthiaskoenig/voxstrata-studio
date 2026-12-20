@@ -7,7 +7,7 @@ use crate::volume::gpu::Volumes;
 use crate::volume::{BrickKey, CORE, VolumeGrid};
 use crate::{Camera, Gpu, Projection, SliceLayer};
 
-const MAX_LEVELS: usize = 16;
+const MAX_LEVELS: usize = crate::volume::MAX_LEVELS as usize;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

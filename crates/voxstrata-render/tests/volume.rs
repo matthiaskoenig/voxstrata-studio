@@ -90,7 +90,8 @@ fn renderer(gpu: &voxstrata_render::Gpu) -> Renderer {
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 16 * u64::from(BRICK).pow(3) * 2; // 16 slots
     let mut r = Renderer::with_budgets(gpu, budgets);
-    r.add_volume(gpu, VOLUME, grid());
+    r.add_volume(gpu, VOLUME, grid())
+        .expect("a grid the device holds");
     r
 }
 
@@ -241,7 +242,8 @@ fn a_view_needing_more_bricks_than_the_atlas_holds_settles_on_coarser_levels() {
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 12 * u64::from(BRICK).pow(3) * 2; // 12 slots: far fewer than 64 + 8 + 1
     let mut r = Renderer::with_budgets(&gpu, budgets);
-    r.add_volume(&gpu, VOLUME, g);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
     let scene = scene();
     let rounds = converge(&gpu, &mut r, &scene, &g, (256, 256), |k| brick(&g, k));
     assert!(rounds < 40);
@@ -261,7 +263,8 @@ fn bricks_under_a_transparent_coarse_brick_are_not_asked_for() {
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 128 * u64::from(BRICK).pow(3) * 2;
     let mut r = Renderer::with_budgets(&gpu, budgets);
-    r.add_volume(&gpu, VOLUME, g);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
     let mut scene = scene();
     scene.views[0].camera = Camera::orbit(Vec3::splat(30.0), 150.0, 0.7, 0.4);
     let mut asked = Vec::new();
@@ -758,4 +761,35 @@ fn a_time_forgotten_is_asked_for_again_and_drawn_without_its_old_bricks() {
         asked.iter().any(|(_, k)| k.time == 0),
         "asked for again: {asked:?}"
     );
+}
+
+#[test]
+fn a_grid_beyond_the_device_is_refused_with_why() {
+    let gpu = common::gpu();
+    let limits = voxstrata_render::volume::VolumeLimits::of(&gpu.caps.limits);
+    let mut r = Renderer::new(&gpu);
+    // the levels of a grid 2^20 bricks long: more than the passes address
+    let long = VolumeGrid::new([CORE << 20, 1, 1], 21, 1.0, Vec3::ZERO);
+    let refused = long.refusal(&limits).expect("too many levels");
+    assert_eq!(
+        refused.to_string(),
+        "it has 21 levels, past the 16 the passes address"
+    );
+    assert_eq!(r.add_volume(&gpu, VOLUME, long), Err(refused));
+    // the page tables of a grid of too many bricks: past what a buffer binds
+    let max = limits.max_pages;
+    let side = (max as f64).cbrt().ceil() as u32 + 1;
+    let wide = VolumeGrid::new([side * CORE; 3], 1, 1.0, Vec3::ZERO);
+    let refused = wide.refusal(&limits).expect("too many bricks");
+    assert!(
+        refused.to_string().starts_with(&format!(
+            "its {} bricks take page tables past",
+            u64::from(side).pow(3)
+        )),
+        "{refused}"
+    );
+    assert_eq!(r.add_volume(&gpu, VOLUME, wide), Err(refused));
+    // a grid the device holds
+    assert_eq!(grid().refusal(&limits), None);
+    assert_eq!(r.add_volume(&gpu, VOLUME, grid()), Ok(()));
 }

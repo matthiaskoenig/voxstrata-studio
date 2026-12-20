@@ -265,7 +265,8 @@ impl Batch {
         let mut by_name = HashMap::new();
         for (i, (name, source)) in sources.into_iter().enumerate() {
             let id = i as VolumeId;
-            renderer.add_volume(gpu, id, source.grid());
+            // a grid beyond the device draws nothing: its panels say why
+            let _ = renderer.add_volume(gpu, id, source.grid());
             presenter.insert_source(&name, source.clone(), id);
             ids.insert(name.clone(), id);
             by_name.insert(name, source);

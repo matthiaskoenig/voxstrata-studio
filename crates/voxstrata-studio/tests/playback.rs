@@ -250,7 +250,9 @@ fn stepping_through_many_times_keeps_the_tables_bounded() {
     budgets.gpu_atlas_bytes = 8 * 64 * 64 * 64 * 2; // 8 slots
     let mut renderer = Renderer::with_budgets(&gpu, budgets);
     let grid = field.grid();
-    renderer.add_volume(&gpu, 1, grid);
+    renderer
+        .add_volume(&gpu, 1, grid)
+        .expect("a grid the device holds");
     let levels = grid.levels;
     // the window draws the time shown each frame
     let scene = |time| RenderScene {

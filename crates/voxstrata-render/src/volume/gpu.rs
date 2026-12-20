@@ -15,7 +15,7 @@ use crate::{Budgets, Camera, Colormap, Gpu, Scale, VolumeId, VolumeLayer, Volume
 const BRICK_TEXELS: u64 = (BRICK as u64) * (BRICK as u64) * (BRICK as u64);
 /// Bytes of one brick in the atlas (r16float).
 pub const BRICK_BYTES: u64 = BRICK_TEXELS * 2;
-const MAX_LEVELS: usize = 16;
+const MAX_LEVELS: usize = super::MAX_LEVELS as usize;
 /// Feedback bits per page: the rays wanted the brick and it was missing.
 const MISSING: u32 = 1;
 /// Feedback bits per page: the rays sampled the brick.

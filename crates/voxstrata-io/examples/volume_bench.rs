@@ -154,7 +154,9 @@ fn main() {
     let gpu = pollster::block_on(Gpu::headless()).expect("a GPU");
     let mut renderer = Renderer::new(&gpu);
     let grid = o.source.grid().with_values(o.source.value_range());
-    renderer.add_volume(&gpu, VOLUME, grid);
+    renderer
+        .add_volume(&gpu, VOLUME, grid)
+        .expect("a grid the device holds");
     let voxels: u64 = grid.dims.iter().map(|&d| u64::from(d)).product();
     let b = renderer.budgets();
     println!(

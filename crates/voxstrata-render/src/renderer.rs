@@ -16,7 +16,7 @@ use crate::pick::{DepthProbe, PickFuture};
 use crate::slice::{Slices, plane_bricks};
 use crate::tubes::Tubes;
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
-use crate::volume::{BrickKey, VolumeGrid, select_bricks};
+use crate::volume::{BrickKey, VolumeGrid, VolumeLimits, VolumeRefused, select_bricks};
 use crate::{
     Budgets, FemGeometry, FemId, FemValues, Gpu, Hit, Layer, LayerId, LayerKind, MeshId,
     RenderScene, TriMesh, Tube, TubesId, View, ViewId, VolumeId,
@@ -139,7 +139,8 @@ impl Renderer {
         let grids = self.volumes.grids();
         let mut fresh = Renderer::with_budgets(gpu, self.budgets);
         for (id, grid) in grids {
-            fresh.add_volume(gpu, id, grid);
+            // each was held before: the new device's limits are the adapter's again
+            let _ = fresh.add_volume(gpu, id, grid);
         }
         // the generations go on, so a view drawn before is drawn again
         fresh.generation = self.generation + 1;
@@ -205,9 +206,19 @@ impl Renderer {
         self.volumes.is_resident(id, key)
     }
 
-    /// Register a volume: its bricks can then be uploaded and drawn by volume layers.
-    pub fn add_volume(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
+    /// Register a volume: its bricks can then be uploaded and drawn by volume layers. A grid
+    /// beyond the device ([`VolumeGrid::refusal`]) is refused, with why.
+    pub fn add_volume(
+        &mut self,
+        gpu: &Gpu,
+        id: VolumeId,
+        grid: VolumeGrid,
+    ) -> Result<(), VolumeRefused> {
+        if let Some(why) = grid.refusal(&VolumeLimits::of(&gpu.caps.limits)) {
+            return Err(why);
+        }
         self.volumes.add(gpu, id, grid);
+        Ok(())
     }
 
     /// Upload `mesh` as `id` for [`crate::MeshLayer`]s (replacing the mesh of that id).

@@ -190,11 +190,14 @@ impl Host {
                 self.resident_changed = true;
             }
             ToWorker::Volume { id, grid, source } => match (self.opener)(&source) {
-                Ok(opened) => {
-                    self.renderer.add_volume(&self.gpu, id, grid);
-                    self.loader.add_source(id, opened, Some(source));
-                    self.volumes.insert(id);
-                }
+                Ok(opened) => match self.renderer.add_volume(&self.gpu, id, grid) {
+                    Ok(()) => {
+                        self.loader.add_source(id, opened, Some(source));
+                        self.volumes.insert(id);
+                    }
+                    // the window's panels say why
+                    Err(why) => eprintln!("the render worker cannot draw a volume: {why}"),
+                },
                 Err(e) => eprintln!("the render worker could not open a source: {e}"),
             },
             ToWorker::RemoveVolume { id } => {

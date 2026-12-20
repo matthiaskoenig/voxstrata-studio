@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::volume::gpu::{Volumes, voxel_range};
 use crate::{Camera, CutawayLayer, Gpu, Projection};
 
-const MAX_LEVELS: usize = 16;
+const MAX_LEVELS: usize = crate::volume::MAX_LEVELS as usize;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

@@ -126,7 +126,8 @@ const VOLUME: u64 = 1;
 /// A volume of 32^3 unit voxels about the origin, one level, holding `value` everywhere.
 fn constant(r: &mut Renderer, gpu: &voxstrata_render::Gpu, value: f32, extent: [f32; 2]) {
     let grid = VolumeGrid::new([32, 32, 32], 1, 1.0, Vec3::splat(-16.0)).with_values(extent);
-    r.add_volume(gpu, VOLUME, grid);
+    r.add_volume(gpu, VOLUME, grid)
+        .expect("a grid the device holds");
     let key = BrickKey {
         time: 0,
         level: 0,

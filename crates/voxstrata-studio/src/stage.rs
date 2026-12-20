@@ -219,8 +219,10 @@ impl Stage {
         });
         match &mut self.kind {
             Kind::Local(l) => {
-                l.renderer.add_volume(&self.gpu, id, grid);
-                l.loader.add_source(id, source, desc);
+                // a grid beyond the device is not read: its panels say why
+                if l.renderer.add_volume(&self.gpu, id, grid).is_ok() {
+                    l.loader.add_source(id, source, desc);
+                }
                 Ok(())
             }
             Kind::Remote(r) => {

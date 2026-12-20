@@ -250,7 +250,9 @@ fn a_slice_draws_coarser_bricks_where_finer_ones_are_missing_and_says_which() {
     assert!(close(rgb(&img, 63, 10), colour(f([62, 10, 2])), 2));
     // without any brick of a part: drawn, and said to be missing
     let mut empty = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
-    empty.add_volume(&gpu, VOLUME, grid);
+    empty
+        .add_volume(&gpu, VOLUME, grid)
+        .expect("a grid the device holds");
     let drawn = empty.render_view(&gpu, &s, 1, (100, 100));
     assert!(drawn.missing);
 }
