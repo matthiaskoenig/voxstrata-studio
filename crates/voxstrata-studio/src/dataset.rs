@@ -1,9 +1,12 @@
-//! What the window shows: one volume source and what the UI needs to know about it.
+//! What the window shows: a field's bricks or a mesh with its variables, and what the UI needs
+//! to know about it.
 
 use std::sync::{Arc, mpsc};
 
+use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::{BrickSource, Synthetic};
 use voxstrata_data::{ImageInfo, ImageKind};
+use voxstrata_io::result4::Result4Store;
 use voxstrata_io::result5::ResultStore;
 
 use crate::bridge::SourceSpec;
@@ -21,6 +24,15 @@ pub type FieldOpener = Arc<dyn Fn(String, mpsc::Sender<Result<Dataset, String>>)
 #[cfg(not(target_arch = "wasm32"))]
 type SpecOf = Arc<dyn Fn(&str) -> SourceSpec + Send + Sync>;
 
+/// What a dataset shows: the bricks of a field of voxels, or a mesh and its variables.
+#[derive(Clone)]
+pub enum Shown {
+    /// The bricks of the field shown.
+    Bricks(Arc<dyn BrickSource>),
+    /// A mesh store: its every variable.
+    Mesh(Arc<dyn MeshSource>),
+}
+
 /// The data a window shows.
 pub struct Dataset {
     /// The name in the title bar ("bile-200um").
@@ -31,12 +43,15 @@ pub struct Dataset {
     pub fields: Vec<ImageInfo>,
     /// The field shown.
     pub field: String,
-    /// Its bricks.
-    pub source: Arc<dyn BrickSource>,
-    /// Opens the store's other fields (none: one field only).
+    /// Its bricks, or the mesh.
+    pub source: Shown,
+    /// Opens the store's other fields (none: one field only, or a mesh, whose variables are
+    /// open with it).
     pub opener: Option<FieldOpener>,
-    /// The result store (its vessel trees, their lumen); none for a synthetic field.
+    /// The voxel store (its vessel trees, their lumen); none for a synthetic field or a mesh.
     pub store: Option<Arc<ResultStore>>,
+    /// The mesh store.
+    pub mesh_store: Option<Arc<Result4Store>>,
     /// Where another wasm instance (the browser's render and decode workers) opens the field
     /// again; none for a store on this machine's disk.
     pub spec: Option<SourceSpec>,
@@ -57,10 +72,69 @@ impl Dataset {
             contract: contract.to_owned(),
             fields,
             field: field.to_owned(),
-            source,
+            source: Shown::Bricks(source),
             opener,
             store: None,
+            mesh_store: None,
             spec: None,
+        }
+    }
+
+    /// The mesh store `store`, named `name`, showing variable `field` (or the first): its
+    /// variables are its images as the panels name them
+    /// ([`voxstrata_doc::present::mesh_images`]).
+    pub fn of_mesh(
+        name: String,
+        store: Arc<Result4Store>,
+        field: Option<&str>,
+    ) -> Result<Dataset, String> {
+        let fields = voxstrata_doc::present::mesh_images(&store.variables());
+        let field = chosen(field, &fields)?;
+        if !fields.iter().any(|f| f.name == field) {
+            return Err(format!("The store has no variable {field}."));
+        }
+        Ok(Dataset {
+            name,
+            contract: "result/4".to_owned(),
+            fields,
+            field,
+            source: Shown::Mesh(store.clone()),
+            opener: None,
+            store: None,
+            mesh_store: Some(store),
+            spec: None,
+        })
+    }
+
+    /// The bricks shown (none: a mesh).
+    pub fn bricks(&self) -> Option<Arc<dyn BrickSource>> {
+        match &self.source {
+            Shown::Bricks(source) => Some(source.clone()),
+            Shown::Mesh(_) => None,
+        }
+    }
+
+    /// The mesh shown (none: voxels).
+    pub fn mesh(&self) -> Option<Arc<dyn MeshSource>> {
+        match &self.source {
+            Shown::Mesh(source) => Some(source.clone()),
+            Shown::Bricks(_) => None,
+        }
+    }
+
+    /// The output times, in the unit of [`Dataset::time_unit`].
+    pub fn times(&self) -> Vec<f64> {
+        match &self.source {
+            Shown::Bricks(source) => source.time_values(),
+            Shown::Mesh(source) => source.times(),
+        }
+    }
+
+    /// The unit of the output times ("s").
+    pub fn time_unit(&self) -> String {
+        match &self.source {
+            Shown::Bricks(source) => source.time_unit(),
+            Shown::Mesh(_) => "s".to_owned(),
         }
     }
 
@@ -83,9 +157,10 @@ impl Dataset {
             contract: "synthetic".to_owned(),
             fields: vec![ImageInfo::field("blobs", "")],
             field: "blobs".to_owned(),
-            source: Arc::new(Synthetic::new(edge, levels, times)),
+            source: Shown::Bricks(Arc::new(Synthetic::new(edge, levels, times))),
             opener: None,
             store: None,
+            mesh_store: None,
             spec: Some(SourceSpec::Synthetic {
                 edge,
                 levels,
@@ -94,11 +169,12 @@ impl Dataset {
         }
     }
 
-    /// Field `field` (or the first) of the result store at `path`.
+    /// Field `field` (or the first) of the store at `path`, of either kind
+    /// ([`voxstrata_io::open_any`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: &std::path::Path, field: Option<&str>) -> Result<Dataset, String> {
         use voxstrata_io::zarr3::FsStore;
-        let store = pollster::block_on(ResultStore::open(Arc::new(FsStore::new(path))))
+        let opened = pollster::block_on(voxstrata_io::open_any(Arc::new(FsStore::new(path))))
             .map_err(|e| e.to_string())?;
         let name = path
             .file_name()
@@ -108,7 +184,10 @@ impl Dataset {
                 || path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
-        Dataset::of_result(name, Arc::new(store), field, None)
+        match opened {
+            voxstrata_io::Opened::Voxels(store) => Dataset::of_result(name, store, field, None),
+            voxstrata_io::Opened::Mesh(store) => Dataset::of_mesh(name, store, field),
+        }
     }
 
     /// Field `field` (or the first) of the result store at `url` (as `voxstrata serve` serves
@@ -122,20 +201,21 @@ impl Dataset {
     ) -> Result<Dataset, String> {
         use voxstrata_io::zarr3::HttpStore;
         let (at, key) = (url.to_owned(), token.clone());
-        let store = ResultStore::open(Arc::new(HttpStore::new(url, token)))
+        let store = match voxstrata_io::open_any(Arc::new(HttpStore::new(url, token)))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        {
+            voxstrata_io::Opened::Voxels(store) => store,
+            voxstrata_io::Opened::Mesh(store) => {
+                return Dataset::of_mesh(store_name(url), store, field.as_deref());
+            }
+        };
         let spec: SpecOf = Arc::new(move |field: &str| SourceSpec::Store {
             url: at.clone(),
             token: key.clone(),
             field: field.to_owned(),
         });
-        Dataset::of_result(
-            store_name(url),
-            Arc::new(store),
-            field.as_deref(),
-            Some(spec),
-        )
+        Dataset::of_result(store_name(url), store, field.as_deref(), Some(spec))
     }
 
     /// Field `field` (or the first) of the open result store `store`.

@@ -4,5 +4,6 @@
 pub mod arrows;
 pub mod contours;
 pub mod iso;
+pub mod mesh;
 pub mod range;
 pub mod slice;

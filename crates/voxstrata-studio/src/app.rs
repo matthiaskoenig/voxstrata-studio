@@ -7,7 +7,7 @@ use std::sync::{Arc, mpsc};
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
 use voxstrata_doc::present::{
-    IsoDrawn, IsoWant, PanelNote, Presenter, Sources, VesselTrees, ViewPort, VolumeLook, scale_of,
+    IsoDrawn, IsoWant, PanelNote, Presenter, Sources, VesselTrees, ViewPort, VolumeLook,
 };
 use voxstrata_doc::{
     Document, Iso, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView,
@@ -113,8 +113,10 @@ struct Studio {
     next_volume: VolumeId,
     /// The variables that could not be opened (not asked for again).
     unopened: Vec<String>,
-    /// The store's grid (that of its first variable).
+    /// The store's grid (that of its first variable; of a mesh, a grid over its box).
     grid: VolumeGrid,
+    /// What the mesh panels want made, made off the frame (a mesh store).
+    mesh_jobs: Option<crate::mesh::MeshJobs>,
     /// The panel the inspector shows.
     selected: usize,
     times: Vec<f64>,
@@ -583,7 +585,12 @@ impl StudioApp {
             self.st().totals.busy(),
             self.st().adapter,
         ) + &format!(
-            ", refresh busy {}, opening {}, server busy {}",
+            ", mesh busy {}, mesh settled {}, refresh busy {}, opening {}, server busy {}",
+            self.st()
+                .mesh_jobs
+                .as_ref()
+                .is_some_and(crate::mesh::MeshJobs::busy),
+            self.st().presenter.mesh_settled(),
             self.st().refresh.busy(),
             self.opening.is_some(),
             self.server.as_ref().is_some_and(|v| v.busy())
@@ -764,6 +771,17 @@ impl StudioApp {
     /// The document the window shows.
     pub fn document(&self) -> &Document {
         &self.st().doc
+    }
+
+    /// The document the window shows, to change as its controls do (tests).
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.st_mut().doc
+    }
+
+    /// What panel `index`'s legend says of its iso-surfaces (of cell values: their mean at the
+    /// vertices).
+    pub fn mesh_legend(&self, index: usize) -> Option<String> {
+        self.st().presenter.mesh_legend(index).map(str::to_owned)
     }
 
     /// The slice's position along its axis (um); none for a 2D result.
@@ -956,6 +974,8 @@ impl Studio {
             && !self.flow.busy()
             && !self.totals.busy()
             && !self.refresh.busy()
+            && self.mesh_jobs.as_ref().is_none_or(|j| !j.busy())
+            && self.presenter.mesh_settled()
     }
 
     /// The store `dataset` on the window's device, in `theme_kind`; `back_label`: the server it
@@ -975,7 +995,8 @@ impl Studio {
         let iso_jobs = IsoJobs::new(IsoBuilder::new(gpu.clone(), Arc::new(Kernels::new(&gpu))));
         let triangle_limit = triangle_limit(&gpu.caps);
         let mut s = Studio {
-            grid: dataset.source.grid(),
+            grid: crate::mesh::grid_of(&dataset),
+            mesh_jobs: None,
             vars: std::collections::BTreeMap::new(),
             normalised: Default::default(),
             specs: std::collections::HashMap::new(),
@@ -1217,6 +1238,11 @@ impl Studio {
     fn export_batch(&self) -> Result<voxstrata_batch::Batch, voxstrata_batch::BatchError> {
         let mut doc = self.doc.clone();
         doc.shared.time = self.times.get(self.time).copied();
+        if let Some(mesh) = self.dataset.mesh() {
+            let mut batch = voxstrata_batch::Batch::with_mesh(&self.gpu, &doc, mesh)?;
+            batch.set_look(self.presenter.look);
+            return Ok(batch);
+        }
         let mut sources: Vec<(String, Arc<dyn BrickSource>)> = Vec::new();
         for panel in &doc.panels {
             if sources.iter().any(|(n, _)| *n == panel.variable) {
@@ -1283,10 +1309,10 @@ impl Studio {
     }
 
     fn show_source(&mut self) {
-        let source = self.dataset.source.clone();
+        let source = self.dataset.bricks();
         // the store's extent sets how its values become half floats on the GPU
-        self.grid = source.grid().with_values(source.value_range());
-        self.times = source.time_values();
+        self.grid = crate::mesh::grid_of(&self.dataset);
+        self.times = self.dataset.times();
         self.time = self.time.min(self.times.len().saturating_sub(1));
         let field = self.dataset.field.clone();
         if self.doc.panels.is_empty() {
@@ -1301,6 +1327,10 @@ impl Studio {
                 panel.variable = field.clone();
             }
         }
+        // the presenter forgets the mesh it showed, the stage its surfaces
+        self.presenter.set_mesh(None);
+        crate::mesh::apply(&mut self.presenter, &mut self.stage);
+        self.mesh_jobs = None;
         let mut look = self.presenter.look;
         look.volume.density = voxstrata_doc::present::volume_density(&self.grid);
         self.presenter = Presenter::new(&self.doc, Sources::new());
@@ -1313,12 +1343,28 @@ impl Studio {
             self.stage.remove_tubes(id);
             self.lumen.remove(&id);
         }
-        let spec = self.dataset.spec.clone();
-        self.add_var(&field, source, spec);
         for (_, mesh) in self.iso_meshes.drain(..) {
             self.stage.remove_mesh(mesh);
         }
-        let (lo, hi) = self.grid.bounds();
+        if let Some(source) = source {
+            let spec = self.dataset.spec.clone();
+            self.add_var(&field, source, spec);
+        }
+        if let Some(mesh) = self.dataset.mesh() {
+            if let Some(store) = &self.dataset.mesh_store {
+                let budgets = voxstrata_render::Budgets::for_caps(
+                    &self.gpu.caps,
+                    cfg!(target_arch = "wasm32"),
+                );
+                store.set_value_cache(
+                    usize::try_from(budgets.host_cache_bytes).unwrap_or(usize::MAX),
+                );
+            }
+            self.stage.prepare_fems();
+            self.presenter.set_mesh(Some(mesh.clone()));
+            self.mesh_jobs = Some(crate::mesh::MeshJobs::new(mesh, &self.gpu));
+        }
+        let (lo, hi) = self.store_bounds();
         // the points stay (the probe reads no value where the new grid has none)
         self.points.pins.set_grid(Some((
             lo.to_array().map(f64::from),
@@ -1430,7 +1476,9 @@ impl Studio {
     fn open_vars(&mut self) {
         let wanted: Vec<String> = self.doc.panels.iter().map(|p| p.variable.clone()).collect();
         for name in wanted {
+            // a mesh's variables are open with it
             if self.vars.contains_key(&name)
+                || self.presenter.mesh_var(&name).is_some()
                 || self.opening.contains(&name)
                 || self.unopened.contains(&name)
             {
@@ -1445,9 +1493,33 @@ impl Studio {
         }
     }
 
+    /// What the store's data is: a volume of voxels, or a mesh.
+    fn data_noun(&self) -> &'static str {
+        if self.dataset.mesh().is_some() {
+            "mesh"
+        } else {
+            "volume"
+        }
+    }
+
+    /// The box of the store: of its grid, or of its mesh.
+    fn store_bounds(&self) -> (glam::Vec3, glam::Vec3) {
+        self.presenter
+            .mesh_box()
+            .map_or_else(|| self.grid.bounds(), |(b, _)| b)
+    }
+
+    /// Whether the store is of three dimensions (a grid more than a voxel thick, or a mesh of
+    /// tetrahedra).
+    fn store_3d(&self) -> bool {
+        self.presenter
+            .mesh_box()
+            .map_or(self.grid.dims[2] > 1, |(_, three_d)| three_d)
+    }
+
     /// A view state per panel, the 3D panels turned as the first.
     fn fit_views(&mut self) {
-        let (lo, hi) = self.grid.bounds();
+        let (lo, hi) = self.store_bounds();
         let n = self.doc.panels.len().max(1);
         self.views.truncate(n);
         while self.views.len() < n {
@@ -1532,9 +1604,7 @@ impl Studio {
         };
         let raw = match settings.range {
             voxstrata_doc::RangeMode::Fixed { lo, hi } => [lo, hi],
-            _ => self
-                .source_of(index)
-                .map_or([0.0, 1.0], |s| s.value_range().map(f64::from)),
+            _ => self.presenter.caps(&self.doc, index).range,
         };
         let values = voxstrata_doc::present::iso_values(&settings.iso, self.scale(index), raw);
         let mut iso = settings.iso;
@@ -1596,9 +1666,7 @@ impl Studio {
 
     /// The colour scale of panel `index`.
     fn scale(&self, index: usize) -> Scale {
-        self.source_of(index)
-            .and_then(|s| scale_of(&self.doc, index, s.as_ref()))
-            .unwrap_or_default()
+        self.presenter.scale(&self.doc, index).unwrap_or_default()
     }
 
     /// The mode of the 3D panels (the first panel's: they share it).
@@ -1641,7 +1709,13 @@ impl Studio {
         let Some(panel) = self.doc.panels.get(index) else {
             return String::new();
         };
-        let units = self.source_of(index).map(|s| s.units()).unwrap_or_default();
+        let units = self
+            .dataset
+            .fields
+            .iter()
+            .find(|f| f.name == panel.variable)
+            .map(|f| f.units.clone())
+            .unwrap_or_default();
         if units.is_empty() {
             panel.variable.clone()
         } else {
@@ -1675,7 +1749,9 @@ impl Studio {
             match opened {
                 Ok(dataset) => {
                     self.opening.retain(|n| *n != dataset.field);
-                    self.add_var(&dataset.field.clone(), dataset.source, dataset.spec);
+                    if let Some(source) = dataset.bricks() {
+                        self.add_var(&dataset.field.clone(), source, dataset.spec);
+                    }
                 }
                 Err(e) => {
                     // the variables asked for are not asked for again
@@ -2165,14 +2241,18 @@ impl Studio {
                 return;
             }
             let g = &self.grid;
-            ui.label(mono(format!(
-                "{} \u{00d7} {} \u{00d7} {} \u{00b7} {} levels \u{00b7} {} \u{00b5}m",
-                g.dims[0],
-                g.dims[1],
-                g.dims[2],
-                g.levels,
-                format_value(g.voxel_size)
-            )));
+            let what = match self.presenter.mesh_source() {
+                Some(mesh) => crate::mesh::describe(&mesh.mesh()),
+                None => format!(
+                    "{} \u{00d7} {} \u{00d7} {} \u{00b7} {} levels \u{00b7} {} \u{00b5}m",
+                    g.dims[0],
+                    g.dims[1],
+                    g.dims[2],
+                    g.levels,
+                    format_value(g.voxel_size)
+                ),
+            };
+            ui.label(mono(what));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let adapter = self.stage.worker_adapter().unwrap_or(&self.adapter);
                 ui.label(mono(adapter.to_owned()));
@@ -2188,7 +2268,7 @@ impl Studio {
 
     fn timeline(&mut self, ui: &mut Ui) {
         if self.presenter.slice_bar(&self.doc).is_some() {
-            let (lo, hi) = self.grid.bounds();
+            let (lo, hi) = self.store_bounds();
             let bounds = [0, 1, 2].map(|a| [f64::from(lo[a]), f64::from(hi[a])]);
             let any_3d = self
                 .doc
@@ -2210,7 +2290,7 @@ impl Studio {
         }
         let (resident, coarse) = self.loaded_times();
         let (resident, coarse) = (ranges(resident), ranges(coarse));
-        let unit = self.dataset.source.time_unit();
+        let unit = self.dataset.time_unit();
         let (_, action, [play, rail]) = Timeline {
             times: &self.times,
             current: &mut self.time,
@@ -2283,11 +2363,12 @@ impl Studio {
                 ui.add_space(8.0);
                 section(ui, "Layers");
                 let volume_label = format!(
-                    "{} \u{00b7} volume",
+                    "{} \u{00b7} {}",
                     self.doc
                         .panels
                         .get(self.selected)
-                        .map_or("", |p| p.variable.as_str())
+                        .map_or("", |p| p.variable.as_str()),
+                    self.data_noun()
                 );
                 let row = ListRow::new(&volume_label)
                     .icon(if self.volume_visible {
@@ -2358,7 +2439,7 @@ impl Studio {
             let what = if self.doc.panels.len() > 1 {
                 format!("panel {}", i + 1)
             } else {
-                "volume".to_owned()
+                self.data_noun().to_owned()
             };
             ui.label(RichText::new(what).color(p.muted).size(t.text.title));
         });
@@ -2547,7 +2628,7 @@ impl Studio {
                 .panels
                 .get(i)
                 .is_some_and(|p| p.settings.view == PanelView::ThreeD)
-            && self.grid.dims[2] > 1
+            && self.store_3d()
         {
             crate::vessels::show(ui, &mut self.doc.shared, &trees);
             crate::vessels::panel(ui, &mut self.doc.panels[i].settings);
@@ -2565,9 +2646,12 @@ impl Studio {
         field(ui, "Bounds", |ui| {
             switch(ui, &mut self.bounds_visible, "Show bounds")
         });
-        field(ui, "Volume", |ui| {
-            switch(ui, &mut self.volume_visible, "Show volume")
-        });
+        let (label, hint) = if self.dataset.mesh().is_some() {
+            ("Mesh", "Show mesh")
+        } else {
+            ("Volume", "Show volume")
+        };
+        field(ui, label, |ui| switch(ui, &mut self.volume_visible, hint));
     }
 
     // --- views ------------------------------------------------------------------------------
@@ -2584,7 +2668,7 @@ impl Studio {
     /// The chips of the variables over the panels, laid out by their number.
     fn views_ui(&mut self, ui: &mut Ui) {
         let images = self.dataset.fields.clone();
-        let store_3d = self.grid.dims[2] > 1;
+        let store_3d = self.store_3d();
         let action = ui
             .horizontal(|ui| {
                 let action = crate::chips::show(ui, &mut self.doc, &images);
@@ -2608,7 +2692,7 @@ impl Studio {
         match action {
             crate::chips::ChipAction::Added(i) => {
                 self.reset_textures();
-                let (lo, hi) = self.grid.bounds();
+                let (lo, hi) = self.store_bounds();
                 let mut view = ViewState::new(lo, hi);
                 if let Some(first) = self.views.first() {
                     view.follow(first);
@@ -2710,9 +2794,17 @@ impl Studio {
     /// Read the store again when due; at more times written, drop what the views hold of them
     /// and follow them from the last time.
     fn follow_store(&mut self, ctx: &egui::Context) {
-        let Some((before, after)) = self.refresh.poll(ctx, self.dataset.store.as_ref()) else {
+        let followed = match (&self.dataset.store, self.dataset.mesh()) {
+            (Some(store), _) => Some(crate::refresh::Followed::Voxels(store.clone())),
+            (None, Some(mesh)) => Some(crate::refresh::Followed::Mesh(mesh)),
+            (None, None) => None,
+        };
+        let Some((before, after)) = self.refresh.poll(ctx, followed) else {
             return;
         };
+        // the mesh's values of the times written since are read (what was not written is asked
+        // for again)
+        self.presenter.retry_mesh();
         for &id in self.vars.values() {
             for t in before..after {
                 self.stage.forget_time(id, t);
@@ -2757,7 +2849,7 @@ impl Studio {
             return;
         };
         let variable = panel.variable.clone();
-        let three_d = panel.settings.view == PanelView::ThreeD && self.grid.dims[2] > 1;
+        let three_d = panel.settings.view == PanelView::ThreeD && self.store_3d();
         let panel_mode = panel.settings.mode;
         let (rect, response) = panel2d::allocate(ui, &format!("Panel {}: {variable}", index + 1));
         let size = pixels(ui, rect);
@@ -2801,7 +2893,11 @@ impl Studio {
         self.presenter.look.bounds = self
             .bounds_visible
             .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
+        // the tags' colours stand out on the views' background (dark in either theme)
+        self.presenter.look.tags = crate::mesh::tag_colours(crate::mesh::is_dark(self.view_bg));
         let (mut scene, requests, notes) = self.presenter.frame(&self.doc, &[port]);
+        // the mesh's surfaces of this frame go on the stage before it draws
+        crate::mesh::apply(&mut self.presenter, &mut self.stage);
         if scene
             .layers
             .iter()
@@ -2848,7 +2944,10 @@ impl Studio {
             }
         }
         for layer in &mut scene.layers {
-            if matches!(layer.kind, LayerKind::Volume(_) | LayerKind::Cutaway(_)) {
+            if matches!(
+                layer.kind,
+                LayerKind::Volume(_) | LayerKind::Cutaway(_) | LayerKind::Fem(_)
+            ) {
                 layer.visible = self.volume_visible;
             }
         }
@@ -2964,7 +3063,7 @@ impl Studio {
                 ui.label(RichText::new(note).color(p.warning).size(t.text.small));
             }
         });
-        let store_3d = self.grid.dims[2] > 1;
+        let store_3d = self.store_3d();
         overlay(ui, rect, Corner::TopRight, oid.with("tr"), |ui| {
             ui.horizontal(|ui| {
                 if store_3d && roomy {
@@ -3005,7 +3104,7 @@ impl Studio {
             });
         });
         if let Some(&now) = self.times.get(self.time) {
-            let unit = self.dataset.source.time_unit();
+            let unit = self.dataset.time_unit();
             overlay(ui, rect, Corner::BottomLeft, oid.with("bl"), |ui| {
                 ui.vertical(|ui| {
                     self.probe_readout(ui, index);
@@ -3025,9 +3124,13 @@ impl Studio {
             let range = self.scale(index).ends();
             let iso_mode = three_d && panel_mode == Mode3d::Iso;
             let flow = self.presenter.flow_legend(index);
+            let mesh_legend = self.presenter.mesh_legend(index).map(str::to_owned);
             overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
                 if iso_mode {
                     self.iso_fields(ui, index, oid.with("iso"));
+                }
+                if let Some(legend) = &mesh_legend {
+                    ui.label(RichText::new(legend).weak().size(t.text.small));
                 }
                 // the flow's legend above the field's colour bar
                 ui.vertical(|ui| {
@@ -3415,6 +3518,9 @@ impl StudioApp {
         };
         s.update_iso(&ctx);
         s.update_lumen();
+        if let Some(jobs) = &mut s.mesh_jobs {
+            jobs.update(&mut s.presenter);
+        }
         for failed in s.flow.update(&mut s.presenter) {
             s.toasts.add(&ctx, ToastKind::Error, failed, 6.0);
         }
@@ -3463,6 +3569,10 @@ impl StudioApp {
             || s.flow.busy()
             || s.totals.busy()
             || s.refresh.busy()
+            || s.mesh_jobs
+                .as_ref()
+                .is_some_and(crate::mesh::MeshJobs::busy)
+            || !s.presenter.mesh_settled()
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();

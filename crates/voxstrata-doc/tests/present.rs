@@ -177,7 +177,7 @@ fn a_panel_says_the_level_it_is_drawn_from() {
 #[test]
 fn voxel_edges_under_4_px_are_said_to_be_hidden() {
     let (mut p, mut doc) = presenter([40, 30, 20]);
-    doc.panels[0].settings.edges = true;
+    doc.panels[0].settings.edges = Some(true);
     // fitted: 400 x 300 px over 80 x 60 um, about 9 px a voxel of 2 um: edges drawn
     let (_, _, notes) = p.frame(&doc, &[port()]);
     assert!(notes.is_empty(), "{notes:?}");

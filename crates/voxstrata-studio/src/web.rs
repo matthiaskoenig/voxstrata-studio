@@ -13,21 +13,27 @@ use crate::dataset::{Dataset, FieldOpener, chosen, shown, store_name};
 use crate::loader::IN_FLIGHT;
 
 impl Dataset {
-    /// Field `field` (or the first) of the result store at `url`, read with `token` (the
-    /// bearer token of `voxstrata serve`).
+    /// Field `field` (or the first) of the store at `url` (of either kind), read with `token`
+    /// (the bearer token of `voxstrata serve`).
     pub async fn open_url(
         url: &str,
         token: Option<String>,
         field: Option<String>,
     ) -> Result<Dataset, String> {
-        let store = ResultStore::open(Arc::new(HttpStore::new(url, token.clone())))
+        let store = match voxstrata_io::open_any(Arc::new(HttpStore::new(url, token.clone())))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        {
+            voxstrata_io::Opened::Voxels(store) => store,
+            voxstrata_io::Opened::Mesh(store) => {
+                return Dataset::of_mesh(store_name(url), store, field.as_deref());
+            }
+        };
         let at = Where {
             url: url.to_owned(),
             token,
         };
-        open(Arc::new(store), store_name(url), field, Arc::new(at)).await
+        open(store, store_name(url), field, Arc::new(at)).await
     }
 }
 

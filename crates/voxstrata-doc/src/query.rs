@@ -398,7 +398,7 @@ impl Document {
         panel_param!(
             "edges",
             "The edges",
-            switch,
+            |t| switch(t).map(Some),
             |t| switch_note("The edges", t),
             edges
         );
@@ -678,7 +678,11 @@ impl Document {
         };
         per_panel("plines", panel(&|p| switch_text(p.pressure_lines)), "0");
         per_panel("arrows", panel(&|p| switch_text(p.arrows)), "0");
-        per_panel("edges", panel(&|p| switch_text(p.edges)), "0");
+        per_panel(
+            "edges",
+            panel(&|p| p.edges.map_or(String::new(), switch_text)),
+            "",
+        );
         per_panel("tags", panel(&|p| tags_text(&p.tags)), "");
         per_panel("flines", panel(&|p| switch_text(p.flow_lines)), "0");
         per_panel("vectors", panel(&|p| vectors_text(&p.vectors)), "off");

@@ -29,7 +29,7 @@ fn document() -> Document {
             settings: PanelSettings {
                 colormap: Colormap::Viridis,
                 range: RangeMode::AllTimes,
-                edges: true,
+                edges: Some(true),
                 tags: Some(Vec::new()),
                 vessel_colour: VesselColour::Tree,
                 arrows: true,

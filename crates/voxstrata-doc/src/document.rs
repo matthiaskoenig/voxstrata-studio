@@ -223,8 +223,9 @@ pub struct PanelSettings {
     pub mode: Mode3d,
     /// The three iso levels.
     pub iso: [Iso; 3],
-    /// The voxels' edges.
-    pub edges: bool,
+    /// The edges of the voxels or of the mesh's cells; none: the store's default, on for a mesh
+    /// and off for voxels.
+    pub edges: Option<bool>,
     /// The tags outlined, by name; none: every tag of the store.
     pub tags: Option<Vec<String>>,
     /// The vectors drawn over it.
@@ -243,6 +244,13 @@ pub struct PanelSettings {
     pub vessel_colour: VesselColour,
 }
 
+impl PanelSettings {
+    /// Whether the edges are drawn: as set, else on for a mesh (`mesh`) and off for voxels.
+    pub fn edges_on(&self, mesh: bool) -> bool {
+        self.edges.unwrap_or(mesh)
+    }
+}
+
 impl Default for PanelSettings {
     fn default() -> Self {
         PanelSettings {
@@ -252,7 +260,7 @@ impl Default for PanelSettings {
             view: ViewKind::TwoD,
             mode: Mode3d::Cutaway,
             iso: [Iso::Auto; 3],
-            edges: false,
+            edges: None,
             tags: None,
             vectors: VectorOverlay::Off,
             pressure_lines: false,

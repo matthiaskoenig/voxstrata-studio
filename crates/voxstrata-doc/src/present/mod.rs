@@ -6,27 +6,32 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use glam::Vec3;
-use voxstrata_data::schedule::{Priority, Request};
+use voxstrata_data::schedule::Request;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::range::{RangeStats, resolve};
 use voxstrata_render::volume::VolumeGrid;
 use voxstrata_render::{
-    BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MAX_TREES,
-    MeshId, MeshLayer, Projection, RenderScene, Scale, SliceLayer, TubeColour, TubeStyle,
-    TubesLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode, plane_bricks,
+    Camera, LayerId, MAX_TREES, MeshId, Projection, RenderScene, Scale, View, ViewId, VolumeId,
+    VolumeMode,
 };
 
-use crate::format::{distinct_digits, format_count, format_quantity, format_time, time_unit};
-use crate::{
-    Axis, Document, Iso, Mode3d, RangeMode, Side, VesselColour, VesselStyle, View2d, ViewKind,
-};
+use crate::format::{format_time, time_unit};
+use crate::{Axis, Document, Iso, Mode3d, RangeMode, View2d, ViewKind};
 use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
+mod mesh;
+mod voxels;
+
+pub use mesh::{
+    FIRST_MESH_ISO, GeometryKey, MeshMade, MeshUpdate, MeshWant, fem_refusal, make, mesh_images,
+    time_of,
+};
+
+use crate::flow::Flow;
 pub use crate::flow::{
     ARROWS_IN_2D, FlowData, FlowImages, FlowLegend, FlowWant, NO_PRESSURE, NO_VELOCITY, PlaneKey,
     SPEED_FROM, STILL, SpeedLegend, VectorField, read_flow,
 };
-use crate::flow::{Flow, Plane};
 
 /// The open sources of a document by variable name.
 pub type Sources = BTreeMap<String, Arc<dyn BrickSource>>;
@@ -104,16 +109,41 @@ pub struct Look {
     pub bounds: Option<[f32; 4]>,
     /// The volume of the 3D view.
     pub volume: VolumeLook,
+    /// The colours of the tags' outlines and walls (linear RGBA), by tag, again from the first
+    /// past the last: the host's theme's.
+    pub tags: [[f32; 4]; TAG_COLOURS],
 }
+
+/// The colours of tags a look holds.
+pub const TAG_COLOURS: usize = 8;
 
 impl Default for Look {
     fn default() -> Look {
+        // voxstrata-ui's tag colours on its dark theme, as linear RGBA
+        let tags = [
+            0xf2f2f2, 0xff78c8, 0x50dcff, 0xffc83c, 0xb48cff, 0x78ff78, 0xff6e50, 0xbebebe,
+        ]
+        .map(linear);
         Look {
             background: [0.0, 0.0, 0.0, 1.0],
             bounds: None,
             volume: VolumeLook::default(),
+            tags,
         }
     }
+}
+
+/// sRGB `0xrrggbb` as linear RGBA.
+pub fn linear(hex: u32) -> [f32; 4] {
+    let c = |v: u32| {
+        let s = f32::from((v & 0xff) as u8) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    [c(hex >> 16), c(hex >> 8), c(hex), 1.0]
 }
 
 /// What the GPU budget holding a picture only in part makes a panel say (voxstrata-viewer).
@@ -162,6 +192,8 @@ pub struct PanelCaps {
     pub vessels: bool,
     /// The values of the panel's variable (for a range entered).
     pub range: [f64; 2],
+    /// Whether the panel draws a mesh (its edges are the cells', not the voxels').
+    pub mesh: bool,
     /// Why a setting cannot be drawn, by setting.
     pub reasons: Vec<(Setting, &'static str)>,
 }
@@ -308,9 +340,16 @@ pub struct Presenter {
     vessels: Option<VesselTrees>,
     /// The store's flow and what is made of it.
     flow: Flow,
+    /// The mesh store shown and what is made of it.
+    mesh: Option<mesh::MeshShown>,
+    /// What the host is to forget of a mesh no longer shown.
+    forgotten: Vec<MeshUpdate>,
     /// What the views draw besides the data.
     pub look: Look,
 }
+
+/// The layer ids of a panel: its first is `panel * LAYERS + 1`.
+const LAYERS: LayerId = 64;
 
 impl Presenter {
     /// A presenter of `sources` (the variables of `doc` are looked up by name each frame).
@@ -328,6 +367,8 @@ impl Presenter {
             triangle_limit: u32::MAX,
             vessels: None,
             flow: Flow::default(),
+            mesh: None,
+            forgotten: Vec::new(),
             look: Look::default(),
         }
     }
@@ -385,8 +426,15 @@ impl Presenter {
             .panels
             .get(panel)
             .and_then(|p| self.sources.get(&p.variable));
-        let flat = source.is_none_or(|s| s.grid().dims[2] <= 1);
-        let range = source.map_or([0.0, 1.0], |s| s.value_range().map(f64::from));
+        let mesh = self.mesh_box();
+        let flat = match mesh {
+            Some((_, three_d)) => !three_d,
+            None => source.is_none_or(|s| s.grid().dims[2] <= 1),
+        };
+        let range = match self.mesh_range(doc, panel) {
+            Some(range) => range,
+            None => source.map_or([0.0, 1.0], |s| s.value_range().map(f64::from)),
+        };
         let images = &self.flow.images;
         let mut reasons = Vec::new();
         if images.velocity.is_none() {
@@ -408,12 +456,21 @@ impl Presenter {
             reasons.push((Setting::Vessels, "This result has no vessel trees."));
         }
         if flat {
-            let why = "This store is one voxel thick: it has no 3D view.";
+            let why = if mesh.is_some() {
+                "This mesh is of triangles: it has no 3D view."
+            } else {
+                "This store is one voxel thick: it has no 3D view."
+            };
             reasons.extend([
                 (Setting::ThreeD, why),
                 (Setting::Iso, why),
                 (Setting::Volume, why),
             ]);
+        } else if mesh.is_some() {
+            reasons.push((
+                Setting::Volume,
+                "The volume view draws voxel stores: the cutaway shows this mesh.",
+            ));
         }
         if range[1] <= 0.0 {
             reasons.push((Setting::Log, "A range with no value above 0 stays linear."));
@@ -421,13 +478,24 @@ impl Presenter {
         PanelCaps {
             three_d: !flat,
             iso: !flat,
-            volume: !flat,
+            volume: !flat && mesh.is_none(),
             flow: images.velocity.is_some() && !images.still(),
             pressure: images.pressure.is_some(),
             vessels: self.vessels.is_some() && !flat,
             range,
+            mesh: mesh.is_some(),
             reasons,
         }
+    }
+
+    /// The scale of panel `panel`'s colour bar.
+    pub fn scale(&self, doc: &Document, panel: usize) -> Option<Scale> {
+        let variable = &doc.panels.get(panel)?.variable;
+        if self.mesh_var(variable).is_some() {
+            return self.mesh_scale(doc, panel);
+        }
+        let source = self.sources.get(variable)?;
+        scale_of(doc, panel, source.as_ref())
     }
 
     /// The iso-surfaces the document's 3D panels in the iso mode draw.
@@ -553,17 +621,34 @@ impl Presenter {
             .map_or(0, |(i, _)| i as u32)
     }
 
-    /// The slice bar of the document's store: none for a 2D result (one voxel thick along z).
-    pub fn slice_bar(&self, doc: &Document) -> Option<SliceBar> {
+    /// The box of the document's store, um, and whether it is 3D: a mesh of tetrahedra, or a
+    /// grid more than a voxel thick along z.
+    fn store_box(&self, doc: &Document) -> Option<((Vec3, Vec3), bool)> {
+        if let Some(b) = self.mesh_box() {
+            return Some(b);
+        }
         let grid = self.grid(doc)?;
-        if grid.dims[2] == 1 {
+        Some((grid.bounds(), grid.dims[2] > 1))
+    }
+
+    /// The slice's axis in the document's store: z for a 2D result, else the document's.
+    fn store_slice_axis(&self, doc: &Document) -> Option<Axis> {
+        let (_, three_d) = self.store_box(doc)?;
+        Some(mesh::mesh_slice_axis(doc, three_d))
+    }
+
+    /// The slice bar of the document's store: none for a 2D result (one voxel thick along z,
+    /// or a mesh of triangles).
+    pub fn slice_bar(&self, doc: &Document) -> Option<SliceBar> {
+        let ((lo, hi), three_d) = self.store_box(doc)?;
+        if !three_d {
             return None;
         }
         let axis = doc.shared.slice.axis;
-        let bounds = extent(&grid, axis);
+        let bounds = [f64::from(lo[axis.index()]), f64::from(hi[axis.index()])];
         Some(SliceBar {
             axis,
-            position: position(doc, &grid, axis),
+            position: mesh::position_in(doc, bounds, axis),
             bounds,
         })
     }
@@ -571,16 +656,15 @@ impl Presenter {
     /// How the 2D panel `view` frames its slice: the document's framing of the slice's axis, or
     /// the slice fitted to the panel.
     pub fn view2d(&self, doc: &Document, view: &ViewPort) -> Option<View2d> {
-        let grid = self.grid(doc)?;
-        let axis = slice_axis(doc, &grid);
+        let ((lo, hi), _) = self.store_box(doc)?;
+        let axis = self.store_slice_axis(doc)?;
         if let Some(v) = doc.shared.view2d.filter(|v| v.axis == axis) {
             return Some(v);
         }
-        let (lo, hi) = grid.bounds();
         let [u, v] = render_axis(axis).in_plane();
         let points =
             [0, 1].map(|k| f64::from(view.size[k].max(1)) / f64::from(view.scale.max(1e-3)));
-        let span = [u, v].map(|a| f64::from(hi[a] - lo[a]));
+        let span = [u, v].map(|a| f64::from(hi[a] - lo[a]).max(1e-9));
         Some(View2d {
             axis,
             centre_um: [u, v].map(|a| 0.5 * f64::from(lo[a] + hi[a])),
@@ -599,6 +683,7 @@ impl Presenter {
         let mut requests: Vec<Request> = Vec::new();
         let mut notes = Vec::new();
         self.flow.legends.clear();
+        self.mesh_frame_start();
         // the atlas is shared by the document's panels, whichever of them this frame presents
         let panels = doc.panels.len().max(views.len()).max(1) as u32;
         let share = (self.slots / panels).max(1);
@@ -606,417 +691,24 @@ impl Presenter {
             let Some(panel) = doc.panels.get(view.panel) else {
                 continue;
             };
-            let (Some(source), Some(&volume)) = (
-                self.sources.get(&panel.variable),
-                self.ids.get(&panel.variable),
-            ) else {
-                continue;
-            };
-            let grid = source.grid();
-            let time = Presenter::time_index(doc, source.as_ref());
-            // the finest level the store holds at this time: none finer is drawn or read
-            let finest = source.finest_level(time);
-            let say = |text: String| PanelNote {
-                panel: view.panel,
-                text,
-            };
-            if time >= source.written() {
-                notes.push(say(NOT_WRITTEN.into()));
-            }
-            let settings = &panel.settings;
-            let stats = range_stats(source.as_ref(), time);
-            let scale = resolve(&settings.range, settings.log, &stats).scale;
-            let first_layer = view.panel as LayerId * 16 + 1;
+            let first_layer = view.panel as LayerId * LAYERS + 1;
             let mut layers = Vec::new();
-            let flat = flat_axis(&grid);
-            let three_d = settings.view == ViewKind::ThreeD && grid.dims[2] > 1;
-            let camera;
-            if three_d {
-                camera = orbit(doc, &grid);
-                // the level about a voxel a pixel where the view is framed
-                let near = level_for(
-                    f64::from(grid.voxel_size) * f64::from(pixels_per_unit(&camera, view.size)),
-                    grid.levels,
-                );
-                if finest > near {
-                    notes.push(say(not_held(finest)));
-                }
-                let axis = slice_axis(doc, &grid);
-                let clip = doc.shared.clip.then(|| {
-                    Clip::across(
-                        render_axis(axis),
-                        position(doc, &grid, axis) as f32,
-                        match doc.shared.side {
-                            Side::Low => voxstrata_render::Side::Below,
-                            Side::High => voxstrata_render::Side::Above,
-                        },
-                    )
-                });
-                match (settings.mode, flat) {
-                    (Mode3d::Cutaway, _) => {
-                        layers.push(Layer {
-                            id: first_layer,
-                            visible: true,
-                            kind: LayerKind::Cutaway(CutawayLayer {
-                                min_level: finest,
-                                volume,
-                                time,
-                                clip,
-                                scale,
-                                colormap: settings.colormap.into(),
-                                edges: settings.edges,
-                                lumen_grey: LUMEN_GREY,
-                                opacity: 1.0,
-                                cut_face: true,
-                            }),
-                        });
-                        // the faces are drawn at about a voxel a pixel: their edges show only
-                        // where the finest voxels are 4 px or more
-                        let px = f64::from(grid.voxel_size)
-                            * f64::from(pixels_per_unit(&camera, view.size));
-                        let level = level_for(px, grid.levels).max(finest);
-                        let px = px * f64::from(1u32 << level);
-                        if settings.edges && px < f64::from(EDGE_MIN_PX) * 0.999 {
-                            notes.push(say(sentence(&format!(
-                                "voxel edges hidden: voxels under {} px at level {level}",
-                                EDGE_MIN_PX
-                            ))));
-                        }
-                    }
-                    (mode, Some(along)) => notes.push(say(sentence(&format!(
-                        "{} more than one layer, and this store is one voxel thick along {}: \
-                         the slice view shows it",
-                        if mode == Mode3d::Iso {
-                            "iso-surfaces need"
-                        } else {
-                            "the volume view needs"
-                        },
-                        along.label()
-                    )))),
-                    (Mode3d::Volume, None) => {
-                        let look = self.look.volume;
-                        layers.push(Layer {
-                            id: first_layer,
-                            visible: true,
-                            kind: LayerKind::Volume(VolumeLayer {
-                                min_level: finest,
-                                volume,
-                                time,
-                                scale,
-                                colormap: settings.colormap.into(),
-                                density: look.density,
-                                opacity: look.opacity,
-                                mode: look.mode,
-                                step: look.step,
-                                clip,
-                            }),
-                        });
-                    }
-                    (Mode3d::Iso, None) => {
-                        // the boundary, see-through, over the surfaces of the levels
-                        layers.push(Layer {
-                            id: first_layer,
-                            visible: true,
-                            kind: LayerKind::Cutaway(CutawayLayer {
-                                min_level: finest,
-                                volume,
-                                time,
-                                clip,
-                                scale,
-                                colormap: settings.colormap.into(),
-                                edges: false,
-                                lumen_grey: LUMEN_GREY,
-                                opacity: doc.shared.tissue_opacity.clamp(0.0, 1.0),
-                                cut_face: false,
-                            }),
-                        });
-                        let colormap: voxstrata_render::Colormap = settings.colormap.into();
-                        let raw = raw_range(&settings.range, source.as_ref());
-                        let auto = settings.iso.contains(&Iso::Auto);
-                        let name = panel.variable.as_str();
-                        let units = source.units();
-                        if auto && uniform_span(raw[0], raw[1]) {
-                            let value = format_quantity(raw[0], &units, 3);
-                            notes.push(say(match settings.range {
-                                RangeMode::Fixed { .. } => format!(
-                                    "The colour range of {name} has no width ({value}): it \
-                                     gives no default iso levels."
-                                ),
-                                RangeMode::ThisTime => format!(
-                                    "{name} is uniform at {} ({value}): its default iso \
-                                     levels, of the colour range of this time, are drawn at \
-                                     the times where it varies.",
-                                    time_text(source.as_ref(), time)
-                                ),
-                                RangeMode::AllTimes if source.written() < source.times() => {
-                                    let n = source.written();
-                                    format!(
-                                        "{name} is uniform at {} written so far ({value}): it \
-                                         has no default iso levels yet.",
-                                        if n == 1 {
-                                            "the one time".to_owned()
-                                        } else {
-                                            format!("the {n} times")
-                                        }
-                                    )
-                                }
-                                RangeMode::AllTimes => format!(
-                                    "{name} is uniform at all times ({value}): it has no \
-                                     default iso levels."
-                                ),
-                            }));
-                        }
-                        let lod = iso_lod(&grid).max(finest);
-                        let levels = iso_values(&settings.iso, scale, raw);
-                        let drawn: Vec<Option<IsoDrawn>> = levels
-                            .iter()
-                            .map(|&(_, value)| {
-                                self.iso
-                                    .get(&(panel.variable.clone(), time, lod, value.to_bits()))
-                                    .copied()
-                            })
-                            .collect();
-                        for (&(slot, value), d) in levels.iter().zip(&drawn) {
-                            let Some(d) = d.filter(|d| d.triangles > 0) else {
-                                continue;
-                            };
-                            layers.push(Layer {
-                                id: first_layer + 4 + slot as LayerId,
-                                visible: true,
-                                kind: LayerKind::Mesh(MeshLayer {
-                                    mesh: d.mesh,
-                                    colour: legend_colour(
-                                        colormap,
-                                        scale.map(value).unwrap_or(0.0),
-                                    ),
-                                    clip,
-                                    lit: true,
-                                }),
-                            });
-                        }
-                        if drawn.iter().flatten().any(|d| !d.complete) {
-                            notes.push(say(format!(
-                                "The iso-surface is incomplete: it has more triangles than the \
-                                 graphics device holds ({}); those past them are not drawn.",
-                                format_count(u64::from(self.triangle_limit))
-                            )));
-                        }
-                        let all: Option<Vec<IsoDrawn>> = drawn.iter().copied().collect();
-                        if let Some(all) = all.filter(|a| !a.is_empty())
-                            && all.iter().all(|d| d.triangles == 0)
-                            && let Some([lo, hi]) = all[0].span
-                        {
-                            let (lo, hi) = (f64::from(lo), f64::from(hi));
-                            let digits = distinct_digits(&[lo, hi]);
-                            let at = time_text(source.as_ref(), time);
-                            let where_ = if uniform_span(lo, hi) {
-                                format!("are uniform there ({})", format_quantity(lo, &units, 3))
-                            } else {
-                                format!(
-                                    "lie between {} and {}",
-                                    format_quantity(lo, &units, digits),
-                                    format_quantity(hi, &units, digits)
-                                )
-                            };
-                            notes.push(say(format!(
-                                "No iso-surface of {name} at {at}: its values {where_}."
-                            )));
-                        }
-                    }
-                }
-                // the flow from the slice's plane: its pressure lines on the cut face
-                if flat.is_none() {
-                    let px =
-                        f64::from(grid.voxel_size) * f64::from(pixels_per_unit(&camera, view.size));
-                    let plane = Plane {
-                        axis: render_axis(axis),
-                        position: position(doc, &grid, axis) as f32,
-                        ideal: level_for(px, grid.levels),
-                        px_per_um: 1.0,
-                        three_d: true,
-                        cut: settings.mode == Mode3d::Cutaway && clip.is_some(),
-                        time,
-                    };
-                    let (flow, said) = self.flow.panel(view.panel, settings, &plane);
-                    notes.extend(said.into_iter().map(say));
-                    layers.extend(flow.into_iter().map(|(offset, kind)| Layer {
-                        id: first_layer + offset,
-                        visible: true,
-                        kind,
-                    }));
-                }
-                if let Some(trees) = &self.vessels
-                    && settings.vessel_style != VesselStyle::Off
-                {
-                    let shown = |i: usize, t: &String| {
-                        doc.shared.trees.as_ref().is_none_or(|s| s.contains(t))
-                            && i < usize::from(MAX_TREES)
-                    };
-                    let visible_trees = trees
-                        .trees
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, t)| shown(*i, t))
-                        .fold(0u32, |m, (i, _)| m | 1 << i);
-                    let colours = tree_colours(&trees.trees);
-                    layers.push(Layer {
-                        id: first_layer + 2,
-                        visible: true,
-                        kind: LayerKind::Tubes(TubesLayer {
-                            tubes: volume,
-                            style: match settings.vessel_style {
-                                VesselStyle::Lines => TubeStyle::Lines,
-                                _ => TubeStyle::Tubes,
-                            },
-                            colour: match settings.vessel_colour {
-                                VesselColour::Tree => TubeColour::Tree(colours),
-                                VesselColour::Lumen => TubeColour::Value {
-                                    scale,
-                                    colormap: settings.colormap.into(),
-                                    trees: colours,
-                                },
-                            },
-                            opacity: doc.shared.vessel_opacity.clamp(0.0, 1.0),
-                            visible_trees,
-                            clip,
-                            bounds: if doc.shared.whole_trees {
-                                (Vec3::splat(-f32::MAX), Vec3::splat(f32::MAX))
-                            } else {
-                                grid.bounds()
-                            },
-                        }),
-                    });
-                    if trees.not_drawn > 0 {
-                        notes.push(say(format!(
-                            "{} vessel pieces of trees past the {}nd are not drawn.",
-                            format_count(u64::from(trees.not_drawn)),
-                            MAX_TREES
-                        )));
-                    }
-                }
-                if let Some(colour) = self.look.bounds {
-                    let (min, max) = grid.bounds();
-                    layers.push(Layer {
-                        id: first_layer + 1,
-                        visible: true,
-                        kind: LayerKind::Box(BoxLayer {
-                            min,
-                            max,
-                            color: colour,
-                        }),
-                    });
-                }
+            let camera = if self.mesh_var(&panel.variable).is_some() {
+                self.mesh_panel(doc, view, first_layer, &mut layers, &mut notes)
             } else {
-                let axis = slice_axis(doc, &grid);
-                let at = position(doc, &grid, axis) as f32;
-                let framing = self.view2d(doc, view).expect("a grid");
-                let um_per_px = framing.um_per_point / f64::from(view.scale.max(1e-3));
-                let [u, v] = render_axis(axis).in_plane();
-                let mut centre = Vec3::ZERO;
-                centre[render_axis(axis).index()] = at;
-                centre[u] = framing.centre_um[0] as f32;
-                centre[v] = framing.centre_um[1] as f32;
-                let height = (f64::from(view.size[1].max(1)) * um_per_px) as f32;
-                camera = Camera::slice(render_axis(axis), centre, height);
-                match flat.filter(|f| *f != render_axis(axis)) {
-                    Some(along) => notes.push(say(sentence(&format!(
-                        "this store is one voxel thick along {}: the slice across {} shows it, \
-                         not one across {}",
-                        along.label(),
-                        along.label(),
-                        render_axis(axis).label()
-                    )))),
-                    None => {
-                        let mut slice = SliceLayer {
-                            volume,
-                            time,
-                            axis: render_axis(axis),
-                            position: at,
-                            level: 0,
-                            scale,
-                            colormap: settings.colormap.into(),
-                            edges: settings.edges,
-                            opacity: doc.shared.tissue_opacity,
-                        };
-                        let size = (view.size[0].max(1), view.size[1].max(1));
-                        let top = grid.levels.saturating_sub(1) as u8;
-                        // the level whose voxel is about a pixel (0.5 to 1 px), coarser while
-                        // its bricks and the coarsest's do not fit in the panel's share
-                        let near = level_for(f64::from(grid.voxel_size) / um_per_px, grid.levels);
-                        if finest > near {
-                            notes.push(say(not_held(finest)));
-                        }
-                        let ideal = near.max(finest);
-                        let mut level = ideal;
-                        let wanted = |level: u8| {
-                            let at = SliceLayer { level, ..slice };
-                            let mut keys = plane_bricks(&grid, &camera, size, &at);
-                            if level != top {
-                                let mut coarse = plane_bricks(
-                                    &grid,
-                                    &camera,
-                                    size,
-                                    &SliceLayer {
-                                        level: top,
-                                        ..slice
-                                    },
-                                );
-                                coarse.append(&mut keys);
-                                keys = coarse;
-                            }
-                            keys
-                        };
-                        let mut keys = wanted(level);
-                        while keys.len() as u64 > u64::from(share) && level < top {
-                            level += 1;
-                            keys = wanted(level);
-                        }
-                        if level > ideal {
-                            notes.push(say(HELD_IN_PART.into()));
-                            notes.push(say(drawn_from(level)));
-                        }
-                        slice.level = level;
-                        let px = f64::from(grid.voxel_size_at(level.into())) / um_per_px;
-                        if settings.edges && px < f64::from(EDGE_MIN_PX) * 0.999 {
-                            notes.push(say(sentence(&format!(
-                                "voxel edges hidden: voxels under {} px at level {level}",
-                                EDGE_MIN_PX
-                            ))));
-                        }
-                        for key in keys {
-                            let request = Request {
-                                key,
-                                source: volume,
-                                priority: Priority::Visible,
-                            };
-                            if !requests.contains(&request) {
-                                requests.push(request);
-                            }
-                        }
-                        layers.push(Layer {
-                            id: first_layer,
-                            visible: true,
-                            kind: LayerKind::Slice(slice),
-                        });
-                        let plane = Plane {
-                            axis: render_axis(axis),
-                            position: at,
-                            ideal,
-                            px_per_um: (1.0 / framing.um_per_point.max(1e-12)) as f32,
-                            three_d: false,
-                            cut: false,
-                            time,
-                        };
-                        let (flow, said) = self.flow.panel(view.panel, settings, &plane);
-                        notes.extend(said.into_iter().map(say));
-                        layers.extend(flow.into_iter().map(|(offset, kind)| Layer {
-                            id: first_layer + offset,
-                            visible: true,
-                            kind,
-                        }));
-                    }
+                match self.voxel_panel(
+                    doc,
+                    view,
+                    share,
+                    first_layer,
+                    &mut layers,
+                    &mut requests,
+                    &mut notes,
+                ) {
+                    Some(camera) => camera,
+                    None => continue,
                 }
-            }
+            };
             scene.views.push(View {
                 id: Presenter::view_id(view.panel),
                 camera,
@@ -1026,6 +718,7 @@ impl Presenter {
             });
             scene.layers.extend(layers);
         }
+        self.mesh_frame_end();
         // the coarsest bricks first, whichever panel wants them
         requests.sort_by_key(|r| std::cmp::Reverse(r.key.level));
         (scene, requests, notes)
@@ -1082,16 +775,18 @@ fn extent(grid: &VolumeGrid, axis: Axis) -> [f64; 2] {
 /// The slice's position along `axis`: the document's, clamped to the grid's extent; the middle
 /// where it has none.
 fn position(doc: &Document, grid: &VolumeGrid, axis: Axis) -> f64 {
-    let [lo, hi] = extent(grid, axis);
-    doc.shared.slice.position_um[axis.index()]
-        .filter(|p| p.is_finite())
-        .unwrap_or(0.5 * (lo + hi))
-        .clamp(lo, hi)
+    mesh::position_in(doc, extent(grid, axis), axis)
 }
 
 /// The 3D view's camera: the document's, or the grid seen from the default direction.
 fn orbit(doc: &Document, grid: &VolumeGrid) -> Camera {
     let (lo, hi) = grid.bounds();
+    orbit_box(doc, lo, hi)
+}
+
+/// The 3D view's camera: the document's, or the box from `lo` to `hi` seen from the default
+/// direction.
+fn orbit_box(doc: &Document, lo: Vec3, hi: Vec3) -> Camera {
     match doc.shared.camera {
         Some(c) => Camera::orbit(
             Vec3::from(c.target.map(|v| v as f32)),

@@ -14,9 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::BrickKey;
-use voxstrata_render::{Gpu, MeshId, PickFuture, Renderer, TriMesh, Tube, VolumeId};
+use voxstrata_render::{
+    FemGeometry, FemId, Gpu, MeshId, PickFuture, Renderer, TriMesh, Tube, VolumeId,
+};
 
-use crate::bridge::{FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, WorkerFrame};
+use crate::bridge::{
+    FemData, FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, WorkerFrame,
+};
 use crate::loader::Loader;
 
 /// Opens the source a description names, where the worker reads its bricks.
@@ -40,6 +44,10 @@ pub struct Host {
     /// on gets them again.
     meshes: HashMap<MeshId, TriMesh>,
     tubes: HashMap<VolumeId, (Vec<Tube>, Option<Vec<f32>>)>,
+    /// The FEM surfaces with their last values, as the window sent them.
+    fems: HashMap<FemId, (FemGeometry, Option<FemData>)>,
+    /// The surfaces refused since the last frame, for the window.
+    refused: Vec<FromWorker>,
     renderer: Renderer,
     loader: Loader,
     workers: usize,
@@ -70,6 +78,8 @@ impl Host {
             held_back: Vec::new(),
             meshes: HashMap::new(),
             tubes: HashMap::new(),
+            fems: HashMap::new(),
+            refused: Vec::new(),
             gpu,
             workers,
             opener,
@@ -126,10 +136,32 @@ impl Host {
                 self.renderer.set_tube_values(&self.gpu, id, values);
             }
         }
+        let fems: Vec<FemId> = self.fems.keys().copied().collect();
+        for id in fems {
+            self.put_fem(id);
+        }
         self.picks.clear();
         self.resident_changed = true;
         for message in std::mem::take(&mut self.held_back) {
             self.handle(message);
+        }
+    }
+
+    /// Put FEM surface `id` and its values as kept on the renderer; a refusal is told to the
+    /// window.
+    fn put_fem(&mut self, id: FemId) {
+        let Some((geometry, values)) = self.fems.get(&id) else {
+            return;
+        };
+        let mut put = self.renderer.add_fem(&self.gpu, id, geometry);
+        if let (Ok(()), Some(values)) = (&put, values) {
+            put = self
+                .renderer
+                .set_fem_values(&self.gpu, id, values.as_values());
+        }
+        if let Err(e) = put {
+            let why = voxstrata_doc::present::fem_refusal(&e);
+            self.refused.push(FromWorker::FemRefused { id, why });
         }
     }
 
@@ -148,6 +180,8 @@ impl Host {
             ToWorker::Reset => {
                 self.meshes.clear();
                 self.tubes.clear();
+                self.fems.clear();
+                self.refused.clear();
                 self.renderer = Renderer::new(&self.gpu);
                 self.loader = Loader::new(self.workers);
                 self.volumes.clear();
@@ -174,6 +208,27 @@ impl Host {
             ToWorker::RemoveMesh { id } => {
                 self.renderer.remove_mesh(id);
                 self.meshes.remove(&id);
+            }
+            ToWorker::Fem { id, geometry } => {
+                self.fems.insert(id, (geometry, None));
+                self.put_fem(id);
+            }
+            ToWorker::FemValues { id, values } => {
+                let Some(fem) = self.fems.get_mut(&id) else {
+                    return;
+                };
+                let set = self
+                    .renderer
+                    .set_fem_values(&self.gpu, id, values.as_values());
+                fem.1 = Some(values);
+                if let Err(e) = set {
+                    let why = voxstrata_doc::present::fem_refusal(&e);
+                    self.refused.push(FromWorker::FemRefused { id, why });
+                }
+            }
+            ToWorker::RemoveFem { id } => {
+                self.renderer.remove_fem(&self.gpu, id);
+                self.fems.remove(&id);
             }
             ToWorker::Tubes { id, tubes } => {
                 self.renderer.add_tubes(&self.gpu, id, &tubes);
@@ -213,7 +268,7 @@ impl Host {
     /// window.
     pub fn frame(&mut self, now_ms: f64, present: &mut Present<'_>) -> Vec<FromWorker> {
         let start = web_time::Instant::now();
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.refused);
         // nothing is drawn on a lost device: the worker comes back on another first
         if self.device_lost() {
             return out;
@@ -466,7 +521,10 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, String> {
         SourceSpec::Store { url, token, field } => {
             crate::Dataset::open_url(url, token.clone(), Some(field.clone()))
                 .await
-                .map(|d| d.source)
+                .and_then(|d| {
+                    d.bricks()
+                        .ok_or_else(|| format!("{url} is a mesh store, which has no bricks"))
+                })
         }
     }
 }

@@ -35,7 +35,7 @@ fn store() -> (tempfile::TempDir, Arc<dyn BrickSource>) {
         .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
         .write(&path);
     let dataset = Dataset::open(&path, Some("glucose")).unwrap();
-    (dir, dataset.source)
+    (dir, dataset.bricks().expect("bricks"))
 }
 
 /// The world point at the centre of voxel `v` of `grid`.
@@ -113,7 +113,10 @@ fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
         .level0_every(2)
         .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
         .write(&path);
-    let source = Dataset::open(&path, Some("glucose")).unwrap().source;
+    let source = Dataset::open(&path, Some("glucose"))
+        .unwrap()
+        .bricks()
+        .expect("bricks");
     let grid = source.grid();
     let sources = vec![("glucose".to_owned(), source)];
     let mut probe = Probe::new();
@@ -434,7 +437,10 @@ fn a_course_over_times_without_level_0_reads_a_level_held_at_every_time() {
         .level0_every(2)
         .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
         .write(&path);
-    let source = Dataset::open(&path, Some("glucose")).unwrap().source;
+    let source = Dataset::open(&path, Some("glucose"))
+        .unwrap()
+        .bricks()
+        .expect("bricks");
     let grid = source.grid();
     let sources = vec![("glucose".to_owned(), source)];
     let mut pins = Pins::default();

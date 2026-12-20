@@ -396,3 +396,46 @@ fn help_prints_the_usage_and_succeeds() {
         );
     }
 }
+
+#[test]
+fn a_result4_document_renders_headless() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mesh.zarr");
+    voxstrata_io::testing::Result4Builder::cubes([4, 4, 4], 10.0, &TIMES)
+        .field("glucose", |t, p| p[0] / 40.0 + f64::from(t))
+        .write(&path);
+    for view in [ViewKind::TwoD, ViewKind::ThreeD] {
+        let doc = write_doc(dir.path(), &document(&path, view));
+        let out = dir.path().join("mesh.png");
+        let run = batch(
+            &[
+                "render",
+                doc.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--size",
+                "160x120",
+            ],
+            None,
+        );
+        assert!(
+            run.status.success(),
+            "{view:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let picture = image::open(&out).unwrap().to_rgba8();
+        assert_eq!(picture.dimensions(), (160, 120));
+        // the mesh over the background: colours of the field across it
+        let background = *picture.get_pixel(0, 0);
+        let centre = *picture.get_pixel(80, 60);
+        assert_ne!(centre, background, "{view:?}: the mesh is drawn");
+        let colours: std::collections::HashSet<[u8; 4]> = picture.pixels().map(|p| p.0).collect();
+        assert!(colours.len() > 20, "{view:?}: a field of many colours");
+    }
+    // the same picture twice: a final frame is complete
+    let doc = document(&path, ViewKind::ThreeD);
+    let gpu = gpu();
+    let a = pollster::block_on(voxstrata_batch::render(&gpu, &doc, [96, 64], Some(1.0))).unwrap();
+    let b = pollster::block_on(voxstrata_batch::render(&gpu, &doc, [96, 64], Some(1.0))).unwrap();
+    assert!(a == b, "repeatable");
+}

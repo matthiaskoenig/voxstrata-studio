@@ -17,12 +17,13 @@ use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{
-    Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, RenderScene, Renderer, TriMesh, Tube, ViewId,
-    VolumeId,
+    FemGeometry, FemId, Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, RenderScene, Renderer,
+    TriMesh, Tube, ViewId, VolumeId,
 };
 
 use crate::bridge::{
-    FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, ViewFrame, Wish, WorkerFrame,
+    FemData, FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, ViewFrame, Wish,
+    WorkerFrame,
 };
 use crate::loader::Loader;
 
@@ -87,6 +88,8 @@ pub struct Drawn {
 struct Local {
     renderer: Renderer,
     loader: Loader,
+    /// The FEM surfaces refused, with why.
+    refused: Vec<(FemId, String)>,
 }
 
 struct Remote {
@@ -112,6 +115,8 @@ struct Remote {
     shown: Vec<(egui::Id, u64, f32)>,
     /// Whether the worker stopped answering (its device failed).
     failed: Option<String>,
+    /// The FEM surfaces the worker refused, with why.
+    refused: Vec<(FemId, String)>,
 }
 
 enum Kind {
@@ -135,6 +140,7 @@ impl Stage {
             kind: Kind::Local(Box::new(Local {
                 renderer: Renderer::new(gpu),
                 loader: Loader::new(workers),
+                refused: Vec::new(),
             })),
             last: HashMap::new(),
         }
@@ -167,6 +173,7 @@ impl Stage {
                 frames: Vec::new(),
                 shown: Vec::new(),
                 failed: None,
+                refused: Vec::new(),
             })),
             last: HashMap::new(),
         }
@@ -284,6 +291,61 @@ impl Stage {
         match &mut self.kind {
             Kind::Local(l) => l.renderer.remove_mesh(id),
             Kind::Remote(r) => r.link.send(&ToWorker::RemoveMesh { id }),
+        }
+    }
+
+    /// Make the FEM pass ready before a mesh's first surface (where the panels are drawn: in
+    /// a worker, it does so with the first surface, off the window's thread).
+    pub fn prepare_fems(&mut self) {
+        if let Kind::Local(l) = &mut self.kind {
+            l.renderer.prepare_fems(&self.gpu);
+        }
+    }
+
+    /// FEM surface `id` of `geometry`, replacing the one of that id. A refusal is kept for
+    /// [`Stage::take_fem_refusals`].
+    pub fn add_fem(&mut self, id: FemId, geometry: &FemGeometry) {
+        match &mut self.kind {
+            Kind::Local(l) => {
+                if let Err(e) = l.renderer.add_fem(&self.gpu, id, geometry) {
+                    l.refused
+                        .push((id, voxstrata_doc::present::fem_refusal(&e)));
+                }
+            }
+            Kind::Remote(r) => r.link.send(&ToWorker::Fem {
+                id,
+                geometry: geometry.clone(),
+            }),
+        }
+    }
+
+    /// The values of FEM surface `id` at a time. A refusal is kept for
+    /// [`Stage::take_fem_refusals`].
+    pub fn set_fem_values(&mut self, id: FemId, values: FemData) {
+        match &mut self.kind {
+            Kind::Local(l) => {
+                if let Err(e) = l.renderer.set_fem_values(&self.gpu, id, values.as_values()) {
+                    l.refused
+                        .push((id, voxstrata_doc::present::fem_refusal(&e)));
+                }
+            }
+            Kind::Remote(r) => r.link.send(&ToWorker::FemValues { id, values }),
+        }
+    }
+
+    /// Forget FEM surface `id`.
+    pub fn remove_fem(&mut self, id: FemId) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.remove_fem(&self.gpu, id),
+            Kind::Remote(r) => r.link.send(&ToWorker::RemoveFem { id }),
+        }
+    }
+
+    /// The FEM surfaces refused since the last call, with why (as a panel says it).
+    pub fn take_fem_refusals(&mut self) -> Vec<(FemId, String)> {
+        match &mut self.kind {
+            Kind::Local(l) => std::mem::take(&mut l.refused),
+            Kind::Remote(r) => std::mem::take(&mut r.refused),
         }
     }
 
@@ -474,6 +536,7 @@ impl Stage {
                         FromWorker::Frames(frames) => r.frames.extend(frames),
                         FromWorker::Failed { why } => r.failed = Some(why),
                         FromWorker::Ready { adapter, .. } => r.adapter = adapter,
+                        FromWorker::FemRefused { id, why } => r.refused.push((id, why)),
                     }
                 }
                 let uploads = r.status.uploads.saturating_sub(r.uploads_seen);

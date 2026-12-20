@@ -318,6 +318,44 @@ pub const PIN_INKS: [(Color32, Color32); 8] = {
     ]
 };
 
+/// The colours of a mesh's tags (their outlines on a slice and their walls in 3D), by tag in
+/// the store's order, (on a light background, on a dark one): deep on a light background,
+/// bright on a dark one (the views' in either theme).
+pub const TAG_COLOURS: [(Color32, Color32); 8] = [
+    (
+        Color32::from_rgb(20, 20, 20),
+        Color32::from_rgb(242, 242, 242),
+    ),
+    (
+        Color32::from_rgb(200, 30, 120),
+        Color32::from_rgb(255, 120, 200),
+    ),
+    (
+        Color32::from_rgb(0, 120, 170),
+        Color32::from_rgb(80, 220, 255),
+    ),
+    (
+        Color32::from_rgb(180, 110, 0),
+        Color32::from_rgb(255, 200, 60),
+    ),
+    (
+        Color32::from_rgb(110, 60, 200),
+        Color32::from_rgb(180, 140, 255),
+    ),
+    (
+        Color32::from_rgb(0, 130, 40),
+        Color32::from_rgb(120, 255, 120),
+    ),
+    (
+        Color32::from_rgb(200, 60, 30),
+        Color32::from_rgb(255, 110, 80),
+    ),
+    (
+        Color32::from_rgb(90, 90, 90),
+        Color32::from_rgb(190, 190, 190),
+    ),
+];
+
 /// The totals' colours by letter (a categorical set apart from the points'), (light, dark).
 pub const TOTAL_COLOURS: [(Color32, Color32); 8] = [
     (

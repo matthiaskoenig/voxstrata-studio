@@ -100,7 +100,14 @@ pub fn settings(ui: &mut Ui, panel: usize, doc: &mut Document, caps: &PanelCaps)
     })
     .on_disabled_hover_text(three_d_reason.unwrap_or_default());
     field(ui, "Edges", |ui| {
-        switch(ui, &mut s.edges, &format!("Voxel edges of panel {n}"))
+        // none until switched: the store's default
+        let mut edges = s.edges_on(caps.mesh);
+        let what = if caps.mesh { "Cell" } else { "Voxel" };
+        let r = switch(ui, &mut edges, &format!("{what} edges of panel {n}"));
+        if r.changed() {
+            s.edges = Some(edges);
+        }
+        r
     });
     if caps.vessels && s.view == ViewKind::ThreeD {
         crate::vessels::panel(ui, &mut s);

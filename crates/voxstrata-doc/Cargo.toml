@@ -17,6 +17,9 @@ schemars.workspace = true
 
 [dev-dependencies]
 jsonschema = { version = "0.30", default-features = false }
+voxstrata-io = { workspace = true, features = ["testing"] }
+pollster.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

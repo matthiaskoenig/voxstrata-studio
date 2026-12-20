@@ -166,7 +166,7 @@ impl BrickSource for Flaky {
 fn a_failing_brick_is_retried_and_never_blocks_a_frame() {
     let synthetic = Dataset::synthetic(64, 1, 2);
     let flaky = Arc::new(Flaky {
-        inner: synthetic.source.clone(),
+        inner: synthetic.bricks().expect("bricks"),
         tries: Default::default(),
         reads: AtomicUsize::new(0),
     });

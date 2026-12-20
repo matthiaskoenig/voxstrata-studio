@@ -10,7 +10,10 @@
 
 use serde::{Deserialize, Serialize};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
-use voxstrata_render::{Hit, LayerId, MeshId, RenderScene, TriMesh, Tube, ViewId, VolumeId};
+use voxstrata_render::{
+    FemGeometry, FemId, FemValues, Hit, LayerId, MeshId, RenderScene, TriMesh, Tube, ViewId,
+    VolumeId,
+};
 
 /// Where the bricks of a source come from, so that another wasm instance (a decode worker)
 /// opens the same source.
@@ -90,10 +93,29 @@ pub struct WorkerFrame {
     pub three_d: Vec<u64>,
 }
 
+/// The values of a FEM surface at one time, as the bridge carries them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FemData {
+    /// One per position of the surface's geometry.
+    Nodal(Vec<f32>),
+    /// One per cell of the mesh.
+    PerCell(Vec<f32>),
+}
+
+impl FemData {
+    /// The values as the renderer takes them.
+    pub fn as_values(&self) -> FemValues<'_> {
+        match self {
+            FemData::Nodal(v) => FemValues::Nodal(v),
+            FemData::PerCell(v) => FemValues::PerCell(v),
+        }
+    }
+}
+
 /// A message from the window to the render worker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToWorker {
-    /// Forget every volume, mesh and tube: another store opens.
+    /// Forget every volume, mesh, FEM surface and tube: another store opens.
     Reset,
     /// A volume of the renderer and where its bricks are read.
     Volume {
@@ -120,6 +142,26 @@ pub enum ToWorker {
     RemoveMesh {
         /// Its id.
         id: MeshId,
+    },
+    /// A FEM surface (a mesh's surface or a cut of it), replacing the one of its id; a
+    /// refusal comes back as [`FromWorker::FemRefused`].
+    Fem {
+        /// Its id.
+        id: FemId,
+        /// Its geometry.
+        geometry: FemGeometry,
+    },
+    /// The values of a FEM surface at a time.
+    FemValues {
+        /// The surface's id.
+        id: FemId,
+        /// The values.
+        values: FemData,
+    },
+    /// Forget a FEM surface.
+    RemoveFem {
+        /// Its id.
+        id: FemId,
     },
     /// The tubes (vessel pieces) of a volume.
     Tubes {
@@ -227,6 +269,13 @@ pub enum FromWorker {
     },
     /// The frames drawn since the last such message.
     Frames(Vec<FrameTime>),
+    /// The renderer refused a FEM surface or its values.
+    FemRefused {
+        /// The surface's id.
+        id: FemId,
+        /// Why, as the panel says it.
+        why: String,
+    },
 }
 
 /// `message` as bytes.

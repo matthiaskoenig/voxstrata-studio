@@ -15,6 +15,7 @@ pub mod flow_ui;
 pub mod host;
 pub mod iso_jobs;
 mod loader;
+pub mod mesh;
 pub mod new_run;
 pub mod panel2d;
 pub mod panels;
@@ -38,7 +39,7 @@ mod web;
 pub use app::StudioApp;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
-pub use dataset::{Dataset, FieldOpener};
+pub use dataset::{Dataset, FieldOpener, Shown};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;
 #[cfg(target_arch = "wasm32")]

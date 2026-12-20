@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use voxstrata_data::mesh::MeshSource;
 use voxstrata_io::result5::ResultStore;
 
 use crate::reads::Reads;
@@ -15,6 +16,49 @@ pub const EVERY: Duration = Duration::from_secs(3);
 
 /// What the window says over the views when a read of the store failed.
 pub const FAILED: &str = "The store could not be read again";
+
+/// A store followed while it is written, of either kind.
+#[derive(Clone)]
+pub enum Followed {
+    /// A store of voxels.
+    Voxels(Arc<ResultStore>),
+    /// A mesh store.
+    Mesh(Arc<dyn MeshSource>),
+}
+
+impl Followed {
+    /// The store's identity: a read of another one is forgotten.
+    fn identity(&self) -> usize {
+        match self {
+            Followed::Voxels(s) => Arc::as_ptr(s) as usize,
+            Followed::Mesh(s) => Arc::as_ptr(s) as *const () as usize,
+        }
+    }
+
+    /// The times written.
+    fn written(&self) -> u32 {
+        match self {
+            Followed::Voxels(s) => s.written(),
+            Followed::Mesh(s) => s.written(),
+        }
+    }
+
+    /// The times the run writes.
+    fn times(&self) -> u32 {
+        match self {
+            Followed::Voxels(s) => s.times(),
+            Followed::Mesh(s) => s.times().len() as u32,
+        }
+    }
+
+    /// Read the store's root again.
+    async fn refresh(&self) -> Result<(), String> {
+        match self {
+            Followed::Voxels(s) => s.refresh().await.map(|_| ()).map_err(|e| e.to_string()),
+            Followed::Mesh(s) => s.refresh().await.map(|_| ()).map_err(|e| e.to_string()),
+        }
+    }
+}
 
 /// The reads of a store's root.
 pub struct StoreRefresh {
@@ -68,11 +112,7 @@ impl StoreRefresh {
     }
 
     /// Read `store` again when due; the times written before and after a read which found more.
-    pub fn poll(
-        &mut self,
-        ctx: &egui::Context,
-        store: Option<&Arc<ResultStore>>,
-    ) -> Option<(u32, u32)> {
+    pub fn poll(&mut self, ctx: &egui::Context, store: Option<Followed>) -> Option<(u32, u32)> {
         let Some(store) = store else {
             *self = StoreRefresh {
                 every: self.every,
@@ -80,7 +120,7 @@ impl StoreRefresh {
             };
             return None;
         };
-        let identity = Arc::as_ptr(store) as usize;
+        let identity = store.identity();
         if self.store != Some(identity) {
             self.store = Some(identity);
             self.failed = None;
@@ -115,10 +155,10 @@ impl StoreRefresh {
         if self.asked && !self.busy() {
             self.asked = false;
             self.due = Some(now + self.every.as_secs_f64());
-            let (store, before) = (store.clone(), store.written());
+            let before = store.written();
             self.reads.spawn(async move {
-                let result = store.refresh().await.map_err(|e| e.to_string());
-                (before, result.map(|_| store.written()))
+                let result = store.refresh().await;
+                (before, result.map(|()| store.written()))
             });
         }
         grew

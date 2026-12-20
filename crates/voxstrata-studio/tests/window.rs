@@ -170,7 +170,7 @@ fn two_fields(field: &str) -> Dataset {
     use std::sync::Arc;
     use voxstrata_data::ImageInfo;
     let fields = vec![ImageInfo::field("a", "mM"), ImageInfo::field("b", "")];
-    let source = Dataset::synthetic(64, 2, 6).source;
+    let source = Dataset::synthetic(64, 2, 6).bricks().expect("bricks");
     let opener: voxstrata_studio::FieldOpener = Arc::new(|name, sender| {
         let _ = sender.send(Ok(two_fields(&name)));
     });
@@ -233,7 +233,7 @@ impl voxstrata_data::volume::BrickSource for Refusing {
 
 #[test]
 fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
-    let source = Dataset::synthetic(128, 2, 6).source;
+    let source = Dataset::synthetic(128, 2, 6).bricks().expect("bricks");
     let dataset = Dataset::new(
         "refusing",
         "result/5",
