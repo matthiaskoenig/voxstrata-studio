@@ -184,3 +184,18 @@ fn a_lost_device_in_the_worker_comes_back_with_the_same_picture() {
     assert_eq!(before.dimensions(), after.dimensions());
     assert!(before == after, "the same picture comes back");
 }
+
+#[test]
+fn a_volume_the_worker_refuses_says_why_in_its_panels() {
+    // the worker's device binds eight pages a table, the window's many more: the worker refuses
+    // the 9 bricks of the synthetic grid, and the window's panels say so
+    let mut gpu = InProcess::gpu();
+    gpu.caps.limits.max_storage_buffer_binding_size = 8 * 8;
+    let mut h = remote(InProcess::on(gpu));
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let want = "No picture: this grid's 9 bricks are more than this graphics device holds. \
+                Open it on a device with more memory.";
+    let notes = h.state().notes();
+    assert!(notes.iter().any(|n| n == want), "{notes:?}");
+}

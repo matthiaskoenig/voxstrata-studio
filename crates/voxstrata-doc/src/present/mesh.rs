@@ -24,8 +24,8 @@ use voxstrata_render::{
 };
 
 use super::{
-    NOT_WRITTEN, PanelNote, Presenter, ViewPort, iso_values, legend_colour, nearest_time,
-    no_iso_note, time_said, uniform_note,
+    NO_MESH_VOLUMES, NOT_WRITTEN, PanelNote, Presenter, ViewPort, iso_values, legend_colour,
+    nearest_time, no_iso_note, time_said, uniform_note,
 };
 use crate::flow::{OUTLINE_HALO_PX, OUTLINE_PX};
 use crate::format::format_quantity;
@@ -1298,14 +1298,17 @@ impl Presenter {
                             "The volume of the mean of the cells at the vertices.".to_owned(),
                         );
                     }
-                    if written {
+                    if !self.mesh_volumes_made {
+                        notes.push(say(NO_MESH_VOLUMES.into()));
+                    } else if written {
                         let id = first_layer + SURFACE;
                         let name = panel.variable.as_str();
                         let colormap = settings.colormap.into();
-                        let (sources, ids) = (&self.sources, &self.ids);
+                        let source = self.sources.get(name);
+                        let refused = source.and_then(|s| self.refusal(name, &s.grid()));
                         let volume = super::mesh_volume::volume_layer(
-                            sources.get(name).zip(ids.get(name).copied()),
-                            &self.volume_limits,
+                            source.zip(self.ids.get(name).copied()),
+                            refused,
                             &look.volume,
                             (view.panel, id),
                             time,

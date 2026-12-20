@@ -58,7 +58,7 @@ impl Presenter {
         let flat = flat_axis(&grid);
         let three_d = settings.view == ViewKind::ThreeD && grid.dims[2] > 1;
         // a grid the device cannot draw draws nothing but its bounds, and says why
-        let refused = grid.refusal(&self.volume_limits);
+        let refused = self.refusal(&panel.variable, &grid);
         if let Some(why) = &refused {
             notes.push(say(grid_refused(&grid, why, None)));
         }

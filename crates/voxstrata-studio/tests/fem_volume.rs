@@ -426,17 +426,17 @@ fn a_grid_beyond_the_device_is_refused_and_says_why() {
         Mode3d::Volume,
         "the panel keeps its mode"
     );
+    // what happened (in Studio's voxels, the mesh is too long) and what shows it instead
+    let edge = bricks_grid(&path).voxel_size;
     let notes = h.state().notes();
-    let said = notes
-        .iter()
-        .find(|n| n.starts_with("The volume of this mesh, "))
-        .unwrap_or_else(|| panic!("the panel says why: {notes:?}"));
-    assert!(
-        said.contains(" voxels of its median edge (")
-            && said.contains(" levels, past the 16 the passes address.")
-            && said.ends_with("The cutaway and the iso-surfaces show it."),
-        "{said}"
+    let want = format!(
+        "No volume: in voxels of its median edge ({}) this mesh is {} long, and Studio draws at \
+         most 2,031,616. The cutaway and the iso-surfaces show it.",
+        voxstrata_doc::format::format_quantity(f64::from(edge), "um", 3),
+        voxstrata_doc::format::format_count(u64::from(bricks_grid(&path).dims[0])),
     );
+    assert!(notes.contains(&want), "{notes:?}");
+    assert!(want.chars().count() < 160, "short: {want}");
     let (shown, hidden) = with_and_without(&mut h);
     assert_eq!(differ(&shown, &hidden), 0, "no cloud");
 }
@@ -509,4 +509,72 @@ fn the_volume_of_a_mesh_reaches_its_faces() {
 /// The grid of the volume of the store at `path`.
 fn bricks_grid(path: &Path) -> VolumeGrid {
     bricks_here(&open(path), "fields/glucose").grid()
+}
+
+#[test]
+fn the_volume_at_a_time_not_written_draws_nothing_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("half.zarr");
+    Result4Builder::cubes([6, 2, 2], 1.0, &[0.0, 60.0])
+        .field("glucose", |_, _| 1.0)
+        .written(1)
+        .write(&path);
+    let mut h = window(Dataset::open(&path, None).unwrap());
+    show(&mut h, 0, "glucose");
+    settle(&mut h);
+    let (shown, hidden) = with_and_without(&mut h);
+    assert!(
+        differ(&shown, &hidden) > 1000,
+        "the volume at the time written"
+    );
+    h.state_mut().set_time(1);
+    settle(&mut h);
+    let (shown, hidden) = with_and_without(&mut h);
+    assert_eq!(differ(&shown, &hidden), 0, "nothing of a time not written");
+    let notes = h.state().notes();
+    assert!(
+        notes.iter().any(|n| n == "Not written at this time."),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_mesh_of_more_bricks_than_the_device_holds_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vast.zarr");
+    // cubes of 1 um and one corner moved a metre out in x, y and z: 15 levels (within what
+    // Studio draws) of 10^18 voxels, past what any device's page tables hold
+    Result4Builder::cubes([4, 4, 4], 1.0, &[0.0])
+        .moved(|p| {
+            if p.iter().all(|&c| c > 3.5) {
+                [1e6; 3]
+            } else {
+                p
+            }
+        })
+        .field("glucose", |_, _| 1.0)
+        .write(&path);
+    let grid = bricks_grid(&path);
+    assert_eq!(grid.levels, 15);
+    let mut h = window(Dataset::open(&path, None).unwrap());
+    show(&mut h, 0, "glucose");
+    settle(&mut h);
+    let pages: u64 = (0..grid.levels)
+        .map(|l| {
+            grid.bricks(l)
+                .iter()
+                .map(|&b| u64::from(b))
+                .product::<u64>()
+        })
+        .sum();
+    let want = format!(
+        "No volume: in voxels of its median edge ({}) this mesh takes {} bricks, more than this \
+         graphics device holds. The cutaway and the iso-surfaces show it.",
+        voxstrata_doc::format::format_quantity(f64::from(grid.voxel_size), "um", 3),
+        voxstrata_doc::format::format_count(pages),
+    );
+    let notes = h.state().notes();
+    assert!(notes.contains(&want), "{notes:?}");
+    let (shown, hidden) = with_and_without(&mut h);
+    assert_eq!(differ(&shown, &hidden), 0, "no cloud");
 }

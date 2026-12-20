@@ -18,7 +18,7 @@ use glam::Vec3;
 use voxstrata_data::mesh::{BucketGrid, Locator, MeshSource, MeshSummary};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::mesh::MeshMaker;
-use voxstrata_render::volume::{BrickKey, CORE, VolumeGrid, VolumeLimits, VolumeRefused};
+use voxstrata_render::volume::{BrickKey, CORE, MAX_LEVELS, VolumeGrid, VolumeRefused};
 use voxstrata_render::{Clip, Colormap, Layer, LayerId, LayerKind, Scale, VolumeId, VolumeLayer};
 
 use super::mesh::at_vertices;
@@ -53,18 +53,32 @@ pub fn mesh_grid(summary: &MeshSummary) -> Option<VolumeGrid> {
     ))
 }
 
-/// What a panel whose grid the device refuses says: what it is, why, and what shows it.
+/// What a panel whose grid is not drawn says (`why`): what happened, who limits it (Studio's
+/// passes or the graphics device), and what to do. `mesh` is the median edge of a mesh whose
+/// volume the grid is, none for a store's voxels.
 pub fn grid_refused(grid: &VolumeGrid, why: &VolumeRefused, mesh: Option<f64>) -> String {
-    let [x, y, z] = grid.dims.map(|d| format_count(u64::from(d)));
-    match mesh {
-        Some(edge) => format!(
-            "The volume of this mesh, {x} x {y} x {z} voxels of its median edge ({}), is more \
-             than this graphics device draws: {why}. The cutaway and the iso-surfaces show it.",
+    let longest = format_count(u64::from(grid.dims.into_iter().max().unwrap_or(0)));
+    let most = format_count(u64::from(CORE) << (MAX_LEVELS - 1));
+    match (mesh, why) {
+        (Some(edge), VolumeRefused::Levels { .. }) => format!(
+            "No volume: in voxels of its median edge ({}) this mesh is {longest} long, and \
+             Studio draws at most {most}. The cutaway and the iso-surfaces show it.",
             format_quantity(edge, "um", 3)
         ),
-        None => format!(
-            "This grid of {x} x {y} x {z} voxels is more than this graphics device draws: \
-             {why}. Open it on a larger device."
+        (Some(edge), VolumeRefused::Pages { pages, .. }) => format!(
+            "No volume: in voxels of its median edge ({}) this mesh takes {} bricks, more than \
+             this graphics device holds. The cutaway and the iso-surfaces show it.",
+            format_quantity(edge, "um", 3),
+            format_count(*pages)
+        ),
+        (None, VolumeRefused::Levels { levels }) => format!(
+            "No picture: this store has {levels} levels, and Studio draws at most {MAX_LEVELS}. \
+             Write it with fewer levels."
+        ),
+        (None, VolumeRefused::Pages { pages, .. }) => format!(
+            "No picture: this grid's {} bricks are more than this graphics device holds. Open \
+             it on a device with more memory.",
+            format_count(*pages)
         ),
     }
 }
@@ -157,12 +171,11 @@ impl Presenter {
 
 /// The volume layer `id` of mesh panel `panel` of its variable's bricks `source` (its source and
 /// volume) at time index `time`, as `look` draws a volume, and what it says: none while the host
-/// has not shown the variable's bricks yet, or where a device of `limits` refuses their grid (it
-/// says why).
+/// has not shown the variable's bricks yet, or where their grid is `refused` (it says why).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn volume_layer(
     source: Option<(&Arc<dyn BrickSource>, VolumeId)>,
-    limits: &VolumeLimits,
+    refused: Option<VolumeRefused>,
     look: &VolumeLook,
     (panel, id): (usize, LayerId),
     time: u32,
@@ -173,7 +186,7 @@ pub(super) fn volume_layer(
 ) -> Option<Layer> {
     let (source, volume) = source?;
     let grid = source.grid();
-    if let Some(why) = grid.refusal(limits) {
+    if let Some(why) = refused {
         notes.push(PanelNote {
             panel,
             text: grid_refused(&grid, &why, Some(f64::from(grid.voxel_size))),

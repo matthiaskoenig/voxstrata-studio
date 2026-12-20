@@ -469,3 +469,19 @@ fn the_benchmark_turns_the_3d_views_while_playing_and_says_how_fast() {
             .all(|p| p.settings.view == voxstrata_doc::ViewKind::ThreeD)
     );
 }
+
+#[test]
+fn a_store_of_more_levels_than_studio_draws_says_so_in_its_panels() {
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(64, 17, 1)).expect("the window"));
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let want = "No picture: this store has 17 levels, and Studio draws at most 16. Write it with \
+                fewer levels.";
+    let notes = h.state().notes();
+    assert!(notes.iter().any(|n| n == want), "{notes:?}");
+    assert_eq!(h.state().uploads_total(), 0, "no brick read");
+}

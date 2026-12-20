@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::volume::{BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
     FemGeometry, FemId, FemValues, Hit, LayerId, MeshId, RenderScene, TriMesh, Tube, ViewId,
     VolumeId,
@@ -286,6 +286,13 @@ pub enum FromWorker {
     },
     /// The frames drawn since the last such message.
     Frames(Vec<FrameTime>),
+    /// The renderer refused a volume's grid: the panels drawing it say why.
+    VolumeRefused {
+        /// The volume.
+        id: VolumeId,
+        /// Why.
+        why: VolumeRefused,
+    },
     /// The renderer refused a FEM surface or its values.
     FemRefused {
         /// The surface's id.

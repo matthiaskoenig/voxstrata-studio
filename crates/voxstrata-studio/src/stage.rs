@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::volume::{BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
     FemGeometry, FemId, Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, RenderScene, Renderer,
     TriMesh, Tube, ViewId, VolumeId,
@@ -90,6 +90,8 @@ struct Local {
     loader: Loader,
     /// The FEM surfaces refused, with why.
     refused: Vec<(FemId, String)>,
+    /// The volumes refused, with why.
+    volumes_refused: Vec<(VolumeId, VolumeRefused)>,
 }
 
 struct Remote {
@@ -117,6 +119,8 @@ struct Remote {
     failed: Option<String>,
     /// The FEM surfaces the worker refused, with why.
     refused: Vec<(FemId, String)>,
+    /// The volumes the worker refused, with why.
+    volumes_refused: Vec<(VolumeId, VolumeRefused)>,
 }
 
 enum Kind {
@@ -141,6 +145,7 @@ impl Stage {
                 renderer: Renderer::new(gpu),
                 loader: Loader::new(workers),
                 refused: Vec::new(),
+                volumes_refused: Vec::new(),
             })),
             last: HashMap::new(),
         }
@@ -174,6 +179,7 @@ impl Stage {
                 shown: Vec::new(),
                 failed: None,
                 refused: Vec::new(),
+                volumes_refused: Vec::new(),
             })),
             last: HashMap::new(),
         }
@@ -220,8 +226,9 @@ impl Stage {
         match &mut self.kind {
             Kind::Local(l) => {
                 // a grid beyond the device is not read: its panels say why
-                if l.renderer.add_volume(&self.gpu, id, grid).is_ok() {
-                    l.loader.add_source(id, source, desc);
+                match l.renderer.add_volume(&self.gpu, id, grid) {
+                    Ok(()) => l.loader.add_source(id, source, desc),
+                    Err(why) => l.volumes_refused.push((id, why)),
                 }
                 Ok(())
             }
@@ -348,6 +355,14 @@ impl Stage {
         match &mut self.kind {
             Kind::Local(l) => std::mem::take(&mut l.refused),
             Kind::Remote(r) => std::mem::take(&mut r.refused),
+        }
+    }
+
+    /// The volumes refused since the last call, with why.
+    pub fn take_volume_refusals(&mut self) -> Vec<(VolumeId, VolumeRefused)> {
+        match &mut self.kind {
+            Kind::Local(l) => std::mem::take(&mut l.volumes_refused),
+            Kind::Remote(r) => std::mem::take(&mut r.volumes_refused),
         }
     }
 
@@ -547,6 +562,9 @@ impl Stage {
                         FromWorker::Failed { why } => r.failed = Some(why),
                         FromWorker::Ready { adapter, .. } => r.adapter = adapter,
                         FromWorker::FemRefused { id, why } => r.refused.push((id, why)),
+                        FromWorker::VolumeRefused { id, why } => {
+                            r.volumes_refused.push((id, why));
+                        }
                     }
                 }
                 let uploads = r.status.uploads.saturating_sub(r.uploads_seen);

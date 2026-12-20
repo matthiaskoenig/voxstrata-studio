@@ -9,7 +9,7 @@ use glam::Vec3;
 use voxstrata_data::schedule::Request;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::range::{RangeStats, resolve};
-use voxstrata_render::volume::{VolumeGrid, VolumeLimits};
+use voxstrata_render::volume::{VolumeGrid, VolumeLimits, VolumeRefused};
 use voxstrata_render::{
     Camera, LayerId, MAX_TREES, MeshId, Projection, RenderScene, Scale, View, ViewId, VolumeId,
     VolumeMode,
@@ -322,6 +322,11 @@ pub struct IsoDrawn {
 /// What a panel whose image is not written at the time shown says.
 pub const NOT_WRITTEN: &str = "Not written at this time.";
 
+/// What a panel in the volume mode of a mesh says where nothing makes its volume (a page whose
+/// mesh worker did not start).
+pub const NO_MESH_VOLUMES: &str = "No volume: this page makes a mesh's volume in its mesh worker, \
+     which did not start. Reload the page, or use the cutaway or the iso-surfaces.";
+
 /// What a panel says where its time holds no level finer than `finest` (the engine writes the
 /// finest levels of a large grid at some output times only).
 pub fn not_held(finest: u8) -> String {
@@ -362,6 +367,12 @@ pub struct Presenter {
     triangle_limit: u32,
     /// What the device the volumes are drawn on holds of a grid.
     volume_limits: VolumeLimits,
+    /// The volumes the renderer refused (a render worker's device may hold less than the
+    /// window's), with why.
+    volumes_refused: BTreeMap<VolumeId, VolumeRefused>,
+    /// Whether the host makes the volumes of the mesh shown (a page without a mesh worker does
+    /// not).
+    mesh_volumes_made: bool,
     /// The store's vessel trees.
     vessels: Option<VesselTrees>,
     /// The store's flow and what is made of it.
@@ -392,6 +403,8 @@ impl Presenter {
             iso: HashMap::new(),
             triangle_limit: u32::MAX,
             volume_limits: VolumeLimits::default(),
+            volumes_refused: BTreeMap::new(),
+            mesh_volumes_made: true,
             vessels: None,
             flow: Flow::default(),
             mesh: None,
@@ -403,6 +416,7 @@ impl Presenter {
     /// Show `source` as variable `name` in volume `id` of the renderer (a variable shown
     /// keeps its id).
     pub fn insert_source(&mut self, name: &str, source: Arc<dyn BrickSource>, id: VolumeId) {
+        self.volumes_refused.remove(&id);
         self.sources.insert(name.to_owned(), source);
         self.ids.insert(name.to_owned(), id);
     }
@@ -588,6 +602,27 @@ impl Presenter {
     /// and its panels say why ([`VolumeGrid::refusal`]).
     pub fn set_volume_limits(&mut self, limits: VolumeLimits) {
         self.volume_limits = limits;
+    }
+
+    /// Whether the host makes the volumes of the mesh shown: where it does not, a panel in the
+    /// volume mode draws none and says so ([`NO_MESH_VOLUMES`]).
+    pub fn set_mesh_volumes_made(&mut self, made: bool) {
+        self.mesh_volumes_made = made;
+    }
+
+    /// The renderer refused volume `id` (its device holds less than the limits set): its panels
+    /// draw nothing of it and say why.
+    pub fn volume_refused(&mut self, id: VolumeId, why: VolumeRefused) {
+        self.volumes_refused.insert(id, why);
+    }
+
+    /// Why the variable `name`'s volume of grid `grid` is not drawn: past the limits set, or
+    /// refused by the renderer; none where it is drawn.
+    fn refusal(&self, name: &str, grid: &VolumeGrid) -> Option<VolumeRefused> {
+        grid.refusal(&self.volume_limits).or_else(|| {
+            let id = self.ids.get(name)?;
+            self.volumes_refused.get(id).cloned()
+        })
     }
 
     /// The presenter with its volumes numbered from `first` (a window opening another store

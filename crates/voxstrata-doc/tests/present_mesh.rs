@@ -927,3 +927,20 @@ fn a_want_names_its_pieces_and_the_host_makes_those_it_forgot_again() {
     }
     assert!(kept.counts()[0] <= 8, "{:?}", kept.counts());
 }
+
+#[test]
+fn a_volume_of_a_mesh_no_one_makes_says_so() {
+    // a page whose mesh worker did not start: nothing makes the volume's bricks
+    let mut s = Shown::new(cubes(), &["glucose"]);
+    three_d(&mut s.doc, 0, Mode3d::Volume);
+    s.presenter.set_mesh_volumes_made(false);
+    let (scene, notes) = s.settle();
+    assert_eq!(notes, [voxstrata_doc::present::NO_MESH_VOLUMES]);
+    assert!(
+        !scene
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, LayerKind::Volume(_))),
+        "no volume"
+    );
+}

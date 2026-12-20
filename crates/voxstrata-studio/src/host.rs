@@ -46,7 +46,7 @@ pub struct Host {
     tubes: HashMap<VolumeId, (Vec<Tube>, Option<Vec<f32>>)>,
     /// The FEM surfaces with their last values, as the window sent them.
     fems: HashMap<FemId, (FemGeometry, Option<FemData>)>,
-    /// The surfaces refused since the last frame, for the window.
+    /// The volumes and surfaces refused since the last frame, for the window.
     refused: Vec<FromWorker>,
     renderer: Renderer,
     loader: Loader,
@@ -196,7 +196,7 @@ impl Host {
                         self.volumes.insert(id);
                     }
                     // the window's panels say why
-                    Err(why) => eprintln!("the render worker cannot draw a volume: {why}"),
+                    Err(why) => self.refused.push(FromWorker::VolumeRefused { id, why }),
                 },
                 Err(e) => eprintln!("the render worker could not open a source: {e}"),
             },
@@ -634,12 +634,21 @@ pub struct InProcess {
 impl InProcess {
     /// A host on a device of its own, of the adapter the window's tests draw on.
     pub fn new() -> InProcess {
-        let gpu = worker_gpu();
+        InProcess::on(worker_gpu())
+    }
+
+    /// A host on `gpu` (of tighter limits than its device's, for a test of a refusal).
+    pub fn on(gpu: Gpu) -> InProcess {
         InProcess {
             host: std::rc::Rc::new(std::cell::RefCell::new(Host::new(gpu, 4, native_opener()))),
             inbox: std::cell::RefCell::new(Vec::new()),
             start: std::time::Instant::now(),
         }
+    }
+
+    /// The device the tests' workers draw on.
+    pub fn gpu() -> Gpu {
+        worker_gpu()
     }
 
     /// The host, to look at.

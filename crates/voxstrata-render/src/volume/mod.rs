@@ -99,18 +99,20 @@ impl Default for VolumeLimits {
     }
 }
 
-/// Why a device cannot draw a grid (as a clause: "it has 21 levels, ...").
+/// Why a grid is not drawn (as a clause: "it has 21 levels, ...").
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum VolumeRefused {
-    /// More levels than the passes address.
-    #[error("it has {levels} levels, past the {MAX_LEVELS} the passes address")]
+    /// More levels than the volume passes address ([`MAX_LEVELS`], a limit of the passes, not
+    /// of the device).
+    #[error("it has {levels} levels, and the volume passes address at most {MAX_LEVELS}")]
     Levels {
         /// The grid's levels.
         levels: u32,
     },
-    /// More bricks than a page table holds.
+    /// More bricks than a page table on this device holds.
     #[error(
-        "its {pages} bricks take page tables past the {} MiB a buffer binds on this device",
+        "its {pages} bricks need page tables of more than the {} MiB a buffer of this device binds",
         binding_bytes >> 20
     )]
     Pages {

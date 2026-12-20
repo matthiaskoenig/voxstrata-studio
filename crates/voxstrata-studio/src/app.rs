@@ -3042,6 +3042,9 @@ impl Studio {
             .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
         // the tags' colours stand out on the views' background (dark in either theme)
         self.presenter.look.tags = crate::mesh::tag_colours();
+        for (id, why) in self.stage.take_volume_refusals() {
+            self.presenter.volume_refused(id, why);
+        }
         let (mut scene, requests, notes) = self.presenter.frame(&self.doc, &[port]);
         // the mesh's surfaces of this frame go on the stage before it draws
         crate::mesh::apply(&mut self.presenter, &mut self.stage);

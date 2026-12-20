@@ -802,7 +802,7 @@ fn a_grid_beyond_the_device_is_refused_with_why() {
     let refused = long.refusal(&limits).expect("too many levels");
     assert_eq!(
         refused.to_string(),
-        "it has 21 levels, past the 16 the passes address"
+        "it has 21 levels, and the volume passes address at most 16"
     );
     assert_eq!(r.add_volume(&gpu, VOLUME, long), Err(refused));
     // the page tables of a grid of too many bricks: past what a buffer binds
@@ -812,7 +812,7 @@ fn a_grid_beyond_the_device_is_refused_with_why() {
     let refused = wide.refusal(&limits).expect("too many bricks");
     assert!(
         refused.to_string().starts_with(&format!(
-            "its {} bricks take page tables past",
+            "its {} bricks need page tables of more than",
             u64::from(side).pow(3)
         )),
         "{refused}"
