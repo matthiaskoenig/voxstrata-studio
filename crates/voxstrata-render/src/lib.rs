@@ -12,6 +12,7 @@ mod colormap_tables;
 mod context;
 mod cutaway;
 mod mesh;
+mod pick;
 mod renderer;
 mod scene;
 mod slice;
@@ -20,6 +21,7 @@ pub mod volume;
 pub use budgets::Budgets;
 pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError};
+pub use pick::{Hit, PickFuture};
 pub use renderer::{COLOR_FORMAT, RenderedView, Renderer};
 pub use scene::{
     Axis, BoxLayer, Clip, Colormap, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MeshId,

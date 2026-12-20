@@ -27,13 +27,17 @@ use crate::dataset::Dataset;
 use crate::iso_jobs::IsoJobs;
 use crate::loader::Loader;
 use crate::playback::{Playback, Step};
+use crate::probe::Aim;
 use crate::views::{ScaleController, ViewState, full_uv, pixels};
+use crate::{panel2d, slice_bar};
+use points::Points;
+use voxstrata_data::schedule::{Priority, Request};
+
+mod points;
 
 /// The iso-surfaces kept uploaded beyond those the panels draw (the last levels and times, for
 /// going back).
 const ISO_MESHES: usize = 24;
-use crate::{panel2d, slice_bar};
-use voxstrata_data::schedule::{Priority, Request};
 
 /// Frames kept for the performance plot.
 const STATS: usize = 300;
@@ -45,6 +49,8 @@ enum Pane {
     View(usize),
     /// Frame times.
     Performance,
+    /// The pinned points' time courses.
+    Courses,
 }
 
 /// A field opened for the window, or why it could not be.
@@ -95,6 +101,8 @@ struct Studio {
     next_mesh: MeshId,
     /// The most triangles the device holds.
     triangle_limit: u32,
+    /// The probe, the pinned points and their time courses.
+    points: Points,
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
@@ -193,6 +201,7 @@ impl StudioApp {
             motion_scale,
             iso_jobs,
             iso_meshes: Vec::new(),
+            points: Points::default(),
             next_mesh: 1,
             triangle_limit,
             palette: CommandPalette::default(),
@@ -272,6 +281,7 @@ impl StudioApp {
             && !self.s.playback.playing
             && !self.s.views.iter().any(ViewState::spinning)
             && !self.s.iso_jobs.busy()
+            && !self.s.points.busy()
     }
 
     /// What keeps the window from settling, for a test that waited too long.
@@ -355,9 +365,12 @@ fn layout(panels: usize) -> Tree<Pane> {
         .map(|i| tiles.insert_pane(Pane::View(i)))
         .collect();
     let views = tiles.insert_horizontal_tile(panes);
+    let courses = tiles.insert_pane(Pane::Courses);
     let performance = tiles.insert_pane(Pane::Performance);
-    let root = tiles.insert_vertical_tile(vec![views, performance]);
-    set_shares(&mut tiles, root, &[(views, 4.0), (performance, 1.0)]);
+    let dock = tiles.insert_horizontal_tile(vec![courses, performance]);
+    set_shares(&mut tiles, dock, &[(courses, 2.0), (performance, 1.0)]);
+    let root = tiles.insert_vertical_tile(vec![views, dock]);
+    set_shares(&mut tiles, root, &[(views, 3.0), (dock, 1.0)]);
     Tree::new(egui::Id::unique("studio-tiles"), root, tiles)
 }
 
@@ -448,6 +461,11 @@ impl Studio {
             self.renderer.remove_mesh(mesh);
         }
         let (lo, hi) = self.grid.bounds();
+        // the points stay (the probe reads no value where the new grid has none)
+        self.points.pins.set_grid(Some((
+            lo.to_array().map(f64::from),
+            hi.to_array().map(f64::from),
+        )));
         self.views = (0..self.doc.panels.len())
             .map(|_| ViewState::new(lo, hi))
             .collect();
@@ -1417,6 +1435,34 @@ impl Studio {
             .uv(full_uv())
             .corner_radius(t.radii.control)
             .paint_at(ui, rect);
+        // the probe and the pinned points
+        let aim = match (three_d, panel_mode) {
+            (false, _) => Aim::Plane,
+            (true, Mode3d::Iso) => Aim::Surfaces,
+            (true, _) => Aim::Solid,
+        };
+        let among = (aim == Aim::Surfaces).then(|| {
+            scene
+                .layers
+                .iter()
+                .filter(|l| matches!(l.kind, LayerKind::Mesh(_)))
+                .map(|l| l.id)
+                .collect::<Vec<_>>()
+        });
+        let plane = if three_d {
+            None
+        } else {
+            self.presenter
+                .slice_bar(&self.doc)
+                .map(|bar| (bar.axis.index(), bar.position))
+        };
+        let markers = scene
+            .views
+            .iter()
+            .find(|v| v.id == id)
+            .map(|v| self.draw_markers(ui, index, rect, &v.camera, plane))
+            .unwrap_or_default();
+        self.point_input(ui, index, &response, aim, among, rendered.redrawn, &markers);
         let focused = response.has_focus();
         ui.painter().rect_stroke(
             rect,
@@ -1489,11 +1535,16 @@ impl Studio {
         if let Some(&now) = self.times.get(self.time) {
             let unit = self.dataset.source.time_unit();
             overlay(ui, rect, Corner::BottomLeft, oid.with("bl"), |ui| {
-                ui.label(RichText::new("t").weak());
-                ui.label(RichText::new(format_value(now as f32)).monospace().strong());
-                if !unit.is_empty() {
-                    ui.label(RichText::new(unit).weak());
-                }
+                ui.vertical(|ui| {
+                    self.probe_readout(ui, index);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("t").weak());
+                        ui.label(RichText::new(format_value(now as f32)).monospace().strong());
+                        if !unit.is_empty() {
+                            ui.label(RichText::new(unit).weak());
+                        }
+                    });
+                });
             });
         }
         if rect.width() > 360.0 {
@@ -1618,6 +1669,7 @@ impl Behavior<Pane> for Panes<'_> {
         match *pane {
             Pane::View(i) => self.s.view_ui(ui, i),
             Pane::Performance => self.s.performance_ui(ui),
+            Pane::Courses => self.s.courses_ui(ui),
         }
         UiResponse::None
     }
@@ -1632,6 +1684,7 @@ impl Behavior<Pane> for Panes<'_> {
                 .map_or_else(String::new, |p| p.variable.clone())
                 .into(),
             Pane::Performance => "Performance".into(),
+            Pane::Courses => "Time courses".into(),
         }
     }
 
@@ -1667,6 +1720,7 @@ impl eframe::App for StudioApp {
         s.receive(&ctx);
         s.play(&ctx);
         s.shortcuts(&ctx);
+        s.update_points(&ctx);
         if let Some(id) = s.palette.show(&ctx, &s.commands()) {
             s.run(&ctx, &id);
         }
@@ -1740,6 +1794,7 @@ impl eframe::App for StudioApp {
             || !s.renderer.settled()
             || s.playback.playing
             || s.iso_jobs.busy()
+            || s.points.busy()
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();

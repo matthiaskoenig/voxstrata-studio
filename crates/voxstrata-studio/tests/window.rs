@@ -378,3 +378,42 @@ fn the_slice_bar_moves_the_plane_by_keys() {
     h.step();
     assert_eq!(h.state().slice_position(), Some(0.0));
 }
+
+#[test]
+fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
+    let mut h = harness();
+    settle(&mut h);
+    let centre = h
+        .get_by_role_and_label(Role::Canvas, "Panel 1: blobs")
+        .rect()
+        .center();
+    h.hover_at(centre);
+    let start = std::time::Instant::now();
+    while h.query_by_label_contains("level 0").is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the probe never read"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // a click pins the point once no second click follows
+    h.get_by_role_and_label(Role::Canvas, "Panel 1: blobs")
+        .click();
+    let start = std::time::Instant::now();
+    while h.query_by_label("Remove point 1").is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "no point was pinned"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    let mut results = SnapshotResults::new();
+    results.add(h.try_snapshot("studio_pinned"));
+    results.extend_harness(&mut h);
+    check(results);
+}

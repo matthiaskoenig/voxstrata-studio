@@ -9,11 +9,13 @@ use wgpu::util::DeviceExt;
 
 use crate::cutaway::{Cutaways, Faces};
 use crate::mesh::Meshes;
+use crate::pick::{DepthProbe, PickFuture};
 use crate::slice::{Slices, plane_bricks};
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{BrickKey, VolumeGrid, select_bricks};
 use crate::{
-    Budgets, Gpu, Layer, LayerId, LayerKind, MeshId, RenderScene, TriMesh, View, ViewId, VolumeId,
+    Budgets, Gpu, Hit, Layer, LayerId, LayerKind, MeshId, RenderScene, TriMesh, View, ViewId,
+    VolumeId,
 };
 
 /// The format of a view's colour texture: what hosts show and captures read.
@@ -91,6 +93,9 @@ pub struct Renderer {
     finished: Arc<AtomicU64>,
     /// Views whose new picture waits for the GPU to catch up.
     held: HashSet<ViewId>,
+    /// The target picks draw into, and the reader of its depths.
+    pick_target: Option<ViewTarget>,
+    probe: DepthProbe,
 }
 
 /// Frames per view the GPU may be behind before views wait to be drawn again: a slow GPU
@@ -331,6 +336,8 @@ impl Renderer {
             submitted: 0,
             finished: Arc::new(AtomicU64::new(0)),
             held: HashSet::new(),
+            pick_target: None,
+            probe: DepthProbe::new(&gpu.device),
         }
     }
 
@@ -468,6 +475,7 @@ impl Renderer {
             &mut encoder,
             target,
             &drawn,
+            None,
         );
         self.volumes.end_frame(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
@@ -487,6 +495,141 @@ impl Renderer {
             levels,
             missing,
         }
+    }
+
+    /// The nearest layer of `view` under `pixel` (from its top left) as last drawn, and its point
+    /// there: of a slice the plane's, of a volume that of its first opacity, of a cutaway that
+    /// of its faces (see-through or not), of a mesh that of its triangles; nothing where no
+    /// layer is (or the view was not drawn). Only the layers `among` are picked, when given.
+    pub fn pick(
+        &mut self,
+        gpu: &Gpu,
+        view: ViewId,
+        pixel: [u32; 2],
+        among: Option<&[LayerId]>,
+    ) -> PickFuture {
+        let Some(target) = self.targets.get(&view) else {
+            return PickFuture::ready(None);
+        };
+        let Some(drawn) = target.drawn.as_ref() else {
+            return PickFuture::ready(None);
+        };
+        let size = target.size;
+        if pixel[0] >= size.0 || pixel[1] >= size.1 {
+            return PickFuture::ready(None);
+        }
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let view_proj = drawn.view.camera.view_proj(aspect);
+        let ndc = crate::pick::ndc(pixel, size);
+        let wanted = |l: &&Layer| l.visible && among.is_none_or(|a| a.contains(&l.id));
+        let mut computed = Vec::new();
+        let mut layers = Vec::new();
+        for layer in drawn.layers.iter().filter(wanted) {
+            if let LayerKind::Slice(slice) = &layer.kind {
+                let Some(grid) = self.volumes.grid(slice.volume) else {
+                    continue;
+                };
+                if let Some((depth, position)) = crate::pick::on_slice(slice, grid, view_proj, ndc)
+                {
+                    computed.push((
+                        depth,
+                        Hit {
+                            layer: layer.id,
+                            position,
+                            item: 0,
+                        },
+                    ));
+                }
+            } else if let Some(opaque) = crate::pick::opaque(layer) {
+                layers.push(opaque);
+            }
+        }
+        let mut view_drawn = drawn.view.clone();
+        view_drawn.volume_scale = 1.0;
+        if layers.is_empty() {
+            let mut future = PickFuture::ready(None);
+            future.set_computed(computed);
+            return future;
+        }
+        let pick_target = match self.pick_target.take() {
+            Some(t) if t.size == size => t,
+            _ => ViewTarget::new(gpu, size),
+        };
+        let mut pick_target = pick_target;
+        let row = self.probe.row(&gpu.device, layers.len() as u32);
+        let row_view = row.create_view(&Default::default());
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pick"),
+            size: 4 * layers.len() as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for (i, layer) in layers.iter().enumerate() {
+            match &layer.kind {
+                LayerKind::Volume(v) => self.volumes.show_time(gpu, v.volume, v.time),
+                LayerKind::Cutaway(c) => self.volumes.show_time(gpu, c.volume, c.time),
+                _ => {}
+            }
+            let alone = Drawn {
+                view: View {
+                    layers: vec![layer.id],
+                    ..view_drawn.clone()
+                },
+                layers: vec![layer.clone()],
+                size,
+                generation: 0,
+            };
+            draw(
+                &self.passes,
+                &self.meshes,
+                &mut self.volumes,
+                gpu,
+                &mut encoder,
+                &mut pick_target,
+                &alone,
+                Some(pixel),
+            );
+            self.probe.read(
+                gpu,
+                &mut encoder,
+                &pick_target.depth_view,
+                pixel,
+                &row_view,
+                i as u32,
+            );
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &row,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: layers.len() as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        self.pick_target = Some(pick_target);
+        crate::pick::pending(
+            gpu,
+            buffer,
+            layers.iter().map(|l| l.id).collect(),
+            computed,
+            view_proj.inverse(),
+            ndc,
+        )
     }
 
     /// Draw `view` and read it back as an image.
@@ -547,6 +690,8 @@ impl ViewTarget {
     }
 }
 
+/// Draw `drawn` into `target`; for a pick only at pixel `pick`, keeping the depth.
+#[allow(clippy::too_many_arguments)]
 fn draw(
     passes: &Passes,
     meshes: &Meshes,
@@ -555,6 +700,7 @@ fn draw(
     encoder: &mut wgpu::CommandEncoder,
     target: &mut ViewTarget,
     drawn: &Drawn,
+    pick: Option<[u32; 2]>,
 ) {
     let aspect = drawn.size.0 as f32 / drawn.size.1.max(1) as f32;
     let view_proj = drawn.view.camera.view_proj(aspect);
@@ -651,7 +797,11 @@ fn draw(
             view: &target.depth_view,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Discard,
+                store: if pick.is_some() {
+                    wgpu::StoreOp::Store
+                } else {
+                    wgpu::StoreOp::Discard
+                },
             }),
             stencil_ops: None,
         }),
@@ -659,6 +809,9 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    if let Some([x, y]) = pick {
+        pass.set_scissor_rect(x, y, 1, 1);
+    }
     // the opaque faces and meshes first, with depth; the flat slices; the volumes, writing the
     // depth of their first opacity; the lines, under the depth test; what is see-through last,
     // over all of it: a boundary's far side, then its near side, then see-through meshes
