@@ -2533,7 +2533,8 @@ impl Studio {
             let what = if self.doc.panels.len() > 1 {
                 format!("panel {}", i + 1)
             } else {
-                self.data_noun().to_owned()
+                // what the panel draws, as its layer names it
+                self.drawn_noun(i).to_owned()
             };
             ui.label(RichText::new(what).color(p.muted).size(t.text.title));
         });

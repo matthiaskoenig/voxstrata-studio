@@ -310,6 +310,35 @@ fn a_pins_course_is_the_probe_at_its_point_at_every_time() {
     }
 }
 
+#[test]
+fn the_inspector_names_what_the_panel_draws() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let path = long(dir.path());
+    let mut h = window(Dataset::open(&path, Some("glucose")).unwrap());
+    h.state_mut().set_all_3d();
+    show(&mut h, 0, "glucose");
+    settle(&mut h);
+    // the volume mode draws the mesh's volume: the inspector says so, as its layer does
+    assert!(
+        h.query_by_label("glucose \u{00b7} volume").is_some(),
+        "the layer"
+    );
+    assert!(
+        h.query_by_label("volume").is_some(),
+        "the inspector's title"
+    );
+    assert!(h.query_by_label("mesh").is_none(), "the inspector's title");
+    // the cutaway draws the mesh itself
+    h.state_mut().document_mut().panels[0].settings.mode = Mode3d::Cutaway;
+    settle(&mut h);
+    assert!(h.query_by_label("mesh").is_some(), "the inspector's title");
+    assert!(
+        h.query_by_label("volume").is_none(),
+        "the inspector's title"
+    );
+}
+
 /// A window on `dataset`, its panels in 3D.
 fn window(dataset: Dataset) -> Harness<'static, StudioApp> {
     let mut h = Harness::builder()
