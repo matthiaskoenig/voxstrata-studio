@@ -64,7 +64,10 @@ pub struct Totals {
 }
 
 /// Every value of the one-dimensional array at `path`, with its metadata.
-async fn course(store: &dyn Store, path: &str) -> Result<(Vec<f64>, serde_json::Value), DataError> {
+pub(crate) async fn course(
+    store: &dyn Store,
+    path: &str,
+) -> Result<(Vec<f64>, serde_json::Value), DataError> {
     let meta = metadata(store, path).await?;
     let array = Array::from_metadata(path, &meta)?;
     let n = array.shape().first().copied().unwrap_or(0);

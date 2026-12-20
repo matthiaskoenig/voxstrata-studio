@@ -1,0 +1,138 @@
+//! Finite element meshes: the triangles or tetrahedra of a run, its values over time behind
+//! [`MeshSource`] (the mesh twin of [`crate::volume::BrickSource`]), and the [`Locator`] that
+//! finds the cell a point lies in.
+
+mod locate;
+
+use std::sync::Arc;
+
+pub use locate::{BucketGrid, Locator};
+
+use crate::{BoxFuture, DataError};
+
+/// The index that is not there: the fourth vertex of a triangle, the third of an edge, the cell
+/// value of a cell whose element holds no cells.
+pub const NO_INDEX: u32 = u32::MAX;
+
+/// A mesh of triangles (2D) or tetrahedra (3D) in um, as a run writes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FemMesh {
+    /// The dimension: 2 (triangles) or 3 (tetrahedra).
+    pub dim: u8,
+    /// The vertices in um (z 0 in 2D).
+    pub vertices: Vec<[f64; 3]>,
+    /// The vertex indices of each cell; the fourth is [`NO_INDEX`] for a triangle.
+    pub cells: Vec<[u32; 4]>,
+    /// The coarse element id of each cell.
+    pub element: Vec<u64>,
+    /// The tags of the cells, by name: the indices of their cells, ascending.
+    pub cell_tags: Vec<(String, Vec<u32>)>,
+    /// The tags of the facets (triangles in 3D, edges in 2D), by name: the vertex indices of each
+    /// facet, ascending; the third is [`NO_INDEX`] for an edge.
+    pub facet_tags: Vec<(String, Vec<[u32; 3]>)>,
+}
+
+impl FemMesh {
+    /// The lower and the upper corner of the box holding the vertices (both 0 without any).
+    pub fn bounds(&self) -> [[f64; 3]; 2] {
+        if self.vertices.is_empty() {
+            return [[0.0; 3]; 2];
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for v in &self.vertices {
+            for a in 0..3 {
+                lo[a] = lo[a].min(v[a]);
+                hi[a] = hi[a].max(v[a]);
+            }
+        }
+        [lo, hi]
+    }
+
+    /// The vertices of a cell: 3 for a triangle, 4 for a tetrahedron.
+    pub fn corners(&self) -> usize {
+        if self.dim == 2 { 3 } else { 4 }
+    }
+}
+
+/// Where the values of a property are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Location {
+    /// One per cell.
+    Cell,
+    /// One per vertex.
+    Point,
+}
+
+/// What a variable of a mesh is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MeshVarKind {
+    /// A field over time: a value per vertex (P1).
+    Field,
+    /// A value of the cells per element over time: a value per element which holds cells.
+    CellValue,
+    /// The steady perfusion pressure: a value per vertex.
+    Pressure,
+    /// A property fixed over the run.
+    Property {
+        /// Where its values are.
+        location: Location,
+    },
+}
+
+/// A variable of a mesh: what can colour it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MeshVar {
+    /// Its name in the store (`glucose`, `mesh.volume`; `pressure` for the pressure).
+    pub name: String,
+    /// The units of its values ("mM"; empty: none said).
+    pub units: String,
+    /// What it is.
+    pub kind: MeshVarKind,
+}
+
+impl MeshVar {
+    /// The key a [`MeshSource`] reads it by, unique among its variables (a field and a cell
+    /// value may share a name): its path in the store, `fields/<name>`, `cells/<name>`,
+    /// `flow/pressure` or `properties/<name>`.
+    pub fn key(&self) -> String {
+        match self.kind {
+            MeshVarKind::Field => format!("fields/{}", self.name),
+            MeshVarKind::CellValue => format!("cells/{}", self.name),
+            MeshVarKind::Pressure => "flow/pressure".to_owned(),
+            MeshVarKind::Property { .. } => format!("properties/{}", self.name),
+        }
+    }
+
+    /// Whether its values change with time (a field or a cell value).
+    pub fn timed(&self) -> bool {
+        matches!(self.kind, MeshVarKind::Field | MeshVarKind::CellValue)
+    }
+}
+
+/// A mesh with values over time, read on demand.
+pub trait MeshSource: Send + Sync {
+    /// The mesh.
+    fn mesh(&self) -> Arc<FemMesh>;
+    /// The output times in s (written or not).
+    fn times(&self) -> Vec<f64>;
+    /// The number of leading output times written (all of them but in a store still being
+    /// written): the values of a later time are [`DataError::NotWritten`].
+    fn written(&self) -> u32;
+    /// The variables: the fields, the cell values, the pressure, the properties.
+    fn variables(&self) -> Vec<MeshVar>;
+    /// The values of the variable of key `var` ([`MeshVar::key`]) at time index `time`, in
+    /// float64: one per vertex of a field or the pressure, one per element with cells of a cell
+    /// value (index them with [`MeshSource::cell_of_value`]), one per cell or vertex of a
+    /// property. The pressure and the properties are the same at every time.
+    fn values(&self, var: &str, time: u32) -> BoxFuture<'_, Result<Arc<[f64]>, DataError>>;
+    /// The smallest and the largest finite value of `var` at time index `time`, or over the
+    /// times written where `time` is `None`, as the store records them; `None` where there is
+    /// none (no finite value, a time not written, a variable whose values were not read yet).
+    fn extent(&self, var: &str, time: Option<u32>) -> Option<[f64; 2]>;
+    /// Per cell of the mesh, the index of its value among the values of a cell value (those of
+    /// its element); [`NO_INDEX`] where its element holds no cells.
+    fn cell_of_value(&self) -> Arc<[u32]>;
+    /// Read what the store says it has written again (true when there are more times).
+    fn refresh(&self) -> BoxFuture<'_, Result<bool, DataError>>;
+}

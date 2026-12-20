@@ -3,8 +3,9 @@
 //! checked with `crc32c`), `bytes`, `zstd` (ruzstd) and `crc32c`, for numeric data read as `f32`.
 //!
 //! It reads through a [`Store`] that answers byte ranges: the files of a directory
-//! ([`FsStore`], native) or HTTP with `Range` requests ([`HttpStore`], ureq natively, `fetch` in the browser), so the web
-//! viewer and the desktop read a store the same way. Shard indices are read once and kept.
+//! ([`FsStore`], native), HTTP with `Range` requests ([`HttpStore`], ureq natively, `fetch` in the
+//! browser) or keys in memory ([`MemoryStore`], a run in the browser), so the web viewer and the
+//! desktop read a store the same way. Shard indices are read once and kept.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod fs;
@@ -12,8 +13,10 @@ mod fs;
 mod http;
 #[cfg(not(target_arch = "wasm32"))]
 mod http_native;
+mod memory;
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -24,6 +27,7 @@ pub use fs::FsStore;
 pub use http::HttpStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use http_native::HttpStore;
+pub use memory::MemoryStore;
 pub use voxstrata_data::BoxFuture;
 use voxstrata_data::DataError;
 
@@ -99,6 +103,8 @@ enum DataType {
     F64,
     U8,
     U16,
+    U32,
+    U64,
     I16,
     I32,
 }
@@ -110,6 +116,8 @@ impl DataType {
             "float64" => DataType::F64,
             "uint8" => DataType::U8,
             "uint16" => DataType::U16,
+            "uint32" => DataType::U32,
+            "uint64" => DataType::U64,
             "int16" => DataType::I16,
             "int32" => DataType::I32,
             _ => return None,
@@ -120,12 +128,12 @@ impl DataType {
         match self {
             DataType::U8 => 1,
             DataType::U16 | DataType::I16 => 2,
-            DataType::F32 | DataType::I32 => 4,
-            DataType::F64 => 8,
+            DataType::F32 | DataType::U32 | DataType::I32 => 4,
+            DataType::F64 | DataType::U64 => 8,
         }
     }
 
-    /// Every element of `bytes` as `f64`, exactly.
+    /// Every element of `bytes` as `f64`, exactly (but a `uint64` beyond 2^53).
     fn to_f64(self, bytes: &[u8], little: bool) -> Vec<f64> {
         let size = self.size();
         bytes
@@ -141,6 +149,8 @@ impl DataType {
                     DataType::F64 => f64::from_le_bytes(e),
                     DataType::U8 => f64::from(e[0]),
                     DataType::U16 => f64::from(u16::from_le_bytes(e[..2].try_into().expect("2"))),
+                    DataType::U32 => f64::from(u32::from_le_bytes(e[..4].try_into().expect("4"))),
+                    DataType::U64 => u64::from_le_bytes(e) as f64,
                     DataType::I16 => f64::from(i16::from_le_bytes(e[..2].try_into().expect("2"))),
                     DataType::I32 => f64::from(i32::from_le_bytes(e[..4].try_into().expect("4"))),
                 }
@@ -171,9 +181,35 @@ impl DataType {
             DataType::F64 => each!(f64, 8, |v: f64| v as f32),
             DataType::U8 => bytes.iter().map(|&v| f32::from(v)).collect(),
             DataType::U16 => each!(u16, 2, f32::from),
+            DataType::U32 => each!(u32, 4, |v: u32| v as f32),
+            DataType::U64 => each!(u64, 8, |v: u64| v as f32),
             DataType::I16 => each!(i16, 2, f32::from),
             DataType::I32 => each!(i32, 4, |v: i32| v as f32),
         }
+    }
+
+    /// Every element of `bytes` as `u64`, exactly; `None` for a type of no unsigned integers.
+    fn to_u64(self, bytes: &[u8], little: bool) -> Option<Vec<u64>> {
+        let size = self.size();
+        if !matches!(
+            self,
+            DataType::U8 | DataType::U16 | DataType::U32 | DataType::U64
+        ) {
+            return None;
+        }
+        Some(
+            bytes
+                .chunks_exact(size)
+                .map(|b| {
+                    let mut e = [0u8; 8];
+                    e[..size].copy_from_slice(b);
+                    if !little {
+                        e[..size].reverse();
+                    }
+                    u64::from_le_bytes(e)
+                })
+                .collect(),
+        )
     }
 }
 
@@ -264,6 +300,8 @@ pub struct Array {
     chunk: Vec<u64>,
     dtype: DataType,
     fill: f32,
+    /// The fill value of an array of unsigned integers.
+    fill_u64: u64,
     /// The key of chunk (0, 0): `c/0/0` (default) or `0.0` (v2), with its separator.
     prefix: bool,
     separator: char,
@@ -278,19 +316,26 @@ pub struct Array {
     decoded: Mutex<ChunkCache>,
     /// The chunks and shard indices being read: a second reader of one waits for the first
     /// instead of fetching and decoding it again (neighbouring bricks are asked for at once).
-    reading: Gates,
+    reading: Gates<ReadKey>,
 }
 
 /// A key being read: (a shard index rather than a chunk, its coordinates).
 type ReadKey = (bool, Vec<u64>);
 
-/// One async lock per key being read.
-#[derive(Debug, Default)]
-struct Gates(Mutex<HashMap<ReadKey, Arc<futures_util::lock::Mutex<()>>>>);
+/// One async lock per key being read: a second reader of a key waits for the first instead of
+/// reading it again.
+#[derive(Debug)]
+pub(crate) struct Gates<K>(Mutex<HashMap<K, Arc<futures_util::lock::Mutex<()>>>>);
 
-impl Gates {
+impl<K> Default for Gates<K> {
+    fn default() -> Self {
+        Gates(Mutex::new(HashMap::new()))
+    }
+}
+
+impl<K: Clone + Eq + Hash> Gates<K> {
     /// Wait until no one else reads `key`; the guard lets the next one in.
-    async fn enter(&self, key: ReadKey) -> Gate<'_> {
+    pub(crate) async fn enter(&self, key: K) -> Gate<'_, K> {
         let gate = self
             .0
             .lock()
@@ -308,13 +353,13 @@ impl Gates {
 }
 
 /// Held while reading one key.
-struct Gate<'a> {
-    gates: &'a Gates,
-    key: ReadKey,
+pub(crate) struct Gate<'a, K: Clone + Eq + Hash> {
+    gates: &'a Gates<K>,
+    key: K,
     _guard: futures_util::lock::OwnedMutexGuard<()>,
 }
 
-impl Drop for Gate<'_> {
+impl<K: Clone + Eq + Hash> Drop for Gate<'_, K> {
     fn drop(&mut self) {
         // whoever waits holds the lock's Arc; the next reader of the key finds it cached
         self.gates.0.lock().expect("the gates").remove(&self.key);
@@ -545,6 +590,7 @@ impl Array {
             chunk,
             dtype,
             fill: fill_value(&meta["fill_value"]),
+            fill_u64: meta["fill_value"].as_u64().unwrap_or(0),
             prefix,
             separator,
             chain,
@@ -802,19 +848,54 @@ impl Array {
         lo: &[u64],
         hi: &[u64],
     ) -> Result<Vec<f64>, DataError> {
+        let dtype = self.dtype;
+        self.read_region_as(store, lo, hi, f64::from(self.fill), |bytes, little| {
+            Ok(dtype.to_f64(bytes, little))
+        })
+        .await
+    }
+
+    /// The elements in `[lo, hi)` per axis of an array of unsigned integers, exactly (indices,
+    /// ids), C order; not kept in the chunk cache.
+    pub async fn read_region_u64(
+        &self,
+        store: &dyn Store,
+        lo: &[u64],
+        hi: &[u64],
+    ) -> Result<Vec<u64>, DataError> {
+        let dtype = self.dtype;
+        let path = &self.path;
+        self.read_region_as(store, lo, hi, self.fill_u64, |bytes, little| {
+            dtype
+                .to_u64(bytes, little)
+                .ok_or_else(|| meta_error(path, "not an array of unsigned integers"))
+        })
+        .await
+    }
+
+    /// The elements in `[lo, hi)` per axis, each chunk's bytes converted with `convert`; `fill`
+    /// for chunks never written.
+    async fn read_region_as<T: Copy>(
+        &self,
+        store: &dyn Store,
+        lo: &[u64],
+        hi: &[u64],
+        fill: T,
+        convert: impl Fn(&[u8], bool) -> Result<Vec<T>, DataError>,
+    ) -> Result<Vec<T>, DataError> {
         let chunks = self.chunks_of(lo, hi)?;
         let decoded =
             futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_bytes(store, c)))
                 .await;
         let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
         let total: u64 = extent.iter().product();
-        let mut out = vec![f64::from(self.fill); total as usize];
+        let mut out = vec![fill; total as usize];
         let cs = self.read_chunk_shape();
         for (chunk, values) in chunks.iter().zip(decoded) {
             let Some((bytes, little)) = values? else {
                 continue;
             };
-            let values = self.dtype.to_f64(&bytes, little);
+            let values = convert(&bytes, little)?;
             copy_overlap(&values, cs, chunk, &mut out, lo, &extent);
         }
         Ok(out)

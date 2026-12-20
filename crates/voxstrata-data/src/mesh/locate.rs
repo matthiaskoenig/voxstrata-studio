@@ -1,0 +1,315 @@
+//! The cell a point lies in: a uniform grid of buckets over the mesh's box lists the cells whose
+//! boxes meet each bucket, and the cells of the point's bucket are tested exactly.
+//!
+//! The test decides with exact orientation predicates ([`robust`]), so a point on a face, an edge
+//! or a vertex the cells share belongs to exactly one of them: a point on the plane of a face
+//! counts as moved by an infinitesimal step along (1, d, d^2) (d infinitesimal too), which no
+//! face contains (symbolic perturbation). Every cell decides a point on a shared face the same
+//! way, so the cells own disjoint parts of the mesh that leave no gap. A point on the outer
+//! boundary of the mesh that the step moves out of it is given to the first cell that holds it.
+
+use robust::{Coord, Coord3D, orient2d, orient3d};
+
+use super::FemMesh;
+
+/// A uniform grid of buckets over the box of a mesh, each listing the cells whose boxes meet it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BucketGrid {
+    /// The lower and the upper corner of the box the buckets cover, the mesh's.
+    pub bounds: [[f64; 3]; 2],
+    /// The edges of a bucket in um (1 along an axis the box is flat in).
+    pub size: [f64; 3],
+    /// The buckets per axis.
+    pub dims: [u32; 3],
+    /// Where the cells of each bucket start in `cells` (x fastest), and after the last bucket
+    /// where they end: those of bucket `b` are `cells[start[b]..start[b + 1]]`.
+    pub start: Vec<u32>,
+    /// The cells of each bucket, ascending.
+    pub cells: Vec<u32>,
+}
+
+impl BucketGrid {
+    /// The buckets of `mesh`: about one per cell, cubes as near as the box allows.
+    fn new(mesh: &FemMesh) -> BucketGrid {
+        let bounds = mesh.bounds();
+        let extent = [0, 1, 2].map(|a| bounds[1][a] - bounds[0][a]);
+        let spanned: Vec<f64> = extent.iter().copied().filter(|&e| e > 0.0).collect();
+        let edge = if spanned.is_empty() {
+            1.0
+        } else {
+            let measure: f64 = spanned.iter().product();
+            (measure / mesh.cells.len().max(1) as f64).powf(1.0 / spanned.len() as f64)
+        };
+        let dims = extent.map(|e| {
+            if e > 0.0 {
+                ((e / edge).ceil() as u32).clamp(1, 1024)
+            } else {
+                1
+            }
+        });
+        let size = [0, 1, 2].map(|a| {
+            if extent[a] > 0.0 {
+                extent[a] / f64::from(dims[a])
+            } else {
+                1.0
+            }
+        });
+        let mut grid = BucketGrid {
+            bounds,
+            size,
+            dims,
+            start: Vec::new(),
+            cells: Vec::new(),
+        };
+        // the range of buckets per axis of each cell's box
+        let corners = mesh.corners();
+        let ranges: Vec<[[u32; 3]; 2]> = mesh
+            .cells
+            .iter()
+            .map(|cell| {
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                for &v in &cell[..corners] {
+                    let p = mesh.vertices[v as usize];
+                    for a in 0..3 {
+                        lo[a] = lo[a].min(p[a]);
+                        hi[a] = hi[a].max(p[a]);
+                    }
+                }
+                [lo, hi]
+                    .map(|q| [0, 1, 2].map(|a| grid.axis(a, q[a]).expect("a vertex is in the box")))
+            })
+            .collect();
+        let buckets = dims.iter().map(|&d| d as usize).product::<usize>();
+        let mut count = vec![0usize; buckets + 1];
+        let each = |r: &[[u32; 3]; 2], f: &mut dyn FnMut(usize)| {
+            for k in r[0][2]..=r[1][2] {
+                for j in r[0][1]..=r[1][1] {
+                    for i in r[0][0]..=r[1][0] {
+                        f(grid.index([i, j, k]));
+                    }
+                }
+            }
+        };
+        for r in &ranges {
+            each(r, &mut |b| count[b + 1] += 1);
+        }
+        for b in 0..buckets {
+            count[b + 1] += count[b];
+        }
+        let mut cells = vec![0u32; count[buckets]];
+        let mut next = count.clone();
+        for (c, r) in ranges.iter().enumerate() {
+            each(r, &mut |b| {
+                cells[next[b]] = c as u32;
+                next[b] += 1;
+            });
+        }
+        grid.start = count
+            .into_iter()
+            .map(|s| u32::try_from(s).expect("fewer than 2^32 bucket entries"))
+            .collect();
+        grid.cells = cells;
+        grid
+    }
+
+    /// The bucket along axis `a` of coordinate `x`; `None` outside the box (or NaN).
+    fn axis(&self, a: usize, x: f64) -> Option<u32> {
+        if !(x >= self.bounds[0][a] && x <= self.bounds[1][a]) {
+            return None;
+        }
+        let i = ((x - self.bounds[0][a]) / self.size[a]).floor() as u32;
+        Some(i.min(self.dims[a] - 1))
+    }
+
+    fn index(&self, [i, j, k]: [u32; 3]) -> usize {
+        i as usize + self.dims[0] as usize * (j as usize + self.dims[1] as usize * k as usize)
+    }
+
+    /// The bucket holding `p`; `None` outside the box. A point on the side of two buckets is in
+    /// the upper one (but at the upper side of the box).
+    pub fn bucket(&self, p: [f64; 3]) -> Option<usize> {
+        let [i, j, k] = [
+            self.axis(0, p[0])?,
+            self.axis(1, p[1])?,
+            self.axis(2, p[2])?,
+        ];
+        Some(self.index([i, j, k]))
+    }
+
+    /// The cells whose boxes meet bucket `bucket`, ascending.
+    pub fn cells_of(&self, bucket: usize) -> &[u32] {
+        &self.cells[self.start[bucket] as usize..self.start[bucket + 1] as usize]
+    }
+}
+
+/// Finds the cell a point lies in and its barycentric weights.
+#[derive(Clone, Debug)]
+pub struct Locator {
+    dim: u8,
+    vertices: Vec<[f64; 3]>,
+    cells: Vec<[u32; 4]>,
+    grid: BucketGrid,
+}
+
+/// The sign of `x`: -1, 0 or 1.
+fn sign(x: f64) -> i8 {
+    i8::from(x > 0.0) - i8::from(x < 0.0)
+}
+
+fn c2(p: [f64; 3], a: usize, b: usize) -> Coord<f64> {
+    Coord { x: p[a], y: p[b] }
+}
+
+fn c3(p: [f64; 3]) -> Coord3D<f64> {
+    Coord3D {
+        x: p[0],
+        y: p[1],
+        z: p[2],
+    }
+}
+
+/// The side of the plane through `a`, `b`, `c` that `p` is on, as `orient3d` signs it; on the
+/// plane, `perturbed` gives the side of `p` moved along (1, d, d^2), and 0 without it.
+fn side3(a: [f64; 3], b: [f64; 3], c: [f64; 3], p: [f64; 3], perturbed: bool) -> i8 {
+    let s = sign(orient3d(c3(a), c3(b), c3(c), c3(p)));
+    if s != 0 || !perturbed {
+        return s;
+    }
+    // orient3d(a, b, c, p) is -n . (p - a) with n = (b - a) x (c - a): along the step it changes
+    // by the sign of -n . (1, d, d^2), the first component of n that is not 0, negated; each
+    // component exactly, as the orientation of the projections
+    for (u, v) in [(1, 2), (2, 0), (0, 1)] {
+        let n = sign(orient2d(c2(a, u, v), c2(b, u, v), c2(c, u, v)));
+        if n != 0 {
+            return -n;
+        }
+    }
+    0
+}
+
+/// The side of the line through `a`, `b` that `p` is on, as `orient2d` signs it; on the line,
+/// `perturbed` gives the side of `p` moved along (1, d), and 0 without it.
+fn side2(a: [f64; 3], b: [f64; 3], p: [f64; 3], perturbed: bool) -> i8 {
+    let s = sign(orient2d(c2(a, 0, 1), c2(b, 0, 1), c2(p, 0, 1)));
+    if s != 0 || !perturbed {
+        return s;
+    }
+    // orient2d(a, b, p) is (b - a) x (p - a): along the step it changes by (b - a) x (1, d)
+    if a[1] != b[1] {
+        sign(a[1] - b[1])
+    } else {
+        sign(b[0] - a[0])
+    }
+}
+
+fn det3(u: [f64; 3], v: [f64; 3], w: [f64; 3]) -> f64 {
+    u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
+        + u[2] * (v[0] * w[1] - v[1] * w[0])
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+impl Locator {
+    /// The locator of `mesh` (it keeps a copy of the vertices and cells).
+    pub fn new(mesh: &FemMesh) -> Locator {
+        Locator {
+            dim: mesh.dim,
+            vertices: mesh.vertices.clone(),
+            cells: mesh.cells.clone(),
+            grid: BucketGrid::new(mesh),
+        }
+    }
+
+    /// The buckets of the cells.
+    pub fn grid(&self) -> &BucketGrid {
+        &self.grid
+    }
+
+    /// The point a 2D mesh is tested at: in its plane.
+    fn in_plane(&self, p: [f64; 3]) -> [f64; 3] {
+        if self.dim == 2 {
+            [p[0], p[1], self.grid.bounds[0][2]]
+        } else {
+            p
+        }
+    }
+
+    /// The cell `p` lies in, with its barycentric weights (a triangle's fourth is 0); `None` off
+    /// the mesh. In 2D, z is not looked at. A point on cells' shared faces, edges or vertices is
+    /// in the one cell that [`Locator::owns`] it; a point on the outer boundary is in the first
+    /// cell holding it.
+    pub fn locate(&self, p: [f64; 3]) -> Option<(u32, [f64; 4])> {
+        let q = self.in_plane(p);
+        let cells = self.grid.cells_of(self.grid.bucket(q)?);
+        let cell = cells
+            .iter()
+            .copied()
+            .find(|&c| self.inside(c, q, true))
+            .or_else(|| cells.iter().copied().find(|&c| self.inside(c, q, false)))?;
+        Some((cell, self.weights(cell, q)))
+    }
+
+    /// Whether cell `cell` owns `p`: `p` is inside it, or on a face whose other side the step
+    /// along (1, d, d^2) leaves. Of the cells sharing a face, an edge or a vertex, exactly one
+    /// owns a point on it. In 2D, z is not looked at.
+    pub fn owns(&self, cell: u32, p: [f64; 3]) -> bool {
+        self.inside(cell, self.in_plane(p), true)
+    }
+
+    /// Whether `p` is inside cell `cell`: on the inner side of each face, a face's plane counting
+    /// as inside unless `perturbed` decides it. A cell without volume holds nothing.
+    fn inside(&self, cell: u32, p: [f64; 3], perturbed: bool) -> bool {
+        let c = self.cells[cell as usize];
+        if self.dim == 2 {
+            let v = [0, 1, 2].map(|k| self.vertices[c[k] as usize]);
+            (0..3).all(|k| {
+                let (a, b, o) = (v[(k + 1) % 3], v[(k + 2) % 3], v[k]);
+                let inner = side2(a, b, o, false);
+                inner != 0 && {
+                    let s = side2(a, b, p, perturbed);
+                    s == inner || s == 0
+                }
+            })
+        } else {
+            let v = c.map(|k| self.vertices[k as usize]);
+            (0..4).all(|k| {
+                let (a, b, cc, o) = (v[(k + 1) % 4], v[(k + 2) % 4], v[(k + 3) % 4], v[k]);
+                let inner = side3(a, b, cc, o, false);
+                inner != 0 && {
+                    let s = side3(a, b, cc, p, perturbed);
+                    s == inner || s == 0
+                }
+            })
+        }
+    }
+
+    /// The barycentric weights of `p` in cell `cell`.
+    fn weights(&self, cell: u32, p: [f64; 3]) -> [f64; 4] {
+        let c = self.cells[cell as usize];
+        if self.dim == 2 {
+            let [a, b, cc] = [0, 1, 2].map(|k| self.vertices[c[k] as usize]);
+            let area = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+                (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            };
+            let total = area(a, b, cc);
+            [
+                area(p, b, cc) / total,
+                area(a, p, cc) / total,
+                area(a, b, p) / total,
+                0.0,
+            ]
+        } else {
+            let v = c.map(|k| self.vertices[k as usize]);
+            let volume = |q: [[f64; 3]; 4]| det3(sub(q[1], q[0]), sub(q[2], q[0]), sub(q[3], q[0]));
+            let total = volume(v);
+            [0, 1, 2, 3].map(|k| {
+                let mut q = v;
+                q[k] = p;
+                volume(q) / total
+            })
+        }
+    }
+}

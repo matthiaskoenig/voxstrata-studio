@@ -9,7 +9,7 @@
 mod field;
 mod held;
 mod images;
-mod totals;
+pub(crate) mod totals;
 mod vessels;
 #[cfg(not(target_arch = "wasm32"))]
 mod zarr;
@@ -82,7 +82,12 @@ impl std::fmt::Debug for ResultStore {
 /// The root attributes of `store`, checked against the contract, and its record of the run as
 /// written (a damaged record leaves `provenance` empty, not the store unread).
 async fn read_meta(store: &dyn Store) -> Result<(VoxelResultMeta, Option<Value>), IoError> {
-    let root = metadata(store, "").await?;
+    meta_of(&metadata(store, "").await?)
+}
+
+/// The root attributes of the root group `root` (its `zarr.json`), checked against the contract,
+/// and its record of the run.
+fn meta_of(root: &Value) -> Result<(VoxelResultMeta, Option<Value>), IoError> {
     let attributes = &root["attributes"];
     let Some(value) = attributes.get("voxstrata") else {
         return Err(IoError::Contract(if attributes.get(OLD_KEY).is_some() {
@@ -142,7 +147,16 @@ impl ResultStore {
     /// Open the result/5 store `store`: its root attributes, the descriptions of its images and
     /// its vessels. A store of another contract is refused, saying which.
     pub async fn open(store: Arc<dyn Store>) -> Result<ResultStore, IoError> {
-        let (meta, provenance) = read_meta(store.as_ref()).await?;
+        let root = metadata(store.as_ref(), "").await?;
+        ResultStore::open_root(store, &root).await
+    }
+
+    /// Open the result/5 store `store` whose root group `root` (its `zarr.json`) was read.
+    pub(crate) async fn open_root(
+        store: Arc<dyn Store>,
+        root: &Value,
+    ) -> Result<ResultStore, IoError> {
+        let (meta, provenance) = meta_of(root)?;
         let named = images::named(&meta);
         let s = store.as_ref();
         let groups_read =
@@ -160,7 +174,7 @@ impl ResultStore {
             );
         }
         let written = Arc::new(AtomicU32::new(written(s, &meta, &groups).await?));
-        let vessels = Vessels::open(store.clone(), written.clone()).await?;
+        let vessels = Vessels::open(store.clone(), Some(written.clone())).await?;
         Ok(ResultStore {
             meta: RwLock::new(meta),
             provenance: RwLock::new(provenance),

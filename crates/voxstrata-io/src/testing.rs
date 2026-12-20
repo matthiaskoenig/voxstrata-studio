@@ -1,6 +1,8 @@
-//! Small result/5 stores for tests, written as the voxel engine writes them (voxstrata
-//! `docs/contracts.md`): sharded float32 pyramids with the `range` of each level, a time not
-//! written holding no chunk, the vessel pieces and the totals.
+//! Small result stores for tests, written as the engines write them (voxstrata
+//! `docs/contracts.md`). result/5: sharded float32 pyramids with the `range` of each level, a time
+//! not written holding no chunk, the vessel pieces and the totals. result/4: [`Result4Builder`].
+
+mod result4;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -9,6 +11,8 @@ use contracts::{Derivation, GridMeta, ImageKind, RESULT_VOXEL_CONTRACT, VoxelRes
 use serde_json::{Value, json};
 use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
+
+pub use result4::Result4Builder;
 
 /// The value of a field at (t, z, y, x).
 type FieldFn = Box<dyn Fn(u32, u32, u32, u32) -> f32>;

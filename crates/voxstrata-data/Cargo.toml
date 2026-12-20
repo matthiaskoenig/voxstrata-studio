@@ -10,6 +10,7 @@ repository.workspace = true
 voxstrata-render.workspace = true
 contracts.workspace = true
 glam.workspace = true
+robust.workspace = true
 thiserror.workspace = true
 web-time.workspace = true
 

@@ -1,4 +1,5 @@
-//! The vessel pieces of a result/5 store (`vessels/*`) and the concentrations in their lumen.
+//! The vessel pieces of a result store (`vessels/*`) and, in result/5, the concentrations in
+//! their lumen.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,12 +21,14 @@ pub struct Vessels {
     /// The tree of each piece: an index into `trees`.
     pub tree: Vec<u16>,
     /// The flow into each piece from the side of its tree's root in um^3/s (negative towards the
-    /// root; NaN where the run does not simulate the trees).
+    /// root; NaN where the run does not simulate the trees, and in result/4).
     pub flow: Vec<f32>,
     /// The letters of the trees (`A`, `P`, `V`, `B`).
     pub trees: Vec<String>,
     store: Arc<dyn Store>,
-    written: Arc<AtomicU32>,
+    /// The output times written, where the store keeps the flow and the concentrations in the
+    /// lumen (result/5).
+    written: Option<Arc<AtomicU32>>,
 }
 
 impl std::fmt::Debug for Vessels {
@@ -59,11 +62,13 @@ fn points(values: &[f64]) -> Vec<[f32; 3]> {
 }
 
 impl Vessels {
-    /// The vessels of `store`; `None` for a store without them.
+    /// The vessels of `store`; `None` for a store without them. With the output times `written`
+    /// (result/5) the store keeps the flow and the concentrations in the lumen too.
     pub(crate) async fn open(
         store: Arc<dyn Store>,
-        written: Arc<AtomicU32>,
+        written: Option<Arc<AtomicU32>>,
     ) -> Result<Option<Vessels>, IoError> {
+        let lumen = written.is_some();
         let Some(group) = metadata_if_any(store.as_ref(), "vessels").await? else {
             return Ok(None);
         };
@@ -81,15 +86,27 @@ impl Vessels {
             all(s, "end"),
             all(s, "radius"),
             all(s, "tree"),
-            all(s, "flow"),
+            async {
+                if lumen {
+                    all(s, "flow").await
+                } else {
+                    Ok(Vec::new())
+                }
+            },
         )
         .await;
+        let radius = radius?;
+        let flow = if lumen {
+            flow?
+        } else {
+            vec![f64::NAN; radius.len()]
+        };
         let vessels = Vessels {
             start: points(&start?),
             end: points(&end?),
-            radius: radius?.into_iter().map(|r| r as f32).collect(),
+            radius: radius.into_iter().map(|r| r as f32).collect(),
             tree: tree?.into_iter().map(|t| t as u16).collect(),
-            flow: flow?.into_iter().map(|f| f as f32).collect(),
+            flow: flow.into_iter().map(|f| f as f32).collect(),
             trees,
             store,
             written,
@@ -105,15 +122,21 @@ impl Vessels {
         .any(|&m| m != n)
         {
             return Err(IoError::Contract(format!(
-                "result/5 vessels: the arrays of the {n} pieces differ in length"
+                "the vessels: the arrays of the {n} pieces differ in length"
             )));
         }
         Ok(Some(vessels))
     }
 
-    /// The concentration of field `field` in the lumen of each piece at time index `time`.
+    /// The concentration of field `field` in the lumen of each piece at time index `time`
+    /// (result/5; a result/4 store keeps none).
     pub async fn lumen(&self, field: &str, time: u32) -> Result<Vec<f32>, IoError> {
-        if time >= self.written.load(Ordering::Acquire) {
+        let Some(written) = &self.written else {
+            return Err(IoError::Contract(
+                "the store keeps no concentrations in the vessels".to_owned(),
+            ));
+        };
+        if time >= written.load(Ordering::Acquire) {
             return Err(DataError::NotWritten.into());
         }
         let n = self.radius.len() as u64;
