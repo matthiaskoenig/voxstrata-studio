@@ -442,3 +442,29 @@ fn a_flat_voxel_store_in_the_iso_mode_opens_in_the_cutaway() {
         Mode3d::Cutaway
     );
 }
+
+#[test]
+fn the_report_places_each_panels_2d_3d_toggle() {
+    // a page's test clicks the 3D half of the toggle the report places
+    let (_dir, path) = store(1);
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| {
+            let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
+            StudioApp::new(cc, dataset).expect("the window")
+        });
+    settle(&mut h);
+    let report = h.state().report();
+    let toggle = &report["places"]["view_toggles"][0];
+    let [x0, y0, x1, y1] = [0, 1, 2, 3].map(|k| toggle[k].as_f64().expect("a rect") as f32);
+    let panel = h.state().panel_chrome(0).expect("the panel").panel;
+    assert!(panel.contains(egui::pos2(x0, y0)) && panel.contains(egui::pos2(x1, y1)));
+    click_at(&h, egui::pos2(x1 - (x1 - x0) / 4.0, (y0 + y1) / 2.0));
+    settle(&mut h);
+    assert_eq!(
+        h.state().document().panels[0].settings.view,
+        voxstrata_doc::ViewKind::ThreeD
+    );
+}

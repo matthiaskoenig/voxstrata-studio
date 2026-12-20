@@ -429,7 +429,7 @@ fn mesh_volume(base: &str, out: &Path) -> Result<(), String> {
         s["store"].is_string() && settled(s) && s["surfaces"].as_u64().unwrap_or(0) > 0
     })?;
     let three_d = eval(
-        "() => { const s = JSON.parse(window.studio.stats()); const [x0, y0, x1] = s.places.panels[0]; return [x1 - 70, y0 + 24] }",
+        "() => { const s = JSON.parse(window.studio.stats()); const [x0, y0, x1, y1] = s.places.view_toggles[0]; return [x1 - (x1 - x0) / 4, (y0 + y1) / 2] }",
     )?;
     point(
         three_d[0].as_f64().unwrap_or(0.0),
@@ -546,7 +546,7 @@ fn mesh(base: &str, out: &Path) -> Result<(), String> {
     eval("() => { window.studio.lose_mesh_device(); return 1 }")?;
     // the 3D view: the surface and its cut, made on the worker's new device
     let three_d = eval(
-        "() => { const s = JSON.parse(window.studio.stats()); const [x0, y0, x1] = s.places.panels[0]; return [x1 - 70, y0 + 24] }",
+        "() => { const s = JSON.parse(window.studio.stats()); const [x0, y0, x1, y1] = s.places.view_toggles[0]; return [x1 - (x1 - x0) / 4, (y0 + y1) / 2] }",
     )?;
     let (x, y) = (
         three_d[0].as_f64().unwrap_or(0.0),

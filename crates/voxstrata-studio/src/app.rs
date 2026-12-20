@@ -877,11 +877,14 @@ impl StudioApp {
             [r.min.x * z, r.min.y * z, r.max.x * z, r.max.y * z]
         };
         let panels: Vec<[f32; 4]> = s.views.iter().map(|v| css(v.rect)).collect();
+        let toggles: Vec<Option<[f32; 4]>> =
+            s.chrome.iter().map(|c| c.view_toggle.map(css)).collect();
         let places = serde_json::json!({
             "play": css(s.marks.play),
             "rail": css(s.marks.rail),
             "modes": css(s.marks.modes),
             "panels": panels,
+            "view_toggles": toggles,
         });
         let pins: Vec<serde_json::Value> = s
             .points
@@ -1230,6 +1233,8 @@ pub struct PanelChrome {
     pub overlays: Vec<(&'static str, egui::Rect)>,
     /// The scale bar, its label included.
     pub scale_bar: Option<egui::Rect>,
+    /// The 2D / 3D toggle (none where the panel has none).
+    pub view_toggle: Option<egui::Rect>,
 }
 
 /// The bands of a panel its overlays and scale bar take, from the overlays as they were drawn
@@ -3003,6 +3008,7 @@ impl Studio {
                     slice: None,
                     overlays: Vec::new(),
                     scale_bar: None,
+                    view_toggle: None,
                 },
             );
         }
@@ -3231,11 +3237,14 @@ impl Studio {
             });
         }
         let store_3d = self.store_3d();
+        let mut view_toggle = None;
         overlay(ui, rect, Corner::TopRight, oid.with("tr"), |ui| {
             ui.horizontal(|ui| {
                 if store_3d && roomy {
                     let mut kind = usize::from(three_d);
-                    if segmented(ui, &mut kind, &["2D", "3D"], Some(84.0)).changed() {
+                    let toggle = segmented(ui, &mut kind, &["2D", "3D"], Some(84.0));
+                    view_toggle = Some(toggle.rect);
+                    if toggle.changed() {
                         self.doc.panels[index].settings.view =
                             [PanelView::TwoD, PanelView::ThreeD][kind];
                     }
@@ -3373,6 +3382,7 @@ impl Studio {
             slice,
             overlays,
             scale_bar: drawn_bar,
+            view_toggle,
         };
     }
 
