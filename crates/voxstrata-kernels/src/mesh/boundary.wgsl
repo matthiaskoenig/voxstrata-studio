@@ -1,7 +1,7 @@
 // The surface of a mesh (src/mesh/boundary.rs): the faces of the tetrahedra grouped by their
 // vertices, those of one tetrahedron the boundary, the walls' faces found among them and tagged,
 // and the triangles written in the CPU's order; then the edges of the surface grouped the same
-// way, each written once with whether it is a feature.
+// way, each written once with its two triangles (the host decides whether it is a feature).
 
 struct Params {
     cells: u32,
@@ -40,12 +40,12 @@ struct Triangle {
 // per face: 1 for the first face of a wall inside, then where its pair of triangles goes
 @group(0) @binding(9) var<storage, read_write> wflag: array<u32>;
 @group(0) @binding(10) var<storage, read_write> triangles: array<Triangle>;
-@group(0) @binding(11) var<storage, read> vertices: array<f32>;
 @group(0) @binding(12) var<storage, read_write> ekeys: array<vec4<u32>>;
 @group(0) @binding(13) var<storage, read> edge_found: array<vec4<u32>>;
 // per edge entry: 1 for an edge's first, then where the edge goes
 @group(0) @binding(14) var<storage, read_write> eflag: array<u32>;
-// per edge: its vertices, whether it is a feature, 0
+// per edge: its vertices, its first entry and the entry of its other triangle (NONE where it has
+// not two)
 @group(0) @binding(15) var<storage, read_write> edges: array<vec4<u32>>;
 
 // The local corners of the faces of a cell of positive orientation, wound outward (OUTWARD of
@@ -180,33 +180,6 @@ fn edge_flags(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     eflag[e] = u32(edge_found[e].x == e);
 }
 
-fn vertex(i: u32) -> vec3<f32> {
-    return vec3<f32>(vertices[3u * i], vertices[3u * i + 1u], vertices[3u * i + 2u]);
-}
-
-fn normal(t: Triangle) -> vec3<f32> {
-    let a = vertex(t.a);
-    let u = vertex(t.b) - a;
-    let v = vertex(t.c) - a;
-    return vec3<f32>(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x);
-}
-
-// Whether the triangles of entries e and o meet at more than the feature angle (`crease` of
-// src/mesh/boundary.rs, operation for operation).
-fn crease(e: u32, o: u32) -> bool {
-    let n = normal(triangles[sheet(e / 3u)]);
-    var m = normal(triangles[sheet(o / 3u)]);
-    if (side(e).x == side(o).x) {
-        m = -m;
-    }
-    let d = n.x * m.x + n.y * m.y + n.z * m.z;
-    let lengths = (n.x * n.x + n.y * n.y + n.z * n.z) * (m.x * m.x + m.y * m.y + m.z * m.z);
-    if (d > 0.0) {
-        return d * d < 0.75 * lengths;
-    }
-    return lengths > 0.0;
-}
-
 @compute @workgroup_size(64)
 fn edge_emit(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let e = flat(gid, nwg);
@@ -217,7 +190,8 @@ fn edge_emit(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
     if (g.x != e) {
         return;
     }
-    let feature = g.y != 2u || crease(e, g.z);
+    // the entry of the edge's other triangle, where it has two: the host decides whether the
+    // edge is a feature
     let k = ekeys[e];
-    edges[eflag[e]] = vec4<u32>(k.x, k.y, u32(feature), 0u);
+    edges[eflag[e]] = vec4<u32>(k.x, k.y, e, select(NONE, g.z, g.y == 2u));
 }

@@ -1,10 +1,11 @@
 // The cut of a mesh of tetrahedra at a level of a P1 field (src/mesh/cut.rs), after the slice
 // table SLICES which src/mesh/cut.rs puts before it: `classify` places each cell about the
-// level and counts its triangles (summed by the host into where they go), `stop` finds the
-// cells whose triangles fit a limit, `point_keys` keys the points of each cut by their edge (the
-// host groups them), `point_flags` and `point_emit` number and write each point once,
-// `triangle_emit` writes the triangles with their sides, which the host groups so that
-// `outline_flags` and `outline_emit` write the sides of one triangle only.
+// level and counts its triangles and sides (summed by the host into where they go), `stop` finds
+// the cells whose triangles fit a limit, `point_keys` keys the points of each cut by their edge
+// (the host groups them), `point_flags` and `point_emit` number and write each point once,
+// `ring_emit` writes the triangles and the sides around each cut (a cell without volume has
+// sides only), which the host groups so that `outline_flags` and `outline_emit` write the sides
+// of one cut only.
 
 struct Params {
     cells: u32,
@@ -19,7 +20,7 @@ struct Params {
     limit: u32,
     // the slots of the points: 4 per cell
     slots: u32,
-    // the sides of the triangles: 3 per triangle
+    // the sides of the cuts
     sides: u32,
 }
 
@@ -41,7 +42,7 @@ struct Point {
 @group(0) @binding(5) var<storage, read_write> code: array<u32>;
 // per cell: its triangles, then where they go
 @group(0) @binding(6) var<storage, read_write> ntri: array<u32>;
-// the cells up to where the triangles fit, and their triangles
+// the cells up to where the triangles fit, their triangles and their sides
 @group(0) @binding(7) var<storage, read_write> stopped: array<u32>;
 @group(0) @binding(8) var<storage, read_write> keys: array<vec4<u32>>;
 @group(0) @binding(9) var<storage, read> found: array<vec4<u32>>;
@@ -50,13 +51,17 @@ struct Point {
 @group(0) @binding(11) var<storage, read_write> points: array<Point>;
 // the triangles: three points and the cell
 @group(0) @binding(12) var<storage, read_write> triangles: array<vec4<u32>>;
-// per side of a triangle: its points ascending, 0, and 1 where it runs from the greater; NONE
-// for a side across the cut
+// per side of a cut: its points ascending, 0, and 1 where it runs from the greater
 @group(0) @binding(13) var<storage, read_write> sides: array<vec4<u32>>;
 @group(0) @binding(14) var<storage, read> side_found: array<vec4<u32>>;
 // per side: 1 for a side of the outline, then where it goes
 @group(0) @binding(15) var<storage, read_write> oflag: array<u32>;
 @group(0) @binding(16) var<storage, read_write> outline: array<vec2<u32>>;
+// per cell: the sides of its cut, then where they go
+@group(0) @binding(17) var<storage, read_write> nside: array<u32>;
+
+// The bit of a cell's place for one without volume: its cut has sides, not triangles.
+const FLAT: u32 = 1024u;
 
 // The edges a cut of `c` crosses.
 fn ring_length(c: u32) -> u32 {
@@ -84,8 +89,8 @@ fn same_point(c: u32, j: u32) -> bool {
     return a == b && (c & (16u << a)) != 0u;
 }
 
-// The triangles of the cut of `c`: its distinct points less two.
-fn triangle_count(c: u32) -> u32 {
+// The sides of the cut of `c`: its distinct points, where there are three or more.
+fn side_count(c: u32) -> u32 {
     if ((c & 512u) == 0u) {
         return 0u;
     }
@@ -94,7 +99,15 @@ fn triangle_count(c: u32) -> u32 {
     for (var j = 0u; j < n; j++) {
         kept += u32(!same_point(c, j));
     }
-    return max(kept, 2u) - 2u;
+    return select(0u, kept, kept >= 3u);
+}
+
+// The triangles of the cut of `c`: its distinct points less two, none without volume.
+fn triangle_count(c: u32) -> u32 {
+    if ((c & FLAT) != 0u) {
+        return 0u;
+    }
+    return max(side_count(c), 2u) - 2u;
 }
 
 @compute @workgroup_size(64)
@@ -109,7 +122,7 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgrou
     var missing = false;
     for (var k = 0u; k < 4u; k++) {
         let v = values[corner(cell, k)];
-        missing = missing || is_nan(v);
+        missing = missing || is_missing(v);
         if (v >= params.threshold) {
             c |= 1u << k;
             if (params.exact != 0u && v == params.threshold) {
@@ -117,16 +130,20 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgrou
             }
         }
     }
-    if (o == 0 || missing || (c & 15u) == 0u || (c & 15u) == 15u) {
+    if (missing || (c & 15u) == 0u || (c & 15u) == 15u) {
         c = 0u;
     } else {
         c |= 512u;
         if (o < 0) {
             c |= 256u;
         }
+        if (o == 0) {
+            c |= FLAT;
+        }
     }
     code[t] = c;
     ntri[t] = triangle_count(c);
+    nside[t] = side_count(c);
 }
 
 @compute @workgroup_size(64)
@@ -143,6 +160,7 @@ fn stop(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     if (t + 1u == params.cells || ntri[t + 1u] + triangle_count(code[t + 1u]) > params.limit) {
         stopped[0] = t + 1u;
         stopped[1] = end;
+        stopped[2] = nside[t] + side_count(code[t]);
     }
 }
 
@@ -167,7 +185,7 @@ fn point_keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     let t = i / 4u;
     let j = i % 4u;
     let c = code[t];
-    if (triangle_count(c) == 0u || j >= ring_length(c)) {
+    if (side_count(c) == 0u || j >= ring_length(c)) {
         keys[i] = vec4<u32>(NONE, 0u, 0u, 0u);
         return;
     }
@@ -226,13 +244,13 @@ fn side_key(p: u32, q: u32) -> vec4<u32> {
 }
 
 @compute @workgroup_size(64)
-fn triangle_emit(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+fn ring_emit(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let t = flat(gid, nwg);
     if (t >= params.cells) {
         return;
     }
     let c = code[t];
-    if (triangle_count(c) == 0u) {
+    if (side_count(c) == 0u) {
         return;
     }
     // the ring's points, each unless the next is the same
@@ -245,15 +263,16 @@ fn triangle_emit(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
             d += 1u;
         }
     }
-    var at = ntri[t];
-    for (var i = 0u; i + 2u < d; i++) {
-        let p = vec3<u32>(ring[0], ring[i + 1u], ring[i + 2u]);
-        triangles[at] = vec4<u32>(p, t);
-        let none = vec4<u32>(NONE, 0u, 0u, 0u);
-        sides[3u * at] = select(none, side_key(p.x, p.y), i == 0u);
-        sides[3u * at + 1u] = side_key(p.y, p.z);
-        sides[3u * at + 2u] = select(none, side_key(p.z, p.x), i + 3u == d);
-        at += 1u;
+    if ((c & FLAT) == 0u) {
+        var at = ntri[t];
+        for (var i = 0u; i + 2u < d; i++) {
+            triangles[at] = vec4<u32>(ring[0], ring[i + 1u], ring[i + 2u], t);
+            at += 1u;
+        }
+    }
+    let first = nside[t];
+    for (var j = 0u; j < d; j++) {
+        sides[first + j] = side_key(ring[j], ring[(j + 1u) % d]);
     }
 }
 
@@ -263,7 +282,7 @@ fn outline_flags(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
     if (e >= params.sides) {
         return;
     }
-    oflag[e] = u32(sides[e].x != NONE && side_found[e].y == 1u);
+    oflag[e] = u32(side_found[e].y == 1u);
 }
 
 @compute @workgroup_size(64)
@@ -273,7 +292,7 @@ fn outline_emit(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_work
         return;
     }
     let s = sides[e];
-    if (s.x == NONE || side_found[e].y != 1u) {
+    if (side_found[e].y != 1u) {
         return;
     }
     if (s.w == 0u) {

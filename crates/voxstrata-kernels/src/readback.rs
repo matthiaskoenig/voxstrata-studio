@@ -54,13 +54,22 @@ pub(crate) fn values<T: bytemuck::Pod>(bytes: &[u8]) -> Vec<T> {
 }
 
 /// The byte ranges `(source, offset, bytes)` (multiples of 4), after the commands of `encoder`
-/// ran: copied into one staging buffer, mapped once.
+/// ran: copied into one staging buffer, mapped once (into more where one would be larger than the
+/// device allows).
 pub(crate) async fn read_ranges(
     gpu: &Gpu,
     mut encoder: wgpu::CommandEncoder,
     ranges: &[(&wgpu::Buffer, u64, usize)],
 ) -> Vec<Vec<u8>> {
     let size: u64 = ranges.iter().map(|r| r.2 as u64).sum();
+    if ranges.len() > 1 && size > gpu.device.limits().max_buffer_size {
+        // more than one staging buffer holds: in halves (each range fits, as its buffer does)
+        let half = ranges.len() / 2;
+        let mut out = Box::pin(read_ranges(gpu, encoder, &ranges[..half])).await;
+        let encoder = gpu.device.create_command_encoder(&Default::default());
+        out.extend(Box::pin(read_ranges(gpu, encoder, &ranges[half..])).await);
+        return out;
+    }
     let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("kernels readback"),
         size: size.max(4),

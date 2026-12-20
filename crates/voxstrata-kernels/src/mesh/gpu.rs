@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use voxstrata_render::Gpu;
 use wgpu::util::DeviceExt;
 
+use super::{MeshError, binding_limit};
 use crate::readback;
 
 /// The invocations of a workgroup of an item kernel (`flat` in common.wgsl).
@@ -30,27 +31,47 @@ const USAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
     .union(wgpu::BufferUsages::COPY_SRC)
     .union(wgpu::BufferUsages::COPY_DST);
 
-/// A buffer of `data`, at least 16 bytes (a binding is never empty).
+/// A buffer of `bytes` bytes fits a storage binding of `gpu`.
+fn check_size(gpu: &Gpu, label: &'static str, bytes: u64) -> Result<(), MeshError> {
+    let limit = binding_limit(gpu);
+    if bytes <= limit {
+        Ok(())
+    } else {
+        Err(MeshError::TooLarge {
+            what: label,
+            bytes,
+            limit,
+        })
+    }
+}
+
+/// A buffer of `data`, at least 16 bytes (a binding is never empty); an error where the device
+/// cannot bind it.
 pub(crate) fn upload<T: bytemuck::Pod>(
-    device: &wgpu::Device,
-    label: &str,
+    gpu: &Gpu,
+    label: &'static str,
     data: &[T],
-) -> wgpu::Buffer {
+) -> Result<wgpu::Buffer, MeshError> {
     let bytes: &[u8] = bytemuck::cast_slice(data);
+    check_size(gpu, label, bytes.len() as u64)?;
     if bytes.len() >= 16 {
-        return device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents: bytes,
-            usage: USAGE,
-        });
+        return Ok(gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytes,
+                usage: USAGE,
+            }));
     }
     let mut padded = [0u8; 16];
     padded[..bytes.len()].copy_from_slice(bytes);
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: &padded,
-        usage: USAGE,
-    })
+    Ok(gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: &padded,
+            usage: USAGE,
+        }))
 }
 
 /// The shared WGSL of the mesh shaders, before each.
@@ -158,21 +179,33 @@ impl<'g> Work<'g> {
         buffer
     }
 
-    /// A buffer of `len` zeroed values of `size` bytes each.
-    pub(crate) fn zeros(&mut self, label: &str, len: u64, size: u64) -> wgpu::Buffer {
+    /// A buffer of `len` zeroed values of `size` bytes each; an error where the device cannot
+    /// bind it.
+    pub(crate) fn zeros(
+        &mut self,
+        label: &'static str,
+        len: u64,
+        size: u64,
+    ) -> Result<wgpu::Buffer, MeshError> {
+        let bytes = len.saturating_mul(size);
+        check_size(self.gpu, label, bytes)?;
         let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: (len * size).max(16),
+            size: bytes.max(16),
             usage: USAGE,
             mapped_at_creation: false,
         });
-        self.kept(buffer)
+        Ok(self.kept(buffer))
     }
 
-    /// A buffer of `data`.
-    pub(crate) fn upload<T: bytemuck::Pod>(&mut self, label: &str, data: &[T]) -> wgpu::Buffer {
-        let buffer = upload(&self.gpu.device, label, data);
-        self.kept(buffer)
+    /// A buffer of `data`; an error where the device cannot bind it.
+    pub(crate) fn upload<T: bytemuck::Pod>(
+        &mut self,
+        label: &'static str,
+        data: &[T],
+    ) -> Result<wgpu::Buffer, MeshError> {
+        let buffer = upload(self.gpu, label, data)?;
+        Ok(self.kept(buffer))
     }
 
     /// A uniform buffer of `value`.
@@ -273,18 +306,18 @@ impl<'g> Work<'g> {
         plumbing: &Plumbing,
         data: &wgpu::Buffer,
         n: u32,
-    ) -> (wgpu::Buffer, u64) {
+    ) -> Result<(wgpu::Buffer, u64), MeshError> {
         let blocks = n.div_ceil(SCAN_BLOCK).max(1);
-        let sums = self.zeros("scan sums", u64::from(blocks) + 1, 4);
+        let sums = self.zeros("scan sums", u64::from(blocks) + 1, 4)?;
         let params = self.uniform(&[n, 0, 0, 0]);
         let bindings = [(0, &params), (1, data), (2, &sums)];
         self.run_groups(&plumbing.scan, "blocks", &bindings, blocks);
         if blocks == 1 {
-            return (sums, 0);
+            return Ok((sums, 0));
         }
-        let total = self.scan(plumbing, &sums, blocks);
+        let total = self.scan(plumbing, &sums, blocks)?;
         self.run_groups(&plumbing.scan, "add", &bindings, blocks);
-        total
+        Ok(total)
     }
 
     /// The `n` items of `keys` (a `vec4<u32>` each: the key in x, y and z, x below `buckets` or
@@ -295,15 +328,15 @@ impl<'g> Work<'g> {
         keys: &wgpu::Buffer,
         n: u32,
         buckets: u32,
-    ) -> Grouped {
-        let start = self.zeros("group start", u64::from(buckets) + 1, 4);
-        let cursor = self.zeros("group cursor", u64::from(buckets), 4);
-        let members = self.zeros("group members", u64::from(n), 4);
-        let found = self.zeros("group found", u64::from(n), 16);
+    ) -> Result<Grouped, MeshError> {
+        let start = self.zeros("group start", u64::from(buckets) + 1, 4)?;
+        let cursor = self.zeros("group cursor", u64::from(buckets), 4)?;
+        let members = self.zeros("group members", u64::from(n), 4)?;
+        let found = self.zeros("group found", u64::from(n), 16)?;
         let params = self.uniform(&[n, buckets, 0, 0]);
         let g = &plumbing.group;
         self.run(g, "count", &[(0, &params), (1, keys), (2, &start)], n);
-        self.scan(plumbing, &start, buckets + 1);
+        self.scan(plumbing, &start, buckets + 1)?;
         let scatter = [
             (0, &params),
             (1, keys),
@@ -320,12 +353,12 @@ impl<'g> Work<'g> {
             (5, &found),
         ];
         self.run(g, "find", &find, n);
-        Grouped {
+        Ok(Grouped {
             found,
             start,
             members,
             buckets,
-        }
+        })
     }
 
     /// For each of the `n` keys of `asked` (as [`Work::group`]'s), the least item of `grouped`
@@ -337,8 +370,8 @@ impl<'g> Work<'g> {
         keys: &wgpu::Buffer,
         asked: &wgpu::Buffer,
         n: u32,
-    ) -> wgpu::Buffer {
-        let hits = self.zeros("group hits", u64::from(n), 4);
+    ) -> Result<wgpu::Buffer, MeshError> {
+        let hits = self.zeros("group hits", u64::from(n), 4)?;
         let params = self.uniform(&[0, grouped.buckets, n, 0]);
         let bindings = [
             (0, &params),
@@ -349,7 +382,7 @@ impl<'g> Work<'g> {
             (7, &hits),
         ];
         self.run(&plumbing.group, "lookup", &bindings, n);
-        hits
+        Ok(hits)
     }
 }
 

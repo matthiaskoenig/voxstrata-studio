@@ -6,11 +6,14 @@
 //! The faces are grouped by their vertices (gpu.rs), so the GPU finds the same faces as the CPU
 //! without sorting them: the boundary in the order of the faces (face `k` of cell `c` is face
 //! `4 c + k`, opposite vertex `k`), then each wall face inside, in the order of its first face.
+//! Whether an edge is a feature is decided on the host for both, from the triangles on its two
+//! sides, so that the twins agree on every edge, a crease within rounding of the feature angle
+//! too.
 
 use voxstrata_render::Gpu;
 
-use super::gpu::{Groups, Work};
-use super::{GpuMesh, are_triangles, orientations, outward};
+use super::gpu::{Groups, NONE, Work};
+use super::{GpuMesh, MeshError, are_triangles, check_cells, check_indices, orientations, outward};
 use crate::Kernels;
 
 /// The facet tags a triangle of a surface carries, as the bits of a u32.
@@ -40,8 +43,8 @@ pub struct Surface {
     pub edges: Vec<[u32; 2]>,
     /// Per edge, whether it is a feature: the triangles on its two sides meet at more than
     /// [`FEATURE_ANGLE`], or it has not two of them (a border, or where a wall meets the
-    /// boundary). An angle within float32 rounding of [`FEATURE_ANGLE`] may be decided either
-    /// way, by the CPU and the GPU alike.
+    /// boundary). The angle is compared in float32, so one within its rounding of
+    /// [`FEATURE_ANGLE`] may fall either way, the same way for the CPU and the GPU.
     pub feature: Vec<bool>,
     /// The walls whose tag is [`SURFACE_TAGS`] or more, which a triangle cannot carry: counted
     /// here, not drawn.
@@ -56,11 +59,15 @@ fn face_key(cell: [u32; 4], k: usize) -> [u32; 3] {
 }
 
 /// The walls a surface carries, as the keys of their faces with their tag bit; and how many it
-/// leaves out.
-fn wall_faces(walls: &[(u8, &[[u32; 3]])]) -> (Vec<[u32; 4]>, u32) {
+/// leaves out. An error where a face names a vertex past the `vertices` there are.
+fn wall_faces(
+    walls: &[(u8, &[[u32; 3]])],
+    vertices: usize,
+) -> Result<(Vec<[u32; 4]>, u32), MeshError> {
     let mut faces = Vec::new();
     let mut left_out = 0;
     for &(tag, triangles) in walls {
+        check_indices("wall face", triangles, 3, vertices)?;
         if u32::from(tag) >= SURFACE_TAGS {
             left_out += 1;
             continue;
@@ -71,15 +78,21 @@ fn wall_faces(walls: &[(u8, &[[u32; 3]])]) -> (Vec<[u32; 4]>, u32) {
             faces.push([key[0], key[1], key[2], u32::from(tag)]);
         }
     }
-    (faces, left_out)
+    Ok((faces, left_out))
 }
 
 /// The surface of `cells` over `vertices`, with the walls `walls` (each a tag bit and its faces
 /// as vertex triples of any order; a face which is no face of a tetrahedron is left out). The
-/// walls of a mesh of triangles are edges, not faces: its surface carries no tags.
-pub fn boundary(vertices: &[[f32; 3]], cells: &[[u32; 4]], walls: &[(u8, &[[u32; 3]])]) -> Surface {
+/// walls of a mesh of triangles are edges, not faces: its surface carries no tags. An error
+/// where a cell or a wall's face names a vertex past `vertices`.
+pub fn boundary(
+    vertices: &[[f32; 3]],
+    cells: &[[u32; 4]],
+    walls: &[(u8, &[[u32; 3]])],
+) -> Result<Surface, MeshError> {
+    check_cells(cells, vertices.len())?;
+    let (wall_faces, walls_left_out) = wall_faces(walls, vertices.len())?;
     let orientation = orientations(vertices, cells);
-    let (wall_faces, walls_left_out) = wall_faces(walls);
     let mut surface = Surface {
         walls_left_out,
         ..Surface::default()
@@ -132,7 +145,7 @@ pub fn boundary(vertices: &[[f32; 3]], cells: &[[u32; 4]], walls: &[(u8, &[[u32;
     let (edges, feature) = edges(vertices, &surface.triangles, surface.boundary as usize);
     surface.edges = edges;
     surface.feature = feature;
-    surface
+    Ok(surface)
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -153,7 +166,7 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// Whether the triangles `t` and `u` on the sides of an edge meet at more than
 /// [`FEATURE_ANGLE`]; `same`: both run along the edge the same way (wound inconsistently), so
-/// one's normal is turned. The float32 operations of boundary.wgsl's `crease`.
+/// one's normal is turned.
 fn crease(vertices: &[[f32; 3]], t: [u32; 3], u: [u32; 3], same: bool) -> bool {
     let normal = |t: [u32; 3]| {
         let [a, b, c] = t.map(|v| vertices[v as usize]);
@@ -173,9 +186,42 @@ fn crease(vertices: &[[f32; 3]], t: [u32; 3], u: [u32; 3], same: bool) -> bool {
     }
 }
 
-/// The triangles whose edges are the surface's: the boundary and the first of each wall's two.
-fn sheet(boundary: usize, total: usize) -> impl Iterator<Item = usize> {
-    (0..boundary).chain((boundary..total).step_by(2))
+/// The triangle of the surface of triangle `s` of the sheet (whose edges are the surface's: the
+/// `boundary` triangles of the boundary and the first of each wall's two).
+fn sheet(boundary: usize, s: usize) -> usize {
+    if s < boundary {
+        s
+    } else {
+        boundary + 2 * (s - boundary)
+    }
+}
+
+/// The edge of entry `e` of the sheet: from corner `e % 3` of its triangle `e / 3` to the next.
+fn side(triangles: &[[u32; 3]], boundary: usize, e: usize) -> (u32, u32) {
+    let t = triangles[sheet(boundary, e / 3)];
+    (t[e % 3], t[(e % 3 + 1) % 3])
+}
+
+/// Whether the edge of entries `e` and `other` of the sheet of `triangles` is a feature:
+/// `other` is [`NONE`] where the edge has not two triangles. Decided on the host for the CPU
+/// and the GPU alike.
+fn feature(
+    vertices: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    boundary: usize,
+    e: u32,
+    other: u32,
+) -> bool {
+    if other == NONE {
+        return true;
+    }
+    let (e, other) = (e as usize, other as usize);
+    crease(
+        vertices,
+        triangles[sheet(boundary, e / 3)],
+        triangles[sheet(boundary, other / 3)],
+        side(triangles, boundary, e).0 == side(triangles, boundary, other).0,
+    )
 }
 
 /// The edges of `triangles` (of which the first `boundary` are the boundary's) and their
@@ -185,37 +231,25 @@ fn edges(
     triangles: &[[u32; 3]],
     boundary: usize,
 ) -> (Vec<[u32; 2]>, Vec<bool>) {
-    let sheet: Vec<usize> = sheet(boundary, triangles.len()).collect();
-    let side = |e: usize| {
-        let t = triangles[sheet[e / 3]];
-        (t[e % 3], t[(e % 3 + 1) % 3])
-    };
-    let keys: Vec<[u32; 3]> = (0..3 * sheet.len())
+    let entries = 3 * (boundary + (triangles.len() - boundary) / 2);
+    let keys: Vec<[u32; 3]> = (0..entries)
         .map(|e| {
-            let (a, b) = side(e);
+            let (a, b) = side(triangles, boundary, e);
             [a.min(b), a.max(b), 0]
         })
         .collect();
     let groups = Groups::new(&keys, vertices.len());
     let mut edges = Vec::new();
-    let mut feature = Vec::new();
+    let mut features = Vec::new();
     for (e, &[first, n, last]) in groups.found.iter().enumerate() {
         if first as usize != e {
             continue;
         }
         edges.push([keys[e][0], keys[e][1]]);
-        let other = last as usize;
-        feature.push(
-            n != 2
-                || crease(
-                    vertices,
-                    triangles[sheet[e / 3]],
-                    triangles[sheet[other / 3]],
-                    side(e).0 == side(other).0,
-                ),
-        );
+        let other = if n == 2 { last } else { NONE };
+        features.push(feature(vertices, triangles, boundary, first, other));
     }
-    (edges, feature)
+    (edges, features)
 }
 
 /// A triangle of a surface as the GPU writes it.
@@ -258,11 +292,11 @@ impl Kernels {
         gpu: &Gpu,
         mesh: &GpuMesh,
         walls: &[(u8, &[[u32; 3]])],
-    ) -> Surface {
+    ) -> Result<Surface, MeshError> {
+        let (wall_faces, walls_left_out) = wall_faces(walls, mesh.vertices.len())?;
         let programs = self.mesh_programs(gpu);
         let (plumbing, program) = (&programs.plumbing, &programs.boundary);
         let mut work = Work::new(gpu);
-        let (wall_faces, walls_left_out) = wall_faces(walls);
         let cells = mesh.cells.len() as u32;
         let vertices = mesh.vertices.len() as u32;
         let mut params = Params {
@@ -276,27 +310,27 @@ impl Kernels {
         let (cell, orientation) = (&mesh.cell_buffer, &mesh.orientation_buffer);
         let (triangles, boundary, total) = if mesh.triangles() {
             let uniform = work.uniform(&params);
-            let triangles = work.zeros("surface triangles", u64::from(cells), 20);
+            let triangles = work.zeros("surface triangles", u64::from(cells), 20)?;
             let bindings = [(0, &uniform), (1, cell), (2, orientation), (10, &triangles)];
             work.run(program, "cell_emit", &bindings, cells);
             (triangles, cells, cells)
         } else {
             let uniform = work.uniform(&params);
             let faces = params.faces;
-            let keys = work.zeros("face keys", u64::from(faces), 16);
+            let keys = work.zeros("face keys", u64::from(faces), 16)?;
             work.run(
                 program,
                 "face_keys",
                 &[(0, &uniform), (1, cell), (3, &keys)],
                 faces,
             );
-            let grouped = work.group(plumbing, &keys, faces, vertices);
+            let grouped = work.group(plumbing, &keys, faces, vertices)?;
             let found = &grouped.found;
-            let tags = work.zeros("face tags", u64::from(faces), 4);
+            let tags = work.zeros("face tags", u64::from(faces), 4)?;
             if !wall_faces.is_empty() {
-                let asked = work.upload("wall faces", &wall_faces);
+                let asked = work.upload("wall faces", &wall_faces)?;
                 let n = wall_faces.len() as u32;
-                let hits = work.lookup(plumbing, &grouped, &keys, &asked, n);
+                let hits = work.lookup(plumbing, &grouped, &keys, &asked, n)?;
                 let bindings = [
                     (0, &uniform),
                     (4, found),
@@ -306,8 +340,8 @@ impl Kernels {
                 ];
                 work.run(program, "tag_walls", &bindings, n);
             }
-            let bflag = work.zeros("boundary faces", u64::from(faces), 4);
-            let wflag = work.zeros("wall faces", u64::from(faces), 4);
+            let bflag = work.zeros("boundary faces", u64::from(faces), 4)?;
+            let wflag = work.zeros("wall faces", u64::from(faces), 4)?;
             let flags = [
                 (0, &uniform),
                 (4, found),
@@ -316,15 +350,15 @@ impl Kernels {
                 (9, &wflag),
             ];
             work.run(program, "face_flags", &flags, faces);
-            let (b, bi) = work.scan(plumbing, &bflag, faces);
-            let (w, wi) = work.scan(plumbing, &wflag, faces);
+            let (b, bi) = work.scan(plumbing, &bflag, faces)?;
+            let (w, wi) = work.scan(plumbing, &wflag, faces)?;
             let totals = work.read_all(&[(&b, bi * 4, 4), (&w, wi * 4, 4)]).await;
             let boundary = u32::from_le_bytes(totals[0][..4].try_into().expect("4 bytes"));
             let pairs = u32::from_le_bytes(totals[1][..4].try_into().expect("4 bytes"));
             let total = boundary + 2 * pairs;
             params.boundary = boundary;
             let uniform = work.uniform(&params);
-            let triangles = work.zeros("surface triangles", u64::from(total), 20);
+            let triangles = work.zeros("surface triangles", u64::from(total), 20)?;
             let bindings = [
                 (0, &uniform),
                 (1, cell),
@@ -343,24 +377,22 @@ impl Kernels {
         params.boundary = boundary;
         params.entries = entries;
         let uniform = work.uniform(&params);
-        let keys = work.zeros("edge keys", u64::from(entries), 16);
+        let keys = work.zeros("edge keys", u64::from(entries), 16)?;
         work.run(
             program,
             "edge_keys",
             &[(0, &uniform), (10, &triangles), (12, &keys)],
             entries,
         );
-        let grouped = work.group(plumbing, &keys, entries, vertices);
-        let eflag = work.zeros("edge flags", u64::from(entries), 4);
+        let grouped = work.group(plumbing, &keys, entries, vertices)?;
+        let eflag = work.zeros("edge flags", u64::from(entries), 4)?;
         let bindings = [(0, &uniform), (13, &grouped.found), (14, &eflag)];
         work.run(program, "edge_flags", &bindings, entries);
-        let (e, ei) = work.scan(plumbing, &eflag, entries);
+        let (e, ei) = work.scan(plumbing, &eflag, entries)?;
         let unique: u32 = work.read(&e, ei, 1).await[0];
-        let edges = work.zeros("surface edges", u64::from(unique), 16);
+        let edges = work.zeros("surface edges", u64::from(unique), 16)?;
         let bindings = [
             (0, &uniform),
-            (10, &triangles),
-            (11, &mesh.vertex_buffer),
             (12, &keys),
             (13, &grouped.found),
             (14, &eflag),
@@ -375,14 +407,19 @@ impl Kernels {
             .await;
         let triangles: Vec<GpuTriangle> = crate::readback::values(&out[0]);
         let edges: Vec<[u32; 4]> = crate::readback::values(&out[1]);
-        Surface {
-            triangles: triangles.iter().map(|t| t.corners).collect(),
+        let corners: Vec<[u32; 3]> = triangles.iter().map(|t| t.corners).collect();
+        let feature = edges
+            .iter()
+            .map(|e| feature(&mesh.vertices, &corners, boundary as usize, e[2], e[3]))
+            .collect();
+        Ok(Surface {
             cell_of: triangles.iter().map(|t| t.cell).collect(),
             tags: triangles.iter().map(|t| t.tags).collect(),
+            triangles: corners,
             boundary,
             edges: edges.iter().map(|e| [e[0], e[1]]).collect(),
-            feature: edges.iter().map(|e| e[2] != 0).collect(),
+            feature,
             walls_left_out,
-        }
+        })
     }
 }

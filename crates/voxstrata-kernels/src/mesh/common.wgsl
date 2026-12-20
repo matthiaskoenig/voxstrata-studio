@@ -25,10 +25,10 @@ fn corner(c: vec4<u32>, k: u32) -> u32 {
     }
 }
 
-// Whether `v` is NaN, by its bits: WGSL lets a compiler assume no float is NaN, so `v != v`
-// may be folded away.
-fn is_nan(v: f32) -> bool {
-    return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
+// Whether the value `v` is missing: NaN or infinite (all exponent bits set), by its bits: WGSL
+// lets a compiler assume no float is NaN or infinite, so `v != v` may be folded away.
+fn is_missing(v: f32) -> bool {
+    return (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u;
 }
 
 // NaN, which WGSL has no constant for.

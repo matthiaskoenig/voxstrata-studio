@@ -8,20 +8,30 @@
 //! that one lies exactly on the level, so the points of the tetrahedra around it are one. Points
 //! are shared by the tetrahedra which meet at them. A tetrahedron whose cut has fewer than three
 //! distinct points (it touches the level at a vertex or an edge) gives nothing, nor does one
-//! without volume or with a value which is NaN. So a level through vertices, edges or faces
+//! with a value which is missing (NaN or infinite). So a level through vertices, edges or faces
 //! gives neither holes nor doubled faces: a face in the level is cut once, by its tetrahedron
 //! below, while the one above it has no vertex below. A plane at the lowest coordinate of a
 //! mesh cuts nothing (the mesh lies above it); at the highest it cuts the faces there.
 //!
+//! A tetrahedron without volume (a sliver, as rounding vertices to float32 makes them) has no
+//! area to draw, so it gives no triangles; but its cut has sides, which its neighbours share, so
+//! they count for the outline: the outline is the sides of the cuts of all tetrahedra which are
+//! no other's, so it stays where the cut meets the boundary of the mesh, with no sides inside
+//! where neighbours meet across a sliver.
+//!
 //! The order of everything is the CPU's on the GPU too: the triangles by cell and around each
-//! cut, the points in the order they are first met, the outline in the order of the triangles.
+//! cut, the points in the order they are first met, the outline in the order of the cells and
+//! around each cut.
 
 use std::collections::HashMap;
 
 use voxstrata_render::{Axis, Gpu};
 
-use super::gpu::{NONE, Work};
-use super::{GpuMesh, are_triangles, orientations, slice_table};
+use super::gpu::Work;
+use super::{
+    GpuMesh, MeshError, are_triangles, check_cells, check_length, missing, orientations,
+    slice_table,
+};
 use crate::Kernels;
 
 /// The cut of a mesh at a level: triangles over points on its edges.
@@ -39,8 +49,8 @@ pub struct Cut {
     pub triangles: Vec<[u32; 3]>,
     /// The tetrahedron of each triangle.
     pub cell_of: Vec<u32>,
-    /// The sides of triangles which are no other triangle's, wound as their triangle: where the
-    /// cut meets the boundary of the mesh.
+    /// The sides of the cuts of the tetrahedra which are no other's, wound as their triangles:
+    /// where the cut meets the boundary of the mesh.
     pub outline: Vec<[u32; 2]>,
     /// Whether the cut is whole: false when it had more triangles than asked for, so that it
     /// holds the cut of the cells up to where they fitted.
@@ -91,11 +101,14 @@ impl Level {
     }
 }
 
+/// The bit of a tetrahedron's place for one without volume: its cut has sides, not triangles.
+const FLAT: u32 = 1 << 10;
+
 /// A tetrahedron's place about a level: bit `k` (`k` below 4) for vertex `k` above it, bit
 /// `4 + k` for vertex `k` exactly on it, bit 8 for a negative orientation, bit 9 where it is cut
-/// at all (as `classify` of cut.wgsl).
+/// at all, [`FLAT`] for one without volume (as `classify` of cut.wgsl).
 fn classify(values: [f32; 4], orientation: i8, level: Level) -> u32 {
-    if orientation == 0 || values.iter().any(|v| v.is_nan()) {
+    if values.iter().any(|&v| missing(v)) {
         return 0;
     }
     let mut code = 0;
@@ -112,6 +125,9 @@ fn classify(values: [f32; 4], orientation: i8, level: Level) -> u32 {
     }
     if orientation < 0 {
         code |= 1 << 8;
+    }
+    if orientation == 0 {
+        code |= FLAT;
     }
     code | 1 << 9
 }
@@ -153,20 +169,22 @@ pub(crate) fn slice(
     values: &[f32],
     level: Option<Level>,
     axis: Option<usize>,
-) -> Cut {
+) -> Result<Cut, MeshError> {
+    check_length("values", vertices.len(), values.len())?;
+    check_cells(cells, vertices.len())?;
     let mut out = Cut {
         complete: true,
         ..Cut::default()
     };
     let Some(level) = level else {
-        return out;
+        return Ok(out);
     };
     if are_triangles(cells) {
-        return out;
+        return Ok(out);
     }
     let orientation = orientations(vertices, cells);
     let mut index: HashMap<(u32, u32), u32> = HashMap::new();
-    // the sides of the triangles which are sides of their cut, not across it
+    // the sides of the cuts, around each
     let mut sides: Vec<(u32, u32)> = Vec::new();
     for (t, &cell) in cells.iter().enumerate() {
         let code = classify(cell.map(|v| values[v as usize]), orientation[t], level);
@@ -208,36 +226,35 @@ pub(crate) fn slice(
             .collect();
         let ring = distinct(&points);
         let d = ring.len();
-        for i in 0..d - 2 {
-            let tri = [ring[0], ring[i + 1], ring[i + 2]];
-            out.triangles.push(tri);
-            out.cell_of.push(t as u32);
-            for s in 0..3 {
-                let real = (s == 0 && i == 0) || s == 1 || (s == 2 && i == d - 3);
-                sides.push(if real {
-                    (tri[s], tri[(s + 1) % 3])
-                } else {
-                    (NONE, NONE)
-                });
+        if code & FLAT == 0 {
+            for i in 0..d - 2 {
+                out.triangles.push([ring[0], ring[i + 1], ring[i + 2]]);
+                out.cell_of.push(t as u32);
             }
         }
+        sides.extend((0..d).map(|j| (ring[j], ring[(j + 1) % d])));
     }
     let key = |&(p, q): &(u32, u32)| (p.min(q), p.max(q));
     let mut count: HashMap<(u32, u32), u32> = HashMap::new();
-    for s in sides.iter().filter(|s| s.0 != NONE) {
+    for s in &sides {
         *count.entry(key(s)).or_default() += 1;
     }
     out.outline = sides
         .iter()
-        .filter(|s| s.0 != NONE && count[&key(s)] == 1)
+        .filter(|s| count[&key(s)] == 1)
         .map(|&(p, q)| [p, q])
         .collect();
-    out
+    Ok(out)
 }
 
 /// The cut of `cells` (tetrahedra; a mesh of triangles has none) by the plane where the
-/// coordinate along `axis` is `at`.
-pub fn cut(vertices: &[[f32; 3]], cells: &[[u32; 4]], axis: Axis, at: f64) -> Cut {
+/// coordinate along `axis` is `at`. An error where a cell names a vertex past `vertices`.
+pub fn cut(
+    vertices: &[[f32; 3]],
+    cells: &[[u32; 4]],
+    axis: Axis,
+    at: f64,
+) -> Result<Cut, MeshError> {
     let a = axis.index();
     let values: Vec<f32> = vertices.iter().map(|v| v[a]).collect();
     slice(vertices, cells, &values, Level::of(at), Some(a))
@@ -273,7 +290,7 @@ pub(crate) const ENTRIES: &[&str] = &[
     "point_keys",
     "point_flags",
     "point_emit",
-    "triangle_emit",
+    "ring_emit",
     "outline_flags",
     "outline_emit",
 ];
@@ -304,7 +321,14 @@ impl Kernels {
     /// The cut of `mesh` by the plane where the coordinate along `axis` is `at`, as [`cut`]
     /// gives it, of at most `limit` triangles: beyond them it holds the cut of the cells up to
     /// where they fit and says it is not complete.
-    pub async fn cut(&self, gpu: &Gpu, mesh: &GpuMesh, axis: Axis, at: f64, limit: u32) -> Cut {
+    pub async fn cut(
+        &self,
+        gpu: &Gpu,
+        mesh: &GpuMesh,
+        axis: Axis,
+        at: f64,
+        limit: u32,
+    ) -> Result<Cut, MeshError> {
         let a = axis.index();
         let values: Vec<f32> = mesh.vertices.iter().map(|v| v[a]).collect();
         self.slice(gpu, mesh, &values, Level::of(at), Some(a), limit)
@@ -321,22 +345,22 @@ impl Kernels {
         level: Option<Level>,
         axis: Option<usize>,
         limit: u32,
-    ) -> Cut {
+    ) -> Result<Cut, MeshError> {
+        check_length("values", mesh.vertices.len(), values.len())?;
         let mut out = Cut {
             complete: true,
             ..Cut::default()
         };
         let Some(level) = level else {
-            return out;
+            return Ok(out);
         };
         if mesh.triangles() || mesh.cells.is_empty() {
-            return out;
+            return Ok(out);
         }
-        assert_eq!(values.len(), mesh.vertices.len(), "a value per vertex");
         let programs = self.mesh_programs(gpu);
         let (plumbing, program) = (&programs.plumbing, &programs.cut);
-        // the most triangles the device holds in one binding
-        let fits = gpu.device.limits().max_storage_buffer_binding_size / 48;
+        // the most triangles the device holds in one binding, with their points
+        let fits = super::binding_limit(gpu) / 48;
         let limit = u64::from(limit).min(fits) as u32;
         let mut work = Work::new(gpu);
         let cells = mesh.cells.len() as u32;
@@ -351,9 +375,10 @@ impl Kernels {
             sides: 0,
         };
         let uniform = work.uniform(&params);
-        let value_buffer = work.upload("cut values", values);
-        let code = work.zeros("cut codes", u64::from(cells), 4);
-        let ntri = work.zeros("cut triangles per cell", u64::from(cells), 4);
+        let value_buffer = work.upload("cut values", values)?;
+        let code = work.zeros("cut codes", u64::from(cells), 4)?;
+        let ntri = work.zeros("cut triangles per cell", u64::from(cells), 4)?;
+        let nside = work.zeros("cut sides per cell", u64::from(cells), 4)?;
         let (cell, vertex) = (&mesh.cell_buffer, &mesh.vertex_buffer);
         let bindings = [
             (0, &uniform),
@@ -362,30 +387,40 @@ impl Kernels {
             (4, &value_buffer),
             (5, &code),
             (6, &ntri),
+            (17, &nside),
         ];
         work.run(program, "classify", &bindings, cells);
-        let (t, ti) = work.scan(plumbing, &ntri, cells);
-        let mut triangles: u32 = work.read(&t, ti, 1).await[0];
+        let (t, ti) = work.scan(plumbing, &ntri, cells)?;
+        let (s, si) = work.scan(plumbing, &nside, cells)?;
+        let totals = work.read_all(&[(&t, ti * 4, 4), (&s, si * 4, 4)]).await;
+        let total = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().expect("4 bytes"));
+        let (mut triangles, mut side_count) = (total(&totals[0]), total(&totals[1]));
         let mut done = cells;
         if triangles > limit {
-            // the cells whose triangles fit, and their triangles
-            let stop = work.zeros("cut stop", 2, 4);
-            let bindings = [(0, &uniform), (5, &code), (6, &ntri), (7, &stop)];
+            // the cells whose triangles fit, their triangles and their sides
+            let stop = work.zeros("cut stop", 3, 4)?;
+            let bindings = [
+                (0, &uniform),
+                (5, &code),
+                (6, &ntri),
+                (7, &stop),
+                (17, &nside),
+            ];
             work.run(program, "stop", &bindings, cells);
-            let read: Vec<u32> = work.read(&stop, 0, 2).await;
-            (done, triangles) = (read[0], read[1]);
+            let read: Vec<u32> = work.read(&stop, 0, 3).await;
+            (done, triangles, side_count) = (read[0], read[1], read[2]);
             out.complete = false;
         }
-        if triangles == 0 {
-            return out;
+        if triangles == 0 && side_count == 0 {
+            return Ok(out);
         }
         // the points: keyed by their edge, numbered where first met
         let slots = 4 * done;
         params.cells = done;
         params.slots = slots;
-        params.sides = 3 * triangles;
+        params.sides = side_count;
         let uniform = work.uniform(&params);
-        let keys = work.zeros("cut point keys", u64::from(slots), 16);
+        let keys = work.zeros("cut point keys", u64::from(slots), 16)?;
         work.run(
             program,
             "point_keys",
@@ -393,13 +428,13 @@ impl Kernels {
             slots,
         );
         let vertices = mesh.vertices.len() as u32;
-        let points = work.group(plumbing, &keys, slots, vertices);
-        let pflag = work.zeros("cut point flags", u64::from(slots), 4);
+        let points = work.group(plumbing, &keys, slots, vertices)?;
+        let pflag = work.zeros("cut point flags", u64::from(slots), 4)?;
         let bindings = [(0, &uniform), (9, &points.found), (10, &pflag)];
         work.run(program, "point_flags", &bindings, slots);
-        let (p, pi) = work.scan(plumbing, &pflag, slots);
+        let (p, pi) = work.scan(plumbing, &pflag, slots)?;
         let point_count: u32 = work.read(&p, pi, 1).await[0];
-        let point_out = work.zeros("cut points", u64::from(point_count), 24);
+        let point_out = work.zeros("cut points", u64::from(point_count), 24)?;
         let bindings = [
             (0, &uniform),
             (1, vertex),
@@ -411,9 +446,9 @@ impl Kernels {
             (11, &point_out),
         ];
         work.run(program, "point_emit", &bindings, slots);
-        // the triangles, and their sides along the cut's edges
-        let triangle_out = work.zeros("cut triangles", u64::from(triangles), 16);
-        let sides = work.zeros("cut sides", u64::from(params.sides), 16);
+        // the triangles, and the sides around each cut
+        let triangle_out = work.zeros("cut triangles", u64::from(triangles), 16)?;
+        let sides = work.zeros("cut sides", u64::from(params.sides), 16)?;
         let bindings = [
             (0, &uniform),
             (5, &code),
@@ -422,20 +457,16 @@ impl Kernels {
             (10, &pflag),
             (12, &triangle_out),
             (13, &sides),
+            (17, &nside),
         ];
-        work.run(program, "triangle_emit", &bindings, done);
-        let grouped = work.group(plumbing, &sides, params.sides, point_count);
-        let oflag = work.zeros("cut outline flags", u64::from(params.sides), 4);
-        let bindings = [
-            (0, &uniform),
-            (13, &sides),
-            (14, &grouped.found),
-            (15, &oflag),
-        ];
+        work.run(program, "ring_emit", &bindings, done);
+        let grouped = work.group(plumbing, &sides, params.sides, point_count)?;
+        let oflag = work.zeros("cut outline flags", u64::from(params.sides), 4)?;
+        let bindings = [(0, &uniform), (14, &grouped.found), (15, &oflag)];
         work.run(program, "outline_flags", &bindings, params.sides);
-        let (o, oi) = work.scan(plumbing, &oflag, params.sides);
+        let (o, oi) = work.scan(plumbing, &oflag, params.sides)?;
         let outline_count: u32 = work.read(&o, oi, 1).await[0];
-        let outline = work.zeros("cut outline", u64::from(outline_count), 8);
+        let outline = work.zeros("cut outline", u64::from(outline_count), 8)?;
         let bindings = [
             (0, &uniform),
             (13, &sides),
@@ -459,6 +490,6 @@ impl Kernels {
         out.triangles = triangles.iter().map(|t| [t[0], t[1], t[2]]).collect();
         out.cell_of = triangles.iter().map(|t| t[3]).collect();
         out.outline = crate::readback::values(&read[2]);
-        out
+        Ok(out)
     }
 }

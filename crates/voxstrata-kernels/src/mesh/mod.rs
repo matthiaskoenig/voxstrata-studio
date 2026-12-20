@@ -8,13 +8,20 @@
 //! nothing that float32 cannot decide exactly: the orientation of each cell is decided once,
 //! exactly, on the host when the mesh is uploaded, a level is compared with the values in
 //! float32 only where that comparison is exact, and a point which float32 cannot place in a cell
-//! for certain is placed by the host with exact predicates. Only whether an edge is a feature is
-//! a float32 decision, the same on both (a crease within rounding of the feature angle may fall
-//! either way).
+//! for certain is placed by the host with exact predicates. Whether an edge is a feature is
+//! decided on the host for both, in float32 (a crease within rounding of the feature angle may
+//! fall either way, the same way for both).
 //!
 //! The cells are `[u32; 4]`: four vertex indices of a tetrahedron, or three of a triangle and
 //! [`NO_INDEX`]; a mesh is of one kind, which its first cell says. The vertices are float32 (the
-//! GPU's) and are taken as exact: the CPU paths decide on them with exact predicates.
+//! GPU's) and are taken as exact: the CPU paths decide on them with exact predicates. A value
+//! which is NaN or infinite is missing: no interpolation takes it.
+//!
+//! Both twins check their inputs alike and say what does not agree with a [`MeshError`] (a
+//! length, an index past what it indexes); a GPU path also says so where the device cannot hold
+//! its work ([`MeshError::TooLarge`], see [`GpuMesh::fits`]). No invocation of a GPU path runs
+//! long: each does at most a tile of points, or a pass over the items around one vertex (linear
+//! in its valence, never more).
 
 mod average;
 mod boundary;
@@ -36,6 +43,135 @@ pub use tets::{contours_on, marching_tets};
 
 /// The index that is not there: the fourth vertex of a triangle, the value of a cell without one.
 pub const NO_INDEX: u32 = u32::MAX;
+
+/// Why a mesh kernel did not run: its inputs do not agree, or the device cannot hold its work.
+/// The CPU and the GPU twin of a kernel check their inputs alike.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MeshError {
+    /// An input of the wrong length: `found` items where there must be `expected`.
+    #[error("{found} {what} where there must be {expected}")]
+    Length {
+        /// What the input holds.
+        what: &'static str,
+        /// The items there must be.
+        expected: usize,
+        /// The items there are.
+        found: usize,
+    },
+    /// An index past what it indexes: item `at` of `what` names `index`, of `bound` there are.
+    #[error("{what} {at} names {index}, of {bound}")]
+    Index {
+        /// What the index is in.
+        what: &'static str,
+        /// The item which holds it.
+        at: usize,
+        /// The index.
+        index: u32,
+        /// How many there are to name.
+        bound: usize,
+    },
+    /// A buffer the device cannot bind: `bytes` bytes, past the `limit` it binds.
+    #[error("{what} needs {bytes} bytes, past the {limit} a storage binding of the device holds")]
+    TooLarge {
+        /// What the buffer holds.
+        what: &'static str,
+        /// Its size.
+        bytes: u64,
+        /// The device's limit.
+        limit: u64,
+    },
+}
+
+/// An input of `found` items where there must be `expected`.
+fn check_length(what: &'static str, expected: usize, found: usize) -> Result<(), MeshError> {
+    if expected == found {
+        Ok(())
+    } else {
+        Err(MeshError::Length {
+            what,
+            expected,
+            found,
+        })
+    }
+}
+
+/// Each index of `items` below `bound`.
+fn check_indices<const N: usize>(
+    what: &'static str,
+    items: &[[u32; N]],
+    corners: usize,
+    bound: usize,
+) -> Result<(), MeshError> {
+    for (at, item) in items.iter().enumerate() {
+        if let Some(&index) = item[..corners].iter().find(|&&i| i as usize >= bound) {
+            return Err(MeshError::Index {
+                what,
+                at,
+                index,
+                bound,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The cells' vertices among the `vertices` there are (three of a triangle, four of a
+/// tetrahedron).
+fn check_cells(cells: &[[u32; 4]], vertices: usize) -> Result<(), MeshError> {
+    let corners = if are_triangles(cells) { 3 } else { 4 };
+    check_indices("cell", cells, corners, vertices)
+}
+
+/// Whether a value is missing: NaN or infinite, which no interpolation can take.
+fn missing(value: f32) -> bool {
+    !value.is_finite()
+}
+
+/// The most bytes a buffer of the kernels holds on `gpu`: a storage binding, and a buffer.
+pub(crate) fn binding_limit(gpu: &Gpu) -> u64 {
+    let limits = gpu.device.limits();
+    limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size)
+}
+
+/// A GPU path of the mesh kernels, for the largest buffer it makes ([`GpuMesh::fits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshKernel {
+    /// [`crate::Kernels::boundary`], with walls of up to one face per cell.
+    Boundary,
+    /// [`crate::Kernels::cut`] and [`crate::Kernels::marching_tets`].
+    Cut,
+    /// [`crate::Kernels::cell_to_vertex`], with a value per cell.
+    Average,
+    /// [`crate::Kernels::resample`].
+    Resample,
+}
+
+impl MeshKernel {
+    /// The largest buffer the kernel makes for a mesh of `vertices` vertices and `cells`
+    /// tetrahedra, at most (a mesh of triangles needs less); the mesh's own included.
+    pub fn largest_buffer(self, vertices: usize, cells: usize) -> u64 {
+        let (v, c) = (vertices as u64, cells as u64);
+        let per_cell = match self {
+            // per sheet triangle (at most four per cell) three edge entries of 16 bytes: keys,
+            // their groups and the edges
+            MeshKernel::Boundary => 4 * 3 * 16,
+            // per cell four points of 24 bytes
+            MeshKernel::Cut => 4 * 24,
+            // per cell its cells' value index and value, the mesh's cells (16 bytes each)
+            MeshKernel::Average => 16,
+            // per cell, as a candidate, its span of samples
+            MeshKernel::Resample => 16,
+        };
+        let fixed = match self {
+            // a texel per sample
+            MeshKernel::Resample => 4 * resample::TEXELS as u64,
+            _ => 0,
+        };
+        (per_cell * c).max(16 * c).max(12 * v + 4).max(fixed)
+    }
+}
 
 /// Whether `cells` are triangles: the first cell's fourth index is [`NO_INDEX`].
 fn are_triangles(cells: &[[u32; 4]]) -> bool {
@@ -161,7 +297,7 @@ impl Programs {
             cut: program("cut", &cut::source(), cut::ENTRIES),
             contours: program("contours", include_str!("tets.wgsl"), tets::ENTRIES),
             average: program("average", include_str!("average.wgsl"), average::ENTRIES),
-            resample: program("resample", include_str!("resample.wgsl"), resample::ENTRIES),
+            resample: program("resample", &resample::source(), resample::ENTRIES),
         }
     }
 }
@@ -174,37 +310,37 @@ pub struct GpuMesh {
     pub(crate) vertex_buffer: wgpu::Buffer,
     pub(crate) cell_buffer: wgpu::Buffer,
     pub(crate) orientation_buffer: wgpu::Buffer,
-    /// The cells around each vertex, ascending, made on first use ([`average`]).
+    /// The cells around each vertex, ascending, made on the host on first use ([`average`]).
     pub(crate) incidence: OnceLock<average::Incidence>,
 }
 
 impl GpuMesh {
     /// The mesh of `vertices` and `cells` (triangles or tetrahedra, see the module) uploaded to
-    /// `gpu`; the orientation of each cell is decided here, exactly.
-    pub fn new(gpu: &Gpu, vertices: &[[f32; 3]], cells: &[[u32; 4]]) -> GpuMesh {
+    /// `gpu`; the orientation of each cell is decided here, exactly. An error where a cell names
+    /// a vertex past them, or the device cannot hold the mesh.
+    pub fn new(gpu: &Gpu, vertices: &[[f32; 3]], cells: &[[u32; 4]]) -> Result<GpuMesh, MeshError> {
+        check_cells(cells, vertices.len())?;
         let orientation = orientations(vertices, cells);
         let flat: Vec<f32> = vertices.iter().flatten().copied().collect();
         let signs: Vec<i32> = orientation.iter().map(|&o| i32::from(o)).collect();
-        GpuMesh {
-            vertex_buffer: gpu::upload(&gpu.device, "mesh vertices", &flat),
-            cell_buffer: gpu::upload(&gpu.device, "mesh cells", cells),
-            orientation_buffer: gpu::upload(&gpu.device, "mesh orientation", &signs),
+        Ok(GpuMesh {
+            vertex_buffer: gpu::upload(gpu, "mesh vertices", &flat)?,
+            cell_buffer: gpu::upload(gpu, "mesh cells", cells)?,
+            orientation_buffer: gpu::upload(gpu, "mesh orientation", &signs)?,
             vertices: vertices.to_vec(),
             cells: cells.to_vec(),
             incidence: OnceLock::new(),
-        }
+        })
     }
 
-    /// Whether the GPU paths can take a mesh of `cells` cells on `gpu`: their largest buffers
-    /// hold 64 bytes per cell (the keys and groups of the faces), which must fit one storage
-    /// binding of the device (128 MiB, about two million cells, where WebGPU's defaults hold).
-    /// The CPU twins take any mesh.
-    pub fn fits(gpu: &Gpu, cells: usize) -> bool {
-        let limits = gpu.device.limits();
-        let binding = limits
-            .max_storage_buffer_binding_size
-            .min(limits.max_buffer_size);
-        64 * cells as u64 <= binding
+    /// Whether `kernel` can take a mesh of `vertices` vertices and `cells` cells on `gpu`: its
+    /// largest buffer ([`MeshKernel::largest_buffer`]) fits one storage binding of the device
+    /// (128 MiB where WebGPU's defaults hold: about 700 000 cells for the boundary, 1.4 million
+    /// for a cut). Where it does not, the kernel may still run (its buffers are as large as the
+    /// mesh needs, which is mostly less), or say it cannot with [`MeshError::TooLarge`]; it
+    /// never fails otherwise. The CPU twins take any mesh.
+    pub fn fits(gpu: &Gpu, kernel: MeshKernel, vertices: usize, cells: usize) -> bool {
+        kernel.largest_buffer(vertices, cells) <= binding_limit(gpu)
     }
 
     /// The number of vertices.

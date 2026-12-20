@@ -11,6 +11,7 @@ voxstrata-render.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 robust.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true

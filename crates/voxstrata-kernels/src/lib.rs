@@ -20,8 +20,8 @@ use wgpu::util::DeviceExt;
 pub use contour::contour_lines;
 pub use mc::{TRIANGLE_ENTRIES, TriMesh, marching_cubes, triangle_table};
 pub use mesh::{
-    CellBuckets, Cut, FEATURE_ANGLE, GpuMesh, IsoMesh, NO_INDEX, SURFACE_TAGS, Surface, boundary,
-    cell_to_vertex, contours_on, cut, marching_tets, resample,
+    CellBuckets, Cut, FEATURE_ANGLE, GpuMesh, IsoMesh, MeshError, MeshKernel, NO_INDEX,
+    SURFACE_TAGS, Surface, boundary, cell_to_vertex, contours_on, cut, marching_tets, resample,
 };
 pub use stats::{BLOCK, BrickStats, LogHistogram, brick_stats, log_histogram};
 

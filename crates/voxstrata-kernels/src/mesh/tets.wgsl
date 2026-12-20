@@ -75,11 +75,11 @@ fn segment(t: u32, level: f32) -> Segment {
     return Segment(true, ends[0].at, ends[1].at);
 }
 
-fn has_nan(t: u32) -> bool {
+fn has_missing(t: u32) -> bool {
     var missing = false;
     for (var k = 0u; k < 3u; k++) {
         let v = values[triangles[3u * t + k]];
-        missing = missing || is_nan(v);
+        missing = missing || is_missing(v);
     }
     return missing;
 }
@@ -91,7 +91,7 @@ fn count(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups)
         return;
     }
     var n = 0u;
-    if (!has_nan(t)) {
+    if (!has_missing(t)) {
         for (var l = 0u; l < params.levels; l++) {
             n += u32(segment(t, levels[l]).some);
         }
@@ -102,7 +102,7 @@ fn count(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups)
 @compute @workgroup_size(64)
 fn emit(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let t = flat(gid, nwg);
-    if (t >= params.triangles || has_nan(t)) {
+    if (t >= params.triangles || has_missing(t)) {
         return;
     }
     var at = counts[t];
