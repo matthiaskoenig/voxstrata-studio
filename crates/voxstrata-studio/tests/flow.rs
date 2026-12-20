@@ -139,3 +139,25 @@ fn the_flow_legend_keeps_clear_of_the_slice_and_its_arrows() {
         assert_apart(&h, 0, &format!("the flow at {width} pt"));
     }
 }
+
+#[test]
+fn the_scale_bar_is_centred_on_the_slice() {
+    let (_dir, path) = store(true);
+    let mut h = harness_of(&path);
+    settle(&mut h);
+    // the flow's legend makes the overlays at the bottom differ in width
+    h.state_mut().document_mut().panels[0].settings.arrows = true;
+    settle(&mut h);
+    let chrome = h.state().panel_chrome(0).expect("the panel's chrome");
+    let (bar, slice) = (
+        chrome.scale_bar.expect("a scale bar"),
+        chrome.slice.expect("a slice"),
+    );
+    assert!(
+        (bar.center().x - slice.center().x).abs() <= 1.0,
+        "the bar at {}, the slice at {}",
+        bar.center().x,
+        slice.center().x
+    );
+    assert_apart(&h, 0, "the bar centred");
+}

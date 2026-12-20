@@ -3240,8 +3240,15 @@ impl Studio {
                 });
             });
         }
-        // a scale bar of about a sixth of the view's width, in its row: between the overlays at
-        // the bottom, else above them
+        // where the slice lies (a 2D panel's)
+        let slice = (!three_d)
+            .then(|| self.presenter.slice_rect(&self.doc, &port))
+            .flatten()
+            .map(|[x0, y0, x1, y1]| {
+                egui::Rect::from_min_max(rect.min + vec2(x0, y0), rect.min + vec2(x1, y1))
+            });
+        // a scale bar of about a sixth of the view's width, in its row (between the overlays at
+        // the bottom, else above them), centred on the picture as far as the row lets it
         let mut drawn_bar = None;
         if let Some(ppu) = points_per_um
             && ppu.is_finite()
@@ -3250,25 +3257,24 @@ impl Studio {
         {
             let length = nice_length((rect.width() / 6.0).min(row.width() - 8.0) / ppu);
             let bar = length * ppu;
+            let width = (bar.max(60.0) + 8.0).min(row.width());
+            let middle = slice.map_or(rect.center().x, |s| s.center().x);
+            let x = middle.clamp(
+                row.left() + 0.5 * width,
+                (row.right() - 0.5 * width).max(row.left() + 0.5 * width),
+            );
             let mut child = ui.new_child(
-                egui::UiBuilder::new().max_rect(
-                    egui::Rect::from_center_size(
-                        row.center(),
-                        vec2(bar.max(60.0) + 8.0, row.height()),
-                    )
-                    .intersect(row),
-                ),
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_center_size(
+                        egui::pos2(x, row.center().y),
+                        vec2(width, row.height()),
+                    ))
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
             );
             drawn_bar = Some(scale_bar(&mut child, bar, &format_length(length)).rect);
         }
         // where it all is, for tests
         let ctx = ui.ctx().clone();
-        let slice = (!three_d)
-            .then(|| self.presenter.slice_rect(&self.doc, &port))
-            .flatten()
-            .map(|[x0, y0, x1, y1]| {
-                egui::Rect::from_min_max(rect.min + vec2(x0, y0), rect.min + vec2(x1, y1))
-            });
         let overlays = [
             (Corner::TopLeft, "tl", true),
             (Corner::TopRight, "tr", true),
