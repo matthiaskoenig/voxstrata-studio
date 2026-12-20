@@ -8,6 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::cutaway::{Cutaways, Faces};
+use crate::glyphs::Glyphs;
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
 use crate::slice::{Slices, plane_bricks};
@@ -81,6 +82,7 @@ pub struct Renderer {
     passes: Passes,
     meshes: Meshes,
     tubes: Tubes,
+    glyphs: Glyphs,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
     volumes: Volumes,
@@ -363,6 +365,7 @@ impl Renderer {
         Renderer {
             meshes: Meshes::new(gpu),
             tubes: Tubes::new(gpu),
+            glyphs: Glyphs::new(gpu),
             passes: Passes {
                 slices: Slices::new(gpu, &volumes),
                 cutaways: Cutaways::new(gpu, &volumes),
@@ -426,6 +429,8 @@ impl Renderer {
                     | LayerKind::Cutaway(_)
                     | LayerKind::Mesh(_)
                     | LayerKind::Tubes(_)
+                    | LayerKind::Glyphs(_)
+                    | LayerKind::Lines(_)
             )
         }) {
             self.generation
@@ -502,7 +507,10 @@ impl Renderer {
                     }
                     levels.push((layer.id, coarsest.unwrap_or(slice.level)));
                 }
-                LayerKind::Box(_) | LayerKind::Tubes(_) => {}
+                LayerKind::Box(_)
+                | LayerKind::Tubes(_)
+                | LayerKind::Glyphs(_)
+                | LayerKind::Lines(_) => {}
             }
         }
         if generation != 0 {
@@ -514,6 +522,7 @@ impl Renderer {
             &self.passes,
             &self.meshes,
             &self.tubes,
+            &self.glyphs,
             &mut self.volumes,
             gpu,
             &mut encoder,
@@ -639,6 +648,7 @@ impl Renderer {
                 &self.passes,
                 &self.meshes,
                 &self.tubes,
+                &self.glyphs,
                 &mut self.volumes,
                 gpu,
                 &mut encoder,
@@ -755,6 +765,7 @@ fn draw(
     passes: &Passes,
     meshes: &Meshes,
     tubes: &Tubes,
+    glyphs: &Glyphs,
     volumes: &mut Volumes,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
@@ -931,6 +942,14 @@ fn draw(
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(0..vertices.len() as u32, 0..1);
     }
+    // the lines and arrows over what is opaque, under the depth of its faces
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        match &layer.kind {
+            LayerKind::Lines(l) => glyphs.draw_lines(gpu, &mut pass, l, camera, drawn.size),
+            LayerKind::Glyphs(g) => glyphs.draw_arrows(gpu, &mut pass, g, camera, drawn.size),
+            _ => {}
+        }
+    }
     for layer in drawn.layers.iter().filter(|l| l.visible) {
         match &layer.kind {
             LayerKind::Cutaway(cut) if Cutaways::see_through(cut) => {
@@ -958,7 +977,9 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
         | LayerKind::Slice(_)
         | LayerKind::Cutaway(_)
         | LayerKind::Mesh(_)
-        | LayerKind::Tubes(_) => Vec::new(),
+        | LayerKind::Tubes(_)
+        | LayerKind::Glyphs(_)
+        | LayerKind::Lines(_) => Vec::new(),
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [

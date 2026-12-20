@@ -1,0 +1,108 @@
+//! A store's flow in the window: the Lines section offers the pressure lines, the flow arrows,
+//! their opacity and the flow lines; the Vectors take the flow's place; a store without flow has
+//! none of them.
+
+mod common;
+
+use common::settle;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, SnapshotResults};
+use voxstrata_io::testing::Result5Builder;
+use voxstrata_studio::{Dataset, StudioApp};
+
+/// A 40 x 32 x 8 store of 5 um voxels, glucose, the pressure falling along x, the velocity along
+/// it swirling about the middle, two times; with `flow` false glucose alone.
+fn store(flow: bool) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flow.zarr");
+    let mut b =
+        Result5Builder::new([40, 32, 8], 5.0, &[0.0, 1.0])
+            .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0);
+    if flow {
+        b = b
+            .field("pressure", "Pa", |_, _, _, x| 1000.0 - 20.0 * x as f32)
+            .field("velocity_x", "um/s", |_, _, y, _| {
+                1.0 + 0.2 * (y as f32 - 16.0)
+            })
+            .field("velocity_y", "um/s", |_, _, _, x| 0.1 * (x as f32 - 20.0))
+            .field("velocity_z", "um/s", |_, _, _, _| 0.0);
+    }
+    b.write(&path);
+    (dir, path)
+}
+
+fn harness_of(path: &std::path::Path) -> Harness<'static, StudioApp> {
+    let path = path.to_owned();
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| {
+            let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
+            StudioApp::new(cc, dataset).expect("the window")
+        })
+}
+
+#[test]
+fn a_store_without_flow_has_no_lines_section() {
+    let (_dir, path) = store(false);
+    let mut h = harness_of(&path);
+    settle(&mut h);
+    assert!(h.query_by_label("Pressure lines").is_none());
+    assert!(h.query_by_label("Vectors").is_none());
+}
+
+#[test]
+fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
+    let (_dir, path) = store(true);
+    let mut h = harness_of(&path);
+    settle(&mut h);
+    assert_eq!(h.state().flow_drawn(), [0, 0]);
+    h.get_by_role_and_label(Role::Switch, "Pressure lines")
+        .click();
+    settle(&mut h);
+    let [lines, _] = h.state().flow_drawn();
+    assert!(lines > 0, "the pressure lines");
+    // the arrows' opacity waits for the arrows
+    assert!(
+        h.get_by_label("Arrows opacity")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_role_and_label(Role::Switch, "Flow arrows").click();
+    settle(&mut h);
+    let [_, arrows] = h.state().flow_drawn();
+    assert!(arrows > 0, "the flow arrows");
+    assert!(
+        !h.get_by_label("Arrows opacity")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    let mut results = SnapshotResults::new();
+    results.add(h.try_snapshot("studio_flow"));
+    if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
+        let _ = results.into_inner();
+    } else {
+        results.unwrap();
+    }
+    // the Vectors take the bar's flow's place
+    h.get_by_label("Vectors").click();
+    settle(&mut h);
+    h.get_by_label("Fluid velocity").click();
+    settle(&mut h);
+    assert!(h.get_by_label("Flow arrows").accesskit_node().is_disabled());
+    let [_, arrows] = h.state().flow_drawn();
+    assert!(arrows > 0, "the velocity's arrows");
+    // in 3D its lines, from the slice through the bricks
+    h.get_by_role_and_label(Role::Button, "Show all panels in 3D")
+        .click();
+    settle(&mut h);
+    let [lines, arrows] = h.state().flow_drawn();
+    assert_eq!(arrows, 0);
+    assert!(lines > 0, "the velocity's lines in 3D");
+}

@@ -1,0 +1,303 @@
+//! Flow arrows on a slice and flow lines through the bricks.
+//!
+//! An arrow stands at each point of a square grid in um, [`ARROW_SPACING_UM`] apart and anchored
+//! at the origin (the arrows stay where they are as the view moves), thinned by powers of two
+//! where the view is zoomed out to keep them [`ARROW_MIN_PX`] apart on the screen. On a slice an
+//! arrow is the velocity's projection on its plane: its direction and its length those of the
+//! components in the plane, its colour that of the whole speed. Its length is
+//! `a ln(1 + |v| / v0)`: `v0` a hundredth of the reference speed `vmax`, `a` such that an arrow of
+//! `vmax` is 0.8 of the spacing (a faster one as long as `vmax`'s). An arrow stays inside the
+//! tissue: at most twice as long as the distance from its point to the border (the grid's, or a
+//! voxel without a value) along it, forwards or backwards; a point on the grid's border has none,
+//! nor has one of speed 0 or without a value. A point on a voxel's face takes the voxel above it,
+//! as the slice does.
+
+use std::collections::HashMap;
+
+use glam::Vec3;
+use voxstrata_data::DataError;
+use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_render::{Axis, Segment};
+
+use crate::slice::SliceValues3;
+pub use crate::slice::VectorSource;
+pub use voxstrata_render::Arrow;
+
+/// The spacing of the arrows' grid at its finest (um).
+pub const ARROW_SPACING_UM: f64 = 10.0;
+
+/// The least distance of the arrows on the screen (CSS px).
+pub const ARROW_MIN_PX: f32 = 24.0;
+
+/// The seeds of the flow lines per axis of a slice.
+pub const FLOW_SEEDS: u32 = 16;
+
+/// The steps of a flow line, half of them each way from its seed.
+pub const FLOW_STEPS: u32 = 256;
+
+/// The most bricks of a component a flow line's tracing reads.
+pub const FLOW_BRICKS: usize = 64;
+
+/// The spacing of the arrows shown at `px_per_um`: `base` doubled until they are `min_px` apart.
+pub fn spacing(px_per_um: f32, base: f64, min_px: f32) -> f64 {
+    let mut s = base;
+    let px = f64::from(px_per_um.max(1e-9));
+    while s * px < f64::from(min_px) * (1.0 - 1e-9) {
+        s *= 2.0;
+    }
+    s
+}
+
+/// The arrows of `field` on its slice at the spacing [`spacing`] gives (`spacing_um` the finest),
+/// `vmax` the reference speed.
+pub fn grid(
+    field: &SliceValues3,
+    vmax: f32,
+    spacing_um: f64,
+    px_per_um: f32,
+    min_px: f32,
+) -> Vec<Arrow> {
+    let s = spacing(px_per_um, spacing_um, min_px);
+    if vmax.is_nan() || vmax <= 0.0 {
+        return Vec::new();
+    }
+    let plane = &field.x;
+    let [eu, ev] = plane.axes();
+    let [su, sv] = plane.steps();
+    // the plane's extent along its axes: from the first voxel's faces to the last's
+    let first = plane.point(-0.5, -0.5);
+    let last = plane.point(f64::from(plane.width) - 0.5, f64::from(plane.height) - 0.5);
+    let (u0, u1) = (eu.dot(first), eu.dot(last));
+    let (v0, v1) = (ev.dot(first), ev.dot(last));
+    let on_plane = first - eu * u0 - ev * v0;
+    let speed0 = vmax / 100.0;
+    let a = 0.8 * s as f32 / (1.0 + vmax / speed0).ln();
+    let step = 0.25 * su.min(sv) as f32;
+    let mut out = Vec::new();
+    let mut j = (f64::from(v0) / s).ceil() as i64;
+    while (j as f64) * s <= f64::from(v1) {
+        let mut i = (f64::from(u0) / s).ceil() as i64;
+        while (i as f64) * s <= f64::from(u1) {
+            let at = on_plane + eu * (i as f64 * s) as f32 + ev * (j as f64 * s) as f32;
+            if let Some(arrow) = arrow_at(field, at, [eu, ev], speed0, vmax, a, step) {
+                out.push(arrow);
+            }
+            i += 1;
+        }
+        j += 1;
+    }
+    out
+}
+
+/// The arrow at `at` (see [`grid`]).
+fn arrow_at(
+    field: &SliceValues3,
+    at: Vec3,
+    [eu, ev]: [Vec3; 2],
+    speed0: f32,
+    vmax: f32,
+    a: f32,
+    step: f32,
+) -> Option<Arrow> {
+    let (i, j) = field.x.voxel_at(at)?;
+    let v = field.vector(i, j);
+    if !v.is_finite() {
+        return None;
+    }
+    let speed = v.length();
+    let in_plane = eu * v.dot(eu) + ev * v.dot(ev);
+    let along = in_plane.length();
+    if (speed.is_nan() || speed <= 0.0) || (along.is_nan() || along <= 0.0) {
+        return None;
+    }
+    let dir = in_plane / along;
+    let mut length = a * (1.0 + along.min(vmax) / speed0).ln();
+    // at most twice the distance to the border, either way
+    let reach = |sign: f32| {
+        let mut d = 0.0;
+        while d < 0.5 * length {
+            let next = d + step;
+            let p = at + dir * (sign * next.min(0.5 * length));
+            let inside = field
+                .x
+                .voxel_at(p)
+                .is_some_and(|(i, j)| field.vector(i, j).is_finite());
+            if !inside {
+                return d;
+            }
+            d = next;
+        }
+        0.5 * length
+    };
+    // a point on the grid's border (an arrow from it would leave the grid, or run along it)
+    let edge = |p: Vec3| field.x.voxel_at(p).is_none();
+    let e = 1e-3 * step;
+    if [eu * e, -eu * e, ev * e, -ev * e]
+        .iter()
+        .any(|&d| edge(at + d))
+    {
+        return None;
+    }
+    length = length.min(2.0 * reach(1.0).min(reach(-1.0)));
+    (length > 0.0).then_some(Arrow {
+        at,
+        dir,
+        length,
+        speed,
+    })
+}
+
+/// The seeds of the flow lines of a slice across `axis` at `position` of `grid`: `n` x `n` in the
+/// middles of the cells of its box's face.
+pub fn seeds(grid: &VolumeGrid, axis: Axis, position: f32, n: u32) -> Vec<Vec3> {
+    let (lo, hi) = grid.bounds();
+    let [u, v] = axis.in_plane();
+    let mut out = Vec::with_capacity((n * n) as usize);
+    for j in 0..n {
+        for i in 0..n {
+            let mut p = Vec3::ZERO;
+            p[axis.index()] = position;
+            p[u] = lo[u] + (hi[u] - lo[u]) * (i as f32 + 0.5) / n as f32;
+            p[v] = lo[v] + (hi[v] - lo[v]) * (j as f32 + 0.5) / n as f32;
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The bricks of a vector field read so far, by component.
+struct Bricks<'a> {
+    field: &'a VectorSource,
+    grid: VolumeGrid,
+    time: u32,
+    level: u8,
+    read: [HashMap<[u32; 3], Vec<f32>>; 3],
+}
+
+impl Bricks<'_> {
+    /// The vector at `p` (um), trilinear between the voxels' centres of the level; none off the
+    /// grid, beside a voxel without a value, or past the bricks a line may read.
+    async fn at(&mut self, p: Vec3) -> Result<Option<Vec3>, DataError> {
+        let dims = self.grid.level_dims(self.level.into());
+        let size = self.grid.voxel_size_at(self.level.into());
+        let c = (p - self.grid.origin) / size - 0.5;
+        let (lo, hi) = self.grid.bounds();
+        if p.cmplt(lo).any() || p.cmpgt(hi).any() {
+            return Ok(None);
+        }
+        let max = Vec3::from(dims.map(|d| (d - 1) as f32));
+        let c = c.clamp(Vec3::ZERO, max);
+        let base = c.floor().min((max - 1.0).max(Vec3::ZERO));
+        let f = c - base;
+        let base = [base.x as u32, base.y as u32, base.z as u32];
+        let mut out = [0.0f32; 3];
+        for (k, out) in out.iter_mut().enumerate() {
+            let mut sum = 0.0;
+            for corner in 0..8u32 {
+                let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+                let voxel = [0, 1, 2].map(|a| (base[a] + o[a]).min(dims[a] - 1));
+                let Some(v) = self.voxel(k, voxel).await? else {
+                    return Ok(None);
+                };
+                let w = [0, 1, 2]
+                    .map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] })
+                    .iter()
+                    .product::<f32>();
+                sum += w * v;
+            }
+            *out = sum;
+        }
+        let v = Vec3::from(out);
+        Ok(v.is_finite().then_some(v))
+    }
+
+    /// The value of `voxel` of component `k`; none past the bricks a line may read.
+    async fn voxel(&mut self, k: usize, voxel: [u32; 3]) -> Result<Option<f32>, DataError> {
+        let brick = voxel.map(|v| v / CORE);
+        if !self.read[k].contains_key(&brick) {
+            if self.read[k].len() >= FLOW_BRICKS {
+                return Ok(None);
+            }
+            let source = self.field.components()[k];
+            let texels = source
+                .brick_async(BrickKey {
+                    time: self.time,
+                    level: self.level,
+                    brick,
+                })
+                .await?;
+            self.read[k].insert(brick, texels);
+        }
+        let texels = &self.read[k][&brick];
+        let t = [0, 1, 2].map(|a| voxel[a] - brick[a] * CORE + 1);
+        Ok(Some(
+            texels[(t[0] + BRICK * (t[1] + BRICK * t[2])) as usize],
+        ))
+    }
+}
+
+/// The flow lines of `field` at time index `time` from `seeds`, traced through the voxels of
+/// `level` along its direction both ways, `steps` steps of half a voxel in all (second-order
+/// Runge-Kutta), each step a segment valued by the speed at its start; a line stops off the grid,
+/// beside a voxel without a value or where the speed is 0. `in_plane`: on the slice across that
+/// axis, the vectors' components in its plane (a line in the 2D view stays on the slice).
+pub async fn lines_from_slice(
+    field: &VectorSource,
+    time: u32,
+    level: u8,
+    seeds: &[Vec3],
+    steps: u32,
+    in_plane: Option<Axis>,
+) -> Result<Vec<Segment>, DataError> {
+    let grid = field.x.grid();
+    let h = 0.5 * grid.voxel_size_at(level.into());
+    let mut bricks = Bricks {
+        field,
+        grid,
+        time,
+        level,
+        read: Default::default(),
+    };
+    let flat = |v: Vec3| match in_plane {
+        Some(axis) => {
+            let mut v = v;
+            v[axis.index()] = 0.0;
+            v
+        }
+        None => v,
+    };
+    let mut out = Vec::new();
+    for &seed in seeds {
+        for sign in [1.0f32, -1.0] {
+            let mut p = seed;
+            for _ in 0..steps / 2 {
+                let Some(v1) = bricks.at(p).await?.map(flat) else {
+                    break;
+                };
+                let speed = v1.length();
+                if speed.is_nan() || speed <= 0.0 {
+                    break;
+                }
+                let mid = p + v1 / speed * (0.5 * h * sign);
+                let Some(v2) = bricks.at(mid).await?.map(flat) else {
+                    break;
+                };
+                let s2 = v2.length();
+                if s2.is_nan() || s2 <= 0.0 {
+                    break;
+                }
+                let next = p + v2 / s2 * (h * sign);
+                if bricks.at(next).await?.is_none() {
+                    break;
+                }
+                out.push(Segment {
+                    a: p,
+                    b: next,
+                    value: speed,
+                });
+                p = next;
+            }
+        }
+    }
+    Ok(out)
+}

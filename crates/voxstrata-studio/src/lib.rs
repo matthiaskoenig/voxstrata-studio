@@ -8,6 +8,8 @@ mod app;
 pub mod chips;
 pub mod courses;
 mod dataset;
+pub mod flow;
+pub mod flow_ui;
 pub mod iso_jobs;
 mod loader;
 pub mod panel2d;

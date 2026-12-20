@@ -126,6 +126,10 @@ struct Studio {
     lumen_running: std::collections::HashSet<(VolumeId, u32)>,
     /// The panels which drew tubes in the last frame.
     tubes_drawn: usize,
+    /// The flow's planes and lines read for the presenter.
+    flow: crate::flow::FlowHost,
+    /// The segments of lines and the arrows the panels drew in the last frame.
+    flow_drawn: [usize; 2],
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
@@ -241,6 +245,8 @@ impl StudioApp {
             lumen_reads: Default::default(),
             lumen_running: Default::default(),
             tubes_drawn: 0,
+            flow: Default::default(),
+            flow_drawn: [0; 2],
             next_mesh: 1,
             triangle_limit,
             palette: CommandPalette::default(),
@@ -323,13 +329,15 @@ impl StudioApp {
             && !self.s.iso_jobs.busy()
             && !self.s.points.busy()
             && self.s.lumen_reads.in_flight() == 0
+            && !self.s.flow.busy()
     }
 
     /// What keeps the window from settling, for a test that waited too long.
     pub fn unsettled(&self) -> String {
         format!(
             "requests {}, opening {:?}, loader pending {}, renderer settled {} ({}), atlas {}/{}, \
-             playing {}, spinning {}, iso busy {}, points ({}), adapter {}",
+             playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, flow busy {}, \
+             adapter {}",
             self.s.requests,
             self.s.opening,
             self.s.loader.pending(),
@@ -341,6 +349,8 @@ impl StudioApp {
             self.s.views.iter().any(ViewState::spinning),
             self.s.iso_jobs.busy(),
             self.s.points.report(),
+            self.s.lumen_reads.in_flight(),
+            self.s.flow.busy(),
             self.s.adapter,
         )
     }
@@ -437,6 +447,12 @@ impl StudioApp {
         self.s.tubes_drawn
     }
 
+    /// The segments of lines (pressure lines, flow lines) and the arrows the panels drew in the
+    /// last frame.
+    pub fn flow_drawn(&self) -> [usize; 2] {
+        self.s.flow_drawn
+    }
+
     /// The lumen concentrations the tubes of the first panel's variable show.
     pub fn tube_values(&self) -> Option<Vec<f32>> {
         let id = self.s.vars.get(&self.s.doc.panels.first()?.variable)?;
@@ -523,7 +539,7 @@ fn set_shares(tiles: &mut Tiles<Pane>, container: TileId, shares: &[(TileId, f32
     }
 }
 
-fn color(c: [f32; 3]) -> Color32 {
+pub(crate) fn color(c: [f32; 3]) -> Color32 {
     let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     Color32::from_rgb(r, g, b)
 }
@@ -593,6 +609,7 @@ impl Studio {
         self.presenter.look = look;
         self.presenter.set_atlas_slots(self.renderer.atlas_slots());
         self.presenter.set_triangle_limit(self.triangle_limit);
+        self.flow.open(self.dataset.store.clone());
         for (_, id) in std::mem::take(&mut self.vars) {
             self.loader.remove_source(id);
             self.renderer.remove_tubes(id);
@@ -1709,6 +1726,14 @@ impl Studio {
             crate::vessels::panel(ui, &mut self.doc.panels[i].settings);
             ui.add_space(8.0);
         }
+        if i < self.doc.panels.len() {
+            let caps = self.presenter.caps(&self.doc, i);
+            let n = (self.doc.panels.len() > 1).then_some(i + 1);
+            let images = self.presenter.flow_images().clone();
+            if crate::flow_ui::show(ui, &mut self.doc.panels[i].settings, &images, &caps, n) {
+                ui.add_space(8.0);
+            }
+        }
         section(ui, "Display");
         field(ui, "Bounds", |ui| {
             switch(ui, &mut self.bounds_visible, "Show bounds")
@@ -1875,6 +1900,13 @@ impl Studio {
             .any(|l| matches!(l.kind, LayerKind::Tubes(_)))
         {
             self.tubes_drawn += 1;
+        }
+        for layer in &scene.layers {
+            match &layer.kind {
+                LayerKind::Lines(l) => self.flow_drawn[0] += l.segments.len(),
+                LayerKind::Glyphs(g) => self.flow_drawn[1] += g.arrows.len(),
+                _ => {}
+            }
         }
         let id = Presenter::view_id(index);
         if !scene.views.iter().any(|v| v.id == id) {
@@ -2081,17 +2113,24 @@ impl Studio {
             let label = self.label(index);
             let range = self.scale(index).ends();
             let iso_mode = three_d && panel_mode == Mode3d::Iso;
+            let flow = self.presenter.flow_legend(index);
             overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
                 if iso_mode {
                     self.iso_fields(ui, index, oid.with("iso"));
                 }
-                Colorbar {
-                    sample: &sample,
-                    range,
-                    label: &label,
-                    width: 150.0,
-                }
-                .show(ui);
+                // the flow's legend above the field's colour bar
+                ui.vertical(|ui| {
+                    if let Some(legend) = &flow {
+                        crate::flow_ui::legend(ui, legend);
+                    }
+                    Colorbar {
+                        sample: &sample,
+                        range,
+                        label: &label,
+                        width: 150.0,
+                    }
+                    .show(ui);
+                });
             });
         }
         // a scale bar of about a sixth of the view's width
@@ -2248,6 +2287,7 @@ impl eframe::App for StudioApp {
         }
         s.renderer.collect_feedback(&s.gpu, false);
         s.tubes_drawn = 0;
+        s.flow_drawn = [0; 2];
         s.receive(&ctx);
         s.play(&ctx);
         s.shortcuts(&ctx);
@@ -2312,6 +2352,9 @@ impl eframe::App for StudioApp {
         let s = &mut self.s;
         s.update_iso(&ctx);
         s.update_lumen();
+        for failed in s.flow.update(&mut s.presenter) {
+            s.toasts.add(&ctx, ToastKind::Error, failed, 6.0);
+        }
         s.request(&ctx);
         s.toasts.show(&ctx);
 
@@ -2333,6 +2376,8 @@ impl eframe::App for StudioApp {
             || s.playback.playing
             || s.iso_jobs.busy()
             || s.points.busy()
+            || s.lumen_reads.in_flight() > 0
+            || s.flow.busy()
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();

@@ -22,6 +22,12 @@ use crate::{
 };
 use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
+pub use crate::flow::{
+    ARROWS_IN_2D, FlowData, FlowImages, FlowLegend, FlowWant, NO_PRESSURE, NO_VELOCITY, PlaneKey,
+    SPEED_FROM, STILL, SpeedLegend, VectorField,
+};
+use crate::flow::{Flow, Plane};
+
 /// The open sources of a document by variable name.
 pub type Sources = BTreeMap<String, Arc<dyn BrickSource>>;
 
@@ -120,8 +126,12 @@ pub enum Setting {
     Iso,
     /// The volume rendering.
     Volume,
-    /// The perfusion's lines and arrows.
+    /// The flow's lines and arrows.
     Flow,
+    /// The pressure lines.
+    Pressure,
+    /// The flow arrows.
+    Arrows,
     /// The vessel trees.
     Vessels,
     /// The log scale.
@@ -137,8 +147,10 @@ pub struct PanelCaps {
     pub iso: bool,
     /// The volume rendering.
     pub volume: bool,
-    /// The perfusion's overlays.
+    /// The flow's arrows and lines.
     pub flow: bool,
+    /// The pressure lines.
+    pub pressure: bool,
     /// The vessel trees.
     pub vessels: bool,
     /// The values of the panel's variable (for a range entered).
@@ -265,6 +277,8 @@ pub struct Presenter {
     triangle_limit: u32,
     /// The store's vessel trees.
     vessels: Option<VesselTrees>,
+    /// The store's flow and what is made of it.
+    flow: Flow,
     /// What the views draw besides the data.
     pub look: Look,
 }
@@ -284,6 +298,7 @@ impl Presenter {
             iso: HashMap::new(),
             triangle_limit: u32::MAX,
             vessels: None,
+            flow: Flow::default(),
             look: Look::default(),
         }
     }
@@ -305,6 +320,36 @@ impl Presenter {
         self.vessels.as_ref()
     }
 
+    /// The store's flow images (forgetting what was made of the last).
+    pub fn set_flow(&mut self, images: FlowImages) {
+        self.flow.set_images(images);
+    }
+
+    /// The store's flow images.
+    pub fn flow_images(&self) -> &FlowImages {
+        &self.flow.images
+    }
+
+    /// The planes and lines the last frames lacked, each asked for once: the host reads them
+    /// and gives them with [`Presenter::set_flow_data`].
+    pub fn take_flow_wants(&mut self) -> Vec<FlowWant> {
+        self.flow.take_wants()
+    }
+
+    /// What the host found for `want`.
+    pub fn set_flow_data(&mut self, want: &FlowWant, data: FlowData) {
+        self.flow.set_data(want, data);
+    }
+
+    /// The legend of panel `panel`'s flow in the last frame.
+    pub fn flow_legend(&self, panel: usize) -> Option<FlowLegend> {
+        self.flow
+            .legends
+            .get(&panel)
+            .filter(|l| l.pressure.is_some() || l.speed.is_some())
+            .cloned()
+    }
+
     /// What panel `panel` of `doc` can draw.
     pub fn caps(&self, doc: &Document, panel: usize) -> PanelCaps {
         let source = doc
@@ -313,7 +358,23 @@ impl Presenter {
             .and_then(|p| self.sources.get(&p.variable));
         let flat = source.is_none_or(|s| s.grid().dims[2] <= 1);
         let range = source.map_or([0.0, 1.0], |s| s.value_range().map(f64::from));
-        let mut reasons = vec![(Setting::Flow, "This result has no perfusion.")];
+        let images = &self.flow.images;
+        let mut reasons = Vec::new();
+        if images.velocity.is_none() {
+            reasons.push((Setting::Flow, NO_VELOCITY));
+        } else if images.still() {
+            reasons.push((Setting::Flow, STILL));
+        }
+        if images.pressure.is_none() {
+            reasons.push((Setting::Pressure, NO_PRESSURE));
+        }
+        let three_d = doc
+            .panels
+            .get(panel)
+            .is_some_and(|p| p.settings.view == ViewKind::ThreeD);
+        if three_d {
+            reasons.push((Setting::Arrows, ARROWS_IN_2D));
+        }
         if self.vessels.is_none() {
             reasons.push((Setting::Vessels, "This result has no vessel trees."));
         }
@@ -332,7 +393,8 @@ impl Presenter {
             three_d: !flat,
             iso: !flat,
             volume: !flat,
-            flow: false,
+            flow: images.velocity.is_some() && !images.still(),
+            pressure: images.pressure.is_some(),
             vessels: self.vessels.is_some() && !flat,
             range,
             reasons,
@@ -507,6 +569,7 @@ impl Presenter {
         let mut scene = RenderScene::default();
         let mut requests: Vec<Request> = Vec::new();
         let mut notes = Vec::new();
+        self.flow.legends.clear();
         // the atlas is shared by the document's panels, whichever of them this frame presents
         let panels = doc.panels.len().max(views.len()).max(1) as u32;
         let share = (self.slots / panels).max(1);
@@ -722,6 +785,27 @@ impl Presenter {
                         }
                     }
                 }
+                // the flow from the slice's plane: its pressure lines on the cut face
+                if flat.is_none() {
+                    let px =
+                        f64::from(grid.voxel_size) * f64::from(pixels_per_unit(&camera, view.size));
+                    let plane = Plane {
+                        axis: render_axis(axis),
+                        position: position(doc, &grid, axis) as f32,
+                        ideal: level_for(px, grid.levels),
+                        px_per_um: 1.0,
+                        three_d: true,
+                        cut: settings.mode == Mode3d::Cutaway && clip.is_some(),
+                        time,
+                    };
+                    let (flow, said) = self.flow.panel(view.panel, settings, &plane);
+                    notes.extend(said.into_iter().map(say));
+                    layers.extend(flow.into_iter().map(|(offset, kind)| Layer {
+                        id: first_layer + offset,
+                        visible: true,
+                        kind,
+                    }));
+                }
                 if let Some(trees) = &self.vessels
                     && settings.vessel_style != VesselStyle::Off
                 {
@@ -871,6 +955,22 @@ impl Presenter {
                             visible: true,
                             kind: LayerKind::Slice(slice),
                         });
+                        let plane = Plane {
+                            axis: render_axis(axis),
+                            position: at,
+                            ideal,
+                            px_per_um: (1.0 / framing.um_per_point.max(1e-12)) as f32,
+                            three_d: false,
+                            cut: false,
+                            time,
+                        };
+                        let (flow, said) = self.flow.panel(view.panel, settings, &plane);
+                        notes.extend(said.into_iter().map(say));
+                        layers.extend(flow.into_iter().map(|(offset, kind)| Layer {
+                            id: first_layer + offset,
+                            visible: true,
+                            kind,
+                        }));
                     }
                 }
             }

@@ -344,7 +344,11 @@ pub(crate) fn opaque(layer: &Layer) -> Option<Layer> {
             LayerKind::Mesh(m)
         }
         // a slice's and tubes' points are computed on the CPU
-        LayerKind::Slice(_) | LayerKind::Box(_) | LayerKind::Tubes(_) => return None,
+        LayerKind::Slice(_)
+        | LayerKind::Box(_)
+        | LayerKind::Tubes(_)
+        | LayerKind::Glyphs(_)
+        | LayerKind::Lines(_) => return None,
     };
     Some(Layer {
         id: layer.id,

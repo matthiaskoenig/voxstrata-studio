@@ -60,6 +60,101 @@ pub enum LayerKind {
     Mesh(MeshLayer),
     /// Tubes of their radius, or lines (vessel trees).
     Tubes(TubesLayer),
+    /// Arrows of a vector field (flow arrows), coloured by their speed.
+    Glyphs(GlyphLayer),
+    /// Segments of a given width in pixels (pressure lines, flow lines).
+    Lines(LinesLayer),
+}
+
+/// An arrow of a vector field: centred on `at`, along `dir` (of length 1), `length` world units
+/// long, of the speed `speed` (its colour). Its head is two strokes from its tip, back a third of
+/// its length and a fifth aside.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Arrow {
+    /// Its centre.
+    pub at: Vec3,
+    /// Its direction.
+    pub dir: Vec3,
+    /// Its length.
+    pub length: f32,
+    /// The speed it is coloured by.
+    pub speed: f32,
+}
+
+impl Arrow {
+    /// The arrow's strokes on the plane of normal `normal`: its shaft and the two of its head.
+    pub fn strokes(&self, normal: Vec3) -> [[Vec3; 2]; 3] {
+        let half = self.dir * (0.5 * self.length);
+        let (tail, tip) = (self.at - half, self.at + half);
+        let side = normal.cross(self.dir).normalize_or_zero();
+        let back = tip - self.dir * (0.35 * self.length);
+        let aside = side * (0.2 * self.length);
+        [[tail, tip], [tip, back + aside], [tip, back - aside]]
+    }
+}
+
+/// Arrows, drawn as strokes a pixel and a half wide, coloured by their speed on `scale` in
+/// `colormap` from `from` (0 to 1) of the map on (magma from 0.4: no dark arrow on a dark
+/// background), over what is opaque.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphLayer {
+    /// The arrows.
+    pub arrows: std::sync::Arc<[Arrow]>,
+    /// The scale of their speeds.
+    pub scale: Scale,
+    /// The colour map.
+    pub colormap: Colormap,
+    /// Where on the map the scale's low end is (0 to 1).
+    pub from: f32,
+    /// Their opacity, 0 to 1 (0 draws none).
+    pub opacity: f32,
+    /// The normal of the plane they lie on (their heads open in it).
+    pub normal: Vec3,
+}
+
+/// A segment with a value (what colours it by value; never NaN, which would make a scene unequal
+/// to itself and redraw its view each frame).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Segment {
+    /// One end.
+    pub a: Vec3,
+    /// The other.
+    pub b: Vec3,
+    /// Its value (its colour by value).
+    pub value: f32,
+}
+
+/// What colours lines.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineColour {
+    /// One colour (linear RGBA, not premultiplied).
+    Fixed([f32; 4]),
+    /// Their values on `scale` in `colormap` from `from` of the map on.
+    Value {
+        /// The scale of the values.
+        scale: Scale,
+        /// The colour map.
+        colormap: Colormap,
+        /// Where on the map the scale's low end is (0 to 1).
+        from: f32,
+    },
+}
+
+/// Segments `width_px` pixels wide (antialiased), over a halo (a colour, a width in pixels)
+/// beneath them; depth tested against what is opaque, drawn just in front of a surface they lie
+/// on (a slice's plane, a cut face).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinesLayer {
+    /// The segments.
+    pub segments: std::sync::Arc<[Segment]>,
+    /// Their colour.
+    pub colour: LineColour,
+    /// Their width.
+    pub width_px: f32,
+    /// The halo beneath them: its colour (linear RGBA) and width.
+    pub halo: Option<([f32; 4], f32)>,
+    /// Their opacity, 0 to 1.
+    pub opacity: f32,
 }
 
 /// The id of a set of tubes the host added to the renderer.

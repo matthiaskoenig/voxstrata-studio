@@ -11,6 +11,7 @@ mod camera;
 mod colormap_tables;
 mod context;
 mod cutaway;
+mod glyphs;
 mod mesh;
 mod pick;
 mod renderer;
@@ -25,8 +26,9 @@ pub use context::{AdapterClass, Caps, Gpu, GpuError};
 pub use pick::{Hit, PickFuture};
 pub use renderer::{COLOR_FORMAT, RenderedView, Renderer};
 pub use scene::{
-    Axis, BoxLayer, Clip, Colormap, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind,
-    MAX_TREES, MeshId, MeshLayer, Plane, RenderScene, Scale, Side, SliceLayer, TriMesh, Tube,
-    TubeColour, TubeStyle, TubesId, TubesLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode,
+    Arrow, Axis, BoxLayer, Clip, Colormap, CutawayLayer, EDGE_MIN_PX, GlyphLayer, Layer, LayerId,
+    LayerKind, LineColour, LinesLayer, MAX_TREES, MeshId, MeshLayer, Plane, RenderScene, Scale,
+    Segment, Side, SliceLayer, TriMesh, Tube, TubeColour, TubeStyle, TubesId, TubesLayer, View,
+    ViewId, VolumeId, VolumeLayer, VolumeMode,
 };
 pub use slice::plane_bricks;
