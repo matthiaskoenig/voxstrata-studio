@@ -649,6 +649,53 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_with_a_vertex_not_finite_has_an_empty_box_and_no_tiles() {
+        // the last cell's far corner is not a number (or infinite): its box is empty or within
+        // the brick, never wrapped past it, and it holds no sample
+        let (mut vertices, mut cells) = kuhn(2);
+        let n = vertices.len() as u32;
+        for far in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            vertices.truncate(n as usize);
+            cells.truncate(48);
+            vertices.extend([[0.5, 0.5, 0.5], [1.5, 0.5, 0.5], [0.5, 1.5, 0.5], [far; 3]]);
+            cells.push([n, n + 1, n + 2, n + 3]);
+            let grid = VolumeGrid::new([62; 3], 1, 2.0 / 62.0, [0.0; 3].into());
+            let samples = samples(&grid, 0, [0; 3]);
+            let candidates: Vec<u32> = (0..cells.len() as u32).collect();
+            let gpu = pollster::block_on(Gpu::headless()).expect("a GPU");
+            let kernels = Kernels::new(&gpu);
+            let mesh = GpuMesh::new(&gpu, &vertices, &cells).unwrap();
+            let mut work = Work::new(&gpu);
+            let coordinates = work.upload("samples", samples.as_flattened()).unwrap();
+            let listed = work.upload("candidates", &candidates).unwrap();
+            let count = candidates.len() as u32;
+            let read = pollster::block_on(async {
+                let b = kernels
+                    .boxes(&mut work, &mesh, &coordinates, &listed, count)
+                    .await
+                    .unwrap();
+                let bytes = candidates.len();
+                work.read_all(&[(&b.boxes, 0, bytes * 16), (&b.first, 0, bytes * 4 + 4)])
+                    .await
+            });
+            let boxes: Vec<[u32; 4]> = crate::readback::values(&read[0]);
+            let first: Vec<u32> = crate::readback::values(&read[1]);
+            let last = cells.len() - 1;
+            let [start, size] = [boxes[last][1], boxes[last][2]].map(|b| b.to_le_bytes());
+            for a in 0..3 {
+                assert!(
+                    u32::from(start[a]) + u32::from(size[a]) <= 64,
+                    "{far}: axis {a} from {} for {}",
+                    start[a],
+                    size[a]
+                );
+            }
+            assert_eq!(size[3], 0, "{far}: the sizes stay in their bytes");
+            assert_eq!(first[last + 1], first[last], "{far}: no tiles");
+        }
+    }
+
+    #[test]
     fn the_gpu_tests_at_most_a_tile_of_points_per_invocation() {
         // a cell over the whole brick, and small ones
         let (mut vertices, mut cells) = kuhn(2);

@@ -148,7 +148,9 @@ fn measure(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
     let lo = min(min(v[0], v[1]), min(v[2], v[3]));
     let hi = max(max(v[0], v[1]), max(v[2], v[3]));
     let start = vec3<u32>(first_at(0u, lo.x), first_at(1u, lo.y), first_at(2u, lo.z));
-    let size = vec3<u32>(first_past(0u, hi.x), first_past(1u, hi.y), first_past(2u, hi.z)) - start;
+    // a coordinate which is not a number puts the box's end before its start: an empty box
+    let past = max(vec3<u32>(first_past(0u, hi.x), first_past(1u, hi.y), first_past(2u, hi.z)), start);
+    let size = past - start;
     boxes[i] = vec4<u32>(c, start.x | (start.y << 8u) | (start.z << 16u), size.x | (size.y << 8u) | (size.z << 16u), 0u);
     // a cell without volume holds no point
     let tiles = (size.x * size.y * size.z + TILE - 1u) / TILE;
