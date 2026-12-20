@@ -25,6 +25,10 @@ const SHORTEST_FRAME_MS: f64 = 2.0;
 /// The least frames timed while the view turns 1.5 s: 15 fps (60 fps gives 90).
 const TURN_FRAMES: usize = 22;
 
+/// egui's double-click delay, ms (`max_double_click_delay`): a click is taken as one only after
+/// it.
+const DOUBLE_CLICK_MS: u64 = 300;
+
 /// How long the page's thread is blocked, ms.
 const BLOCK_MS: f64 = 200.0;
 
@@ -745,7 +749,8 @@ fn mesh_volume_orbit(m: &mut Measured) -> Result<(), String> {
 }
 
 /// A drag by the primary button from (x, y), `dx` to the right, as a user's hand gives it: a
-/// press, moves a frame apart, a release; each sent where the browser's hit-testing sends it.
+/// press, moves a frame apart, a release (a click where `dx` is 0); each sent where the
+/// browser's hit-testing sends it.
 fn drag_js(x: f64, y: f64, dx: f64) -> String {
     format!(
         "async () => {{
@@ -773,29 +778,46 @@ fn drag_js(x: f64, y: f64, dx: f64) -> String {
     )
 }
 
+/// The window's stats once a gesture's click would have come of it: past the double-click
+/// delay (a click waits that long for a second one), then the pick and its pin, until the window
+/// rests (which waits for the points too).
+fn after_gesture(js: &str) -> Result<Value, String> {
+    eval(js)?;
+    std::thread::sleep(Duration::from_millis(DOUBLE_CLICK_MS + 200));
+    wait_for("the view rests", Duration::from_secs(60), settled)
+}
+
 /// a_drag_orbits_the_view: a drag over the 3D panel of the vessel store (after
-/// [`mesh_volume_orbit`]) turns its camera, and is not taken for a click (no point is pinned).
+/// [`mesh_volume_orbit`]) turns its camera, and is not taken for a click (no point is pinned);
+/// a click on the same spot is (a point is pinned): the check tells the two apart.
 fn drag_orbits(out: &Path) -> Result<(), String> {
     let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
     let panel = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
     let (x, y) = centre(panel);
     let yaw = |s: &Value| s["cameras"][0]["yaw"].as_f64();
+    let pins = |s: &Value| s["pins"].as_array().map_or(0, Vec::len);
     let before = yaw(&s).ok_or_else(|| format!("no camera: {s}"))?;
-    let pins = s["pins"].as_array().map_or(0, Vec::len);
-    eval(&drag_js(x, y, 0.25 * (panel[2] - panel[0])))?;
-    let after = stats()?;
+    let pinned = pins(&s);
+    let after = after_gesture(&drag_js(x, y, 0.25 * (panel[2] - panel[0])))?;
     let _ = axi(&["screenshot", &out.join("e2e-dragged.png").to_string_lossy()]);
-    let turned = yaw(&after).map(|a| (a - before).abs());
-    let pinned = after["pins"].as_array().map_or(0, Vec::len);
-    if !turned.is_some_and(|d| d > 5.0) {
+    if !yaw(&after).is_some_and(|a| (a - before).abs() > 5.0) {
         return Err(format!(
             "the drag did not turn the camera: yaw {before} then {:?}",
             yaw(&after)
         ));
     }
-    if pinned != pins {
+    if pins(&after) != pinned {
         return Err(format!(
-            "the drag was taken for a click: {pins} points, then {pinned}"
+            "the drag was taken for a click: {pinned} points, then {}",
+            pins(&after)
+        ));
+    }
+    // the control: a click (pressed and released on the spot) pins a point there
+    let clicked = after_gesture(&drag_js(x, y, 0.0))?;
+    if pins(&clicked) != pinned + 1 {
+        return Err(format!(
+            "a click on the same spot should pin a point: {pinned} points, then {}",
+            pins(&clicked)
         ));
     }
     Ok(())
