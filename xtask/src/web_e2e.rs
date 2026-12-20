@@ -22,6 +22,9 @@ const MAX_GAP_MS: f64 = 50.0;
 /// The shortest time between two frames a display shows, ms (a refresh of 500 Hz).
 const SHORTEST_FRAME_MS: f64 = 2.0;
 
+/// The least frames timed while the view turns 1.5 s: 15 fps (60 fps gives 90).
+const TURN_FRAMES: usize = 22;
+
 /// How long the page's thread is blocked, ms.
 const BLOCK_MS: f64 = 200.0;
 
@@ -660,14 +663,31 @@ fn mesh_volume_restart(out: &Path) -> Result<(), String> {
     if s["failed"] != 0 || s["atlas"][0].as_u64().unwrap_or(0) == 0 {
         return Err(format!("{s}"));
     }
-    // the Frame time pane shows frames only: no frame of the worker's comes sooner than a
-    // display's refresh after the one before (a frame after a rest has no time of its own)
-    let frames: Vec<f64> = s["frame_ms"]
-        .as_array()
+    // the Frame time pane shows frames only: turned briefly after the restart, the view's
+    // frames are timed, none sooner than a display's refresh after the one before (a frame after
+    // a rest has no time of its own)
+    let at = |s: &Value| -> Vec<(f64, f64)> {
+        s["frame_ms"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| Some((f[0].as_f64()?, f[1].as_f64()?)))
+            .collect()
+    };
+    let before = at(&s).last().map_or(f64::NEG_INFINITY, |f| f.0);
+    eval("() => { window.studio.turn_views(1.5); return 1 }")?;
+    std::thread::sleep(Duration::from_millis(2000));
+    let frames: Vec<f64> = at(&stats()?)
         .into_iter()
-        .flatten()
-        .filter_map(|f| f[1].as_f64())
+        .filter(|f| f.0 > before)
+        .map(|f| f.1)
         .collect();
+    if frames.len() < TURN_FRAMES {
+        return Err(format!(
+            "{} frames timed while the view turned 1.5 s, not {TURN_FRAMES} or more: {frames:?}",
+            frames.len()
+        ));
+    }
     let short: Vec<f64> = frames
         .iter()
         .copied()
