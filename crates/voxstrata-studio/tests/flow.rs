@@ -37,7 +37,7 @@ fn harness_of(path: &std::path::Path) -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
             StudioApp::new(cc, dataset).expect("the window")
@@ -86,7 +86,8 @@ fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
     let mut results = SnapshotResults::new();
     // the arrows' and lines' antialiased edges differ by a level or two between software
     // rasterizers (llvmpipe of another LLVM): a threshold of 2 rather than 0.6
-    results.add(h.try_snapshot_options(
+    results.add(common::try_snapshot_options(
+        &mut h,
         "studio_flow",
         &egui_kittest::SnapshotOptions::new().threshold(2.0),
     ));
@@ -120,7 +121,7 @@ fn the_flow_legend_keeps_clear_of_the_slice_and_its_arrows() {
         let mut h = Harness::builder()
             .with_size([width, 800.0])
             .with_max_steps(64)
-            .wgpu()
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
             .build_eframe(move |cc| {
                 let dataset = Dataset::open(&p, Some("glucose")).expect("the store opens");
                 StudioApp::new(cc, dataset).expect("the window")

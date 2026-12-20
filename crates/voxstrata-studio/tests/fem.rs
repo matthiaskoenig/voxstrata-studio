@@ -56,7 +56,7 @@ fn window(dataset: Dataset) -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"))
 }
 
@@ -64,7 +64,7 @@ fn remote(dataset: Dataset, link: InProcess) -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             StudioApp::with_link(cc, dataset, std::rc::Rc::new(link)).expect("the window")
         })
@@ -597,7 +597,7 @@ fn a_mesh_is_exported_off_the_window_thread_from_the_pieces_it_made() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             StudioApp::new(cc, dataset)
                 .expect("the window")

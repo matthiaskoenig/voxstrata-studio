@@ -344,7 +344,7 @@ fn window(dataset: Dataset) -> Harness<'static, StudioApp> {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"));
     h.state_mut().set_all_3d();
     h

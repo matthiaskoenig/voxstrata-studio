@@ -85,7 +85,7 @@ fn harness_of(path: &std::path::Path, size: [f32; 2]) -> Harness<'static, Studio
     Harness::builder()
         .with_size(size)
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
             StudioApp::new(cc, dataset).expect("the window")
@@ -285,7 +285,7 @@ fn eight_panels_share_the_atlas_without_thrashing() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             let dataset = Dataset::open(&path2, Some("glucose")).expect("the store opens");
             StudioApp::new(cc, dataset)
@@ -323,7 +323,7 @@ fn snapshot(path: &std::path::Path, size: [f32; 2], dark: bool, name: &str) -> S
     h.state_mut().clear_frame_times();
     h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot(name));
+    results.add(common::try_snapshot(&mut h, name));
     results
 }
 
@@ -450,7 +450,7 @@ fn the_report_places_each_panels_2d_3d_toggle() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
             StudioApp::new(cc, dataset).expect("the window")

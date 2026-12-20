@@ -31,6 +31,8 @@ pub mod server_view;
 pub mod settings_popover;
 pub mod slice_bar;
 pub mod stage;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod test_adapter;
 pub mod ticker;
 pub mod token;
 pub mod totals;

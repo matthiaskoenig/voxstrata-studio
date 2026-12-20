@@ -69,7 +69,7 @@ fn harness_of(path: &std::path::Path) -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             let dataset = Dataset::open(&path, None).expect("the store opens");
             StudioApp::new(cc, dataset).expect("the window")
@@ -108,7 +108,7 @@ fn the_trees_are_shown_hidden_and_drawn_as_the_panel_says() {
     h.state_mut().clear_frame_times();
     h.step();
     let mut results = egui_kittest::SnapshotResults::new();
-    results.add(h.try_snapshot("studio_vessels"));
+    results.add(common::try_snapshot(&mut h, "studio_vessels"));
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
         let _ = results.into_inner();
     } else {

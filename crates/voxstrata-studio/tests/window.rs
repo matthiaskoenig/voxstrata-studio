@@ -16,7 +16,7 @@ fn harness() -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(128, 2, 6)).expect("the window"))
 }
 
@@ -36,7 +36,7 @@ fn the_main_window() {
     h.state_mut().clear_frame_times();
     h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_main_window"));
+    results.add(common::try_snapshot(&mut h, "studio_main_window"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -68,7 +68,7 @@ fn the_3d_panel_opens_on_the_cutaway_with_its_clip() {
     h.state_mut().clear_frame_times();
     h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_cutaway"));
+    results.add(common::try_snapshot(&mut h, "studio_cutaway"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -91,7 +91,7 @@ fn the_iso_mode_draws_three_levels_inside_the_see_through_boundary() {
     h.state_mut().clear_frame_times();
     h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_iso"));
+    results.add(common::try_snapshot(&mut h, "studio_iso"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -143,7 +143,7 @@ fn a_result_store() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             StudioApp::open(cc, std::path::Path::new(&store), field.as_deref()).expect("the store")
         });
@@ -182,7 +182,7 @@ fn a_click_on_another_field_shows_it_with_its_own_units() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, two_fields("a")).expect("the window"));
     settle(&mut h);
     // the units tag only the field they belong to
@@ -245,7 +245,7 @@ fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
     // failed bricks wait 5 s before they are asked for again: the window comes to rest
     settle(&mut h);
@@ -433,7 +433,7 @@ fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
     h.state_mut().clear_frame_times();
     h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_pinned"));
+    results.add(common::try_snapshot(&mut h, "studio_pinned"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -442,7 +442,7 @@ fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
 fn the_benchmark_turns_the_3d_views_while_playing_and_says_how_fast() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| {
             StudioApp::new(cc, Dataset::synthetic(64, 2, 6))
                 .expect("the window")
@@ -475,7 +475,7 @@ fn a_store_of_more_levels_than_studio_draws_says_so_in_its_panels() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(64, 17, 1)).expect("the window"));
     h.state_mut().set_all_3d();
     settle(&mut h);

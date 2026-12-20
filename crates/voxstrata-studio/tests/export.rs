@@ -25,7 +25,7 @@ fn render_writes_the_picture_studio_shows() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             StudioApp::new(cc, Dataset::open(&path, Some("glucose")).unwrap()).unwrap()
         });
@@ -58,7 +58,7 @@ fn the_export_command_saves_the_picture_and_says_where() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             StudioApp::new(cc, Dataset::open(&path, Some("glucose")).unwrap())
                 .unwrap()

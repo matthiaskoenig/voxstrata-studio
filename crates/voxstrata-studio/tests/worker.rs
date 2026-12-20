@@ -14,7 +14,7 @@ fn local() -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(64, 2, 4)).expect("the window"))
 }
 
@@ -22,7 +22,7 @@ fn remote(link: InProcess) -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             StudioApp::with_link(cc, Dataset::synthetic(64, 2, 4), std::rc::Rc::new(link))
                 .expect("the window")
@@ -183,6 +183,31 @@ fn a_lost_device_in_the_worker_comes_back_with_the_same_picture() {
     let after = host.borrow_mut().capture(0).expect("the worker's picture");
     assert_eq!(before.dimensions(), after.dimensions());
     assert!(before == after, "the same picture comes back");
+}
+
+#[test]
+fn the_window_and_its_worker_draw_on_the_adapter_the_tests_run_on() {
+    // `WGPU_ADAPTER_NAME` names the adapter of a run of the tests, as for the renderer's own:
+    // the window draws on it and the worker beside it too. (On two adapters their pictures
+    // would differ; on another than the one named, that one would not be tested at all.)
+    let mut h = remote(InProcess::new());
+    settle(&mut h);
+    let report = h.state().report();
+    let window = report["adapter"].as_str().expect("the window's adapter");
+    let worker = report["worker_adapter"]
+        .as_str()
+        .expect("the worker's adapter");
+    assert_eq!(window, worker, "the window's adapter and its worker's");
+    if let Ok(name) = std::env::var("WGPU_ADAPTER_NAME") {
+        let named = pollster::block_on(voxstrata_render::Gpu::headless())
+            .expect("the adapter named")
+            .caps
+            .adapter_name;
+        assert!(
+            window.contains(&named),
+            "WGPU_ADAPTER_NAME={name:?} names {named}, and the window draws on {window}"
+        );
+    }
 }
 
 #[test]

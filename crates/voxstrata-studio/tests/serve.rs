@@ -40,7 +40,7 @@ fn harness_sized(path: &Path, every: Duration, size: [f32; 2]) -> Harness<'stati
     Harness::builder()
         .with_size(size)
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
             StudioApp::new(cc, dataset)
@@ -54,7 +54,7 @@ fn server_harness(base: &Url) -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| StudioApp::server(cc, base, None).expect("the window"))
 }
 
@@ -108,7 +108,7 @@ fn snapshot(h: &mut Harness<'static, StudioApp>, results: &mut SnapshotResults, 
         h.state_mut().clear_frame_times();
     }
     h.step();
-    results.add(h.try_snapshot(name));
+    results.add(common::try_snapshot(h, name));
 }
 
 /// A fake server on `port` (its pictures show the address), else on any (pictures not compared).

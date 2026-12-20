@@ -62,6 +62,7 @@ fn the_plot_labels_its_axis_in_round_steps_at_any_height() {
         let samples = samples.clone();
         let mut h = Harness::builder()
             .with_size([260.0, height])
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
             .build_ui_state(
                 move |ui, drawn: &mut Drawn| *drawn = show(ui, &samples, 300),
                 Drawn::default(),
@@ -85,7 +86,7 @@ fn the_plot_labels_its_axis_in_round_steps_at_any_height() {
     let mut h = Harness::builder()
         .with_size([1280.0, 1440.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(32, 1, 2)).expect("the window"));
     settle(&mut h);
     h.state_mut().clear_frame_times();
@@ -110,7 +111,7 @@ fn the_header_never_runs_past_the_pane() {
         let mut h = Harness::builder()
             .with_size([width, 800.0])
             .with_max_steps(64)
-            .wgpu()
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
             .build_eframe(move |cc| {
                 StudioApp::new(cc, Dataset::open(&p, Some("glucose")).expect("the store"))
                     .expect("the window")
@@ -152,7 +153,7 @@ fn the_plot_draws_its_axis_above_the_frames_shown() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(32, 1, 2)).expect("the window"));
     settle(&mut h);
     h.state_mut().clear_frame_times();

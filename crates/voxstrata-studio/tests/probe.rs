@@ -379,27 +379,38 @@ fn a_pins_course_loads_progressively_and_names_its_level() {
 
 #[test]
 fn a_pin_off_the_slice_is_drawn_hollow() {
-    let mut harness = Harness::builder().with_size([120.0, 40.0]).build_ui(|ui| {
-        voxstrata_ui::install(ui.ctx(), voxstrata_ui::ThemeKind::GraphiteDark);
-        let painter = ui.painter();
-        painter.rect_filled(ui.max_rect(), 0.0, egui::Color32::from_gray(20));
-        voxstrata_studio::pins::marker(
-            painter,
-            egui::pos2(30.0, 20.0),
-            1,
-            Pins::colour(1, true),
-            false,
-        );
-        voxstrata_studio::pins::marker(
-            painter,
-            egui::pos2(80.0, 20.0),
-            2,
-            Pins::colour(2, true),
-            true,
-        );
-    });
+    let mut harness = Harness::builder()
+        .with_size([120.0, 40.0])
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_ui(|ui| {
+            voxstrata_ui::install(ui.ctx(), voxstrata_ui::ThemeKind::GraphiteDark);
+            let painter = ui.painter();
+            painter.rect_filled(ui.max_rect(), 0.0, egui::Color32::from_gray(20));
+            voxstrata_studio::pins::marker(
+                painter,
+                egui::pos2(30.0, 20.0),
+                1,
+                Pins::colour(1, true),
+                false,
+            );
+            voxstrata_studio::pins::marker(
+                painter,
+                egui::pos2(80.0, 20.0),
+                2,
+                Pins::colour(2, true),
+                true,
+            );
+        });
     harness.run();
-    harness.snapshot("pin_markers");
+    // compared where the snapshot was made, on a software rasterizer; drawn on any adapter
+    match voxstrata_studio::test_adapter::hardware() {
+        None => harness.snapshot("pin_markers"),
+        Some(adapter) => {
+            harness
+                .render()
+                .unwrap_or_else(|e| panic!("the markers drawn on {adapter}: {e}"));
+        }
+    }
 }
 
 #[test]
@@ -409,13 +420,16 @@ fn the_legend_by_keyboard() {
     for x in [10.0, 20.0, 30.0] {
         pins.add([x, 1.0, 1.0]).unwrap();
     }
-    let mut harness = Harness::builder().with_size([320.0, 160.0]).build_ui_state(
-        |ui, pins: &mut Pins| {
-            voxstrata_ui::install(ui.ctx(), voxstrata_ui::ThemeKind::GraphiteDark);
-            voxstrata_studio::pins::legend(ui, pins);
-        },
-        pins,
-    );
+    let mut harness = Harness::builder()
+        .with_size([320.0, 160.0])
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_ui_state(
+            |ui, pins: &mut Pins| {
+                voxstrata_ui::install(ui.ctx(), voxstrata_ui::ThemeKind::GraphiteDark);
+                voxstrata_studio::pins::legend(ui, pins);
+            },
+            pins,
+        );
     harness.run();
     // Tab reaches each entry in turn
     harness.key_press(Key::Tab);

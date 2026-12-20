@@ -181,7 +181,7 @@ fn a_failing_brick_is_retried_and_never_blocks_a_frame() {
     let mut h = Harness::builder()
         .with_size([1024.0, 700.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
     let start = std::time::Instant::now();
     let mut slowest = Duration::ZERO;
@@ -322,7 +322,7 @@ fn playback_runs_through_times_without_level_0() {
     let mut h = Harness::builder()
         .with_size([1024.0, 700.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(60) && !h.state().settled() {

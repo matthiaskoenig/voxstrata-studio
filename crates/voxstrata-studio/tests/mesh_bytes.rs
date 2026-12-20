@@ -123,7 +123,7 @@ fn a_time_step_sends_the_worker_names_and_brings_back_the_values_drawn() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"));
     settle(&mut h);
     // the geometries made at the opening: the cut's positions

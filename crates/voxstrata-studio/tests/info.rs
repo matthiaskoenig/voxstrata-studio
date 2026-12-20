@@ -88,7 +88,7 @@ fn harness_of(path: &Path) -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             let dataset = Dataset::open(&path, Some("glucose")).expect("the store opens");
             StudioApp::new(cc, dataset).expect("the window")
@@ -105,7 +105,7 @@ fn snapshot(h: &mut Harness<'static, StudioApp>, results: &mut SnapshotResults, 
     settle(h);
     h.state_mut().clear_frame_times();
     h.step();
-    results.add(h.try_snapshot(name));
+    results.add(common::try_snapshot(h, name));
 }
 
 /// The pictures compared (not on a machine which renders them otherwise).

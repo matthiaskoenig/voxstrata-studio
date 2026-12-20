@@ -617,9 +617,10 @@ pub struct InProcess {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl InProcess {
-    /// A host on a device of its own, of the adapter the window's tests draw on.
+    /// A host on a device of its own, of the adapter the window's tests draw on
+    /// ([`crate::test_adapter`]).
     pub fn new() -> InProcess {
-        InProcess::on(worker_gpu())
+        InProcess::on(crate::test_adapter::gpu())
     }
 
     /// A host on `gpu` (of tighter limits than its device's, for a test of a refusal).
@@ -633,44 +634,13 @@ impl InProcess {
 
     /// The device the tests' workers draw on.
     pub fn gpu() -> Gpu {
-        worker_gpu()
+        crate::test_adapter::gpu()
     }
 
     /// The host, to look at.
     pub fn host(&self) -> std::rc::Rc<std::cell::RefCell<Host>> {
         self.host.clone()
     }
-}
-
-/// A device for [`InProcess`]: of the adapter egui_kittest's windows draw on (a software
-/// rasterizer first, then a discrete GPU), so that the worker's pictures and the window's compare
-/// pixel for pixel. Not of the one `WGPU_ADAPTER_NAME` names: the windows do not read it, and a
-/// worker on another device than its window's (an empty name picks the first adapter, the
-/// Intel one here) drew its colours a step apart from the window's.
-#[cfg(not(target_arch = "wasm32"))]
-fn worker_gpu() -> Gpu {
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
-    adapters.retain(|a| a.get_info().backend != wgpu::Backend::BrowserWebGpu);
-    adapters.sort_by_key(|a| {
-        let info = a.get_info();
-        let backend = match info.backend {
-            wgpu::Backend::Metal => 0,
-            wgpu::Backend::Vulkan => 1,
-            wgpu::Backend::Dx12 => 2,
-            wgpu::Backend::Gl => 4,
-            _ => 7,
-        };
-        let kind = match info.device_type {
-            wgpu::DeviceType::Cpu => 0,
-            wgpu::DeviceType::DiscreteGpu => 1,
-            _ => 2,
-        };
-        (kind, backend)
-    });
-    let adapter = adapters.first().expect("an adapter for the worker");
-    pollster::block_on(Gpu::open(adapter)).expect("a device for the worker")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -691,7 +661,7 @@ impl crate::stage::Link for InProcess {
     fn receive(&self) -> Vec<FromWorker> {
         // a lost device: the worker comes back on a new one of its own
         if self.host.borrow().device_lost() {
-            self.host.borrow_mut().recover(worker_gpu());
+            self.host.borrow_mut().recover(crate::test_adapter::gpu());
         }
         let now = self.start.elapsed().as_secs_f64() * 1000.0;
         let out = self.host.borrow_mut().frame(now, &mut |_, _, _, _| {});

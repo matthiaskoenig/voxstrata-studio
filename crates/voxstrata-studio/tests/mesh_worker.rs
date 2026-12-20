@@ -80,7 +80,7 @@ fn a_mesh_held_by_its_worker_is_drawn_with_no_work_on_the_window_thread() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"));
     settle(&mut h);
     // the cut at mid height, coloured by the ramp: many colours across the panel

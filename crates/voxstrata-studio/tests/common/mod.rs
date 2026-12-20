@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui_kittest::Harness;
+use egui_kittest::{Harness, SnapshotOptions, SnapshotResult};
 use voxstrata_studio::StudioApp;
 
 /// Step until every brick the views asked for arrived and was drawn and the interface rests
@@ -34,6 +34,48 @@ pub fn settle(h: &mut Harness<'static, StudioApp>) {
         start.elapsed(),
         h.state().unsettled()
     );
+}
+
+/// The picture `h` draws compared with its snapshot `name`, as `Harness::try_snapshot` does,
+/// where the tests draw on a software rasterizer: the snapshots were made on one (lavapipe). On
+/// a GPU (`WGPU_ADAPTER_NAME`, see `voxstrata_studio::test_adapter`) the picture is drawn, which
+/// has to succeed, and not compared: its pixels differ a little by the adapter.
+#[allow(dead_code, reason = "not every test asks")]
+pub fn try_snapshot<S>(h: &mut Harness<'_, S>, name: &str) -> SnapshotResult {
+    match drawn_uncompared(h, name) {
+        true => Ok(()),
+        false => h.try_snapshot(name),
+    }
+}
+
+/// [`try_snapshot`] within `options`, as `Harness::try_snapshot_options` does.
+#[allow(dead_code, reason = "not every test asks")]
+pub fn try_snapshot_options<S>(
+    h: &mut Harness<'_, S>,
+    name: &str,
+    options: &SnapshotOptions,
+) -> SnapshotResult {
+    match drawn_uncompared(h, name) {
+        true => Ok(()),
+        false => h.try_snapshot_options(name, options),
+    }
+}
+
+/// Whether the tests draw on a GPU: then the picture of `h` is drawn here, and `name` is said
+/// not to be compared.
+fn drawn_uncompared<S>(h: &mut Harness<'_, S>, name: &str) -> bool {
+    let Some(adapter) = voxstrata_studio::test_adapter::hardware() else {
+        return false;
+    };
+    let picture = h
+        .render()
+        .unwrap_or_else(|e| panic!("the picture of {name} on {adapter}: {e}"));
+    assert!(
+        picture.width() > 0 && picture.height() > 0,
+        "the picture of {name} on {adapter} is empty"
+    );
+    eprintln!("snapshot {name}: not compared on {adapter} (snapshots are made on lavapipe)");
+    true
 }
 
 /// Assert the parts of panel `index` of `h` keep apart: its overlays and scale bar meet

@@ -4,7 +4,7 @@ use super::StudioApp;
 
 impl StudioApp {
     /// What the window shows, for a page's tests (`window.studio.stats()`): whether it rests,
-    /// where its panels are drawn, the time shown, the bricks read, the probe's reading and the
+    /// where its panels are drawn and on which adapters, the time shown, the bricks read, the probe's reading and the
     /// pinned points with their time courses.
     pub fn report(&self) -> serde_json::Value {
         let Some(s) = self.studio.as_ref() else {
@@ -73,6 +73,8 @@ impl StudioApp {
             "store": s.dataset.name,
             "settled": self.settled(),
             "worker": s.stage.is_remote(),
+            "adapter": s.adapter,
+            "worker_adapter": s.stage.worker_adapter(),
             "render_note": s.render_note,
             "time": s.time,
             "playing": s.playback.playing,
