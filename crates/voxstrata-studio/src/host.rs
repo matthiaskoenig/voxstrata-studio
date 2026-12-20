@@ -646,14 +646,13 @@ impl InProcess {
     }
 }
 
-/// A device for [`InProcess`]: of the adapter `WGPU_ADAPTER_NAME` names, else of the one
-/// egui_kittest's windows draw on (a software rasterizer first, then a discrete GPU), so that
-/// the worker's pictures and the window's compare pixel for pixel.
+/// A device for [`InProcess`]: of the adapter egui_kittest's windows draw on (a software
+/// rasterizer first, then a discrete GPU), so that the worker's pictures and the window's compare
+/// pixel for pixel. Not of the one `WGPU_ADAPTER_NAME` names: the windows do not read it, and a
+/// worker on another device than its window's (an empty name picks the first adapter, the
+/// Intel one here) drew its colours a step apart from the window's.
 #[cfg(not(target_arch = "wasm32"))]
 fn worker_gpu() -> Gpu {
-    if std::env::var_os("WGPU_ADAPTER_NAME").is_some() {
-        return pollster::block_on(Gpu::headless()).expect("a device for the worker");
-    }
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
