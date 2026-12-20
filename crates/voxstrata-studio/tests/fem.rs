@@ -732,7 +732,9 @@ fn a_document_in_the_volume_mode_opens_a_mesh_in_the_volume_mode() {
         "a mode the store has"
     );
     // egui says a chosen tab is toggled (in the slice bar and the panel's settings alike)
-    for tab in h.query_all_by_role_and_label(Role::Tab, "Volume") {
+    let tabs: Vec<_> = h.query_all_by_role_and_label(Role::Tab, "Volume").collect();
+    assert!(!tabs.is_empty(), "the Volume tabs are shown");
+    for tab in tabs {
         let toggled = tab.accesskit_node().toggled();
         assert_eq!(toggled, Some(egui::accesskit::Toggled::True));
     }

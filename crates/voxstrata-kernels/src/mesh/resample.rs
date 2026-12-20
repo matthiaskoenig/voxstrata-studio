@@ -650,8 +650,9 @@ mod tests {
 
     #[test]
     fn a_cell_with_a_vertex_not_finite_has_an_empty_box_and_no_tiles() {
-        // the last cell's far corner is not a number (or infinite): its box is empty or within
-        // the brick, never wrapped past it, and it holds no sample
+        // the last cell's far corner is not a number (or infinite): its box is empty (whatever
+        // a device's min and max make of a NaN), never wrapped past the brick, and it holds no
+        // sample
         let (mut vertices, mut cells) = kuhn(2);
         let n = vertices.len() as u32;
         for far in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -690,7 +691,7 @@ mod tests {
                     size[a]
                 );
             }
-            assert_eq!(size[3], 0, "{far}: the sizes stay in their bytes");
+            assert_eq!(size, [0; 4], "{far}: an empty box");
             assert_eq!(first[last + 1], first[last], "{far}: no tiles");
         }
     }

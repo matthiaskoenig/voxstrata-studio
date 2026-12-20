@@ -128,6 +128,13 @@ fn first_past(a: u32, x: f32) -> u32 {
     return lo;
 }
 
+// Whether every coordinate of `p` is finite, told by its bits (a compiler may assume a float
+// is finite, and fold a test of its value away).
+fn finite(p: vec3<f32>) -> bool {
+    let exponent = vec3<u32>(0x7f800000u);
+    return all((bitcast<vec3<u32>>(p) & exponent) != exponent);
+}
+
 fn corners(cell: vec4<u32>) -> array<vec3<f32>, 4> {
     return array<vec3<f32>, 4>(vertex(cell.x), vertex(cell.y), vertex(cell.z), vertex(cell.w));
 }
@@ -147,10 +154,12 @@ fn measure(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
     let v = corners(cells[c]);
     let lo = min(min(v[0], v[1]), min(v[2], v[3]));
     let hi = max(max(v[0], v[1]), max(v[2], v[3]));
-    let start = vec3<u32>(first_at(0u, lo.x), first_at(1u, lo.y), first_at(2u, lo.z));
-    // a coordinate which is not a number puts the box's end before its start: an empty box
+    // a cell with a coordinate not finite has an empty box, whatever min and max make of it
+    let whole = finite(v[0]) && finite(v[1]) && finite(v[2]) && finite(v[3]);
+    let start = select(vec3<u32>(0u), vec3<u32>(first_at(0u, lo.x), first_at(1u, lo.y), first_at(2u, lo.z)), whole);
+    // never an end before the start (the size would wrap)
     let past = max(vec3<u32>(first_past(0u, hi.x), first_past(1u, hi.y), first_past(2u, hi.z)), start);
-    let size = past - start;
+    let size = select(vec3<u32>(0u), past - start, whole);
     boxes[i] = vec4<u32>(c, start.x | (start.y << 8u) | (start.z << 16u), size.x | (size.y << 8u) | (size.z << 16u), 0u);
     // a cell without volume holds no point
     let tiles = (size.x * size.y * size.z + TILE - 1u) / TILE;
