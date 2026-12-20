@@ -36,6 +36,8 @@ struct Uniforms {
     // x: opacity (1 opaque), y: 1 draws the cut face, z: 1 the far side's faces, 0 the near;
     // w: the finest level held at the time shown
     face: vec4<f32>,
+    // a range of no width (x 1): lo's texel (y) and a half float's step there (z)
+    flat: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
 };
@@ -93,7 +95,24 @@ fn place(v: f32) -> f32 {
         }
         return log(v / u.look.x) / log(u.look.y / u.look.x);
     }
-    return (v - u.look.x) / max(u.look.y - u.look.x, 1e-30);
+    if u.look.y == u.look.x {
+        return select(select(0.5, 0.0, v < u.look.x), 1.0, v > u.look.x);
+    }
+    return (v - u.look.x) / (u.look.y - u.look.x);
+}
+
+// The place of a stored texel: on a range of no width, 0, 0.5 or 1 where it lies below lo's
+// texel, at it (within a half float's step) or above it, as `Scale::map` puts a value below,
+// at or above lo; else the place of its value.
+fn place_stored(stored: f32) -> f32 {
+    if u.flat.x > 0.5 {
+        let d = stored - u.flat.y;
+        if abs(d) <= u.flat.z {
+            return 0.5;
+        }
+        return select(0.0, 1.0, d > 0.0);
+    }
+    return place(stored * u.scale.z + u.scale.y);
 }
 
 fn colour(t: f32) -> vec3<f32> {
@@ -333,12 +352,12 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         if !hit {
             discard;
         }
-        let rgb = colour(place(stored * u.scale.z + u.scale.y));
+        let rgb = colour(place_stored(stored));
         out.colour = vec4<f32>(lit(rgb, hit_normal, dir), 1.0);
         out.depth = depth_of(ro + rd * floor_t);
         return out;
     }
-    var rgb = colour(place(s.stored * u.scale.z + u.scale.y));
+    var rgb = colour(place_stored(s.stored));
     if u.scale.w > 0.5 {
         // 1 px lines inside the lower borders of the voxels on the face, antialiased: the
         // voxels a pixel across, from the neighbouring pixels' points on the face

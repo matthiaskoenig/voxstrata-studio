@@ -32,6 +32,8 @@ struct Uniforms {
     // the half-space a clip keeps: m . p <= c as (m, c)
     clip: vec4<f32>,
     view_proj: mat4x4<f32>,
+    // a range of no width (x 1): lo's texel (y) and a half float's step there (z)
+    flat: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
 };
@@ -94,7 +96,24 @@ fn place(v: f32) -> f32 {
         }
         return log(v / u.params.x) / log(u.params.y / u.params.x);
     }
-    return (v - u.params.x) / max(u.params.y - u.params.x, 1e-30);
+    if u.params.y == u.params.x {
+        return select(select(0.5, 0.0, v < u.params.x), 1.0, v > u.params.x);
+    }
+    return (v - u.params.x) / (u.params.y - u.params.x);
+}
+
+// The place of a stored texel: on a range of no width, 0, 0.5 or 1 where it lies below lo's
+// texel, at it (within a half float's step) or above it, as `Scale::map` puts a value below,
+// at or above lo; else the place of its value.
+fn place_stored(stored: f32) -> f32 {
+    if u.flat.x > 0.5 {
+        let d = stored - u.flat.y;
+        if abs(d) <= u.flat.z {
+            return 0.5;
+        }
+        return select(0.0, 1.0, d > 0.0);
+    }
+    return place(stored * u.scale.z + u.scale.y);
 }
 
 // The colour of place `t` (clamped): entry k of a row at k / 255, between the texel centres.
@@ -255,17 +274,16 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             }
             let texel = (ro + rd * ts) * inv_size + base;
             let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
-            let value = stored * u.scale.z + u.scale.y;
             if mip {
                 if !is_nan(stored) {
-                    let norm = clamp(place(value), 0.0, 1.0);
+                    let norm = clamp(place_stored(stored), 0.0, 1.0);
                     if norm > peak {
                         peak = norm;
                         t_peak = ts;
                     }
                 }
             } else if !is_nan(stored) {
-                let norm = clamp(place(value), 0.0, 1.0);
+                let norm = clamp(place_stored(stored), 0.0, 1.0);
                 let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
                 if opacity > 0.0 {
                     let alpha = 1.0 - exp(-k * opacity);

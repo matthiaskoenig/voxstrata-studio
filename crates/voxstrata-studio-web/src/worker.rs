@@ -159,7 +159,8 @@ async fn device_on(instance: &wgpu::Instance) -> Result<(wgpu::Adapter, Gpu), St
         .request_device(&Gpu::device_descriptor(&adapter))
         .await
         .map_err(|e| format!("no device: {e}"))?;
-    let gpu = Gpu::from_device(&adapter.get_info(), device, queue);
+    let gpu = Gpu::from_device(&adapter.get_info(), device, queue)
+        .with_downlevel(adapter.get_downlevel_capabilities().flags);
     Ok((adapter, gpu))
 }
 

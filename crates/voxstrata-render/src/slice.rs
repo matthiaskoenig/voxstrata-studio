@@ -5,7 +5,7 @@ use glam::{Vec3, Vec4};
 
 use crate::volume::gpu::Volumes;
 use crate::volume::{BrickKey, CORE, VolumeGrid};
-use crate::{Camera, Gpu, Projection, Scale, SliceLayer};
+use crate::{Camera, Gpu, Projection, SliceLayer};
 
 const MAX_LEVELS: usize = 16;
 
@@ -19,6 +19,7 @@ struct Uniforms {
     plane: [f32; 4],
     look: [f32; 4],
     scale: [f32; 4],
+    flat: [f32; 4],
     levels: [[u32; 4]; MAX_LEVELS],
 }
 
@@ -90,7 +91,7 @@ impl Slices {
             levels[l as usize] = [bx, by, bz, g.level_offset(l)];
         }
         let slots = volumes.slots();
-        let [lo, hi] = layer.scale.ends();
+        let ([lo, hi], flat) = crate::volume::gpu::voxel_range(layer.scale, &g);
         let uniforms = Uniforms {
             inv_view_proj: camera.view_proj(aspect).inverse().to_cols_array(),
             origin: g.origin.extend(g.voxel_size).to_array(),
@@ -102,19 +103,14 @@ impl Slices {
                 f32::from(layer.level),
                 pixels_per_unit(camera, size),
             ],
-            look: {
-                let [lo, hi] = match layer.scale {
-                    Scale::Linear { .. } => crate::volume::gpu::drawable_range([lo, hi]),
-                    Scale::Log { .. } => [lo, hi],
-                };
-                [lo, hi, layer.colormap.row() as f32, layer.opacity]
-            },
+            look: [lo, hi, layer.colormap.row() as f32, layer.opacity],
             scale: [
                 if layer.scale.is_log() { 1.0 } else { 0.0 },
                 g.value_offset,
                 1.0 / g.value_scale,
                 if layer.edges { 1.0 } else { 0.0 },
             ],
+            flat,
             levels,
         };
         let Some(bind_group) = volumes.bind(gpu, layer.volume, bytemuck::bytes_of(&uniforms))

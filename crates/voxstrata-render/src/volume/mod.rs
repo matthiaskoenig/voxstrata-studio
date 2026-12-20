@@ -11,7 +11,7 @@
 pub(crate) mod gpu;
 mod residency;
 
-pub use residency::{Allocation, SlotAllocator, select_bricks};
+pub use residency::{Allocation, Resized, SlotAllocator, select_bricks};
 
 use glam::Vec3;
 

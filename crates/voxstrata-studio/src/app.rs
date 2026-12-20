@@ -227,7 +227,8 @@ impl Base {
                 &info,
                 render_state.device.clone(),
                 render_state.queue.clone(),
-            ),
+            )
+            .with_downlevel(render_state.adapter.get_downlevel_capabilities().flags),
             egui_renderer: render_state.renderer.clone(),
             adapter: adapter_label(&info.name, info.backend),
             link: None,

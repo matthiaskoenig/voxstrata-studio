@@ -24,6 +24,7 @@ pub mod volume;
 pub use budgets::Budgets;
 pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError};
+pub use fem::FemError;
 pub use pick::{Hit, PickFuture};
 pub use renderer::{COLOR_FORMAT, DISPLAY_FORMAT, RenderedView, Renderer};
 pub use scene::{

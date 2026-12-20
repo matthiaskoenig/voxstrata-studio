@@ -261,3 +261,66 @@ fn tiny_and_huge_values_draw_as_their_float32_colours() {
         }
     }
 }
+
+#[test]
+fn a_constant_field_takes_the_middle_colour() {
+    // a range of no width (an auto range of a constant field) puts its value in the middle of
+    // the map, as `Scale::map` says: the volume, the cutaway and the slice draw it as on a
+    // range about it
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    constant(&mut r, &gpu, 0.4, [0.0, 1.0]);
+    let flat = Scale::Linear { lo: 0.4, hi: 0.4 };
+    let about = Scale::Linear { lo: 0.3, hi: 0.5 };
+    assert_eq!(flat.map(0.4), Some(0.5));
+    assert_eq!(about.map(0.4), Some(0.5));
+    let cutaway = |scale| {
+        LayerKind::Cutaway(voxstrata_render::CutawayLayer {
+            volume: VOLUME,
+            time: 0,
+            min_level: 0,
+            clip: None,
+            scale,
+            colormap: Colormap::Magma,
+            edges: false,
+            lumen_grey: [0.0; 4],
+            opacity: 1.0,
+            cut_face: true,
+        })
+    };
+    let slice = |scale| {
+        LayerKind::Slice(voxstrata_render::SliceLayer {
+            volume: VOLUME,
+            time: 0,
+            axis: voxstrata_render::Axis::Z,
+            position: 0.0,
+            level: 0,
+            scale,
+            colormap: Colormap::Magma,
+            edges: false,
+            opacity: 1.0,
+        })
+    };
+    let kinds: [(&str, &dyn Fn(Scale) -> LayerKind); 3] = [
+        ("volume", &|scale| {
+            scene(scale, Colormap::Magma).layers[0].kind.clone()
+        }),
+        ("cutaway", &cutaway),
+        ("slice", &slice),
+    ];
+    for (name, kind) in kinds {
+        let shot = |r: &mut Renderer, scale| {
+            let mut s = scene(scale, Colormap::Magma);
+            s.layers[0].kind = kind(scale);
+            pollster::block_on(r.capture(&gpu, &s, 1, (48, 48)))
+        };
+        let (a, b) = (shot(&mut r, flat), shot(&mut r, about));
+        let differ = a
+            .pixels()
+            .zip(b.pixels())
+            .filter(|(p, q)| p.0.iter().zip(q.0.iter()).any(|(x, y)| x.abs_diff(*y) > 1))
+            .count();
+        assert_eq!(differ, 0, "{name}: {differ} pixels differ");
+        assert!(a.pixels().any(|p| p.0[..3] != [0, 0, 0]), "{name} draws");
+    }
+}

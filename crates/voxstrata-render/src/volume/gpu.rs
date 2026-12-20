@@ -36,6 +36,7 @@ struct Uniforms {
     // the half-space a clip keeps (m . p <= c)
     clip: [f32; 4],
     view_proj: [f32; 16],
+    flat: [f32; 4],
     levels: [[u32; 4]; MAX_LEVELS],
 }
 
@@ -95,20 +96,7 @@ impl Volumes {
             budgets.gpu_atlas_bytes,
             gpu.caps.limits.max_texture_dimension_3d,
         );
-        let atlas = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("brick atlas"),
-            size: wgpu::Extent3d {
-                width: slots[0] * BRICK,
-                height: slots[1] * BRICK,
-                depth_or_array_layers: slots[2] * BRICK,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
-            format: wgpu::TextureFormat::R16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let atlas = atlas_texture(gpu, slots);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear clamp"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -220,17 +208,78 @@ impl Volumes {
         }
     }
 
-    /// The number of atlas slots bricks may hold.
+    /// The number of atlas slots.
     pub(crate) fn capacity(&self) -> u32 {
-        self.allocator.usable()
+        self.allocator.capacity()
     }
 
-    /// Lend `bytes` of the atlas's budget to other data on the GPU: as many slots fewer hold
-    /// bricks (the least recently used bricks past them are evicted).
-    pub(crate) fn lend(&mut self, gpu: &Gpu, bytes: u64) {
-        let slots = u32::try_from(bytes.div_ceil(BRICK_BYTES)).unwrap_or(u32::MAX);
-        for key in self.allocator.withhold(slots) {
-            self.unmap(gpu, key);
+    /// The bytes of the atlas texture.
+    pub(crate) fn atlas_bytes(&self) -> u64 {
+        self.slots.iter().map(|&n| u64::from(n)).product::<u64>() * BRICK_BYTES
+    }
+
+    /// Make the atlas one of at most `bytes` (at least a brick): the bricks it held which fit,
+    /// the most recently used first, are copied into it on the GPU, the others dropped (asked
+    /// for again as any brick missing is); the page tables point at the new slots.
+    pub(crate) fn resize(&mut self, gpu: &Gpu, bytes: u64) {
+        let slots = atlas_slots(bytes, gpu.caps.limits.max_texture_dimension_3d);
+        if slots == self.slots {
+            return;
+        }
+        let atlas = atlas_texture(gpu, slots);
+        let resized = self.allocator.resized(slots.iter().product());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("atlas resize"),
+            });
+        let origin = |n: [u32; 3], slot: u32| wgpu::Origin3d {
+            x: (slot % n[0]) * BRICK,
+            y: ((slot / n[0]) % n[1]) * BRICK,
+            z: (slot / (n[0] * n[1])) * BRICK,
+        };
+        for &(old, new) in &resized.moved {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas,
+                    mip_level: 0,
+                    origin: origin(self.slots, old),
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &atlas,
+                    mip_level: 0,
+                    origin: origin(slots, new),
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: BRICK,
+                    height: BRICK,
+                    depth_or_array_layers: BRICK,
+                },
+            );
+        }
+        gpu.queue.submit([encoder.finish()]);
+        for key in &resized.dropped {
+            self.brick_ranges.remove(key);
+        }
+        self.atlas_view = atlas.create_view(&Default::default());
+        self.atlas = atlas;
+        self.slots = slots;
+        self.allocator = resized.allocator;
+        // each page table written anew for the time it shows
+        let shown: Vec<(VolumeId, u32)> = self
+            .volumes
+            .iter_mut()
+            .filter(|(_, v)| v.page_time != u32::MAX)
+            .map(|(&id, v)| {
+                let time = v.page_time;
+                v.page_time = u32::MAX;
+                (id, time)
+            })
+            .collect();
+        for (id, time) in shown {
+            self.show_time(gpu, id, time);
         }
     }
 
@@ -517,19 +566,14 @@ impl Volumes {
             let [bx, by, bz] = g.bricks(l);
             levels[l as usize] = [bx, by, bz, g.level_offset(l)];
         }
+        let ([lo, hi], flat) = voxel_range(layer.scale, g);
         let uniforms = Uniforms {
             inv_view_proj: inv.to_cols_array(),
             eye: camera.eye.extend(1.0).to_array(),
             origin: g.origin.extend(g.voxel_size).to_array(),
             dims: [g.dims[0], g.dims[1], g.dims[2], g.levels],
             atlas: [self.slots[0], self.slots[1], self.slots[2], g.page_count()],
-            params: {
-                let [lo, hi] = match layer.scale {
-                    Scale::Linear { lo, hi } => drawable_range([lo, hi]),
-                    Scale::Log { lo, hi } => [lo, hi],
-                };
-                [lo, hi, layer.density, ppu]
-            },
+            params: [lo, hi, layer.density, ppu],
             shading: [
                 layer.opacity[0],
                 layer.opacity[1],
@@ -556,6 +600,7 @@ impl Volumes {
             ],
             clip: layer.clip.map_or([0.0; 4], |c| c.half_space()),
             view_proj: view_proj.to_cols_array(),
+            flat,
             levels,
         };
         let Some(bind_group) = self.bind(gpu, layer.volume, bytemuck::bytes_of(&uniforms)) else {
@@ -709,7 +754,7 @@ impl Volumes {
             wgpu::PollType::Poll
         };
         let _ = gpu.device.poll(poll);
-        let capacity = self.allocator.usable() as usize;
+        let capacity = self.allocator.capacity() as usize;
         for (&id, v) in self.volumes.iter_mut() {
             if !v.readback_pending {
                 continue;
@@ -811,6 +856,30 @@ pub(crate) fn drawable_range([lo, hi]: [f32; 2]) -> [f32; 2] {
     [c - half, c + half]
 }
 
+/// The ends of `scale` as the voxel shaders take them, and their `flat` word. A linear range of
+/// no width stays as it is, its `flat` `[1, lo's texel, a half float's step there, 0]`: the
+/// shaders put a stored texel within that step of lo's in the middle of the map, one below it at
+/// the start, one above it at the end, as [`Scale::map`] puts lo, a value below and one above
+/// (the half floats hold lo only to their step). Another linear range of no width beside its
+/// magnitude is widened ([`drawable_range`]); its `flat` and a log scale's are 0.
+pub(crate) fn voxel_range(scale: Scale, grid: &VolumeGrid) -> ([f32; 2], [f32; 4]) {
+    match scale {
+        Scale::Linear { lo, hi } if lo == hi => {
+            let texel = half::f16::from_f32(grid.texel(lo)).to_f32();
+            let magnitude = texel.abs();
+            // a half float's step: 2^-24 below the normal ones, else 2^(exponent - 10)
+            let step = if magnitude < 2f32.powi(-14) {
+                2f32.powi(-24)
+            } else {
+                (magnitude.log2().floor() - 10.0).exp2()
+            };
+            ([lo, hi], [1.0, texel, step, 0.0])
+        }
+        Scale::Linear { lo, hi } => (drawable_range([lo, hi]), [0.0; 4]),
+        Scale::Log { lo, hi } => ([lo, hi], [0.0; 4]),
+    }
+}
+
 /// The feedback copy has not been mapped yet.
 const MAP_WAITING: u8 = 0;
 /// The feedback copy is mapped and can be read.
@@ -901,6 +970,27 @@ fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
         cache: None,
     });
     (pipeline, layout)
+}
+
+/// The atlas texture of `slots` bricks per axis.
+fn atlas_texture(gpu: &Gpu, slots: [u32; 3]) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("brick atlas"),
+        size: wgpu::Extent3d {
+            width: slots[0] * BRICK,
+            height: slots[1] * BRICK,
+            depth_or_array_layers: slots[2] * BRICK,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::R16Float,
+        // copied from when it is made again at another size
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
 }
 
 /// Bricks per axis of an atlas of at most `bytes` whose edges are at most `max_edge` texels: a

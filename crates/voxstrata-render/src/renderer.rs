@@ -8,7 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::cutaway::{Cutaways, Faces};
-use crate::fem::Fems;
+use crate::fem::{FemError, Fems};
 use crate::glyphs::Glyphs;
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
@@ -163,7 +163,7 @@ impl Renderer {
         )
     }
 
-    /// The number of bricks the atlas holds: its budget less what it lends the FEM surfaces
+    /// The number of bricks the atlas holds: its budget less the FEM surfaces'
     /// ([`Renderer::fem_bytes`]), in bricks.
     pub fn atlas_slots(&self) -> u32 {
         self.volumes.capacity()
@@ -243,21 +243,45 @@ impl Renderer {
 
     /// Upload `geometry` as FEM surface `id` for [`crate::FemLayer`]s, replacing the surface of
     /// that id and its values (missing until [`Renderer::set_fem_values`] gives them). Which
-    /// sides of its triangles carry an edge, and which are a border, is decided here.
+    /// sides of its triangles carry an edge, and what lies across each, is decided here. The
+    /// surfaces take their bytes from the atlas's budget: the atlas is made smaller
+    /// ([`Renderer::atlas_bytes`]), keeping the bricks it can.
     ///
-    /// # Panics
-    /// If a triangle names a position past those given, if `cell_of` (or `tags`, unless empty)
-    /// has not one entry per triangle, or if a buffer exceeds the device's limits.
-    pub fn add_fem(&mut self, gpu: &Gpu, id: FemId, geometry: &FemGeometry) {
-        self.fems.add(gpu, id, geometry);
+    /// # Errors
+    /// Refused, with nothing changed, if the adapter's vertex shaders cannot read storage
+    /// buffers, if a triangle names a position past those given or `cell_of` (or `tags`, unless
+    /// empty) has not one entry per triangle, if a buffer exceeds the device's limits, or if the
+    /// surfaces would leave the atlas less than a quarter of its budget.
+    pub fn add_fem(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        geometry: &FemGeometry,
+    ) -> Result<(), FemError> {
+        let prepared = Fems::prepare(gpu, geometry)?;
+        self.fem_budget(self.fems.bytes() - self.fems.bytes_of(id) + prepared.bytes())?;
+        self.fems.insert(gpu, id, prepared);
         self.fems_changed(gpu);
+        Ok(())
     }
 
     /// Give FEM surface `id` its values at a time (a position or cell past those given has
-    /// none).
-    pub fn set_fem_values(&mut self, gpu: &Gpu, id: FemId, values: FemValues<'_>) {
+    /// none). Values for no surface of that id are dropped.
+    ///
+    /// # Errors
+    /// Refused, with nothing changed, if they exceed the device's limits or the atlas's budget
+    /// ([`Renderer::add_fem`]).
+    pub fn set_fem_values(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        values: FemValues<'_>,
+    ) -> Result<(), FemError> {
+        let bytes = Fems::check_values(gpu, &values)?;
+        self.fem_budget(self.fems.bytes() - self.fems.value_bytes_of(id) + bytes)?;
         self.fems.set_values(gpu, id, values);
         self.fems_changed(gpu);
+        Ok(())
     }
 
     /// Forget FEM surface `id`: its layers draw nothing.
@@ -267,16 +291,48 @@ impl Renderer {
         }
     }
 
-    /// The bytes the FEM surfaces hold on the GPU: lent by the atlas, which holds as many
-    /// bricks fewer ([`Renderer::atlas_slots`]).
+    /// The bytes the FEM surfaces hold on the GPU: taken from the atlas's budget, the atlas as
+    /// much smaller ([`Renderer::atlas_bytes`]).
     pub fn fem_bytes(&self) -> u64 {
         self.fems.bytes()
     }
 
-    /// After the FEM surfaces changed: the atlas lends them their bytes, the views are drawn
-    /// again.
+    /// The bytes of the brick atlas on the GPU: its budget less the FEM surfaces', in whole
+    /// bricks.
+    pub fn atlas_bytes(&self) -> u64 {
+        self.volumes.atlas_bytes()
+    }
+
+    /// The least the atlas keeps of its budget while FEM surfaces take the rest: a quarter (at
+    /// least a brick), so that a volume or voxel layer drawn beside a mesh still has its bricks
+    /// of a view (a quarter of 1 GiB holds 512 bricks: the planes and the coarse levels of a
+    /// view). A surface past the other three quarters is a mesh of millions of cells, past
+    /// what the kernels make.
+    fn least_atlas_bytes(&self) -> u64 {
+        (self.budgets.gpu_atlas_bytes / 4).max(BRICK_BYTES)
+    }
+
+    /// Whether FEM surfaces of `bytes` in all fit the atlas's budget.
+    fn fem_budget(&self, bytes: u64) -> Result<(), FemError> {
+        let available = self
+            .budgets
+            .gpu_atlas_bytes
+            .saturating_sub(self.least_atlas_bytes());
+        if bytes > available {
+            return Err(FemError::OverBudget { bytes, available });
+        }
+        Ok(())
+    }
+
+    /// After the FEM surfaces changed: the atlas is made the size of its budget less theirs,
+    /// the views are drawn again.
     fn fems_changed(&mut self, gpu: &Gpu) {
-        self.volumes.lend(gpu, self.fems.bytes());
+        let atlas = self
+            .budgets
+            .gpu_atlas_bytes
+            .saturating_sub(self.fems.bytes())
+            .max(self.least_atlas_bytes());
+        self.volumes.resize(gpu, atlas);
         self.generation += 1;
     }
 
@@ -424,7 +480,7 @@ impl Renderer {
         let volumes = Volumes::new(gpu, &budgets);
         Renderer {
             meshes: Meshes::new(gpu),
-            fems: Fems::new(gpu),
+            fems: Fems::default(),
             tubes: Tubes::new(gpu),
             glyphs: Glyphs::new(gpu),
             passes: Passes {

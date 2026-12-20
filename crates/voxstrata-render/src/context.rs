@@ -30,6 +30,10 @@ pub struct Caps {
     pub timestamps: bool,
     /// `f16` is available in shaders.
     pub shader_f16: bool,
+    /// Vertex shaders can read storage buffers (FEM surfaces need it). From the adapter's
+    /// downlevel flags ([`Caps::with_downlevel`]); without them, every backend but GL is taken
+    /// to have it.
+    pub vertex_storage: bool,
 }
 
 impl Caps {
@@ -54,7 +58,14 @@ impl Caps {
             float32_filterable: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
             timestamps: features.contains(wgpu::Features::TIMESTAMP_QUERY),
             shader_f16: features.contains(wgpu::Features::SHADER_F16),
+            vertex_storage: info.backend != wgpu::Backend::Gl,
         }
+    }
+
+    /// These capabilities with what the adapter's downlevel `flags` say.
+    pub fn with_downlevel(mut self, flags: wgpu::DownlevelFlags) -> Caps {
+        self.vertex_storage = flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE);
+        self
     }
 
     /// The features the renderer uses when the adapter has them.
@@ -106,7 +117,8 @@ impl Gpu {
     }
 
     /// The renderer on a device the host created (from [`Gpu::device_descriptor`]), shared with
-    /// the host's UI.
+    /// the host's UI. A host which has the adapter gives its downlevel flags with
+    /// [`Gpu::with_downlevel`].
     pub fn from_device(info: &wgpu::AdapterInfo, device: wgpu::Device, queue: wgpu::Queue) -> Gpu {
         let caps = Caps::new(info, &device.limits(), device.features());
         Gpu {
@@ -114,6 +126,12 @@ impl Gpu {
             queue,
             caps,
         }
+    }
+
+    /// This GPU with what its adapter's downlevel `flags` say ([`Caps::with_downlevel`]).
+    pub fn with_downlevel(mut self, flags: wgpu::DownlevelFlags) -> Gpu {
+        self.caps = self.caps.with_downlevel(flags);
+        self
     }
 
     /// A GPU without a window (tests, headless rendering, the CLI).
@@ -136,7 +154,8 @@ impl Gpu {
                 ..Default::default()
             })
             .await?;
-        let caps = Caps::new(&adapter.get_info(), &limits, features);
+        let caps = Caps::new(&adapter.get_info(), &limits, features)
+            .with_downlevel(adapter.get_downlevel_capabilities().flags);
         Ok(Gpu {
             device,
             queue,

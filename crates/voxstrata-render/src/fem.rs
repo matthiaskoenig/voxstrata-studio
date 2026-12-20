@@ -15,12 +15,15 @@ use crate::{
 /// The format of the target a pick writes the cell under its pixel into.
 pub(crate) const PICK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
-/// The colour of a tag past those given (linear).
-const NO_TAG: [f32; 4] = [0.25, 0.25, 0.25, 1.0];
-
 /// The bit of a triangle that is a wall inside the mesh (fem.wgsl's `WALL`); bits 0 to 2 mark
-/// the sides which are edges of the geometry, bits 3 to 5 the sides of this triangle alone.
+/// the sides which are edges of the geometry.
 const WALL: u32 = 1 << 6;
+
+/// No triangle across a side (fem.wgsl's `NONE`).
+const NONE: u32 = u32::MAX;
+
+/// The `u32`s per triangle in its info: its tags, its bits and the triangles across its sides.
+const INFO: usize = 5;
 
 /// The `FLAG_*` bits of fem.wgsl.
 const FLAG_CLIP: u32 = 1;
@@ -29,6 +32,46 @@ const FLAG_LIT: u32 = 4;
 const FLAG_LOG: u32 = 8;
 const FLAG_TINT: u32 = 16;
 const FLAG_PER_CELL: u32 = 32;
+
+/// Why a FEM surface or its values were refused. The renderer is as before the call.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum FemError {
+    /// The adapter's vertex shaders cannot read storage buffers (as some GL ones), which the FEM
+    /// pass pulls its triangles from; the other layers draw.
+    #[error(
+        "the adapter {adapter} cannot read storage buffers in vertex shaders, which FEM surfaces \
+         need"
+    )]
+    NoVertexStorage {
+        /// The adapter's name.
+        adapter: String,
+    },
+    /// A buffer of the surface is larger than the device binds.
+    #[error("the FEM {what} take {bytes} bytes, past the device's {limit} a buffer")]
+    TooLarge {
+        /// What the buffer holds.
+        what: &'static str,
+        /// Its size.
+        bytes: u64,
+        /// The most the device binds.
+        limit: u64,
+    },
+    /// The surfaces would leave the brick atlas less than its least (a quarter of its budget),
+    /// which a volume or voxel layer drawn beside them needs.
+    #[error(
+        "the FEM surfaces would take {bytes} bytes of the GPU's atlas budget, past the {available} \
+         they may"
+    )]
+    OverBudget {
+        /// The bytes all surfaces would take.
+        bytes: u64,
+        /// The most they may take.
+        available: u64,
+    },
+    /// The geometry does not hold together.
+    #[error("an invalid FEM surface: {0}")]
+    Invalid(String),
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -40,25 +83,41 @@ struct Uniforms {
     look: [f32; 4],
     viewport: [f32; 4],
     flags: [u32; 4],
+    coloured: [u32; 4],
     tags: [[f32; 4]; FEM_TAGS as usize],
 }
 
 /// The values of a surface on the GPU.
 struct Values {
     buffer: wgpu::Buffer,
-    /// The number of values (the buffer holds at least one, for a binding).
+    /// The number of values.
     len: u32,
     per_cell: bool,
+    /// Whether a value a triangle reads is missing (not finite, or past those given).
+    has_missing: bool,
 }
 
 /// A surface on the GPU: its positions, its triangles (three positions and the cell each), their
-/// tags and side bits, and its values.
+/// info ([`INFO`]), its values, and what decides how it is drawn.
 struct Surface {
     positions: wgpu::Buffer,
     triangles: wgpu::Buffer,
     info: wgpu::Buffer,
     count: u32,
-    values: Values,
+    /// The triangles of the boundary, the first: the rest are walls.
+    boundary: u32,
+    /// The tags of the walls.
+    wall_tags: u32,
+    /// The number of positions, and of cells (the largest named, plus one).
+    vertices: u32,
+    cells: u32,
+    /// How the boundary closes: `Some(true)` closed and wound outwards (its triangles' fronts
+    /// face out), `Some(false)` closed and wound inwards, `None` open.
+    closed: Option<bool>,
+    /// The corners of the positions' box.
+    bounds: [glam::Vec3; 2],
+    /// None until given.
+    values: Option<Values>,
 }
 
 impl Surface {
@@ -67,26 +126,57 @@ impl Surface {
         self.positions.size()
             + self.triangles.size()
             + self.info.size()
-            + 4 * u64::from(self.values.len)
+            + self.values.as_ref().map_or(0, |v| v.buffer.size())
     }
 }
 
-/// The FEM surfaces the host added and the pipelines drawing them: opaque (writing depth),
-/// see-through (under the depth of what is opaque, writing none: the faces turned away first,
-/// then those turned to the camera, so that a closed surface shows its far side under its near
-/// one) and for picks (writing the cell).
-pub(crate) struct Fems {
+/// A surface checked and laid out for the GPU, before it is uploaded.
+pub(crate) struct Prepared {
+    positions: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 4]>,
+    info: Vec<u32>,
+    boundary: u32,
+    wall_tags: u32,
+    cells: u32,
+    closed: Option<bool>,
+    bounds: [glam::Vec3; 2],
+}
+
+impl Prepared {
+    /// The bytes it takes on the GPU.
+    pub(crate) fn bytes(&self) -> u64 {
+        (std::mem::size_of_val(self.positions.as_slice())
+            + std::mem::size_of_val(self.triangles.as_slice())
+            + std::mem::size_of_val(self.info.as_slice())) as u64
+    }
+}
+
+/// The pipelines of the FEM pass, made with the first surface: opaque with the checks of what
+/// is kept (writing depth), opaque solid (all of a closed or open boundary, no fragment
+/// discarded: both sides, or the front of a closed one wound outwards or inwards), see-through
+/// (under the depth of what is opaque, writing none: the faces turned away first, then those
+/// turned to the camera, so that a closed surface shows its far side under its near one) and
+/// for picks (writing the cell).
+struct Pipelines {
     opaque: wgpu::RenderPipeline,
+    solid: wgpu::RenderPipeline,
+    culled: [wgpu::RenderPipeline; 2],
     blended: [wgpu::RenderPipeline; 2],
     pick: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     colormaps: wgpu::TextureView,
     sampler: wgpu::Sampler,
+}
+
+/// The FEM surfaces the host added and the pipelines drawing them (none before the first).
+#[derive(Default)]
+pub(crate) struct Fems {
+    pipelines: Option<Pipelines>,
     surfaces: HashMap<FemId, Surface>,
 }
 
-impl Fems {
-    pub(crate) fn new(gpu: &Gpu) -> Fems {
+impl Pipelines {
+    fn new(gpu: &Gpu) -> Pipelines {
         let device = &gpu.device;
         let storage = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -153,8 +243,7 @@ impl Fems {
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
-                // opaque, both sides: a clip opens the boundary onto its inside (walls cull
-                // their back in the shader)
+                // fronts wound counter-clockwise on the screen
                 primitive: wgpu::PrimitiveState {
                     cull_mode: cull,
                     ..Default::default()
@@ -188,8 +277,11 @@ impl Fems {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Fems {
+        Pipelines {
             opaque: pipeline("fem", true, None, colour.clone(), "fs_main"),
+            solid: pipeline("fem solid", true, None, colour.clone(), "fs_solid"),
+            culled: [wgpu::Face::Back, wgpu::Face::Front]
+                .map(|cull| pipeline("fem culled", true, Some(cull), colour.clone(), "fs_solid")),
             blended: [wgpu::Face::Front, wgpu::Face::Back].map(|cull| {
                 pipeline(
                     "fem see-through",
@@ -203,58 +295,103 @@ impl Fems {
             layout,
             colormaps: crate::volume::gpu::colormap_texture(gpu),
             sampler,
-            surfaces: HashMap::new(),
         }
     }
+}
 
-    /// Upload `geometry` as `id`, replacing the surface of that id and its values (missing
-    /// until given).
-    ///
-    /// # Panics
-    /// If a triangle names a position past those given, if `cell_of` (or `tags`, unless empty)
-    /// has not one entry per triangle, or if a buffer exceeds the device's limits.
-    pub(crate) fn add(&mut self, gpu: &Gpu, id: FemId, geometry: &FemGeometry) {
-        let n = geometry.triangles.len();
-        assert_eq!(
-            geometry.cell_of.len(),
-            n,
-            "a FEM surface has a cell per triangle"
-        );
-        assert!(
-            geometry.tags.is_empty() || geometry.tags.len() == n,
-            "a FEM surface has tags per triangle or none"
-        );
-        let vertices = geometry.positions.len();
-        assert!(
-            geometry
-                .triangles
-                .iter()
-                .flatten()
-                .all(|&i| (i as usize) < vertices),
-            "a FEM triangle names a position past the {vertices} given"
-        );
-        if n == 0 {
-            self.surfaces.remove(&id);
-            return;
+impl Fems {
+    /// Check `geometry` for the GPU of `gpu` and lay it out for it.
+    pub(crate) fn prepare(gpu: &Gpu, geometry: &FemGeometry) -> Result<Prepared, FemError> {
+        if !gpu.caps.vertex_storage {
+            return Err(FemError::NoVertexStorage {
+                adapter: gpu.caps.adapter_name.clone(),
+            });
         }
+        let n = geometry.triangles.len();
+        if geometry.cell_of.len() != n {
+            return Err(FemError::Invalid(format!(
+                "{} cells for {n} triangles (one each)",
+                geometry.cell_of.len()
+            )));
+        }
+        if !(geometry.tags.is_empty() || geometry.tags.len() == n) {
+            return Err(FemError::Invalid(format!(
+                "{} tags for {n} triangles (one each, or none)",
+                geometry.tags.len()
+            )));
+        }
+        let vertices = geometry.positions.len();
+        if let Some(i) = geometry
+            .triangles
+            .iter()
+            .flatten()
+            .find(|&&i| i as usize >= vertices)
+        {
+            return Err(FemError::Invalid(format!(
+                "a triangle names position {i}, past the {vertices} given"
+            )));
+        }
+        let boundary = geometry.boundary.min(n as u32);
         let triangles: Vec<[u32; 4]> = geometry
             .triangles
             .iter()
             .zip(&geometry.cell_of)
             .map(|(t, &cell)| [t[0], t[1], t[2], cell])
             .collect();
-        let info: Vec<[u32; 2]> = side_bits(geometry)
-            .into_iter()
-            .enumerate()
-            .map(|(t, bits)| [geometry.tags.get(t).copied().unwrap_or(0), bits])
-            .collect();
+        let info = info(geometry);
+        let tag = |t: usize| geometry.tags.get(t).copied().unwrap_or(0);
+        let prepared = Prepared {
+            positions: geometry.positions.clone(),
+            triangles,
+            info,
+            boundary,
+            wall_tags: (boundary as usize..n).fold(0, |all, t| all | tag(t)),
+            cells: geometry
+                .cell_of
+                .iter()
+                .max()
+                .map_or(0, |&c| c.saturating_add(1)),
+            closed: closed(geometry, boundary as usize),
+            bounds: geometry.positions.iter().fold(
+                [glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY],
+                |[lo, hi], &p| [lo.min(p.into()), hi.max(p.into())],
+            ),
+        };
         let limit = storage_limit(gpu);
+        for (what, bytes) in [
+            (
+                "positions",
+                std::mem::size_of_val(prepared.positions.as_slice()),
+            ),
+            (
+                "triangles",
+                std::mem::size_of_val(prepared.triangles.as_slice()),
+            ),
+            (
+                "triangle info",
+                std::mem::size_of_val(prepared.info.as_slice()),
+            ),
+        ] {
+            if bytes as u64 > limit {
+                return Err(FemError::TooLarge {
+                    what,
+                    bytes: bytes as u64,
+                    limit,
+                });
+            }
+        }
+        Ok(prepared)
+    }
+
+    /// Upload `prepared` as `id`, replacing the surface of that id and its values (missing
+    /// until given). The pipelines are made with the first surface.
+    pub(crate) fn insert(&mut self, gpu: &Gpu, id: FemId, prepared: Prepared) {
+        if prepared.triangles.is_empty() {
+            self.surfaces.remove(&id);
+            return;
+        }
+        self.pipelines.get_or_insert_with(|| Pipelines::new(gpu));
         let buffer = |label: &str, contents: &[u8]| {
-            assert!(
-                contents.len() as u64 <= limit,
-                "the FEM {label} take {} bytes, past the device's {limit}",
-                contents.len()
-            );
             gpu.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
@@ -263,16 +400,52 @@ impl Fems {
                 })
         };
         let surface = Surface {
-            positions: buffer("fem positions", bytemuck::cast_slice(&geometry.positions)),
-            triangles: buffer("fem triangles", bytemuck::cast_slice(&triangles)),
-            info: buffer("fem triangle bits", bytemuck::cast_slice(&info)),
-            count: n as u32,
-            values: Values::new(gpu, &[], false),
+            positions: buffer("fem positions", bytemuck::cast_slice(&prepared.positions)),
+            triangles: buffer("fem triangles", bytemuck::cast_slice(&prepared.triangles)),
+            info: buffer("fem triangle info", bytemuck::cast_slice(&prepared.info)),
+            count: prepared.triangles.len() as u32,
+            boundary: prepared.boundary,
+            wall_tags: prepared.wall_tags,
+            vertices: prepared.positions.len() as u32,
+            cells: prepared.cells,
+            closed: prepared.closed,
+            bounds: prepared.bounds,
+            values: None,
         };
         self.surfaces.insert(id, surface);
     }
 
-    /// Give surface `id` the values `values` (a value past those given is missing).
+    /// The bytes surface `id` holds on the GPU (0 for none).
+    pub(crate) fn bytes_of(&self, id: FemId) -> u64 {
+        self.surfaces.get(&id).map_or(0, Surface::bytes)
+    }
+
+    /// The bytes of the values of surface `id` on the GPU (0 for none).
+    pub(crate) fn value_bytes_of(&self, id: FemId) -> u64 {
+        self.surfaces
+            .get(&id)
+            .and_then(|s| s.values.as_ref())
+            .map_or(0, |v| v.buffer.size())
+    }
+
+    /// Check `values` for surface `id` on the GPU of `gpu`: the bytes they take there, or why
+    /// they are refused.
+    pub(crate) fn check_values(gpu: &Gpu, values: &FemValues<'_>) -> Result<u64, FemError> {
+        let (FemValues::Nodal(v) | FemValues::PerCell(v)) = values;
+        let bytes = std::mem::size_of_val(*v) as u64;
+        let limit = storage_limit(gpu);
+        if bytes > limit {
+            return Err(FemError::TooLarge {
+                what: "values",
+                bytes,
+                limit,
+            });
+        }
+        Ok(bytes)
+    }
+
+    /// Give surface `id` the values `values` (a value past those given is missing), checked
+    /// with [`Fems::check_values`].
     pub(crate) fn set_values(&mut self, gpu: &Gpu, id: FemId, values: FemValues<'_>) {
         let Some(surface) = self.surfaces.get_mut(&id) else {
             return;
@@ -281,13 +454,39 @@ impl Fems {
             FemValues::Nodal(v) => (v, false),
             FemValues::PerCell(v) => (v, true),
         };
-        let old = &surface.values;
-        if old.len as usize == values.len() && !values.is_empty() {
-            gpu.queue
-                .write_buffer(&old.buffer, 0, bytemuck::cast_slice(values));
-            surface.values.per_cell = per_cell;
+        let needed = if per_cell {
+            surface.cells
         } else {
-            surface.values = Values::new(gpu, values, per_cell);
+            surface.vertices
+        };
+        let has_missing =
+            (values.len() as u64) < u64::from(needed) || values.iter().any(|v| !v.is_finite());
+        if values.is_empty() {
+            surface.values = None;
+            return;
+        }
+        match &mut surface.values {
+            Some(old) if old.len as usize == values.len() => {
+                gpu.queue
+                    .write_buffer(&old.buffer, 0, bytemuck::cast_slice(values));
+                old.per_cell = per_cell;
+                old.has_missing = has_missing;
+            }
+            slot => {
+                let buffer = gpu
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("fem values"),
+                        contents: bytemuck::cast_slice(values),
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    });
+                *slot = Some(Values {
+                    buffer,
+                    len: values.len() as u32,
+                    per_cell,
+                    has_missing,
+                });
+            }
         }
     }
 
@@ -307,7 +506,10 @@ impl Fems {
     }
 
     /// Record `layer` into `pass`: opaque or see-through by its opacity, or for a pick (into a
-    /// [`PICK_FORMAT`] target).
+    /// [`PICK_FORMAT`] target). The walls are drawn only while a tag of theirs is shown; a
+    /// boundary drawn whole (no clip, no wall shown, no value missing drawn in no colour) is
+    /// drawn with no fragment discarded, and only its fronts where it is closed and wholly in
+    /// front of the camera.
     pub(crate) fn draw(
         &self,
         gpu: &Gpu,
@@ -317,23 +519,33 @@ impl Fems {
         size: (u32, u32),
         pick: bool,
     ) {
-        let Some(surface) = self.surfaces.get(&layer.fem) else {
+        let (Some(surface), Some(p)) = (self.surfaces.get(&layer.fem), &self.pipelines) else {
             return;
         };
         if layer.opacity <= 0.0 {
             return;
         }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let view_proj = camera.view_proj(aspect);
         let eye = match camera.projection {
             Projection::Perspective { .. } => camera.eye.extend(1.0),
             Projection::Orthographic { .. } => {
                 (camera.target - camera.eye).normalize_or_zero().extend(0.0)
             }
         };
-        let mut tags = [NO_TAG; FEM_TAGS as usize];
+        let mut tags = [[0.0; 4]; FEM_TAGS as usize];
         for (c, given) in tags.iter_mut().zip(&layer.tag_colours) {
             *c = *given;
         }
+        let coloured = match layer.tag_colours.len() {
+            0 => 0,
+            n if n >= FEM_TAGS as usize => u32::MAX,
+            n => (1u32 << n) - 1,
+        };
+        let (values_len, per_cell, has_missing) = surface
+            .values
+            .as_ref()
+            .map_or((0, false, true), |v| (v.len, v.per_cell, v.has_missing));
         let bit = |on: bool, flag: u32| if on { flag } else { 0 };
         let flags = bit(layer.clip.is_some(), FLAG_CLIP)
             | bit(
@@ -343,10 +555,10 @@ impl Fems {
             | bit(layer.lit, FLAG_LIT)
             | bit(layer.scale.is_log(), FLAG_LOG)
             | bit(layer.tag_tint, FLAG_TINT)
-            | bit(surface.values.per_cell, FLAG_PER_CELL);
+            | bit(per_cell, FLAG_PER_CELL);
         let [lo, hi] = layer.scale.ends();
         let uniforms = Uniforms {
-            view_proj: camera.view_proj(aspect).to_cols_array(),
+            view_proj: view_proj.to_cols_array(),
             eye: eye.to_array(),
             clip: layer.clip.map_or([0.0; 4], |c| c.half_space()),
             missing: layer.missing,
@@ -360,8 +572,9 @@ impl Fems {
                     EdgeStyle::Boundary => 1,
                     EdgeStyle::All => 2,
                 },
-                surface.values.len,
+                values_len,
             ],
+            coloured: [coloured, 0, 0, 0],
             tags,
         };
         let buffer = gpu
@@ -372,64 +585,66 @@ impl Fems {
                 usage: wgpu::BufferUsages::UNIFORM,
             });
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        // without values, the positions stand in for them (none is read)
+        let values = surface
+            .values
+            .as_ref()
+            .map_or(&surface.positions, |v| &v.buffer);
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("fem"),
-            layout: &self.layout,
+            layout: &p.layout,
             entries: &[
                 entry(0, buffer.as_entire_binding()),
-                entry(1, wgpu::BindingResource::TextureView(&self.colormaps)),
-                entry(2, wgpu::BindingResource::Sampler(&self.sampler)),
+                entry(1, wgpu::BindingResource::TextureView(&p.colormaps)),
+                entry(2, wgpu::BindingResource::Sampler(&p.sampler)),
                 entry(3, surface.positions.as_entire_binding()),
                 entry(4, surface.triangles.as_entire_binding()),
                 entry(5, surface.info.as_entire_binding()),
-                entry(6, surface.values.buffer.as_entire_binding()),
+                entry(6, values.as_entire_binding()),
             ],
         });
         pass.set_bind_group(0, &bind_group, &[]);
-        let pipelines: &[wgpu::RenderPipeline] = if pick {
-            std::slice::from_ref(&self.pick)
-        } else if Self::see_through(layer) {
-            &self.blended
+        let walls_shown = layer.tags_shown & surface.wall_tags != 0;
+        let drawn = if walls_shown {
+            surface.count
         } else {
-            std::slice::from_ref(&self.opaque)
+            surface.boundary
+        };
+        let whole =
+            layer.clip.is_none() && !walls_shown && !(layer.missing[3] <= 0.0 && has_missing);
+        let pipelines: &[wgpu::RenderPipeline] = if pick {
+            std::slice::from_ref(&p.pick)
+        } else if Self::see_through(layer) {
+            &p.blended
+        } else if !whole {
+            std::slice::from_ref(&p.opaque)
+        } else {
+            match surface.closed {
+                Some(outwards) if in_front(view_proj, surface.bounds) => {
+                    std::slice::from_ref(&p.culled[usize::from(!outwards)])
+                }
+                _ => std::slice::from_ref(&p.solid),
+            }
         };
         for pipeline in pipelines {
             pass.set_pipeline(pipeline);
-            pass.draw(0..3 * surface.count, 0..1);
+            pass.draw(0..3 * drawn, 0..1);
         }
     }
 }
 
-impl Values {
-    /// `values` on the GPU (a buffer of one missing value for none: a binding is never empty).
-    ///
-    /// # Panics
-    /// If they exceed the device's limits.
-    fn new(gpu: &Gpu, values: &[f32], per_cell: bool) -> Values {
-        let limit = storage_limit(gpu);
-        assert!(
-            4 * values.len() as u64 <= limit,
-            "the FEM values take {} bytes, past the device's {limit}",
-            4 * values.len()
+/// Whether the box `[lo, hi]` lies wholly in front of the near plane of `view_proj`: no
+/// triangle in it is cut by the plane, and a perspective camera is outside it.
+fn in_front(view_proj: glam::Mat4, [lo, hi]: [glam::Vec3; 2]) -> bool {
+    (0..8).all(|i| {
+        let corner = glam::Vec3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
         );
-        let contents: &[f32] = if values.is_empty() {
-            &[f32::NAN]
-        } else {
-            values
-        };
-        let buffer = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("fem values"),
-                contents: bytemuck::cast_slice(contents),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            });
-        Values {
-            buffer,
-            len: values.len() as u32,
-            per_cell,
-        }
-    }
+        let c = view_proj * corner.extend(1.0);
+        c.w > 0.0 && c.z > 0.0
+    })
 }
 
 /// The most bytes a storage buffer of the device binds.
@@ -440,41 +655,98 @@ fn storage_limit(gpu: &Gpu) -> u64 {
         .min(limits.max_buffer_size)
 }
 
-/// Per triangle of `geometry`: bit `k` where its side `k` (opposite corner `k`) is one of the
-/// geometry's edges, bit `3 + k` where no other triangle has that side, and [`WALL`] for a wall
-/// inside the mesh.
-fn side_bits(geometry: &FemGeometry) -> Vec<u32> {
-    let key = |a: u32, b: u32| if a < b { (a, b) } else { (b, a) };
-    let side = |t: &[u32; 3], k: usize| key(t[(k + 1) % 3], t[(k + 2) % 3]);
-    let edges: HashSet<(u32, u32)> = geometry.edges.iter().map(|e| key(e[0], e[1])).collect();
-    let mut shared: HashMap<(u32, u32), u32> = HashMap::with_capacity(geometry.triangles.len() * 2);
-    for t in &geometry.triangles {
+/// Side `k` of triangle `t` (opposite its corner `k`) as it runs: from corner `k + 1` to `k + 2`.
+fn side(t: &[u32; 3], k: usize) -> (u32, u32) {
+    (t[(k + 1) % 3], t[(k + 2) % 3])
+}
+
+/// Whether triangles `a` and `b` have the same corners (a wall's two faces).
+fn twins(a: &[u32; 3], b: &[u32; 3]) -> bool {
+    let mut a = *a;
+    let mut b = *b;
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
+}
+
+/// Per triangle of `geometry`, [`INFO`] words: its tags; its bits (bit `k` where its side `k`
+/// is one of the geometry's edges, [`WALL`] for a wall inside the mesh); and per side the
+/// triangle across it ([`NONE`] for none). The triangle across a side runs along it the other
+/// way (as the next of a surface wound one way), is not the triangle's twin (a wall's other
+/// face) and, of several, is a boundary triangle for one of the boundary and a wall for a wall;
+/// with none running the other way, one running the same way stands in (a surface not wound
+/// one way).
+fn info(geometry: &FemGeometry) -> Vec<u32> {
+    let key = |(a, b): (u32, u32)| if a < b { (a, b) } else { (b, a) };
+    let edges: HashSet<(u32, u32)> = geometry.edges.iter().map(|e| key((e[0], e[1]))).collect();
+    let triangles = &geometry.triangles;
+    let mut running: HashMap<(u32, u32), Vec<u32>> = HashMap::with_capacity(3 * triangles.len());
+    for (i, t) in triangles.iter().enumerate() {
         for k in 0..3 {
-            *shared.entry(side(t, k)).or_default() += 1;
+            running.entry(side(t, k)).or_default().push(i as u32);
         }
     }
-    geometry
-        .triangles
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let mut bits = if i as u64 >= u64::from(geometry.boundary) {
-                WALL
-            } else {
-                0
-            };
-            for k in 0..3 {
-                let s = side(t, k);
-                if edges.contains(&s) {
-                    bits |= 1 << k;
-                }
-                if shared[&s] == 1 {
-                    bits |= 1 << (3 + k);
-                }
+    let wall = |i: usize| i as u64 >= u64::from(geometry.boundary);
+    let mut out = Vec::with_capacity(INFO * triangles.len());
+    for (i, t) in triangles.iter().enumerate() {
+        let mut bits = if wall(i) { WALL } else { 0 };
+        let mut across = [NONE; 3];
+        for (k, n) in across.iter_mut().enumerate() {
+            let (a, b) = side(t, k);
+            if edges.contains(&key((a, b))) {
+                bits |= 1 << k;
             }
-            bits
-        })
-        .collect()
+            let others = |run: (u32, u32)| {
+                running
+                    .get(&run)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|&o| o as usize != i && !twins(t, &triangles[o as usize]))
+                    .collect::<Vec<u32>>()
+            };
+            let mut found = others((b, a));
+            if found.is_empty() {
+                found = others((a, b));
+            }
+            *n = found
+                .iter()
+                .copied()
+                .find(|&o| wall(o as usize) == wall(i))
+                .or(found.first().copied())
+                .unwrap_or(NONE);
+        }
+        out.extend([geometry.tags.get(i).copied().unwrap_or(0), bits]);
+        out.extend(across);
+    }
+    out
+}
+
+/// Whether the first `boundary` triangles of `geometry` close (each side run once each way),
+/// and then whether they are wound outwards (their volume positive).
+fn closed(geometry: &FemGeometry, boundary: usize) -> Option<bool> {
+    let triangles = &geometry.triangles[..boundary];
+    if triangles.is_empty() {
+        return None;
+    }
+    let mut runs: HashMap<(u32, u32), u32> = HashMap::with_capacity(3 * triangles.len());
+    for t in triangles {
+        for k in 0..3 {
+            *runs.entry(side(t, k)).or_default() += 1;
+        }
+    }
+    let closes = runs
+        .iter()
+        .all(|(&(a, b), &n)| n == 1 && runs.get(&(b, a)) == Some(&1));
+    if !closes {
+        return None;
+    }
+    let p = |i: u32| glam::DVec3::from(geometry.positions[i as usize].map(f64::from));
+    let volume: f64 = triangles
+        .iter()
+        .map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))))
+        .sum();
+    Some(volume > 0.0)
 }
 
 #[cfg(test)]
@@ -482,22 +754,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_side_knows_whether_it_is_an_edge_and_whether_it_is_shared() {
+    fn each_side_knows_whether_it_is_an_edge_and_what_lies_across_it() {
         // two triangles sharing the side 0-2; the outline given is 0-1 and 2-3; the second
-        // triangle is a wall
+        // triangle is a wall, its twin (the wall's other face) the third
         let geometry = FemGeometry {
             positions: vec![[0.0; 3]; 4],
-            triangles: vec![[0, 1, 2], [0, 2, 3]],
-            cell_of: vec![0, 1],
-            tags: vec![0, 1],
+            triangles: vec![[0, 1, 2], [0, 2, 3], [0, 3, 2]],
+            cell_of: vec![0, 1, 2],
+            tags: vec![0, 1, 1],
             boundary: 1,
             edges: vec![[1, 0], [2, 3]],
         };
-        let bits = side_bits(&geometry);
-        // triangle 0: side 0 is 1-2 (alone), side 1 is 2-0 (shared), side 2 is 0-1 (an edge,
-        // alone)
-        assert_eq!(bits[0], 1 << 2 | 1 << 3 | 1 << 5);
-        // triangle 1: side 0 is 2-3 (an edge, alone), side 1 is 3-0 (alone), side 2 is 0-2
-        assert_eq!(bits[1], WALL | 1 | 1 << 3 | 1 << 4);
+        let info = info(&geometry);
+        // triangle 0: side 0 is 1-2 (none across), side 1 is 2-0 (the wall face running 0-2),
+        // side 2 is 0-1 (an edge, none across)
+        assert_eq!(info[..5], [0, 1 << 2, NONE, 1, NONE]);
+        // triangle 1: side 0 is 2-3 (an edge), side 1 is 3-0 (only its twin across), side 2
+        // is 0-2 (triangle 0, the boundary standing in for a wall across it)
+        assert_eq!(info[5..10], [1, WALL | 1, NONE, NONE, 0]);
+        // its twin: side 0 is 3-2 (an edge), side 1 is 2-0 (triangle 0 runs it the same way,
+        // standing in), side 2 is 0-3
+        assert_eq!(info[10..15], [1, WALL | 1, NONE, 0, NONE]);
+    }
+
+    #[test]
+    fn a_closed_boundary_knows_its_winding() {
+        // a tetrahedron wound outwards, then inwards, then with a face missing
+        let mut geometry = FemGeometry {
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            cell_of: vec![0; 4],
+            tags: Vec::new(),
+            boundary: 4,
+            edges: Vec::new(),
+        };
+        assert_eq!(closed(&geometry, 4), Some(true));
+        for t in &mut geometry.triangles {
+            t.swap(1, 2);
+        }
+        assert_eq!(closed(&geometry, 4), Some(false));
+        assert_eq!(closed(&geometry, 3), None);
     }
 }

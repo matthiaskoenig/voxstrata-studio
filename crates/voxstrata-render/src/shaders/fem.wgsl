@@ -3,9 +3,11 @@
 // pixel. A value which is not finite is missing: drawn in the missing colour, or not at all
 // where its alpha is 0. Edges come from the barycentric coordinates in the same pass (no line
 // pass, so they never z-fight with their faces): a pixel wide, half on each side of a side two
-// triangles share, whole inside a side of one; their width fades out with their length on the
-// screen. Walls inside the mesh are drawn from the side each face faces while a tag of theirs is
-// shown; tags shown tint their faces. The light at the camera scales the colour as shown (sRGB),
+// triangles drawn share, whole inside a side where the other side is not drawn (no triangle
+// there, a wall hidden, a value missing drawn in no colour, clipped away, or folded behind on a
+// silhouette); their width fades out with their length on the screen. Walls inside the mesh are
+// drawn from the side each face faces while a tag of theirs is shown; tags shown and given a
+// colour tint their faces. The light at the camera scales the colour as shown (sRGB),
 // as the cutaway's boundary and the meshes are lit. The clip keeps a point on its plane above it,
 // as a cut of the mesh there does.
 
@@ -25,6 +27,8 @@ struct Uniforms {
     // x: FLAG_* bits, y: the tags shown, z: the edges (0 none, 1 the geometry's, 2 all),
     // w: the number of values
     flags: vec4<u32>,
+    // x: the tags given a colour
+    coloured: vec4<u32>,
     // the tags' colours, linear
     tags: array<vec4<f32>, 32>,
 };
@@ -36,8 +40,9 @@ struct Uniforms {
 @group(0) @binding(3) var<storage, read> positions: array<f32>;
 // per triangle: its three positions and its cell
 @group(0) @binding(4) var<storage, read> triangles: array<vec4<u32>>;
-// per triangle: its tags and its SIDE_* / WALL bits
-@group(0) @binding(5) var<storage, read> info: array<vec2<u32>>;
+// per triangle, INFO words: its tags, its edge / WALL bits, and the triangles across its sides
+// (NONE for none)
+@group(0) @binding(5) var<storage, read> info: array<u32>;
 @group(0) @binding(6) var<storage, read> values: array<f32>;
 
 const FLAG_CLIP: u32 = 1u;
@@ -47,9 +52,11 @@ const FLAG_LOG: u32 = 8u;
 const FLAG_TINT: u32 = 16u;
 const FLAG_PER_CELL: u32 = 32u;
 
-// bit k: side k (opposite corner k) is one of the geometry's edges; bit 3 + k: side k belongs to
-// this triangle alone; WALL: the triangle is a wall inside the mesh
+// bit k: side k (opposite corner k) is one of the geometry's edges; WALL: the triangle is a wall
+// inside the mesh. The vertex stage adds bit 3 + k where the other side of side k is not drawn.
 const WALL: u32 = 64u;
+const INFO: u32 = 5u;
+const NONE: u32 = 0xffffffffu;
 
 const COLORMAP_ROWS: f32 = 5.0;
 // the light at the camera (voxstrata-viewer's HEADLIGHT): ambient plus Lambert, adding up to 1
@@ -80,7 +87,7 @@ struct VertexOut {
     @location(6) @interpolate(flat) normal: vec3<f32>,
     // the length of each side on the screen, px
     @location(7) @interpolate(flat) sides: vec3<f32>,
-    // tags, SIDE_* / WALL bits, cell
+    // tags, edge / alone / WALL bits, cell
     @location(8) @interpolate(flat) tri: vec3<u32>,
 };
 
@@ -100,6 +107,19 @@ fn value_at(i: u32) -> f32 {
         return values[i];
     }
     return bitcast<f32>(0x7fc00000u);
+}
+
+// Whether a point at clip distance `d` (m . p - c) is kept.
+fn kept_at(d: f32) -> bool {
+    if (u.flags.x & FLAG_CLIP) == 0u {
+        return true;
+    }
+    return d < 0.0 || (d == 0.0 && (u.flags.x & FLAG_CLIP_KEEPS_PLANE) != 0u);
+}
+
+// The z of the cross product of 2D vectors `a` and `b`.
+fn cross2(a: vec2<f32>, b: vec2<f32>) -> f32 {
+    return a.x * b.y - a.y * b.x;
 }
 
 // The pixel of clip-space point `c`.
@@ -125,16 +145,67 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
     let c0 = u.view_proj * vec4<f32>(p[0], 1.0);
     let c1 = u.view_proj * vec4<f32>(p[1], 1.0);
     let c2 = u.view_proj * vec4<f32>(p[2], 1.0);
-    if c0.w > 0.0 && c1.w > 0.0 && c2.w > 0.0 {
-        let s0 = to_px(c0);
-        let s1 = to_px(c1);
-        let s2 = to_px(c2);
-        out.sides = vec3<f32>(distance(s1, s2), distance(s2, s0), distance(s0, s1));
+    let on_screen = c0.w > 0.0 && c1.w > 0.0 && c2.w > 0.0;
+    var s = array<vec2<f32>, 3>(to_px(c0), to_px(c1), to_px(c2));
+    if on_screen {
+        out.sides = vec3<f32>(distance(s[1], s[2]), distance(s[2], s[0]), distance(s[0], s[1]));
     } else {
         out.sides = vec3<f32>(FAR_SIDE);
     }
-    let i = info[t];
-    out.tri = vec3<u32>(i.x, i.y, tri.w);
+    let bits = info[INFO * t + 1u];
+    var alone = 0u;
+    let style = u.flags.z;
+    for (var j = 0u; j < 3u && style != 0u; j = j + 1u) {
+        if style == 1u && ((bits >> j) & 1u) == 0u {
+            continue;
+        }
+        let n = info[INFO * t + 2u + j];
+        if n == NONE {
+            alone = alone | (1u << j);
+            continue;
+        }
+        let a = (j + 1u) % 3u;
+        let b = (j + 2u) % 3u;
+        // the corner of the triangle across off the side
+        let other = triangles[n];
+        var o = other.x;
+        if o == corners[a] || o == corners[b] {
+            o = other.y;
+            if o == corners[a] || o == corners[b] {
+                o = other.z;
+            }
+        }
+        let po = position(o);
+        var hidden = false;
+        // a wall none of whose tags is shown
+        if (info[INFO * n + 1u] & WALL) != 0u && (info[INFO * n] & u.flags.y) == 0u {
+            hidden = true;
+        }
+        // a missing value drawn in no colour (a P1 one is missing at the corner off the side,
+        // as the side's own are not)
+        if u.missing.a <= 0.0 {
+            let v = select(value_at(o), value_at(other.w), (u.flags.x & FLAG_PER_CELL) != 0u);
+            hidden = hidden || is_missing(v);
+        }
+        // clipped away up to the side (the side itself not inside the clip)
+        let da = dot(u.clip.xyz, p[a]) - u.clip.w;
+        let db = dot(u.clip.xyz, p[b]) - u.clip.w;
+        if !kept_at(dot(u.clip.xyz, po) - u.clip.w) && !(da < 0.0 || db < 0.0) {
+            hidden = true;
+        }
+        // folded behind or in front of this one on the screen: a silhouette
+        let co = u.view_proj * vec4<f32>(po, 1.0);
+        if on_screen && co.w > 0.0 {
+            let along = s[b] - s[a];
+            if cross2(along, s[j] - s[a]) * cross2(along, to_px(co) - s[a]) > 0.0 {
+                hidden = true;
+            }
+        }
+        if hidden {
+            alone = alone | (1u << j);
+        }
+    }
+    out.tri = vec3<u32>(info[INFO * t], bits | (alone << 3u), tri.w);
     var missing = false;
     out.value = 0.0;
     out.cell_value = 0.0;
@@ -158,11 +229,8 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
 // Whether the fragment is drawn: inside the clip, and of a wall only from its front while a tag
 // of it is shown, and not of a missing value drawn in no colour.
 fn kept(in: VertexOut, front: bool) -> bool {
-    if (u.flags.x & FLAG_CLIP) != 0u {
-        let on_plane = (u.flags.x & FLAG_CLIP_KEEPS_PLANE) != 0u;
-        if !(in.clip < 0.0 || (in.clip == 0.0 && on_plane)) {
-            return false;
-        }
+    if !kept_at(in.clip) {
+        return false;
     }
     if (in.tri.y & WALL) != 0u && (!front || (in.tri.x & u.flags.y) == 0u) {
         return false;
@@ -237,14 +305,9 @@ fn edge_cover(bary: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, sides: vec3<f32>, b
     return cover;
 }
 
-@fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    // the derivatives first, in uniform control flow
-    let dx = dpdx(in.bary);
-    let dy = dpdy(in.bary);
-    if !kept(in, front) {
-        discard;
-    }
+// The colour of fragment `in` (premultiplied); `dx` and `dy` are its barycentric coordinates'
+// derivatives.
+fn shade(in: VertexOut, dx: vec3<f32>, dy: vec3<f32>) -> vec4<f32> {
     var rgb: vec3<f32>;
     var alpha = clamp(u.look.w, 0.0, 1.0);
     if in.missing != 0u {
@@ -254,7 +317,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let v = select(in.value, in.cell_value, (u.flags.x & FLAG_PER_CELL) != 0u);
         rgb = colour(place(v));
     }
-    let shown = in.tri.x & u.flags.y;
+    let shown = in.tri.x & u.flags.y & u.coloured.x;
     if (u.flags.x & FLAG_TINT) != 0u && shown != 0u {
         rgb = mix(rgb, u.tags[firstTrailingBit(shown)].rgb, TINT);
     }
@@ -266,6 +329,24 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         rgb = mix(rgb, vec3<f32>(0.0), EDGE_ALPHA * cover);
     }
     return vec4<f32>(rgb * alpha, alpha);
+}
+
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    // the derivatives first, in uniform control flow
+    let dx = dpdx(in.bary);
+    let dy = dpdy(in.bary);
+    if !kept(in, front) {
+        discard;
+    }
+    return shade(in, dx, dy);
+}
+
+// A boundary drawn whole (no clip, no wall, no value missing drawn in no colour): nothing to
+// discard, so the depth test may run before the fragment.
+@fragment
+fn fs_solid(in: VertexOut) -> @location(0) vec4<f32> {
+    return shade(in, dpdx(in.bary), dpdy(in.bary));
 }
 
 // A pick: the cell of the triangle drawn at the pixel (its depth is the pick's point).

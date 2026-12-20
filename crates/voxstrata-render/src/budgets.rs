@@ -5,8 +5,9 @@ use crate::{AdapterClass, Caps};
 /// How much memory the renderer and the data layer may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budgets {
-    /// Bytes of the GPU brick atlas. The FEM surfaces' buffers count against it: the atlas
-    /// holds as many bricks fewer as they take ([`crate::Renderer::fem_bytes`]).
+    /// Bytes of the GPU brick atlas. The FEM surfaces' buffers count against it: the atlas is
+    /// made as much smaller as they take ([`crate::Renderer::fem_bytes`],
+    /// [`crate::Renderer::atlas_bytes`]), keeping a quarter of this at least.
     pub gpu_atlas_bytes: u64,
     /// Bytes of compressed chunks the host keeps.
     pub host_cache_bytes: u64,
