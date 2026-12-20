@@ -30,6 +30,7 @@ struct Toast {
 #[derive(Debug, Clone, Default)]
 pub struct Toasts {
     toasts: Vec<Toast>,
+    added: usize,
 }
 
 impl Toasts {
@@ -41,6 +42,7 @@ impl Toasts {
     pub fn add(&mut self, ctx: &Context, kind: ToastKind, text: impl Into<String>, seconds: f64) {
         let now = ctx.input(|i| i.time);
         let text = text.into();
+        self.added += 1;
         self.toasts.retain(|t| !(t.kind == kind && t.text == text));
         self.toasts.push(Toast {
             kind,
@@ -51,6 +53,11 @@ impl Toasts {
         let excess = self.toasts.len().saturating_sub(Self::MAX);
         self.toasts.drain(..excess);
         ctx.request_repaint();
+    }
+
+    /// The number of toasts added so far (also those merged or gone).
+    pub fn added(&self) -> usize {
+        self.added
     }
 
     /// The number of toasts showing.

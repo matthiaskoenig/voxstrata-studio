@@ -75,8 +75,9 @@ struct Studio {
     /// Bricks that could not be read, with the time they failed: asked for again only
     /// [`RETRY_AFTER`] seconds later, so a failing store is not read in a loop.
     failed: HashMap<BrickKey, f64>,
-    /// When a failure was last told (one message per [`RETRY_AFTER`], not one per brick).
-    failure_told: Option<f64>,
+    /// Whether the failure to read bricks was told: once until a brick is read again, not once
+    /// per brick or per retry.
+    failure_told: bool,
     /// Per frame: seconds since start, frame interval (ms), bricks uploaded.
     stats: VecDeque<(f64, f32, u32)>,
     uploads: u32,
@@ -172,7 +173,7 @@ impl StudioApp {
             toasts: Toasts::default(),
             theme_kind: ThemeKind::GraphiteDark,
             failed: HashMap::new(),
-            failure_told: None,
+            failure_told: false,
             stats: VecDeque::new(),
             uploads: 0,
             requests: 0,
@@ -273,6 +274,11 @@ impl StudioApp {
     /// The field shown.
     pub fn field(&self) -> &str {
         &self.s.dataset.field
+    }
+
+    /// The number of messages (toasts) the window has shown so far.
+    pub fn messages_shown(&self) -> usize {
+        self.s.toasts.added()
     }
 
     /// Forget the frame times so far (their number depends on how fast bricks arrived: pictures
@@ -467,16 +473,17 @@ impl Studio {
                     self.renderer
                         .upload_brick(&self.gpu, self.volume, key, &texels);
                     self.uploads += 1;
+                    self.failure_told = false;
                 }
                 Err(e) => {
                     self.failed.insert(key, now);
-                    if self.failure_told.is_none_or(|t| now - t >= RETRY_AFTER) {
-                        self.failure_told = Some(now);
+                    if !self.failure_told {
+                        self.failure_told = true;
                         self.toasts.add(
                             ctx,
                             ToastKind::Error,
                             format!(
-                                "Bricks could not be read (tried again in {RETRY_AFTER:.0} s): {e}"
+                                "Bricks could not be read (tried again every {RETRY_AFTER:.0} s): {e}"
                             ),
                             8.0,
                         );
@@ -714,6 +721,10 @@ impl Studio {
                 (p.warning, format!("opening {field}"))
             } else if fetching > 0 {
                 (p.warning, format!("fetching {fetching} bricks"))
+            } else if !self.failed.is_empty() {
+                let n = self.failed.len();
+                let bricks = if n == 1 { "brick" } else { "bricks" };
+                (p.error, format!("{n} {bricks} could not be read"))
             } else {
                 (p.success, "ready".to_owned())
             };

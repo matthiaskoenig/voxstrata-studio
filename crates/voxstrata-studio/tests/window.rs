@@ -218,8 +218,25 @@ fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
         .with_max_steps(64)
         .wgpu()
         .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
-    // failed bricks wait before they are asked for again: the window comes to rest
+    // failed bricks wait 5 s before they are asked for again: the window comes to rest
     settle(&mut h);
-    let told = h.query_all_by_label_contains("could not be read").count();
-    assert_eq!(told, 1, "one message for all the bricks that failed");
+    assert_eq!(
+        h.state().messages_shown(),
+        1,
+        "one message for all the bricks that failed"
+    );
+    // they are tried again and fail again: the failure is not told again
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(7) {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(&mut h);
+    assert_eq!(h.state().messages_shown(), 1, "the message is not repeated");
+    assert!(
+        h.query_all_by_label_contains("bricks could not be read")
+            .next()
+            .is_some(),
+        "the status bar says so"
+    );
 }
