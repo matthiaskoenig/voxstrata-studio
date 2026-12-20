@@ -758,3 +758,28 @@ fn the_status_bar_says_what_the_device_holds_of_a_mesh() {
     assert_eq!(theirs, surfaces);
     assert!(!bricks);
 }
+
+#[test]
+fn a_mesh_of_triangles_offers_no_iso_surfaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("squares.zarr");
+    Result4Builder::squares([4, 3], 10.0, &[0.0])
+        .field("glucose", |_, p| p[0])
+        .write(&path);
+    let mut h = window(Dataset::open(&path, None).expect("the store"));
+    h.state_mut().set_all_3d();
+    h.state_mut().document_mut().panels[0].settings.mode = Mode3d::Iso;
+    settle(&mut h);
+    use egui_kittest::kittest::Queryable;
+    assert!(
+        h.query_by_label("Iso-surfaces").is_none(),
+        "a mesh of triangles draws no iso-surfaces"
+    );
+    // a 3D mesh does
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(store(dir.path()));
+    h.state_mut().set_all_3d();
+    h.state_mut().document_mut().panels[0].settings.mode = Mode3d::Iso;
+    settle(&mut h);
+    assert!(h.query_by_label("Iso-surfaces").is_some());
+}

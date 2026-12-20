@@ -62,6 +62,9 @@ pub fn overlay<R>(
                 let v = &mut ui.style_mut().visuals;
                 v.override_text_color = Some(p.overlay_text);
                 v.weak_text_color = Some(p.overlay_muted);
+                // and their fields and buttons dark
+                v.extreme_bg_color = p.overlay_control;
+                v.text_edit_bg_color = Some(p.overlay_control);
                 for w in [
                     &mut v.widgets.noninteractive,
                     &mut v.widgets.inactive,
@@ -70,6 +73,12 @@ pub fn overlay<R>(
                 ] {
                     w.fg_stroke.color = p.overlay_text;
                 }
+                for w in [&mut v.widgets.inactive, &mut v.widgets.hovered] {
+                    w.bg_fill = p.overlay_control;
+                    w.weak_bg_fill = p.overlay_control;
+                }
+                v.widgets.inactive.bg_stroke.color = p.overlay_line;
+                v.widgets.hovered.bg_stroke.color = p.overlay_muted;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     content(ui)

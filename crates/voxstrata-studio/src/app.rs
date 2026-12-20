@@ -1499,7 +1499,7 @@ impl Studio {
         let mut iso = settings.iso;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new("Iso").weak());
+            let name = ui.label(RichText::new("Iso").weak());
             for (slot, level) in iso.iter_mut().enumerate() {
                 let shown = values
                     .iter()
@@ -1516,6 +1516,7 @@ impl Studio {
                             .desired_width(52.0)
                             .font(egui::TextStyle::Monospace),
                     )
+                    .labelled_by(name.id)
                     .on_hover_text(format!("Iso level {} (empty: off)", slot + 1));
                 if response.has_focus() {
                     ui.data_mut(|d| d.insert_temp(key, text.clone()));
@@ -2492,12 +2493,14 @@ impl Studio {
             );
             ui.add_space(8.0);
         }
+        // where a panel draws iso-surfaces (a mesh of triangles draws none)
         if self.mode() == Mode3d::Iso
-            && self
-                .doc
-                .panels
-                .iter()
-                .any(|p| p.settings.view == PanelView::ThreeD)
+            && self.doc.panels.iter().enumerate().any(|(i, p)| {
+                p.settings.view == PanelView::ThreeD && {
+                    let caps = self.presenter.caps(&self.doc, i);
+                    caps.three_d && caps.iso
+                }
+            })
         {
             section(ui, "Iso-surfaces");
             field(ui, "Tissue", |ui| {

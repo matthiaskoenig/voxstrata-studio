@@ -135,3 +135,38 @@ fn a_row_too_narrow_for_its_label_ends_it_in_an_ellipsis_and_gives_it_whole_on_h
     assert_eq!(row(160.0), 2, "a narrow row's tooltip");
     assert_eq!(row(900.0), 1, "a wide row has none");
 }
+
+#[test]
+fn a_field_on_an_overlay_is_dark_in_every_theme() {
+    // overlays sit on the views, dark in every theme: a field on one is dark, its text light
+    for kind in [ThemeKind::GraphiteDark, ThemeKind::GraphiteLight] {
+        let mut h = Harness::builder()
+            .with_size([240.0, 120.0])
+            .with_context_setup(move |ctx| install(ctx, kind))
+            .wgpu()
+            .build_ui(|ui| {
+                let view = ui.max_rect();
+                ui.painter()
+                    .rect_filled(view, 0.0, voxstrata_ui::theme(ui.ctx()).palette.view);
+                voxstrata_ui::widgets::overlay(
+                    ui,
+                    view,
+                    voxstrata_ui::widgets::Corner::TopLeft,
+                    ui.scope_id().with("o"),
+                    |ui| {
+                        let label = ui.label("Iso");
+                        let mut text = "0.258".to_owned();
+                        ui.add(egui::TextEdit::singleline(&mut text).desired_width(120.0))
+                            .labelled_by(label.id);
+                    },
+                );
+            });
+        h.run();
+        let field = h.get_by_role(Role::TextInput).rect();
+        let picture = h.render().expect("a picture");
+        let p = picture.get_pixel((field.left() + 3.0) as u32, (field.center().y) as u32);
+        let luminance =
+            0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
+        assert!(luminance < 80.0, "{kind:?}: the field is dark: {p:?}");
+    }
+}

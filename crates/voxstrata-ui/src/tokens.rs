@@ -70,6 +70,8 @@ pub struct Palette {
     pub overlay_text: Color32,
     /// Secondary text on overlays.
     pub overlay_muted: Color32,
+    /// Fields and buttons on overlays (dark, as the views beneath them, in every theme).
+    pub overlay_control: Color32,
     /// Success, live.
     pub success: Color32,
     /// Warning, refining.
@@ -179,6 +181,7 @@ impl Theme {
                 overlay_line: with_alpha(Color32::WHITE, 0.08),
                 overlay_text: rgb(0xe9ecf0),
                 overlay_muted: rgb(0x9aa3ad),
+                overlay_control: rgb(0x2a2e34),
                 success: rgb(0x5ec962),
                 warning: rgb(0xe8b931),
                 error: rgb(0xe5484d),
@@ -201,6 +204,7 @@ impl Theme {
                 overlay_line: with_alpha(Color32::WHITE, 0.10),
                 overlay_text: rgb(0xe9ecf0),
                 overlay_muted: rgb(0x9aa3ad),
+                overlay_control: rgb(0x2a2e34),
                 success: rgb(0x2f9e44),
                 warning: rgb(0xb7791f),
                 error: rgb(0xd12f35),
@@ -223,6 +227,7 @@ impl Theme {
                 overlay_line: with_alpha(Color32::WHITE, 0.45),
                 overlay_text: rgb(0xffffff),
                 overlay_muted: rgb(0xc9ced5),
+                overlay_control: rgb(0x16171a),
                 success: rgb(0x7ee787),
                 warning: rgb(0xffd33d),
                 error: rgb(0xff7b72),
