@@ -21,6 +21,9 @@ egui_tiles.workspace = true
 egui_plot.workspace = true
 wgpu.workspace = true
 glam.workspace = true
+contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 image.workspace = true
@@ -36,6 +39,7 @@ egui_kittest = { workspace = true, features = ["eframe"] }
 image.workspace = true
 voxstrata-io = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+pollster.workspace = true
 
 [lints]
 workspace = true

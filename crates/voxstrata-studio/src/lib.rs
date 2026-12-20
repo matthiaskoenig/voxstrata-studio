@@ -4,6 +4,7 @@
 //! M0 builds the main window in the Graphite look around live volume views: the shell, docking,
 //! panels, inspector, timeline and command palette, on `voxstrata-render` and `voxstrata-ui`.
 
+pub mod about;
 mod app;
 pub mod chips;
 pub mod courses;
@@ -20,6 +21,7 @@ pub mod probe;
 pub mod reads;
 pub mod settings_popover;
 pub mod slice_bar;
+pub mod totals;
 pub mod vessels;
 mod views;
 #[cfg(target_arch = "wasm32")]

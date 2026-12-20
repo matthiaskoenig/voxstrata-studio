@@ -33,6 +33,7 @@ use crate::probe::Aim;
 use crate::views::{ScaleController, ViewState, full_uv, pixels};
 use crate::{panel2d, slice_bar};
 use points::Points;
+pub(crate) use points::axis_label;
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 
@@ -54,6 +55,8 @@ enum Pane {
     Performance,
     /// The pinned points' time courses.
     Courses,
+    /// The run's totals over time.
+    Totals,
 }
 
 /// A field opened for the window, or why it could not be.
@@ -148,11 +151,17 @@ struct Studio {
     view_bg: Color32,
     /// Whether the last frame asked for the next.
     busy: bool,
+    /// The run's totals over time.
+    totals: crate::totals::TotalsView,
+    /// Whether About this run is open.
+    about_open: bool,
 }
 
 /// Voxstrata Studio's main window.
 pub struct StudioApp {
     tree: Tree<Pane>,
+    /// Whether the tree has the totals' pane.
+    tree_totals: bool,
     s: Studio,
     /// Save a picture of the window once it settled, then close (native).
     #[cfg(not(target_arch = "wasm32"))]
@@ -260,10 +269,14 @@ impl StudioApp {
             requests: 0,
             view_bg: Color32::BLACK,
             busy: false,
+            totals: Default::default(),
+            about_open: false,
         };
         s.show_source();
+        let totals = s.has_totals();
         Ok(StudioApp {
-            tree: layout(),
+            tree: layout(totals),
+            tree_totals: totals,
             s,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
@@ -330,6 +343,7 @@ impl StudioApp {
             && !self.s.points.busy()
             && self.s.lumen_reads.in_flight() == 0
             && !self.s.flow.busy()
+            && !self.s.totals.busy()
     }
 
     /// What keeps the window from settling, for a test that waited too long.
@@ -337,7 +351,7 @@ impl StudioApp {
         format!(
             "requests {}, opening {:?}, loader pending {}, renderer settled {} ({}), atlas {}/{}, \
              playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, flow busy {}, \
-             adapter {}",
+             totals busy {}, adapter {}",
             self.s.requests,
             self.s.opening,
             self.s.loader.pending(),
@@ -351,6 +365,7 @@ impl StudioApp {
             self.s.points.report(),
             self.s.lumen_reads.in_flight(),
             self.s.flow.busy(),
+            self.s.totals.busy(),
             self.s.adapter,
         )
     }
@@ -362,6 +377,16 @@ impl StudioApp {
             .panels
             .first()
             .map_or(self.s.dataset.field.as_str(), |p| p.variable.as_str())
+    }
+
+    /// The totals shown over time: their letters and what they are.
+    pub fn totals_shown(&self) -> Vec<(char, String)> {
+        self.s.totals.shown()
+    }
+
+    /// The lanes of the totals shown (a lane per unit).
+    pub fn totals_lanes(&self) -> usize {
+        self.s.totals.lanes().len()
     }
 
     /// Show time `index` (clamped to the last).
@@ -516,16 +541,27 @@ impl StudioApp {
     }
 }
 
-/// The panels on top, side by side, performance below.
-fn layout() -> Tree<Pane> {
+/// The panels on top, side by side; below them the time courses and the performance, with
+/// `totals` the run's totals over time, the performance a tab behind them.
+fn layout(totals: bool) -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let views = tiles.insert_pane(Pane::Views);
     let courses = tiles.insert_pane(Pane::Courses);
     let performance = tiles.insert_pane(Pane::Performance);
-    let dock = tiles.insert_horizontal_tile(vec![courses, performance]);
-    set_shares(&mut tiles, dock, &[(courses, 2.0), (performance, 1.0)]);
+    let dock = if totals {
+        let totals = tiles.insert_pane(Pane::Totals);
+        let tabs = tiles.insert_tab_tile(vec![totals, performance]);
+        let dock = tiles.insert_horizontal_tile(vec![courses, tabs]);
+        set_shares(&mut tiles, dock, &[(courses, 1.0), (tabs, 1.5)]);
+        dock
+    } else {
+        let dock = tiles.insert_horizontal_tile(vec![courses, performance]);
+        set_shares(&mut tiles, dock, &[(courses, 2.0), (performance, 1.0)]);
+        dock
+    };
     let root = tiles.insert_vertical_tile(vec![views, dock]);
-    set_shares(&mut tiles, root, &[(views, 3.0), (dock, 1.0)]);
+    let below = if totals { 1.4 } else { 1.0 };
+    set_shares(&mut tiles, root, &[(views, 3.0), (dock, below)]);
     Tree::new(egui::Id::unique("studio-tiles"), root, tiles)
 }
 
@@ -582,6 +618,36 @@ fn format_length(um: f32) -> String {
 
 impl Studio {
     /// Show the dataset: its field in the first panel, the store's grid and times.
+    /// Whether the store has totals over time.
+    fn has_totals(&self) -> bool {
+        self.dataset.store.as_ref().is_some_and(|s| s.has_totals())
+    }
+
+    /// Whether the store keeps the record of its run.
+    fn has_record(&self) -> bool {
+        self.dataset
+            .store
+            .as_ref()
+            .is_some_and(|s| s.provenance_json().is_some())
+    }
+
+    /// The run's totals over time.
+    fn totals_ui(&mut self, ui: &mut Ui) {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().rect(
+            rect,
+            t.radii.control,
+            p.panel,
+            Stroke::new(1.0, p.line),
+            egui::StrokeKind::Inside,
+        );
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)));
+        let shown = self.times.get(self.time).copied().unwrap_or(0.0);
+        self.totals.show(&mut child, &self.times, shown);
+    }
+
     fn show_source(&mut self) {
         let source = self.dataset.source.clone();
         // the store's extent sets how its values become half floats on the GPU
@@ -1104,6 +1170,7 @@ impl Studio {
             Command::new("time.first", "Time", "First time"),
             Command::new("time.last", "Time", "Last time"),
             Command::new("data.retry", "Data", "Read the bricks that failed again"),
+            Command::new("data.totals", "Data", "Read the totals again"),
             Command::new("mode.cutaway", "Rendering", "Cutaway"),
             Command::new("mode.composite", "Rendering", "Volume rendering"),
             Command::new(
@@ -1127,6 +1194,9 @@ impl Studio {
                 "Window",
                 &format!("Theme {}", kind.label()),
             ));
+        }
+        if self.has_record() {
+            out.push(Command::new("data.about", "Data", crate::about::TITLE));
         }
         if self.dataset.opener.is_some() {
             for f in &self.dataset.fields {
@@ -1165,6 +1235,8 @@ impl Studio {
             "time.first" => self.show_time(0, now),
             "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
             "data.retry" => self.loader.retry_failed(),
+            "data.totals" => self.totals.retry(),
+            "data.about" => self.about_open = !self.about_open,
             "mode.cutaway" => self.set_mode(Mode3d::Cutaway),
             "mode.composite" => {
                 self.presenter.look.volume.mode = VolumeMode::Composite;
@@ -1448,6 +1520,18 @@ impl Studio {
                     .icon(icons::DATABASE)
                     .mono_tag(&self.dataset.contract)
                     .show(ui);
+                if self.has_record() {
+                    let about = ListRow::new(crate::about::TITLE)
+                        .indent(1)
+                        .icon(icons::INFO)
+                        .show(ui);
+                    about.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, crate::about::TITLE)
+                    });
+                    if about.clicked() {
+                        self.about_open = true;
+                    }
+                }
                 let mid = color(self.colormap(self.selected).sample(0.6));
                 let fields = self.dataset.fields.clone();
                 for f in &fields {
@@ -1547,6 +1631,18 @@ impl Studio {
             };
             ui.label(RichText::new(what).color(p.muted).size(t.text.title));
         });
+        // what the variable is: its kind, its units, whether it changes over time
+        if let Some(info) = self.dataset.fields.iter().find(|f| f.name == variable) {
+            let line = image_line(info);
+            let response = ui.add(
+                egui::Label::new(RichText::new(&line).color(p.muted).size(t.text.small))
+                    .wrap()
+                    .sense(egui::Sense::hover()),
+            );
+            if !info.description.is_empty() {
+                response.on_hover_text(&info.description);
+            }
+        }
         ui.add_space(6.0);
         // the volume's look, where a panel draws it
         let volume_mode = self.mode() == Mode3d::Volume
@@ -2233,6 +2329,8 @@ fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str) {
 
 struct Panes<'a> {
     s: &'a mut Studio,
+    /// The theme's colours (the tab bars').
+    p: voxstrata_ui::tokens::Palette,
 }
 
 impl Behavior<Pane> for Panes<'_> {
@@ -2241,6 +2339,7 @@ impl Behavior<Pane> for Panes<'_> {
             Pane::Views => self.s.views_ui(ui),
             Pane::Performance => self.s.performance_ui(ui),
             Pane::Courses => self.s.courses_ui(ui),
+            Pane::Totals => self.s.totals_ui(ui),
         }
         UiResponse::None
     }
@@ -2250,6 +2349,7 @@ impl Behavior<Pane> for Panes<'_> {
             Pane::Views => "Views".into(),
             Pane::Performance => "Performance".into(),
             Pane::Courses => "Time courses".into(),
+            Pane::Totals => "Totals over time".into(),
         }
     }
 
@@ -2262,6 +2362,64 @@ impl Behavior<Pane> for Panes<'_> {
 
     fn gap_width(&self, _style: &egui::Style) -> f32 {
         6.0
+    }
+
+    fn tab_bar_height(&self, _style: &egui::Style) -> f32 {
+        28.0
+    }
+
+    fn tab_bar_color(&self, _visuals: &egui::Visuals) -> Color32 {
+        self.p.bg
+    }
+
+    fn tab_bg_color(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> Color32 {
+        if state.active {
+            self.p.panel
+        } else {
+            Color32::TRANSPARENT
+        }
+    }
+
+    fn tab_outline_stroke(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> Stroke {
+        if state.active {
+            Stroke::new(1.0, self.p.line)
+        } else {
+            Stroke::NONE
+        }
+    }
+
+    fn tab_bar_hline_stroke(&self, _visuals: &egui::Visuals) -> Stroke {
+        Stroke::new(1.0, self.p.line)
+    }
+
+    fn tab_text_color(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> Color32 {
+        if state.active {
+            self.p.text
+        } else {
+            self.p.muted
+        }
+    }
+
+    fn tab_title_spacing(&self, _visuals: &egui::Visuals) -> f32 {
+        12.0
     }
 
     fn resize_stroke(&self, ui: &Ui, _resize_id: egui::Id, state: egui::HighlightState) -> Stroke {
@@ -2344,10 +2502,15 @@ impl eframe::App for StudioApp {
                     egui::ScrollArea::vertical().show(ui, |ui| s.inspector(ui));
                 });
         }
+        s.totals.poll(s.dataset.store.as_ref());
+        if s.has_totals() != self.tree_totals {
+            self.tree_totals = s.has_totals();
+            self.tree = layout(self.tree_totals);
+        }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(6))
             .show(ui, |ui| {
-                self.tree.ui(&mut Panes { s }, ui);
+                self.tree.ui(&mut Panes { s, p }, ui);
             });
         let s = &mut self.s;
         s.update_iso(&ctx);
@@ -2356,6 +2519,9 @@ impl eframe::App for StudioApp {
             s.toasts.add(&ctx, ToastKind::Error, failed, 6.0);
         }
         s.request(&ctx);
+        if let Some(record) = s.dataset.store.as_ref().and_then(|st| st.provenance_json()) {
+            crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, record);
+        }
         s.toasts.show(&ctx);
 
         // frame intervals while the window repaints continuously (idle gaps are not frames)
@@ -2378,6 +2544,7 @@ impl eframe::App for StudioApp {
             || s.points.busy()
             || s.lumen_reads.in_flight() > 0
             || s.flow.busy()
+            || s.totals.busy()
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();
@@ -2385,6 +2552,33 @@ impl eframe::App for StudioApp {
         s.busy = busy;
         #[cfg(not(target_arch = "wasm32"))]
         self.take_screenshot(&ctx);
+    }
+}
+
+/// What an image is, in a line: its kind, its units and, for an image the same at every time,
+/// so (`property · Pa · the same at every time`).
+fn image_line(info: &voxstrata_data::ImageInfo) -> String {
+    use voxstrata_data::ImageKind;
+    let kind = match info.kind {
+        ImageKind::Field => "field",
+        ImageKind::CellState => "cell state",
+        ImageKind::Observation => "observation",
+        ImageKind::Property => "property",
+        ImageKind::Tags => "tags",
+        ImageKind::Domain => "domain",
+    };
+    let units = match info.units.as_str() {
+        "" | "1" => "no units".to_owned(),
+        u => voxstrata_doc::format::display_units(u),
+    };
+    let steady = matches!(
+        info.kind,
+        ImageKind::Property | ImageKind::Tags | ImageKind::Domain
+    );
+    if steady {
+        format!("{kind} \u{b7} {units} \u{b7} the same at every time")
+    } else {
+        format!("{kind} \u{b7} {units}")
     }
 }
 

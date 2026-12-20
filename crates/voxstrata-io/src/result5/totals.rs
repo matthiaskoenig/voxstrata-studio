@@ -46,6 +46,8 @@ pub struct TotalSeries {
     pub long_name: Option<String>,
     /// Its units.
     pub units: String,
+    /// What it counts, in a sentence or two (empty: not said).
+    pub description: String,
     /// Its group.
     pub group: TotalGroup,
     /// Its values at the times of [`Totals::time`].
@@ -98,6 +100,10 @@ pub(crate) async fn read(store: &dyn Store) -> Result<Option<Totals>, IoError> {
             group: total_group(&name),
             long_name: attributes["long_name"].as_str().map(str::to_owned),
             units: attributes["units"].as_str().unwrap_or_default().to_owned(),
+            description: attributes["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
             values,
             name,
         });

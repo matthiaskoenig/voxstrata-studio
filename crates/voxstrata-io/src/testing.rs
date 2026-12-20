@@ -58,6 +58,7 @@ pub struct Result5Builder {
     vessels: Option<VesselSpec>,
     totals: Option<(Vec<f64>, Vec<TotalSpec>)>,
     written: Option<u32>,
+    provenance: Option<Value>,
 }
 
 /// The voxels of each level: halving (rounding up) until a level fits one chunk.
@@ -138,6 +139,7 @@ impl Result5Builder {
             vessels: None,
             totals: None,
             written: None,
+            provenance: None,
         }
     }
 
@@ -183,6 +185,12 @@ impl Result5Builder {
         self
     }
 
+    /// The record of the run, as written (a damaged section too).
+    pub fn provenance(mut self, record: Value) -> Self {
+        self.provenance = Some(record);
+        self
+    }
+
     /// Only the first `n` output times written (a run still going).
     pub fn written(mut self, n: u32) -> Self {
         self.written = Some(n);
@@ -210,6 +218,10 @@ impl Result5Builder {
             provenance: None,
         };
         meta.check().expect("the builder writes valid attributes");
+        let mut meta = serde_json::to_value(&meta).expect("the attributes are JSON");
+        if let Some(record) = &self.provenance {
+            meta["provenance"] = record.clone();
+        }
         write_json(dir, "", &group(json!({"voxstrata": meta})));
         let storage = Arc::new(FilesystemStore::new(dir).expect("the store"));
         write_json(dir, "fields", &group(json!({})));

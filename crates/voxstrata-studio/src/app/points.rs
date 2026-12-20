@@ -493,7 +493,7 @@ impl Studio {
 }
 
 /// A label of a plot's axis: 3 significant digits without trailing zeros (0, 0.5, 1.25e−3).
-fn axis_label(v: f64) -> String {
+pub(crate) fn axis_label(v: f64) -> String {
     if v.abs() < 1e-12 {
         return "0".to_owned();
     }

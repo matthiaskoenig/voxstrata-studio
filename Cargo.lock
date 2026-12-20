@@ -4117,6 +4117,7 @@ dependencies = [
 name = "voxstrata-studio"
 version = "0.1.0"
 dependencies = [
+ "contracts",
  "eframe",
  "egui",
  "egui-wgpu",
@@ -4128,6 +4129,8 @@ dependencies = [
  "image",
  "js-sys",
  "pollster 0.4.0",
+ "serde",
+ "serde_json",
  "tempfile",
  "voxstrata-data",
  "voxstrata-doc",

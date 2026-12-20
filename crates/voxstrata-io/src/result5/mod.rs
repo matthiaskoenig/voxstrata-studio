@@ -232,6 +232,11 @@ impl ResultStore {
         self.vessels.as_ref()
     }
 
+    /// Whether the store has time courses (`totals`).
+    pub fn has_totals(&self) -> bool {
+        self.has_totals
+    }
+
     /// The time courses as written so far (`None`: the store has none).
     pub async fn totals(&self) -> Result<Option<Totals>, IoError> {
         if !self.has_totals {
