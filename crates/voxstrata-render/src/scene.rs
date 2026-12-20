@@ -337,7 +337,8 @@ pub enum EdgeStyle {
 /// coordinates, a pixel wide and 0.3 black over the colours, their width fading out below
 /// about 9 px of length (so a dense mesh is not dark). The clip keeps a point exactly on its
 /// plane above it (as a cut of the mesh at the plane does), so that a face on the plane is
-/// either the cut's or the boundary's, never both.
+/// either the cut's or the boundary's, never both; a wall on the plane is the cut's on either
+/// side.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FemLayer {

@@ -226,10 +226,14 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
     return out;
 }
 
-// Whether the fragment is drawn: inside the clip, and of a wall only from its front while a tag
-// of it is shown, and not of a missing value drawn in no colour.
+// Whether the fragment is drawn: inside the clip (a wall not on its plane), and of a wall only
+// from its front while a tag of it is shown, and not of a missing value drawn in no colour.
 fn kept(in: VertexOut, front: bool) -> bool {
     if !kept_at(in.clip) {
+        return false;
+    }
+    // a wall on the clip's plane is the cut's there (the cut of the mesh holds that face)
+    if (in.tri.y & WALL) != 0u && (u.flags.x & FLAG_CLIP) != 0u && in.clip == 0.0 {
         return false;
     }
     if (in.tri.y & WALL) != 0u && (!front || (in.tri.x & u.flags.y) == 0u) {

@@ -909,6 +909,40 @@ fn a_clip_keeps_a_face_on_its_plane_above_it() {
 }
 
 #[test]
+fn a_wall_on_the_clip_plane_is_left_to_the_cut() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    // a wall (of tag 0, shown) in the plane z = 4: the cut there draws it, so the clip of the
+    // surface drops it on either side, and draws it without a clip
+    let mut g = grid_mesh(2, 32.0, 4.0);
+    g.tags = vec![1; g.triangles.len()];
+    g.boundary = 0;
+    r.add(&gpu, &g);
+    r.set(&gpu, FemValues::Nodal(&nodal(&g, |_, _| 0.5)));
+    let drawn = |r: &mut Renderer, clip: Option<Clip>| {
+        let wall = FemLayer {
+            clip,
+            tags_shown: 1,
+            ..fem()
+        };
+        let img = shot(&gpu, r, from_above(), vec![layer(wall)], 32);
+        rgb(&img, 16, 16) != [0, 0, 0]
+    };
+    assert!(drawn(&mut r, None), "the wall without a clip");
+    for keep in [Side::Above, Side::Below] {
+        assert!(
+            !drawn(&mut r, Some(Clip::across(Axis::Z, 4.0, keep))),
+            "{keep:?}: a wall on the plane is the cut's"
+        );
+    }
+    // a wall crossing the plane keeps its part on the side kept
+    assert!(drawn(
+        &mut r,
+        Some(Clip::across(Axis::X, 20.0, Side::Below))
+    ));
+}
+
+#[test]
 fn the_surfaces_count_against_the_atlas_budget() {
     let gpu = common::gpu();
     let brick = u64::from(BRICK).pow(3) * 2;

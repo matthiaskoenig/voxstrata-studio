@@ -466,3 +466,56 @@ fn a_time_not_written_says_so_and_draws_no_value() {
     assert_eq!(notes, ["Not written at this time."]);
     assert!(Shown::fem_layers(&scene, 0).is_empty());
 }
+
+#[test]
+fn a_wall_on_the_clip_plane_is_drawn_once() {
+    // the wall "inner" lies on x = 20: clipped there, the cut holds its face and the surface
+    // leaves its walls on the plane to it (the renderer's rule), on either side
+    for side in [Side::High, Side::Low] {
+        let mut s = Shown::new(cubes(), &["glucose"]);
+        three_d(&mut s.doc, 0, Mode3d::Cutaway);
+        s.doc.shared.slice.axis = voxstrata_doc::Axis::X;
+        s.doc.shared.slice.position_um[0] = Some(20.0);
+        s.doc.shared.side = side;
+        let (scene, _) = s.settle();
+        let layers = Shown::fem_layers(&scene, 0);
+        let surface = s.shape(layers[0].fem);
+        let clip = layers[0].clip.expect("the surface is clipped");
+        let key = |p: [f32; 3]| p.map(|x| (x * 1000.0).round() as i64);
+        let at_x = |shape: &MeshShape, keep: &dyn Fn(usize) -> bool| -> Vec<[[i64; 3]; 3]> {
+            let g = &shape.geometry;
+            (0..g.triangles.len())
+                .filter(|&t| keep(t))
+                .filter(|&t| {
+                    g.triangles[t]
+                        .iter()
+                        .all(|&i| g.positions[i as usize][0] == 20.0)
+                })
+                .map(|t| {
+                    let mut c = g.triangles[t].map(|i| key(g.positions[i as usize]));
+                    c.sort_unstable();
+                    c
+                })
+                .collect()
+        };
+        let g = &surface.geometry;
+        // the renderer: a boundary face on the plane is kept above it, a wall on it never
+        let mut faces = at_x(&surface, &|t| {
+            let wall = t as u32 >= g.boundary;
+            let shown = g.tags[t] & layers[0].tags_shown != 0;
+            !wall
+                || shown
+                    && !g.triangles[t]
+                        .iter()
+                        .all(|&i| g.positions[i as usize][0] == 20.0)
+        });
+        faces.retain(|f| f.iter().all(|p| kept(&clip, p.map(|x| x as f32 / 1000.0))));
+        let face = layers.get(1).expect("the cut face");
+        faces.extend(at_x(&s.shape(face.fem), &|_| true));
+        let mut once = faces.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), faces.len(), "{side:?}: no face twice");
+        assert_eq!(faces.len(), 32, "{side:?}: the plane's 16 squares");
+    }
+}
