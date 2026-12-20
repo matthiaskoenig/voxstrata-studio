@@ -35,6 +35,8 @@ pub(crate) use points::axis_label;
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod export;
 mod points;
 
 /// The iso-surfaces kept uploaded beyond those the panels draw (the last levels and times, for
@@ -243,11 +245,6 @@ impl Base {
         })
     }
 }
-
-/// What makes an export's batch, on the export's thread.
-#[cfg(not(target_arch = "wasm32"))]
-type ExportBatch =
-    Box<dyn FnOnce() -> Result<voxstrata_batch::Batch, voxstrata_batch::BatchError> + Send>;
 
 /// Voxstrata Studio's main window.
 pub struct StudioApp {
@@ -1158,138 +1155,6 @@ fn format_length(um: f32) -> String {
 impl Studio {
     /// Show the dataset: its field in the first panel, the store's grid and times.
     /// Whether the store has totals over time.
-    /// Export the document as shown (`movie`: over every time) into the working directory, in
-    /// the background: voxstrata-batch draws it on the window's GPU with every brick read, at
-    /// the size of the panels on screen.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn export(&mut self, ctx: &egui::Context, movie: bool) {
-        let ppp = ctx.pixels_per_point();
-        let area = self
-            .views
-            .iter()
-            .take(self.doc.panels.len())
-            .map(|v| v.rect)
-            .filter(|r| r.is_positive())
-            .reduce(|a, b| a.union(b));
-        let size = area.map_or([1280, 720], |r| {
-            [r.width(), r.height()].map(|v| ((v * ppp).round() as u32).max(16))
-        });
-        let made = match self.export_batch() {
-            Ok(made) => made,
-            Err(e) => {
-                self.toasts.add(
-                    ctx,
-                    ToastKind::Error,
-                    format!("The export failed: {e}."),
-                    8.0,
-                );
-                return;
-            }
-        };
-        let name: String = self
-            .dataset
-            .name
-            .trim_end_matches(".zarr")
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let dir = std::env::current_dir().unwrap_or_default();
-        let (time, last) = (self.time, self.times.len().saturating_sub(1) as u32);
-        let (sender, ctx) = (self.exports.0.clone(), ctx.clone());
-        self.toasts.add(
-            &ctx,
-            ToastKind::Info,
-            if movie {
-                "Exporting the movie\u{2026}"
-            } else {
-                "Exporting the picture\u{2026}"
-            },
-            3.0,
-        );
-        std::thread::spawn(move || {
-            // a mesh's batch is made here: its presenter starts from the window's pieces
-            let mut batch = match made() {
-                Ok(batch) => batch,
-                Err(e) => {
-                    let _ = sender.send(Err(e.to_string()));
-                    ctx.request_repaint();
-                    return;
-                }
-            };
-            let result = if movie {
-                let path = dir.join(format!("{name}.mp4"));
-                pollster::block_on(voxstrata_batch::movie_of(
-                    &mut batch,
-                    size,
-                    0..=last,
-                    10,
-                    &path,
-                    &mut |_, _| {},
-                ))
-                .map(|made| match made {
-                    voxstrata_batch::MovieOutput::Mp4(p)
-                    | voxstrata_batch::MovieOutput::Frames(p) => p.display().to_string(),
-                })
-                .map_err(|e| e.to_string())
-            } else {
-                let path = dir.join(format!("{name}-t{time}.png"));
-                pollster::block_on(batch.frame(size, None))
-                    .map_err(|e| e.to_string())
-                    .and_then(|picture| picture.save(&path).map_err(|e| e.to_string()))
-                    .map(|()| path.display().to_string())
-            };
-            let _ = sender.send(result);
-            ctx.request_repaint();
-        });
-    }
-
-    /// The document as shown, on its sources, for voxstrata-batch (Studio's exports): what
-    /// makes it off the window's thread. A mesh's batch makes its pieces with the window's
-    /// maker, from the pieces the window made.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn export_batch(&self) -> Result<ExportBatch, voxstrata_batch::BatchError> {
-        let mut doc = self.doc.clone();
-        doc.shared.time = self.times.get(self.time).copied();
-        let look = self.presenter.look;
-        if let Some(mesh) = self.dataset.mesh() {
-            let gpu = self.gpu.clone();
-            let maker = self
-                .mesh_jobs
-                .as_ref()
-                .and_then(crate::mesh::MeshJobs::maker);
-            let pieces = self.presenter.mesh_pieces();
-            return Ok(Box::new(move || {
-                let mut batch = voxstrata_batch::Batch::with_mesh(&gpu, &doc, mesh, maker)?;
-                batch.seed_mesh(pieces);
-                batch.set_look(look);
-                Ok(batch)
-            }));
-        }
-        let mut sources: Vec<(String, Arc<dyn BrickSource>)> = Vec::new();
-        for panel in &doc.panels {
-            if sources.iter().any(|(n, _)| *n == panel.variable) {
-                continue;
-            }
-            if let Some(source) = self.presenter.source(&panel.variable) {
-                sources.push((panel.variable.clone(), source.clone()));
-            }
-        }
-        let mut batch = voxstrata_batch::Batch::with_sources(
-            &self.gpu,
-            &doc,
-            self.dataset.store.clone(),
-            sources,
-        )?;
-        batch.set_look(look);
-        Ok(Box::new(move || Ok(batch)))
-    }
-
     /// Volume `id` of `source`, its values normalised for half floats from its extent now.
     fn add_volume(
         &mut self,
@@ -2237,15 +2102,8 @@ impl Studio {
                 (p.warning, note.clone())
             } else if fetching > 0 {
                 (p.warning, format!("fetching {fetching} bricks"))
-            } else if let Some(n @ 1..) = self
-                .mesh_jobs
-                .as_ref()
-                .map(crate::mesh::MeshJobs::in_flight)
-            {
-                (
-                    p.warning,
-                    format!("making {n} {}", if n == 1 { "piece" } else { "pieces" }),
-                )
+            } else if let Some(making) = self.mesh_jobs.as_ref().and_then(crate::mesh::making) {
+                (p.warning, making)
             } else if let n @ 1.. = self.stage.failed().len() {
                 let bricks = if n == 1 { "brick" } else { "bricks" };
                 (p.error, format!("{n} {bricks} could not be read"))
@@ -2258,19 +2116,7 @@ impl Studio {
                 ui.painter().circle_filled(r.center(), 3.0, dot);
                 ui.label(mono(state));
             });
-            // what the device holds: a mesh's surfaces, a volume's bricks
-            ui.label(mono(if self.dataset.mesh().is_some() {
-                format!(
-                    "surfaces {}",
-                    crate::about::format_bytes(self.stage.fem_bytes())
-                )
-            } else {
-                format!(
-                    "atlas {} / {} bricks",
-                    self.stage.atlas_used(),
-                    self.stage.atlas_slots()
-                )
-            }));
+            ui.label(mono(crate::mesh::held(&self.stage, &self.dataset)));
             if self.narrow {
                 return;
             }
@@ -2310,19 +2156,7 @@ impl Studio {
                 .iter()
                 .any(|p| p.settings.view == PanelView::ThreeD);
             let mut mode = self.mode();
-            // the modes the 3D panels cannot draw (the first's say for all: they share a store)
-            let first_3d = self
-                .doc
-                .panels
-                .iter()
-                .position(|p| p.settings.view == PanelView::ThreeD);
-            let caps = first_3d.map(|i| self.presenter.caps(&self.doc, i));
-            let off = [
-                None,
-                Some(voxstrata_doc::present::Setting::Iso),
-                Some(voxstrata_doc::present::Setting::Volume),
-            ]
-            .map(|s| s.and_then(|s| caps.as_ref().and_then(|c| c.reason(s))));
+            let off = slice_bar::modes_off(&self.presenter, &self.doc);
             let shared = &mut self.doc.shared;
             let three_d = any_3d.then_some(slice_bar::ThreeD {
                 mode: &mut mode,
@@ -2992,19 +2826,11 @@ impl Studio {
                 };
             }
         }
-        // the Volume (Mesh) switch: everything of the volume, or of the mesh (its surfaces,
-        // the outlines of its tags and its iso-surfaces)
-        let mesh = self.dataset.mesh().is_some();
-        for layer in &mut scene.layers {
-            let of_the_data = match layer.kind {
-                LayerKind::Volume(_) | LayerKind::Cutaway(_) => true,
-                LayerKind::Fem(_) | LayerKind::Lines(_) | LayerKind::Mesh(_) => mesh,
-                _ => false,
-            };
-            if of_the_data {
-                layer.visible = self.volume_visible;
-            }
-        }
+        crate::mesh::show_data(
+            &mut scene,
+            self.dataset.mesh().is_some(),
+            self.volume_visible,
+        );
         self.wanted
             .extend(requests.into_iter().map(|r| (r.source, r.key)));
         self.notes.retain(|n| n.panel != index);

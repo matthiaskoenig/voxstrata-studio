@@ -327,6 +327,46 @@ pub fn grid_of(dataset: &Dataset) -> VolumeGrid {
     }
 }
 
+/// What the status bar says the device holds of `dataset`: a mesh's surfaces (their bytes), a
+/// volume's bricks.
+pub fn held(stage: &Stage, dataset: &Dataset) -> String {
+    if dataset.mesh().is_some() {
+        format!("surfaces {}", crate::about::format_bytes(stage.fem_bytes()))
+    } else {
+        format!(
+            "atlas {} / {} bricks",
+            stage.atlas_used(),
+            stage.atlas_slots()
+        )
+    }
+}
+
+/// What the status bar says while `jobs` make pieces of the mesh; none while they do not.
+pub fn making(jobs: &MeshJobs) -> Option<String> {
+    match jobs.in_flight() {
+        0 => None,
+        1 => Some("making 1 piece".to_owned()),
+        n => Some(format!("making {n} pieces")),
+    }
+}
+
+/// Show or hide (`visible`) the layers of `scene` of the store's data, as the Volume (Mesh)
+/// switch does: a volume's, or everything of a `mesh` (its surfaces, the outlines of its tags
+/// and its iso-surfaces).
+pub fn show_data(scene: &mut voxstrata_render::RenderScene, mesh: bool, visible: bool) {
+    use voxstrata_render::LayerKind;
+    for layer in &mut scene.layers {
+        let of_the_data = match layer.kind {
+            LayerKind::Volume(_) | LayerKind::Cutaway(_) => true,
+            LayerKind::Fem(_) | LayerKind::Lines(_) | LayerKind::Mesh(_) => mesh,
+            _ => false,
+        };
+        if of_the_data {
+            layer.visible = visible;
+        }
+    }
+}
+
 /// What the status bar says of a mesh: its vertices and cells.
 pub fn describe(mesh: &FemMesh) -> String {
     let cells = if mesh.dim == 3 {

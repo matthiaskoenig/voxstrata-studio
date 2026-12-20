@@ -3,7 +3,8 @@
 //! view, its mode, the clip by the slice's plane and the flip of the side it keeps.
 
 use egui::{Response, RichText, Ui};
-use voxstrata_doc::{Axis, Mode3d, Side, SliceState};
+use voxstrata_doc::present::{Presenter, Setting};
+use voxstrata_doc::{Axis, Document, Mode3d, Side, SliceState, ViewKind};
 use voxstrata_ui::widgets::{ValueSlider, icon_button, segmented, segmented_with, switch};
 use voxstrata_ui::{icons, theme};
 
@@ -17,6 +18,18 @@ pub struct ThreeD<'a> {
     pub side: &'a mut Side,
     /// Why a mode cannot be drawn (cutaway, iso, volume), by mode; none where it can.
     pub off: [Option<&'static str>; 3],
+}
+
+/// Why each 3D mode (cutaway, iso, volume) cannot be drawn in `doc`'s 3D panels (the first's
+/// say for all: they share a store); none where it can.
+pub fn modes_off(presenter: &Presenter, doc: &Document) -> [Option<&'static str>; 3] {
+    let caps = doc
+        .panels
+        .iter()
+        .position(|p| p.settings.view == ViewKind::ThreeD)
+        .map(|i| presenter.caps(doc, i));
+    [None, Some(Setting::Iso), Some(Setting::Volume)]
+        .map(|s| s.and_then(|s| caps.as_ref().and_then(|c| c.reason(s))))
 }
 
 /// A position as the slice bar keeps it: to 0.1 um.
