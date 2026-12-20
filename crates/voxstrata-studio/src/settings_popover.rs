@@ -7,7 +7,7 @@ use egui::{Key, Popup, PopupCloseBehavior, Response, RichText, Ui};
 use voxstrata_doc::present::{PanelCaps, Setting};
 use voxstrata_doc::{Colormap, Document, RangeMode, ViewKind};
 use voxstrata_ui::widgets::{field, segmented, switch};
-use voxstrata_ui::{text, theme, weight};
+use voxstrata_ui::{text, theme_in, weight};
 
 /// The colour maps offered, with their names.
 const MAPS: [(Colormap, &str); 5] = [
@@ -137,7 +137,7 @@ pub fn show(ui: &mut Ui, button: &Response, panel: usize, doc: &mut Document, ca
     let id = popup.get_id();
     let open = popup.is_open();
     popup.show(|ui| {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         ui.label(text(
             format!(
                 "{} \u{00b7} panel {}",

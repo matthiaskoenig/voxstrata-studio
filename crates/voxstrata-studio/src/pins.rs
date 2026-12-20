@@ -5,7 +5,7 @@
 
 use egui::{Color32, Key, Painter, Pos2, Stroke, Ui};
 use voxstrata_ui::tokens::{PIN_COLOURS, PIN_INKS};
-use voxstrata_ui::{icons, theme};
+use voxstrata_ui::{icons, theme_in};
 
 /// The most points pinned at once.
 pub const MAX_PINS: usize = 8;
@@ -163,7 +163,7 @@ pub fn marker(painter: &Painter, centre: Pos2, number: u8, colour: Color32, holl
 /// it (focused by Tab; Delete or Enter removes the point and the focus goes to the next); the
 /// point hovered or focused, if any.
 pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let dark = t.is_dark();
     let focus_key = ui.scope_id().with("focus-pin");
     let focus_next: Option<u8> = ui.ctx().data_mut(|d| d.remove_temp(focus_key));

@@ -6,7 +6,7 @@ use egui::{RichText, Ui};
 use voxstrata_doc::PanelSettings;
 use voxstrata_doc::present::{FlowImages, PanelCaps, Setting};
 use voxstrata_render::Colormap;
-use voxstrata_ui::theme;
+use voxstrata_ui::theme_in;
 use voxstrata_ui::widgets::Colorbar;
 use voxstrata_ui::widgets::{ValueSlider, field, section, switch};
 
@@ -104,7 +104,7 @@ pub fn show(
 /// The legend of a panel's flow: the pressure lines' step, the speeds' colour bar (magma from
 /// its red) with what it says on hover.
 pub fn legend(ui: &mut Ui, legend: &voxstrata_doc::present::FlowLegend) {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     if let Some(pressure) = &legend.pressure {
         ui.label(
             RichText::new(pressure)

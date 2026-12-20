@@ -6,7 +6,7 @@
 use egui::{Key, Modifiers, Popup, RichText, Ui};
 use voxstrata_data::{ImageInfo, ImageKind};
 use voxstrata_doc::{Document, Panel, PanelSettings};
-use voxstrata_ui::{icons, theme};
+use voxstrata_ui::{icons, theme_in};
 
 /// What the chips did this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +64,7 @@ fn chip_id(ui: &Ui, index: usize) -> egui::Id {
 
 /// Show the chips of `doc`'s panels, of the variables `images` of the store.
 pub fn show(ui: &mut Ui, doc: &mut Document, images: &[ImageInfo]) -> ChipAction {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let mut action = ChipAction::None;
     let focus_key = ui.make_persistent_id("chip-focus");
     let focus: Option<usize> = ui.ctx().data_mut(|d| d.remove_temp(focus_key));

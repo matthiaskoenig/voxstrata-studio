@@ -8,12 +8,12 @@ use egui::{
 use super::{galley, galley_within};
 use crate::style::text;
 use crate::tokens::with_alpha;
-use crate::{theme, weight};
+use crate::{theme, theme_in, weight};
 
 /// An upper-case section label in a panel ("SOURCES"); a screen reader reads it as written
 /// ("Sources"), not letter by letter.
 pub fn section(ui: &mut Ui, label: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.add_space(6.0);
     let response = ui.label(
         RichText::new(label.to_uppercase())
@@ -99,7 +99,7 @@ impl<'a> ListRow<'a> {
 
     /// Draw the row across the available width.
     pub fn show(self, ui: &mut Ui) -> Response {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let height = t.sizes.control;
         let (rect, mut response) =
@@ -202,7 +202,7 @@ impl<'a> ListRow<'a> {
 
 /// A square icon button with a tooltip naming its action and shortcut.
 pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, shortcut: Option<&str>) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let size = Vec2::splat(t.sizes.control);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -236,7 +236,7 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, shortcut: Option<&str
 
 /// The one primary action of a surface (accent fill).
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let g = galley(
         ui,
@@ -271,7 +271,7 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
 
 /// A small rounded label: status ("live"), a count, a level; `dot` leads it with a status dot.
 pub fn pill(ui: &mut Ui, label: &str, color: Color32, dot: bool) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let g = galley(
         ui,
         label,
@@ -298,7 +298,7 @@ pub fn pill(ui: &mut Ui, label: &str, color: Color32, dot: bool) -> Response {
 
 /// A chip: a toggle shown as a rounded label (field chips, clip planes, filters).
 pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let color = if selected { p.text } else { p.muted };
     let g = galley(
@@ -336,7 +336,7 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
 
 /// An on/off switch named `name`.
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let (rect, mut response) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
     if response.clicked() {
@@ -363,7 +363,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
 
 /// A keyboard shortcut ("Ctrl K").
 pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let g = galley(
         ui,
@@ -386,7 +386,7 @@ pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
 
 /// A number in mono with tabular figures and its unit in the muted colour.
 pub fn value_text(ui: &mut Ui, value: &str, unit: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(RichText::new(value).monospace().color(t.palette.text));
@@ -403,7 +403,7 @@ pub fn value_text(ui: &mut Ui, value: &str, unit: &str) -> Response {
 
 /// An inspector row: a muted label of fixed width, then the content.
 pub fn field<R>(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui) -> R) -> R {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.horizontal(|ui| {
         ui.set_min_height(t.sizes.control);
         let (rect, _) =

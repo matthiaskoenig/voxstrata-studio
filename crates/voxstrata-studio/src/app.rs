@@ -21,7 +21,7 @@ use voxstrata_ui::widgets::{
     ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay, pill,
     primary_button, scale_bar, section, segmented, switch,
 };
-use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, weight};
+use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, theme_in, weight};
 
 use crate::dataset::Dataset;
 use crate::iso_jobs::IsoJobs;
@@ -1209,7 +1209,7 @@ impl Studio {
 
     /// The run's totals over time.
     fn totals_ui(&mut self, ui: &mut Ui) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect(
@@ -2001,7 +2001,7 @@ impl Studio {
     // --- chrome -----------------------------------------------------------------------------
 
     fn title_bar(&mut self, ui: &mut Ui) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -2109,7 +2109,7 @@ impl Studio {
     }
 
     fn status_bar(&self, ui: &mut Ui, cpu_ms: Option<f32>) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let mono = |s: String| {
             RichText::new(s)
@@ -2226,7 +2226,7 @@ impl Studio {
     }
 
     fn data_panel(&mut self, ui: &mut Ui) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         segmented(ui, &mut self.left_tab, &["Data", "Pipeline", "Model"], None);
         ui.add_space(8.0);
@@ -2332,7 +2332,7 @@ impl Studio {
     }
 
     fn inspector(&mut self, ui: &mut Ui) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let i = self.selected.min(self.doc.panels.len().saturating_sub(1));
         let variable = self
@@ -2650,7 +2650,7 @@ impl Studio {
             self.view_ui(&mut child, i);
             if self.doc.panels.len() > 1 && i == self.selected {
                 // the panel the inspector shows
-                let p = theme(ui.ctx()).palette;
+                let p = theme_in(ui).palette;
                 ui.painter().rect_stroke(
                     rect,
                     0.0,
@@ -2668,7 +2668,7 @@ impl Studio {
 
     /// Why the store could not be read again, over the top of the views, with Retry.
     fn refresh_failed_ui(&mut self, ui: &Ui, area: egui::Rect, why: &str) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         egui::Area::new(egui::Id::unique("refresh-failed"))
             .pivot(egui::Align2::CENTER_TOP)
@@ -2752,7 +2752,7 @@ impl Studio {
     }
 
     fn view_ui(&mut self, ui: &mut Ui, index: usize) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let Some(panel) = self.doc.panels.get(index) else {
             return;
@@ -2965,8 +2965,9 @@ impl Studio {
             if roomy {
                 ui.label(RichText::new(what).weak());
             }
+            let warning = voxstrata_ui::theme_in(ui).palette.warning;
             for note in &notes {
-                ui.label(RichText::new(note).color(p.warning).size(t.text.small));
+                ui.label(RichText::new(note).color(warning).size(t.text.small));
             }
         });
         let store_3d = self.store_3d();
@@ -3075,7 +3076,7 @@ impl Studio {
     /// egui leaves the panel's `rect` clear and says where the canvas goes. Its corners take the
     /// colour around the panel, as the picture's do on the window's own thread.
     fn show_canvas(&mut self, ui: &mut Ui, index: usize, rect: egui::Rect) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let radius = f32::from(t.radii.control);
         ui.painter().add(egui::Shape::Clear(rect));
         ui.painter()
@@ -3118,7 +3119,7 @@ impl Studio {
     }
 
     fn performance_ui(&mut self, ui: &mut Ui) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect(
@@ -3186,7 +3187,7 @@ impl Studio {
 }
 
 fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str) {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     ui.add_space(40.0);
     ui.vertical_centered(|ui| {
@@ -3293,7 +3294,7 @@ impl Behavior<Pane> for Panes<'_> {
     }
 
     fn resize_stroke(&self, ui: &Ui, _resize_id: egui::Id, state: egui::HighlightState) -> Stroke {
-        let p = theme(ui.ctx()).palette;
+        let p = theme_in(ui).palette;
         match state {
             egui::HighlightState::Idle => Stroke::NONE,
             egui::HighlightState::Hovered => Stroke::new(1.0, p.line),

@@ -10,7 +10,7 @@ use egui::{
 use super::colorbar::format_value;
 use super::galley;
 use crate::tokens::with_alpha;
-use crate::{icons, theme, weight};
+use crate::{icons, theme_in, weight};
 
 /// What the user did with the timeline this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +58,7 @@ impl Timeline<'_> {
     /// [`Timeline::show`], and where the play button and the rail (its first time at the left
     /// end, its last at the right) are: where a page's tests click.
     pub fn show_with_rail(self, ui: &mut Ui) -> (Response, TimelineAction, [Rect; 2]) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let mut places = [Rect::NOTHING; 2];
         let p = t.palette;
         let n = self.times.len();

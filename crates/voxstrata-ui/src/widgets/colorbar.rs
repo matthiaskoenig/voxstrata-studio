@@ -6,7 +6,7 @@ use egui::{
 
 use super::galley;
 use crate::tokens::with_alpha;
-use crate::{theme, weight};
+use crate::{theme_in, weight};
 
 /// Paint the colour map `sample` (t in 0..1 to a colour) across `rect` with rounded ends.
 fn paint_ramp(ui: &Ui, rect: Rect, radius: u8, sample: &dyn Fn(f32) -> Color32) {
@@ -50,7 +50,7 @@ fn paint_ramp(ui: &Ui, rect: Rect, radius: u8, sample: &dyn Fn(f32) -> Color32) 
 
 /// A colour map bar filling the available width at `height`, clickable (opens a picker).
 pub fn colormap_bar(ui: &mut Ui, height: f32, sample: &dyn Fn(f32) -> Color32) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     paint_ramp(ui, rect, t.radii.control, sample);
@@ -82,7 +82,7 @@ pub struct Colorbar<'a> {
 impl Colorbar<'_> {
     /// Draw it (inside an overlay).
     pub fn show(&self, ui: &mut Ui) -> Response {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let labels = !self.label.is_empty();
         let height = if labels { 8.0 + 4.0 + 12.0 } else { 8.0 };

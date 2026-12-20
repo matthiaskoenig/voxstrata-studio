@@ -11,7 +11,7 @@ use voxstrata_compute::serve::{
     StoreState, StreamEvent, Url,
 };
 use voxstrata_ui::widgets::{ToastKind, icon_button, pill, primary_button, section};
-use voxstrata_ui::{icons, text, theme, weight};
+use voxstrata_ui::{icons, text, theme_in, weight};
 
 use crate::new_run::{NewRunAction, NewRunForm};
 use crate::reads::Reads;
@@ -318,7 +318,7 @@ impl ServerView {
 
     /// The view: the server, its stores and runs (`back`: a store is open to go back to).
     pub fn ui(&mut self, ui: &mut Ui, back: bool) -> ServerAction {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let mut action = ServerAction::None;
         ui.set_max_width(ui.available_width().min(960.0));
@@ -392,7 +392,7 @@ impl ServerView {
     }
 
     fn stores_ui(&mut self, ui: &mut Ui, muted: Color32) -> Option<ServerAction> {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         section(ui, "Stores");
         if self.stores.is_empty() {
@@ -441,7 +441,7 @@ impl ServerView {
     }
 
     fn runs_ui(&mut self, ui: &mut Ui, muted: Color32) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         section(ui, "Runs");
         if self.runs.is_empty() {

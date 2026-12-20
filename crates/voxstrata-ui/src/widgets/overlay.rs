@@ -8,7 +8,8 @@ use egui::{
 
 use super::galley;
 use crate::tokens::with_alpha;
-use crate::{theme, weight};
+use crate::{theme, theme_in, weight};
+use egui::class::HasClasses;
 
 /// Where an overlay sits in its view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +45,11 @@ pub fn overlay<R>(
         Corner::BottomRight => view.max - Vec2::splat(inset) - size,
     };
     let max_rect = Rect::from_min_max(min, view.max - Vec2::splat(inset));
-    let inner = ui.scope_builder(UiBuilder::new().max_rect(max_rect).id_salt(id), |ui| {
+    let content_builder = UiBuilder::new()
+        .max_rect(max_rect)
+        .id_salt(id)
+        .with_class(crate::ON_OVERLAY);
+    let inner = ui.scope_builder(content_builder, |ui| {
         ui.set_clip_rect(view.intersect(ui.clip_rect()));
         Frame::new()
             .fill(p.overlay)
@@ -58,27 +63,36 @@ pub fn overlay<R>(
                 color: p.shadow,
             })
             .show(ui, |ui| {
-                // overlays sit on dark views in every theme: their text is light
+                // overlays sit on dark views in every theme: their text is light, their fields
+                // and buttons dark (egui's widgets by these visuals, the kit's by `theme_in`)
+                let o = t.on_overlay().palette;
                 let v = &mut ui.style_mut().visuals;
-                v.override_text_color = Some(p.overlay_text);
-                v.weak_text_color = Some(p.overlay_muted);
-                // and their fields and buttons dark
-                v.extreme_bg_color = p.overlay_control;
-                v.text_edit_bg_color = Some(p.overlay_control);
+                v.dark_mode = true;
+                v.override_text_color = Some(o.text);
+                v.weak_text_color = Some(o.muted);
+                v.extreme_bg_color = o.control;
+                v.text_edit_bg_color = Some(o.control);
+                v.faint_bg_color = o.raised;
                 for w in [
                     &mut v.widgets.noninteractive,
                     &mut v.widgets.inactive,
                     &mut v.widgets.hovered,
                     &mut v.widgets.active,
+                    &mut v.widgets.open,
                 ] {
-                    w.fg_stroke.color = p.overlay_text;
+                    w.fg_stroke.color = o.text;
                 }
-                for w in [&mut v.widgets.inactive, &mut v.widgets.hovered] {
-                    w.bg_fill = p.overlay_control;
-                    w.weak_bg_fill = p.overlay_control;
+                for (w, fill, line) in [
+                    (&mut v.widgets.inactive, o.control, o.line),
+                    (&mut v.widgets.hovered, o.control_hover, o.muted),
+                    (&mut v.widgets.active, o.control_hover, o.muted),
+                    (&mut v.widgets.open, o.control, o.line),
+                ] {
+                    w.bg_fill = fill;
+                    w.weak_bg_fill = fill;
+                    w.bg_stroke.color = line;
                 }
-                v.widgets.inactive.bg_stroke.color = p.overlay_line;
-                v.widgets.hovered.bg_stroke.color = p.overlay_muted;
+                v.widgets.noninteractive.bg_stroke.color = o.line;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     content(ui)
@@ -96,7 +110,7 @@ pub fn overlay<R>(
 
 /// The tool row of a view (inside an overlay): one of `modes` is on.
 pub fn view_toolbar(ui: &mut Ui, selected: &mut usize, modes: &[&str]) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let mut changed = false;
     let mut row = ui
@@ -145,7 +159,7 @@ pub fn view_toolbar(ui: &mut Ui, selected: &mut usize, modes: &[&str]) -> Respon
 
 /// A scale bar of `pixels` length labelled `label` (inside an overlay or bare on a view).
 pub fn scale_bar(ui: &mut Ui, pixels: f32, label: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let g = galley(
         ui,

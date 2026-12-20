@@ -170,3 +170,80 @@ fn a_field_on_an_overlay_is_dark_in_every_theme() {
         assert!(luminance < 80.0, "{kind:?}: the field is dark: {p:?}");
     }
 }
+
+/// The luminance of pixel `p`.
+fn luminance(p: [u8; 4]) -> f32 {
+    0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])
+}
+
+#[test]
+fn every_widget_on_an_overlay_takes_its_palette_in_every_theme() {
+    use std::sync::{Arc, Mutex};
+    // the visuals and the theme inside the overlay, as its widgets see them
+    type Seen = Arc<Mutex<Option<(egui::Visuals, voxstrata_ui::Theme)>>>;
+    for kind in [
+        ThemeKind::GraphiteDark,
+        ThemeKind::GraphiteLight,
+        ThemeKind::HighContrast,
+    ] {
+        let seen: Seen = Arc::default();
+        let inside = seen.clone();
+        let mut h = Harness::builder()
+            .with_size([320.0, 120.0])
+            .with_context_setup(move |ctx| install(ctx, kind))
+            .wgpu()
+            .build_ui(move |ui| {
+                let view = ui.max_rect();
+                ui.painter()
+                    .rect_filled(view, 0.0, voxstrata_ui::theme(ui.ctx()).palette.view);
+                voxstrata_ui::widgets::overlay(
+                    ui,
+                    view,
+                    voxstrata_ui::widgets::Corner::TopLeft,
+                    ui.scope_id().with("o"),
+                    |ui| {
+                        let mut view = 0;
+                        voxstrata_ui::widgets::segmented(ui, &mut view, &["2D", "3D"], Some(96.0));
+                        voxstrata_ui::widgets::icon_button(ui, "R", "Reset the view", None);
+                        *inside.lock().unwrap() =
+                            Some((ui.visuals().clone(), voxstrata_ui::theme_in(ui)));
+                    },
+                );
+            });
+        h.run();
+        let tabs = h.get_by_role(Role::TabList).rect();
+        let picture = h.render().expect("a picture");
+        // the thumb (2D, chosen) and the track (3D) of the segmented control: dark
+        for (what, x) in [("thumb", tabs.left() + 5.0), ("track", tabs.right() - 5.0)] {
+            let p = picture.get_pixel(x as u32, tabs.top() as u32 + 4).0;
+            assert!(luminance(p) < 80.0, "{kind:?}: the {what} is dark: {p:?}");
+        }
+        let (visuals, theme) = seen.lock().unwrap().take().expect("drawn");
+        let p = voxstrata_ui::theme(&h.ctx).palette;
+        for (what, colour) in [
+            ("a pressed button", visuals.widgets.active.bg_fill),
+            (
+                "a pressed button's weak fill",
+                visuals.widgets.active.weak_bg_fill,
+            ),
+            ("a hovered button", visuals.widgets.hovered.bg_fill),
+            ("a button", visuals.widgets.inactive.weak_bg_fill),
+            ("a control", theme.palette.control),
+            ("a control hovered", theme.palette.control_hover),
+            ("a raised surface", theme.palette.raised),
+        ] {
+            let c = egui::Rgba::from(colour);
+            let l = 255.0 * (0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b());
+            assert!(
+                l < 80.0,
+                "{kind:?}: {what} on an overlay is dark: {colour:?}"
+            );
+        }
+        assert_eq!(theme.palette.text, p.overlay_text, "{kind:?}: the text");
+        assert_eq!(
+            theme.palette.muted, p.overlay_muted,
+            "{kind:?}: the muted text"
+        );
+        assert!(theme.is_dark(), "{kind:?}: an overlay is dark");
+    }
+}

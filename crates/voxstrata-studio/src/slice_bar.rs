@@ -6,7 +6,7 @@ use egui::{Response, RichText, Ui};
 use voxstrata_doc::present::{Presenter, Setting};
 use voxstrata_doc::{Axis, Document, Mode3d, Side, SliceState, ViewKind};
 use voxstrata_ui::widgets::{ValueSlider, icon_button, segmented, segmented_with, switch};
-use voxstrata_ui::{icons, theme};
+use voxstrata_ui::{icons, theme_in};
 
 /// The 3D view's controls in the slice bar: the mode of the 3D panels, the clip and its side.
 pub struct ThreeD<'a> {
@@ -46,7 +46,7 @@ pub fn show(
     bounds: [[f64; 2]; 3],
     three_d: Option<ThreeD<'_>>,
 ) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(RichText::new("Slice").color(t.palette.muted));

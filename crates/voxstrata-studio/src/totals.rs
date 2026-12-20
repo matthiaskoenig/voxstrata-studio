@@ -10,7 +10,7 @@ use std::sync::Arc;
 use egui::{Color32, Key, RichText, Stroke, Ui};
 use voxstrata_doc::format::{NBSP, display_units, format_number};
 use voxstrata_io::result5::{ResultStore, TotalGroup, TotalSeries, Totals};
-use voxstrata_ui::theme;
+use voxstrata_ui::theme_in;
 
 use crate::reads::Reads;
 
@@ -422,7 +422,7 @@ impl TotalsView {
     /// The totals over time: Choose, the lanes, the legend; `times` the output times (their
     /// unit is the plot's), `shown` the time shown in s.
     pub fn show(&mut self, ui: &mut Ui, times: &[f64], shown: f64) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let has_any = self.totals.as_ref().is_some_and(|t| !t.series.is_empty());
         let unnamed = self.unnamed();
@@ -500,7 +500,7 @@ impl TotalsView {
 
     /// Choose: per group its totals, a box each; at most [`MAX_TOTALS`].
     fn choose_ui(&mut self, ui: &mut Ui, totals: &Totals) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let dark = t.is_dark();
         let full = self.slots.iter().all(Option::is_some);
@@ -582,7 +582,7 @@ impl TotalsView {
         times: &[f64],
         shown: f64,
     ) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let dark = t.is_dark();
         if series.iter().all(Option::is_none) {
@@ -734,7 +734,7 @@ fn legend_entry(
     value: &str,
     dark: bool,
 ) -> egui::Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let row = ui
         .push_id(("total", slot), |ui| {

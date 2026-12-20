@@ -7,7 +7,7 @@ use egui::{
 
 use super::galley;
 use crate::tokens::with_alpha;
-use crate::{theme, weight};
+use crate::{theme_in, weight};
 
 /// A segmented control over `options`; `selected` is the index of the chosen one. Fills the
 /// available width, or `width` when given. Each option is a tab of a tab list (for assistive
@@ -31,7 +31,7 @@ pub fn segmented_with(
     off: &[Option<&str>],
 ) -> Response {
     let why = |i: usize| off.get(i).copied().flatten();
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let width = width.unwrap_or_else(|| ui.available_width());
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, t.sizes.control), Sense::hover());

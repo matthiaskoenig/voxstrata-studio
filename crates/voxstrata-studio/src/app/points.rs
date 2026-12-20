@@ -6,7 +6,7 @@ use glam::Vec3;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::{Camera, Hit, LayerId};
 use voxstrata_ui::widgets::icon_button;
-use voxstrata_ui::{icons, text, theme, weight};
+use voxstrata_ui::{icons, text, theme_in, weight};
 
 use super::Studio;
 use crate::pins::{self, MARKER_RADIUS, PinRefused, Pins};
@@ -265,7 +265,7 @@ impl Studio {
         camera: &Camera,
         plane: Option<(usize, f64)>,
     ) -> Vec<(u8, Pos2)> {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let dark = t.is_dark();
         let painter = ui.painter_at(rect);
         let half = 0.5 * f64::from(self.grid.voxel_size);
@@ -308,7 +308,7 @@ impl Studio {
         if *panel != index {
             return;
         }
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         match reading {
             ProbeReading::Value {
                 per_panel,
@@ -353,7 +353,7 @@ impl Studio {
     /// The pane of the points' time courses: a lane per variable, a line per point in its colour,
     /// the time shown marked; the loading or the level under it; the legend beside it.
     pub(super) fn courses_ui(&mut self, ui: &mut Ui) {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect(

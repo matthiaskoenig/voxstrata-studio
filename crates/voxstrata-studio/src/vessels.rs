@@ -5,12 +5,12 @@
 use egui::{Color32, RichText, Ui, vec2};
 use voxstrata_doc::present::tree_colour;
 use voxstrata_doc::{PanelSettings, Shared, VesselColour, VesselStyle};
-use voxstrata_ui::theme;
+use voxstrata_ui::theme_in;
 use voxstrata_ui::widgets::{ValueSlider, field, section, segmented, switch};
 
 /// The shared controls of the trees `trees` (their letters, in the store's order).
 pub fn show(ui: &mut Ui, shared: &mut Shared, trees: &[String]) {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     section(ui, "Vessel trees");
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 4.0);

@@ -6,7 +6,7 @@ use egui::{
 };
 use std::ops::RangeInclusive;
 
-use crate::theme;
+use crate::theme_in;
 use crate::tokens::with_alpha;
 
 /// A slider over `range` followed by the value as an editable number with its unit.
@@ -83,7 +83,7 @@ impl<'a> ValueSlider<'a> {
 
     /// Draw the slider across the available width.
     pub fn show(self, ui: &mut Ui) -> Response {
-        let th = theme(ui.ctx());
+        let th = theme_in(ui);
         let p = th.palette;
         let box_width = self.box_width;
         ui.horizontal(|ui| {

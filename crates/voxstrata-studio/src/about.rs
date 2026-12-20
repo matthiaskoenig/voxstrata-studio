@@ -14,7 +14,7 @@ use egui::{RichText, Ui};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use voxstrata_doc::format::{NBSP, format_count, format_number};
-use voxstrata_ui::{text, theme, weight};
+use voxstrata_ui::{text, theme, theme_in, weight};
 
 /// The title of the dialog and of the button which opens it.
 pub const TITLE: &str = "About this run";
@@ -189,7 +189,7 @@ fn phases(p: &BTreeMap<String, f64>) -> Vec<(&str, f64)> {
 
 /// The facts of a section: its names on the left, their values on the right.
 fn facts(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     egui::Grid::new(("about-facts", id))
         .num_columns(2)
         .spacing([16.0, 4.0])
@@ -205,7 +205,7 @@ fn facts(ui: &mut Ui, id: &str, rows: &[(&str, String)]) {
 
 /// A table: its heads, then its rows.
 fn table(ui: &mut Ui, id: &str, heads: &[&str], rows: &[Vec<String>]) {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     egui::Grid::new(("about-table", id))
         .num_columns(heads.len())
         .spacing([16.0, 4.0])
@@ -237,7 +237,7 @@ fn part<T: DeserializeOwned>(
     title: &str,
     body: impl FnOnce(&mut Ui, T),
 ) {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.add_space(10.0);
     ui.label(text(title, weight::SEMIBOLD).size(t.text.body));
     ui.add_space(2.0);
@@ -324,7 +324,7 @@ fn run(ui: &mut Ui, r: RunRecord) {
         egui::Label::new(
             RichText::new(&line)
                 .monospace()
-                .size(theme(ui.ctx()).text.small),
+                .size(theme_in(ui).text.small),
         )
         .wrap(),
     );
@@ -332,7 +332,7 @@ fn run(ui: &mut Ui, r: RunRecord) {
 }
 
 fn runtimes(ui: &mut Ui, r: Option<RuntimesRecord>) {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let Some(r) = r else {
         ui.label(RichText::new("Not recorded: the run has not ended.").color(t.palette.muted));
         return;
@@ -551,7 +551,7 @@ fn infrastructure(ui: &mut Ui, i: InfrastructureRecord) {
 }
 
 fn settings(ui: &mut Ui, s: Value) {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.label(
         RichText::new("The study as the run loaded it, its defaults filled in.")
             .color(t.palette.muted),

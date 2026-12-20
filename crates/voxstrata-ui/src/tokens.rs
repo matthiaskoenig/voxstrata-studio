@@ -147,6 +147,8 @@ pub struct Theme {
     pub sizes: Sizes,
     /// Motion.
     pub motion: Motion,
+    /// Whether it is the theme of an overlay's content ([`Theme::on_overlay`]).
+    pub on_overlay: bool,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -260,12 +262,47 @@ impl Theme {
                 fast: 0.12,
                 normal: 0.18,
             },
+            on_overlay: false,
         }
     }
 
-    /// Whether the chrome is dark.
+    /// Whether the chrome is dark (an overlay's in every theme).
     pub fn is_dark(&self) -> bool {
-        self.kind != ThemeKind::GraphiteLight
+        self.on_overlay || self.kind != ThemeKind::GraphiteLight
+    }
+
+    /// The theme of what sits on an overlay, dark as the views beneath it in every theme: the
+    /// dark chrome's surfaces (the light theme's are Graphite dark's) with the overlay's text,
+    /// lines and controls.
+    pub fn on_overlay(&self) -> Theme {
+        if self.on_overlay {
+            return *self;
+        }
+        let p = self.palette;
+        let dark = if self.kind == ThemeKind::GraphiteLight {
+            Theme::new(ThemeKind::GraphiteDark).palette
+        } else {
+            p
+        };
+        Theme {
+            palette: Palette {
+                text: p.overlay_text,
+                muted: p.overlay_muted,
+                line: p.overlay_line,
+                control: p.overlay_control,
+                accent: p.accent,
+                accent_soft: p.accent_soft,
+                on_accent: p.on_accent,
+                overlay: p.overlay,
+                overlay_line: p.overlay_line,
+                overlay_text: p.overlay_text,
+                overlay_muted: p.overlay_muted,
+                overlay_control: p.overlay_control,
+                ..dark
+            },
+            on_overlay: true,
+            ..*self
+        }
     }
 }
 
