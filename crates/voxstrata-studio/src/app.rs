@@ -2176,22 +2176,41 @@ impl Studio {
                 Stroke::new(1.0, p.line),
                 egui::StrokeKind::Inside,
             );
-            ui.painter().text(
-                rect.left_center() + vec2(10.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                format!("{}   Search commands", icons::MAGNIFYING_GLASS),
-                egui::FontId::proportional(t.text.body),
+            // the label, and the shortcut where both fit: else the label alone, else "Search"
+            let font = egui::FontId::proportional(t.text.body);
+            let label = |words: &str| {
+                ui.painter().layout_no_wrap(
+                    format!("{}   {words}", icons::MAGNIFYING_GLASS),
+                    font.clone(),
+                    p.muted,
+                )
+            };
+            let (shortcut, inset) = (54.0, 10.0);
+            let full = label("Search commands");
+            let room = rect.width() - 2.0 * inset;
+            let (galley, with_kbd) = if full.size().x + 8.0 + shortcut <= room {
+                (full, true)
+            } else if full.size().x <= room {
+                (full, false)
+            } else {
+                (label("Search"), false)
+            };
+            ui.painter().with_clip_rect(rect).galley(
+                rect.left_center() + vec2(inset, -0.5 * galley.size().y),
+                galley,
                 p.muted,
             );
-            let mut k = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_max(
-                        rect.right_top() - vec2(54.0, 0.0),
-                        rect.max,
-                    ))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            kbd(&mut k, "Ctrl K");
+            if with_kbd {
+                let mut k = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_max(
+                            rect.right_top() - vec2(shortcut, 0.0),
+                            rect.max,
+                        ))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                kbd(&mut k, "Ctrl K");
+            }
             if response.clicked() {
                 self.palette.open = true;
             }

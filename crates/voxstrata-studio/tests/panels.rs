@@ -378,3 +378,17 @@ fn overlays_the_scale_bar_and_the_slice_keep_apart_at_every_width() {
         }
     }
 }
+
+#[test]
+fn the_search_field_drops_its_shortcut_where_both_do_not_fit() {
+    let (_dir, path) = store(1);
+    for (width, shortcut) in [(1280.0, true), (720.0, false)] {
+        let mut h = harness_of(&path, [width, 800.0]);
+        settle(&mut h);
+        assert_eq!(
+            h.query_by_label("Ctrl K").is_some(),
+            shortcut,
+            "the shortcut at {width} pt"
+        );
+    }
+}

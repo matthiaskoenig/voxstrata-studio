@@ -381,6 +381,8 @@ pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
     );
     ui.painter()
         .galley(rect.center() - g.size() / 2.0, g, p.muted);
+    // read out as the keys it shows
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, keys));
     response
 }
 
