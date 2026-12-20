@@ -54,6 +54,12 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
     return out;
 }
 
+// The unit vector along `axis` (0, 1 or 2). Vector components are written through it, not by a
+// dynamic index: FXC (Direct3D) cannot write a vector's component by a variable index.
+fn unit(axis: u32) -> vec3<f32> {
+    return vec3<f32>(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
+}
+
 fn place(v: f32) -> f32 {
     if u.scale.x > 0.5 {
         if v <= 0.0 {
@@ -92,10 +98,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     let p = ro + rd * ((u.plane.y - ro[axis]) / rd[axis]);
-    var v0 = (p - u.origin.xyz) / u.origin.w;
     // along the axis, the plane's own position: a plane on a voxels' border takes the voxel
     // above it, not one the ray's rounding picks
-    v0[axis] = (u.plane.y - u.origin[axis]) / u.origin.w;
+    let along = (u.plane.y - u.origin[axis]) / u.origin.w;
+    let v0 = select((p - u.origin.xyz) / u.origin.w, vec3<f32>(along), unit(axis) > vec3<f32>(0.5));
     // the plane is clamped to the grid along its axis by the host; across it, the outside of
     // the grid draws nothing
     let size0 = vec3<f32>(u.dims.xyz);

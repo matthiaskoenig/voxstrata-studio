@@ -79,6 +79,12 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
     return out;
 }
 
+// The unit vector along `axis` (0, 1 or 2). Vector components are written through it, not by a
+// dynamic index: FXC (Direct3D) cannot write a vector's component by a variable index.
+fn unit(axis: u32) -> vec3<f32> {
+    return vec3<f32>(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
+}
+
 fn place(v: f32) -> f32 {
     if u.scale.x > 0.5 {
         if v <= 0.0 {
@@ -223,8 +229,7 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     } else if near.z >= near.x && near.z >= near.y {
         axis = 2u;
     }
-    var normal = vec3<f32>(0.0);
-    normal[axis] = -sign(rd[axis]);
+    var normal = -sign(rd[axis]) * unit(axis);
     var cut = false;
     // the face left: the box's along the axis whose slab is left first, or the cut
     var exit_axis = 0u;
@@ -233,8 +238,7 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     } else if far.z <= far.x && far.z <= far.y {
         exit_axis = 2u;
     }
-    var exit_normal = vec3<f32>(0.0);
-    exit_normal[exit_axis] = sign(rd[exit_axis]);
+    var exit_normal = sign(rd[exit_axis]) * unit(exit_axis);
     var exit_cut = false;
     if u.look.w > 0.5 {
         let along = dot(u.clip.xyz, rd);
@@ -312,9 +316,7 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                 for (var a = 0u; a < 3u; a = a + 1u) {
                     if crossed[a] && abs(dir[a]) > best {
                         best = abs(dir[a]);
-                        var n = vec3<f32>(0.0);
-                        n[a] = -sign(rd[a]);
-                        hit_normal = n;
+                        hit_normal = -sign(rd[a]) * unit(a);
                     }
                 }
                 break;

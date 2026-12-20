@@ -160,8 +160,8 @@ fn gradient(p: vec3<u32>) -> vec3<f32> {
     let v = bitcast<f32>(bits_at(p));
     var g = vec3<f32>(0.0);
     for (var a = 0u; a < 3u; a++) {
-        var d = vec3<u32>(0u);
-        d[a] = 1u;
+        // the step along the axis, not written by a dynamic index (FXC cannot)
+        let d = vec3<u32>(u32(a == 0u), u32(a == 1u), u32(a == 2u));
         var lo_ok = p[a] > 0u;
         var lo = 0.0;
         if (lo_ok) {
@@ -176,13 +176,15 @@ fn gradient(p: vec3<u32>) -> vec3<f32> {
             hi_ok = finite(bits);
             hi = bitcast<f32>(bits);
         }
+        var ga = 0.0;
         if (lo_ok && hi_ok) {
-            g[a] = (hi - lo) / 2.0;
+            ga = (hi - lo) / 2.0;
         } else if (lo_ok) {
-            g[a] = v - lo;
+            ga = v - lo;
         } else if (hi_ok) {
-            g[a] = hi - v;
+            ga = hi - v;
         }
+        g = g + vec3<f32>(d) * ga;
     }
     return g;
 }
