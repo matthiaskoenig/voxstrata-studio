@@ -383,3 +383,16 @@ fn a_time_without_level_0_draws_from_the_finest_level_written() {
         }
     }
 }
+
+#[test]
+fn help_prints_the_usage_and_succeeds() {
+    for flag in ["--help", "-h", "help"] {
+        let out = batch(&[flag], None);
+        assert!(out.status.success(), "{flag}: {out:?}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("voxstrata-batch render doc.json -o out.png"),
+            "{flag}: {text}"
+        );
+    }
+}

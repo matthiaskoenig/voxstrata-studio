@@ -16,9 +16,10 @@ the plans are `docs/plans/`, the results of each milestone `docs/results/`.
 
 ## Headless
 
-`voxstrata-batch render <document> out.png` and `voxstrata-batch movie <document> out.mp4` draw a
-document's picture or movie without a window (`--size`, `--time`, `--times`, `--fps`, `--json`);
-`voxstrata-studio <store> <field> --bench 15` measures the desktop window.
+`voxstrata-batch render doc.json -o out.png` and `voxstrata-batch movie doc.json -o out.mp4` draw
+a document's picture or movie without a window (`--size`, `--time`, `--times`, `--fps`,
+`--json`; `--help` says more). `voxstrata-studio <store> <field> --bench 15` measures the desktop
+window.
 
 ## In the browser
 

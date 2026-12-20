@@ -142,6 +142,13 @@ fn run(a: &Args) -> Result<PathBuf, BatchError> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--help" | "-h" | "help")
+    ) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     if args.first().map(String::as_str) == Some("adapters") {
         for (i, name) in pollster::block_on(voxstrata_batch::adapters())
             .iter()
