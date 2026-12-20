@@ -126,6 +126,12 @@ pub(super) async fn read(store: &dyn Store, meta: &ResultMeta) -> Result<FemMesh
     .await;
     let (vertices, _) = vertices?;
     check_shape("mesh/vertices", &vertices, None, Some(dim))?;
+    if let Some(i) = vertices.values.iter().position(|x| !x.is_finite()) {
+        return Err(IoError::Contract(format!(
+            "mesh/vertices: vertex {} has a coordinate that is not a finite number",
+            i / dim as usize
+        )));
+    }
     let v = vertices.shape[0];
     let cells = cells?;
     check_shape("mesh/cells", &cells, None, Some(dim + 1))?;

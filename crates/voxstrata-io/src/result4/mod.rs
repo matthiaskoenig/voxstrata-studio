@@ -25,7 +25,7 @@ use values::{ValueArray, Values, read_extents};
 
 use crate::result5::totals::course;
 use crate::result5::{TotalGroup, TotalSeries, Totals, Vessels};
-use crate::zarr3::{Array, Store, metadata, metadata_if_any};
+use crate::zarr3::{Array, Store, metadata};
 use crate::{IoError, refused};
 
 /// The steady perfusion of a run: the pressure at the vertices and the velocity of the cells.
@@ -64,6 +64,8 @@ pub struct Result4Store {
     flow: Option<Flow4>,
     vessels: Option<Vessels>,
     properties: Vec<PropertyInfo>,
+    /// Held by a refresh: one at a time, so `written` and the extents never go back.
+    refreshing: futures_util::lock::Mutex<()>,
 }
 
 impl std::fmt::Debug for Result4Store {
@@ -316,6 +318,7 @@ impl Result4Store {
             flow,
             vessels,
             properties,
+            refreshing: futures_util::lock::Mutex::new(()),
             store,
         })
     }
@@ -349,10 +352,11 @@ impl Result4Store {
 
     /// The time courses as written so far (`None`: the store has none), at the output times.
     pub async fn totals(&self) -> Result<Option<Totals>, IoError> {
-        let s = self.store.as_ref();
-        let Some(group) = metadata_if_any(s, "totals").await? else {
+        if !self.meta.read().expect("the root attributes").totals {
             return Ok(None);
-        };
+        }
+        let s = self.store.as_ref();
+        let group = metadata(s, "totals").await?;
         let names: Vec<String> = group["attributes"]["names"]
             .as_array()
             .map(|a| {
@@ -395,18 +399,35 @@ impl Result4Store {
     /// Read the root attributes again: the output times written since (true when there are
     /// more), with their extents.
     async fn refresh_store(&self) -> Result<bool, IoError> {
-        let root = metadata(self.store.as_ref(), "").await?;
+        let _one = self.refreshing.lock().await;
+        let s = self.store.as_ref();
+        let root = metadata(s, "").await?;
         let meta = meta_of(&root)?;
         let before = self.written.load(Ordering::Acquire);
         let written = meta.written as u32;
-        {
+        // a run changes no more than how far it got; anything else is another store
+        let same = {
             let now = self.meta.read().expect("the root attributes");
-            if meta.times != now.times || meta.dimension != now.dimension || written < before {
-                return Err(IoError::Contract(
-                    "the store was made again with other times or another mesh: open it again"
-                        .to_owned(),
-                ));
-            }
+            let mut seen = meta.clone();
+            seen.written = now.written;
+            seen.complete = now.complete;
+            seen == *now && written >= before
+        };
+        let counts = |m: Result<Value, DataError>| m.map(|m| m["shape"][0].as_u64());
+        let (vertices, cells) =
+            futures_util::future::join(metadata(s, "mesh/vertices"), metadata(s, "mesh/cells"))
+                .await;
+        let mesh = (counts(vertices)?, counts(cells)?);
+        let ours = (
+            Some(self.mesh.vertices.len() as u64),
+            Some(self.mesh.cells.len() as u64),
+        );
+        if !same || mesh != ours {
+            return Err(IoError::Contract(
+                "the store was made again with another mesh, other times or other values: \
+                 open it again"
+                    .to_owned(),
+            ));
         }
         if written > before {
             let timed: Vec<String> = self
@@ -420,7 +441,7 @@ impl Result4Store {
             // the extents first: a reader of the new times finds theirs
             self.values.set_extents(extents);
         }
-        self.written.store(written, Ordering::Release);
+        self.written.fetch_max(written, Ordering::AcqRel);
         *self.meta.write().expect("the root attributes") = meta;
         Ok(written > before)
     }

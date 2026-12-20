@@ -3,6 +3,9 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use futures_util::FutureExt;
 
 use voxstrata_data::DataError;
 use voxstrata_data::mesh::{Location, Locator, MeshSource, MeshVar, MeshVarKind, NO_INDEX};
@@ -626,4 +629,170 @@ fn the_example_stores_read_when_present() {
             );
         }
     }
+}
+
+#[test]
+fn a_vertex_that_is_not_finite_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    builder3().write(dir.path());
+    let storage = Arc::new(zarrs::filesystem::FilesystemStore::new(dir.path()).unwrap());
+    let vertices = zarrs::array::Array::open(storage, "/mesh/vertices").unwrap();
+    vertices
+        .store_array_subset(
+            &zarrs::array::ArraySubset::new_with_ranges(&[5..6, 0..3]),
+            [1.0, f64::NAN, 2.0].as_slice(),
+        )
+        .unwrap();
+    let [mesh, any] = refusals(dir.path());
+    for e in [mesh, any] {
+        assert!(e.contains("mesh/vertices") && e.contains("vertex 5"), "{e}");
+    }
+}
+
+#[test]
+fn a_store_without_totals_or_run_asks_for_neither() {
+    let dir = tempfile::tempdir().unwrap();
+    builder2().write(dir.path());
+    let recorded = recording(dir.path());
+    let store = open(recorded.clone());
+    assert!(pollster::block_on(store.totals()).unwrap().is_none());
+    assert!(pollster::block_on(store.run()).unwrap().is_none());
+    let asked = recorded.asked.lock().unwrap().clone();
+    assert!(
+        !asked
+            .iter()
+            .any(|k| k.starts_with("totals") || k.starts_with("run")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_store_made_again_in_place_must_be_opened_again() {
+    let remakes: [fn() -> Result4Builder; 3] = [
+        // another mesh
+        || {
+            Result4Builder::cubes([3, 1, 1], 10.0, &[0.0, 1.0, 2.0, 4.0])
+                .field("glucose", nodal)
+                .cell_elements(vec![1])
+                .cell_value("ged", per_element)
+        },
+        // another field
+        || builder3().field("lactate", nodal),
+        // other cell values
+        || builder3().cell_value("tsim", per_element),
+    ];
+    for remake in remakes {
+        let dir = tempfile::tempdir().unwrap();
+        builder3().written(1).write(dir.path());
+        let store = open_dir(dir.path());
+        remake().written(2).write(dir.path());
+        let e = pollster::block_on(store.refresh()).unwrap_err().to_string();
+        assert!(e.contains("open it again"), "{e}");
+        assert_eq!(store.written(), 1);
+        // it opens again as what it is now
+        let again = open_dir(dir.path());
+        assert_eq!(again.written(), 2);
+        assert_eq!(*again.mesh(), *open_dir(dir.path()).mesh());
+    }
+}
+
+/// A store in memory whose next read of the root, once armed, holds the root as it is then and
+/// hands it over only when released: a refresh that reads an older root than a later one.
+struct Held {
+    inner: MemoryStore,
+    armed: AtomicBool,
+    taken: AtomicBool,
+    released: AtomicBool,
+}
+
+impl Store for Held {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: ByteRange,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        let read = self.inner.get(key, range);
+        if key != "zarr.json" || !self.armed.swap(false, Ordering::SeqCst) {
+            return read;
+        }
+        let bytes = read
+            .now_or_never()
+            .expect("a store in memory answers at once");
+        self.taken.store(true, Ordering::SeqCst);
+        Box::pin(async move {
+            std::future::poll_fn(|cx| {
+                if self.released.load(Ordering::SeqCst) {
+                    std::task::Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            bytes
+        })
+    }
+}
+
+/// Wait until `flag` is set, a poll at a time.
+async fn until(flag: &AtomicBool) {
+    std::future::poll_fn(|cx| {
+        if flag.load(Ordering::SeqCst) {
+            std::task::Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+#[test]
+fn overlapping_refreshes_never_lower_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = MemoryStore::new();
+    builder3().written(1).write(dir.path());
+    copy_into(&memory, dir.path());
+    let held = Arc::new(Held {
+        inner: memory.clone(),
+        armed: AtomicBool::new(false),
+        taken: AtomicBool::new(false),
+        released: AtomicBool::new(false),
+    });
+    let store = open(held.clone());
+    builder3().written(2).write(dir.path());
+    copy_into(&memory, dir.path());
+    held.armed.store(true, Ordering::SeqCst);
+    // the first refresh reads the root of two times; the second, after the run went on, three
+    let first = store.refresh();
+    let second = async {
+        until(&held.taken).await;
+        builder3().written(3).write(dir.path());
+        copy_into(&memory, dir.path());
+        store.refresh().await
+    };
+    let release = async {
+        until(&held.taken).await;
+        for _ in 0..20 {
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if yielded {
+                    std::task::Poll::Ready(())
+                } else {
+                    yielded = true;
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+        }
+        held.released.store(true, Ordering::SeqCst);
+    };
+    let (first, second, ()) =
+        pollster::block_on(futures_util::future::join3(first, second, release));
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(store.written(), 3);
+    assert!(store.extent("cells/ged", Some(2)).is_some());
+    assert!(values(&store, "fields/glucose", 2).is_ok());
 }

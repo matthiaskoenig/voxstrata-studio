@@ -1,5 +1,8 @@
 //! The cell a point lies in: a uniform grid of buckets over the mesh's box lists the cells whose
-//! boxes meet each bucket, and the cells of the point's bucket are tested exactly.
+//! boxes meet each bucket, and the cells of the point's bucket are tested exactly, in ascending
+//! order. This scan of the bucket replaces a walk from cell to cell: it is as exact, and it finds
+//! the cell wherever the mesh is not convex. A cell with a vertex that is not finite is in no
+//! bucket, so it holds no point.
 //!
 //! The test decides with exact orientation predicates ([`robust`]), so a point on a face, an edge
 //! or a vertex the cells share belongs to exactly one of them: a point on the plane of a face
@@ -63,21 +66,26 @@ impl BucketGrid {
         };
         // the range of buckets per axis of each cell's box
         let corners = mesh.corners();
-        let ranges: Vec<[[u32; 3]; 2]> = mesh
+        // (none for a cell with a vertex that is not finite, or none at all)
+        let ranges: Vec<Option<[[u32; 3]; 2]>> = mesh
             .cells
             .iter()
             .map(|cell| {
                 let mut lo = [f64::INFINITY; 3];
                 let mut hi = [f64::NEG_INFINITY; 3];
                 for &v in &cell[..corners] {
-                    let p = mesh.vertices[v as usize];
+                    let p = mesh.vertices.get(v as usize)?;
+                    if !p.iter().all(|x| x.is_finite()) {
+                        return None;
+                    }
                     for a in 0..3 {
                         lo[a] = lo[a].min(p[a]);
                         hi[a] = hi[a].max(p[a]);
                     }
                 }
-                [lo, hi]
-                    .map(|q| [0, 1, 2].map(|a| grid.axis(a, q[a]).expect("a vertex is in the box")))
+                let [i, j, k] = [0, 1, 2].map(|a| grid.axis(a, lo[a]));
+                let [x, y, z] = [0, 1, 2].map(|a| grid.axis(a, hi[a]));
+                Some([[i?, j?, k?], [x?, y?, z?]])
             })
             .collect();
         let buckets = dims.iter().map(|&d| d as usize).product::<usize>();
@@ -91,7 +99,7 @@ impl BucketGrid {
                 }
             }
         };
-        for r in &ranges {
+        for r in ranges.iter().flatten() {
             each(r, &mut |b| count[b + 1] += 1);
         }
         for b in 0..buckets {
@@ -100,6 +108,9 @@ impl BucketGrid {
         let mut cells = vec![0u32; count[buckets]];
         let mut next = count.clone();
         for (c, r) in ranges.iter().enumerate() {
+            let Some(r) = r else {
+                continue;
+            };
             each(r, &mut |b| {
                 cells[next[b]] = c as u32;
                 next[b] += 1;

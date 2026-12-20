@@ -253,3 +253,25 @@ fn a_point_off_the_mesh_locates_nowhere() {
     };
     assert_eq!(Locator::new(&empty).locate([0.0; 3]), None);
 }
+
+#[test]
+fn a_vertex_that_is_not_finite_leaves_its_cells_out() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut mesh = cubes([2, 1, 1], 1.0, [0.0; 3], |_| false);
+        // the far corner (2, 1, 1)
+        let far = mesh.vertices.len() - 1;
+        mesh.vertices[far] = [bad, 1.0, 1.0];
+        // the box of the finite vertices
+        assert_eq!(mesh.bounds(), [[0.0; 3], [2.0, 1.0, 1.0]]);
+        let locator = Locator::new(&mesh);
+        // the first cube has no such vertex
+        let (cell, _) = locator.locate([0.25, 0.5, 0.75]).unwrap();
+        assert!(!mesh.cells[cell as usize].contains(&(far as u32)));
+        // no cell with the vertex holds a point
+        for p in [[1.9, 0.9, 0.95], [1.5, 0.5, 0.5], [bad, 1.0, 1.0]] {
+            if let Some((cell, _)) = locator.locate(p) {
+                assert!(!mesh.cells[cell as usize].contains(&(far as u32)), "{p:?}");
+            }
+        }
+    }
+}

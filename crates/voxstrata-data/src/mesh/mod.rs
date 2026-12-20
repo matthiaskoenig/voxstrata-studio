@@ -33,20 +33,24 @@ pub struct FemMesh {
 }
 
 impl FemMesh {
-    /// The lower and the upper corner of the box holding the vertices (both 0 without any).
+    /// The lower and the upper corner of the box holding the vertices whose coordinates are all
+    /// finite (both 0 without any).
     pub fn bounds(&self) -> [[f64; 3]; 2] {
-        if self.vertices.is_empty() {
-            return [[0.0; 3]; 2];
-        }
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
-        for v in &self.vertices {
+        let finite = self
+            .vertices
+            .iter()
+            .filter(|v| v.iter().all(|x| x.is_finite()));
+        let mut any = false;
+        for v in finite {
+            any = true;
             for a in 0..3 {
                 lo[a] = lo[a].min(v[a]);
                 hi[a] = hi[a].max(v[a]);
             }
         }
-        [lo, hi]
+        if any { [lo, hi] } else { [[0.0; 3]; 2] }
     }
 
     /// The vertices of a cell: 3 for a triangle, 4 for a tetrahedron.
