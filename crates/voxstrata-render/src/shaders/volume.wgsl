@@ -312,8 +312,8 @@ fn clearance(here: Mixed, rd: vec3<f32>) -> f32 {
 // ray which crosses a wall one voxel thick is, askew or between two voxels of it which touch
 // along an edge. Where the neighbour misses, the ray grazes the rim and is covered as far as
 // the field reaches towards the neighbour, smooth inside the edge and never past it. (Once a
-// ray, after its march, and from the texel alone: looked at within the march, or with more
-// kept from it, every ray pays for it.)
+// run of places in the field, and from the texel alone: looked at within the march, or with
+// more kept from it, every ray pays for it.)
 fn rim_cover(texel: vec3<f32>, rd: vec3<f32>) -> f32 {
     let here = mix_at(texel);
     let along = dot(here.slope, rd);
@@ -349,8 +349,9 @@ struct Ray {
     // the largest place met (maximum intensity projection) and where
     peak: f32,
     t_peak: f32,
-    // 1 once the ray met a place the field covers in full: one where no value is missing, or
-    // one clear of the edge of missing values (0 before)
+    // how far the field covers the ray. 1 once it met a place the field covers in full: one
+    // where no value is missing, or one clear of the edge of missing values. Before, as far as
+    // the brinks of the runs of places in the field which have ended cover it (0: none has)
     cover: f32,
     // where the composited alpha reached FIRST_OPACITY (-1: nowhere yet)
     t_first: f32,
@@ -466,6 +467,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var ray = Ray(vec4<f32>(0.0), -1.0, 0.0, 0.0, -1.0, -1.0);
     // where the ray was the deepest inside the edge of missing values (w: -1 nowhere)
     var brink = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    // whether the run of places in the field which the brink is of has ended
+    var ended = false;
     // the parts a sample is read in where values are missing: PART_STEP long or less, and
     // near a neck EDGE_STEP long or less, with the pieces of such a part in a neck NECK_STEP
     // long or less. (The guide tells of a neck within two texels: with longer steps every part
@@ -480,7 +483,17 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var t = t_start;
     // brick by brick: the level is chosen where the ray enters a brick and kept inside it
     for (var b = 0u; b < 1024u; b = b + 1u) {
-        if t >= t_out || done(ray, t) {
+        // where a run of places in the field ends, and where the ray does, it is covered as the
+        // run's brink is, and no less than by a run before: a rim grazed in front of a wall
+        // does not tell how far the wall covers the ray. (Here, between two bricks, and not
+        // within the march: there every ray would pay for it.)
+        let over = t >= t_out || done(ray, t);
+        if (ended || over) && ray.cover < 1.0 && brink.w >= 0.0 {
+            ray.cover = max(ray.cover, rim_cover(brink.xyz, rd));
+            brink.w = -1.0;
+        }
+        ended = false;
+        if over {
             break;
         }
         let p = ro + rd * t;
@@ -600,26 +613,41 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                                 narrow = true;
                                 continue;
                             }
+                            // a place outside the field ends the run the brink is of: the
+                            // march is left for the brink to be looked at, and taken up
+                            // behind this place
+                            if here.weight < EDGE && brink.w >= 0.0 && ray.cover < 1.0 {
+                                ended = true;
+                                cleared = tp + 0.5 * reach;
+                                break;
+                            }
                             meet(&ray, &brink, here, at, rd, tp, k * f32(n) / f32(parts * fine), size, ramp, row);
                         }
                         j = j + n;
                         narrow = narrow && j % fine != 0u;
                     }
                 }
+                if !ended {
+                    // (so does a block no place of which is mixed from a value)
+                    ended = told > GUIDE_VALUE && brink.w >= 0.0 && ray.cover < 1.0;
+                    cleared = max(cleared, max(last, free.y));
+                }
+                if ended {
+                    // (taken up with this sample: what is read of it is not read again)
+                    t = max(t, ts - 0.5 * step);
+                    break;
+                }
                 // on with the last sample which starts in the stretch, read from its end
-                cleared = max(cleared, max(last, free.y));
                 ts = ts + max(floor((free.y - ts) / step + 0.5), 1.0) * step;
                 continue;
             }
             ts = ts + step;
         }
-        t = t_exit;
+        if !ended {
+            t = t_exit;
+        }
     }
-    // a ray which met the field only along the edge of missing values is covered as its brink is
-    var cover = ray.cover;
-    if cover < 1.0 && brink.w >= 0.0 {
-        cover = rim_cover(brink.xyz, rd);
-    }
+    let cover = ray.cover;
     if mip {
         if ray.peak < 0.0 {
             return fragment(vec4<f32>(0.0), ro, false);

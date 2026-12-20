@@ -867,6 +867,48 @@ fn a_diagonal_wall_seen_along_itself_is_drawn_in_its_voxels_only() {
     }
 }
 
+#[test]
+fn a_rim_grazed_in_front_of_a_diagonal_wall_does_not_dim_the_wall() {
+    // A plate two voxels thick ending at y = 16, and behind it a diagonal wall one voxel thick
+    // climbing along x, looked at down z. The rays just inside the plate's rim graze it and
+    // then cross the wall, some between two of its voxels: they are covered in full by the
+    // wall, as the rays further inside the plate are, and not as far as the rim alone would
+    // cover them.
+    let gpu = common::gpu();
+    let mut r = with_valid(&gpu, [32, 32, 32], |[i, j, k]| {
+        (i == k && k < 24) || ((28..30).contains(&k) && j < 16)
+    });
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        // four pixels a voxel
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let shade = |px: u32, py: u32| {
+            let p = img.get_pixel(px, py).0;
+            f32::from(p[0].max(p[1]).max(p[2]))
+        };
+        let mut dim = Vec::new();
+        for px in 8..92 {
+            // well inside the plate (y = 14.4)
+            let full = shade(px, 70);
+            assert!(full > 128.0, "the plate and the wall are drawn: {full}");
+            // the two rows inside the rim (y = 15.9 and 15.6)
+            for py in [64, 65] {
+                if shade(px, py) < 0.9 * full {
+                    dim.push((px, py, shade(px, py), full));
+                }
+            }
+        }
+        assert!(
+            dim.is_empty(),
+            "at steps of {step} voxel {} pixels inside the rim dimmed: {:?}",
+            dim.len(),
+            &dim[..dim.len().min(8)]
+        );
+    }
+}
+
 fn plain(kind: LayerKind) -> Layer {
     Layer {
         id: 10,
