@@ -256,8 +256,8 @@ pub struct Status {
 pub struct FrameTime {
     /// Its time on the worker's thread.
     pub cpu_ms: f32,
-    /// The time since the frame before, drawn on the tick before; none for the first frame after
-    /// a rest (its time is not a frame's: no frame came before it to time it from).
+    /// The time since the frame before; none for the first frame after a rest (its time is not a
+    /// frame's: no frame of the moving view came before it to time it from).
     pub interval_ms: Option<f32>,
 }
 

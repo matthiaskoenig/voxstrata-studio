@@ -62,8 +62,6 @@ pub struct Host {
     uploads: u64,
     frames: Vec<FrameTime>,
     last_frame_ms: Option<f64>,
-    /// When the last frame ran, drawn or not.
-    last_tick_ms: Option<f64>,
     frames_told_ms: f64,
 }
 
@@ -92,7 +90,6 @@ impl Host {
             uploads: 0,
             frames: Vec::new(),
             last_frame_ms: None,
-            last_tick_ms: None,
             frames_told_ms: 0.0,
         }
     }
@@ -367,14 +364,13 @@ impl Host {
         out.extend(answered);
         if presented {
             let cpu_ms = start.elapsed().as_secs_f32() * 1000.0;
-            let interval = frame_interval(self.last_frame_ms, self.last_tick_ms, now_ms);
+            let interval = frame_interval(self.last_frame_ms, now_ms);
             self.last_frame_ms = Some(now_ms);
             self.frames.push(FrameTime {
                 cpu_ms,
                 interval_ms: interval,
             });
         }
-        self.last_tick_ms = Some(now_ms);
         if !self.frames.is_empty() && now_ms - self.frames_told_ms >= FRAMES_EVERY_MS {
             self.frames_told_ms = now_ms;
             out.push(FromWorker::Frames(std::mem::take(&mut self.frames)));
@@ -460,19 +456,19 @@ fn watch(gpu: &Gpu) -> Arc<AtomicBool> {
     lost
 }
 
-/// The time a drawn frame took, ms: since the frame before, where that one was drawn on the tick
-/// before (the view moves); none for the first frame after a rest, whose time since the frame
-/// before counts the rest, and whose drawing alone is not a frame's time (a frame of a moving view
-/// waits for the display).
-fn frame_interval(
-    last_frame_ms: Option<f64>,
-    last_tick_ms: Option<f64>,
-    now_ms: f64,
-) -> Option<f32> {
-    match (last_frame_ms, last_tick_ms) {
-        (Some(frame), Some(tick)) if frame == tick => Some((now_ms - frame) as f32),
-        _ => None,
-    }
+/// The gap between two frames past which the view rested, ms: the first frame after it has no
+/// frame time. 200 ms is 5 fps: a page of a moving view asks frames far more often (one slower
+/// than the worker asks every other tick or so, 33 ms at 30 fps, and one loaded down 100 ms),
+/// while a view at rest asks none until something changes, which a person sees as a pause.
+pub(crate) const REST_MS: f64 = 200.0;
+
+/// The time a drawn frame took, ms: since the frame before, drawn on any tick before (the view
+/// moves, at the page's pace); none for the first frame after a rest of [`REST_MS`] or more,
+/// whose time since the frame before counts the rest, and whose drawing alone is not a frame's
+/// time (a frame of a moving view waits for the display).
+fn frame_interval(last_frame_ms: Option<f64>, now_ms: f64) -> Option<f32> {
+    let gap = now_ms - last_frame_ms?;
+    (gap < REST_MS).then_some(gap as f32)
 }
 
 /// A source known by its description only: the worker's loader reads its bricks where the
@@ -725,17 +721,23 @@ impl crate::stage::Link for InProcess {
 
 #[cfg(test)]
 mod tests {
-    use super::frame_interval;
+    use super::{REST_MS, frame_interval};
 
     #[test]
-    fn a_frame_after_a_rest_has_no_frame_time() {
+    fn a_frame_is_timed_from_the_frame_before_unless_after_a_rest() {
         // frames on consecutive ticks: the time between them
+        assert_eq!(frame_interval(Some(1000.0), 1016.7), Some(16.7));
+        // frames on alternate ticks (a page slower than the worker asks a frame every other
+        // tick): still frames of a moving view, timed from the one before
+        assert_eq!(frame_interval(Some(1000.0), 1033.3), Some(33.3));
+        // up to the rest
         assert_eq!(
-            frame_interval(Some(1000.0), Some(1000.0), 1016.7),
-            Some(16.7)
+            frame_interval(Some(1000.0), 1000.0 + REST_MS - 1.0),
+            Some(REST_MS as f32 - 1.0)
         );
-        // the first frame after the view rested 5 s: neither the rest nor its drawing alone
-        assert_eq!(frame_interval(Some(1000.0), Some(6000.0), 6016.7), None);
-        assert_eq!(frame_interval(None, None, 0.0), None);
+        // the first frame after the view rested 5 s: no time (neither the rest nor its drawing)
+        assert_eq!(frame_interval(Some(1000.0), 6016.7), None);
+        assert_eq!(frame_interval(Some(1000.0), 1000.0 + REST_MS), None);
+        assert_eq!(frame_interval(None, 0.0), None);
     }
 }
