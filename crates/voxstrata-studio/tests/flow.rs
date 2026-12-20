@@ -84,7 +84,12 @@ fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
     h.state_mut().clear_frame_times();
     h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_flow"));
+    // the arrows' and lines' antialiased edges differ by a level or two between software
+    // rasterizers (llvmpipe of another LLVM): a threshold of 2 rather than 0.6
+    results.add(h.try_snapshot_options(
+        "studio_flow",
+        &egui_kittest::SnapshotOptions::new().threshold(2.0),
+    ));
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
         let _ = results.into_inner();
     } else {
