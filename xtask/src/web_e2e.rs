@@ -96,7 +96,8 @@ fn eval(js: &str) -> Result<Value, String> {
 
 /// What the window shows (`WebHandle::stats`), once the app runs.
 fn stats() -> Result<Value, String> {
-    eval("() => window.studio ? window.studio.stats() : 'null'")
+    // until Studio starts, `window.studio` is the canvas of that id
+    eval("() => typeof window.studio?.stats === 'function' ? window.studio.stats() : 'null'")
 }
 
 /// Wait up to `limit` for `ok` to hold of the window's stats; the last stats.
