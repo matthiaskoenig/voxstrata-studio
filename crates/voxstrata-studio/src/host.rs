@@ -414,6 +414,7 @@ impl Host {
             failed: self.loader.failed(),
             atlas_used: self.renderer.atlas_used(),
             atlas_slots: self.renderer.atlas_slots(),
+            fem_bytes: self.renderer.fem_bytes(),
             uploads: self.uploads,
             next_due_ms: self
                 .loader
@@ -522,8 +523,9 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, String> {
             crate::Dataset::open_url(url, token.clone(), Some(field.clone()))
                 .await
                 .and_then(|d| {
-                    d.bricks()
-                        .ok_or_else(|| format!("{url} is a mesh store, which has no bricks"))
+                    d.bricks().ok_or_else(|| {
+                        format!("The store at {url} holds a mesh: it has no bricks to read.")
+                    })
                 })
         }
     }

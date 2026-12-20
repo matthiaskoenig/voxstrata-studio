@@ -370,6 +370,14 @@ impl Stage {
         }
     }
 
+    /// The bytes the FEM surfaces hold on the device now (geometry and values).
+    pub fn fem_bytes(&self) -> u64 {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.fem_bytes(),
+            Kind::Remote(r) => r.status.fem_bytes,
+        }
+    }
+
     /// The bricks in the atlas now.
     pub fn atlas_used(&self) -> u32 {
         match &self.kind {

@@ -17,7 +17,7 @@ pub use basic::{
 pub use colorbar::{Colorbar, colormap_bar, format_value};
 pub use overlay::{Corner, overlay, scale_bar, view_toolbar};
 pub use palette::{Command, CommandPalette, fuzzy_score};
-pub use segmented::segmented;
+pub use segmented::{segmented, segmented_with};
 pub use slider::ValueSlider;
 pub use timeline::{Timeline, TimelineAction, fractional_index};
 pub use toasts::{ToastKind, Toasts};
@@ -37,5 +37,22 @@ pub(crate) fn galley(
     for section in &mut job.sections {
         section.format.coords.push(b"wght", weight);
     }
+    ui.ctx().fonts_mut(|f| f.layout_job(job))
+}
+
+/// [`galley`] on one line of at most `width` points: a longer text ends in an ellipsis.
+pub(crate) fn galley_within(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    weight: f32,
+    width: f32,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    for section in &mut job.sections {
+        section.format.coords.push(b"wght", weight);
+    }
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     ui.ctx().fonts_mut(|f| f.layout_job(job))
 }

@@ -226,6 +226,8 @@ pub struct Status {
     pub atlas_used: u32,
     /// The bricks the atlas holds.
     pub atlas_slots: u32,
+    /// The bytes the FEM surfaces hold on the device (geometry and values).
+    pub fem_bytes: u64,
     /// The bricks uploaded since the worker started.
     pub uploads: u64,
     /// How long until a retry or a timeout is due.

@@ -2237,6 +2237,15 @@ impl Studio {
                 (p.warning, note.clone())
             } else if fetching > 0 {
                 (p.warning, format!("fetching {fetching} bricks"))
+            } else if let Some(n @ 1..) = self
+                .mesh_jobs
+                .as_ref()
+                .map(crate::mesh::MeshJobs::in_flight)
+            {
+                (
+                    p.warning,
+                    format!("making {n} {}", if n == 1 { "piece" } else { "pieces" }),
+                )
             } else if let n @ 1.. = self.stage.failed().len() {
                 let bricks = if n == 1 { "brick" } else { "bricks" };
                 (p.error, format!("{n} {bricks} could not be read"))
@@ -2249,11 +2258,19 @@ impl Studio {
                 ui.painter().circle_filled(r.center(), 3.0, dot);
                 ui.label(mono(state));
             });
-            ui.label(mono(format!(
-                "atlas {} / {} bricks",
-                self.stage.atlas_used(),
-                self.stage.atlas_slots()
-            )));
+            // what the device holds: a mesh's surfaces, a volume's bricks
+            ui.label(mono(if self.dataset.mesh().is_some() {
+                format!(
+                    "surfaces {}",
+                    crate::about::format_bytes(self.stage.fem_bytes())
+                )
+            } else {
+                format!(
+                    "atlas {} / {} bricks",
+                    self.stage.atlas_used(),
+                    self.stage.atlas_slots()
+                )
+            }));
             if self.narrow {
                 return;
             }
@@ -2293,11 +2310,25 @@ impl Studio {
                 .iter()
                 .any(|p| p.settings.view == PanelView::ThreeD);
             let mut mode = self.mode();
+            // the modes the 3D panels cannot draw (the first's say for all: they share a store)
+            let first_3d = self
+                .doc
+                .panels
+                .iter()
+                .position(|p| p.settings.view == PanelView::ThreeD);
+            let caps = first_3d.map(|i| self.presenter.caps(&self.doc, i));
+            let off = [
+                None,
+                Some(voxstrata_doc::present::Setting::Iso),
+                Some(voxstrata_doc::present::Setting::Volume),
+            ]
+            .map(|s| s.and_then(|s| caps.as_ref().and_then(|c| c.reason(s))));
             let shared = &mut self.doc.shared;
             let three_d = any_3d.then_some(slice_bar::ThreeD {
                 mode: &mut mode,
                 clip: &mut shared.clip,
                 side: &mut shared.side,
+                off,
             });
             slice_bar::show(ui, &mut shared.slice, bounds, three_d);
             if mode != self.mode() {
@@ -2961,11 +2992,16 @@ impl Studio {
                 };
             }
         }
+        // the Volume (Mesh) switch: everything of the volume, or of the mesh (its surfaces,
+        // the outlines of its tags and its iso-surfaces)
+        let mesh = self.dataset.mesh().is_some();
         for layer in &mut scene.layers {
-            if matches!(
-                layer.kind,
-                LayerKind::Volume(_) | LayerKind::Cutaway(_) | LayerKind::Fem(_)
-            ) {
+            let of_the_data = match layer.kind {
+                LayerKind::Volume(_) | LayerKind::Cutaway(_) => true,
+                LayerKind::Fem(_) | LayerKind::Lines(_) | LayerKind::Mesh(_) => mesh,
+                _ => false,
+            };
+            if of_the_data {
                 layer.visible = self.volume_visible;
             }
         }

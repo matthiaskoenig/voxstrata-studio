@@ -18,6 +18,19 @@ pub fn segmented(
     options: &[&str],
     width: Option<f32>,
 ) -> Response {
+    segmented_with(ui, selected, options, width, &[])
+}
+
+/// [`segmented`] with options that cannot be chosen: `off` gives why, by option (none: it can).
+/// Such an option is drawn faint, says why on hover and is skipped by the arrow keys.
+pub fn segmented_with(
+    ui: &mut Ui,
+    selected: &mut usize,
+    options: &[&str],
+    width: Option<f32>,
+    off: &[Option<&str>],
+) -> Response {
+    let why = |i: usize| off.get(i).copied().flatten();
     let t = theme(ui.ctx());
     let p = t.palette;
     let width = width.unwrap_or_else(|| ui.available_width());
@@ -35,10 +48,14 @@ pub fn segmented(
     let mut moved_focus = None;
     for (i, option) in options.iter().enumerate() {
         let id = response.id.with(i);
-        let tab = ui.interact(cell(i), id, Sense::click());
+        let mut tab = ui.interact(cell(i), id, Sense::click());
         let on = i == *selected;
-        tab.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, on, *option));
-        if tab.clicked() && !on {
+        let can = why(i).is_none();
+        tab.widget_info(|| WidgetInfo::selected(Role::Tab, enabled && can, on, *option));
+        if let Some(why) = why(i) {
+            tab = tab.on_hover_text(why);
+        }
+        if tab.clicked() && !on && can {
             *selected = i;
             response.mark_changed();
         }
@@ -64,10 +81,10 @@ pub fn segmented(
                     i.key_pressed(egui::Key::ArrowRight),
                 )
             });
-            let to = if left && i > 0 {
-                Some(i - 1)
-            } else if right && i + 1 < n {
-                Some(i + 1)
+            let to = if left {
+                (0..i).rev().find(|&j| why(j).is_none())
+            } else if right {
+                (i + 1..n).find(|&j| why(j).is_none())
             } else {
                 None
             };
@@ -121,7 +138,13 @@ pub fn segmented(
         let c = cell(i);
         let on = i == *selected;
         let hovered = hover.is_some_and(|h| c.contains(h));
-        let color = if on || hovered { p.text } else { p.muted };
+        let color = if why(i).is_some() {
+            with_alpha(p.muted, 0.45)
+        } else if on || hovered {
+            p.text
+        } else {
+            p.muted
+        };
         let w = if on { weight::MEDIUM } else { weight::REGULAR };
         let g = galley(ui, option, FontId::proportional(t.text.body), color, w);
         painter.galley(c.center() - g.size() / 2.0, g, color);

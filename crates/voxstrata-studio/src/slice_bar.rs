@@ -4,7 +4,7 @@
 
 use egui::{Response, RichText, Ui};
 use voxstrata_doc::{Axis, Mode3d, Side, SliceState};
-use voxstrata_ui::widgets::{ValueSlider, icon_button, segmented, switch};
+use voxstrata_ui::widgets::{ValueSlider, icon_button, segmented, segmented_with, switch};
 use voxstrata_ui::{icons, theme};
 
 /// The 3D view's controls in the slice bar: the mode of the 3D panels, the clip and its side.
@@ -15,6 +15,8 @@ pub struct ThreeD<'a> {
     pub clip: &'a mut bool,
     /// The side the cut keeps.
     pub side: &'a mut Side,
+    /// Why a mode cannot be drawn (cutaway, iso, volume), by mode; none where it can.
+    pub off: [Option<&'static str>; 3],
 }
 
 /// A position as the slice bar keeps it: to 0.1 um.
@@ -45,9 +47,15 @@ pub fn show(
                 Mode3d::Iso => 1,
                 Mode3d::Volume => 2,
             };
-            if segmented(ui, &mut mode, &["Cutaway", "Iso", "Volume"], Some(204.0))
-                .on_hover_text("The 3D view's mode")
-                .changed()
+            if segmented_with(
+                ui,
+                &mut mode,
+                &["Cutaway", "Iso", "Volume"],
+                Some(204.0),
+                &three_d.off,
+            )
+            .on_hover_text("The 3D view's mode")
+            .changed()
             {
                 *three_d.mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][mode];
             }

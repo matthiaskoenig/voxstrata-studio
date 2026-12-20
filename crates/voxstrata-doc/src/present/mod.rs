@@ -329,6 +329,10 @@ pub fn drawn_from(level: u8) -> String {
 /// The part of a panel a fitted slice fills along its longer side.
 const FIT: f64 = 1.0 / 1.06;
 
+/// The band (points) a fitted slice leaves clear at the bottom of a panel, and as much at its
+/// top to stay centred: the host's scale bar sits there.
+pub const SCALE_BAR_BAND: f64 = 36.0;
+
 /// Turns a document and its sources into pictures, requests and notes.
 pub struct Presenter {
     sources: Sources,
@@ -680,8 +684,12 @@ impl Presenter {
             return Some(v);
         }
         let [u, v] = render_axis(axis).in_plane();
-        let points =
+        let mut points =
             [0, 1].map(|k| f64::from(view.size[k].max(1)) / f64::from(view.scale.max(1e-3)));
+        // clear of the scale bar where the panel is tall enough to spare its band
+        if points[1] > 3.0 * SCALE_BAR_BAND {
+            points[1] -= 2.0 * SCALE_BAR_BAND;
+        }
         let span = [u, v].map(|a| f64::from(hi[a] - lo[a]).max(1e-9));
         Some(View2d {
             axis,

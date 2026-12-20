@@ -5,7 +5,7 @@ use egui::{
     StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
-use super::galley;
+use super::{galley, galley_within};
 use crate::style::text;
 use crate::tokens::with_alpha;
 use crate::{theme, weight};
@@ -102,7 +102,7 @@ impl<'a> ListRow<'a> {
         let t = theme(ui.ctx());
         let p = t.palette;
         let height = t.sizes.control;
-        let (rect, response) =
+        let (rect, mut response) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         response.widget_info(|| {
             WidgetInfo::selected(
@@ -181,17 +181,21 @@ impl<'a> ListRow<'a> {
             painter.galley(pos2(right, cy - g.size().y / 2.0), g, p.muted);
             right -= 8.0;
         }
-        let g = galley(
+        // a label longer than the row ends in an ellipsis, and the row's tooltip gives it whole
+        let g = galley_within(
             ui,
             self.label,
             FontId::proportional(t.text.body),
             text_color,
             weight::REGULAR,
+            right - x,
         );
-        let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
+        let elided = g.elided;
         ui.painter()
-            .with_clip_rect(clip)
             .galley(pos2(x, cy - g.size().y / 2.0), g, text_color);
+        if elided {
+            response = response.on_hover_text(self.label);
+        }
         response
     }
 }

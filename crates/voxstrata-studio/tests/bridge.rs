@@ -185,6 +185,7 @@ fn messages_round_trip() {
             failed: vec![(1, key(2), "404".into())],
             atlas_used: 12,
             atlas_slots: 512,
+            fem_bytes: 1 << 20,
             uploads: 99,
             next_due_ms: Some(500),
             report: "generation 3 drawn 2".into(),

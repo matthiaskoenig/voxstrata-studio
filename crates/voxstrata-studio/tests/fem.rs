@@ -154,6 +154,17 @@ fn a_3d_mesh_opens_in_the_window_on_a_slice_at_mid_height() {
     let (w, ht) = (x1 - x0, y1 - y0);
     assert!(w.abs_diff(ht) <= 2, "a square: {w} x {ht}");
     assert!(ht > picture.height() / 2);
+    // clear of the scale bar's band at the bottom, and centred
+    let band = voxstrata_doc::present::SCALE_BAR_BAND as u32;
+    assert!(
+        y1 + band <= picture.height(),
+        "{y1} of {}",
+        picture.height()
+    );
+    assert!(
+        (picture.height() - y1).abs_diff(y0) <= 2,
+        "centred: {y0}, {y1}"
+    );
 }
 
 #[test]
@@ -555,4 +566,106 @@ fn the_inspector_gives_a_mesh_variable_its_units_and_range() {
     };
     assert_eq!(lo, 0.0);
     assert!((hi - 4400.0).abs() < 50.0, "dragged to {hi}");
+}
+
+#[test]
+fn the_volume_mode_is_off_for_a_mesh_and_says_why() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut h = window(store(dir.path()));
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let volume = h.get_by_role_and_label(Role::Tab, "Volume");
+    assert!(
+        volume.accesskit_node().is_disabled(),
+        "the Volume tab is off"
+    );
+    volume.click();
+    settle(&mut h);
+    assert_eq!(
+        h.state().document().panels[0].settings.mode,
+        Mode3d::Cutaway
+    );
+    h.get_by_role_and_label(Role::Tab, "Volume").hover();
+    settle(&mut h);
+    assert!(
+        h.query_by_label("The volume view draws voxel stores: the cutaway shows this mesh.")
+            .is_some(),
+        "the tab says why"
+    );
+    assert!(
+        !h.get_by_role_and_label(Role::Tab, "Iso")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn the_mesh_switch_hides_everything_of_the_mesh() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut h = window(store(dir.path()));
+    show(&mut h, "ramp");
+    slice_at(&mut h, 25.0);
+    settle(&mut h);
+    let septum = voxstrata_ui::tokens::TAG_COLOURS[0].to_array();
+    let septum = [septum[0], septum[1], septum[2]];
+    let drawn = |p: &RgbaImage| {
+        let corner = *p.get_pixel(0, 0);
+        p.pixels().filter(|q| **q != corner).count()
+    };
+    let on = h.state_mut().capture_panel(0).expect("the panel");
+    assert!(of_colour(&on, septum, 24).len() > 100, "the outline drawn");
+    h.get_by_label("Show mesh").click();
+    settle(&mut h);
+    let off = h.state_mut().capture_panel(0).expect("the panel");
+    assert!(of_colour(&off, septum, 24).is_empty(), "no outline");
+    assert!(
+        drawn(&off) < drawn(&on) / 50,
+        "nothing of the mesh: {}",
+        drawn(&off)
+    );
+    // in 3D, its iso-surfaces too (the bounds stay)
+    h.state_mut().set_all_3d();
+    h.state_mut().document_mut().panels[0].settings.mode = Mode3d::Iso;
+    settle(&mut h);
+    let iso_off = h.state_mut().capture_panel(0).expect("the panel");
+    h.get_by_label("Show mesh").click();
+    settle(&mut h);
+    let iso_on = h.state_mut().capture_panel(0).expect("the panel");
+    assert!(
+        drawn(&iso_off) < drawn(&iso_on) / 10,
+        "{} pixels drawn hidden, {} shown",
+        drawn(&iso_off),
+        drawn(&iso_on)
+    );
+}
+
+#[test]
+fn the_status_bar_says_what_the_device_holds_of_a_mesh() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let dir = tempfile::tempdir().expect("a directory");
+    let said = |h: &Harness<'static, StudioApp>| {
+        let surfaces = h
+            .query_by_label_contains("surfaces ")
+            .and_then(|n| {
+                n.accesskit_node()
+                    .label()
+                    .or_else(|| n.accesskit_node().value())
+            })
+            .unwrap_or_default();
+        (surfaces, h.query_by_label_contains("bricks").is_some())
+    };
+    let mut h = window(store(dir.path()));
+    settle(&mut h);
+    let (surfaces, bricks) = said(&h);
+    assert!(surfaces.ends_with("KiB"), "{surfaces:?}");
+    assert!(!bricks, "nothing of bricks");
+    // the worker says it too
+    let mut h = remote(store(dir.path()), InProcess::new());
+    settle(&mut h);
+    let (theirs, bricks) = said(&h);
+    assert_eq!(theirs, surfaces);
+    assert!(!bricks);
 }

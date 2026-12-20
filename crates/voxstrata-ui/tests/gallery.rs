@@ -115,3 +115,23 @@ fn timeline_ticks_sit_between_the_times_they_fall_between() {
     assert_eq!(fractional_index(&[0.0, 10.0], 20.0), 1.0);
     assert_eq!(fractional_index(&[3.0], 3.0), 0.0);
 }
+
+#[test]
+fn a_row_too_narrow_for_its_label_ends_it_in_an_ellipsis_and_gives_it_whole_on_hover() {
+    let long = "glucose_uptake_by_the_periportal_hepatocytes";
+    let row = |width: f32| {
+        let mut h = Harness::builder()
+            .with_size([width, 40.0])
+            .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+            .build_ui(move |ui| {
+                voxstrata_ui::widgets::ListRow::new(long).show(ui);
+            });
+        h.run();
+        h.get_by_label(long).hover();
+        h.run();
+        // the row, and its tooltip where it says the label whole
+        h.query_all_by_label(long).count()
+    };
+    assert_eq!(row(160.0), 2, "a narrow row's tooltip");
+    assert_eq!(row(900.0), 1, "a wide row has none");
+}
