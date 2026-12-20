@@ -108,7 +108,7 @@ impl Dataset {
     }
 
     /// The mesh of `source`, named `name`, showing variable `field` (or the first).
-    fn of_mesh_source(
+    pub fn of_mesh_source(
         name: String,
         source: Arc<dyn MeshSource>,
         field: Option<&str>,

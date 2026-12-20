@@ -1,5 +1,7 @@
 //! The probe: the value of each panel's variable at the point under the pointer, at the time
-//! shown, as stored (float32) at the finest level written then, which it names (`level 0`); "no
+//! shown, as stored (float32) at the finest level written then, which it names (`level 0`), and
+//! says where the values shown are resampled from a mesh (`resampled`: the voxel's centre's
+//! value, of the field the mesh's cells interpolate, not a value the store holds); "no
 //! value" where the store holds none (a lumen), "Off the grid" beside the grid, and in the iso
 //! mode, where only a surface gives a point, "Point at a surface". A value is always of the time shown: a new time
 //! empties it until its own arrives, while a move keeps the last value until the next.
@@ -33,6 +35,8 @@ pub enum ProbeReading {
         per_panel: Vec<(String, Option<f32>)>,
         /// The level read.
         level: u8,
+        /// Whether a value read is of a volume resampled from a mesh.
+        resampled: bool,
         /// The point, um.
         position_um: [f64; 3],
     },
@@ -52,9 +56,14 @@ impl ProbeReading {
         }
     }
 
-    /// The name of the level read: `level 0`.
-    pub fn level_text(level: u8) -> String {
-        format!("level {level}")
+    /// The name of the level read: `level 0`, and `level 0 \u{00b7} resampled` where the
+    /// values are of a volume resampled from a mesh.
+    pub fn level_text(level: u8, resampled: bool) -> String {
+        if resampled {
+            format!("level {level} \u{00b7} resampled")
+        } else {
+            format!("level {level}")
+        }
     }
 }
 
@@ -166,6 +175,7 @@ impl Probe {
                 .map(|((name, _), v)| (name.clone(), v))
                 .collect(),
             level,
+            resampled: sources.iter().any(|(_, s)| s.resampled()),
             position_um,
         })
     }

@@ -18,6 +18,8 @@ pub struct ThreeD<'a> {
     pub side: &'a mut Side,
     /// Why a mode cannot be drawn (cutaway, iso, volume), by mode; none where it can.
     pub off: [Option<&'static str>; 3],
+    /// Set to where the modes' tabs were drawn.
+    pub tabs: &'a mut egui::Rect,
 }
 
 /// Why each 3D mode (cutaway, iso, volume) cannot be drawn in `doc`'s 3D panels (the first's
@@ -60,16 +62,16 @@ pub fn show(
                 Mode3d::Iso => 1,
                 Mode3d::Volume => 2,
             };
-            if segmented_with(
+            let tabs = segmented_with(
                 ui,
                 &mut mode,
                 &["Cutaway", "Iso", "Volume"],
                 Some(204.0),
                 &three_d.off,
             )
-            .on_hover_text("The 3D view's mode")
-            .changed()
-            {
+            .on_hover_text("The 3D view's mode");
+            *three_d.tabs = tabs.rect;
+            if tabs.changed() {
                 *three_d.mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][mode];
             }
             ui.add_space(4.0);

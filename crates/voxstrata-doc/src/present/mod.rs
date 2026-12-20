@@ -9,7 +9,7 @@ use glam::Vec3;
 use voxstrata_data::schedule::Request;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::range::{RangeStats, resolve};
-use voxstrata_render::volume::VolumeGrid;
+use voxstrata_render::volume::{VolumeGrid, VolumeLimits};
 use voxstrata_render::{
     Camera, LayerId, MAX_TREES, MeshId, Projection, RenderScene, Scale, View, ViewId, VolumeId,
     VolumeMode,
@@ -20,12 +20,14 @@ use crate::{Axis, Document, Iso, Mode3d, RangeMode, View2d, ViewKind};
 use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
 mod mesh;
+mod mesh_volume;
 mod voxels;
 
 pub use mesh::{
     FIRST_MESH_ISO, GeometryKey, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant, fem_refusal,
     make, mesh_images,
 };
+pub use mesh_volume::{grid_refused, make_brick, mesh_grid, sample_voxel};
 
 use crate::flow::Flow;
 pub use crate::flow::{
@@ -358,6 +360,8 @@ pub struct Presenter {
     /// The iso-surfaces built, by variable, time, level and value.
     iso: HashMap<(String, u32, u8, u32), IsoDrawn>,
     triangle_limit: u32,
+    /// What the device the volumes are drawn on holds of a grid.
+    volume_limits: VolumeLimits,
     /// The store's vessel trees.
     vessels: Option<VesselTrees>,
     /// The store's flow and what is made of it.
@@ -387,6 +391,7 @@ impl Presenter {
             slots: u32::MAX,
             iso: HashMap::new(),
             triangle_limit: u32::MAX,
+            volume_limits: VolumeLimits::default(),
             vessels: None,
             flow: Flow::default(),
             mesh: None,
@@ -485,11 +490,6 @@ impl Presenter {
                 (Setting::Iso, why),
                 (Setting::Volume, why),
             ]);
-        } else if mesh.is_some() {
-            reasons.push((
-                Setting::Volume,
-                "The volume view draws voxel stores: the cutaway shows this mesh.",
-            ));
         }
         if range[1] <= 0.0 {
             reasons.push((Setting::Log, "A range with no value above 0 stays linear."));
@@ -497,7 +497,7 @@ impl Presenter {
         PanelCaps {
             three_d: !flat,
             iso: !flat,
-            volume: !flat && mesh.is_none(),
+            volume: !flat,
             flow: images.velocity.is_some() && !images.still(),
             pressure: images.pressure.is_some(),
             vessels: self.vessels.is_some() && !flat,
@@ -522,6 +522,10 @@ impl Presenter {
         let mut out = Vec::new();
         for (index, panel) in doc.panels.iter().enumerate() {
             let settings = &panel.settings;
+            // a mesh's iso-surfaces are made of its cells ([`Presenter::take_mesh_wants`])
+            if self.mesh_var(&panel.variable).is_some() {
+                continue;
+            }
             let Some(source) = self.sources.get(&panel.variable) else {
                 continue;
             };
@@ -578,6 +582,12 @@ impl Presenter {
     /// The most triangles the graphics device holds (for the note of an incomplete surface).
     pub fn set_triangle_limit(&mut self, limit: u32) {
         self.triangle_limit = limit;
+    }
+
+    /// What the device the volumes are drawn on holds of a grid: a grid past it draws nothing
+    /// and its panels say why ([`VolumeGrid::refusal`]).
+    pub fn set_volume_limits(&mut self, limits: VolumeLimits) {
+        self.volume_limits = limits;
     }
 
     /// The presenter with its volumes numbered from `first` (a window opening another store

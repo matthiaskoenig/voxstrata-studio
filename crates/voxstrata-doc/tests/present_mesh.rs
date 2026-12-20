@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use voxstrata_data::mesh::{MeshSource, NO_INDEX};
 use voxstrata_doc::present::{
-    GeometryKey, MeshKept, MeshUpdate, MeshWant, Presenter, Sources, ViewPort, make, mesh_images,
+    GeometryKey, MeshKept, MeshUpdate, MeshWant, Presenter, Setting, Sources, ViewPort, make,
+    mesh_images,
 };
 use voxstrata_doc::{Axis, Document, Mode3d, Panel, PanelSettings, Side, ViewKind};
 use voxstrata_io::result4::Result4Store;
@@ -486,7 +487,13 @@ fn a_2d_mesh_draws_its_triangles_and_its_tagged_edges() {
         .facet_tag("wall", vec![[0, 1, NO_INDEX], [1, 2, NO_INDEX]]);
     let mut s = Shown::new(builder, &["glucose"]);
     assert_eq!(s.presenter.slice_bar(&s.doc), None, "no slice of a 2D mesh");
-    assert!(!s.presenter.caps(&s.doc, 0).three_d);
+    let caps = s.presenter.caps(&s.doc, 0);
+    assert!(!caps.three_d && !caps.volume);
+    assert_eq!(
+        caps.reason(Setting::Volume),
+        Some("This mesh is of triangles: it has no 3D view."),
+        "no volume of a mesh of triangles, and why"
+    );
     let (scene, notes) = s.settle();
     assert!(notes.is_empty(), "{notes:?}");
     let layers = Shown::fem_layers(&scene, 0);

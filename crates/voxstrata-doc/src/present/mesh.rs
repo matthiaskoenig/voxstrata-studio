@@ -412,7 +412,7 @@ async fn shape_of(
 
 /// The values of `var` at `time` as the GPU draws them, and whether one per cell: kept, else
 /// read (and kept).
-async fn values_of(
+pub(super) async fn values_of(
     source: &dyn MeshSource,
     kept: &MeshKept,
     var: &str,
@@ -436,7 +436,7 @@ async fn values_of(
 
 /// The values at the vertices of `var` at `time` its iso-surfaces are of: of cell values,
 /// their means (kept, else made and kept).
-async fn at_vertices(
+pub(super) async fn at_vertices(
     maker: &MeshMaker,
     source: &dyn MeshSource,
     kept: &MeshKept,
@@ -1097,8 +1097,8 @@ impl Presenter {
             .is_some_and(|m| !m.wants.is_empty() || !m.updates.is_empty())
     }
 
-    /// What panel `panel`'s legend says of its iso-surfaces in the last frame (that those of
-    /// cell values are of their mean at the vertices).
+    /// What panel `panel`'s legend says of its iso-surfaces or its volume in the last frame
+    /// (that those of cell values are of their mean at the vertices).
     pub fn mesh_legend(&self, panel: usize) -> Option<&str> {
         self.mesh.as_ref()?.legends.get(&panel).map(String::as_str)
     }
@@ -1289,16 +1289,34 @@ impl Presenter {
                     },
                 )
             });
-            let mode = match settings.mode {
+            match settings.mode {
                 Mode3d::Volume => {
-                    notes.push(say(
-                        "The volume view draws voxel stores: the cutaway shows this mesh.".into(),
-                    ));
-                    Mode3d::Cutaway
+                    // the variable resampled into the bricks of the mesh's grid, drawn as voxels
+                    if voxstrata_pipeline::mesh::drawn_per_cell(&var) {
+                        m.legends.insert(
+                            view.panel,
+                            "The volume of the mean of the cells at the vertices.".to_owned(),
+                        );
+                    }
+                    if written {
+                        let id = first_layer + SURFACE;
+                        let name = panel.variable.as_str();
+                        let colormap = settings.colormap.into();
+                        let (sources, ids) = (&self.sources, &self.ids);
+                        let volume = super::mesh_volume::volume_layer(
+                            sources.get(name).zip(ids.get(name).copied()),
+                            &self.volume_limits,
+                            &look.volume,
+                            (view.panel, id),
+                            time,
+                            scale,
+                            colormap,
+                            clip,
+                            notes,
+                        );
+                        layers.extend(volume);
+                    }
                 }
-                mode => mode,
-            };
-            match mode {
                 Mode3d::Iso => {
                     let opacity = doc.shared.tissue_opacity.clamp(0.0, 1.0);
                     draw(
@@ -1332,7 +1350,7 @@ impl Presenter {
                         );
                     }
                 }
-                _ => {
+                Mode3d::Cutaway => {
                     draw(
                         m,
                         0,

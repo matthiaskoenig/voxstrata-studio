@@ -19,6 +19,8 @@ pub mod errors;
 #[cfg(target_arch = "wasm32")]
 pub mod mesh;
 #[cfg(target_arch = "wasm32")]
+pub mod mesh_port;
+#[cfg(target_arch = "wasm32")]
 pub mod pool;
 #[cfg(target_arch = "wasm32")]
 pub mod worker;
@@ -234,7 +236,11 @@ mod web {
         } else {
             let script = format!("{base}/render-worker.js");
             match WorkerLink::start(&script, &module, size).await {
-                Ok(link) => Some(Rc::new(link)),
+                Ok(link) => {
+                    // the bricks of a mesh's volume go from the mesh worker to it directly
+                    crate::mesh::link_render_worker(link.worker().clone());
+                    Some(Rc::new(link))
+                }
                 Err(why) => {
                     web_sys::console::warn_1(
                         &format!("The panels are drawn on the page: {why}").into(),

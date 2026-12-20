@@ -71,6 +71,8 @@ struct Marks {
     zoom: f32,
     play: egui::Rect,
     rail: egui::Rect,
+    /// The 3D modes' tabs.
+    modes: egui::Rect,
 }
 
 impl Default for Marks {
@@ -78,6 +80,7 @@ impl Default for Marks {
         Marks {
             zoom: 1.0,
             play: egui::Rect::NOTHING,
+            modes: egui::Rect::NOTHING,
             rail: egui::Rect::NOTHING,
         }
     }
@@ -856,12 +859,14 @@ impl StudioApp {
                 crate::probe::ProbeReading::Value {
                     per_panel,
                     level,
+                    resampled,
                     position_um,
                 },
             )) => serde_json::json!({
                 "panel": panel,
                 "values": per_panel,
                 "level": level,
+                "resampled": resampled,
                 "at": position_um,
             }),
             Some((_, other)) => serde_json::json!({ "text": other.text() }),
@@ -876,6 +881,7 @@ impl StudioApp {
         let places = serde_json::json!({
             "play": css(s.marks.play),
             "rail": css(s.marks.rail),
+            "modes": css(s.marks.modes),
             "panels": panels,
         });
         let pins: Vec<serde_json::Value> = s
@@ -1374,6 +1380,11 @@ impl Studio {
         self.presenter.look = look;
         self.presenter.set_atlas_slots(self.stage.atlas_slots());
         self.presenter.set_triangle_limit(self.triangle_limit);
+        // a grid past the device draws no cloud: its panels say why
+        self.presenter
+            .set_volume_limits(voxstrata_render::volume::VolumeLimits::of(
+                &self.gpu.caps.limits,
+            ));
         self.flow.open(self.dataset.store.clone());
         for (_, id) in std::mem::take(&mut self.vars) {
             self.stage.remove_volume(id);
@@ -1520,6 +1531,40 @@ impl Studio {
                 opener(name, self.opened.0.clone());
             } else {
                 self.unopened.push(name);
+            }
+        }
+        self.open_mesh_volumes();
+    }
+
+    /// Show the variables of the mesh whose volume a panel draws as the bricks of its volume
+    /// ([`crate::mesh_bricks`]): made on the loader's threads, or by the mesh worker.
+    fn open_mesh_volumes(&mut self) {
+        let Some(source) = self.dataset.mesh() else {
+            return;
+        };
+        for name in self.presenter.mesh_volumes(&self.doc) {
+            if self.vars.contains_key(&name) || self.unopened.contains(&name) {
+                continue;
+            }
+            let Some(var) = self.presenter.mesh_var(&name).cloned() else {
+                continue;
+            };
+            let resampler = match (&self.dataset.remote_mesh, &self.mesh_jobs) {
+                (Some(remote), _) => crate::mesh_bricks::Resampler::Worker(remote.clone()),
+                (None, Some(jobs)) => match jobs.volume() {
+                    Some(volume) => crate::mesh_bricks::Resampler::Here(volume),
+                    None => continue,
+                },
+                (None, None) => continue,
+            };
+            let spec = self
+                .dataset
+                .remote_mesh
+                .as_ref()
+                .map(|_| crate::bridge::SourceSpec::Mesh { var: var.key() });
+            match crate::mesh_bricks::MeshBricks::new(source.clone(), &var, resampler) {
+                Some(bricks) => self.add_var(&name, Arc::new(bricks), spec),
+                None => self.unopened.push(name),
             }
         }
     }
@@ -2337,6 +2382,7 @@ impl Studio {
     }
 
     fn timeline(&mut self, ui: &mut Ui) {
+        self.marks.modes = egui::Rect::NOTHING;
         if self.presenter.slice_bar(&self.doc).is_some() {
             let (lo, hi) = self.store_bounds();
             let bounds = [0, 1, 2].map(|a| [f64::from(lo[a]), f64::from(hi[a])]);
@@ -2353,6 +2399,7 @@ impl Studio {
                 clip: &mut shared.clip,
                 side: &mut shared.side,
                 off,
+                tabs: &mut self.marks.modes,
             });
             slice_bar::show(ui, &mut shared.slice, bounds, three_d);
             if mode != self.mode() {
@@ -2378,6 +2425,7 @@ impl Studio {
             zoom: ui.ctx().zoom_factor(),
             play,
             rail,
+            ..self.marks
         };
         let now = ui.ctx().input(|i| i.time);
         match action {

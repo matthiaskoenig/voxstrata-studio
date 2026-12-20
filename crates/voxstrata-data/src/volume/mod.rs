@@ -48,6 +48,12 @@ pub trait BrickSource: Send + Sync {
     fn units(&self) -> String {
         String::new()
     }
+    /// Whether the bricks are the field resampled from another discretization (a mesh's): a
+    /// value read of them is a picture's, not the store's own, and the probe says so. Default
+    /// false.
+    fn resampled(&self) -> bool {
+        false
+    }
     /// The values the field takes (for the default colour range).
     fn value_range(&self) -> [f32; 2];
     /// Brick `key`: [`BRICK`]^3 texels, x fastest, core plus apron.

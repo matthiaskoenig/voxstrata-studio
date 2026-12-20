@@ -25,7 +25,7 @@ web-sys = { workspace = true, features = [
   "Document", "History", "HtmlCanvasElement", "Location", "UrlSearchParams", "Window", "Element",
   "HtmlElement", "CssStyleDeclaration", "Navigator", "WorkerNavigator", "Worker", "WorkerOptions",
   "WorkerType", "MessageEvent", "OffscreenCanvas", "DedicatedWorkerGlobalScope", "WorkerGlobalScope",
-  "WorkerLocation", "Performance", "ErrorEvent", "console",
+  "WorkerLocation", "Performance", "ErrorEvent", "console", "MessageChannel", "MessagePort",
 ] }
 
 [lints]

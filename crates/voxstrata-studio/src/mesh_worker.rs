@@ -8,15 +8,16 @@
 //! makes another (and the copy's buffers on it) and makes the piece again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
-use voxstrata_data::mesh::{FemMesh, MeshSource, MeshSummary, MeshVar};
+use voxstrata_data::mesh::{FemMesh, Locator, MeshSource, MeshSummary, MeshVar};
 use voxstrata_data::{BoxFuture, DataError};
-use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant};
+use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant, make_brick, sample_voxel};
 use voxstrata_io::result4::Result4Store;
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
+use voxstrata_render::volume::{BrickKey, VolumeGrid};
 
 use crate::bridge::{decode, encode};
 
@@ -66,6 +67,29 @@ pub enum ToMesh {
     Refresh,
     /// Lose the device of the kernels, as the browser does (for the page's tests).
     LoseDevice,
+    /// Resample a brick of the volume of a variable ([`voxstrata_doc::present::make_brick`]).
+    Brick {
+        /// The variable's key.
+        var: String,
+        /// The grid of the volume.
+        grid: VolumeGrid,
+        /// The brick.
+        key: BrickKey,
+    },
+    /// Read the value of a voxel of the volume of a variable
+    /// ([`voxstrata_doc::present::sample_voxel`]).
+    Sample {
+        /// The variable's key.
+        var: String,
+        /// The grid of the volume.
+        grid: VolumeGrid,
+        /// The time index.
+        time: u32,
+        /// The level.
+        level: u8,
+        /// The voxel.
+        voxel: [u32; 3],
+    },
 }
 
 impl ToMesh {
@@ -227,6 +251,10 @@ pub enum FromMesh {
     Refreshed(Result<(bool, MeshState), String>),
     /// Done.
     Done,
+    /// A brick of a volume resampled, or why it could not be.
+    Brick(Result<Vec<f32>, String>),
+    /// The value of a voxel of a volume (none where it has none), or why it could not be read.
+    Sample(Result<Option<f64>, String>),
 }
 
 impl FromMesh {
@@ -237,6 +265,8 @@ impl FromMesh {
             FromMesh::Made { .. } => "a piece",
             FromMesh::Refreshed(_) => "a refresh",
             FromMesh::Done => "done",
+            FromMesh::Brick(_) => "a brick",
+            FromMesh::Sample(_) => "a value",
         }
     }
 }
@@ -349,6 +379,54 @@ impl RemoteMesh {
         }
     }
 
+    /// Brick `key` of the volume on `grid` of the variable of key `var`, resampled in the
+    /// worker.
+    pub async fn brick(
+        &self,
+        var: &str,
+        grid: VolumeGrid,
+        key: BrickKey,
+    ) -> Result<Vec<f32>, String> {
+        let ask = ToMesh::Brick {
+            var: var.to_owned(),
+            grid,
+            key,
+        };
+        match decode::<FromMesh>(&(self.ask)(encode(&ask)).await?)? {
+            FromMesh::Brick(made) => made,
+            other => Err(format!(
+                "the mesh worker answered {} to a brick",
+                other.what()
+            )),
+        }
+    }
+
+    /// The value of voxel `voxel` of `level` at time index `time` of the volume on `grid` of
+    /// the variable of key `var`, read in the worker.
+    pub async fn sample(
+        &self,
+        var: &str,
+        grid: VolumeGrid,
+        time: u32,
+        level: u8,
+        voxel: [u32; 3],
+    ) -> Result<Option<f64>, String> {
+        let ask = ToMesh::Sample {
+            var: var.to_owned(),
+            grid,
+            time,
+            level,
+            voxel,
+        };
+        match decode::<FromMesh>(&(self.ask)(encode(&ask)).await?)? {
+            FromMesh::Sample(read) => read,
+            other => Err(format!(
+                "the mesh worker answered {} to a value",
+                other.what()
+            )),
+        }
+    }
+
     /// Lose the worker's device (for the page's tests).
     pub async fn lose_device(&self) -> Result<(), String> {
         (self.ask)(encode(&ToMesh::LoseDevice)).await.map(|_| ())
@@ -435,6 +513,8 @@ pub struct MeshServer {
     kernels: Mutex<Kernels>,
     new_gpu: Option<GpuFn>,
     kept: MeshKept,
+    /// The cells' locator, made when a volume's value is first read.
+    locator: OnceLock<Locator>,
 }
 
 impl MeshServer {
@@ -449,6 +529,7 @@ impl MeshServer {
             kernels: Mutex::new(kernels),
             new_gpu,
             kept: MeshKept::new(),
+            locator: OnceLock::new(),
         }
     }
 
@@ -533,6 +614,31 @@ impl MeshServer {
         made
     }
 
+    /// Brick `key` of the volume on `grid` of the variable of key `var`: again on a new device
+    /// where the device was lost while it was made.
+    pub async fn brick(
+        &self,
+        var: &str,
+        grid: &VolumeGrid,
+        key: BrickKey,
+    ) -> Result<Vec<f32>, String> {
+        let store = self.store.as_ref();
+        let buckets = self.locator().grid();
+        let maker = self.maker().await;
+        let made = make_brick(&maker, buckets, store, &self.kept, var, grid, key).await;
+        if made.is_err() && self.lost() {
+            let maker = self.maker().await;
+            return make_brick(&maker, buckets, store, &self.kept, var, grid, key).await;
+        }
+        made
+    }
+
+    /// The locator of the mesh's cells.
+    fn locator(&self) -> &Locator {
+        self.locator
+            .get_or_init(|| Locator::new(&self.store.mesh()))
+    }
+
     /// Answer `request` (any but [`ToMesh::Open`], which the worker answers by holding the
     /// store).
     pub async fn answer(&self, request: ToMesh) -> FromMesh {
@@ -551,6 +657,30 @@ impl MeshServer {
                     .map(|more| (more, self.state()))
                     .map_err(|e| e.to_string()),
             ),
+            ToMesh::Brick { var, grid, key } => FromMesh::Brick(self.brick(&var, &grid, key).await),
+            ToMesh::Sample {
+                var,
+                grid,
+                time,
+                level,
+                voxel,
+            } => {
+                let maker = self.maker().await;
+                FromMesh::Sample(
+                    sample_voxel(
+                        &maker,
+                        self.locator(),
+                        self.store.as_ref(),
+                        &self.kept,
+                        &var,
+                        &grid,
+                        time,
+                        level,
+                        voxel,
+                    )
+                    .await,
+                )
+            }
             ToMesh::LoseDevice => {
                 if let Some(gpu) = &self.kernels.lock().expect("the kernels").gpu {
                     gpu.device.destroy();

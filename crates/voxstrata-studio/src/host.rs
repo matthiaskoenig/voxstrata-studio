@@ -509,6 +509,79 @@ pub fn described_opener() -> Opener {
     Box::new(|desc: &SourceDesc| Ok(Arc::new(Described(desc.clone())) as Arc<dyn BrickSource>))
 }
 
+/// Opens each source as its description ([`described_opener`]), the volumes of a mesh as the
+/// bricks the mesh worker `ask` reaches makes ([`crate::mesh_bricks`]): the web build's render
+/// worker, which the page links to the mesh worker directly.
+pub fn described_opener_with_mesh(ask: crate::mesh_worker::AskFn) -> Opener {
+    Box::new(move |desc: &SourceDesc| match &desc.spec {
+        SourceSpec::Mesh { var } => Ok(Arc::new(MeshDescribed {
+            desc: desc.clone(),
+            var: var.clone(),
+            ask,
+        }) as Arc<dyn BrickSource>),
+        _ => Ok(Arc::new(Described(desc.clone())) as Arc<dyn BrickSource>),
+    })
+}
+
+/// The volume of a variable of a mesh, known by its description: its bricks made by the mesh
+/// worker, asked directly (no frame of the page's waits for them).
+struct MeshDescribed {
+    desc: SourceDesc,
+    var: String,
+    ask: crate::mesh_worker::AskFn,
+}
+
+impl BrickSource for MeshDescribed {
+    fn grid(&self) -> voxstrata_render::volume::VolumeGrid {
+        self.desc.grid
+    }
+
+    fn times(&self) -> u32 {
+        self.desc.times
+    }
+
+    fn written(&self) -> u32 {
+        self.desc.written
+    }
+
+    fn resampled(&self) -> bool {
+        true
+    }
+
+    fn value_range(&self) -> [f32; 2] {
+        self.desc.value_range
+    }
+
+    fn brick(&self, _key: BrickKey) -> Result<Vec<f32>, voxstrata_data::DataError> {
+        Err(voxstrata_data::DataError::Metadata(
+            "the bricks of a mesh are made without blocking".into(),
+        ))
+    }
+
+    fn brick_async(
+        &self,
+        key: BrickKey,
+    ) -> voxstrata_data::BoxFuture<'_, Result<Vec<f32>, voxstrata_data::DataError>> {
+        let ask = crate::mesh_worker::ToMesh::Brick {
+            var: self.var.clone(),
+            grid: self.desc.grid,
+            key,
+        };
+        let answer = (self.ask)(crate::bridge::encode(&ask));
+        Box::pin(async move {
+            let answer = answer.await.map_err(voxstrata_data::DataError::Metadata)?;
+            match crate::bridge::decode(&answer).map_err(voxstrata_data::DataError::Metadata)? {
+                crate::mesh_worker::FromMesh::Brick(made) => {
+                    made.map_err(crate::mesh_bricks::failed)
+                }
+                _ => Err(voxstrata_data::DataError::Metadata(
+                    "the mesh worker answered a brick with something else".into(),
+                )),
+            }
+        })
+    }
+}
+
 /// A source opened where its spec says.
 pub type Opened = Arc<dyn BrickSource>;
 
@@ -531,6 +604,9 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, String> {
                     })
                 })
         }
+        SourceSpec::Mesh { var } => Err(format!(
+            "The volume of {var} is made by the mesh worker of the page that shows it."
+        )),
     }
 }
 

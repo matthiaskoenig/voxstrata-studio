@@ -93,10 +93,18 @@ fn a_mesh_held_by_its_worker_is_drawn_with_no_work_on_the_window_thread() {
     );
     let colours: std::collections::HashSet<_> = picture.pixels().map(|p| p.0).collect();
     assert!(colours.len() > 20, "the ramp's colours: {}", colours.len());
+    // its volume: the bricks resampled by the worker too
+    h.state_mut().set_all_3d();
+    h.state_mut().document_mut().panels[0].settings.mode = voxstrata_doc::Mode3d::Volume;
+    settle(&mut h);
+    let volume = h.state_mut().capture_panel(0).expect("the panel");
+    let corner = *volume.get_pixel(0, 0);
+    let drawn = volume.pixels().filter(|p| **p != corner).count();
+    assert!(drawn > 1000, "the volume is drawn: {drawn} pixels");
     assert_eq!(
         voxstrata_pipeline::mesh::mesh_work_here(),
         work,
-        "no work on the mesh on the window's thread"
+        "no work on the mesh (nor its bricks) on the window's thread"
     );
     assert_eq!(
         voxstrata_io::zarr3::chunks_decoded_here(),

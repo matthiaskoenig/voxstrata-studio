@@ -1,0 +1,199 @@
+//! The volume of a mesh: each variable of a mesh of tetrahedra resampled into the bricks of a
+//! grid over its box, so that the volume mode draws a mesh through the voxels' passes.
+//!
+//! The grid's voxels are of the mesh's median edge ([`mesh_grid`]), its levels go until one
+//! brick holds the coarsest. A brick is the field at its voxels' centres ([`make_brick`]: the
+//! values at the vertices, of a cell value their means, interpolated in the cell holding each
+//! centre; missing off the mesh), made off the frame where the mesh is held and kept in the
+//! atlas as the bricks of voxels are. The host shows each variable a panel draws so as a
+//! [`voxstrata_data::volume::BrickSource`] of the presenter's ([`Presenter::mesh_volumes`]),
+//! whose values say they are resampled ([`voxstrata_data::volume::BrickSource::resampled`]):
+//! the float64 values of the store are the mesh's, the volume a picture of them.
+//!
+//! A grid the device cannot draw ([`VolumeGrid::refusal`]) draws no cloud: the panel says why.
+
+use std::sync::Arc;
+
+use glam::Vec3;
+use voxstrata_data::mesh::{BucketGrid, Locator, MeshSource, MeshSummary};
+use voxstrata_data::volume::BrickSource;
+use voxstrata_pipeline::mesh::MeshMaker;
+use voxstrata_render::volume::{BrickKey, CORE, VolumeGrid, VolumeLimits, VolumeRefused};
+use voxstrata_render::{Clip, Colormap, Layer, LayerId, LayerKind, Scale, VolumeId, VolumeLayer};
+
+use super::mesh::at_vertices;
+use super::{MeshKept, PanelNote, Presenter, VolumeLook};
+use crate::format::{format_count, format_quantity};
+use crate::{Document, Mode3d, ViewKind};
+
+/// The grid of the volume of a mesh of tetrahedra of `summary`: over its box, in voxels of its
+/// median edge, with levels until one brick holds the coarsest. None for a mesh of triangles,
+/// or of no edge.
+pub fn mesh_grid(summary: &MeshSummary) -> Option<VolumeGrid> {
+    let edge = summary.edge;
+    if summary.dim != 3 || !(edge.is_finite() && edge > 0.0) {
+        return None;
+    }
+    let [lo, hi] = summary.bounds;
+    // past u32 voxels the grid is refused for its levels anyway
+    let dims = [0, 1, 2].map(|a| ((hi[a] - lo[a]).max(0.0) / edge).ceil().clamp(1.0, 4e9) as u32);
+    let mut levels = 1;
+    while dims
+        .iter()
+        .any(|&d| d.div_ceil(1 << (levels - 1).min(31)) > CORE)
+        && levels < 64
+    {
+        levels += 1;
+    }
+    Some(VolumeGrid::new(
+        dims,
+        levels,
+        edge as f32,
+        Vec3::from(lo.map(|x| x as f32)),
+    ))
+}
+
+/// What a panel whose grid the device refuses says: what it is, why, and what shows it.
+pub fn grid_refused(grid: &VolumeGrid, why: &VolumeRefused, mesh: Option<f64>) -> String {
+    let [x, y, z] = grid.dims.map(|d| format_count(u64::from(d)));
+    match mesh {
+        Some(edge) => format!(
+            "The volume of this mesh, {x} x {y} x {z} voxels of its median edge ({}), is more \
+             than this graphics device draws: {why}. The cutaway and the iso-surfaces show it.",
+            format_quantity(edge, "um", 3)
+        ),
+        None => format!(
+            "This grid of {x} x {y} x {z} voxels is more than this graphics device draws: \
+             {why}. Open it on a larger device."
+        ),
+    }
+}
+
+/// Brick `key` of the variable of key `var` of `source` on `grid`: its values at the vertices
+/// (of a cell value, their means; kept in `kept`, as the pieces of [`super::make`] are)
+/// resampled by `maker` in the cells `buckets` lists. What a panel says where it cannot be
+/// made.
+#[allow(clippy::too_many_arguments)]
+pub async fn make_brick(
+    maker: &MeshMaker,
+    buckets: &BucketGrid,
+    source: &dyn MeshSource,
+    kept: &MeshKept,
+    var: &str,
+    grid: &VolumeGrid,
+    key: BrickKey,
+) -> Result<Vec<f32>, String> {
+    let values = at_vertices(maker, source, kept, var, read_at(source, var, key.time)).await?;
+    maker
+        .resample(&values, buckets, grid, key.level, key.brick)
+        .await
+        .map_err(|e| format!("The volume of the mesh could not be made ({e})."))
+}
+
+/// The time index whose values the volume of the variable of key `var` of `source` at time
+/// index `time` is of: `time`, or 0 for a variable fixed over the run (a property).
+fn read_at(source: &dyn MeshSource, var: &str, time: u32) -> u32 {
+    let timed = source
+        .variables()
+        .iter()
+        .find(|v| v.key() == var)
+        .is_none_or(|v| v.timed());
+    if timed { time } else { 0 }
+}
+
+/// The value of voxel `voxel` of level `level` of `grid` in the volume of the variable of key
+/// `var` of `source` at time index `time`: the field at the voxel's centre, interpolated in
+/// float64 in the cell holding it (found by `locator`) from the values at the vertices the volume
+/// is made of (kept in `kept`), not rounded to the half floats the display holds; none off the
+/// mesh, or where a vertex of its cell has no value.
+#[allow(clippy::too_many_arguments)]
+pub async fn sample_voxel(
+    maker: &MeshMaker,
+    locator: &Locator,
+    source: &dyn MeshSource,
+    kept: &MeshKept,
+    var: &str,
+    grid: &VolumeGrid,
+    time: u32,
+    level: u8,
+    voxel: [u32; 3],
+) -> Result<Option<f64>, String> {
+    let size = f64::from(grid.voxel_size) * f64::from(1u32 << level);
+    let p = [0, 1, 2].map(|a| f64::from(grid.origin[a]) + (f64::from(voxel[a]) + 0.5) * size);
+    let Some((cell, weights)) = locator.locate(p) else {
+        return Ok(None);
+    };
+    let values = at_vertices(maker, source, kept, var, read_at(source, var, time)).await?;
+    let corners = maker.input().cells[cell as usize];
+    let value: f64 = corners
+        .iter()
+        .zip(weights)
+        .map(|(&k, w)| f64::from(values[k as usize]) * w)
+        .sum();
+    Ok(value.is_finite().then_some(value))
+}
+
+impl Presenter {
+    /// The variables of the mesh shown whose volume the document's panels draw (3D panels in the
+    /// volume mode, of a mesh of tetrahedra), by their image names: the host shows each as a
+    /// source ([`Presenter::insert_source`]) of its bricks on the mesh's grid.
+    pub fn mesh_volumes(&self, doc: &Document) -> Vec<String> {
+        let Some(((_, _), true)) = self.mesh_box() else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for panel in &doc.panels {
+            if panel.settings.view == ViewKind::ThreeD
+                && panel.settings.mode == Mode3d::Volume
+                && self.mesh_var(&panel.variable).is_some()
+                && !out.contains(&panel.variable)
+            {
+                out.push(panel.variable.clone());
+            }
+        }
+        out
+    }
+}
+
+/// The volume layer `id` of mesh panel `panel` of its variable's bricks `source` (its source and
+/// volume) at time index `time`, as `look` draws a volume, and what it says: none while the host
+/// has not shown the variable's bricks yet, or where a device of `limits` refuses their grid (it
+/// says why).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn volume_layer(
+    source: Option<(&Arc<dyn BrickSource>, VolumeId)>,
+    limits: &VolumeLimits,
+    look: &VolumeLook,
+    (panel, id): (usize, LayerId),
+    time: u32,
+    scale: Scale,
+    colormap: Colormap,
+    clip: Option<Clip>,
+    notes: &mut Vec<PanelNote>,
+) -> Option<Layer> {
+    let (source, volume) = source?;
+    let grid = source.grid();
+    if let Some(why) = grid.refusal(limits) {
+        notes.push(PanelNote {
+            panel,
+            text: grid_refused(&grid, &why, Some(f64::from(grid.voxel_size))),
+        });
+        return None;
+    }
+    Some(Layer {
+        id,
+        visible: true,
+        kind: LayerKind::Volume(VolumeLayer {
+            min_level: source.finest_level(time),
+            volume,
+            time,
+            scale,
+            colormap,
+            density: look.density,
+            opacity: look.opacity,
+            mode: look.mode,
+            step: look.step,
+            clip,
+        }),
+    })
+}

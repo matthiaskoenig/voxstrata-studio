@@ -409,8 +409,58 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             mesh_stopped_idle(out),
             failed,
         );
+        check(
+            "the_volume_of_a_mesh_is_drawn_from_bricks_its_worker_makes",
+            mesh_volume(base, out),
+            failed,
+        );
     }
     Ok(())
+}
+
+/// the_volume_of_a_mesh_is_drawn_from_bricks_its_worker_makes: the vessel store opened again
+/// (its link made by [`mesh`]) and shown in 3D, the Volume tab draws its volume, the bricks
+/// resampled in the mesh worker and sent to the render worker; nothing fails, the console has no
+/// error, and WebGPU refuses nothing.
+fn mesh_volume(base: &str, out: &Path) -> Result<(), String> {
+    open(&format!("{base}?store={base}vessels.zarr"))?;
+    wait_for("the mesh's cut is drawn", Duration::from_secs(120), |s| {
+        s["store"].is_string() && settled(s) && s["surfaces"].as_u64().unwrap_or(0) > 0
+    })?;
+    let three_d = eval(
+        "() => { const s = JSON.parse(window.studio.stats()); const [x0, y0, x1] = s.places.panels[0]; return [x1 - 70, y0 + 24] }",
+    )?;
+    point(
+        three_d[0].as_f64().unwrap_or(0.0),
+        three_d[1].as_f64().unwrap_or(0.0),
+        true,
+    )?;
+    let s = wait_for("the 3D view is drawn", Duration::from_secs(120), |s| {
+        settled(s) && rect(&s["places"]["modes"]).is_some_and(|r| r[2] > r[0])
+    })?;
+    let tabs = rect(&s["places"]["modes"]).ok_or(format!("no 3D modes' tabs: {s}"))?;
+    let (x, y) = (
+        tabs[2] - (tabs[2] - tabs[0]) / 6.0,
+        (tabs[1] + tabs[3]) / 2.0,
+    );
+    point(x, y, true)?;
+    let s = wait_for(
+        "the mesh's volume is drawn",
+        Duration::from_secs(180),
+        |s| settled(s) && s["atlas"][0].as_u64().unwrap_or(0) > 0,
+    )?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-volume.png").to_string_lossy(),
+    ]);
+    let mut refused = webgpu_refusals()?;
+    refused.extend(gpu_errors()?);
+    refused.extend(console_errors()?);
+    if refused.is_empty() && s["failed"] == 0 && s["mesh_failed"] == 0 {
+        Ok(())
+    } else {
+        Err(format!("{refused:?} {s}"))
+    }
 }
 
 /// The vessel store of the examples (3D, 553k tetrahedra), opened where it is present.

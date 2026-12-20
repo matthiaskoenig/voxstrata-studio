@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use voxstrata_render::{COLOR_FORMAT, Gpu};
 use voxstrata_studio::bridge::{FromWorker, ToWorker, decode, encode};
-use voxstrata_studio::host::{Host, described_opener};
+use voxstrata_studio::host::{Host, described_opener_with_mesh};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -94,7 +94,11 @@ pub async fn render_worker_start(module: JsValue, pool: u32) {
             if let Err(e) = crate::pool::start(&module, pool, &decode) {
                 web_sys::console::error_2(&"the decode pool could not start".into(), &e);
             }
-            let host = Host::new(gpu.clone(), 1, described_opener());
+            let host = Host::new(
+                gpu.clone(),
+                1,
+                described_opener_with_mesh(crate::mesh_port::ask),
+            );
             post(&host.ready());
             WORKER.with(|w| {
                 *w.borrow_mut() = Some(Worker {
@@ -169,6 +173,13 @@ async fn device_on(instance: &wgpu::Instance) -> Result<(wgpu::Adapter, Gpu), St
 /// A message of the page's: the bridge's bytes, or a panel's canvas.
 #[wasm_bindgen]
 pub fn render_worker_message(data: JsValue) {
+    // the page's link to the mesh worker: at once, ready or not
+    if let Ok(port) = Reflect::get(&data, &"meshPort".into())
+        && let Ok(port) = port.dyn_into::<web_sys::MessagePort>()
+    {
+        crate::mesh_port::attach(port);
+        return;
+    }
     let ready = WORKER.with(|w| w.borrow().is_some());
     if !ready {
         EARLY.with(|e| e.borrow_mut().push(data));

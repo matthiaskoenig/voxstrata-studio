@@ -1,0 +1,442 @@
+//! The volume of a mesh: its variables resampled into the bricks of a grid of its median edge,
+//! drawn by the volume pass as voxels are; missing values clear; each panel its own field; a
+//! grid beyond the device refused with why.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+use common::settle;
+use egui_kittest::Harness;
+use image::RgbaImage;
+use voxstrata_data::mesh::MeshSource;
+use voxstrata_data::volume::BrickSource;
+use voxstrata_doc::{Mode3d, RangeMode};
+use voxstrata_io::result4::Result4Store;
+use voxstrata_io::testing::Result4Builder;
+use voxstrata_io::zarr3::FsStore;
+use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_studio::bridge::{decode, encode};
+use voxstrata_studio::mesh_bricks::{MeshBricks, MeshVolume, Resampler};
+use voxstrata_studio::mesh_worker::{Answered, FromMesh, MeshServer, RemoteMesh, ToMesh};
+use voxstrata_studio::{Dataset, StudioApp};
+
+/// A linear field.
+fn linear(t: u32, p: [f64; 3]) -> f64 {
+    0.5 * p[0] - 2.0 * p[1] + 3.0 * p[2] + 10.0 * f64::from(t)
+}
+
+/// A store of 70 x 2 x 2 cubes of 1 um (a grid of two levels): a linear field `linear`, a field
+/// `glucose` of 1 everywhere, and a field `half` of 1 for x below 35 um, missing beyond.
+fn long(dir: &Path) -> PathBuf {
+    let path = dir.join("long.zarr");
+    Result4Builder::cubes([70, 2, 2], 1.0, &[0.0, 60.0])
+        .field("linear", linear)
+        .field("glucose", |_, _| 1.0)
+        .field("half", |_, p| if p[0] < 35.0 { 1.0 } else { f64::NAN })
+        .field("none", |_, _| f64::NAN)
+        .write(&path);
+    path
+}
+
+fn open(path: &Path) -> Arc<Result4Store> {
+    Arc::new(pollster::block_on(Result4Store::open(Arc::new(FsStore::new(path)))).unwrap())
+}
+
+/// The bricks of variable `key` of `store`, resampled here.
+fn bricks_here(store: &Arc<Result4Store>, key: &str) -> MeshBricks {
+    let source: Arc<dyn MeshSource> = store.clone();
+    let var = source
+        .variables()
+        .into_iter()
+        .find(|v| v.key() == key)
+        .expect("the variable");
+    let volume = MeshVolume::new(source.clone());
+    MeshBricks::new(source, &var, Resampler::Here(volume)).expect("a 3D mesh")
+}
+
+/// The centre of the voxel texel `t` of brick `b` (of `key`'s level) samples along axis `a`.
+fn centre(grid: &VolumeGrid, key: BrickKey, a: usize, t: u32) -> f64 {
+    let dims = grid.level_dims(key.level.into());
+    let size = f64::from(grid.voxel_size_at(key.level.into()));
+    let v = (i64::from(key.brick[a] * CORE) + i64::from(t) - 1).clamp(0, i64::from(dims[a]) - 1);
+    f64::from(grid.origin[a]) + (v as f64 + 0.5) * size
+}
+
+/// A message to the worker and where its answer goes.
+type Call = (Vec<u8>, Sender<Result<Vec<u8>, String>>);
+
+/// The worker's inbox.
+static WORKER: OnceLock<Mutex<Sender<Call>>> = OnceLock::new();
+
+/// The window's link to the worker.
+fn ask(request: Vec<u8>) -> Answered {
+    let (reply, answer) = channel();
+    if let Some(worker) = WORKER.get() {
+        let _ = worker.lock().unwrap().send((request, reply));
+    }
+    Box::pin(async move { answer.recv().map_err(|_| "no mesh worker".to_owned())? })
+}
+
+/// A worker on a thread of its own holding the store at `path` once it is opened.
+fn start_worker(path: PathBuf) {
+    let (inbox, calls) = channel::<Call>();
+    assert!(WORKER.set(Mutex::new(inbox)).is_ok(), "one worker");
+    std::thread::spawn(move || {
+        let mut server: Option<MeshServer> = None;
+        for (bytes, reply) in calls {
+            let answer = match decode::<ToMesh>(&bytes).unwrap() {
+                ToMesh::Open { .. } => {
+                    let held = pollster::block_on(MeshServer::new(open(&path), None));
+                    let state = held.state();
+                    server = Some(held);
+                    FromMesh::Opened(Ok(state))
+                }
+                request => pollster::block_on(server.as_ref().unwrap().answer(request)),
+            };
+            let _ = reply.send(Ok(encode(&answer)));
+        }
+    });
+}
+
+#[test]
+fn the_texture_of_a_linear_field_matches_the_field_at_its_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = long(dir.path());
+    let store = open(&path);
+    let bricks = bricks_here(&store, "fields/linear");
+    // voxels of the median edge over the mesh's box, levels until one brick
+    let grid = bricks.grid();
+    assert_eq!(grid.voxel_size, 1.0);
+    assert_eq!(grid.dims, [70, 2, 2]);
+    assert_eq!(grid.levels, 2);
+    assert_eq!(grid.bricks(1), [1, 1, 1]);
+    assert!(bricks.resampled());
+    assert_eq!(bricks.times(), 2);
+    // the same bricks made by the mesh worker
+    start_worker(path.clone());
+    let remote = Arc::new(pollster::block_on(RemoteMesh::open("long.zarr", None, ask)).unwrap());
+    let var = remote
+        .variables()
+        .into_iter()
+        .find(|v| v.key() == "fields/linear")
+        .unwrap();
+    let theirs = MeshBricks::new(remote.clone(), &var, Resampler::Worker(remote.clone()))
+        .expect("a 3D mesh");
+    assert_eq!(theirs.grid(), grid);
+    for time in [0, 1] {
+        for level in [0u8, 1] {
+            let [bx, by, bz] = grid.bricks(level.into());
+            for brick in
+                (0..bx).flat_map(|i| (0..by).flat_map(move |j| (0..bz).map(move |k| [i, j, k])))
+            {
+                let key = BrickKey { time, level, brick };
+                let texels = bricks.brick(key).expect("a brick");
+                assert_eq!(texels.len(), (BRICK * BRICK * BRICK) as usize);
+                for (n, v) in texels.iter().enumerate() {
+                    let t = [
+                        n as u32 % BRICK,
+                        n as u32 / BRICK % BRICK,
+                        n as u32 / (BRICK * BRICK),
+                    ];
+                    let p = [0, 1, 2].map(|a| centre(&grid, key, a, t[a]));
+                    let want = linear(time, p);
+                    assert!(
+                        (f64::from(*v) - want).abs() <= 1e-4 * want.abs().max(1.0),
+                        "{key:?} texel {t:?} at {p:?}: {v}, the field {want}"
+                    );
+                }
+                let made = pollster::block_on(theirs.brick_async(key)).expect("a brick");
+                assert!(
+                    made == texels,
+                    "{key:?}: the worker's brick is the window's"
+                );
+            }
+        }
+    }
+    // the probe reads the voxel the display shows, in float64
+    let voxel = [12, 1, 0];
+    let read = pollster::block_on(bricks.sample(1, 0, voxel)).unwrap();
+    let want = linear(1, [12.5, 1.5, 0.5]) as f32;
+    assert!(
+        (read.unwrap() - want).abs() <= 1e-4 * want.abs(),
+        "{read:?}, {want}"
+    );
+    let theirs = pollster::block_on(theirs.sample(1, 0, voxel)).unwrap();
+    assert_eq!(theirs, read);
+}
+
+/// A window on `dataset`, its panels in 3D.
+fn window(dataset: Dataset) -> Harness<'static, StudioApp> {
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"));
+    h.state_mut().set_all_3d();
+    h
+}
+
+/// Panel `index` shows `variable` in the volume mode, its range fixed to [0, 2].
+fn show(h: &mut Harness<'static, StudioApp>, index: usize, variable: &str) {
+    let panel = &mut h.state_mut().document_mut().panels[index];
+    panel.variable = variable.to_owned();
+    panel.settings.range = RangeMode::Fixed { lo: 0.0, hi: 2.0 };
+    panel.settings.mode = Mode3d::Volume;
+}
+
+/// Panel 0's picture with the data shown and hidden (the Volume switch).
+fn with_and_without(h: &mut Harness<'static, StudioApp>) -> (RgbaImage, RgbaImage) {
+    use egui_kittest::kittest::Queryable;
+    let shown = h.state_mut().capture_panel(0).expect("the panel");
+    h.get_by_label("Show mesh").click();
+    settle(h);
+    let hidden = h.state_mut().capture_panel(0).expect("the panel");
+    h.get_by_label("Show mesh").click();
+    settle(h);
+    (shown, hidden)
+}
+
+/// The pixels of `a` and `b` that differ.
+fn differ(a: &RgbaImage, b: &RgbaImage) -> usize {
+    assert_eq!(a.dimensions(), b.dimensions());
+    a.pixels().zip(b.pixels()).filter(|(p, q)| p != q).count()
+}
+
+#[test]
+fn missing_values_in_the_voxels_are_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = long(dir.path());
+    // off the mesh and where a vertex of the cell has no value, a texel is missing
+    let store = open(&path);
+    let bricks = bricks_here(&store, "fields/half");
+    let grid = bricks.grid();
+    let texels = bricks
+        .brick(BrickKey {
+            time: 0,
+            level: 0,
+            brick: [0, 0, 0],
+        })
+        .unwrap();
+    for (n, v) in texels.iter().enumerate() {
+        let i = n as u32 % BRICK;
+        let x = centre(
+            &grid,
+            BrickKey {
+                time: 0,
+                level: 0,
+                brick: [0; 3],
+            },
+            0,
+            i,
+        );
+        // the cubes holding x < 34 have every vertex below 35
+        if x < 34.0 {
+            assert_eq!(*v, 1.0, "texel {n} at x {x}");
+        } else if x > 35.0 {
+            assert!(v.is_nan(), "texel {n} at x {x}: {v}");
+        }
+    }
+    // a field missing everywhere draws nothing; one missing in part draws its other part
+    let mut h = window(Dataset::open(&path, Some("none")).unwrap());
+    show(&mut h, 0, "none");
+    settle(&mut h);
+    let (shown, hidden) = with_and_without(&mut h);
+    assert_eq!(
+        differ(&shown, &hidden),
+        0,
+        "nothing of a field without values"
+    );
+    show(&mut h, 0, "half");
+    settle(&mut h);
+    let (shown, hidden) = with_and_without(&mut h);
+    assert!(
+        differ(&shown, &hidden) > 1000,
+        "the half with values is drawn"
+    );
+    // the other half is not drawn as a value: the picture is not that of a field of 1
+    let half = shown;
+    show(&mut h, 0, "glucose");
+    settle(&mut h);
+    let (whole, _) = with_and_without(&mut h);
+    assert!(
+        differ(&half, &whole) > 1000,
+        "the half without values is clear"
+    );
+}
+
+/// A mesh store whose values are read once `gate` opens.
+struct Gated {
+    store: Arc<Result4Store>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl MeshSource for Gated {
+    fn mesh(&self) -> Arc<voxstrata_data::mesh::FemMesh> {
+        self.store.mesh()
+    }
+    fn times(&self) -> Vec<f64> {
+        self.store.times()
+    }
+    fn written(&self) -> u32 {
+        self.store.written()
+    }
+    fn variables(&self) -> Vec<voxstrata_data::mesh::MeshVar> {
+        self.store.variables()
+    }
+    fn values(
+        &self,
+        var: &str,
+        time: u32,
+    ) -> voxstrata_data::BoxFuture<'_, Result<Arc<[f64]>, voxstrata_data::DataError>> {
+        let (lock, open) = &*self.gate;
+        let mut opened = lock.lock().unwrap();
+        while !*opened {
+            opened = open.wait(opened).unwrap();
+        }
+        self.store.values(var, time)
+    }
+    fn extent(&self, var: &str, time: Option<u32>) -> Option<[f64; 2]> {
+        self.store.extent(var, time)
+    }
+    fn cell_of_value(&self) -> Arc<[u32]> {
+        self.store.cell_of_value()
+    }
+    fn refresh(&self) -> voxstrata_data::BoxFuture<'_, Result<bool, voxstrata_data::DataError>> {
+        self.store.refresh()
+    }
+}
+
+#[test]
+fn a_texture_is_missing_everywhere_until_it_is_filled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = long(dir.path());
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let gated = Arc::new(Gated {
+        store: open(&path),
+        gate: gate.clone(),
+    });
+    let dataset =
+        Dataset::of_mesh_source("long".to_owned(), gated, Some("glucose")).expect("the store");
+    let mut h = window(dataset);
+    show(&mut h, 0, "glucose");
+    // the bricks are being made: the window draws on, and nothing of the volume shows
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!h.state().settled(), "the bricks are not made yet");
+    let waiting = h.state_mut().capture_panel(0).expect("the panel");
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    settle(&mut h);
+    let (shown, hidden) = with_and_without(&mut h);
+    assert_eq!(
+        differ(&waiting, &hidden),
+        0,
+        "nothing before the bricks arrive"
+    );
+    assert!(differ(&shown, &hidden) > 1000, "the volume once they did");
+}
+
+#[test]
+fn panels_on_one_grid_keep_their_own_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = long(dir.path());
+    let mut h = window(Dataset::open(&path, Some("linear")).unwrap());
+    h.state_mut().show_variables(&["linear", "glucose"]);
+    h.state_mut().set_all_3d();
+    show(&mut h, 0, "linear");
+    show(&mut h, 1, "glucose");
+    h.state_mut().document_mut().panels[0].settings.range = RangeMode::Fixed {
+        lo: -10.0,
+        hi: 50.0,
+    };
+    settle(&mut h);
+    let linear = h.state_mut().capture_panel(0).expect("panel 0");
+    let glucose = h.state_mut().capture_panel(1).expect("panel 1");
+    assert!(differ(&linear, &glucose) > 1000, "two fields, two pictures");
+    // swapped: each panel draws the other's field, as the other drew it
+    show(&mut h, 0, "glucose");
+    show(&mut h, 1, "linear");
+    h.state_mut().document_mut().panels[1].settings.range = RangeMode::Fixed {
+        lo: -10.0,
+        hi: 50.0,
+    };
+    settle(&mut h);
+    let now_glucose = h.state_mut().capture_panel(0).expect("panel 0");
+    let now_linear = h.state_mut().capture_panel(1).expect("panel 1");
+    assert_eq!(differ(&now_glucose, &glucose), 0, "glucose as before");
+    assert_eq!(
+        differ(&now_linear, &linear),
+        0,
+        "the linear field as before"
+    );
+}
+
+#[test]
+fn the_bricks_of_a_mesh_are_made_off_the_window_thread_and_the_probe_says_resampled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = long(dir.path());
+    let work = voxstrata_pipeline::mesh::mesh_work_here();
+    let mut h = window(Dataset::open(&path, Some("glucose")).unwrap());
+    show(&mut h, 0, "glucose");
+    settle(&mut h);
+    let (shown, hidden) = with_and_without(&mut h);
+    assert!(differ(&shown, &hidden) > 1000, "the volume is drawn");
+    assert_eq!(
+        voxstrata_pipeline::mesh::mesh_work_here(),
+        work,
+        "no brick resampled on the window's thread"
+    );
+    // the probe at the panel's centre reads the volume's value, and says it is resampled
+    let rect = h.state().panel_chrome(0).expect("the panel").panel;
+    h.hover_at(rect.center());
+    settle(&mut h);
+    let report = h.state().report();
+    let probe = &report["probe"];
+    assert_eq!(probe["resampled"], true, "{probe}");
+    let value = probe["values"][0][1].as_f64();
+    assert_eq!(value, Some(1.0), "{probe}");
+    use egui_kittest::kittest::Queryable;
+    assert!(
+        h.query_by_label_contains("level 0 \u{00b7} resampled")
+            .is_some(),
+        "the readout says so"
+    );
+}
+
+#[test]
+fn a_grid_beyond_the_device_is_refused_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stretched.zarr");
+    // nine cubes of 1 um and one stretched to 100 m: a grid of 10^8 voxels along x
+    Result4Builder::cubes([10, 1, 1], 1.0, &[0.0])
+        .moved(|p| if p[0] > 9.5 { [1e8, p[1], p[2]] } else { p })
+        .field("glucose", |_, _| 1.0)
+        .write(&path);
+    let mut h = window(Dataset::open(&path, None).unwrap());
+    show(&mut h, 0, "glucose");
+    settle(&mut h);
+    assert_eq!(
+        h.state().document().panels[0].settings.mode,
+        Mode3d::Volume,
+        "the panel keeps its mode"
+    );
+    let notes = h.state().notes();
+    let said = notes
+        .iter()
+        .find(|n| n.starts_with("The volume of this mesh, "))
+        .unwrap_or_else(|| panic!("the panel says why: {notes:?}"));
+    assert!(
+        said.contains(" voxels of its median edge (")
+            && said.contains(" levels, past the 16 the passes address.")
+            && said.ends_with("The cutaway and the iso-surfaces show it."),
+        "{said}"
+    );
+    let (shown, hidden) = with_and_without(&mut h);
+    assert_eq!(differ(&shown, &hidden), 0, "no cloud");
+}

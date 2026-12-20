@@ -679,40 +679,43 @@ fn the_inspector_gives_a_mesh_variable_its_units_and_range() {
 }
 
 #[test]
-fn the_volume_mode_is_off_for_a_mesh_and_says_why() {
+fn the_volume_mode_draws_a_3d_mesh() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
     let dir = tempfile::tempdir().expect("a directory");
     let mut h = window(store(dir.path()));
     h.state_mut().set_all_3d();
+    show(&mut h, "ramp");
     settle(&mut h);
     let volume = h.get_by_role_and_label(Role::Tab, "Volume");
     assert!(
-        volume.accesskit_node().is_disabled(),
-        "the Volume tab is off"
+        !volume.accesskit_node().is_disabled(),
+        "the Volume tab is on"
     );
     volume.click();
     settle(&mut h);
-    assert_eq!(
-        h.state().document().panels[0].settings.mode,
-        Mode3d::Cutaway
-    );
-    h.get_by_role_and_label(Role::Tab, "Volume").hover();
+    assert_eq!(h.state().document().panels[0].settings.mode, Mode3d::Volume);
+    let notes = h.state().notes();
+    assert!(notes.is_empty(), "nothing to say: {notes:?}");
+    // the volume of the ramp: its colours, and nothing of the cutaway's surface
+    let picture = h.state_mut().capture_panel(0).expect("the panel");
+    let colours: std::collections::HashSet<_> = picture.pixels().map(|p| p.0).collect();
+    assert!(colours.len() > 50, "the ramp's colours: {}", colours.len());
+    assert_eq!(h.state().mesh_legend(0), None);
+    // a cell value's volume is of the means at the vertices, and the legend says so
+    show(&mut h, "cells.ATP");
+    h.state_mut().document_mut().panels[0].settings.range = RangeMode::Fixed { lo: 0.0, hi: 64.0 };
     settle(&mut h);
-    assert!(
-        h.query_by_label("The volume view draws voxel stores: the cutaway shows this mesh.")
-            .is_some(),
-        "the tab says why"
+    assert_eq!(
+        h.state().mesh_legend(0).as_deref(),
+        Some("The volume of the mean of the cells at the vertices.")
     );
-    assert!(
-        !h.get_by_role_and_label(Role::Tab, "Iso")
-            .accesskit_node()
-            .is_disabled()
-    );
+    let atp = h.state_mut().capture_panel(0).expect("the panel");
+    assert_ne!(atp, picture, "the cell value's volume, not the ramp's");
 }
 
 #[test]
-fn a_document_in_the_volume_mode_opens_a_mesh_in_the_cutaway() {
+fn a_document_in_the_volume_mode_opens_a_mesh_in_the_volume_mode() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
     let dir = tempfile::tempdir().expect("a directory");
@@ -725,21 +728,14 @@ fn a_document_in_the_volume_mode_opens_a_mesh_in_the_cutaway() {
     settle(&mut h);
     assert_eq!(
         h.state().document().panels[0].settings.mode,
-        Mode3d::Cutaway,
+        Mode3d::Volume,
         "a mode the store has"
     );
-    let selected = |h: &Harness<'static, StudioApp>, tab: &str| {
-        // egui says a chosen tab is toggled
-        h.get_by_role_and_label(Role::Tab, tab)
-            .accesskit_node()
-            .toggled()
-            == Some(egui::accesskit::Toggled::True)
-    };
-    assert!(
-        !selected(&h, "Volume"),
-        "the Volume tab, off, is not chosen"
-    );
-    assert!(selected(&h, "Cutaway"));
+    // egui says a chosen tab is toggled (in the slice bar and the panel's settings alike)
+    for tab in h.query_all_by_role_and_label(Role::Tab, "Volume") {
+        let toggled = tab.accesskit_node().toggled();
+        assert_eq!(toggled, Some(egui::accesskit::Toggled::True));
+    }
 }
 
 #[test]

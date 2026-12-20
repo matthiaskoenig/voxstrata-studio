@@ -292,7 +292,7 @@ impl Loader {
                 };
                 wasm_bindgen_futures::spawn_local(async move {
                     let result = match (reader, desc) {
-                        (Some(read), Some(desc)) => {
+                        (Some(read), Some(desc)) if desc.spec.decoded() => {
                             read(&desc, request.key).await.map_err(DataError::Metadata)
                         }
                         _ => source.brick_async(request.key).await,

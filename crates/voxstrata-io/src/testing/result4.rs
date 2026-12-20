@@ -235,6 +235,13 @@ impl Result4Builder {
         }
     }
 
+    /// The store with each vertex at `f` of where it was (a map increasing along each axis
+    /// keeps the cells' volumes positive).
+    pub fn moved(mut self, f: impl Fn([f64; 3]) -> [f64; 3]) -> Self {
+        self.vertices.iter_mut().for_each(|v| *v = f(*v));
+        self
+    }
+
     /// The field `name` (mM) of value `f(t, vertex)`.
     pub fn field(mut self, name: &str, f: impl Fn(u32, [f64; 3]) -> f64 + 'static) -> Self {
         self.fields.push((name.to_owned(), Box::new(f)));

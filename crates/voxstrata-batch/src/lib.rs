@@ -23,7 +23,7 @@ use voxstrata_io::result5::ResultStore;
 use voxstrata_kernels::Kernels;
 use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::volume::{BrickKey, VolumeGrid, VolumeLimits};
 use voxstrata_render::{Gpu, MeshId, RenderScene, Renderer, Tube, VolumeId};
 
 pub use movie::{MovieOutput, movie, movie_of};
@@ -261,6 +261,7 @@ impl Batch {
         presenter.set_atlas_slots(renderer.atlas_slots());
         let limit = triangle_limit(&gpu.caps);
         presenter.set_triangle_limit(limit);
+        presenter.set_volume_limits(VolumeLimits::of(&gpu.caps.limits));
         let mut ids = HashMap::new();
         let mut by_name = HashMap::new();
         for (i, (name, source)) in sources.into_iter().enumerate() {

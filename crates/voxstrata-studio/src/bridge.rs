@@ -39,6 +39,19 @@ pub enum SourceSpec {
         /// The field.
         field: String,
     },
+    /// The volume of a variable of the mesh the page's mesh worker holds
+    /// ([`crate::mesh_bricks`]): its bricks are made there.
+    Mesh {
+        /// The variable's key.
+        var: String,
+    },
+}
+
+impl SourceSpec {
+    /// Whether a decode worker reads its bricks (a mesh's are made by the mesh worker).
+    pub fn decoded(&self) -> bool {
+        !matches!(self, SourceSpec::Mesh { .. })
+    }
 }
 
 /// A source as a reader elsewhere sees it: where it is read and what the loader needs of it.

@@ -60,6 +60,11 @@ pub fn has_offscreen_canvas() -> bool {
 }
 
 impl WorkerLink {
+    /// The render worker.
+    pub fn worker(&self) -> &web_sys::Worker {
+        &self.worker
+    }
+
     /// Start the render worker (`script`) on the wasm `module`, its decode pool of `pool`
     /// workers; once it says it draws. Err: why it cannot (the page draws then).
     pub async fn start(script: &str, module: &JsValue, pool: u32) -> Result<WorkerLink, String> {

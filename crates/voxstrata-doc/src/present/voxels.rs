@@ -12,9 +12,9 @@ use voxstrata_render::{
 
 use super::{
     HELD_IN_PART, IsoDrawn, LUMEN_GREY, NOT_WRITTEN, PanelNote, Presenter, ViewPort, drawn_from,
-    flat_axis, iso_values, legend_colour, level_for, no_iso_note, not_held, orbit, pixels_per_unit,
-    position, range_stats, raw_range, render_axis, sentence, slice_axis, time_text, tree_colours,
-    uniform_note,
+    flat_axis, grid_refused, iso_values, legend_colour, level_for, no_iso_note, not_held, orbit,
+    pixels_per_unit, position, range_stats, raw_range, render_axis, sentence, slice_axis,
+    time_text, tree_colours, uniform_note,
 };
 use crate::flow::Plane;
 use crate::format::format_count;
@@ -57,9 +57,29 @@ impl Presenter {
         let scale = resolve(&settings.range, settings.log, &stats).scale;
         let flat = flat_axis(&grid);
         let three_d = settings.view == ViewKind::ThreeD && grid.dims[2] > 1;
+        // a grid the device cannot draw draws nothing but its bounds, and says why
+        let refused = grid.refusal(&self.volume_limits);
+        if let Some(why) = &refused {
+            notes.push(say(grid_refused(&grid, why, None)));
+        }
         let camera;
         if three_d {
             camera = orbit(doc, &grid);
+            if refused.is_some() {
+                if let Some(colour) = self.look.bounds {
+                    let (min, max) = grid.bounds();
+                    layers.push(Layer {
+                        id: first_layer + 1,
+                        visible: true,
+                        kind: LayerKind::Box(BoxLayer {
+                            min,
+                            max,
+                            color: colour,
+                        }),
+                    });
+                }
+                return Some(camera);
+            }
             // the level about a voxel a pixel where the view is framed
             let near = level_for(
                 f64::from(grid.voxel_size) * f64::from(pixels_per_unit(&camera, view.size)),
@@ -314,6 +334,9 @@ impl Presenter {
             centre[v] = framing.centre_um[1] as f32;
             let height = (f64::from(view.size[1].max(1)) * um_per_px) as f32;
             camera = Camera::slice(render_axis(axis), centre, height);
+            if refused.is_some() {
+                return Some(camera);
+            }
             match flat.filter(|f| *f != render_axis(axis)) {
                 Some(along) => notes.push(say(sentence(&format!(
                     "this store is one voxel thick along {}: the slice across {} shows it, \

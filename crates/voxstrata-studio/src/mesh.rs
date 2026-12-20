@@ -13,12 +13,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use glam::Vec3;
 use voxstrata_data::mesh::{MeshSource, MeshSummary};
 use voxstrata_doc::present::{MeshKept, MeshMade, MeshUpdate, MeshWant, Presenter, TAG_COLOURS};
-use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
+#[cfg(target_arch = "wasm32")]
+use voxstrata_pipeline::mesh::MeshInput;
+use voxstrata_pipeline::mesh::MeshMaker;
 use voxstrata_render::Gpu;
 use voxstrata_render::volume::VolumeGrid;
 
 use crate::bridge::FemData;
 use crate::dataset::{Dataset, Shown};
+use crate::mesh_bricks::MeshVolume;
 use crate::mesh_worker::RemoteMesh;
 use crate::stage::Stage;
 
@@ -39,6 +42,8 @@ pub struct MeshJobs {
     remote: Option<Arc<RemoteMesh>>,
     /// The maker, once the mesh's copy for the kernels is made.
     maker: Option<Arc<MeshMaker>>,
+    /// The mesh's volumes, made here (natively: their maker and values are the pieces').
+    volume: Option<Arc<MeshVolume>>,
     makers: Receiver<Arc<MeshMaker>>,
     /// The pieces made which a want names (natively; the mesh worker keeps its own).
     kept: Arc<MeshKept>,
@@ -67,21 +72,25 @@ impl MeshJobs {
         let (made_maker, makers) = channel();
         #[cfg(not(target_arch = "wasm32"))]
         let pool = pool::Pool::new(MAKERS);
-        if remote.is_none() {
-            let mesh = source.mesh();
+        let volume = remote.is_none().then(|| MeshVolume::new(source.clone()));
+        let kept = volume
+            .as_ref()
+            .map_or_else(|| Arc::new(MeshKept::new()), |v| v.kept());
+        if let Some(volume) = &volume {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let _ = gpu;
-                let wake = wake.clone();
+                let (volume, wake) = (volume.clone(), wake.clone());
                 pool.run(Box::new(move || {
-                    let maker = MeshMaker::new(Arc::new(MeshInput::new(&mesh)));
-                    let _ = made_maker.send(Arc::new(maker));
+                    let _ = made_maker.send(volume.maker());
                     wake();
                 }));
             }
             // where the page has no mesh worker, on its own thread
             #[cfg(target_arch = "wasm32")]
             {
+                let _ = volume;
+                let mesh = source.mesh();
                 let (gpu, wake) = (gpu.clone(), wake.clone());
                 wasm_bindgen_futures::spawn_local(async move {
                     let kernels = Arc::new(voxstrata_kernels::Kernels::new(&gpu));
@@ -96,8 +105,9 @@ impl MeshJobs {
             source,
             remote,
             maker: None,
+            volume,
             makers,
-            kept: Arc::new(MeshKept::new()),
+            kept,
             waiting: Vec::new(),
             sender,
             results,
@@ -113,6 +123,11 @@ impl MeshJobs {
     /// makes its pieces with it too).
     pub fn maker(&self) -> Option<Arc<MeshMaker>> {
         self.maker.clone()
+    }
+
+    /// The volumes of the mesh, where they are made here (none: by the mesh worker).
+    pub fn volume(&self) -> Option<Arc<MeshVolume>> {
+        self.volume.clone()
     }
 
     /// Whether a piece (or the mesh's copy) is being made, or arrived and is not drawn yet.
@@ -334,12 +349,16 @@ pub fn apply(presenter: &mut Presenter, stage: &mut Stage) {
 }
 
 /// The grid the window keeps of `dataset`: its field's (with the values' scale on the GPU), or
-/// over a mesh's box in voxels of about its cells' size (a mesh of triangles one voxel thick).
+/// a mesh's volume's ([`voxstrata_doc::present::mesh_grid`]; a mesh of triangles over its box
+/// in voxels of about its cells' size, one voxel thick).
 pub fn grid_of(dataset: &Dataset) -> VolumeGrid {
     match &dataset.source {
         Shown::Bricks(source) => source.grid().with_values(source.value_range()),
         Shown::Mesh(source) => {
             let mesh = source.summary();
+            if let Some(grid) = voxstrata_doc::present::mesh_grid(&mesh) {
+                return grid;
+            }
             let [lo, hi] = mesh.bounds;
             let extent = [0, 1, 2].map(|a| (hi[a] - lo[a]).max(0.0));
             let cells = mesh.cells.max(1) as f64;
@@ -366,11 +385,18 @@ pub fn grid_of(dataset: &Dataset) -> VolumeGrid {
     }
 }
 
-/// What the status bar says the device holds of `dataset`: a mesh's surfaces (their bytes), a
-/// volume's bricks.
+/// What the status bar says the device holds of `dataset`: a mesh's surfaces (their bytes) and
+/// the bricks of its volume where it holds any, a volume's bricks.
 pub fn held(stage: &Stage, dataset: &Dataset) -> String {
     if dataset.mesh().is_some() {
-        format!("surfaces {}", crate::about::format_bytes(stage.fem_bytes()))
+        let surfaces = format!("surfaces {}", crate::about::format_bytes(stage.fem_bytes()));
+        match stage.atlas_used() {
+            0 => surfaces,
+            used => format!(
+                "{surfaces} \u{00b7} atlas {used} / {} bricks",
+                stage.atlas_slots()
+            ),
+        }
     } else {
         format!(
             "atlas {} / {} bricks",

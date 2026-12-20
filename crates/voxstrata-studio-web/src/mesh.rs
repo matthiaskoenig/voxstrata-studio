@@ -56,6 +56,44 @@ struct Running {
 
 thread_local! {
     static LINK: RefCell<Option<Link>> = const { RefCell::new(None) };
+    /// The render worker, which the page links to each mesh worker it starts.
+    static RENDER: RefCell<Option<web_sys::Worker>> = const { RefCell::new(None) };
+}
+
+/// Link the render worker `render` to the mesh worker (the one running now, and each started
+/// later): the render worker asks it for the bricks of a mesh's volume directly
+/// ([`crate::mesh_port`]).
+pub fn link_render_worker(render: web_sys::Worker) {
+    RENDER.with(|r| *r.borrow_mut() = Some(render));
+    LINK.with(|l| {
+        if let Some(running) = l.borrow().as_ref().and_then(|link| link.worker.as_ref()) {
+            connect(&running.worker);
+        }
+    });
+}
+
+/// Give the mesh worker `mesh` and the render worker the two ports of a new channel, where the
+/// page has a render worker.
+fn connect(mesh: &web_sys::Worker) {
+    let Some(render) = RENDER.with(|r| r.borrow().clone()) else {
+        return;
+    };
+    let linked = (|| {
+        let channel = web_sys::MessageChannel::new()?;
+        let (to_render, to_mesh) = (channel.port1(), channel.port2());
+        let message = Object::new();
+        Reflect::set(&message, &"port".into(), &to_render)?;
+        mesh.post_message_with_transfer(&message, &Array::of1(&to_render))?;
+        let message = Object::new();
+        Reflect::set(&message, &"meshPort".into(), &to_mesh)?;
+        render.post_message_with_transfer(&message, &Array::of1(&to_mesh))
+    })();
+    if let Err(e) = linked {
+        web_sys::console::error_2(
+            &"the render worker could not be linked to the mesh worker".into(),
+            &e,
+        );
+    }
 }
 
 fn field(object: &JsValue, name: &str) -> JsValue {
@@ -140,6 +178,7 @@ fn spawn(link: &mut Link, opening: bool) -> Vec<u32> {
                     failed.push(*id);
                 }
             }
+            connect(&running.worker);
             link.worker = Some(running);
         }
         Err(_) => failed.extend(post.iter().map(|(id, _)| *id)),
@@ -453,6 +492,10 @@ pub fn mesh_worker_message(data: JsValue) {
         SLOW_UNTIL.with(|s| s.set(js_sys::Date::now() + ms));
         return;
     }
+    if let Ok(port) = field(&data, "port").dyn_into::<web_sys::MessagePort>() {
+        serve(port);
+        return;
+    }
     let Some(id) = field(&data, "id").as_f64() else {
         return;
     };
@@ -483,6 +526,62 @@ pub fn mesh_worker_message(data: JsValue) {
         BUSY.with(|b| b.set(b.get().saturating_sub(1)));
         if let Err(e) = posted {
             web_sys::console::error_1(&e);
+        }
+    });
+}
+
+/// A port and its handler.
+type Served = (
+    web_sys::MessagePort,
+    Closure<dyn FnMut(web_sys::MessageEvent)>,
+);
+
+thread_local! {
+    /// The render worker's port and its handler.
+    static SERVED: RefCell<Option<Served>> = const { RefCell::new(None) };
+}
+
+/// Answer the render worker's messages over `port` (the bricks of a mesh's volume), each with
+/// the bytes of a [`FromMesh`] (transferred).
+fn serve(port: web_sys::MessagePort) {
+    let reply_to = port.clone();
+    let onmessage =
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+            let data = event.data();
+            let Some(id) = field(&data, "id").as_f64() else {
+                return;
+            };
+            let Ok(bytes) = field(&data, "request").dyn_into::<Uint8Array>() else {
+                return;
+            };
+            let request = decode::<ToMesh>(&bytes.to_vec());
+            let port = reply_to.clone();
+            pulse();
+            BUSY.with(|b| b.set(b.get() + 1));
+            wasm_bindgen_futures::spawn_local(async move {
+                let reply = Object::new();
+                let _ = Reflect::set(&reply, &"id".into(), &id.into());
+                let posted = match request {
+                    Ok(request) => {
+                        let bytes = Uint8Array::from(&encode(&answer(request).await)[..]);
+                        let _ = Reflect::set(&reply, &"answer".into(), &bytes);
+                        port.post_message_with_transferable(&reply, &Array::of1(&bytes.buffer()))
+                    }
+                    Err(why) => {
+                        let _ = Reflect::set(&reply, &"error".into(), &why.into());
+                        port.post_message(&reply)
+                    }
+                };
+                BUSY.with(|b| b.set(b.get().saturating_sub(1)));
+                if let Err(e) = posted {
+                    web_sys::console::error_1(&e);
+                }
+            });
+        });
+    port.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+    SERVED.with(|s| {
+        if let Some((last, _)) = s.borrow_mut().replace((port, onmessage)) {
+            last.close();
         }
     });
 }
