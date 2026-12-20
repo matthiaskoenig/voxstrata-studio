@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use voxstrata_io::testing::Result5Builder;
 use voxstrata_studio::frame_times::{
-    CEILING_MS, Drawn, LABEL_ROOM, MOST_LABELS, axis_step, axis_top, show,
+    CEILING_MS, Drawn, LABEL_ROOM, MARKER_RADIUS, MOST_LABELS, axis_step, axis_top, show,
 };
 use voxstrata_studio::{Dataset, StudioApp};
 
@@ -172,4 +172,34 @@ fn the_plot_draws_its_axis_above_the_frames_shown() {
         "{}",
         top(&h)
     );
+}
+
+#[test]
+fn the_first_frame_is_drawn_whole_inside_the_plot() {
+    // the first frame alone (its marker of the last frame), and one capped past the ceiling (its
+    // marker pointing up)
+    for samples in [vec![16.7f32], vec![5000.0, 12.0]] {
+        let shown = samples.clone();
+        let mut h = Harness::builder()
+            .with_size([260.0, 200.0])
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_ui_state(
+                move |ui, drawn: &mut Drawn| *drawn = show(ui, &shown, 300),
+                Drawn::default(),
+            );
+        h.run();
+        let drawn = h.state();
+        let first = drawn.first.expect("the first frame drawn");
+        let frame = drawn.frame;
+        assert!(
+            first.x - MARKER_RADIUS >= frame.left() - 1e-3
+                && first.x + MARKER_RADIUS <= frame.right() + 1e-3,
+            "{samples:?}: the first marker at {first:?} (radius {MARKER_RADIUS}) past the plot \
+             {frame:?}"
+        );
+        assert!(
+            first.y - MARKER_RADIUS >= frame.top() - 1e-3,
+            "{samples:?}: the first marker at {first:?} past the top of {frame:?}"
+        );
+    }
 }

@@ -1,8 +1,9 @@
 //! The Frame time pane: the time each frame took against the 60 fps line, the last frame's in
 //! its header. Its axis has room above the longest frame shown, up to a ceiling: a frame past it
-//! is drawn capped at the top (a marker pointing up), never at the plot's edge. Its header shows
-//! the title, the last frame's time and the legend as far as they fit, in that order. Its axis
-//! is labelled in round steps, a few labels apart by room enough to read them.
+//! is drawn capped at the top (a marker pointing up), never at the plot's edge; the first
+//! frame's marker is drawn whole, with room beside it. Its header shows the title, the last
+//! frame's time and the legend as far as they fit, in that order. Its axis is labelled in round
+//! steps, a few labels apart by room enough to read them.
 
 use egui::{Stroke, Ui, vec2};
 use voxstrata_ui::{text, theme_in, weight};
@@ -39,13 +40,32 @@ pub fn axis_step(top: f64, height: f64) -> f64 {
         .unwrap_or(10.0 * power)
 }
 
-/// The plot as drawn: the top of its axis and its labels, ms.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The radius of the largest marker of a frame (one past the axis's top), points.
+pub const MARKER_RADIUS: f32 = 3.5;
+
+/// The plot as drawn: the top of its axis and its labels, ms; where it is and where its first
+/// frame is drawn.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Drawn {
     /// The top of the axis, ms.
     pub top: f64,
     /// The values labelled on the axis, ms, from 0 up.
     pub labels: Vec<f64>,
+    /// The plot's area, points.
+    pub frame: egui::Rect,
+    /// Where the first frame is drawn, points (none: no frame).
+    pub first: Option<egui::Pos2>,
+}
+
+impl Default for Drawn {
+    fn default() -> Drawn {
+        Drawn {
+            top: 0.0,
+            labels: Vec::new(),
+            frame: egui::Rect::NOTHING,
+            first: None,
+        }
+    }
 }
 
 /// The top of the plot's axis for `samples` (ms): a round number (1, 2, 3 or 5 times a power of
@@ -119,8 +139,12 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> Drawn {
         // a few round steps, not a label a millisecond on a tall pane
         .y_grid_spacer(move |_| marks.clone())
         .show(ui, |plot| {
-            // the plot keeps its bounds from frame to frame: they follow the frames shown
-            plot.set_plot_bounds_x(0.0..=capacity as f64);
+            // the plot keeps its bounds from frame to frame: they follow the frames shown,
+            // with room beside them for a marker's radius (the first frame's drawn whole)
+            let width = f64::from(plot.transform().frame().width());
+            let room = f64::from(MARKER_RADIUS) + 1.0;
+            let side = capacity as f64 * room / (width - 2.0 * room).max(1.0);
+            plot.set_plot_bounds_x(-side..=capacity as f64 + side);
             plot.set_plot_bounds_y(0.0..=top * (1.0 + HEADROOM));
             plot.hline(
                 egui_plot::HLine::new("60 fps", 1000.0 / 60.0)
@@ -136,7 +160,7 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> Drawn {
                 egui_plot::Points::new("past the axis", over)
                     .shape(egui_plot::MarkerShape::Up)
                     .filled(true)
-                    .radius(3.5)
+                    .radius(MARKER_RADIUS)
                     .color(p.accent),
             );
             // the last frame (the header's), alone at first
@@ -152,6 +176,12 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> Drawn {
     Drawn {
         top: shown.transform.bounds().max()[1],
         labels,
+        frame: *shown.transform.frame(),
+        first: samples.first().map(|&ms| {
+            shown
+                .transform
+                .position_from_point(&egui_plot::PlotPoint::new(0.0, capped(ms)))
+        }),
     }
 }
 
