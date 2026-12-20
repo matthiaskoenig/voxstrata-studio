@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use common::settle;
 use egui_kittest::Harness;
-use voxstrata_doc::present::{GeometryKey, MeshJob, MeshWant};
+use voxstrata_doc::present::{GeometryKey, MeshWant};
 use voxstrata_io::result4::Result4Store;
 use voxstrata_io::testing::Result4Builder;
 use voxstrata_io::zarr3::FsStore;
@@ -120,26 +120,36 @@ fn new_gpu() -> NewGpu {
 fn the_worker_makes_its_pieces_again_on_a_new_device_once_its_device_is_lost() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&store(dir.path()));
-    let server = pollster::block_on(MeshServer::new(store, Some(new_gpu)));
-    let jobs = [
-        MeshJob::new(MeshWant::Geometry(GeometryKey::Surface)),
-        MeshJob::new(MeshWant::Geometry(GeometryKey::Cut {
+    let server = pollster::block_on(MeshServer::new(store.clone(), Some(new_gpu)));
+    let on_cpu = pollster::block_on(MeshServer::new(store, None));
+    let cut = |z: f32| {
+        MeshWant::Geometry(GeometryKey::Cut {
             axis: Axis::Z,
-            at: 15f32.to_bits(),
+            at: z.to_bits(),
             keeps_plane: false,
-        })),
-    ];
-    let before: Vec<_> = jobs
-        .iter()
-        .map(|j| pollster::block_on(server.make(j)).expect("made on the device"))
-        .collect();
+        })
+    };
+    let iso = |level: f32| MeshWant::Iso {
+        var: "fields/ramp".to_owned(),
+        time: 1,
+        level: level.to_bits(),
+    };
+    for want in [
+        MeshWant::Geometry(GeometryKey::Surface),
+        cut(15.0),
+        iso(1.5),
+    ] {
+        pollster::block_on(server.make(&want)).expect("made on the device");
+    }
     assert!(matches!(
         pollster::block_on(server.answer(ToMesh::LoseDevice)),
         FromMesh::Done
     ));
-    for (job, made) in jobs.iter().zip(&before) {
-        let again = pollster::block_on(server.make(job)).expect("made on a new device");
-        assert_eq!(&again, made, "{:?}", job.want);
+    // pieces it did not make before, made on a new device as on the CPU
+    for want in [cut(25.0), iso(1.25)] {
+        let again = pollster::block_on(server.make(&want)).expect("made on a new device");
+        let cpu = pollster::block_on(on_cpu.make(&want)).expect("made on the CPU");
+        assert_eq!(again, cpu, "{want:?}");
     }
 }
 
@@ -151,7 +161,7 @@ fn an_opening_is_told_from_its_first_byte() {
     };
     assert!(ToMesh::is_open(&encode(&open)));
     for other in [
-        ToMesh::Make(MeshJob::new(MeshWant::Geometry(GeometryKey::Surface))),
+        ToMesh::Make(MeshWant::Geometry(GeometryKey::Surface)),
         ToMesh::Refresh,
         ToMesh::LoseDevice,
     ] {

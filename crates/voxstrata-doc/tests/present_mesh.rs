@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use voxstrata_data::mesh::{MeshSource, NO_INDEX};
 use voxstrata_doc::present::{
-    GeometryKey, MeshJob, MeshUpdate, MeshWant, Presenter, Sources, ViewPort, make, mesh_images,
+    GeometryKey, MeshKept, MeshUpdate, MeshWant, Presenter, Sources, ViewPort, make, mesh_images,
 };
 use voxstrata_doc::{Axis, Document, Mode3d, Panel, PanelSettings, Side, ViewKind};
 use voxstrata_io::result4::Result4Store;
@@ -63,6 +63,8 @@ struct Shown {
     _dir: tempfile::TempDir,
     source: Arc<dyn MeshSource>,
     maker: MeshMaker,
+    /// What the "host" keeps of the pieces it made.
+    kept: MeshKept,
     presenter: Presenter,
     doc: Document,
     /// The surfaces on the "renderer": what each was made of, and its values.
@@ -94,6 +96,7 @@ impl Shown {
             _dir: dir,
             source,
             maker,
+            kept: MeshKept::new(),
             presenter,
             doc,
             fems: HashMap::new(),
@@ -125,7 +128,7 @@ impl Shown {
 
     /// One frame of the panels `panels`, each drawn by a call of its own as the window draws
     /// them: the updates for the renderer (applied) and the jobs asked for (not made).
-    fn frame_each(&mut self, panels: &[usize]) -> (Vec<MeshUpdate>, Vec<MeshJob>) {
+    fn frame_each(&mut self, panels: &[usize]) -> (Vec<MeshUpdate>, Vec<MeshWant>) {
         let mut updates = Vec::new();
         for &panel in panels {
             let port = ViewPort {
@@ -140,7 +143,7 @@ impl Shown {
     }
 
     /// One frame of every panel in one call: the scene, and the jobs asked for (not made).
-    fn frame(&mut self) -> (RenderScene, Vec<MeshJob>) {
+    fn frame(&mut self) -> (RenderScene, Vec<MeshWant>) {
         let ports: Vec<ViewPort> = (0..self.doc.panels.len())
             .map(|panel| ViewPort {
                 panel,
@@ -154,10 +157,10 @@ impl Shown {
     }
 
     /// Make `jobs` and give them to the presenter.
-    fn make(&mut self, jobs: &[MeshJob]) {
+    fn make(&mut self, jobs: &[MeshWant]) {
         for job in jobs {
-            let made = pollster::block_on(make(&self.maker, self.source.as_ref(), job));
-            self.presenter.set_mesh_made(&job.want, made);
+            let made = pollster::block_on(make(&self.maker, self.source.as_ref(), &self.kept, job));
+            self.presenter.set_mesh_made(job, made);
         }
     }
 
@@ -633,7 +636,7 @@ fn a_range_dragged_makes_the_latest_iso_levels_only() {
     three_d(&mut s.doc, 0, Mode3d::Iso);
     s.settle();
     // a slow host: what is asked for is made every fifth frame of a drag of 20 frames
-    let mut pending: Vec<MeshJob> = Vec::new();
+    let mut pending: Vec<MeshWant> = Vec::new();
     let mut isos = 0;
     for i in 0..20 {
         s.doc.panels[0].settings.range = voxstrata_doc::RangeMode::Fixed {
@@ -643,7 +646,7 @@ fn a_range_dragged_makes_the_latest_iso_levels_only() {
         let (_, jobs) = s.frame();
         isos += jobs
             .iter()
-            .filter(|j| matches!(j.want, MeshWant::Iso { .. }))
+            .filter(|j| matches!(j, MeshWant::Iso { .. }))
             .count();
         pending.extend(jobs);
         if i % 5 == 4 {
@@ -684,10 +687,10 @@ fn a_piece_which_could_not_be_made_is_asked_for_again_a_few_times() {
     for _ in 0..12 {
         let (_, jobs) = s.frame();
         for job in &jobs {
-            if matches!(job.want, MeshWant::Geometry(GeometryKey::Cut { .. })) {
+            if matches!(job, MeshWant::Geometry(GeometryKey::Cut { .. })) {
                 tries += 1;
                 s.presenter
-                    .set_mesh_made(&job.want, Err("The disk was busy.".to_owned()));
+                    .set_mesh_made(job, Err("The disk was busy.".to_owned()));
             } else {
                 s.make(std::slice::from_ref(job));
             }
@@ -702,10 +705,10 @@ fn a_piece_which_could_not_be_made_is_asked_for_again_a_few_times() {
     for _ in 0..12 {
         let (_, jobs) = s.frame();
         for job in &jobs {
-            if !failed && matches!(job.want, MeshWant::Geometry(_)) {
+            if !failed && matches!(job, MeshWant::Geometry(_)) {
                 failed = true;
                 s.presenter
-                    .set_mesh_made(&job.want, Err("The disk was busy.".to_owned()));
+                    .set_mesh_made(job, Err("The disk was busy.".to_owned()));
             } else {
                 s.make(std::slice::from_ref(job));
             }
@@ -762,7 +765,7 @@ fn a_cut_is_drawn_while_the_next_is_made_and_the_latest_position_wins() {
     let mut s = Shown::new(cubes(), &["glucose"]);
     let (scene, _) = s.settle();
     let first = Shown::fem_layers(&scene, 0)[0].fem;
-    let cut_at = |job: &MeshJob| match job.want {
+    let cut_at = |job: &MeshWant| match *job {
         MeshWant::Geometry(GeometryKey::Cut { at, .. }) => Some(f32::from_bits(at)),
         _ => None,
     };
@@ -805,13 +808,17 @@ fn the_means_of_cells_are_made_once_for_every_iso_level() {
     for _ in 0..16 {
         let (_, made) = s.frame();
         s.make(&made);
-        jobs.extend(made.into_iter().map(|j| j.want));
+        jobs.extend(made);
     }
     let count = |f: fn(&MeshWant) -> bool| jobs.iter().filter(|w| f(w)).count();
     assert_eq!(count(|w| matches!(w, MeshWant::Values { .. })), 1);
-    assert_eq!(count(|w| matches!(w, MeshWant::Vertices { .. })), 1);
     assert_eq!(count(|w| matches!(w, MeshWant::Iso { .. })), 3);
     assert_eq!(s.meshes.len(), 3, "three iso-surfaces");
+    assert_eq!(
+        s.kept.counts()[2],
+        1,
+        "the means kept by the host, made of the values it read"
+    );
 }
 
 #[test]
@@ -863,4 +870,50 @@ fn a_uniform_mesh_variable_says_what_a_uniform_volume_says() {
              time, are drawn at the times where it varies."
         ]
     );
+}
+
+#[test]
+fn a_want_names_its_pieces_and_the_host_makes_those_it_forgot_again() {
+    let s = Shown::new(cubes(), &["glucose"]);
+    let cut = GeometryKey::Cut {
+        axis: voxstrata_render::Axis::Z,
+        at: 15f32.to_bits(),
+        keeps_plane: false,
+    };
+    let on_cut = MeshWant::OnGeometry {
+        geometry: cut,
+        var: "fields/glucose".to_owned(),
+        time: 0,
+    };
+    // a host which kept nothing makes the cut and reads the values the want names
+    let kept = MeshKept::new();
+    let made = pollster::block_on(make(&s.maker, s.source.as_ref(), &kept, &on_cut)).unwrap();
+    let Ok(voxstrata_doc::present::MeshMade::Geometry(shape)) = pollster::block_on(make(
+        &s.maker,
+        s.source.as_ref(),
+        &kept,
+        &MeshWant::Geometry(cut),
+    )) else {
+        panic!("the cut");
+    };
+    let voxstrata_doc::present::MeshMade::Values { values, per_cell } = made else {
+        panic!("values");
+    };
+    assert!(!per_cell);
+    assert_eq!(
+        values.len(),
+        shape.geometry.positions.len(),
+        "one per point of the cut"
+    );
+    assert_eq!(kept.counts(), [1, 1, 0], "the cut and the values kept");
+    // as many cuts kept as a presenter keeps, the least recently used forgotten
+    for z in 0..20 {
+        let cut = MeshWant::Geometry(GeometryKey::Cut {
+            axis: voxstrata_render::Axis::Z,
+            at: (z as f32 * 2.0).to_bits(),
+            keeps_plane: false,
+        });
+        pollster::block_on(make(&s.maker, s.source.as_ref(), &kept, &cut)).unwrap();
+    }
+    assert!(kept.counts()[0] <= 8, "{:?}", kept.counts());
 }

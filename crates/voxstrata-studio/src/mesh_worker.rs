@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use voxstrata_data::mesh::{FemMesh, MeshSource, MeshSummary, MeshVar};
 use voxstrata_data::{BoxFuture, DataError};
-use voxstrata_doc::present::{MeshJob, MeshMade, MeshWant};
+use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant};
 use voxstrata_io::result4::Result4Store;
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
@@ -61,7 +61,7 @@ pub enum ToMesh {
         token: Option<String>,
     },
     /// Make a piece.
-    Make(MeshJob),
+    Make(MeshWant),
     /// Read again what the store has written.
     Refresh,
     /// Lose the device of the kernels, as the browser does (for the page's tests).
@@ -163,7 +163,6 @@ fn var_of(want: &MeshWant) -> Option<&str> {
     match want {
         MeshWant::Geometry(_) => None,
         MeshWant::Values { var, .. }
-        | MeshWant::Vertices { var, .. }
         | MeshWant::OnGeometry { var, .. }
         | MeshWant::Iso { var, .. } => Some(var),
     }
@@ -196,9 +195,9 @@ impl RemoteMesh {
         }
     }
 
-    /// Make `job` in the worker.
-    pub async fn make(&self, job: &MeshJob) -> Result<MeshMade, String> {
-        let answer = (self.ask)(encode(&ToMesh::Make(job.clone()))).await?;
+    /// Make `want` in the worker, which holds the pieces it names.
+    pub async fn make(&self, want: &MeshWant) -> Result<MeshMade, String> {
+        let answer = (self.ask)(encode(&ToMesh::Make(want.clone()))).await?;
         match decode::<FromMesh>(&answer)? {
             FromMesh::Made { made, extents } => {
                 if let Some((key, extents)) = extents {
@@ -295,12 +294,13 @@ struct Kernels {
 }
 
 /// A mesh store held where its pieces are made (the mesh worker): the store, the mesh's copy
-/// for the kernels and their maker.
+/// for the kernels and their maker, and the pieces it made which a want names.
 pub struct MeshServer {
     store: Arc<Result4Store>,
     input: Arc<MeshInput>,
     kernels: Mutex<Kernels>,
     new_gpu: Option<GpuFn>,
+    kept: MeshKept,
 }
 
 impl MeshServer {
@@ -314,6 +314,7 @@ impl MeshServer {
             input,
             kernels: Mutex::new(kernels),
             new_gpu,
+            kept: MeshKept::new(),
         }
     }
 
@@ -385,13 +386,15 @@ impl MeshServer {
         self.kernels.lock().expect("the kernels").maker.clone()
     }
 
-    /// Make `job`: again on a new device where the device was lost while it was made.
-    pub async fn make(&self, job: &MeshJob) -> Result<MeshMade, String> {
+    /// Make `want` of the pieces kept: again on a new device where the device was lost while
+    /// it was made.
+    pub async fn make(&self, want: &MeshWant) -> Result<MeshMade, String> {
         let maker = self.maker().await;
-        let made = voxstrata_doc::present::make(&maker, self.store.as_ref(), job).await;
+        let store = self.store.as_ref();
+        let made = voxstrata_doc::present::make(&maker, store, &self.kept, want).await;
         if made.is_err() && self.lost() {
             let maker = self.maker().await;
-            return voxstrata_doc::present::make(&maker, self.store.as_ref(), job).await;
+            return voxstrata_doc::present::make(&maker, store, &self.kept, want).await;
         }
         made
     }
@@ -401,10 +404,10 @@ impl MeshServer {
     pub async fn answer(&self, request: ToMesh) -> FromMesh {
         match request {
             ToMesh::Open { .. } => FromMesh::Opened(Ok(self.state())),
-            ToMesh::Make(job) => {
-                let made = self.make(&job).await;
+            ToMesh::Make(want) => {
+                let made = self.make(&want).await;
                 let extents =
-                    var_of(&job.want).map(|k| (k.to_owned(), extents_of(self.store.as_ref(), k)));
+                    var_of(&want).map(|k| (k.to_owned(), extents_of(self.store.as_ref(), k)));
                 FromMesh::Made { made, extents }
             }
             ToMesh::Refresh => FromMesh::Refreshed(

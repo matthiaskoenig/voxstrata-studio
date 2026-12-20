@@ -144,6 +144,18 @@ pub struct IsoShape {
     pub span: Option<[f32; 2]>,
 }
 
+/// Whether the GPU draws the values of variable `var` one per cell ([`drawn_values`]): those of
+/// a cell value or a property of the cells.
+pub fn drawn_per_cell(var: &MeshVar) -> bool {
+    matches!(
+        var.kind,
+        MeshVarKind::CellValue
+            | MeshVarKind::Property {
+                location: Location::Cell
+            }
+    )
+}
+
 /// The values of variable `var` as the GPU draws them, from `raw` as the store holds them: one
 /// per vertex of a field, the pressure or a property of the points; one per cell of a cell
 /// value (`cell_of_value` places the value of each cell among those of `raw`, NaN where none)

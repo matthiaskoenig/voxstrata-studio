@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use glam::Vec3;
 use voxstrata_data::mesh::{MeshSource, MeshSummary};
-use voxstrata_doc::present::{MeshJob, MeshMade, MeshUpdate, MeshWant, Presenter, TAG_COLOURS};
+use voxstrata_doc::present::{MeshKept, MeshMade, MeshUpdate, MeshWant, Presenter, TAG_COLOURS};
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
 use voxstrata_render::volume::VolumeGrid;
@@ -40,8 +40,10 @@ pub struct MeshJobs {
     /// The maker, once the mesh's copy for the kernels is made.
     maker: Option<Arc<MeshMaker>>,
     makers: Receiver<Arc<MeshMaker>>,
-    /// The jobs taken before the maker was there.
-    waiting: Vec<MeshJob>,
+    /// The pieces made which a want names (natively; the mesh worker keeps its own).
+    kept: Arc<MeshKept>,
+    /// The wants taken before the maker was there.
+    waiting: Vec<MeshWant>,
     sender: Sender<Made>,
     results: Receiver<Made>,
     wake: Wake,
@@ -95,6 +97,7 @@ impl MeshJobs {
             remote,
             maker: None,
             makers,
+            kept: Arc::new(MeshKept::new()),
             waiting: Vec::new(),
             sender,
             results,
@@ -145,13 +148,13 @@ impl MeshJobs {
         }
         self.waiting.extend(presenter.take_mesh_wants());
         if let Some(remote) = &self.remote {
-            for job in std::mem::take(&mut self.waiting) {
+            for want in std::mem::take(&mut self.waiting) {
                 self.in_flight += 1;
                 let remote = remote.clone();
                 let (sender, wake) = (self.sender.clone(), self.wake.clone());
                 let made = async move {
-                    let made = remote.make(&job).await;
-                    let _ = sender.send((job.want, made));
+                    let made = remote.make(&want).await;
+                    let _ = sender.send((want, made));
                     wake();
                 };
                 #[cfg(target_arch = "wasm32")]
@@ -164,23 +167,29 @@ impl MeshJobs {
         let Some(maker) = &self.maker else {
             return;
         };
-        for job in std::mem::take(&mut self.waiting) {
+        for want in std::mem::take(&mut self.waiting) {
             self.in_flight += 1;
-            let (maker, source) = (maker.clone(), self.source.clone());
+            let (maker, source, kept) = (maker.clone(), self.source.clone(), self.kept.clone());
             let (sender, wake) = (self.sender.clone(), self.wake.clone());
             #[cfg(not(target_arch = "wasm32"))]
             self.pool.run(Box::new(move || {
                 let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    pollster::block_on(voxstrata_doc::present::make(&maker, source.as_ref(), &job))
+                    pollster::block_on(voxstrata_doc::present::make(
+                        &maker,
+                        source.as_ref(),
+                        &kept,
+                        &want,
+                    ))
                 }))
-                .unwrap_or_else(|panic| Err(failed_by(&job.want, panic.as_ref())));
-                let _ = sender.send((job.want, made));
+                .unwrap_or_else(|panic| Err(failed_by(&want, panic.as_ref())));
+                let _ = sender.send((want, made));
                 wake();
             }));
             #[cfg(target_arch = "wasm32")]
             wasm_bindgen_futures::spawn_local(async move {
-                let made = voxstrata_doc::present::make(&maker, source.as_ref(), &job).await;
-                let _ = sender.send((job.want, made));
+                let made =
+                    voxstrata_doc::present::make(&maker, source.as_ref(), &kept, &want).await;
+                let _ = sender.send((want, made));
                 wake();
             });
         }
@@ -197,9 +206,7 @@ fn failed_by(want: &MeshWant, panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "an unknown fault".to_owned());
     let what = match want {
         MeshWant::Geometry(_) => "the cut",
-        MeshWant::Values { .. } | MeshWant::OnGeometry { .. } | MeshWant::Vertices { .. } => {
-            "the values"
-        }
+        MeshWant::Values { .. } | MeshWant::OnGeometry { .. } => "the values",
         MeshWant::Iso { .. } => "the iso-surface",
     };
     format!("Studio could not make {what}: {why}.")

@@ -181,6 +181,8 @@ pub struct Batch {
     levels: Vec<u8>,
     /// The mesh store shown and its maker (none: a voxel store).
     mesh: Option<(Arc<dyn MeshSource>, Arc<MeshMaker>)>,
+    /// The pieces of the mesh made which its wants name.
+    mesh_kept: voxstrata_doc::present::MeshKept,
 }
 
 /// Whether two surfaces wanted are the same.
@@ -309,6 +311,7 @@ impl Batch {
             flow_opened: false,
             levels: Vec::new(),
             mesh: None,
+            mesh_kept: voxstrata_doc::present::MeshKept::new(),
         })
     }
 
@@ -357,6 +360,7 @@ impl Batch {
             flow_opened: true,
             levels: Vec::new(),
             mesh: Some((source, maker)),
+            mesh_kept: voxstrata_doc::present::MeshKept::new(),
         })
     }
 
@@ -579,8 +583,9 @@ impl Batch {
             return Ok(false);
         };
         let wants = self.presenter.take_mesh_wants();
-        for job in &wants {
-            let making = voxstrata_doc::present::make(maker, source.as_ref(), job);
+        for want in &wants {
+            let making =
+                voxstrata_doc::present::make(maker, source.as_ref(), &self.mesh_kept, want);
             // a fault in making a piece is the document's error, not a hang or a crash
             let made = std::panic::AssertUnwindSafe(making)
                 .catch_unwind()
@@ -596,7 +601,7 @@ impl Batch {
             if let Err(why) = &made {
                 return Err(BatchError::Data(why.clone()));
             }
-            self.presenter.set_mesh_made(&job.want, made);
+            self.presenter.set_mesh_made(want, made);
         }
         Ok(!wants.is_empty())
     }

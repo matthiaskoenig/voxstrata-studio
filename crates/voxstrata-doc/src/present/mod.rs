@@ -23,7 +23,7 @@ mod mesh;
 mod voxels;
 
 pub use mesh::{
-    FIRST_MESH_ISO, GeometryKey, MeshJob, MeshMade, MeshPieces, MeshUpdate, MeshWant, fem_refusal,
+    FIRST_MESH_ISO, GeometryKey, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant, fem_refusal,
     make, mesh_images,
 };
 
