@@ -111,6 +111,24 @@ impl Renderer {
         )
     }
 
+    /// Come back on `gpu` after the device was lost: every GPU resource made again (the
+    /// pipelines, the atlas, the views' targets), the volumes registered again with their grids.
+    /// The meshes are gone (their owner adds them again). Returns the bricks the atlas held, to be
+    /// uploaded again; the next frames draw them as they arrive.
+    pub fn recover(&mut self, gpu: &Gpu) -> Vec<(VolumeId, BrickKey)> {
+        let held = self.volumes.resident_all();
+        let grids = self.volumes.grids();
+        let mut fresh = Renderer::with_budgets(gpu, self.budgets);
+        for (id, grid) in grids {
+            fresh.add_volume(gpu, id, grid);
+        }
+        // the generations go on, so a view drawn before is drawn again
+        fresh.generation = self.generation + 1;
+        fresh.frame = self.frame;
+        *self = fresh;
+        held
+    }
+
     /// The budgets the renderer works within.
     pub fn budgets(&self) -> Budgets {
         self.budgets
@@ -620,7 +638,10 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
+        // the pick's rays marked the bricks they used: read like a frame's feedback
+        self.volumes.end_frame(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
+        self.volumes.after_submit();
         self.pick_target = Some(pick_target);
         crate::pick::pending(
             gpu,

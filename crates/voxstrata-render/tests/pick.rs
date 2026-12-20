@@ -182,3 +182,30 @@ fn a_pick_on_a_cutaway_reads_its_face_and_one_on_a_mesh_its_triangle() {
         hit.position
     );
 }
+
+#[test]
+fn a_pick_leaves_the_renderer_settled() {
+    let gpu = common::gpu();
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &|v: [u32; 3]| {
+        if v[2] < 10 { 1.0 } else { 0.0 }
+    });
+    let volume = VolumeLayer {
+        volume: VOLUME,
+        time: 0,
+        scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+        colormap: Colormap::Grey,
+        density: 1.0,
+        opacity: [0.0, 1.0],
+        mode: VolumeMode::Composite,
+        step: 0.25,
+        clip: None,
+    };
+    let s = scene(vec![layer(11, LayerKind::Volume(volume))]);
+    r.render_view(&gpu, &s, 1, (32, 32));
+    r.collect_feedback(&gpu, true);
+    assert!(r.settled(), "{}", r.settle_report());
+    // the pick's rays mark the bricks they use too: their feedback is read like a frame's
+    pollster::block_on(r.pick(&gpu, 1, [8, 20], None));
+    r.collect_feedback(&gpu, true);
+    assert!(r.settled(), "{}", r.settle_report());
+}

@@ -109,6 +109,52 @@ pub const HELD_IN_PART: &str =
 /// sRGB 0.5, apart from the colour maps' ends and either theme's page.
 pub const LUMEN_GREY: [f32; 4] = [0.214_041, 0.214_041, 0.214_041, 1.0];
 
+/// A setting a panel may be unable to draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    /// The 3D view (and its modes).
+    ThreeD,
+    /// The iso-surfaces.
+    Iso,
+    /// The volume rendering.
+    Volume,
+    /// The perfusion's lines and arrows.
+    Flow,
+    /// The vessel trees.
+    Vessels,
+    /// The log scale.
+    Log,
+}
+
+/// What a panel can draw, and why not where it cannot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelCaps {
+    /// The 3D view.
+    pub three_d: bool,
+    /// The iso-surfaces.
+    pub iso: bool,
+    /// The volume rendering.
+    pub volume: bool,
+    /// The perfusion's overlays.
+    pub flow: bool,
+    /// The vessel trees.
+    pub vessels: bool,
+    /// The values of the panel's variable (for a range entered).
+    pub range: [f64; 2],
+    /// Why a setting cannot be drawn, by setting.
+    pub reasons: Vec<(Setting, &'static str)>,
+}
+
+impl PanelCaps {
+    /// Why `setting` cannot be drawn; none where it can.
+    pub fn reason(&self, setting: Setting) -> Option<&'static str> {
+        self.reasons
+            .iter()
+            .find(|(s, _)| *s == setting)
+            .map(|(_, why)| *why)
+    }
+}
+
 /// An iso-surface a panel draws: of its variable at the time shown, from the bricks of `lod`, at
 /// `value`.
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +224,47 @@ impl Presenter {
             iso: HashMap::new(),
             triangle_limit: u32::MAX,
             look: Look::default(),
+        }
+    }
+
+    /// Show `source` as variable `name` in volume `id` of the renderer (a variable shown
+    /// keeps its id).
+    pub fn insert_source(&mut self, name: &str, source: Arc<dyn BrickSource>, id: VolumeId) {
+        self.sources.insert(name.to_owned(), source);
+        self.ids.insert(name.to_owned(), id);
+    }
+
+    /// What panel `panel` of `doc` can draw.
+    pub fn caps(&self, doc: &Document, panel: usize) -> PanelCaps {
+        let source = doc
+            .panels
+            .get(panel)
+            .and_then(|p| self.sources.get(&p.variable));
+        let flat = source.is_none_or(|s| s.grid().dims[2] <= 1);
+        let range = source.map_or([0.0, 1.0], |s| s.value_range().map(f64::from));
+        let mut reasons = vec![
+            (Setting::Flow, "This result has no perfusion."),
+            (Setting::Vessels, "This result has no vessel trees."),
+        ];
+        if flat {
+            let why = "This store is one voxel thick: it has no 3D view.";
+            reasons.extend([
+                (Setting::ThreeD, why),
+                (Setting::Iso, why),
+                (Setting::Volume, why),
+            ]);
+        }
+        if range[1] <= 0.0 {
+            reasons.push((Setting::Log, "A range with no value above 0 stays linear."));
+        }
+        PanelCaps {
+            three_d: !flat,
+            iso: !flat,
+            volume: !flat,
+            flow: false,
+            vessels: false,
+            range,
+            reasons,
         }
     }
 

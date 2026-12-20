@@ -52,6 +52,19 @@ pub(super) struct Points {
 
 impl Points {
     /// Whether picks or reads are running.
+    /// What keeps the points busy (for a test that waited too long).
+    pub(super) fn report(&self) -> String {
+        format!(
+            "hover {}, click {}, click pick {}, probe busy {}, probe loading {}, courses {}",
+            self.hover.is_some(),
+            self.click.is_some(),
+            self.click_pick.is_some(),
+            self.probe.busy(),
+            self.probe.loading(),
+            self.courses.busy()
+        )
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.hover.is_some()
             || self.click.is_some()
@@ -104,12 +117,16 @@ impl Studio {
             points.hover = None;
         }
         // the probe's reading, again each frame: a value that arrived, a new time
-        points.reading = points.probe_hit.and_then(|(panel, aim, hit)| {
-            points
+        points.reading = match points.probe_hit {
+            Some((panel, aim, hit)) => points
                 .probe
                 .at(hit, aim, &sources, time)
-                .map(|r| (panel, r))
-        });
+                .map(|r| (panel, r)),
+            None => {
+                points.probe.leave();
+                None
+            }
+        };
         let now = ctx.input(|i| i.time);
         let delay = ctx.options(|o| o.input_options.max_double_click_delay);
         if let Some(click) = points.click.take() {

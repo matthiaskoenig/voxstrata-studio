@@ -242,6 +242,22 @@ impl Volumes {
         finest.into_iter().collect()
     }
 
+    /// Every resident brick, by volume.
+    pub(crate) fn resident_all(&self) -> Vec<(VolumeId, BrickKey)> {
+        let mut keys: Vec<(VolumeId, BrickKey)> =
+            self.allocator.resident().map(|(key, _)| key).collect();
+        keys.sort();
+        keys
+    }
+
+    /// The volumes and their grids.
+    pub(crate) fn grids(&self) -> Vec<(VolumeId, VolumeGrid)> {
+        let mut out: Vec<(VolumeId, VolumeGrid)> =
+            self.volumes.iter().map(|(id, v)| (*id, v.grid)).collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
     /// The resident bricks of volume `id` at `time`.
     pub(crate) fn resident_keys(&self, id: VolumeId, time: u32) -> Vec<BrickKey> {
         let mut keys: Vec<BrickKey> = self

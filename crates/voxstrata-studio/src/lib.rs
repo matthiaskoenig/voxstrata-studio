@@ -5,15 +5,18 @@
 //! panels, inspector, timeline and command palette, on `voxstrata-render` and `voxstrata-ui`.
 
 mod app;
+pub mod chips;
 pub mod courses;
 mod dataset;
 pub mod iso_jobs;
 mod loader;
 pub mod panel2d;
+pub mod panels;
 pub mod pins;
 pub mod playback;
 pub mod probe;
 pub mod reads;
+pub mod settings_popover;
 pub mod slice_bar;
 mod views;
 #[cfg(target_arch = "wasm32")]

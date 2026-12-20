@@ -57,6 +57,29 @@ impl ViewState {
         Camera::orbit(self.target, self.distance, self.yaw, self.pitch)
     }
 
+    /// Turn as `other` is turned (the 3D panels share one camera): its target, distance,
+    /// angles, inertia and home.
+    pub fn follow(&mut self, other: &ViewState) {
+        self.target = other.target;
+        self.distance = other.distance;
+        self.yaw = other.yaw;
+        self.pitch = other.pitch;
+        self.spin = other.spin;
+        self.home = other.home;
+        self.fitted = other.fitted;
+        self.moving = other.moving;
+    }
+
+    /// The camera as the document keeps it: the target in um, the angles in degrees.
+    pub fn state(&self) -> voxstrata_doc::CameraState {
+        voxstrata_doc::CameraState {
+            target: self.target.to_array().map(f64::from),
+            yaw: f64::from(self.yaw.to_degrees()),
+            pitch: f64::from(self.pitch.to_degrees()),
+            distance: f64::from(self.distance),
+        }
+    }
+
     /// Screen points per world unit at the target, for a view `height` points tall.
     pub fn points_per_unit(&self, height: f32) -> f32 {
         match self.camera().projection {

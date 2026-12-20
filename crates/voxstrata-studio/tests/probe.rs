@@ -106,6 +106,28 @@ fn the_probe_reads_the_stored_value_and_its_level() {
 }
 
 #[test]
+fn a_read_that_ends_after_the_pointer_left_leaves_the_probe_idle() {
+    let (_dir, source) = store();
+    let grid = source.grid();
+    let sources = vec![("glucose".to_owned(), source)];
+    let mut probe = Probe::new();
+    probe.at(hit(centre(&grid, [3, 5, 2])), Aim::Solid, &sources, 1);
+    assert!(probe.busy());
+    // the pointer leaves while the read runs: the probe still takes its end
+    probe.leave();
+    let start = Instant::now();
+    while probe.busy() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the read never ended"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        probe.leave();
+    }
+    assert!(!probe.loading());
+}
+
+#[test]
 fn a_voxel_without_a_value_reads_no_value() {
     let (_dir, source) = store();
     let grid = source.grid();

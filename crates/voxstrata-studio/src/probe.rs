@@ -118,12 +118,7 @@ impl Probe {
         sources: &[(String, Arc<dyn BrickSource>)],
         time: u32,
     ) -> Option<ProbeReading> {
-        for (key, values) in self.reads.take() {
-            if self.running == Some(key) {
-                self.running = None;
-            }
-            self.last = Some((key, values));
-        }
+        self.collect();
         let Some(hit) = hit else {
             self.wanted = None;
             return match aim {
@@ -168,6 +163,22 @@ impl Probe {
             level,
             position_um,
         })
+    }
+
+    /// The pointer is off the panels: nothing is wanted, and the read running ends unseen.
+    pub fn leave(&mut self) {
+        self.collect();
+        self.wanted = None;
+    }
+
+    /// Take the reads that ended.
+    fn collect(&mut self) {
+        for (key, values) in self.reads.take() {
+            if self.running == Some(key) {
+                self.running = None;
+            }
+            self.last = Some((key, values));
+        }
     }
 
     /// Whether reads are running (the window draws again when they end).
