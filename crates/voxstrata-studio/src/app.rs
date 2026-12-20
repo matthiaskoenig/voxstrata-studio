@@ -276,6 +276,11 @@ impl StudioApp {
         &self.s.dataset.field
     }
 
+    /// The number of messages (toasts) the window has shown so far.
+    pub fn messages_shown(&self) -> usize {
+        self.s.toasts.added()
+    }
+
     /// Forget the frame times so far (their number depends on how fast bricks arrived: pictures
     /// compared across runs start without them).
     pub fn clear_frame_times(&mut self) {

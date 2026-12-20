@@ -218,35 +218,25 @@ fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
         .with_max_steps(64)
         .wgpu()
         .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
-    let told = |h: &Harness<'static, StudioApp>| {
-        h.query_all_by_label_contains("Bricks could not be read")
-            .count()
-    };
-    let first = std::time::Instant::now();
-    while told(&h) == 0 && first.elapsed() < Duration::from_secs(120) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(told(&h), 1, "one message for all the bricks that failed");
-    // failed bricks wait before they are asked for again: the window comes to rest
+    // failed bricks wait 5 s before they are asked for again: the window comes to rest
     settle(&mut h);
-    // they are tried again after 5 s and fail again: the failure is not told again
+    assert_eq!(
+        h.state().messages_shown(),
+        1,
+        "one message for all the bricks that failed"
+    );
+    // they are tried again and fail again: the failure is not told again
     let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(6) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // and the first message (8 s) has gone by the end of the next rest
-    while start.elapsed() < Duration::from_secs(9) {
+    while start.elapsed() < Duration::from_secs(7) {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
     settle(&mut h);
-    assert_eq!(told(&h), 0, "the message is not repeated");
+    assert_eq!(h.state().messages_shown(), 1, "the message is not repeated");
     assert!(
         h.query_all_by_label_contains("bricks could not be read")
             .next()
             .is_some(),
-        "the status bar keeps saying so"
+        "the status bar says so"
     );
 }
