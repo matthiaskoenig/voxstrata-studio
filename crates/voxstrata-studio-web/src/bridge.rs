@@ -115,6 +115,11 @@ impl WorkerLink {
             Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
                 let data = event.data();
                 crate::errors::kept_from(&data);
+                // since when the render worker waits for the mesh worker
+                let since = field(&data, "meshWaiting");
+                if !since.is_undefined() {
+                    crate::mesh::port_waiting(since.as_f64());
+                }
                 if let Ok(bytes) = field(&data, "bytes").dyn_into::<Uint8Array>() {
                     match decode::<FromWorker>(&bytes.to_vec()) {
                         Ok(message) => {

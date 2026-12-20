@@ -203,7 +203,7 @@ fn stopped(why: &str) {
             running.worker.terminate();
             link.retired = Some(running);
         }
-        if link.book.waiting() {
+        if link.book.waiting() || link.book.port_waits() {
             spawn(link, false)
         } else {
             Vec::new()
@@ -332,6 +332,31 @@ fn ask(request: Vec<u8>) -> Answered {
     match sent {
         Ok(asked) => Box::pin(asked),
         Err(why) => Box::pin(std::future::ready(Err(why))),
+    }
+}
+
+/// The render worker has waited since `since` (ms; none: it waits for nothing) for the
+/// worker's answers over its port.
+pub fn port_waiting(since: Option<f64>) {
+    LINK.with(|l| {
+        if let Some(link) = l.borrow_mut().as_mut() {
+            link.book.port_waiting(since);
+        }
+    });
+}
+
+/// A message no longer waited for (its future was dropped) is forgotten: neither sent again to
+/// a worker started again nor taken for unanswered.
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let _ = LINK.try_with(|l| {
+            if let Ok(mut l) = l.try_borrow_mut()
+                && let Some(link) = l.as_mut()
+                && link.waiting.remove(&self.id).is_some()
+            {
+                link.book.answered(self.id);
+            }
+        });
     }
 }
 

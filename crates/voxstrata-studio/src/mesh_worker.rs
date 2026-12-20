@@ -142,6 +142,9 @@ pub struct Unanswered {
     deadline_ms: f64,
     /// When the worker last said it was alive (or was started), ms.
     life: f64,
+    /// Since when the render worker has waited for the worker's answers over its port, ms
+    /// (none: it waits for none).
+    port: Option<f64>,
 }
 
 impl Default for Unanswered {
@@ -159,6 +162,7 @@ impl Unanswered {
             next: 1,
             deadline_ms,
             life: f64::NEG_INFINITY,
+            port: None,
         }
     }
 
@@ -195,12 +199,12 @@ impl Unanswered {
         self.life = self.life.max(now);
     }
 
-    /// Whether a message waits past the deadline at `now`, counted from its sending or the
-    /// worker's last sign of life (the later): the worker is taken for stopped.
+    /// Whether a message waits past the deadline at `now` (the page's, or the render worker's
+    /// over its port), counted from its sending or the worker's last sign of life (the later):
+    /// the worker is taken for stopped.
     pub fn overdue(&self, now: f64) -> bool {
-        self.sent
-            .values()
-            .any(|s| now - s.at.max(self.life) > self.deadline_ms)
+        let late = |at: f64| now - at.max(self.life) > self.deadline_ms;
+        self.sent.values().any(|s| late(s.at)) || self.port.is_some_and(late)
     }
 
     /// Whether messages wait for an answer.
@@ -208,11 +212,25 @@ impl Unanswered {
         !self.sent.is_empty()
     }
 
+    /// The render worker has waited since `since` (ms; none: it waits for nothing) for the
+    /// worker's answers over its port, which the page does not see: a worker silent to it is
+    /// taken for stopped as one silent to the page.
+    pub fn port_waiting(&mut self, since: Option<f64>) {
+        self.port = since;
+    }
+
+    /// Whether the render worker waits for an answer over its port.
+    pub fn port_waits(&self) -> bool {
+        self.port.is_some()
+    }
+
     /// A worker is started at `now` (after one stopped, or for the first message after one
     /// stopped while it waited for nothing): what it is sent (the store's opening first where
     /// one was sent and it is not among the messages sent again), and the messages which fail.
     pub fn restart(&mut self, now: f64) -> Restart {
         self.life = now;
+        // the render worker's asks fail with its port, and are asked anew
+        self.port = None;
         let mut restart = Restart::default();
         let (again, failed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.sent)
             .into_iter()

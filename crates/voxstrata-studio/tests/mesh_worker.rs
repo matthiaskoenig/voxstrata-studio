@@ -250,6 +250,28 @@ fn a_worker_busy_but_alive_is_waited_for_and_a_silent_one_is_not() {
 }
 
 #[test]
+fn a_worker_silent_to_the_render_worker_is_started_again() {
+    use voxstrata_studio::mesh_worker::Unanswered;
+    // the page waits for nothing; the render worker has waited for a brick since 0
+    let mut book = Unanswered::new(1000.0);
+    book.port_waiting(Some(0.0));
+    assert!(book.port_waits());
+    assert!(!book.overdue(900.0));
+    // alive while it makes the brick
+    book.alive(800.0);
+    assert!(!book.overdue(1700.0), "alive at 800");
+    assert!(book.overdue(1900.0), "silent since 800");
+    // a worker started again: the render worker's asks failed, it asks anew
+    let restart = book.restart(1900.0);
+    assert!(restart.post.is_empty() && restart.failed.is_empty());
+    assert!(!book.port_waits() && !book.overdue(5000.0));
+    // the render worker waits for nothing again
+    book.port_waiting(Some(6000.0));
+    book.port_waiting(None);
+    assert!(!book.port_waits() && !book.overdue(9000.0));
+}
+
+#[test]
 fn a_worker_started_after_one_stopped_idle_is_given_the_store_first() {
     use voxstrata_studio::mesh_worker::{Restart, Unanswered};
     let open = encode(&ToMesh::Open {
