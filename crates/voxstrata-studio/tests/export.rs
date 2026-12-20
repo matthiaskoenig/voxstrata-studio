@@ -54,14 +54,15 @@ fn the_export_command_saves_the_picture_and_says_where() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
     let (dir, path) = store();
-    // the export goes into the working directory
-    std::env::set_current_dir(dir.path()).unwrap();
+    let export_dir = dir.path().to_owned();
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
         .wgpu()
         .build_eframe(move |cc| {
-            StudioApp::new(cc, Dataset::open(&path, Some("glucose")).unwrap()).unwrap()
+            StudioApp::new(cc, Dataset::open(&path, Some("glucose")).unwrap())
+                .unwrap()
+                .with_export_dir(export_dir)
         });
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Search commands")

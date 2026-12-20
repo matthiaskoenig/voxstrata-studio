@@ -1,6 +1,6 @@
 //! The window's exports: the document as shown, drawn by voxstrata-batch on the window's GPU
 //! on a thread of its own (a picture of the time shown, or a movie of every time), into the
-//! working directory.
+//! export directory ([`crate::StudioApp::with_export_dir`]), else the working directory.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ pub(super) type ExportBatch =
     Box<dyn FnOnce() -> Result<voxstrata_batch::Batch, voxstrata_batch::BatchError> + Send>;
 
 impl Studio {
-    /// Export the document as shown (`movie`: over every time) into the working directory, in
+    /// Export the document as shown (`movie`: over every time) into the export directory, in
     /// the background: voxstrata-batch draws it on the window's GPU with every brick read, at
     /// the size of the panels on screen.
     pub(super) fn export(&mut self, ctx: &egui::Context, movie: bool) {
@@ -54,7 +54,11 @@ impl Studio {
                 }
             })
             .collect();
-        let dir = std::env::current_dir().unwrap_or_default();
+        let dir = self
+            .export_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
         let (time, last) = (self.time, self.times.len().saturating_sub(1) as u32);
         let (sender, ctx) = (self.exports.0.clone(), ctx.clone());
         self.toasts.add(

@@ -92,6 +92,8 @@ struct Studio {
     opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
     /// Exports finished: the file written, or why none was.
     exports: (mpsc::Sender<Exported>, mpsc::Receiver<Exported>),
+    /// Where the exports go (none: the working directory).
+    export_dir: Option<std::path::PathBuf>,
     gpu: Gpu,
     /// Where the panels are drawn and their bricks read.
     stage: Stage,
@@ -220,6 +222,8 @@ struct Base {
     render_note: Option<String>,
     /// The window's context: what is made off the frame wakes it.
     ctx: egui::Context,
+    /// Where the exports go (none: the working directory).
+    export_dir: Option<std::path::PathBuf>,
 }
 
 impl Base {
@@ -242,6 +246,7 @@ impl Base {
             link: None,
             render_note: None,
             ctx: cc.egui_ctx.clone(),
+            export_dir: None,
         })
     }
 }
@@ -417,6 +422,15 @@ impl StudioApp {
         field: Option<&str>,
     ) -> Result<StudioApp, String> {
         StudioApp::new(cc, Dataset::open(path, field)?)
+    }
+
+    /// Save the exports into `dir` (else into the working directory).
+    pub fn with_export_dir(mut self, dir: std::path::PathBuf) -> StudioApp {
+        self.base.export_dir = Some(dir.clone());
+        if let Some(studio) = &mut self.studio {
+            studio.export_dir = Some(dir);
+        }
+        self
     }
 
     /// Save a picture of the window to `path` once every brick arrived, report the time that
@@ -1027,6 +1041,7 @@ impl Studio {
             opening: Vec::new(),
             opened: mpsc::channel(),
             exports: mpsc::channel(),
+            export_dir: base.export_dir.clone(),
             dataset,
             gpu,
             stage,
