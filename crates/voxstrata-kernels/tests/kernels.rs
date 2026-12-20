@@ -57,8 +57,7 @@ fn gpu_brick_stats_equal_the_cpu_ones() {
 /// The triangles of `mesh`, each as its three corners, in the mesh's order (the GPU emits them in
 /// the CPU's order: sorting would let corners a rounding apart swap neighbouring triangles).
 fn triangles(mesh: &TriMesh) -> Vec<[[f32; 3]; 3]> {
-    mesh
-        .indices
+    mesh.indices
         .as_chunks::<3>()
         .0
         .iter()
