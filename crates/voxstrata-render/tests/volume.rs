@@ -671,9 +671,54 @@ fn the_edge_of_missing_values_fades_in_without_steps() {
         &bleeds[..bleeds.len().min(8)]
     );
     assert!(
-        between * 3 >= rim,
+        between * 4 >= rim,
         "the rim steps from all to nothing: {between} of its {rim} pixels between"
     );
+}
+
+#[test]
+fn a_wall_one_voxel_thick_between_missing_values_draws_in_full() {
+    // A sheet of values one voxel thick (z = 3) with missing values above and below it (a voxel
+    // store's wall around a lumen), crossed square on by the rays at the steps Studio draws: it
+    // is drawn opaque everywhere, as where every voxel has a value; the fade at the edge of
+    // missing values dims no ray which crosses the wall.
+    let gpu = common::gpu();
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    let g = VolumeGrid::new([32, 32, 8], 1, 1.0, Vec3::ZERO);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
+    let texels: Vec<f32> = (0..BRICK.pow(3))
+        .map(|n| {
+            let k = (n / (BRICK * BRICK)) as i64 - 1;
+            if k == 3 { 1.0 } else { f32::NAN }
+        })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(&gpu, VOLUME, key, &texels);
+    for step in [0.1, 0.25, 0.5, 1.0] {
+        let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (64, 64)));
+        let dim: Vec<(u32, u32, u8)> = img
+            .enumerate_pixels()
+            .filter(|&(px, py, _)| (4..60).contains(&px) && (4..60).contains(&py))
+            .map(|(px, py, p)| (px, py, p.0[0].max(p.0[1]).max(p.0[2])))
+            .filter(|&(_, _, shade)| shade < 250)
+            .collect();
+        assert!(
+            dim.is_empty(),
+            "at steps of {step} voxel {} pixels of the wall dimmed: {:?}",
+            dim.len(),
+            &dim[..dim.len().min(8)]
+        );
+    }
 }
 
 fn plain(kind: LayerKind) -> Layer {

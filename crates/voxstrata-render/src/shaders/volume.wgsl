@@ -157,13 +157,13 @@ fn brick_exit(p: vec3<f32>, rd: vec3<f32>, level: u32) -> f32 {
 
 // The stored value at atlas texel `texel` (texel units), trilinear, and how much the field
 // covers there (y, 0 to 1): where a voxel it would mix has no value (NaN), the mix of those that
-// have one, weighed again, covering as much as their weight holds past half (none at half or
-// less, all at all of it). The edge of a field with missing values (a mesh's, a lumen's) lies
-// halfway between a voxel with a value and one without, not a voxel in from it. A ray is drawn
-// as much as the most it met is covered: one which only grazes the edge fades with how near it
-// comes, smooth over about a voxel inside the edge and never past it. (A NaN is not returned:
-// WGSL lets a compiler assume there is none.)
-fn sample_stored(texel: vec3<f32>, inv_atlas: vec3<f32>) -> vec2<f32> {
+// have one, weighed again, covering as much as their weight holds past half: none below half,
+// all at `full` and more. The edge of a field with missing values (a mesh's, a lumen's)
+// lies halfway between a voxel with a value and one without, not a voxel in from it. A ray is
+// drawn as much as the most it met is covered: one which only grazes the edge fades with how
+// near it comes, smooth inside the edge and never past it. (A NaN is not returned: WGSL lets a
+// compiler assume there is none.)
+fn sample_stored(texel: vec3<f32>, inv_atlas: vec3<f32>, full: f32) -> vec2<f32> {
     let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
     if !is_nan(stored) {
         return vec2<f32>(stored, 1.0);
@@ -184,10 +184,11 @@ fn sample_stored(texel: vec3<f32>, inv_atlas: vec3<f32>) -> vec2<f32> {
             weight = weight + wk;
         }
     }
-    if weight <= 0.5 {
+    if weight < 0.5 {
         return vec2<f32>(0.0, 0.0);
     }
-    return vec2<f32>(sum / weight, min(2.0 * weight - 1.0, 1.0));
+    let fade = clamp((weight - 0.5) / max(full - 0.5, 1e-6), 0.0, 1.0);
+    return vec2<f32>(sum / weight, select(fade, 1.0, weight >= full));
 }
 
 fn hash(p: vec2<f32>) -> f32 {
@@ -238,12 +239,19 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var t_peak = 0.0;
     // the most the ray met is covered by the field (less only along the edge of missing values)
     var ray_cover = 0.0;
+    // full cover where the voxels with a value hold all the weight but what a step may miss: a
+    // ray crossing a wall one voxel thick has a sample within half a step of its middle, where
+    // they hold at least 1 - step / 2 (a wall is not dimmed; steps of a voxel and more: no fade)
+    let full_cover = max(1.0 - 0.5 * u.shading.z, 0.5);
+    // once opaque the ray goes on up to a voxel, until it is fully covered (to know whether it
+    // only grazed the edge of missing values, or crossed it)
+    var t_reach = -1.0;
     var t_first = -1.0;
     let jitter = hash(in.position.xy);
     var t = max(t_in, 0.0);
     // brick by brick: the level is chosen where the ray enters a brick and kept inside it
     for (var b = 0u; b < 1024u; b = b + 1u) {
-        if t >= t_out || acc.a > 0.99 {
+        if t >= t_out || (acc.a > 0.99 && (ray_cover >= 1.0 || t >= t_reach)) {
             break;
         }
         let p = ro + rd * t;
@@ -308,11 +316,11 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         }
         let k = u.params.z * step / u.origin.w;
         loop {
-            if ts >= t_exit || acc.a > 0.99 {
+            if ts >= t_exit || (acc.a > 0.99 && (ray_cover >= 1.0 || ts >= t_reach)) {
                 break;
             }
             let texel = (ro + rd * ts) * inv_size + base;
-            let sampled = sample_stored(texel, inv_atlas);
+            let sampled = sample_stored(texel, inv_atlas, full_cover);
             let stored = sampled.x;
             let cover = sampled.y;
             ray_cover = max(ray_cover, cover);
@@ -333,6 +341,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                     acc = vec4<f32>(acc.rgb + (1.0 - acc.a) * alpha * color, acc.a + (1.0 - acc.a) * alpha);
                     if t_first < 0.0 && acc.a >= FIRST_OPACITY {
                         t_first = ts;
+                    }
+                    if t_reach < 0.0 && acc.a > 0.99 {
+                        t_reach = ts + size;
                     }
                 }
             }
