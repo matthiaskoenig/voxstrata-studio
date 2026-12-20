@@ -5,10 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use voxstrata_doc::present::{FlowData, FlowImages, FlowWant, Presenter};
+use voxstrata_doc::present::{FlowData, FlowImages, FlowWant, Presenter, read_flow};
 use voxstrata_io::result5::ResultStore;
-use voxstrata_pipeline::arrows::{FLOW_SEEDS, FLOW_STEPS, lines_from_slice, seeds};
-use voxstrata_pipeline::slice::read_slice;
 
 use crate::reads::Reads;
 
@@ -34,9 +32,7 @@ impl FlowHost {
         self.images.spawn(async move {
             let names: Vec<String> = store.images().iter().map(|i| i.name.clone()).collect();
             let mut opened = HashMap::new();
-            for name in names.iter().filter(|n| {
-                *n == "pressure" || n.starts_with("velocity_") || n.starts_with("flux.")
-            }) {
+            for name in names.iter().filter(|n| FlowImages::is_flow(n)) {
                 if let Ok(source) = store.field(name).await {
                     opened.insert(name.clone(), source);
                 }
@@ -72,7 +68,7 @@ impl FlowHost {
             let epoch = self.epoch;
             let images = images.clone();
             self.reads.spawn(async move {
-                let found = read(&images, &want).await;
+                let found = read_flow(&images, &want).await;
                 (epoch, want, found)
             });
         }
@@ -82,52 +78,5 @@ impl FlowHost {
     /// Whether reads are on their way.
     pub fn busy(&self) -> bool {
         self.images.in_flight() > 0 || self.reads.in_flight() > 0
-    }
-}
-
-/// Read `want` from `images`.
-async fn read(images: &FlowImages, want: &FlowWant) -> Result<FlowData, String> {
-    let field = |key: &str| {
-        std::iter::once(images.velocity.as_ref())
-            .flatten()
-            .chain(&images.fluxes)
-            .find(|f| f.key == key)
-            .ok_or_else(|| format!("the store has no {key}"))
-    };
-    match want {
-        FlowWant::Pressure(k) => {
-            let source = images
-                .pressure
-                .as_ref()
-                .ok_or("the store has no pressure")?;
-            let values = read_slice(source.as_ref(), k.time, k.level, k.axis, k.position_um())
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(FlowData::Pressure(Arc::new(values)))
-        }
-        FlowWant::Vectors(k) => {
-            let values = field(&k.image)?
-                .source
-                .read_slice(k.time, k.level, k.axis, k.position_um())
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(FlowData::Vectors(Arc::new(values)))
-        }
-        FlowWant::Lines { plane, in_plane } => {
-            let source = &field(&plane.image)?.source;
-            let grid = source.x.grid();
-            let from = seeds(&grid, plane.axis, plane.position_um() as f32, FLOW_SEEDS);
-            let lines = lines_from_slice(
-                source,
-                plane.time,
-                plane.level,
-                &from,
-                FLOW_STEPS,
-                in_plane.then_some(plane.axis),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-            Ok(FlowData::Lines(Arc::from(lines)))
-        }
     }
 }

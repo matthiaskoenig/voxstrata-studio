@@ -17,6 +17,7 @@ voxstrata-pipeline = { path = "crates/voxstrata-pipeline" }
 voxstrata-doc = { path = "crates/voxstrata-doc" }
 voxstrata-data = { path = "crates/voxstrata-data" }
 voxstrata-io = { path = "crates/voxstrata-io" }
+voxstrata-batch = { path = "crates/voxstrata-batch" }
 voxstrata-ui = { path = "crates/voxstrata-ui" }
 voxstrata-studio = { path = "crates/voxstrata-studio" }
 voxstrata-compute = { path = "crates/voxstrata-compute" }

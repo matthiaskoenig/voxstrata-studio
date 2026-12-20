@@ -415,35 +415,7 @@ impl Document {
     /// `property:S`); a name the store has not leaves its panel out, and without a panel left
     /// the first image is shown.
     pub fn resolve_vars(&mut self, images: &[ImageInfo]) {
-        let find = |name: &str, kinds: &[ImageKind]| {
-            images
-                .iter()
-                .find(|i| i.name == name && kinds.contains(&i.kind))
-                .map(|i| i.name.clone())
-        };
-        let timed = [
-            ImageKind::Field,
-            ImageKind::Observation,
-            ImageKind::CellState,
-        ];
-        let resolve = |var: &str| -> Option<String> {
-            if var.is_empty() {
-                return images.first().map(|i| i.name.clone());
-            }
-            if let Some(state) = var.strip_prefix("cells:") {
-                return find(&format!("cells.{state}"), &[ImageKind::CellState]);
-            }
-            if let Some(name) = var
-                .strip_prefix("flow:")
-                .or_else(|| var.strip_prefix("property:"))
-            {
-                return find(name, &[ImageKind::Property]);
-            }
-            find(var, &[ImageKind::Field, ImageKind::Observation])
-                .or_else(|| find(&format!("cells.{var}"), &[ImageKind::CellState]))
-                .or_else(|| find(var, &[ImageKind::Property]))
-                .or_else(|| find(var, &timed))
-        };
+        let resolve = |var: &str| resolve_var(var, images);
         let given = std::mem::take(&mut self.panels);
         let first = given
             .first()
@@ -466,4 +438,36 @@ impl Document {
             });
         }
     }
+}
+
+/// The image a panel's variable `var` names among `images` (as [`Document::resolve_vars`] reads
+/// it): none where the store has no such image; the first image for no name.
+pub fn resolve_var(var: &str, images: &[ImageInfo]) -> Option<String> {
+    let find = |name: &str, kinds: &[ImageKind]| {
+        images
+            .iter()
+            .find(|i| i.name == name && kinds.contains(&i.kind))
+            .map(|i| i.name.clone())
+    };
+    let timed = [
+        ImageKind::Field,
+        ImageKind::Observation,
+        ImageKind::CellState,
+    ];
+    if var.is_empty() {
+        return images.first().map(|i| i.name.clone());
+    }
+    if let Some(state) = var.strip_prefix("cells:") {
+        return find(&format!("cells.{state}"), &[ImageKind::CellState]);
+    }
+    if let Some(name) = var
+        .strip_prefix("flow:")
+        .or_else(|| var.strip_prefix("property:"))
+    {
+        return find(name, &[ImageKind::Property]);
+    }
+    find(var, &[ImageKind::Field, ImageKind::Observation])
+        .or_else(|| find(&format!("cells.{var}"), &[ImageKind::CellState]))
+        .or_else(|| find(var, &[ImageKind::Property]))
+        .or_else(|| find(var, &timed))
 }

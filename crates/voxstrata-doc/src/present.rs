@@ -24,7 +24,7 @@ use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
 pub use crate::flow::{
     ARROWS_IN_2D, FlowData, FlowImages, FlowLegend, FlowWant, NO_PRESSURE, NO_VELOCITY, PlaneKey,
-    SPEED_FROM, STILL, SpeedLegend, VectorField,
+    SPEED_FROM, STILL, SpeedLegend, VectorField, read_flow,
 };
 use crate::flow::{Flow, Plane};
 
@@ -85,6 +85,13 @@ impl Default for VolumeLook {
             step: 0.5,
         }
     }
+}
+
+/// The views' density of a volume of `grid`: about the same look at any size, an optical depth
+/// of a few across the grid.
+pub fn volume_density(grid: &VolumeGrid) -> f32 {
+    let edge = grid.dims.into_iter().max().unwrap_or(1) as f32;
+    (8.0 / edge).clamp(0.002, 0.2)
 }
 
 /// What the views draw besides the data: their background, the bounds' colour (none: not drawn)

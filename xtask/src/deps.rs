@@ -31,6 +31,8 @@ pub const ALLOWED: &[(&str, &[&str])] = &[
             "voxstrata-doc",
             "voxstrata-compute",
             "voxstrata-ui",
+            // its exports call the headless library (design, "Deployment modes")
+            "voxstrata-batch",
         ],
     ),
     // the headless binary: never the window's crates (voxstrata-ui, voxstrata-studio)

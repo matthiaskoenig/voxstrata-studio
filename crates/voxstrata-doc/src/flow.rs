@@ -95,6 +95,11 @@ pub struct FlowImages {
 }
 
 impl FlowImages {
+    /// Whether the image `name` is a flow image (to open for [`FlowImages::of`]).
+    pub fn is_flow(name: &str) -> bool {
+        name == "pressure" || name.starts_with("velocity_") || name.starts_with("flux.")
+    }
+
     /// The flow images among `names`, opened by `open`: `pressure`, `velocity_x/y/z` and the
     /// fluxes `flux.<id>.x/y/z`, each vector of three components in the same units.
     pub fn of(names: &[String], open: impl Fn(&str) -> Option<Arc<dyn BrickSource>>) -> FlowImages {
@@ -533,5 +538,54 @@ fn step_digits(step: f64) -> usize {
         2
     } else {
         1
+    }
+}
+
+/// Read `want` from `images`: what a host hands the presenter for it ([`FlowData`]).
+pub async fn read_flow(images: &FlowImages, want: &FlowWant) -> Result<FlowData, String> {
+    use voxstrata_pipeline::arrows::{FLOW_SEEDS, FLOW_STEPS, lines_from_slice, seeds};
+    use voxstrata_pipeline::slice::read_slice;
+    let field = |key: &str| {
+        std::iter::once(images.velocity.as_ref())
+            .flatten()
+            .chain(&images.fluxes)
+            .find(|f| f.key == key)
+            .ok_or_else(|| format!("the store has no {key}"))
+    };
+    match want {
+        FlowWant::Pressure(k) => {
+            let source = images
+                .pressure
+                .as_ref()
+                .ok_or("the store has no pressure")?;
+            let values = read_slice(source.as_ref(), k.time, k.level, k.axis, k.position_um())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(FlowData::Pressure(Arc::new(values)))
+        }
+        FlowWant::Vectors(k) => {
+            let values = field(&k.image)?
+                .source
+                .read_slice(k.time, k.level, k.axis, k.position_um())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(FlowData::Vectors(Arc::new(values)))
+        }
+        FlowWant::Lines { plane, in_plane } => {
+            let source = &field(&plane.image)?.source;
+            let grid = source.x.grid();
+            let from = seeds(&grid, plane.axis, plane.position_um() as f32, FLOW_SEEDS);
+            let lines = lines_from_slice(
+                source,
+                plane.time,
+                plane.level,
+                &from,
+                FLOW_STEPS,
+                in_plane.then_some(plane.axis),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(FlowData::Lines(Arc::from(lines)))
+        }
     }
 }

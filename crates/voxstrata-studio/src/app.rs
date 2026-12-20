@@ -60,6 +60,9 @@ enum Pane {
 /// A field opened for the window, or why it could not be.
 type Opened = Result<Dataset, String>;
 
+/// An export finished: the file written, or why none was.
+type Exported = Result<String, String>;
+
 /// Where the timeline's controls were last drawn (points, and the page's CSS pixels per point).
 #[derive(Clone, Copy, Debug)]
 struct Marks {
@@ -85,6 +88,8 @@ struct Studio {
     opening: Vec<String>,
     /// Fields opened for the window (switching field).
     opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
+    /// Exports finished: the file written, or why none was.
+    exports: (mpsc::Sender<Exported>, mpsc::Receiver<Exported>),
     gpu: Gpu,
     /// Where the panels are drawn and their bricks read.
     stage: Stage,
@@ -730,6 +735,17 @@ impl StudioApp {
         self.st_mut().stage.capture(index as u64)
     }
 
+    /// The document's picture at `size` pixels as it is shown now (its time, look and data), drawn
+    /// by voxstrata-batch with every brick read: what Export picture writes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn export_picture(
+        &mut self,
+        size: [u32; 2],
+    ) -> Result<image::RgbaImage, voxstrata_batch::BatchError> {
+        let mut batch = self.st().export_batch()?;
+        pollster::block_on(batch.frame(size, None))
+    }
+
     /// What a pick at the middle of panel `index` finds, waiting for it (a few seconds at most).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pick_center(&mut self, index: usize) -> Option<voxstrata_render::Hit> {
@@ -838,6 +854,7 @@ impl Studio {
             wanted: Vec::new(),
             opening: Vec::new(),
             opened: mpsc::channel(),
+            exports: mpsc::channel(),
             dataset,
             gpu,
             stage,
@@ -974,6 +991,112 @@ fn format_length(um: f32) -> String {
 impl Studio {
     /// Show the dataset: its field in the first panel, the store's grid and times.
     /// Whether the store has totals over time.
+    /// Export the document as shown (`movie`: over every time) into the working directory, in
+    /// the background: voxstrata-batch draws it on the window's GPU with every brick read, at
+    /// the size of the panels on screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export(&mut self, ctx: &egui::Context, movie: bool) {
+        let ppp = ctx.pixels_per_point();
+        let area = self
+            .views
+            .iter()
+            .take(self.doc.panels.len())
+            .map(|v| v.rect)
+            .filter(|r| r.is_positive())
+            .reduce(|a, b| a.union(b));
+        let size = area.map_or([1280, 720], |r| {
+            [r.width(), r.height()].map(|v| ((v * ppp).round() as u32).max(16))
+        });
+        let mut batch = match self.export_batch() {
+            Ok(batch) => batch,
+            Err(e) => {
+                self.toasts.add(
+                    ctx,
+                    ToastKind::Error,
+                    format!("The export failed: {e}."),
+                    8.0,
+                );
+                return;
+            }
+        };
+        let name: String = self
+            .dataset
+            .name
+            .trim_end_matches(".zarr")
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let dir = std::env::current_dir().unwrap_or_default();
+        let (time, last) = (self.time, self.times.len().saturating_sub(1) as u32);
+        let (sender, ctx) = (self.exports.0.clone(), ctx.clone());
+        self.toasts.add(
+            &ctx,
+            ToastKind::Info,
+            if movie {
+                "Exporting the movie\u{2026}"
+            } else {
+                "Exporting the picture\u{2026}"
+            },
+            3.0,
+        );
+        std::thread::spawn(move || {
+            let result = if movie {
+                let path = dir.join(format!("{name}.mp4"));
+                pollster::block_on(voxstrata_batch::movie_of(
+                    &mut batch,
+                    size,
+                    0..=last,
+                    10,
+                    &path,
+                    &mut |_, _| {},
+                ))
+                .map(|made| match made {
+                    voxstrata_batch::MovieOutput::Mp4(p)
+                    | voxstrata_batch::MovieOutput::Frames(p) => p.display().to_string(),
+                })
+                .map_err(|e| e.to_string())
+            } else {
+                let path = dir.join(format!("{name}-t{time}.png"));
+                pollster::block_on(batch.frame(size, None))
+                    .map_err(|e| e.to_string())
+                    .and_then(|picture| picture.save(&path).map_err(|e| e.to_string()))
+                    .map(|()| path.display().to_string())
+            };
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    /// The document as shown, on its sources, for voxstrata-batch (Studio's exports).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_batch(&self) -> Result<voxstrata_batch::Batch, voxstrata_batch::BatchError> {
+        let mut doc = self.doc.clone();
+        doc.shared.time = self.times.get(self.time).copied();
+        let mut sources: Vec<(String, Arc<dyn BrickSource>)> = Vec::new();
+        for panel in &doc.panels {
+            if sources.iter().any(|(n, _)| *n == panel.variable) {
+                continue;
+            }
+            if let Some(source) = self.presenter.source(&panel.variable) {
+                sources.push((panel.variable.clone(), source.clone()));
+            }
+        }
+        let mut batch = voxstrata_batch::Batch::with_sources(
+            &self.gpu,
+            &doc,
+            self.dataset.store.clone(),
+            sources,
+        )?;
+        batch.set_look(self.presenter.look);
+        Ok(batch)
+    }
+
     fn spec_of(&self, name: &str) -> Option<crate::bridge::SourceSpec> {
         self.specs.get(name).cloned().flatten()
     }
@@ -1027,9 +1150,7 @@ impl Studio {
             }
         }
         let mut look = self.presenter.look;
-        // about the same look at any size: an optical depth of a few across the grid
-        let edge = self.grid.dims.into_iter().max().unwrap_or(1) as f32;
-        look.volume.density = (8.0 / edge).clamp(0.002, 0.2);
+        look.volume.density = voxstrata_doc::present::volume_density(&self.grid);
         self.presenter = Presenter::new(&self.doc, Sources::new());
         self.presenter.look = look;
         self.presenter.set_atlas_slots(self.stage.atlas_slots());
@@ -1389,6 +1510,19 @@ impl Studio {
     /// Upload the bricks that arrived; report the ones that failed once each.
     fn receive(&mut self, ctx: &egui::Context) {
         self.open_vars();
+        while let Ok(exported) = self.exports.1.try_recv() {
+            match exported {
+                Ok(path) => self
+                    .toasts
+                    .add(ctx, ToastKind::Success, format!("Saved {path}."), 6.0),
+                Err(why) => self.toasts.add(
+                    ctx,
+                    ToastKind::Error,
+                    format!("The export failed: {why}."),
+                    8.0,
+                ),
+            }
+        }
         while let Ok(opened) = self.opened.1.try_recv() {
             match opened {
                 Ok(dataset) => {
@@ -1570,6 +1704,15 @@ impl Studio {
             Command::new("panel.left", "Window", "Show or hide the data panel").shortcut("Ctrl B"),
             Command::new("panel.right", "Window", "Show or hide the inspector").shortcut("Ctrl I"),
         ];
+        #[cfg(not(target_arch = "wasm32"))]
+        out.extend([
+            Command::new("file.export_picture", "File", "Export picture (PNG)"),
+            Command::new(
+                "file.export_movie",
+                "File",
+                "Export movie of every time (MP4)",
+            ),
+        ]);
         for map in Colormap::ALL {
             out.push(Command::new(
                 &format!("colormap.{}", map.label()),
@@ -1627,6 +1770,10 @@ impl Studio {
             "data.totals" => self.totals.retry(),
             "data.refresh" => self.refresh.ask(),
             "data.about" => self.about_open = !self.about_open,
+            #[cfg(not(target_arch = "wasm32"))]
+            "file.export_picture" => self.export(ctx, false),
+            #[cfg(not(target_arch = "wasm32"))]
+            "file.export_movie" => self.export(ctx, true),
             "mode.cutaway" => self.set_mode(Mode3d::Cutaway),
             "mode.composite" => {
                 self.presenter.look.volume.mode = VolumeMode::Composite;

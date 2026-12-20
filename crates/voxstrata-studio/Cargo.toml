@@ -29,6 +29,7 @@ postcard.workspace = true
 web-time.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+voxstrata-batch.workspace = true
 image.workspace = true
 pollster.workspace = true
 

@@ -15,6 +15,6 @@ mod schema;
 pub use document::{
     Axis, CameraState, Colormap, DEFAULT_BUDGET_MIB, Document, Iso, MAX_PINS, Mode3d, Note, Panel,
     PanelSettings, RangeMode, Shared, Side, SliceState, Source, Theme, VectorOverlay, VesselColour,
-    VesselStyle, View2d, ViewFormat, ViewKind,
+    VesselStyle, View2d, ViewFormat, ViewKind, resolve_var,
 };
 pub use schema::schema;
