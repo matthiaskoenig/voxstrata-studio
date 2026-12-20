@@ -1680,10 +1680,21 @@ impl Studio {
             .map_or(Mode3d::Cutaway, |p| p.settings.mode)
     }
 
-    /// Give each panel whose 3D mode it cannot draw (a document given in the volume mode on a
-    /// mesh) the cutaway, which every store has: its controls show what it draws.
+    /// Give each panel whose 3D mode its store cannot draw (a document given in the volume mode
+    /// on a mesh, or in the iso or volume mode on a flat store) the cutaway, which every store
+    /// has: its controls show what it draws. Only what is known for certain says so: a voxel
+    /// panel whose variable is not open yet (opening, failed or just chosen) keeps its mode.
     fn modes_allowed(&mut self) {
+        let mesh = self.presenter.mesh_box().is_some();
         for i in 0..self.doc.panels.len() {
+            if !mesh
+                && self
+                    .presenter
+                    .source(&self.doc.panels[i].variable)
+                    .is_none()
+            {
+                continue;
+            }
             let setting = match self.doc.panels[i].settings.mode {
                 Mode3d::Cutaway => continue,
                 Mode3d::Iso => voxstrata_doc::present::Setting::Iso,

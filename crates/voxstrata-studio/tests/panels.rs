@@ -392,3 +392,53 @@ fn the_search_field_drops_its_shortcut_where_both_do_not_fit() {
         );
     }
 }
+
+#[test]
+fn a_voxel_document_keeps_its_3d_mode_while_its_variables_open() {
+    use voxstrata_doc::{Mode3d, ViewKind};
+    let (_dir, path) = store(3);
+    for mode in [Mode3d::Iso, Mode3d::Volume] {
+        let mut h = harness_of(&path, [1280.0, 800.0]);
+        settle(&mut h);
+        // a document of three panels in 3D, in `mode`: the two variables not shown yet open
+        h.state_mut()
+            .show_variables(&["glucose", "oxygen", "lactate"]);
+        for panel in &mut h.state_mut().document_mut().panels {
+            panel.settings.view = ViewKind::ThreeD;
+            panel.settings.mode = mode;
+        }
+        let modes = |h: &Harness<'static, StudioApp>| -> Vec<Mode3d> {
+            h.state()
+                .document()
+                .panels
+                .iter()
+                .map(|p| p.settings.mode)
+                .collect()
+        };
+        h.step();
+        assert_eq!(modes(&h), [mode; 3], "while they open");
+        settle(&mut h);
+        assert_eq!(modes(&h), [mode; 3], "once they opened");
+    }
+}
+
+#[test]
+fn a_flat_voxel_store_in_the_iso_mode_opens_in_the_cutaway() {
+    use voxstrata_doc::{Mode3d, ViewKind};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flat.zarr");
+    Result5Builder::new([40, 24, 1], 5.0, &[0.0])
+        .field("glucose", "mM", |_, _, y, x| (x + y) as f32)
+        .write(&path);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    for panel in &mut h.state_mut().document_mut().panels {
+        panel.settings.view = ViewKind::ThreeD;
+        panel.settings.mode = Mode3d::Iso;
+    }
+    settle(&mut h);
+    assert_eq!(
+        h.state().document().panels[0].settings.mode,
+        Mode3d::Cutaway
+    );
+}
