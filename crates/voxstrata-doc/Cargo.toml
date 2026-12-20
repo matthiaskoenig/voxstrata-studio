@@ -21,5 +21,10 @@ voxstrata-io = { workspace = true, features = ["testing"] }
 pollster.workspace = true
 tempfile.workspace = true
 
+[features]
+# The pieces of meshes its presenter asks for and takes as serde values (made in a mesh
+# worker).
+serde = ["serde/rc", "voxstrata-pipeline/serde", "voxstrata-render/serde", "voxstrata-data/serde"]
+
 [lints]
 workspace = true

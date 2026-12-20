@@ -1,0 +1,144 @@
+//! A mesh store held by a mesh worker (the browser's, here a thread of the test's): the window
+//! shows it from what the worker tells of it, with no work on the mesh on its own thread, and
+//! the worker makes its pieces again on a new device once its device is lost.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use common::settle;
+use egui_kittest::Harness;
+use voxstrata_doc::present::{GeometryKey, MeshJob, MeshWant};
+use voxstrata_io::result4::Result4Store;
+use voxstrata_io::testing::Result4Builder;
+use voxstrata_io::zarr3::FsStore;
+use voxstrata_render::{Axis, Gpu};
+use voxstrata_studio::bridge::{decode, encode};
+use voxstrata_studio::mesh_worker::{Answered, FromMesh, MeshServer, NewGpu, RemoteMesh, ToMesh};
+use voxstrata_studio::{Dataset, StudioApp};
+
+/// A store of 4^3 cubes of 10 um: a field `ramp` along x.
+fn store(dir: &Path) -> PathBuf {
+    let path = dir.join("cubes.zarr");
+    Result4Builder::cubes([4, 4, 4], 10.0, &[0.0, 60.0])
+        .field("ramp", |t, p| p[0] / 40.0 + f64::from(t))
+        .write(&path);
+    path
+}
+
+fn open(path: &Path) -> Arc<Result4Store> {
+    Arc::new(pollster::block_on(Result4Store::open(Arc::new(FsStore::new(path)))).unwrap())
+}
+
+/// A message to the worker and where its answer goes.
+type Call = (Vec<u8>, Sender<Result<Vec<u8>, String>>);
+
+/// The worker's inbox.
+static WORKER: OnceLock<Mutex<Sender<Call>>> = OnceLock::new();
+
+/// The window's link to the worker.
+fn ask(request: Vec<u8>) -> Answered {
+    let (reply, answer) = channel();
+    if let Some(worker) = WORKER.get() {
+        let _ = worker.lock().unwrap().send((request, reply));
+    }
+    Box::pin(async move { answer.recv().map_err(|_| "no mesh worker".to_owned())? })
+}
+
+/// A worker on a thread of its own holding the store at `path` once the window opens it.
+fn start_worker(path: PathBuf) {
+    let (inbox, calls) = channel::<Call>();
+    assert!(WORKER.set(Mutex::new(inbox)).is_ok(), "one worker");
+    std::thread::spawn(move || {
+        let mut server: Option<MeshServer> = None;
+        for (bytes, reply) in calls {
+            let answer = match decode::<ToMesh>(&bytes).unwrap() {
+                ToMesh::Open { .. } => {
+                    let held = pollster::block_on(MeshServer::new(open(&path), None));
+                    let state = held.state();
+                    server = Some(held);
+                    FromMesh::Opened(Ok(state))
+                }
+                request => pollster::block_on(server.as_ref().unwrap().answer(request)),
+            };
+            let _ = reply.send(Ok(encode(&answer)));
+        }
+    });
+}
+
+#[test]
+fn a_mesh_held_by_its_worker_is_drawn_with_no_work_on_the_window_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    start_worker(store(dir.path()));
+    let work = voxstrata_pipeline::mesh::mesh_work_here();
+    let decoded = voxstrata_io::zarr3::chunks_decoded_here();
+    let remote = pollster::block_on(RemoteMesh::open("cubes.zarr", None, ask)).unwrap();
+    let dataset =
+        Dataset::of_remote_mesh("cubes".to_owned(), Arc::new(remote), Some("ramp")).unwrap();
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"));
+    settle(&mut h);
+    // the cut at mid height, coloured by the ramp: many colours across the panel
+    let picture = h.state_mut().capture_panel(0).expect("the panel");
+    let corner = *picture.get_pixel(0, 0);
+    let drawn = picture.pixels().filter(|p| **p != corner).count();
+    assert!(
+        drawn > (picture.width() * picture.height() / 8) as usize,
+        "the mesh is drawn: {drawn} pixels"
+    );
+    let colours: std::collections::HashSet<_> = picture.pixels().map(|p| p.0).collect();
+    assert!(colours.len() > 20, "the ramp's colours: {}", colours.len());
+    assert_eq!(
+        voxstrata_pipeline::mesh::mesh_work_here(),
+        work,
+        "no work on the mesh on the window's thread"
+    );
+    assert_eq!(
+        voxstrata_io::zarr3::chunks_decoded_here(),
+        decoded,
+        "nothing decoded on the window's thread"
+    );
+    // what the window knows of the store is the worker's
+    let mesh = h.state().remote_mesh().expect("the worker's store");
+    use voxstrata_data::mesh::MeshSource;
+    assert_eq!(mesh.summary().cells, 4 * 4 * 4 * 6);
+    assert_eq!(mesh.times(), vec![0.0, 60.0]);
+    assert_eq!(mesh.extent("fields/ramp", Some(1)), Some([1.0, 2.0]));
+}
+
+/// A device of this machine's.
+fn new_gpu() -> NewGpu {
+    Box::pin(async { Gpu::headless().await.ok() })
+}
+
+#[test]
+fn the_worker_makes_its_pieces_again_on_a_new_device_once_its_device_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&store(dir.path()));
+    let server = pollster::block_on(MeshServer::new(store, Some(new_gpu)));
+    let jobs = [
+        MeshJob::new(MeshWant::Geometry(GeometryKey::Surface)),
+        MeshJob::new(MeshWant::Geometry(GeometryKey::Cut {
+            axis: Axis::Z,
+            at: 15f32.to_bits(),
+            keeps_plane: false,
+        })),
+    ];
+    let before: Vec<_> = jobs
+        .iter()
+        .map(|j| pollster::block_on(server.make(j)).expect("made on the device"))
+        .collect();
+    assert!(matches!(
+        pollster::block_on(server.answer(ToMesh::LoseDevice)),
+        FromMesh::Done
+    ));
+    for (job, made) in jobs.iter().zip(&before) {
+        let again = pollster::block_on(server.make(job)).expect("made on a new device");
+        assert_eq!(&again, made, "{:?}", job.want);
+    }
+}

@@ -13,6 +13,11 @@ glam.workspace = true
 robust.workspace = true
 thiserror.workspace = true
 web-time.workspace = true
+serde = { workspace = true, optional = true }
+
+[features]
+# The meshes' summaries and variables as serde values (sent to a mesh worker).
+serde = ["dep:serde", "voxstrata-render/serde"]
 
 [lints]
 workspace = true

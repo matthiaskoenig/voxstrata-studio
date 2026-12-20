@@ -37,7 +37,12 @@ fn run(command: &mut Command) -> bool {
 }
 
 /// The page and the workers' scripts, beside the wasm.
-const PAGE_FILES: [&str; 3] = ["index.html", "render-worker.js", "decode-worker.js"];
+const PAGE_FILES: [&str; 4] = [
+    "index.html",
+    "render-worker.js",
+    "decode-worker.js",
+    "mesh-worker.js",
+];
 
 /// The features the wasm uses (Rust's defaults for wasm32 and SIMD): what wasm-opt may keep.
 const WASM_FEATURES: [&str; 7] = [

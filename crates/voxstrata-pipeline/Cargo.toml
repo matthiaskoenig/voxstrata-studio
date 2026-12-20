@@ -17,5 +17,9 @@ glam.workspace = true
 [dev-dependencies]
 pollster.workspace = true
 
+[features]
+# Its pieces of meshes as serde values (sent from a mesh worker).
+serde = ["serde/rc", "voxstrata-render/serde", "voxstrata-data/serde"]
+
 [lints]
 workspace = true

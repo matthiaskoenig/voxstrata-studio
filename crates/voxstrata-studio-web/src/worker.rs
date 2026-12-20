@@ -133,7 +133,8 @@ fn console_error_panic_hook() {
     }));
 }
 
-async fn device() -> Result<(wgpu::Instance, wgpu::Adapter, Gpu), String> {
+/// A WebGPU device of this worker's (and its instance and adapter).
+pub(crate) async fn device() -> Result<(wgpu::Instance, wgpu::Adapter, Gpu), String> {
     let has_gpu = Reflect::has(&scope().navigator(), &"gpu".into()).unwrap_or(false);
     if !has_gpu {
         return Err("no WebGPU in workers".to_owned());

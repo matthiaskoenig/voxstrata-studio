@@ -9,10 +9,13 @@
 //! The panels are drawn in a render worker ([`worker`]) into canvases under egui's, and the
 //! bricks are decoded in a pool of decode workers ([`pool`]); where the browser cannot draw in a
 //! worker (no WebGPU or no OffscreenCanvas there), or with `?render=main`, the page draws them
-//! itself, still decoding in the pool, and the status bar says so.
+//! itself, still decoding in the pool, and the status bar says so. A mesh store is held by a
+//! mesh worker ([`mesh`]), which reads it and makes its pieces.
 
 #[cfg(target_arch = "wasm32")]
 pub mod bridge;
+#[cfg(target_arch = "wasm32")]
+pub mod mesh;
 #[cfg(target_arch = "wasm32")]
 pub mod pool;
 #[cfg(target_arch = "wasm32")]
@@ -72,6 +75,22 @@ mod web {
         pub fn lose_device(&self) {
             if let Some(mut app) = self.runner.app_mut::<StudioApp>() {
                 app.lose_worker_device();
+            }
+        }
+
+        /// Lose the mesh worker's device (for the page's tests): it makes the next pieces on a
+        /// new one.
+        pub fn lose_mesh_device(&self) {
+            let remote = self
+                .runner
+                .app_mut::<StudioApp>()
+                .and_then(|app| app.remote_mesh());
+            if let Some(remote) = remote {
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Err(why) = remote.lose_device().await {
+                        web_sys::console::warn_1(&why.into());
+                    }
+                });
             }
         }
     }
@@ -164,6 +183,9 @@ mod web {
                 .replace_state_with_url(&JsValue::NULL, "", Some(&path))?;
         }
         let time: usize = params.get("time").and_then(|t| t.parse().ok()).unwrap_or(0);
+        // a mesh store is read in the mesh worker, its pieces made there
+        let base = base_url(&window);
+        crate::mesh::start(&module, &format!("{base}/mesh-worker.js"));
         let opened = match opening(&params, token.clone()).await {
             Ok(d) => d,
             Err(e) => {
@@ -177,7 +199,6 @@ mod web {
             .ok_or("no canvas")?
             .dyn_into::<web_sys::HtmlCanvasElement>()?;
         // the panels drawn in a render worker, or here where it cannot draw
-        let base = base_url(&window);
         let size = pool::pool_size(threads(&window));
         let on_main = params.get("render").as_deref() == Some("main");
         let link = if on_main || !has_offscreen_canvas() {

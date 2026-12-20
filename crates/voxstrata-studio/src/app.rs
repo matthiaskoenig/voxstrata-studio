@@ -742,6 +742,11 @@ impl StudioApp {
         self.st_mut().stage.lose_worker_device();
     }
 
+    /// The mesh store the mesh worker holds (in the browser), whose device a test can lose.
+    pub fn remote_mesh(&self) -> Option<Arc<crate::mesh_worker::RemoteMesh>> {
+        self.studio.as_ref()?.dataset.remote_mesh.clone()
+    }
+
     /// The number of messages (toasts) the window has shown so far.
     pub fn messages_shown(&self) -> usize {
         self.st().toasts.added()
@@ -871,6 +876,8 @@ impl StudioApp {
             "playing": s.playback.playing,
             "uploads": s.uploads_total,
             "atlas": [s.stage.atlas_used(), s.stage.atlas_slots()],
+            "surfaces": s.stage.fem_bytes(),
+            "mesh_worker": s.dataset.remote_mesh.is_some(),
             "failed": s.stage.failed().len(),
             "probe": probe,
             "pins": pins,
@@ -2122,7 +2129,7 @@ impl Studio {
             }
             let g = &self.grid;
             let what = match self.presenter.mesh_source() {
-                Some(mesh) => crate::mesh::describe(&mesh.mesh()),
+                Some(mesh) => crate::mesh::describe(&mesh.summary()),
                 None => format!(
                     "{} \u{00d7} {} \u{00d7} {} \u{00b7} {} levels \u{00b7} {} \u{00b5}m",
                     g.dims[0],

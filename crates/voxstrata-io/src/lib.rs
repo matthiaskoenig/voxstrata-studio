@@ -46,25 +46,50 @@ pub enum Opened {
     Mesh(Arc<result4::Result4Store>),
 }
 
-/// Open `store` by its root attributes: a `result/5` store (`voxstrata` with a `contract`) or a
-/// `result/4` store (a `version`). Any other store is refused, saying what it is and what is
-/// read; a geometry store is not read yet.
-pub async fn open_any(store: Arc<dyn zarr3::Store>) -> Result<Opened, IoError> {
-    let root = zarr3::metadata(store.as_ref(), "").await?;
+/// What a store is by its root attributes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contract {
+    /// A store of the voxel engine (`result/5`).
+    Voxels,
+    /// A store of the finite element engine (`result/4`).
+    Mesh,
+}
+
+/// What the store whose root group is `root` (its `zarr.json`) is: a `result/5` store
+/// (`voxstrata` with a `contract`) or a `result/4` store (a `version`). Any other store is
+/// refused, saying what it is and what is read; a geometry store is not read yet.
+pub fn contract_of(root: &serde_json::Value) -> Result<Contract, IoError> {
     let attributes = &root["attributes"];
     match attributes.get("voxstrata") {
-        Some(v) if v.get("contract").is_some() => Ok(Opened::Voxels(Arc::new(
-            result5::ResultStore::open_root(store, &root).await?,
-        ))),
+        Some(v) if v.get("contract").is_some() => Ok(Contract::Voxels),
         Some(v) if v["format"].as_str() == Some(GEOMETRY_VERSION) => Err(refused(format!(
             "the store is of {GEOMETRY_VERSION}, whose stores are not read yet"
         ))),
         Some(_) => Err(refused("the store names no contract")),
         None if attributes.get("version").is_some() || attributes.get("slidesim").is_some() => {
-            Ok(Opened::Mesh(Arc::new(
-                result4::Result4Store::open_root(store, &root).await?,
-            )))
+            Ok(Contract::Mesh)
         }
         None => Err(refused("the store names no contract")),
     }
+}
+
+/// Open `store` by its root attributes ([`contract_of`]).
+pub async fn open_any(store: Arc<dyn zarr3::Store>) -> Result<Opened, IoError> {
+    let root = zarr3::metadata(store.as_ref(), "").await?;
+    open_with_root(store, &root).await
+}
+
+/// Open `store`, whose root group `root` was read, by what it says it is ([`contract_of`]).
+pub async fn open_with_root(
+    store: Arc<dyn zarr3::Store>,
+    root: &serde_json::Value,
+) -> Result<Opened, IoError> {
+    Ok(match contract_of(root)? {
+        Contract::Voxels => Opened::Voxels(Arc::new(
+            result5::ResultStore::open_root(store, root).await?,
+        )),
+        Contract::Mesh => Opened::Mesh(Arc::new(
+            result4::Result4Store::open_root(store, root).await?,
+        )),
+    })
 }

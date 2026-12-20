@@ -4294,6 +4294,7 @@ dependencies = [
  "contracts",
  "glam",
  "robust",
+ "serde",
  "thiserror 2.0.21",
  "voxstrata-render",
  "web-time",

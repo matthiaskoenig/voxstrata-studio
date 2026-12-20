@@ -541,7 +541,7 @@ fn a_piece_whose_making_panics_is_said_and_the_panel_settles() {
             woken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         })
     };
-    let mut jobs = voxstrata_studio::mesh::MeshJobs::new(source, &gpu, wake);
+    let mut jobs = voxstrata_studio::mesh::MeshJobs::new(source, None, &gpu, wake);
     let port = ViewPort {
         panel: 0,
         size: [400, 300],

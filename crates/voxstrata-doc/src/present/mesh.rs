@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::Vec3;
-use voxstrata_data::mesh::{FemMesh, MeshSource, MeshVar, MeshVarKind};
+use voxstrata_data::mesh::{MeshSource, MeshVar, MeshVarKind};
 use voxstrata_data::{DataError, ImageInfo, ImageKind};
 use voxstrata_pipeline::mesh::{IsoShape, MeshMaker, MeshShape, drawn_values};
 use voxstrata_pipeline::range::{RangeStats, resolve};
@@ -57,6 +57,7 @@ pub const FIRST_MESH_ISO: MeshId = 1 << 40;
 
 /// What a mesh panel draws its values on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum GeometryKey {
     /// The surface of the mesh: its boundary and the walls inside it (a mesh of triangles: its
     /// triangles).
@@ -75,6 +76,7 @@ pub enum GeometryKey {
 
 /// What a mesh panel needs made off the frame.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MeshWant {
     /// A geometry of the mesh.
     Geometry(GeometryKey),
@@ -119,14 +121,26 @@ pub enum MeshWant {
 /// A [`MeshWant`] with what the presenter already holds for it (the values an iso-surface or
 /// an interpolation is made of): what a host makes with [`make`].
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MeshJob {
     /// What is wanted.
     pub want: MeshWant,
     input: Input,
 }
 
+impl MeshJob {
+    /// A job of `want` which needs nothing the presenter holds: a geometry, or values.
+    pub fn new(want: MeshWant) -> MeshJob {
+        MeshJob {
+            want,
+            input: Input::None,
+        }
+    }
+}
+
 /// What a job is made of besides the mesh and the store.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 enum Input {
     None,
     /// Values at the vertices (an iso-surface's) or of the cells (their means').
@@ -137,6 +151,7 @@ enum Input {
 
 /// What was made for a [`MeshWant`].
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MeshMade {
     /// A geometry.
     Geometry(MeshShape),
@@ -394,12 +409,13 @@ pub struct MeshPieces {
 /// The mesh a presenter shows and what was made of it.
 pub(super) struct MeshShown {
     pub(super) source: Arc<dyn MeshSource>,
-    mesh: Arc<FemMesh>,
     images: Vec<(ImageInfo, MeshVar)>,
     /// The box of its vertices, um.
     pub(super) bounds: (Vec3, Vec3),
     /// The names of its facet tags (the walls; edges in 2D), in order.
     tags: Vec<String>,
+    /// Its dimension.
+    dim: u8,
     /// The geometries made, the most recent last.
     shapes: Vec<(GeometryKey, Arc<MeshShape>)>,
     /// The values made by variable and time, the most recent last.
@@ -433,8 +449,9 @@ pub(super) struct MeshShown {
 
 impl MeshShown {
     fn new(source: Arc<dyn MeshSource>) -> MeshShown {
-        let mesh = source.mesh();
-        let [lo, hi] = mesh.bounds();
+        // what is known of the mesh where another thread holds it
+        let mesh = source.summary();
+        let [lo, hi] = mesh.bounds;
         let to = |v: [f64; 3]| Vec3::from(v.map(|x| x as f32));
         let images = source
             .variables()
@@ -442,9 +459,9 @@ impl MeshShown {
             .map(|v| (image_of(&v), v))
             .collect();
         MeshShown {
-            tags: mesh.facet_tags.iter().map(|(n, _)| n.clone()).collect(),
+            tags: mesh.facet_tags,
+            dim: mesh.dim,
             bounds: (to(lo), to(hi)),
-            mesh,
             images,
             source,
             shapes: Vec::new(),
@@ -980,7 +997,7 @@ impl Presenter {
 
     /// The box of the mesh shown and whether it is of tetrahedra.
     pub fn mesh_box(&self) -> Option<((Vec3, Vec3), bool)> {
-        self.mesh.as_ref().map(|m| (m.bounds, m.mesh.dim == 3))
+        self.mesh.as_ref().map(|m| (m.bounds, m.dim == 3))
     }
 
     /// The scale of the colour bar of mesh panel `panel` of `doc`.

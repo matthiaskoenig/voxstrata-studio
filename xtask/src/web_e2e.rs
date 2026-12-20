@@ -374,7 +374,68 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         },
         failed,
     );
+    check("a_mesh_is_made_in_its_worker", mesh(base, out), failed);
     Ok(())
+}
+
+/// The vessel store of the examples (3D, 553k tetrahedra), opened where it is present.
+const VESSELS: &str =
+    "/datam2/workspaces/voxstrata-examples/example-vessels-ged-308f3c9/run/result.zarr";
+
+/// The console's warnings of WebGPU: a shader or a pipeline it refused.
+fn webgpu_warnings() -> Result<Vec<String>, String> {
+    let out = axi(&["console", "--type", "warn"])?;
+    Ok(out
+        .lines()
+        .filter(|l| l.contains("WGSL") || l.contains("Invalid"))
+        .map(|l| l.trim().to_owned())
+        .collect())
+}
+
+/// a_mesh_is_made_in_its_worker: the vessel store (where the examples are) opens, its cut made
+/// in the mesh worker and drawn; with the worker's device lost, the 3D view's pieces are made
+/// on a new one; WebGPU refuses no shader.
+fn mesh(base: &str, out: &Path) -> Result<(), String> {
+    if !Path::new(VESSELS).exists() {
+        println!("     (no vessel store at {VESSELS}: skipped)");
+        return Ok(());
+    }
+    let link = out.join("vessels.zarr");
+    let _ = std::fs::remove_file(&link);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(VESSELS, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+    axi(&["open", &format!("{base}?store={base}vessels.zarr")])?;
+    let drawn = |what: &str| {
+        wait_for(what, Duration::from_secs(120), |s| {
+            s["store"].is_string() && settled(s) && s["surfaces"].as_u64().unwrap_or(0) > 0
+        })
+    };
+    let s = drawn("the mesh's cut is drawn")?;
+    if s["mesh_worker"] != true {
+        return Err(format!("the mesh should be held by its worker: {s}"));
+    }
+    let slice = s["surfaces"].as_u64().unwrap_or(0);
+    eval("() => { window.studio.lose_mesh_device(); return 1 }")?;
+    // the 3D view: the surface and its cut, made on the worker's new device
+    let three_d = eval(
+        "() => { const s = JSON.parse(window.studio.stats()); const [x0, y0, x1] = s.places.panels[0]; return [x1 - 70, y0 + 24] }",
+    )?;
+    let (x, y) = (
+        three_d[0].as_f64().unwrap_or(0.0),
+        three_d[1].as_f64().unwrap_or(0.0),
+    );
+    point(x, y, true)?;
+    let s = wait_for("the 3D view is drawn", Duration::from_secs(120), |s| {
+        settled(s) && s["surfaces"].as_u64().unwrap_or(0) > slice
+    })?;
+    let _ = axi(&["screenshot", &out.join("e2e-mesh.png").to_string_lossy()]);
+    let mut refused = webgpu_warnings()?;
+    refused.extend(console_errors()?);
+    if refused.is_empty() && s["failed"] == 0 {
+        Ok(())
+    } else {
+        Err(format!("{refused:?} {s}"))
+    }
 }
 
 /// A click on the rail at time `target` (not read yet), timed in the page until the view rests

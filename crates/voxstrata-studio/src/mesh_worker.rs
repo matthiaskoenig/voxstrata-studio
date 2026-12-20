@@ -1,0 +1,417 @@
+//! A mesh store held by another thread than the window's: in the browser, the page's mesh
+//! worker. The worker opens the store, holds its mesh and its copy for the kernels and makes
+//! the pieces the panels want ([`MeshServer`]); the window knows the store by what the worker
+//! tells of it ([`RemoteMesh`], a [`MeshSource`] without the mesh) and asks it for each piece
+//! ([`RemoteMesh::make`]). The messages cross as the bridge's bytes ([`ToMesh`], [`FromMesh`]).
+//!
+//! Where the worker has a device its kernels run on it; where the device is lost the worker
+//! makes another (and the copy's buffers on it) and makes the piece again.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde::{Deserialize, Serialize};
+use voxstrata_data::mesh::{FemMesh, MeshSource, MeshSummary, MeshVar};
+use voxstrata_data::{BoxFuture, DataError};
+use voxstrata_doc::present::{MeshJob, MeshMade, MeshWant};
+use voxstrata_io::result4::Result4Store;
+use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
+use voxstrata_render::Gpu;
+
+use crate::bridge::{decode, encode};
+
+/// The answer of the mesh worker ([`FromMesh`], its bytes), or why there is none.
+pub type Answered = BoxFuture<'static, Result<Vec<u8>, String>>;
+
+/// Sends a message of the window's ([`ToMesh`], its bytes) to the mesh worker.
+pub type AskFn = fn(Vec<u8>) -> Answered;
+
+/// A new device for the kernels, once made; none where there is no device to be had.
+pub type NewGpu = BoxFuture<'static, Option<Gpu>>;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static LINK: std::cell::Cell<Option<AskFn>> = const { std::cell::Cell::new(None) };
+}
+
+/// Hold the mesh stores the window opens in the mesh worker `ask` reaches (the page's), not on
+/// this thread.
+#[cfg(target_arch = "wasm32")]
+pub fn set_mesh_link(ask: AskFn) {
+    LINK.with(|l| l.set(Some(ask)));
+}
+
+/// The mesh worker's link, where the page started one.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn mesh_link() -> Option<AskFn> {
+    LINK.with(std::cell::Cell::get)
+}
+
+/// Makes a device for the kernels.
+pub type GpuFn = fn() -> NewGpu;
+
+/// What the window asks the mesh worker.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ToMesh {
+    /// Open the result/4 store at `url`, read with `token`.
+    Open {
+        /// Where the store is.
+        url: String,
+        /// The bearer token of `voxstrata serve`.
+        token: Option<String>,
+    },
+    /// Make a piece.
+    Make(MeshJob),
+    /// Read again what the store has written.
+    Refresh,
+    /// Lose the device of the kernels, as the browser does (for the page's tests).
+    LoseDevice,
+}
+
+/// What the mesh worker answers.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum FromMesh {
+    /// The store opened: what the window knows of it.
+    Opened(Result<MeshState, String>),
+    /// A piece made, or why it could not be, and the extents of its variable as they are now
+    /// (a variable's are known once its values were read).
+    Made {
+        /// The piece.
+        made: Result<MeshMade, String>,
+        /// The extents of its variable.
+        extents: Option<(String, Extents)>,
+    },
+    /// The store read again: whether it has more times, what the window knows of it now.
+    Refreshed(Result<(bool, MeshState), String>),
+    /// Done.
+    Done,
+}
+
+impl FromMesh {
+    /// What the answer is, in a word or two.
+    fn what(&self) -> &'static str {
+        match self {
+            FromMesh::Opened(_) => "an opening",
+            FromMesh::Made { .. } => "a piece",
+            FromMesh::Refreshed(_) => "a refresh",
+            FromMesh::Done => "done",
+        }
+    }
+}
+
+/// The extents of a variable: over the times written, and at each time.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Extents {
+    /// Over the times written.
+    pub written: Option<[f64; 2]>,
+    /// At each output time.
+    pub at: Vec<Option<[f64; 2]>>,
+}
+
+/// What the window knows of a mesh store the worker holds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeshState {
+    /// The mesh's summary.
+    pub summary: MeshSummary,
+    /// The output times in s.
+    pub times: Vec<f64>,
+    /// The leading times written.
+    pub written: u32,
+    /// The variables.
+    pub variables: Vec<MeshVar>,
+    /// The extents of each variable, by key.
+    pub extents: Vec<(String, Extents)>,
+}
+
+impl MeshState {
+    /// What the window knows of `source`.
+    pub fn of(source: &dyn MeshSource) -> MeshState {
+        let variables = source.variables();
+        MeshState {
+            summary: source.summary(),
+            times: source.times(),
+            written: source.written(),
+            extents: variables
+                .iter()
+                .map(|v| (v.key(), extents_of(source, &v.key())))
+                .collect(),
+            variables,
+        }
+    }
+}
+
+/// The extents of the variable `key` of `source`.
+fn extents_of(source: &dyn MeshSource, key: &str) -> Extents {
+    Extents {
+        written: source.extent(key, None),
+        at: (0..source.times().len() as u32)
+            .map(|t| source.extent(key, Some(t)))
+            .collect(),
+    }
+}
+
+/// The key of the variable `want` reads; none for a geometry.
+fn var_of(want: &MeshWant) -> Option<&str> {
+    match want {
+        MeshWant::Geometry(_) => None,
+        MeshWant::Values { var, .. }
+        | MeshWant::Vertices { var, .. }
+        | MeshWant::OnGeometry { var, .. }
+        | MeshWant::Iso { var, .. } => Some(var),
+    }
+}
+
+/// A mesh store the mesh worker holds: what the window knows of it, kept up to date by the
+/// worker's answers. It holds no mesh ([`MeshSource::summary`] says what is known of it) and
+/// reads no values: the worker makes the pieces of both.
+pub struct RemoteMesh {
+    state: RwLock<MeshState>,
+    ask: AskFn,
+}
+
+impl RemoteMesh {
+    /// Open the store at `url` (read with `token`) in the worker `ask` reaches.
+    pub async fn open(url: &str, token: Option<String>, ask: AskFn) -> Result<RemoteMesh, String> {
+        let open = ToMesh::Open {
+            url: url.to_owned(),
+            token,
+        };
+        match decode::<FromMesh>(&ask(encode(&open)).await?)? {
+            FromMesh::Opened(state) => Ok(RemoteMesh {
+                state: RwLock::new(state?),
+                ask,
+            }),
+            other => Err(format!(
+                "the mesh worker answered {} to the opening",
+                other.what()
+            )),
+        }
+    }
+
+    /// Make `job` in the worker.
+    pub async fn make(&self, job: &MeshJob) -> Result<MeshMade, String> {
+        let answer = (self.ask)(encode(&ToMesh::Make(job.clone()))).await?;
+        match decode::<FromMesh>(&answer)? {
+            FromMesh::Made { made, extents } => {
+                if let Some((key, extents)) = extents {
+                    let mut state = self.state.write().expect("the mesh's state");
+                    if let Some(e) = state.extents.iter_mut().find(|(k, _)| *k == key) {
+                        e.1 = extents;
+                    }
+                }
+                made
+            }
+            other => Err(format!(
+                "the mesh worker answered {} to a piece",
+                other.what()
+            )),
+        }
+    }
+
+    /// Lose the worker's device (for the page's tests).
+    pub async fn lose_device(&self) -> Result<(), String> {
+        (self.ask)(encode(&ToMesh::LoseDevice)).await.map(|_| ())
+    }
+
+    fn state(&self) -> std::sync::RwLockReadGuard<'_, MeshState> {
+        self.state.read().expect("the mesh's state")
+    }
+}
+
+impl MeshSource for RemoteMesh {
+    /// None: the worker holds it ([`RemoteMesh::summary`] says what is known of it).
+    fn mesh(&self) -> Arc<FemMesh> {
+        Arc::new(FemMesh::default())
+    }
+
+    fn summary(&self) -> MeshSummary {
+        self.state().summary.clone()
+    }
+
+    fn times(&self) -> Vec<f64> {
+        self.state().times.clone()
+    }
+
+    fn written(&self) -> u32 {
+        self.state().written
+    }
+
+    fn variables(&self) -> Vec<MeshVar> {
+        self.state().variables.clone()
+    }
+
+    fn values(&self, _var: &str, _time: u32) -> BoxFuture<'_, Result<Arc<[f64]>, DataError>> {
+        Box::pin(std::future::ready(Err(DataError::Metadata(
+            "the values of this mesh are read in its worker".into(),
+        ))))
+    }
+
+    fn extent(&self, var: &str, time: Option<u32>) -> Option<[f64; 2]> {
+        let state = self.state();
+        let (_, e) = state.extents.iter().find(|(k, _)| k == var)?;
+        match time {
+            None => e.written,
+            Some(t) => e.at.get(t as usize).copied().flatten(),
+        }
+    }
+
+    fn cell_of_value(&self) -> Arc<[u32]> {
+        Arc::from([])
+    }
+
+    fn refresh(&self) -> BoxFuture<'_, Result<bool, DataError>> {
+        Box::pin(async move {
+            let answer = (self.ask)(encode(&ToMesh::Refresh))
+                .await
+                .map_err(DataError::Metadata)?;
+            match decode::<FromMesh>(&answer).map_err(DataError::Metadata)? {
+                FromMesh::Refreshed(Ok((more, state))) => {
+                    *self.state.write().expect("the mesh's state") = state;
+                    Ok(more)
+                }
+                FromMesh::Refreshed(Err(why)) => Err(DataError::Metadata(why)),
+                other => Err(DataError::Metadata(format!(
+                    "the mesh worker answered {} to a refresh",
+                    other.what()
+                ))),
+            }
+        })
+    }
+}
+
+/// The kernels' maker and the device it runs on.
+struct Kernels {
+    maker: Arc<MeshMaker>,
+    gpu: Option<Gpu>,
+    lost: Arc<AtomicBool>,
+}
+
+/// A mesh store held where its pieces are made (the mesh worker): the store, the mesh's copy
+/// for the kernels and their maker.
+pub struct MeshServer {
+    store: Arc<Result4Store>,
+    input: Arc<MeshInput>,
+    kernels: Mutex<Kernels>,
+    new_gpu: Option<GpuFn>,
+}
+
+impl MeshServer {
+    /// Hold `store`: the mesh's copy for the kernels made, their maker on a device of
+    /// `new_gpu`'s where it makes one, else on this thread.
+    pub async fn new(store: Arc<Result4Store>, new_gpu: Option<GpuFn>) -> MeshServer {
+        let input = Arc::new(MeshInput::new(&store.mesh()));
+        let kernels = Self::kernels(&input, new_gpu).await;
+        MeshServer {
+            store,
+            input,
+            kernels: Mutex::new(kernels),
+            new_gpu,
+        }
+    }
+
+    /// The store at `url`, read with `token`, held ([`MeshServer::new`]).
+    pub async fn open_url(
+        url: &str,
+        token: Option<String>,
+        new_gpu: Option<GpuFn>,
+    ) -> Result<MeshServer, String> {
+        let store = Arc::new(voxstrata_io::zarr3::HttpStore::new(url, token));
+        match voxstrata_io::open_any(store)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            voxstrata_io::Opened::Mesh(store) => Ok(MeshServer::new(store, new_gpu).await),
+            voxstrata_io::Opened::Voxels(_) => Err(format!("the store at {url} holds no mesh")),
+        }
+    }
+
+    /// The maker on a new device of `new_gpu`'s, else on this thread.
+    async fn kernels(input: &Arc<MeshInput>, new_gpu: Option<GpuFn>) -> Kernels {
+        let gpu = match new_gpu {
+            Some(new_gpu) => new_gpu().await,
+            None => None,
+        };
+        let lost = Arc::new(AtomicBool::new(false));
+        let maker = match &gpu {
+            Some(gpu) => {
+                let flag = lost.clone();
+                gpu.device
+                    .set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
+                let kernels = Arc::new(voxstrata_kernels::Kernels::new(gpu));
+                MeshMaker::with_gpu(input.clone(), gpu.clone(), kernels)
+            }
+            None => MeshMaker::new(input.clone()),
+        };
+        Kernels {
+            maker: Arc::new(maker),
+            gpu,
+            lost,
+        }
+    }
+
+    /// The store held.
+    pub fn store(&self) -> &Arc<Result4Store> {
+        &self.store
+    }
+
+    /// What the window knows of the store.
+    pub fn state(&self) -> MeshState {
+        MeshState::of(self.store.as_ref())
+    }
+
+    /// Whether the device of the kernels was lost (its callbacks delivered first).
+    fn lost(&self) -> bool {
+        let kernels = self.kernels.lock().expect("the kernels");
+        if let Some(gpu) = &kernels.gpu {
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+        }
+        kernels.lost.load(Ordering::Acquire)
+    }
+
+    /// The maker: on a new device where the last was lost.
+    async fn maker(&self) -> Arc<MeshMaker> {
+        if self.lost() {
+            let kernels = Self::kernels(&self.input, self.new_gpu).await;
+            *self.kernels.lock().expect("the kernels") = kernels;
+        }
+        self.kernels.lock().expect("the kernels").maker.clone()
+    }
+
+    /// Make `job`: again on a new device where the device was lost while it was made.
+    pub async fn make(&self, job: &MeshJob) -> Result<MeshMade, String> {
+        let maker = self.maker().await;
+        let made = voxstrata_doc::present::make(&maker, self.store.as_ref(), job).await;
+        if made.is_err() && self.lost() {
+            let maker = self.maker().await;
+            return voxstrata_doc::present::make(&maker, self.store.as_ref(), job).await;
+        }
+        made
+    }
+
+    /// Answer `request` (the bytes of a [`ToMesh`] but [`ToMesh::Open`], which the worker
+    /// answers by holding the store): the bytes of a [`FromMesh`].
+    pub async fn answer(&self, request: ToMesh) -> FromMesh {
+        match request {
+            ToMesh::Open { .. } => FromMesh::Opened(Ok(self.state())),
+            ToMesh::Make(job) => {
+                let made = self.make(&job).await;
+                let extents =
+                    var_of(&job.want).map(|k| (k.to_owned(), extents_of(self.store.as_ref(), k)));
+                FromMesh::Made { made, extents }
+            }
+            ToMesh::Refresh => FromMesh::Refreshed(
+                self.store
+                    .refresh()
+                    .await
+                    .map(|more| (more, self.state()))
+                    .map_err(|e| e.to_string()),
+            ),
+            ToMesh::LoseDevice => {
+                if let Some(gpu) = &self.kernels.lock().expect("the kernels").gpu {
+                    gpu.device.destroy();
+                }
+                FromMesh::Done
+            }
+        }
+    }
+}

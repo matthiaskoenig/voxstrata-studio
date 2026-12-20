@@ -87,6 +87,7 @@ impl MeshInput {
 /// A geometry made for drawing: the triangles of the surface of a mesh or of a cut, and what
 /// the values and the outlines on it need.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MeshShape {
     /// The triangles. A surface's edges are its feature edges (where its faces fold, and its
     /// borders), a cut's those of the cells it crosses (each side once, no diagonal of a
@@ -133,6 +134,7 @@ impl MeshShape {
 
 /// An iso-surface of a mesh's values.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IsoShape {
     /// Its triangles, with normals towards the greater values.
     pub mesh: TriMesh,

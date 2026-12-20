@@ -57,10 +57,39 @@ impl FemMesh {
     pub fn corners(&self) -> usize {
         if self.dim == 2 { 3 } else { 4 }
     }
+
+    /// What a window needs to know of it without holding it.
+    pub fn summary(&self) -> MeshSummary {
+        MeshSummary {
+            dim: self.dim,
+            bounds: self.bounds(),
+            vertices: self.vertices.len(),
+            cells: self.cells.len(),
+            facet_tags: self.facet_tags.iter().map(|(n, _)| n.clone()).collect(),
+        }
+    }
+}
+
+/// What a window needs to know of a mesh without holding it (where another thread makes its
+/// pieces): its dimension, its box, its counts and the names of its facet tags.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MeshSummary {
+    /// The dimension: 2 (triangles) or 3 (tetrahedra).
+    pub dim: u8,
+    /// The box of its vertices ([`FemMesh::bounds`]).
+    pub bounds: [[f64; 3]; 2],
+    /// The number of its vertices.
+    pub vertices: usize,
+    /// The number of its cells.
+    pub cells: usize,
+    /// The names of its facet tags, in order.
+    pub facet_tags: Vec<String>,
 }
 
 /// Where the values of a property are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Location {
     /// One per cell.
     Cell,
@@ -70,6 +99,7 @@ pub enum Location {
 
 /// What a variable of a mesh is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MeshVarKind {
     /// A field over time: a value per vertex (P1).
     Field,
@@ -86,6 +116,7 @@ pub enum MeshVarKind {
 
 /// A variable of a mesh: what can colour it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MeshVar {
     /// Its name in the store (`glucose`, `mesh.volume`; `pressure` for the pressure).
     pub name: String,
@@ -118,6 +149,11 @@ impl MeshVar {
 pub trait MeshSource: Send + Sync {
     /// The mesh.
     fn mesh(&self) -> Arc<FemMesh>;
+    /// What a window needs to know of the mesh ([`FemMesh::summary`]): all a source whose mesh
+    /// is held elsewhere knows of it.
+    fn summary(&self) -> MeshSummary {
+        self.mesh().summary()
+    }
     /// The output times in s (written or not).
     fn times(&self) -> Vec<f64>;
     /// The number of leading output times written (all of them but in a store still being

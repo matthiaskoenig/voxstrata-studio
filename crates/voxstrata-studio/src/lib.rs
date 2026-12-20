@@ -16,6 +16,7 @@ pub mod host;
 pub mod iso_jobs;
 mod loader;
 pub mod mesh;
+pub mod mesh_worker;
 pub mod new_run;
 pub mod panel2d;
 pub mod panels;

@@ -2,16 +2,16 @@
 //! iso-surfaces), made off the frame, and what the presenter draws put on the stage.
 //!
 //! Natively the pieces are made by a few threads of a pool ([`MAKERS`]) by the kernels' CPU
-//! paths; in the browser as tasks of its event loop by their GPU paths where the device holds
-//! the mesh. The mesh's own copy for the kernels is made off the frame too: a large store
-//! opens without holding one. A piece made wakes the window ([`MeshJobs::new`]'s `wake`): it
-//! does not repaint while it waits.
+//! paths; in the browser by the page's mesh worker, which holds the store
+//! ([`crate::mesh_worker`]), the kernels on its own device. The mesh's own copy for the kernels
+//! is made off the frame too: a large store opens without holding one. A piece made wakes the
+//! window ([`MeshJobs::new`]'s `wake`): it does not repaint while it waits.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use glam::Vec3;
-use voxstrata_data::mesh::{FemMesh, MeshSource};
+use voxstrata_data::mesh::{MeshSource, MeshSummary};
 use voxstrata_doc::present::{MeshJob, MeshMade, MeshUpdate, MeshWant, Presenter, TAG_COLOURS};
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
@@ -19,6 +19,7 @@ use voxstrata_render::volume::VolumeGrid;
 
 use crate::bridge::FemData;
 use crate::dataset::{Dataset, Shown};
+use crate::mesh_worker::RemoteMesh;
 use crate::stage::Stage;
 
 /// A piece made, or why it could not be.
@@ -34,6 +35,8 @@ pub const MAKERS: usize = 3;
 /// The makers of the pieces of the mesh shown and the pieces asked for and not yet back.
 pub struct MeshJobs {
     source: Arc<dyn MeshSource>,
+    /// The mesh worker holding the store, which makes the pieces (in the browser).
+    remote: Option<Arc<RemoteMesh>>,
     /// The maker, once the mesh's copy for the kernels is made.
     maker: Option<Arc<MeshMaker>>,
     makers: Receiver<Arc<MeshMaker>>,
@@ -50,37 +53,46 @@ pub struct MeshJobs {
 }
 
 impl MeshJobs {
-    /// Jobs for the mesh of `source`; its copy for the kernels is made at once, off the frame.
-    /// In the browser the kernels run on `gpu` where it holds the mesh. `wake` is called when
-    /// the copy or a piece is made.
-    pub fn new(source: Arc<dyn MeshSource>, gpu: &Gpu, wake: Wake) -> MeshJobs {
+    /// Jobs for the mesh of `source`, made by the mesh worker `remote` where it holds the
+    /// store; else its copy for the kernels is made at once, off the frame (in the browser the
+    /// kernels run on `gpu`). `wake` is called when the copy or a piece is made.
+    pub fn new(
+        source: Arc<dyn MeshSource>,
+        remote: Option<Arc<RemoteMesh>>,
+        gpu: &Gpu,
+        wake: Wake,
+    ) -> MeshJobs {
         let (made_maker, makers) = channel();
-        let mesh = source.mesh();
         #[cfg(not(target_arch = "wasm32"))]
-        let pool = {
-            let _ = gpu;
-            let pool = pool::Pool::new(MAKERS);
-            let wake = wake.clone();
-            pool.run(Box::new(move || {
-                let maker = MeshMaker::new(Arc::new(MeshInput::new(&mesh)));
-                let _ = made_maker.send(Arc::new(maker));
-                wake();
-            }));
-            pool
-        };
-        #[cfg(target_arch = "wasm32")]
-        {
-            let (gpu, wake) = (gpu.clone(), wake.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                let kernels = Arc::new(voxstrata_kernels::Kernels::new(&gpu));
-                let input = Arc::new(MeshInput::new(&mesh));
-                let _ = made_maker.send(Arc::new(MeshMaker::with_gpu(input, gpu, kernels)));
-                wake();
-            });
+        let pool = pool::Pool::new(MAKERS);
+        if remote.is_none() {
+            let mesh = source.mesh();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = gpu;
+                let wake = wake.clone();
+                pool.run(Box::new(move || {
+                    let maker = MeshMaker::new(Arc::new(MeshInput::new(&mesh)));
+                    let _ = made_maker.send(Arc::new(maker));
+                    wake();
+                }));
+            }
+            // where the page has no mesh worker, on its own thread
+            #[cfg(target_arch = "wasm32")]
+            {
+                let (gpu, wake) = (gpu.clone(), wake.clone());
+                wasm_bindgen_futures::spawn_local(async move {
+                    let kernels = Arc::new(voxstrata_kernels::Kernels::new(&gpu));
+                    let input = Arc::new(MeshInput::new(&mesh));
+                    let _ = made_maker.send(Arc::new(MeshMaker::with_gpu(input, gpu, kernels)));
+                    wake();
+                });
+            }
         }
         let (sender, results) = channel();
         MeshJobs {
             source,
+            remote,
             maker: None,
             makers,
             waiting: Vec::new(),
@@ -102,7 +114,10 @@ impl MeshJobs {
 
     /// Whether a piece (or the mesh's copy) is being made, or arrived and is not drawn yet.
     pub fn busy(&self) -> bool {
-        self.maker.is_none() || self.in_flight > 0 || !self.waiting.is_empty() || self.arrived
+        (self.maker.is_none() && self.remote.is_none())
+            || self.in_flight > 0
+            || !self.waiting.is_empty()
+            || self.arrived
     }
 
     /// Whether the window draws a frame for the jobs: pieces arrived and are not drawn yet
@@ -129,6 +144,23 @@ impl MeshJobs {
             presenter.set_mesh_made(&want, made);
         }
         self.waiting.extend(presenter.take_mesh_wants());
+        if let Some(remote) = &self.remote {
+            for job in std::mem::take(&mut self.waiting) {
+                self.in_flight += 1;
+                let remote = remote.clone();
+                let (sender, wake) = (self.sender.clone(), self.wake.clone());
+                let made = async move {
+                    let made = remote.make(&job).await;
+                    let _ = sender.send((job.want, made));
+                    wake();
+                };
+                #[cfg(target_arch = "wasm32")]
+                wasm_bindgen_futures::spawn_local(made);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.pool.run(Box::new(move || pollster::block_on(made)));
+            }
+            return;
+        }
         let Some(maker) = &self.maker else {
             return;
         };
@@ -263,7 +295,7 @@ pub fn show(
     }
     stage.prepare_fems();
     presenter.set_mesh(Some(mesh.clone()));
-    Some(MeshJobs::new(mesh, gpu, wake))
+    Some(MeshJobs::new(mesh, dataset.remote_mesh.clone(), gpu, wake))
 }
 
 /// Put on `stage` what the presenter's mesh panels drew since the last call, and tell it the
@@ -300,10 +332,10 @@ pub fn grid_of(dataset: &Dataset) -> VolumeGrid {
     match &dataset.source {
         Shown::Bricks(source) => source.grid().with_values(source.value_range()),
         Shown::Mesh(source) => {
-            let mesh = source.mesh();
-            let [lo, hi] = mesh.bounds();
+            let mesh = source.summary();
+            let [lo, hi] = mesh.bounds;
             let extent = [0, 1, 2].map(|a| (hi[a] - lo[a]).max(0.0));
-            let cells = mesh.cells.len().max(1) as f64;
+            let cells = mesh.cells.max(1) as f64;
             let voxel = if mesh.dim == 3 {
                 (extent.iter().product::<f64>() / cells).cbrt()
             } else {
@@ -368,17 +400,13 @@ pub fn show_data(scene: &mut voxstrata_render::RenderScene, mesh: bool, visible:
 }
 
 /// What the status bar says of a mesh: its vertices and cells.
-pub fn describe(mesh: &FemMesh) -> String {
+pub fn describe(mesh: &MeshSummary) -> String {
     let cells = if mesh.dim == 3 {
         "tetrahedra"
     } else {
         "triangles"
     };
-    format!(
-        "{} vertices \u{00b7} {} {cells}",
-        mesh.vertices.len(),
-        mesh.cells.len()
-    )
+    format!("{} vertices \u{00b7} {} {cells}", mesh.vertices, mesh.cells)
 }
 
 /// The tags' colours (voxstrata-ui's tokens), linear RGBA as the presenter takes them.

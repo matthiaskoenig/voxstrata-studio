@@ -50,8 +50,10 @@ pub struct Dataset {
     pub opener: Option<FieldOpener>,
     /// The voxel store (its vessel trees, their lumen); none for a synthetic field or a mesh.
     pub store: Option<Arc<ResultStore>>,
-    /// The mesh store.
+    /// The mesh store, where this thread holds it.
     pub mesh_store: Option<Arc<Result4Store>>,
+    /// The mesh store, where the mesh worker holds it (in the browser).
+    pub remote_mesh: Option<Arc<crate::mesh_worker::RemoteMesh>>,
     /// Where another wasm instance (the browser's render and decode workers) opens the field
     /// again; none for a store on this machine's disk.
     pub spec: Option<SourceSpec>,
@@ -76,6 +78,7 @@ impl Dataset {
             opener,
             store: None,
             mesh_store: None,
+            remote_mesh: None,
             spec: None,
         }
     }
@@ -88,7 +91,29 @@ impl Dataset {
         store: Arc<Result4Store>,
         field: Option<&str>,
     ) -> Result<Dataset, String> {
-        let fields = voxstrata_doc::present::mesh_images(&store.variables());
+        let mut dataset = Dataset::of_mesh_source(name, store.clone(), field)?;
+        dataset.mesh_store = Some(store);
+        Ok(dataset)
+    }
+
+    /// The mesh store the mesh worker holds ([`Dataset::of_mesh`]).
+    pub fn of_remote_mesh(
+        name: String,
+        store: Arc<crate::mesh_worker::RemoteMesh>,
+        field: Option<&str>,
+    ) -> Result<Dataset, String> {
+        let mut dataset = Dataset::of_mesh_source(name, store.clone(), field)?;
+        dataset.remote_mesh = Some(store);
+        Ok(dataset)
+    }
+
+    /// The mesh of `source`, named `name`, showing variable `field` (or the first).
+    fn of_mesh_source(
+        name: String,
+        source: Arc<dyn MeshSource>,
+        field: Option<&str>,
+    ) -> Result<Dataset, String> {
+        let fields = voxstrata_doc::present::mesh_images(&source.variables());
         let field = chosen(field, &fields)?;
         if !fields.iter().any(|f| f.name == field) {
             return Err(format!("The store has no variable {field}."));
@@ -98,10 +123,11 @@ impl Dataset {
             contract: "result/4".to_owned(),
             fields,
             field,
-            source: Shown::Mesh(store.clone()),
+            source: Shown::Mesh(source),
             opener: None,
             store: None,
-            mesh_store: Some(store),
+            mesh_store: None,
+            remote_mesh: None,
             spec: None,
         })
     }
@@ -161,6 +187,7 @@ impl Dataset {
             opener: None,
             store: None,
             mesh_store: None,
+            remote_mesh: None,
             spec: Some(SourceSpec::Synthetic {
                 edge,
                 levels,

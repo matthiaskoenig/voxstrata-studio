@@ -17,7 +17,9 @@ use std::sync::{Arc, RwLock};
 
 use contracts::{PRE_VOXSTRATA_REFUSED, RESULT_VERSION, ResultMeta};
 use serde_json::Value;
-use voxstrata_data::mesh::{FemMesh, Location, MeshSource, MeshVar, MeshVarKind, NO_INDEX};
+use voxstrata_data::mesh::{
+    FemMesh, Location, MeshSource, MeshSummary, MeshVar, MeshVarKind, NO_INDEX,
+};
 use voxstrata_data::{BoxFuture, DataError};
 
 pub use values::DEFAULT_VALUE_CACHE;
@@ -58,6 +60,8 @@ pub struct Result4Store {
     meta: RwLock<ResultMeta>,
     written: AtomicU32,
     mesh: Arc<FemMesh>,
+    /// Its summary, made once.
+    summary: MeshSummary,
     variables: Vec<MeshVar>,
     values: Values,
     cell_of_value: Arc<[u32]>,
@@ -312,6 +316,7 @@ impl Result4Store {
             cell_of_value: cell_of_value(&mesh, &elements.values),
             meta: RwLock::new(meta),
             written,
+            summary: mesh.summary(),
             mesh,
             variables,
             values,
@@ -450,6 +455,10 @@ impl Result4Store {
 impl MeshSource for Result4Store {
     fn mesh(&self) -> Arc<FemMesh> {
         self.mesh.clone()
+    }
+
+    fn summary(&self) -> MeshSummary {
+        self.summary.clone()
     }
 
     fn times(&self) -> Vec<f64> {
