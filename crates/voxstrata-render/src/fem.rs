@@ -156,8 +156,11 @@ pub(crate) struct Prepared<'a> {
 }
 
 impl Prepared<'_> {
-    /// The bytes it takes on the GPU.
+    /// The bytes it takes on the GPU: none without triangles, which upload nothing.
     pub(crate) fn bytes(&self) -> u64 {
+        if self.triangles.is_empty() {
+            return 0;
+        }
         (std::mem::size_of_val(self.positions)
             + std::mem::size_of_val(self.triangles.as_slice())
             + std::mem::size_of_val(self.info.as_slice())) as u64
@@ -313,6 +316,14 @@ impl Pipelines {
 }
 
 impl Fems {
+    /// Make the pipelines now (a host about to add its first surface, before the frame that
+    /// draws it); nothing where the adapter cannot draw surfaces.
+    pub(crate) fn make_pipelines(&mut self, gpu: &Gpu) {
+        if gpu.caps.vertex_storage {
+            self.pipelines.get_or_insert_with(|| Pipelines::new(gpu));
+        }
+    }
+
     /// Check `geometry` for the GPU of `gpu` and lay it out for it.
     pub(crate) fn prepare<'a>(
         gpu: &Gpu,
@@ -442,6 +453,11 @@ impl Fems {
             values: None,
         };
         self.surfaces.insert(id, surface);
+    }
+
+    /// Whether there is a surface `id`.
+    pub(crate) fn contains(&self, id: FemId) -> bool {
+        self.surfaces.contains_key(&id)
     }
 
     /// The bytes surface `id` holds on the GPU (0 for none).

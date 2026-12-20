@@ -271,6 +271,13 @@ impl Renderer {
         Ok(())
     }
 
+    /// Make the FEM pass's pipelines now, as a host does when it opens a mesh: the frame that
+    /// draws its first surface does not compile them (tens of ms on a software rasterizer).
+    /// Nothing where the adapter cannot draw surfaces ([`FemError::NoVertexStorage`]).
+    pub fn prepare_fems(&mut self, gpu: &Gpu) {
+        self.fems.make_pipelines(gpu);
+    }
+
     /// Give FEM surface `id` its values at a time (a position or cell past those given has
     /// none). Values for no surface of that id are dropped.
     ///
@@ -284,6 +291,9 @@ impl Renderer {
         values: FemValues<'_>,
     ) -> Result<(), FemError> {
         let bytes = Fems::check_values(gpu, &values)?;
+        if !self.fems.contains(id) {
+            return Ok(());
+        }
         let after = self.fems.bytes() - self.fems.value_bytes_of(id) + bytes;
         self.fem_budget(after)?;
         self.change_fems(gpu, after, |fems, ledger| {
@@ -294,7 +304,8 @@ impl Renderer {
 
     /// Forget FEM surface `id`: its layers draw nothing.
     pub fn remove_fem(&mut self, gpu: &Gpu, id: FemId) {
-        if self.fems.bytes_of(id) > 0 {
+        // (a surface of no triangles holds no bytes and is forgotten too)
+        if self.fems.contains(id) {
             let after = self.fems.bytes() - self.fems.bytes_of(id);
             self.change_fems(gpu, after, |fems, ledger| {
                 fems.remove(id, ledger);
@@ -342,24 +353,24 @@ impl Renderer {
         Ok(())
     }
 
-    /// Change the FEM surfaces by `change` to `after` bytes in all, the atlas made the size of
-    /// its budget less theirs: smaller before they grow, larger after they shrink, so that the
-    /// two never hold more than the budget at once (a surface or values replaced are destroyed
-    /// before their successors are made). The views are drawn again.
+    /// Change the FEM surfaces by `change`, which leaves them `after` bytes in all at most, the
+    /// atlas made the size of its budget less what they hold: smaller before they grow (by
+    /// `after`), then the size of what they hold after the change, so that the two never hold
+    /// more than the budget at once (a surface or values replaced are destroyed before their
+    /// successors are made) and an atlas of the same size keeps its bricks. The views are
+    /// drawn again.
     fn change_fems(&mut self, gpu: &Gpu, after: u64, change: impl FnOnce(&mut Fems, &mut Ledger)) {
-        let atlas = self
-            .budgets
-            .gpu_atlas_bytes
-            .saturating_sub(after)
-            .max(self.least_atlas_bytes());
-        let grows = after > self.fems.bytes();
-        if grows {
-            self.volumes.resize(gpu, atlas, &mut self.ledger);
+        let (budget, least) = (self.budgets.gpu_atlas_bytes, self.least_atlas_bytes());
+        let atlas = |fem: u64| budget.saturating_sub(fem).max(least);
+        if after > self.fems.bytes() {
+            let smaller = atlas(after);
+            self.volumes.resize(gpu, smaller, &mut self.ledger);
         }
         change(&mut self.fems, &mut self.ledger);
-        if !grows {
-            self.volumes.resize(gpu, atlas, &mut self.ledger);
-        }
+        // the atlas of the bytes the surfaces hold now: an atlas of the same size keeps its
+        // bricks
+        let now = atlas(self.fems.bytes());
+        self.volumes.resize(gpu, now, &mut self.ledger);
         self.generation += 1;
     }
 

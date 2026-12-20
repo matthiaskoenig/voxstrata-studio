@@ -1112,3 +1112,66 @@ fn a_see_through_surface_shows_its_far_side_under_its_near_one() {
     let got = rgb(&img, 10, 13);
     assert!(close(got, want, 2), "{got:?} against {want:?}");
 }
+
+/// A renderer of an atlas of 16 bricks holding brick 0 of volume 4, and the brick's key.
+fn with_a_brick(gpu: &voxstrata_render::Gpu) -> (Renderer, BrickKey) {
+    let brick = u64::from(BRICK).pow(3) * 2;
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 16 * brick;
+    let mut r = Renderer::with_budgets(gpu, budgets);
+    let grid = VolumeGrid::new([32, 32, 1], 1, 1.0, Vec3::ZERO);
+    r.add_volume(gpu, 4, grid);
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    let ramp = |v: [u32; 3]| (v[0] as f32 + 0.5) / 32.0;
+    assert!(r.upload_brick(gpu, 4, key, &common::brick_of(&grid, key, &ramp)));
+    (r, key)
+}
+
+#[test]
+fn what_holds_no_bytes_leaves_the_atlas_and_its_bricks_alone() {
+    let gpu = common::gpu();
+    let (mut r, key) = with_a_brick(&gpu);
+    let atlas = r.atlas_bytes();
+    // values for a surface not there are dropped: the atlas keeps its size and its bricks
+    r.set_fem_values(&gpu, FEM, FemValues::Nodal(&[0.5; 4096]))
+        .expect("values for no surface are dropped, not refused");
+    assert_eq!((r.fem_bytes(), r.atlas_bytes()), (0, atlas));
+    assert!(r.is_resident(4, key), "no brick dropped for values dropped");
+    // a geometry of no triangles holds nothing on the GPU either
+    let empty = FemGeometry {
+        positions: vec![[0.0; 3]; 4096],
+        ..FemGeometry::default()
+    };
+    r.add_fem(&gpu, FEM, &empty).expect("an empty surface");
+    assert_eq!((r.fem_bytes(), r.atlas_bytes()), (0, atlas));
+    assert!(
+        r.is_resident(4, key),
+        "no brick dropped for an empty surface"
+    );
+}
+
+#[test]
+fn values_of_each_time_keep_the_bricks_resident() {
+    let gpu = common::gpu();
+    let (mut r, key) = with_a_brick(&gpu);
+    let g = grid_mesh(16, 32.0, 0.0);
+    r.add(&gpu, &g);
+    r.set(&gpu, FemValues::Nodal(&nodal(&g, |x, _| x)));
+    // the surface and its first values made the atlas smaller once: the brick comes back
+    if !r.is_resident(4, key) {
+        let grid = VolumeGrid::new([32, 32, 1], 1, 1.0, Vec3::ZERO);
+        let ramp = |v: [u32; 3]| (v[0] as f32 + 0.5) / 32.0;
+        assert!(r.upload_brick(&gpu, 4, key, &common::brick_of(&grid, key, &ramp)));
+    }
+    let (fem, atlas) = (r.fem_bytes(), r.atlas_bytes());
+    // playback: the values of each time replace those of the last, as many of them
+    for t in 0..4 {
+        r.set(&gpu, FemValues::Nodal(&nodal(&g, |x, y| x * y + t as f32)));
+        assert_eq!((r.fem_bytes(), r.atlas_bytes()), (fem, atlas));
+        assert!(r.is_resident(4, key), "time {t} drops no brick");
+    }
+}
