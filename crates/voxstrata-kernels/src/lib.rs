@@ -1,19 +1,28 @@
 //! The compute kernels of voxstrata-studio over wgpu, each with a CPU twin which gives the same
 //! result: brick statistics (range, finite texels, occupancy), log histograms, marching cubes
-//! and contour lines. The GPU paths serve the app and voxstrata-batch; the CPU paths serve the
-//! tests, the web without a GPU device and small inputs.
+//! and contour lines; and over finite element meshes the boundary, plane cuts, marching
+//! tetrahedra, contours on triangles, cell-to-vertex averaging and resampling into bricks. The
+//! GPU paths serve the app and voxstrata-batch; the CPU paths serve the tests, the web without a
+//! GPU device and small inputs.
 
 mod contour;
 mod mc;
+mod mesh;
 mod readback;
 mod stats;
+
+use std::sync::OnceLock;
 
 use voxstrata_render::Gpu;
 use voxstrata_render::volume::{BRICK, CORE};
 use wgpu::util::DeviceExt;
 
 pub use contour::contour_lines;
-pub use mc::{TriMesh, marching_cubes, triangle_table};
+pub use mc::{TRIANGLE_ENTRIES, TriMesh, marching_cubes, triangle_table};
+pub use mesh::{
+    CellBuckets, Cut, FEATURE_ANGLE, GpuMesh, IsoMesh, NO_INDEX, SURFACE_TAGS, Surface, boundary,
+    cell_to_vertex, contours_on, cut, marching_tets, resample,
+};
 pub use stats::{BLOCK, BrickStats, LogHistogram, brick_stats, log_histogram};
 
 /// The texels of a brick.
@@ -38,6 +47,8 @@ pub struct Kernels {
     mc_scan_sums: wgpu::ComputePipeline,
     mc_emit: wgpu::ComputePipeline,
     table: wgpu::Buffer,
+    /// The mesh kernels, made on first use.
+    mesh: OnceLock<mesh::Programs>,
 }
 
 /// A layout entry of a storage buffer seen by compute shaders.
@@ -185,7 +196,13 @@ impl Kernels {
             mc_scan_sums,
             mc_emit,
             table,
+            mesh: OnceLock::new(),
         }
+    }
+
+    /// The programs of the mesh kernels on `gpu`'s device.
+    pub(crate) fn mesh_programs(&self, gpu: &Gpu) -> &mesh::Programs {
+        self.mesh.get_or_init(|| mesh::Programs::new(&gpu.device))
     }
 
     /// The statistics of `bricks` ([`BRICK`]^3 texels each, x fastest), as [`brick_stats`]

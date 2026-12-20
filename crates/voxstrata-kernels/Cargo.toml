@@ -1,6 +1,6 @@
 [package]
 name = "voxstrata-kernels"
-description = "GPU compute kernels of voxstrata-studio over wgpu, with CPU twins: brick statistics, log histograms, marching cubes and contours"
+description = "GPU compute kernels of voxstrata-studio over wgpu, with CPU twins: brick statistics, log histograms, marching cubes, contours, and the boundary, cuts, iso-surfaces, averaging and resampling of meshes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ repository.workspace = true
 voxstrata-render.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
+robust.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
