@@ -601,6 +601,81 @@ fn down_z() -> Camera {
     }
 }
 
+#[test]
+fn the_edge_of_missing_values_fades_in_without_steps() {
+    // The turned square of values inside and missing outside, composited: its rim fades from
+    // nothing at the edge to the inside over about a voxel (no step of all or nothing, which
+    // draws a toothed edge where the rim runs across the voxels), and nothing is drawn outside.
+    let gpu = common::gpu();
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    let g = VolumeGrid::new([32, 32, 8], 1, 1.0, Vec3::ZERO);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
+    let (sin, cos) = 30f32.to_radians().sin_cos();
+    let inside = |x: f32, y: f32| {
+        let (dx, dy) = (x - 16.0, y - 16.0);
+        let (u, v) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+        9.0 - u.abs().max(v.abs())
+    };
+    let texels: Vec<f32> = (0..BRICK.pow(3))
+        .map(|n| {
+            let [i, j] = [n % BRICK, n / BRICK % BRICK].map(|t| (t as f32 - 1.0).clamp(0.0, 31.0));
+            if inside(i + 0.5, j + 0.5) >= 0.0 {
+                1.0
+            } else {
+                f32::NAN
+            }
+        })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(&gpu, VOLUME, key, &texels);
+    let layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+    let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+    // four pixels a voxel
+    let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+    let shade = |p: &image::Rgba<u8>| f32::from(p.0[0].max(p.0[1]).max(p.0[2]));
+    let mut inner: Vec<f32> = img
+        .enumerate_pixels()
+        .filter(|&(px, py, _)| {
+            inside((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0) > 2.0
+        })
+        .map(|(_, _, p)| shade(p))
+        .collect();
+    inner.sort_by(f32::total_cmp);
+    let full = inner[inner.len() / 2];
+    assert!(full > 64.0, "the inside is drawn: {full}");
+    let (mut rim, mut between, mut bleeds) = (0, 0, Vec::new());
+    for (px, py, p) in img.enumerate_pixels() {
+        let d = inside((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0);
+        let f = shade(p) / full;
+        if d < -0.75 && shade(p) > 8.0 {
+            bleeds.push((px, py, d));
+        }
+        if d.abs() < 0.5 {
+            rim += 1;
+            if f > 0.1 && f < 0.9 {
+                between += 1;
+            }
+        }
+    }
+    assert!(
+        bleeds.is_empty(),
+        "{} pixels outside drawn: {:?}",
+        bleeds.len(),
+        &bleeds[..bleeds.len().min(8)]
+    );
+    assert!(
+        between * 3 >= rim,
+        "the rim steps from all to nothing: {between} of its {rim} pixels between"
+    );
+}
+
 fn plain(kind: LayerKind) -> Layer {
     Layer {
         id: 10,

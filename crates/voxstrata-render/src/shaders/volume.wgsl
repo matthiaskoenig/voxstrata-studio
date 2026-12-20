@@ -155,11 +155,14 @@ fn brick_exit(p: vec3<f32>, rd: vec3<f32>, level: u32) -> f32 {
     return min(t.x, min(t.y, t.z));
 }
 
-// The stored value at atlas texel `texel` (texel units), trilinear, and whether it has one (y
-// 1): where a voxel it would mix has no value (NaN), the mix of those that have one, weighed
-// again; none where those hold less than half its weight. The edge of a field with missing
-// values (a mesh's, a lumen's) lies halfway between a voxel with a value and one without, not a
-// voxel in from it. (A NaN is not returned: WGSL lets a compiler assume there is none.)
+// The stored value at atlas texel `texel` (texel units), trilinear, and how much the field
+// covers there (y, 0 to 1): where a voxel it would mix has no value (NaN), the mix of those that
+// have one, weighed again, covering as much as their weight holds past half (none at half or
+// less, all at all of it). The edge of a field with missing values (a mesh's, a lumen's) lies
+// halfway between a voxel with a value and one without, not a voxel in from it. A ray is drawn
+// as much as the most it met is covered: one which only grazes the edge fades with how near it
+// comes, smooth over about a voxel inside the edge and never past it. (A NaN is not returned:
+// WGSL lets a compiler assume there is none.)
 fn sample_stored(texel: vec3<f32>, inv_atlas: vec3<f32>) -> vec2<f32> {
     let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
     if !is_nan(stored) {
@@ -181,10 +184,10 @@ fn sample_stored(texel: vec3<f32>, inv_atlas: vec3<f32>) -> vec2<f32> {
             weight = weight + wk;
         }
     }
-    if weight < 0.5 {
+    if weight <= 0.5 {
         return vec2<f32>(0.0, 0.0);
     }
-    return vec2<f32>(sum / weight, 1.0);
+    return vec2<f32>(sum / weight, min(2.0 * weight - 1.0, 1.0));
 }
 
 fn hash(p: vec2<f32>) -> f32 {
@@ -233,6 +236,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     let mip = u.lod.y > 0.5;
     var peak = -1.0;
     var t_peak = 0.0;
+    // the most the ray met is covered by the field (less only along the edge of missing values)
+    var ray_cover = 0.0;
     var t_first = -1.0;
     let jitter = hash(in.position.xy);
     var t = max(t_in, 0.0);
@@ -309,15 +314,17 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             let texel = (ro + rd * ts) * inv_size + base;
             let sampled = sample_stored(texel, inv_atlas);
             let stored = sampled.x;
+            let cover = sampled.y;
+            ray_cover = max(ray_cover, cover);
             if mip {
-                if sampled.y > 0.5 {
+                if cover > 0.0 {
                     let norm = clamp(place_stored(stored), 0.0, 1.0);
                     if norm > peak {
                         peak = norm;
                         t_peak = ts;
                     }
                 }
-            } else if sampled.y > 0.5 {
+            } else if cover > 0.0 {
                 let norm = clamp(place_stored(stored), 0.0, 1.0);
                 let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
                 if opacity > 0.0 {
@@ -338,9 +345,11 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             return fragment(vec4<f32>(0.0), ro, false);
         }
         // opaque where the peak clears the start of the opacity ramp
-        let alpha = smoothstep(u.shading.x, u.shading.x + 0.1, peak);
+        let alpha = smoothstep(u.shading.x, u.shading.x + 0.1, peak) * ray_cover;
         let color = colour(peak, row);
         return fragment(vec4<f32>(color * alpha, alpha), ro + rd * t_peak, alpha >= FIRST_OPACITY);
     }
-    return fragment(acc, ro + rd * t_first, t_first >= 0.0);
+    // a ray grazing the edge of missing values fades with how near it comes
+    let drawn = acc * ray_cover;
+    return fragment(drawn, ro + rd * t_first, t_first >= 0.0 && drawn.a >= FIRST_OPACITY);
 }
