@@ -35,8 +35,9 @@ pub fn axis_top(samples: &[f32]) -> f64 {
     round.min(CEILING_MS)
 }
 
-/// The pane in `ui`: the frames' times `samples` (ms, oldest first) of at most `capacity`.
-pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) {
+/// The pane in `ui`: the frames' times `samples` (ms, oldest first) of at most `capacity`. The
+/// top of the plot's axis as drawn, ms.
+pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> f64 {
     let t = theme_in(ui);
     let p = t.palette;
     header(ui, samples.last().copied());
@@ -72,6 +73,9 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) {
         .show_axes([false, true])
         .y_axis_formatter(|m, _| format!("{:.0}", m.value))
         .show(ui, |plot| {
+            // the plot keeps its bounds from frame to frame: they follow the frames shown
+            plot.set_plot_bounds_x(0.0..=capacity as f64);
+            plot.set_plot_bounds_y(0.0..=top * (1.0 + HEADROOM));
             plot.hline(
                 egui_plot::HLine::new("60 fps", 1000.0 / 60.0)
                     .color(p.muted)
@@ -98,7 +102,10 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) {
                         .color(p.accent),
                 );
             }
-        });
+        })
+        .transform
+        .bounds()
+        .max()[1]
 }
 
 /// The header: the title, the last frame's time `last` (ms) and the 60 fps legend, as far as

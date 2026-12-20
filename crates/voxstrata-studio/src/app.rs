@@ -98,6 +98,8 @@ struct Studio {
     chrome: Vec<PanelChrome>,
     /// Where the Frame time pane's content is (for tests).
     frame_times_rect: Option<egui::Rect>,
+    /// The top of the Frame time plot's axis as drawn, ms (for tests).
+    frame_times_top: Option<f64>,
     /// The bands each panel's overlays take, points: an export frames its slices alike.
     clears: Vec<[f32; 2]>,
     gpu: Gpu,
@@ -917,6 +919,11 @@ impl StudioApp {
         })
     }
 
+    /// The top of the Frame time plot's axis as drawn last, ms (for tests).
+    pub fn frame_times_top(&self) -> Option<f64> {
+        self.st().frame_times_top
+    }
+
     /// Where the Frame time pane's content was drawn last (for tests).
     pub fn frame_times_rect(&self) -> Option<egui::Rect> {
         self.st().frame_times_rect
@@ -1069,6 +1076,7 @@ impl Studio {
             export_dir: base.export_dir.clone(),
             chrome: Vec::new(),
             frame_times_rect: None,
+            frame_times_top: None,
             clears: Vec::new(),
             dataset,
             gpu,
@@ -3372,7 +3380,7 @@ impl Studio {
         self.frame_times_rect = Some(inner);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         let samples: Vec<f32> = self.stats.iter().map(|&(_, ms, _)| ms).collect();
-        crate::frame_times::show(&mut ui, &samples, STATS);
+        self.frame_times_top = Some(crate::frame_times::show(&mut ui, &samples, STATS));
     }
 }
 

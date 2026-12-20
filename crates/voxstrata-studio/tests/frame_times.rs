@@ -70,3 +70,29 @@ fn the_header_never_runs_past_the_pane() {
         }
     }
 }
+
+#[test]
+fn the_plot_draws_its_axis_above_the_frames_shown() {
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(32, 1, 2)).expect("the window"));
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    let top = |h: &Harness<'static, StudioApp>| h.state().frame_times_top().expect("a plot");
+    assert!(top(&h) >= 20.0 && top(&h) < 25.0, "{}", top(&h));
+    // a slow frame after the plot was drawn: the axis grows above it
+    h.state_mut().note_frame_time(250.0);
+    h.step();
+    assert!(top(&h) >= 300.0, "the axis tops at {}", top(&h));
+    // past the ceiling: the ceiling, the frame capped
+    h.state_mut().note_frame_time(5000.0);
+    h.step();
+    assert!(
+        top(&h) >= CEILING_MS && top(&h) < 1.1 * CEILING_MS,
+        "{}",
+        top(&h)
+    );
+}
