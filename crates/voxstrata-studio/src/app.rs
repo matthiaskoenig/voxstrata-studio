@@ -1378,22 +1378,14 @@ impl Studio {
             let spec = self.dataset.spec.clone();
             self.add_var(&field, source, spec);
         }
-        if let Some(mesh) = self.dataset.mesh() {
-            if let Some(store) = &self.dataset.mesh_store {
-                let budgets = voxstrata_render::Budgets::for_caps(
-                    &self.gpu.caps,
-                    cfg!(target_arch = "wasm32"),
-                );
-                store.set_value_cache(
-                    usize::try_from(budgets.host_cache_bytes).unwrap_or(usize::MAX),
-                );
-            }
-            self.stage.prepare_fems();
-            self.presenter.set_mesh(Some(mesh.clone()));
-            let ctx = self.ctx.clone();
-            let wake: crate::mesh::Wake = Arc::new(move || ctx.request_repaint());
-            self.mesh_jobs = Some(crate::mesh::MeshJobs::new(mesh, &self.gpu, wake));
-        }
+        let ctx = self.ctx.clone();
+        self.mesh_jobs = crate::mesh::show(
+            &self.dataset,
+            &self.gpu,
+            &mut self.stage,
+            &mut self.presenter,
+            Arc::new(move || ctx.request_repaint()),
+        );
         let (lo, hi) = self.store_bounds();
         // the points stay (the probe reads no value where the new grid has none)
         self.points.pins.set_grid(Some((
@@ -1534,17 +1526,21 @@ impl Studio {
 
     /// The box of the store: of its grid, or of its mesh.
     fn store_bounds(&self) -> (glam::Vec3, glam::Vec3) {
-        self.presenter
-            .mesh_box()
-            .map_or_else(|| self.grid.bounds(), |(b, _)| b)
+        self.store_box().0
     }
 
     /// Whether the store is of three dimensions (a grid more than a voxel thick, or a mesh of
     /// tetrahedra).
     fn store_3d(&self) -> bool {
+        self.store_box().1
+    }
+
+    /// The store's box and whether it is 3D, as the presenter sees it (the window's grid
+    /// before a panel shows the store).
+    fn store_box(&self) -> ((glam::Vec3, glam::Vec3), bool) {
         self.presenter
-            .mesh_box()
-            .map_or(self.grid.dims[2] > 1, |(_, three_d)| three_d)
+            .store_box(&self.doc)
+            .unwrap_or_else(|| (self.grid.bounds(), self.grid.dims[2] > 1))
     }
 
     /// A view state per panel, the 3D panels turned as the first.
@@ -2916,7 +2912,7 @@ impl Studio {
             .bounds_visible
             .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
         // the tags' colours stand out on the views' background (dark in either theme)
-        self.presenter.look.tags = crate::mesh::tag_colours(crate::mesh::is_dark(self.view_bg));
+        self.presenter.look.tags = crate::mesh::tag_colours();
         let (mut scene, requests, notes) = self.presenter.frame(&self.doc, &[port]);
         // the mesh's surfaces of this frame go on the stage before it draws
         crate::mesh::apply(&mut self.presenter, &mut self.stage);

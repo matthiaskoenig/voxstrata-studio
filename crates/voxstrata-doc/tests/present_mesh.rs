@@ -835,3 +835,32 @@ fn a_presenter_seeded_with_anothers_pieces_makes_nothing_again() {
     assert_eq!(scene.layers.len(), want.layers.len());
     assert_eq!(s.meshes.len(), 3, "its iso-surfaces put on its renderer");
 }
+
+#[test]
+fn a_uniform_mesh_variable_says_what_a_uniform_volume_says() {
+    let mut s = Shown::new(cubes().field("flat", |_, _| 2.0), &["flat"]);
+    three_d(&mut s.doc, 0, Mode3d::Iso);
+    let (_, notes) = s.settle();
+    assert_eq!(
+        notes,
+        ["flat is uniform at all times (2.00\u{a0}mM): it has no default iso levels."]
+    );
+    let mut s = Shown::new(cubes().field("flat", |_, _| 2.0).written(1), &["flat"]);
+    three_d(&mut s.doc, 0, Mode3d::Iso);
+    let (_, notes) = s.settle();
+    assert_eq!(
+        notes,
+        [
+            "flat is uniform at the one time written so far (2.00\u{a0}mM): it has no default iso levels yet."
+        ]
+    );
+    s.doc.panels[0].settings.range = voxstrata_doc::RangeMode::ThisTime;
+    let (_, notes) = s.settle();
+    assert_eq!(
+        notes,
+        [
+            "flat is uniform at 0\u{a0}s (2.00\u{a0}mM): its default iso levels, of the colour range of this \
+             time, are drawn at the times where it varies."
+        ]
+    );
+}

@@ -15,7 +15,7 @@ use voxstrata_render::{
     VolumeMode,
 };
 
-use crate::format::{format_time, time_unit};
+use crate::format::{distinct_digits, format_quantity, format_time, time_unit};
 use crate::{Axis, Document, Iso, Mode3d, RangeMode, View2d, ViewKind};
 use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
@@ -119,7 +119,8 @@ pub const TAG_COLOURS: usize = 8;
 
 impl Default for Look {
     fn default() -> Look {
-        // voxstrata-ui's tag colours on its dark theme, as linear RGBA
+        // voxstrata-ui's tag colours (`tokens::TAG_COLOURS`, which Studio gives its look; this
+        // crate does not depend on it), as linear RGBA: Studio's tests hold them equal
         let tags = [
             0xf2f2f2, 0xff78c8, 0x50dcff, 0xffc83c, 0xb48cff, 0x78ff78, 0xff6e50, 0xbebebe,
         ]
@@ -640,7 +641,7 @@ impl Presenter {
 
     /// The box of the document's store, um, and whether it is 3D: a mesh of tetrahedra, or a
     /// grid more than a voxel thick along z.
-    fn store_box(&self, doc: &Document) -> Option<((Vec3, Vec3), bool)> {
+    pub fn store_box(&self, doc: &Document) -> Option<((Vec3, Vec3), bool)> {
         if let Some(b) = self.mesh_box() {
             return Some(b);
         }
@@ -856,9 +857,67 @@ fn raw_range(range: &RangeMode, source: &dyn BrickSource) -> [f64; 2] {
 
 /// Output time `time` of `source` as the notes say it: `16 min`.
 fn time_text(source: &dyn BrickSource, time: u32) -> String {
-    let times = source.time_values();
+    time_said(&source.time_values(), time)
+}
+
+/// Output time `time` of `times` as a panel says it: `16 min`.
+fn time_said(times: &[f64], time: u32) -> String {
     let t = times.get(time as usize).copied().unwrap_or(0.0);
-    format_time(t, time_unit(&times))
+    format_time(t, time_unit(times))
+}
+
+/// What a panel of `name` (in `units`) in the iso mode says where its colour range `raw` (as
+/// `range` asks for it) has no width, so it gives no default iso levels; `at`: the time shown,
+/// said; `written` of `times` output times written. None where the range has a width.
+fn uniform_note(
+    name: &str,
+    units: &str,
+    raw: [f64; 2],
+    range: &RangeMode,
+    at: &str,
+    [written, times]: [u32; 2],
+) -> Option<String> {
+    if !uniform_span(raw[0], raw[1]) {
+        return None;
+    }
+    let value = format_quantity(raw[0], units, 3);
+    Some(match range {
+        RangeMode::Fixed { .. } => format!(
+            "The colour range of {name} has no width ({value}): it gives no default iso levels."
+        ),
+        RangeMode::ThisTime => format!(
+            "{name} is uniform at {at} ({value}): its default iso levels, of the colour range \
+             of this time, are drawn at the times where it varies."
+        ),
+        RangeMode::AllTimes if written < times => format!(
+            "{name} is uniform at {} written so far ({value}): it has no default iso levels \
+             yet.",
+            if written == 1 {
+                "the one time".to_owned()
+            } else {
+                format!("the {written} times")
+            }
+        ),
+        RangeMode::AllTimes => {
+            format!("{name} is uniform at all times ({value}): it has no default iso levels.")
+        }
+    })
+}
+
+/// What a panel of `name` (in `units`) says where none of its iso levels has a surface at the
+/// time said `at`: its values span `[lo, hi]` there.
+fn no_iso_note(name: &str, units: &str, [lo, hi]: [f64; 2], at: &str) -> String {
+    let where_ = if uniform_span(lo, hi) {
+        format!("are uniform there ({})", format_quantity(lo, units, 3))
+    } else {
+        let digits = distinct_digits(&[lo, hi]);
+        format!(
+            "lie between {} and {}",
+            format_quantity(lo, units, digits),
+            format_quantity(hi, units, digits)
+        )
+    };
+    format!("No iso-surface of {name} at {at}: its values {where_}.")
 }
 
 /// The linear colour of place `t` of `colormap` as the legend shows it (its 8-bit sRGB colour).

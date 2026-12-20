@@ -192,11 +192,11 @@ fn edges_and_tags_draw() {
     // a mesh's edges are on by default
     assert_eq!(h.state().document().panels[0].settings.edges, None);
     let on = h.state_mut().capture_panel(0).expect("the panel");
-    let septum = voxstrata_ui::tokens::TAG_COLOURS[0].1.to_array();
+    let septum = voxstrata_ui::tokens::TAG_COLOURS[0].to_array();
     let outline = of_colour(&on, [septum[0], septum[1], septum[2]], 24);
     assert!(
         outline.len() > 100,
-        "the wall's outline in its colour of the dark theme: {} pixels",
+        "the wall's outline in its colour: {} pixels",
         outline.len()
     );
     // the wall at x = 20 um, the middle of the mesh: a line down its middle
@@ -235,10 +235,11 @@ fn edges_and_tags_draw() {
 }
 
 #[test]
-fn the_tags_take_the_dark_themes_colours_outside_studio() {
-    // voxstrata-batch and a presenter of no host draw with the dark theme's tag colours
+fn the_tags_take_the_tokens_colours_outside_studio() {
+    // voxstrata-batch and a presenter of no host draw with the tokens' tag colours, which the
+    // presenter's default look mirrors (it does not depend on voxstrata-ui)
     let look = voxstrata_doc::present::Look::default();
-    assert_eq!(look.tags, voxstrata_studio::mesh::tag_colours(true));
+    assert_eq!(look.tags, voxstrata_studio::mesh::tag_colours());
 }
 
 #[test]

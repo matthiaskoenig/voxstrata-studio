@@ -3,7 +3,7 @@
 
 use glam::Vec3;
 use voxstrata_data::schedule::{Priority, Request};
-use voxstrata_pipeline::iso::{iso_lod, uniform_span};
+use voxstrata_pipeline::iso::iso_lod;
 use voxstrata_pipeline::range::resolve;
 use voxstrata_render::{
     BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MAX_TREES,
@@ -12,12 +12,13 @@ use voxstrata_render::{
 
 use super::{
     HELD_IN_PART, IsoDrawn, LUMEN_GREY, NOT_WRITTEN, PanelNote, Presenter, ViewPort, drawn_from,
-    flat_axis, iso_values, legend_colour, level_for, not_held, orbit, pixels_per_unit, position,
-    range_stats, raw_range, render_axis, sentence, slice_axis, time_text, tree_colours,
+    flat_axis, iso_values, legend_colour, level_for, no_iso_note, not_held, orbit, pixels_per_unit,
+    position, range_stats, raw_range, render_axis, sentence, slice_axis, time_text, tree_colours,
+    uniform_note,
 };
 use crate::flow::Plane;
-use crate::format::{distinct_digits, format_count, format_quantity};
-use crate::{Document, Iso, Mode3d, RangeMode, Side, VesselColour, VesselStyle, ViewKind};
+use crate::format::format_count;
+use crate::{Document, Iso, Mode3d, Side, VesselColour, VesselStyle, ViewKind};
 
 impl Presenter {
     /// Panel `view` of a voxel store: its layers from `first_layer` on, the bricks they need
@@ -161,36 +162,17 @@ impl Presenter {
                     let auto = settings.iso.contains(&Iso::Auto);
                     let name = panel.variable.as_str();
                     let units = source.units();
-                    if auto && uniform_span(raw[0], raw[1]) {
-                        let value = format_quantity(raw[0], &units, 3);
-                        notes.push(say(match settings.range {
-                            RangeMode::Fixed { .. } => format!(
-                                "The colour range of {name} has no width ({value}): it \
-                                 gives no default iso levels."
-                            ),
-                            RangeMode::ThisTime => format!(
-                                "{name} is uniform at {} ({value}): its default iso \
-                                 levels, of the colour range of this time, are drawn at \
-                                 the times where it varies.",
-                                time_text(source.as_ref(), time)
-                            ),
-                            RangeMode::AllTimes if source.written() < source.times() => {
-                                let n = source.written();
-                                format!(
-                                    "{name} is uniform at {} written so far ({value}): it \
-                                     has no default iso levels yet.",
-                                    if n == 1 {
-                                        "the one time".to_owned()
-                                    } else {
-                                        format!("the {n} times")
-                                    }
-                                )
-                            }
-                            RangeMode::AllTimes => format!(
-                                "{name} is uniform at all times ({value}): it has no \
-                                 default iso levels."
-                            ),
-                        }));
+                    if auto
+                        && let Some(note) = uniform_note(
+                            name,
+                            &units,
+                            raw,
+                            &settings.range,
+                            &time_text(source.as_ref(), time),
+                            [source.written(), source.times()],
+                        )
+                    {
+                        notes.push(say(note));
                     }
                     let lod = iso_lod(&grid).max(finest);
                     let levels = iso_values(&settings.iso, scale, raw);
@@ -229,20 +211,11 @@ impl Presenter {
                         && all.iter().all(|d| d.triangles == 0)
                         && let Some([lo, hi]) = all[0].span
                     {
-                        let (lo, hi) = (f64::from(lo), f64::from(hi));
-                        let digits = distinct_digits(&[lo, hi]);
-                        let at = time_text(source.as_ref(), time);
-                        let where_ = if uniform_span(lo, hi) {
-                            format!("are uniform there ({})", format_quantity(lo, &units, 3))
-                        } else {
-                            format!(
-                                "lie between {} and {}",
-                                format_quantity(lo, &units, digits),
-                                format_quantity(hi, &units, digits)
-                            )
-                        };
-                        notes.push(say(format!(
-                            "No iso-surface of {name} at {at}: its values {where_}."
+                        notes.push(say(no_iso_note(
+                            name,
+                            &units,
+                            [f64::from(lo), f64::from(hi)],
+                            &time_text(source.as_ref(), time),
                         )));
                     }
                 }

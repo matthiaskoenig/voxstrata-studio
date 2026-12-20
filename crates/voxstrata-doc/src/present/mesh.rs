@@ -16,7 +16,6 @@ use std::sync::Arc;
 use glam::Vec3;
 use voxstrata_data::mesh::{FemMesh, MeshSource, MeshVar, MeshVarKind};
 use voxstrata_data::{DataError, ImageInfo, ImageKind};
-use voxstrata_pipeline::iso::uniform_span;
 use voxstrata_pipeline::mesh::{IsoShape, MeshMaker, MeshShape, drawn_values};
 use voxstrata_pipeline::range::{RangeStats, resolve};
 use voxstrata_render::{
@@ -24,8 +23,11 @@ use voxstrata_render::{
     LineColour, LinesLayer, MeshId, MeshLayer, Scale, Segment, TriMesh,
 };
 
-use super::{NOT_WRITTEN, PanelNote, Presenter, ViewPort, iso_values, legend_colour, nearest_time};
-use crate::format::{distinct_digits, format_quantity, format_time, time_unit};
+use super::{
+    NOT_WRITTEN, PanelNote, Presenter, ViewPort, iso_values, legend_colour, nearest_time,
+    no_iso_note, time_said, uniform_note,
+};
+use crate::format::format_quantity;
 use crate::{Axis, Document, Iso, Mode3d, RangeMode, Side, ViewKind};
 
 /// The layers of a mesh panel, by their offset from its first: the surface or the 2D cut, the
@@ -727,12 +729,6 @@ impl MeshShown {
     }
 }
 
-/// A sentence saying output time `time` of `times`: `16 min`.
-fn time_said(times: &[f64], time: u32) -> String {
-    let t = times.get(time as usize).copied().unwrap_or(0.0);
-    format_time(t, time_unit(times))
-}
-
 /// The colour range's statistics of variable `var` of `source` at `time`.
 fn mesh_stats(source: &dyn MeshSource, var: &MeshVar, time: u32) -> RangeStats {
     let key = var.key();
@@ -1387,11 +1383,17 @@ fn iso_layers(
     let units = &p.var.units;
     let raw = raw_mesh_range(&p.settings.range, source, p.var);
     let auto = p.settings.iso.contains(&Iso::Auto);
-    if auto && uniform_span(raw[0], raw[1]) {
-        notes.push(say(format!(
-            "{name} is uniform ({}): it gives no default iso levels.",
-            format_quantity(raw[0], units, 3)
-        )));
+    if auto
+        && let Some(note) = uniform_note(
+            name,
+            units,
+            raw,
+            &p.settings.range,
+            &time_said(p.times, p.time),
+            [source.written(), p.times.len() as u32],
+        )
+    {
+        notes.push(say(note));
     }
     let per_cell = matches!(
         p.var.kind,
@@ -1499,20 +1501,11 @@ fn iso_layers(
         && drawn.iter().all(|d| d.mesh.is_none())
         && let Some([lo, hi]) = drawn[0].span
     {
-        let (lo, hi) = (f64::from(lo), f64::from(hi));
-        let digits = distinct_digits(&[lo, hi]);
-        let where_ = if uniform_span(lo, hi) {
-            format!("are uniform there ({})", format_quantity(lo, units, 3))
-        } else {
-            format!(
-                "lie between {} and {}",
-                format_quantity(lo, units, digits),
-                format_quantity(hi, units, digits)
-            )
-        };
-        notes.push(say(format!(
-            "No iso-surface of {name} at {}: its values {where_}.",
-            time_said(p.times, p.time)
+        notes.push(say(no_iso_note(
+            name,
+            units,
+            [f64::from(lo), f64::from(hi)],
+            &time_said(p.times, p.time),
         )));
     }
 }

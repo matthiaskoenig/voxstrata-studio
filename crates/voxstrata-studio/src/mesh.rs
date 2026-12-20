@@ -246,6 +246,26 @@ mod pool {
     }
 }
 
+/// Show the mesh of `dataset` (none: a voxel store) on `stage` through `presenter`: its values
+/// cached on the host as far as the budgets of `gpu` allow, the stage ready to draw surfaces,
+/// and the jobs making its pieces (waking the window by `wake`).
+pub fn show(
+    dataset: &Dataset,
+    gpu: &Gpu,
+    stage: &mut Stage,
+    presenter: &mut Presenter,
+    wake: Wake,
+) -> Option<MeshJobs> {
+    let mesh = dataset.mesh()?;
+    if let Some(store) = &dataset.mesh_store {
+        let budgets = voxstrata_render::Budgets::for_caps(&gpu.caps, cfg!(target_arch = "wasm32"));
+        store.set_value_cache(usize::try_from(budgets.host_cache_bytes).unwrap_or(usize::MAX));
+    }
+    stage.prepare_fems();
+    presenter.set_mesh(Some(mesh.clone()));
+    Some(MeshJobs::new(mesh, gpu, wake))
+}
+
 /// Put on `stage` what the presenter's mesh panels drew since the last call, and tell it the
 /// surfaces the stage refused.
 pub fn apply(presenter: &mut Presenter, stage: &mut Stage) {
@@ -321,18 +341,7 @@ pub fn describe(mesh: &FemMesh) -> String {
     )
 }
 
-/// Whether `background` is dark (the tags' colours on it are the bright ones).
-pub fn is_dark(background: egui::Color32) -> bool {
-    let [r, g, b, _] = egui::Rgba::from(background).to_array();
-    0.2126 * r + 0.7152 * g + 0.0722 * b < 0.18
-}
-
-/// The tags' colours on a light or a `dark` background, linear RGBA as the presenter takes
-/// them.
-pub fn tag_colours(dark: bool) -> [[f32; 4]; TAG_COLOURS] {
-    std::array::from_fn(|i| {
-        let (light, on_dark) = voxstrata_ui::tokens::TAG_COLOURS[i];
-        let c = if dark { on_dark } else { light };
-        egui::Rgba::from(c).to_array()
-    })
+/// The tags' colours (voxstrata-ui's tokens), linear RGBA as the presenter takes them.
+pub fn tag_colours() -> [[f32; 4]; TAG_COLOURS] {
+    voxstrata_ui::tokens::TAG_COLOURS.map(|c| egui::Rgba::from(c).to_array())
 }
