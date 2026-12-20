@@ -241,14 +241,15 @@ fn kept(in: VertexOut, front: bool) -> bool {
 fn place(v: f32) -> f32 {
     let lo = u.look.x;
     let hi = u.look.y;
+    // a range of no width, linear or log: 0, 0.5 or 1 below, at or above it (`Scale::map`)
+    if hi == lo {
+        return select(select(0.5, 0.0, v < lo), 1.0, v > lo);
+    }
     if (u.flags.x & FLAG_LOG) != 0u {
         if v <= lo {
             return 0.0;
         }
         return log(v / lo) / log(hi / lo);
-    }
-    if hi == lo {
-        return select(select(0.5, 0.0, v < lo), 1.0, v > lo);
     }
     return (v - lo) / (hi - lo);
 }

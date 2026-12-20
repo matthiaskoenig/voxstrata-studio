@@ -151,27 +151,3 @@ fn slots_used_in_this_frame_are_never_evicted() {
     );
     assert!(a.get(key(0, 0)).is_some());
 }
-
-#[test]
-fn a_smaller_atlas_keeps_the_most_recently_used_bricks() {
-    let mut a = SlotAllocator::new(4);
-    for (x, frame) in [(0, 5), (1, 2), (2, 9), (3, 7)] {
-        a.insert(key(0, x), frame).expect("a free slot");
-    }
-    let resized = a.resized(2);
-    assert_eq!(resized.dropped, vec![key(0, 0), key(0, 1)]);
-    // the most recent first: brick 2 (slot 2) to slot 0, brick 3 (slot 3) to slot 1
-    assert_eq!(resized.moved, vec![(2, 0), (3, 1)]);
-    assert_eq!(resized.allocator.capacity(), 2);
-    assert_eq!(resized.allocator.get(key(0, 2)), Some(0));
-    // they keep when they were used: frame 8 evicts brick 3 (frame 7), not brick 2 (frame 9)
-    let mut b = resized.allocator;
-    assert_eq!(
-        b.insert(key(0, 7), 8).expect("a slot").evicted,
-        Some(key(0, 3))
-    );
-    // larger: every brick kept
-    let grown = a.resized(8);
-    assert!(grown.dropped.is_empty());
-    assert_eq!(grown.moved.len(), 4);
-}

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use bytemuck::{Pod, Zeroable};
 
 use super::{BRICK, BrickKey, SlotAllocator, VolumeGrid};
+use crate::budgets::Ledger;
 use crate::renderer::COLOR_FORMAT;
 use crate::{Budgets, Camera, Colormap, Gpu, Scale, VolumeId, VolumeLayer, VolumeMode};
 
@@ -90,13 +91,14 @@ pub(crate) struct Volumes {
 }
 
 impl Volumes {
-    pub(crate) fn new(gpu: &Gpu, budgets: &Budgets) -> Volumes {
+    pub(crate) fn new(gpu: &Gpu, budgets: &Budgets, ledger: &mut Ledger) -> Volumes {
         let device = &gpu.device;
         let slots = atlas_slots(
             budgets.gpu_atlas_bytes,
             gpu.caps.limits.max_texture_dimension_3d,
         );
         let atlas = atlas_texture(gpu, slots);
+        ledger.take(slot_bytes(slots));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear clamp"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -215,58 +217,28 @@ impl Volumes {
 
     /// The bytes of the atlas texture.
     pub(crate) fn atlas_bytes(&self) -> u64 {
-        self.slots.iter().map(|&n| u64::from(n)).product::<u64>() * BRICK_BYTES
+        slot_bytes(self.slots)
     }
 
-    /// Make the atlas one of at most `bytes` (at least a brick): the bricks it held which fit,
-    /// the most recently used first, are copied into it on the GPU, the others dropped (asked
-    /// for again as any brick missing is); the page tables point at the new slots.
-    pub(crate) fn resize(&mut self, gpu: &Gpu, bytes: u64) {
+    /// Make the atlas one of at most `bytes` (at least a brick). The old atlas is destroyed
+    /// before the new one is made, so that the two never take memory at once; its bricks are
+    /// dropped and come back as the host uploads them again, as after a lost device (the host
+    /// uploads the bricks a view wants which are not resident). The page tables are written
+    /// anew, empty.
+    pub(crate) fn resize(&mut self, gpu: &Gpu, bytes: u64, ledger: &mut Ledger) {
         let slots = atlas_slots(bytes, gpu.caps.limits.max_texture_dimension_3d);
         if slots == self.slots {
             return;
         }
+        self.atlas.destroy();
+        ledger.give(slot_bytes(self.slots));
         let atlas = atlas_texture(gpu, slots);
-        let resized = self.allocator.resized(slots.iter().product());
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("atlas resize"),
-            });
-        let origin = |n: [u32; 3], slot: u32| wgpu::Origin3d {
-            x: (slot % n[0]) * BRICK,
-            y: ((slot / n[0]) % n[1]) * BRICK,
-            z: (slot / (n[0] * n[1])) * BRICK,
-        };
-        for &(old, new) in &resized.moved {
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.atlas,
-                    mip_level: 0,
-                    origin: origin(self.slots, old),
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &atlas,
-                    mip_level: 0,
-                    origin: origin(slots, new),
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: BRICK,
-                    height: BRICK,
-                    depth_or_array_layers: BRICK,
-                },
-            );
-        }
-        gpu.queue.submit([encoder.finish()]);
-        for key in &resized.dropped {
-            self.brick_ranges.remove(key);
-        }
+        ledger.take(slot_bytes(slots));
         self.atlas_view = atlas.create_view(&Default::default());
         self.atlas = atlas;
         self.slots = slots;
-        self.allocator = resized.allocator;
+        self.allocator = SlotAllocator::new(slots.iter().product());
+        self.brick_ranges.clear();
         // each page table written anew for the time it shows
         let shown: Vec<(VolumeId, u32)> = self
             .volumes
@@ -856,15 +828,16 @@ pub(crate) fn drawable_range([lo, hi]: [f32; 2]) -> [f32; 2] {
     [c - half, c + half]
 }
 
-/// The ends of `scale` as the voxel shaders take them, and their `flat` word. A linear range of
-/// no width stays as it is, its `flat` `[1, lo's texel, a half float's step there, 0]`: the
-/// shaders put a stored texel within that step of lo's in the middle of the map, one below it at
-/// the start, one above it at the end, as [`Scale::map`] puts lo, a value below and one above
-/// (the half floats hold lo only to their step). Another linear range of no width beside its
-/// magnitude is widened ([`drawable_range`]); its `flat` and a log scale's are 0.
+/// The ends of `scale` as the voxel shaders take them, and their `flat` word. A range of no
+/// width (linear or log) stays as it is, its `flat` `[1, lo's texel, a half float's step
+/// there, 0]`: the shaders put a stored texel within that step of lo's in the middle of the
+/// map, one below it at the start, one above it at the end, as [`Scale::map`] puts lo, a value
+/// below and one above (the half floats hold lo only to their step). Another linear range of no
+/// width beside its magnitude is widened ([`drawable_range`]); its `flat` and another log
+/// scale's are 0.
 pub(crate) fn voxel_range(scale: Scale, grid: &VolumeGrid) -> ([f32; 2], [f32; 4]) {
     match scale {
-        Scale::Linear { lo, hi } if lo == hi => {
+        Scale::Linear { lo, hi } | Scale::Log { lo, hi } if lo == hi => {
             let texel = half::f16::from_f32(grid.texel(lo)).to_f32();
             let magnitude = texel.abs();
             // a half float's step: 2^-24 below the normal ones, else 2^(exponent - 10)
@@ -972,6 +945,11 @@ fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
     (pipeline, layout)
 }
 
+/// The bytes of an atlas of `slots` bricks per axis.
+fn slot_bytes(slots: [u32; 3]) -> u64 {
+    slots.iter().map(|&n| u64::from(n)).product::<u64>() * BRICK_BYTES
+}
+
 /// The atlas texture of `slots` bricks per axis.
 fn atlas_texture(gpu: &Gpu, slots: [u32; 3]) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -985,10 +963,7 @@ fn atlas_texture(gpu: &Gpu, slots: [u32; 3]) -> wgpu::Texture {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
         format: wgpu::TextureFormat::R16Float,
-        // copied from when it is made again at another size
-        usage: wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST
-            | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
 }

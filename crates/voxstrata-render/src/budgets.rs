@@ -38,3 +38,30 @@ impl Budgets {
         }
     }
 }
+
+/// The bytes the renderer holds on the GPU against the atlas's budget (the atlas texture and
+/// the FEM surfaces' buffers) as it makes and drops them, and the most it held at once. A
+/// buffer dropped is destroyed at once (freed when the GPU is done with the work before).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Ledger {
+    held: u64,
+    peak: u64,
+}
+
+impl Ledger {
+    /// `bytes` made.
+    pub(crate) fn take(&mut self, bytes: u64) {
+        self.held += bytes;
+        self.peak = self.peak.max(self.held);
+    }
+
+    /// `bytes` dropped.
+    pub(crate) fn give(&mut self, bytes: u64) {
+        self.held = self.held.saturating_sub(bytes);
+    }
+
+    /// The most bytes held at once.
+    pub(crate) fn peak(&self) -> u64 {
+        self.peak
+    }
+}

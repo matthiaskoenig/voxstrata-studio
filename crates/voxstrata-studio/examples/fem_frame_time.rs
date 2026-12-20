@@ -1,10 +1,18 @@
 //! The frame time of a FEM surface: the boundary of a result/4 store's mesh (with its walls
-//! hidden), lit, with its feature edges, drawn at 2560 x 1440 while the camera turns.
+//! hidden), lit, with its feature edges, drawn at 2560 x 1440 while the camera turns; and the
+//! host's work laying a surface out for the GPU.
 //!
-//! `fem_frame_time [<result.zarr>]` (the vessel example store by default) prints the adapter,
-//! the surface's triangles and the least, tenth-percentile, median and mean time per frame,
-//! GPU work included (the GPU's clocks make the median vary between runs; the least and the
-//! tenth percentile hold). With `--png <file>` it saves the last frame to look at.
+//! `fem_frame_time [<result.zarr>] [--png <file>] [--copies <k>,...]` takes the store from its
+//! argument or from `VOXSTRATA_FEM_STORE` (and does nothing without one). It prints:
+//! - the time and the peak of the process's resident memory above its level before (Linux)
+//!   of `Renderer::add_fem` laying the boundary out, `k` copies of it side by side for each
+//!   `k` of `--copies` (1 alone by default), on a budget which then refuses it, so no GPU
+//!   memory is counted;
+//! - the adapter, the surface's triangles and the least, tenth-percentile, median and mean
+//!   time per frame, GPU work included (the GPU's clocks make the median vary between runs;
+//!   the least and the tenth percentile hold).
+//!
+//! With `--png <file>` it saves the last frame to look at.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -14,23 +22,36 @@ use voxstrata_data::mesh::MeshSource;
 use voxstrata_io::result4::Result4Store;
 use voxstrata_io::zarr3::FsStore;
 use voxstrata_render::{
-    Camera, Colormap, EdgeStyle, FemGeometry, FemLayer, FemValues, Gpu, Layer, LayerKind,
+    Budgets, Camera, Colormap, EdgeStyle, FemGeometry, FemLayer, FemValues, Gpu, Layer, LayerKind,
     RenderScene, Renderer, Scale, View,
 };
 
-const STORE: &str =
-    "/datam2/workspaces/voxstrata-examples/example-vessels-ged-308f3c9/run/result.zarr";
 const SIZE: (u32, u32) = (2560, 1440);
 const FRAMES: usize = 300;
 
 fn main() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let png = args
-        .iter()
-        .position(|a| a == "--png")
-        .map(|i| args.drain(i..(i + 2).min(args.len())).nth(1));
-    let png = png.flatten();
-    let path = args.first().cloned().unwrap_or_else(|| STORE.to_owned());
+    let mut option = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.drain(i..(i + 2).min(args.len())).nth(1))
+    };
+    let png = option("--png");
+    let copies: Vec<usize> = match option("--copies") {
+        Some(list) => list
+            .split(',')
+            .map(|k| k.parse().map_err(|e| format!("--copies {k}: {e}")))
+            .collect::<Result<_, _>>()?,
+        None => vec![1],
+    };
+    let Some(path) = args
+        .first()
+        .cloned()
+        .or_else(|| std::env::var("VOXSTRATA_FEM_STORE").ok())
+    else {
+        println!("skipped: no store given (an argument or VOXSTRATA_FEM_STORE)");
+        return Ok(());
+    };
     if !std::path::Path::new(&path).exists() {
         println!("skipped: no store at {path}");
         return Ok(());
@@ -68,6 +89,9 @@ fn main() -> Result<(), String> {
         .map(|p| (f64::from(p[0]) - lo[0]) as f32 / (hi[0] - lo[0]).max(1e-9) as f32)
         .collect();
     let gpu = pollster::block_on(Gpu::headless()).map_err(|e| e.to_string())?;
+    for &k in &copies {
+        prepare(&gpu, &side_by_side(&geometry, k));
+    }
     let mut renderer = Renderer::new(&gpu);
     renderer
         .add_fem(&gpu, 1, &geometry)
@@ -149,4 +173,86 @@ fn main() -> Result<(), String> {
             .map_err(|e| format!("{png}: {e}"))?;
     }
     Ok(())
+}
+
+/// Time `Renderer::add_fem` laying `geometry` out, on a budget which then refuses it (so it
+/// makes no GPU buffer), and the peak of the resident memory above its level before.
+fn prepare(gpu: &Gpu, geometry: &FemGeometry) {
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 0;
+    let mut renderer = Renderer::with_budgets(gpu, budgets);
+    // the peak resident memory starts again from the level now (Linux)
+    let reset = std::fs::write("/proc/self/clear_refs", "5").is_ok();
+    let before = status_kib("VmRSS:");
+    let start = Instant::now();
+    let refused = renderer.add_fem(gpu, 1, geometry).is_err();
+    let elapsed = start.elapsed().as_secs_f64() * 1e3;
+    let peak = status_kib("VmHWM:");
+    let memory = match (reset, before, peak) {
+        (true, Some(before), Some(peak)) => {
+            format!("{:.1} MiB", peak.saturating_sub(before) as f64 / 1024.0)
+        }
+        _ => "unknown".to_owned(),
+    };
+    println!(
+        "laying out {} triangles: {elapsed:.1} ms, peak resident memory {memory} above before{}",
+        geometry.triangles.len(),
+        if refused {
+            ""
+        } else {
+            " (not refused: GPU buffers made too)"
+        },
+    );
+}
+
+/// The line `key` of /proc/self/status, KiB.
+fn status_kib(key: &str) -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with(key))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `k` copies of `geometry` side by side along x, its boundary triangles first.
+fn side_by_side(geometry: &FemGeometry, k: usize) -> FemGeometry {
+    if k <= 1 {
+        return geometry.clone();
+    }
+    let width = geometry
+        .positions
+        .iter()
+        .fold([f32::INFINITY, f32::NEG_INFINITY], |[lo, hi], p| {
+            [lo.min(p[0]), hi.max(p[0])]
+        });
+    let step = 1.1 * (width[1] - width[0]).max(1.0);
+    let vertices = geometry.positions.len() as u32;
+    let cells = geometry.cell_of.iter().max().map_or(0, |&c| c + 1);
+    let boundary = geometry.boundary as usize;
+    let mut out = FemGeometry {
+        boundary: (boundary * k) as u32,
+        ..FemGeometry::default()
+    };
+    for c in 0..k {
+        out.positions.extend(
+            geometry
+                .positions
+                .iter()
+                .map(|p| [p[0] + c as f32 * step, p[1], p[2]]),
+        );
+        let shift = c as u32 * vertices;
+        out.edges
+            .extend(geometry.edges.iter().map(|e| e.map(|v| v + shift)));
+    }
+    for part in [0..boundary, boundary..geometry.triangles.len()] {
+        for c in 0..k as u32 {
+            for t in part.clone() {
+                out.triangles
+                    .push(geometry.triangles[t].map(|v| v + c * vertices));
+                out.cell_of.push(geometry.cell_of[t] + c * cells);
+                if let Some(&tag) = geometry.tags.get(t) {
+                    out.tags.push(tag);
+                }
+            }
+        }
+    }
+    out
 }

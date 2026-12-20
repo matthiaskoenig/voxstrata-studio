@@ -686,26 +686,26 @@ impl Scale {
         matches!(self, Scale::Log { .. })
     }
 
-    /// The place of `v` in the colour map, 0 to 1; none for NaN (no value).
+    /// The place of `v` in the colour map, 0 to 1; none for NaN (no value). On a range of no
+    /// width, linear or log, a value below it is at 0, one at it at 0.5, one above it at 1.
     pub fn map(self, v: f32) -> Option<f32> {
         if v.is_nan() {
             return None;
         }
+        let [lo, hi] = self.ends();
+        if lo == hi {
+            // a range of no width (an auto range of a constant field), linear or log: its
+            // value in the middle
+            return Some(if v > lo {
+                1.0
+            } else if v < lo {
+                0.0
+            } else {
+                0.5
+            });
+        }
         let t = match self {
-            Scale::Linear { lo, hi } => {
-                let width = hi - lo;
-                if width == 0.0 {
-                    if v > lo {
-                        1.0
-                    } else if v < lo {
-                        0.0
-                    } else {
-                        0.5
-                    }
-                } else {
-                    (v - lo) / width
-                }
-            }
+            Scale::Linear { lo, hi } => (v - lo) / (hi - lo),
             Scale::Log { lo, hi } => {
                 if v <= lo {
                     0.0

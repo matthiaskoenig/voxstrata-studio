@@ -143,17 +143,6 @@ pub struct SlotAllocator<K = BrickKey> {
     index: HashMap<K, u32>,
 }
 
-/// An allocator of other capacity, from [`SlotAllocator::resized`].
-#[derive(Debug, Clone)]
-pub struct Resized<K> {
-    /// The new allocator.
-    pub allocator: SlotAllocator<K>,
-    /// The bricks kept: their slot before and after.
-    pub moved: Vec<(u32, u32)>,
-    /// The bricks that did not fit.
-    pub dropped: Vec<K>,
-}
-
 impl<K: Copy + Eq + Hash> SlotAllocator<K> {
     /// An allocator of `capacity` slots, all free.
     pub fn new(capacity: u32) -> SlotAllocator<K> {
@@ -166,37 +155,6 @@ impl<K: Copy + Eq + Hash> SlotAllocator<K> {
     /// The number of slots.
     pub fn capacity(&self) -> u32 {
         self.slots.len() as u32
-    }
-
-    /// The allocator of `capacity` slots holding as many of these bricks as fit, the most
-    /// recently used first (each keeping when it was last used), in slots 0, 1, 2 and on.
-    pub fn resized(&self, capacity: u32) -> Resized<K> {
-        let mut held: Vec<(u64, u32, K)> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, s)| s.map(|(k, used)| (used, slot as u32, k)))
-            .collect();
-        // most recently used first, then by slot
-        held.sort_unstable_by_key(|&(used, slot, _)| (std::cmp::Reverse(used), slot));
-        let mut allocator = SlotAllocator::new(capacity);
-        let mut moved = Vec::new();
-        let mut dropped = Vec::new();
-        for (used, old, key) in held {
-            let new = moved.len() as u32;
-            if new < capacity {
-                allocator.slots[new as usize] = Some((key, used));
-                allocator.index.insert(key, new);
-                moved.push((old, new));
-            } else {
-                dropped.push(key);
-            }
-        }
-        Resized {
-            allocator,
-            moved,
-            dropped,
-        }
     }
 
     /// The slot holding `key`.

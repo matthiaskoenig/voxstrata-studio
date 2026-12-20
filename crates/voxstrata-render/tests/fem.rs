@@ -333,7 +333,7 @@ fn a_range_narrower_than_the_data_saturates_where_the_field_does() {
         0,
         &|_| 0.4,
     );
-    let flat_slice = Layer {
+    let flat_slice = |scale| Layer {
         id: 3,
         visible: true,
         kind: LayerKind::Slice(SliceLayer {
@@ -342,26 +342,32 @@ fn a_range_narrower_than_the_data_saturates_where_the_field_does() {
             axis: Axis::Z,
             position: 0.5,
             level: 0,
-            scale: flat,
+            scale,
             colormap: Colormap::Magma,
             edges: false,
             opacity: 1.0,
         }),
     };
-    let voxels = shot(&gpu, &mut r, from_above(), vec![flat_slice], 32);
     r.add(&gpu, &g);
     r.set(&gpu, FemValues::Nodal(&vec![0.4; g.positions.len()]));
-    let on_mesh = FemLayer {
-        scale: flat,
+    let on_mesh = |scale| FemLayer {
+        scale,
         colormap: Colormap::Magma,
         ..fem()
     };
-    let mesh = shot(&gpu, &mut r, from_above(), vec![layer(on_mesh)], 32);
     let middle = colour(Colormap::Magma, 0.5);
-    assert_eq!(flat.map(0.4), Some(0.5));
-    for (name, img) in [("mesh", &mesh), ("voxels", &voxels)] {
-        let got = rgb(img, 16, 16);
-        assert!(close(got, middle, 1), "{name}: {got:?} against {middle:?}");
+    // a log scale of no width as well
+    for flat in [flat, Scale::Log { lo: 0.4, hi: 0.4 }] {
+        assert_eq!(flat.map(0.4), Some(0.5), "{flat:?}");
+        let voxels = shot(&gpu, &mut r, from_above(), vec![flat_slice(flat)], 32);
+        let mesh = shot(&gpu, &mut r, from_above(), vec![layer(on_mesh(flat))], 32);
+        for (name, img) in [("mesh", &mesh), ("voxels", &voxels)] {
+            let got = rgb(img, 16, 16);
+            assert!(
+                close(got, middle, 1),
+                "{name} {flat:?}: {got:?} against {middle:?}"
+            );
+        }
     }
 }
 
@@ -931,12 +937,12 @@ fn the_surfaces_count_against_the_atlas_budget() {
     let values = nodal(&g, |x, _| x);
     r.set(&gpu, FemValues::Nodal(&values));
     assert_eq!(r.fem_bytes(), geometry + 4 * 16641);
-    // the atlas is made smaller: it and the surfaces fit the budget together
+    // the atlas is made smaller: it and the surfaces fit the budget together, and never held
+    // more at once while it was made again
     assert!(r.atlas_slots() < 16);
     assert_eq!(r.atlas_bytes(), u64::from(r.atlas_slots()) * brick);
     assert!(r.atlas_bytes() + r.fem_bytes() <= budget);
-    // the brick moved with it, and draws as before
-    assert!(r.is_resident(4, key));
+    assert!(r.peak_bytes() <= budget, "{} past {budget}", r.peak_bytes());
     let slice = Layer {
         id: 3,
         visible: true,
@@ -952,11 +958,18 @@ fn the_surfaces_count_against_the_atlas_budget() {
             opacity: 1.0,
         }),
     };
-    let img = shot(&gpu, &mut r, from_above(), vec![slice], 32);
-    for px in [2u32, 15, 29] {
-        let want = colour(Colormap::Viridis, (px as f32 + 0.5) / 32.0);
-        assert!(close(rgb(&img, px, 10), want, 2), "pixel {px}");
-    }
+    // the bricks are dropped with the old atlas and come back as the host uploads them again
+    // (as after a lost device); then the slice draws as before
+    let back = |r: &mut Renderer| {
+        assert!(!r.is_resident(4, key));
+        assert!(r.upload_brick(&gpu, 4, key, &common::brick_of(&grid, key, &ramp)));
+        let img = shot(&gpu, r, from_above(), vec![slice.clone()], 32);
+        for px in [2u32, 15, 29] {
+            let want = colour(Colormap::Viridis, (px as f32 + 0.5) / 32.0);
+            assert!(close(rgb(&img, px, 10), want, 2), "pixel {px}");
+        }
+    };
+    back(&mut r);
     // a surface which would leave the atlas less than a quarter of the budget is refused, and
     // nothing changes
     let before = (r.fem_bytes(), r.atlas_bytes());
@@ -965,11 +978,13 @@ fn the_surfaces_count_against_the_atlas_budget() {
         other => panic!("refused, not {other:?}"),
     }
     assert_eq!((r.fem_bytes(), r.atlas_bytes()), before);
-    // without surfaces the atlas is whole again, the brick still in it
+    assert!(r.is_resident(4, key));
+    // without surfaces the atlas is whole again, never past the budget on the way
     r.remove_fem(&gpu, FEM);
     assert_eq!(r.fem_bytes(), 0);
     assert_eq!(r.atlas_bytes(), budget);
-    assert!(r.is_resident(4, key));
+    assert!(r.peak_bytes() <= budget, "{} past {budget}", r.peak_bytes());
+    back(&mut r);
 }
 
 #[test]

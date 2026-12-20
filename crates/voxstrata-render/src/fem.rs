@@ -3,11 +3,12 @@
 //! its tags, which of its sides carry an edge) and colours it by P1 or cell values; and picked by
 //! the same pass writing the cell under the pixel.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::budgets::Ledger;
 use crate::{
     Camera, EdgeStyle, FEM_TAGS, FemGeometry, FemId, FemLayer, FemValues, Gpu, Projection, Side,
 };
@@ -121,6 +122,17 @@ struct Surface {
 }
 
 impl Surface {
+    /// Destroy its buffers, giving their bytes back to `ledger`.
+    fn destroy(self, ledger: &mut Ledger) {
+        ledger.give(self.bytes());
+        for buffer in [&self.positions, &self.triangles, &self.info] {
+            buffer.destroy();
+        }
+        if let Some(v) = &self.values {
+            v.buffer.destroy();
+        }
+    }
+
     /// The bytes of its data on the GPU.
     fn bytes(&self) -> u64 {
         self.positions.size()
@@ -130,9 +142,10 @@ impl Surface {
     }
 }
 
-/// A surface checked and laid out for the GPU, before it is uploaded.
-pub(crate) struct Prepared {
-    positions: Vec<[f32; 3]>,
+/// A surface checked and laid out for the GPU, before it is uploaded (its positions those
+/// given).
+pub(crate) struct Prepared<'a> {
+    positions: &'a [[f32; 3]],
     triangles: Vec<[u32; 4]>,
     info: Vec<u32>,
     boundary: u32,
@@ -142,10 +155,10 @@ pub(crate) struct Prepared {
     bounds: [glam::Vec3; 2],
 }
 
-impl Prepared {
+impl Prepared<'_> {
     /// The bytes it takes on the GPU.
     pub(crate) fn bytes(&self) -> u64 {
-        (std::mem::size_of_val(self.positions.as_slice())
+        (std::mem::size_of_val(self.positions)
             + std::mem::size_of_val(self.triangles.as_slice())
             + std::mem::size_of_val(self.info.as_slice())) as u64
     }
@@ -301,7 +314,10 @@ impl Pipelines {
 
 impl Fems {
     /// Check `geometry` for the GPU of `gpu` and lay it out for it.
-    pub(crate) fn prepare(gpu: &Gpu, geometry: &FemGeometry) -> Result<Prepared, FemError> {
+    pub(crate) fn prepare<'a>(
+        gpu: &Gpu,
+        geometry: &'a FemGeometry,
+    ) -> Result<Prepared<'a>, FemError> {
         if !gpu.caps.vertex_storage {
             return Err(FemError::NoVertexStorage {
                 adapter: gpu.caps.adapter_name.clone(),
@@ -331,17 +347,25 @@ impl Fems {
                 "a triangle names position {i}, past the {vertices} given"
             )));
         }
+        // the sides are numbered below DOWN: three a triangle
+        if 3 * n as u64 >= u64::from(DOWN) {
+            return Err(FemError::Invalid(format!(
+                "{n} triangles, past the {} a surface may have",
+                (DOWN - 1) / 3
+            )));
+        }
         let boundary = geometry.boundary.min(n as u32);
+        // laid out before the triangles are copied, so that its sides are dropped first
+        let (info, closes) = layout(geometry, boundary as usize);
         let triangles: Vec<[u32; 4]> = geometry
             .triangles
             .iter()
             .zip(&geometry.cell_of)
             .map(|(t, &cell)| [t[0], t[1], t[2], cell])
             .collect();
-        let info = info(geometry);
         let tag = |t: usize| geometry.tags.get(t).copied().unwrap_or(0);
         let prepared = Prepared {
-            positions: geometry.positions.clone(),
+            positions: &geometry.positions,
             triangles,
             info,
             boundary,
@@ -351,7 +375,7 @@ impl Fems {
                 .iter()
                 .max()
                 .map_or(0, |&c| c.saturating_add(1)),
-            closed: closed(geometry, boundary as usize),
+            closed: closes.then(|| outwards(geometry, boundary as usize)),
             bounds: geometry.positions.iter().fold(
                 [glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY],
                 |[lo, hi], &p| [lo.min(p.into()), hi.max(p.into())],
@@ -359,10 +383,7 @@ impl Fems {
         };
         let limit = storage_limit(gpu);
         for (what, bytes) in [
-            (
-                "positions",
-                std::mem::size_of_val(prepared.positions.as_slice()),
-            ),
+            ("positions", std::mem::size_of_val(prepared.positions)),
             (
                 "triangles",
                 std::mem::size_of_val(prepared.triangles.as_slice()),
@@ -384,10 +405,17 @@ impl Fems {
     }
 
     /// Upload `prepared` as `id`, replacing the surface of that id and its values (missing
-    /// until given). The pipelines are made with the first surface.
-    pub(crate) fn insert(&mut self, gpu: &Gpu, id: FemId, prepared: Prepared) {
+    /// until given): the old one is destroyed first. The pipelines are made with the first
+    /// surface.
+    pub(crate) fn insert(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        prepared: Prepared<'_>,
+        ledger: &mut Ledger,
+    ) {
+        self.remove(id, ledger);
         if prepared.triangles.is_empty() {
-            self.surfaces.remove(&id);
             return;
         }
         self.pipelines.get_or_insert_with(|| Pipelines::new(gpu));
@@ -399,8 +427,9 @@ impl Fems {
                     usage: wgpu::BufferUsages::STORAGE,
                 })
         };
+        ledger.take(prepared.bytes());
         let surface = Surface {
-            positions: buffer("fem positions", bytemuck::cast_slice(&prepared.positions)),
+            positions: buffer("fem positions", bytemuck::cast_slice(prepared.positions)),
             triangles: buffer("fem triangles", bytemuck::cast_slice(&prepared.triangles)),
             info: buffer("fem triangle info", bytemuck::cast_slice(&prepared.info)),
             count: prepared.triangles.len() as u32,
@@ -446,7 +475,14 @@ impl Fems {
 
     /// Give surface `id` the values `values` (a value past those given is missing), checked
     /// with [`Fems::check_values`].
-    pub(crate) fn set_values(&mut self, gpu: &Gpu, id: FemId, values: FemValues<'_>) {
+    /// Values of another length replace the buffer, the old one destroyed first.
+    pub(crate) fn set_values(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        values: FemValues<'_>,
+        ledger: &mut Ledger,
+    ) {
         let Some(surface) = self.surfaces.get_mut(&id) else {
             return;
         };
@@ -461,8 +497,15 @@ impl Fems {
         };
         let has_missing =
             (values.len() as u64) < u64::from(needed) || values.iter().any(|v| !v.is_finite());
+        let same = surface
+            .values
+            .as_ref()
+            .is_some_and(|v| v.len as usize == values.len());
+        if !same && let Some(old) = surface.values.take() {
+            ledger.give(old.buffer.size());
+            old.buffer.destroy();
+        }
         if values.is_empty() {
-            surface.values = None;
             return;
         }
         match &mut surface.values {
@@ -473,6 +516,7 @@ impl Fems {
                 old.has_missing = has_missing;
             }
             slot => {
+                ledger.take(std::mem::size_of_val(values) as u64);
                 let buffer = gpu
                     .device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -490,9 +534,15 @@ impl Fems {
         }
     }
 
-    /// Forget surface `id`; whether there was one.
-    pub(crate) fn remove(&mut self, id: FemId) -> bool {
-        self.surfaces.remove(&id).is_some()
+    /// Forget surface `id`, destroying its buffers; whether there was one.
+    pub(crate) fn remove(&mut self, id: FemId, ledger: &mut Ledger) -> bool {
+        match self.surfaces.remove(&id) {
+            Some(surface) => {
+                surface.destroy(ledger);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The bytes the surfaces hold on the GPU.
@@ -660,98 +710,364 @@ fn side(t: &[u32; 3], k: usize) -> (u32, u32) {
     (t[(k + 1) % 3], t[(k + 2) % 3])
 }
 
-/// Whether triangles `a` and `b` have the same corners (a wall's two faces).
-fn twins(a: &[u32; 3], b: &[u32; 3]) -> bool {
-    let mut a = *a;
-    let mut b = *b;
-    a.sort_unstable();
-    b.sort_unstable();
-    a == b
-}
+/// A side running from its smaller position to its larger (0), or the other way ([`DOWN`]),
+/// in the top bit of a side's number.
+const DOWN: u32 = 1 << 31;
 
 /// Per triangle of `geometry`, [`INFO`] words: its tags; its bits (bit `k` where its side `k`
 /// is one of the geometry's edges, [`WALL`] for a wall inside the mesh); and per side the
 /// triangle across it ([`NONE`] for none). The triangle across a side runs along it the other
 /// way (as the next of a surface wound one way), is not the triangle's twin (a wall's other
-/// face) and, of several, is a boundary triangle for one of the boundary and a wall for a wall;
-/// with none running the other way, one running the same way stands in (a surface not wound
-/// one way).
-fn info(geometry: &FemGeometry) -> Vec<u32> {
-    let key = |(a, b): (u32, u32)| if a < b { (a, b) } else { (b, a) };
-    let edges: HashSet<(u32, u32)> = geometry.edges.iter().map(|e| key((e[0], e[1]))).collect();
+/// face) and, of several, is a boundary triangle for one of the boundary and a wall for a wall
+/// (else the first); with none running the other way, one running the same way stands in (a
+/// surface not wound one way). And whether the first `boundary` triangles close: each side
+/// among them run once each way among them.
+///
+/// The sides are grouped by their smaller position (counted, no allocation per side), each as
+/// its larger position, the corner off it and its number `3 t + k` (side `k` of triangle `t`,
+/// with [`DOWN`]); sorted in each group by the larger position, the sides along one line lie
+/// next to each other, so neither a side's neighbours nor the edges are looked up elsewhere.
+/// Their numbers must stay below [`DOWN`].
+fn layout(geometry: &FemGeometry, boundary: usize) -> (Vec<u32>, bool) {
     let triangles = &geometry.triangles;
-    let mut running: HashMap<(u32, u32), Vec<u32>> = HashMap::with_capacity(3 * triangles.len());
-    for (i, t) in triangles.iter().enumerate() {
-        for k in 0..3 {
-            running.entry(side(t, k)).or_default().push(i as u32);
-        }
-    }
-    let wall = |i: usize| i as u64 >= u64::from(geometry.boundary);
-    let mut out = Vec::with_capacity(INFO * triangles.len());
-    for (i, t) in triangles.iter().enumerate() {
-        let mut bits = if wall(i) { WALL } else { 0 };
-        let mut across = [NONE; 3];
-        for (k, n) in across.iter_mut().enumerate() {
-            let (a, b) = side(t, k);
-            if edges.contains(&key((a, b))) {
-                bits |= 1 << k;
-            }
-            let others = |run: (u32, u32)| {
-                running
-                    .get(&run)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|&o| o as usize != i && !twins(t, &triangles[o as usize]))
-                    .collect::<Vec<u32>>()
-            };
-            let mut found = others((b, a));
-            if found.is_empty() {
-                found = others((a, b));
-            }
-            *n = found
-                .iter()
-                .copied()
-                .find(|&o| wall(o as usize) == wall(i))
-                .or(found.first().copied())
-                .unwrap_or(NONE);
-        }
-        out.extend([geometry.tags.get(i).copied().unwrap_or(0), bits]);
-        out.extend(across);
-    }
-    out
-}
-
-/// Whether the first `boundary` triangles of `geometry` close (each side run once each way),
-/// and then whether they are wound outwards (their volume positive).
-fn closed(geometry: &FemGeometry, boundary: usize) -> Option<bool> {
-    let triangles = &geometry.triangles[..boundary];
-    if triangles.is_empty() {
-        return None;
-    }
-    let mut runs: HashMap<(u32, u32), u32> = HashMap::with_capacity(3 * triangles.len());
+    let vertices = geometry.positions.len();
+    let mut start = vec![0u32; vertices + 1];
     for t in triangles {
         for k in 0..3 {
-            *runs.entry(side(t, k)).or_default() += 1;
+            let (a, b) = side(t, k);
+            start[a.min(b) as usize + 1] += 1;
         }
     }
-    let closes = runs
-        .iter()
-        .all(|(&(a, b), &n)| n == 1 && runs.get(&(b, a)) == Some(&1));
-    if !closes {
-        return None;
+    for p in 0..vertices {
+        start[p + 1] += start[p];
     }
+    let mut sides = vec![[0u32; 3]; 3 * triangles.len()];
+    {
+        let mut next = start.clone();
+        for (i, t) in triangles.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = side(t, k);
+                let number = 3 * i as u32 + k as u32;
+                let at = &mut next[a.min(b) as usize];
+                sides[*at as usize] = [a.max(b), t[k], number | if a > b { DOWN } else { 0 }];
+                *at += 1;
+            }
+        }
+    }
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut edges: Vec<(u32, u32)> = geometry.edges.iter().map(|e| key(e[0], e[1])).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut edges = edges.into_iter().peekable();
+    let wall = |t: u32| u64::from(t) >= u64::from(geometry.boundary);
+    let mut info = Vec::with_capacity(INFO * triangles.len());
+    for (i, _) in triangles.iter().enumerate() {
+        let tags = geometry.tags.get(i).copied().unwrap_or(0);
+        info.extend([
+            tags,
+            if wall(i as u32) { WALL } else { 0 },
+            NONE,
+            NONE,
+            NONE,
+        ]);
+    }
+    let mut closes = boundary > 0;
+    for a in 0..vertices {
+        let group = &mut sides[start[a] as usize..start[a + 1] as usize];
+        // by the larger position, then in the triangles' order
+        group.sort_unstable_by_key(|s| (s[0], s[2] & !DOWN));
+        for line in group.chunk_by(|x, y| x[0] == y[0]) {
+            let here = (a as u32, line[0][0]);
+            while edges.next_if(|&e| e < here).is_some() {}
+            let edge = edges.peek() == Some(&here);
+            let mut runs = [0u32; 2];
+            for s in line {
+                let (t, k) = ((s[2] & !DOWN) / 3, (s[2] & !DOWN) % 3);
+                if (t as usize) < boundary {
+                    runs[usize::from(s[2] & DOWN != 0)] += 1;
+                }
+                let at = INFO * t as usize;
+                if edge {
+                    info[at + 1] |= 1 << k;
+                }
+                // of the others along the line running `down` or not: one as much a wall,
+                // else the first (not the triangle itself nor its twin, with the same corner
+                // off the line)
+                let pick = |down: bool| {
+                    let mut first = None;
+                    for o in line {
+                        let other = (o[2] & !DOWN) / 3;
+                        if (o[2] & DOWN != 0) != down || other == t || o[1] == s[1] {
+                            continue;
+                        }
+                        if wall(other) == wall(t) {
+                            return Some(other);
+                        }
+                        first.get_or_insert(other);
+                    }
+                    first
+                };
+                let down = s[2] & DOWN != 0;
+                info[at + 2 + k as usize] = pick(!down).or_else(|| pick(down)).unwrap_or(NONE);
+            }
+            if runs != [0, 0] && runs != [1, 1] {
+                closes = false;
+            }
+        }
+    }
+    (info, closes)
+}
+
+/// Whether the first `boundary` triangles of `geometry`, closing, are wound outwards (their
+/// volume positive).
+fn outwards(geometry: &FemGeometry, boundary: usize) -> bool {
     let p = |i: u32| glam::DVec3::from(geometry.positions[i as usize].map(f64::from));
-    let volume: f64 = triangles
+    let volume: f64 = geometry.triangles[..boundary]
         .iter()
         .map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))))
         .sum();
-    Some(volume > 0.0)
+    volume > 0.0
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
+
     use super::*;
+
+    /// The neighbours by hash maps, as first written (for [`info`]'s test).
+    ///
+    /// Per triangle of `geometry`, [`INFO`] words: its tags; its bits (bit `k` where its side `k`
+    /// is one of the geometry's edges, [`WALL`] for a wall inside the mesh); and per side the
+    /// triangle across it ([`NONE`] for none). The triangle across a side runs along it the other
+    /// way (as the next of a surface wound one way), is not the triangle's twin (a wall's other
+    /// face) and, of several, is a boundary triangle for one of the boundary and a wall for a wall;
+    /// with none running the other way, one running the same way stands in (a surface not wound
+    /// one way).
+    fn reference_info(geometry: &FemGeometry) -> Vec<u32> {
+        let key = |(a, b): (u32, u32)| if a < b { (a, b) } else { (b, a) };
+        let edges: HashSet<(u32, u32)> = geometry.edges.iter().map(|e| key((e[0], e[1]))).collect();
+        let triangles = &geometry.triangles;
+        let mut running: HashMap<(u32, u32), Vec<u32>> =
+            HashMap::with_capacity(3 * triangles.len());
+        for (i, t) in triangles.iter().enumerate() {
+            for k in 0..3 {
+                running.entry(side(t, k)).or_default().push(i as u32);
+            }
+        }
+        let wall = |i: usize| i as u64 >= u64::from(geometry.boundary);
+        let mut out = Vec::with_capacity(INFO * triangles.len());
+        for (i, t) in triangles.iter().enumerate() {
+            let mut bits = if wall(i) { WALL } else { 0 };
+            let mut across = [NONE; 3];
+            for (k, n) in across.iter_mut().enumerate() {
+                let (a, b) = side(t, k);
+                if edges.contains(&key((a, b))) {
+                    bits |= 1 << k;
+                }
+                let others = |run: (u32, u32)| {
+                    running
+                        .get(&run)
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|&o| o as usize != i && !twins(t, &triangles[o as usize]))
+                        .collect::<Vec<u32>>()
+                };
+                let mut found = others((b, a));
+                if found.is_empty() {
+                    found = others((a, b));
+                }
+                *n = found
+                    .iter()
+                    .copied()
+                    .find(|&o| wall(o as usize) == wall(i))
+                    .or(found.first().copied())
+                    .unwrap_or(NONE);
+            }
+            out.extend([geometry.tags.get(i).copied().unwrap_or(0), bits]);
+            out.extend(across);
+        }
+        out
+    }
+
+    /// Whether the first `boundary` triangles of `geometry` close (each side run once each way),
+    /// and then whether they are wound outwards (their volume positive).
+    fn reference_closed(geometry: &FemGeometry, boundary: usize) -> Option<bool> {
+        let triangles = &geometry.triangles[..boundary];
+        if triangles.is_empty() {
+            return None;
+        }
+        let mut runs: HashMap<(u32, u32), u32> = HashMap::with_capacity(3 * triangles.len());
+        for t in triangles {
+            for k in 0..3 {
+                *runs.entry(side(t, k)).or_default() += 1;
+            }
+        }
+        let closes = runs
+            .iter()
+            .all(|(&(a, b), &n)| n == 1 && runs.get(&(b, a)) == Some(&1));
+        if !closes {
+            return None;
+        }
+        let p = |i: u32| glam::DVec3::from(geometry.positions[i as usize].map(f64::from));
+        let volume: f64 = triangles
+            .iter()
+            .map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))))
+            .sum();
+        Some(volume > 0.0)
+    }
+
+    fn info_of(geometry: &FemGeometry) -> Vec<u32> {
+        layout(geometry, geometry.boundary as usize).0
+    }
+
+    fn closed_of(geometry: &FemGeometry, boundary: usize) -> Option<bool> {
+        layout(geometry, boundary)
+            .1
+            .then(|| outwards(geometry, boundary))
+    }
+
+    /// Whether triangles `a` and `b` have the same corners (a wall's two faces).
+    fn twins(a: &[u32; 3], b: &[u32; 3]) -> bool {
+        let mut a = *a;
+        let mut b = *b;
+        a.sort_unstable();
+        b.sort_unstable();
+        a == b
+    }
+
+    /// A surface of `n` triangles over `vertices` positions drawn by a fixed pseudo-random
+    /// sequence (sides shared by several triangles, either way, twins), the last third walls.
+    fn tangle(n: usize, vertices: u32, seed: u64) -> FemGeometry {
+        let mut state = seed;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(n);
+        while triangles.len() < n {
+            let t = [next() % vertices, next() % vertices, next() % vertices];
+            if t[0] == t[1] || t[1] == t[2] || t[0] == t[2] {
+                continue;
+            }
+            triangles.push(t);
+            // now and then the triangle's twin, a wall's other face
+            if next() % 5 == 0 && triangles.len() < n {
+                triangles.push([t[0], t[2], t[1]]);
+            }
+        }
+        let positions = (0..vertices)
+            .map(|i| [i as f32, (i * i % 7) as f32, (i % 3) as f32])
+            .collect();
+        let edges = (0..n / 4)
+            .map(|_| [next() % vertices, next() % vertices])
+            .collect();
+        FemGeometry {
+            positions,
+            cell_of: (0..n as u32).collect(),
+            tags: (0..n as u32).map(|t| 1 << (t % 4)).collect(),
+            boundary: (2 * n / 3) as u32,
+            triangles,
+            edges,
+        }
+    }
+
+    /// A closed surface: the boundary of a grid of `n`^3 unit cubes, two triangles a face,
+    /// wound outwards.
+    fn closed_box(n: u32) -> FemGeometry {
+        let at = |x: u32, y: u32, z: u32| x + (n + 1) * (y + (n + 1) * z);
+        let mut triangles = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                // the faces z = 0 and z = n, y = 0 and y = n, x = 0 and x = n
+                let quads = [
+                    [
+                        at(i, j, 0),
+                        at(i, j + 1, 0),
+                        at(i + 1, j + 1, 0),
+                        at(i + 1, j, 0),
+                    ],
+                    [
+                        at(i, j, n),
+                        at(i + 1, j, n),
+                        at(i + 1, j + 1, n),
+                        at(i, j + 1, n),
+                    ],
+                    [
+                        at(i, 0, j),
+                        at(i + 1, 0, j),
+                        at(i + 1, 0, j + 1),
+                        at(i, 0, j + 1),
+                    ],
+                    [
+                        at(i, n, j),
+                        at(i, n, j + 1),
+                        at(i + 1, n, j + 1),
+                        at(i + 1, n, j),
+                    ],
+                    [
+                        at(0, i, j),
+                        at(0, i, j + 1),
+                        at(0, i + 1, j + 1),
+                        at(0, i + 1, j),
+                    ],
+                    [
+                        at(n, i, j),
+                        at(n, i + 1, j),
+                        at(n, i + 1, j + 1),
+                        at(n, i, j + 1),
+                    ],
+                ];
+                for q in quads {
+                    triangles.push([q[0], q[1], q[2]]);
+                    triangles.push([q[0], q[2], q[3]]);
+                }
+            }
+        }
+        let count = triangles.len();
+        FemGeometry {
+            positions: (0..(n + 1).pow(3))
+                .map(|i| {
+                    let (x, y, z) = (i % (n + 1), (i / (n + 1)) % (n + 1), i / (n + 1).pow(2));
+                    [x as f32, y as f32, z as f32]
+                })
+                .collect(),
+            cell_of: (0..count as u32).collect(),
+            tags: Vec::new(),
+            boundary: count as u32,
+            triangles,
+            edges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_sides_by_sorting_find_what_the_hash_maps_found() {
+        let mut meshes = vec![closed_box(1), closed_box(3)];
+        for (n, vertices, seed) in [(40, 12, 1), (300, 30, 2), (2000, 200, 3), (500, 9, 4)] {
+            meshes.push(tangle(n, vertices, seed));
+        }
+        for (m, geometry) in meshes.iter().enumerate() {
+            assert_eq!(info_of(geometry), reference_info(geometry), "mesh {m}");
+            for boundary in [
+                0,
+                1,
+                geometry.triangles.len() / 2,
+                geometry.boundary as usize,
+            ] {
+                assert_eq!(
+                    closed_of(geometry, boundary),
+                    reference_closed(geometry, boundary),
+                    "mesh {m}, {boundary} boundary triangles"
+                );
+            }
+        }
+        // the boxes close, wound outwards; the tangles do not
+        assert_eq!(closed_of(&meshes[1], meshes[1].triangles.len()), Some(true));
+        assert_eq!(closed_of(&meshes[2], meshes[2].boundary as usize), None);
+    }
 
     #[test]
     fn each_side_knows_whether_it_is_an_edge_and_what_lies_across_it() {
@@ -765,7 +1081,7 @@ mod tests {
             boundary: 1,
             edges: vec![[1, 0], [2, 3]],
         };
-        let info = info(&geometry);
+        let info = info_of(&geometry);
         // triangle 0: side 0 is 1-2 (none across), side 1 is 2-0 (the wall face running 0-2),
         // side 2 is 0-1 (an edge, none across)
         assert_eq!(info[..5], [0, 1 << 2, NONE, 1, NONE]);
@@ -793,11 +1109,11 @@ mod tests {
             boundary: 4,
             edges: Vec::new(),
         };
-        assert_eq!(closed(&geometry, 4), Some(true));
+        assert_eq!(closed_of(&geometry, 4), Some(true));
         for t in &mut geometry.triangles {
             t.swap(1, 2);
         }
-        assert_eq!(closed(&geometry, 4), Some(false));
-        assert_eq!(closed(&geometry, 3), None);
+        assert_eq!(closed_of(&geometry, 4), Some(false));
+        assert_eq!(closed_of(&geometry, 3), None);
     }
 }

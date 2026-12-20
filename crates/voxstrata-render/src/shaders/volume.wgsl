@@ -89,15 +89,18 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
 
 // The place of value `v` in the colour map, not clamped: linear, or in log `ln(v / lo) /
 // ln(hi / lo)` (a value at or below 0 far below the first colour).
+// The place of value `v` in the colour map, as `Scale::map` puts it: on a range of no width,
+// linear or log, 0, 0.5 or 1 below, at or above it. A log scale puts a value not above 0 at -1.
 fn place(v: f32) -> f32 {
-    if u.scale.x > 0.5 {
-        if v <= 0.0 {
-            return -1.0;
-        }
-        return log(v / u.params.x) / log(u.params.y / u.params.x);
+    let log_scale = u.scale.x > 0.5;
+    if log_scale && v <= 0.0 {
+        return -1.0;
     }
     if u.params.y == u.params.x {
         return select(select(0.5, 0.0, v < u.params.x), 1.0, v > u.params.x);
+    }
+    if log_scale {
+        return log(v / u.params.x) / log(u.params.y / u.params.x);
     }
     return (v - u.params.x) / (u.params.y - u.params.x);
 }

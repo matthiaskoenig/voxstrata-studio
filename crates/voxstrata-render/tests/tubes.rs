@@ -319,6 +319,20 @@ fn the_tubes_are_coloured_by_tree_or_lumen_or_drawn_as_lines_or_not_at_all() {
         u16::from(first[1]) > u16::from(second[1]) + 100,
         "{first:?} {second:?}"
     );
+    // on a range of no width at 1, linear or log alike: 1 in the middle grey, 0 below it
+    let flat = |scale| TubeColour::Value {
+        scale,
+        colormap: Colormap::Grey,
+        trees: vec![RED, BLUE],
+    };
+    let linear = picture(&mut r, tubes(flat(Scale::Linear { lo: 1.0, hi: 1.0 })));
+    let log = picture(&mut r, tubes(flat(Scale::Log { lo: 1.0, hi: 1.0 })));
+    let middle = linear.get_pixel(32, 32).0;
+    assert!(middle[1] > 60 && middle[1] < 200, "{middle:?}");
+    assert!(
+        linear == log,
+        "a log range of no width colours as a linear one"
+    );
     // a piece without a value takes its tree's colour
     r.set_tube_values(&gpu, TUBES, &[f32::NAN, 0.0]);
     let first = picture(&mut r, tubes(lumen)).get_pixel(32, 32).0;

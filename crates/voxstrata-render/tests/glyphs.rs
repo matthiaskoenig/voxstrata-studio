@@ -48,6 +48,11 @@ fn picture(layer: LayerKind, background: f32) -> image::RgbaImage {
 /// Two arrows along x at y = 10.5 (slow) and y = -9.5 (fast; on the middles of pixel rows 21
 /// and 41), 40 um long.
 fn arrows(opacity: f32) -> LayerKind {
+    arrows_on(opacity, Scale::Log { lo: 0.001, hi: 1.0 })
+}
+
+/// [`arrows`] coloured on `scale`.
+fn arrows_on(opacity: f32, scale: Scale) -> LayerKind {
     let arrow = |y: f32, speed: f32| Arrow {
         at: Vec3::new(0.0, y, 0.0),
         dir: Vec3::X,
@@ -56,7 +61,7 @@ fn arrows(opacity: f32) -> LayerKind {
     };
     LayerKind::Glyphs(GlyphLayer {
         arrows: Arc::from(vec![arrow(10.5, 0.001), arrow(-9.5, 1.0)]),
-        scale: Scale::Log { lo: 0.001, hi: 1.0 },
+        scale,
         colormap: Colormap::Magma,
         from: 0.4,
         opacity,
@@ -124,5 +129,20 @@ fn lines_are_drawn_at_their_width_over_their_halo() {
     assert!(
         column.iter().all(|&v| u16::from(v) + 2 >= u16::from(grey)),
         "{column:?}"
+    );
+}
+
+#[test]
+fn a_log_range_of_no_width_colours_as_a_linear_one() {
+    // the slow arrow below 1, the fast one at it: the start of the map from 0.4 and its middle
+    let linear = picture(arrows_on(1.0, Scale::Linear { lo: 1.0, hi: 1.0 }), 0.0);
+    let log = picture(arrows_on(1.0, Scale::Log { lo: 1.0, hi: 1.0 }), 0.0);
+    assert!(
+        linear.get_pixel(32, 41).0[..3] != [0, 0, 0],
+        "the fast arrow is drawn"
+    );
+    assert!(
+        linear == log,
+        "a log range of no width colours as a linear one"
     );
 }

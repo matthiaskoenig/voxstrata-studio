@@ -270,10 +270,24 @@ fn a_constant_field_takes_the_middle_colour() {
     let gpu = common::gpu();
     let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
     constant(&mut r, &gpu, 0.4, [0.0, 1.0]);
-    let flat = Scale::Linear { lo: 0.4, hi: 0.4 };
-    let about = Scale::Linear { lo: 0.3, hi: 0.5 };
-    assert_eq!(flat.map(0.4), Some(0.5));
-    assert_eq!(about.map(0.4), Some(0.5));
+    // linear, and log about the value (0.4 is the geometric middle of 0.2 and 0.8)
+    let ranges = [
+        (
+            Scale::Linear { lo: 0.4, hi: 0.4 },
+            Scale::Linear { lo: 0.3, hi: 0.5 },
+        ),
+        (
+            Scale::Log { lo: 0.4, hi: 0.4 },
+            Scale::Log { lo: 0.2, hi: 0.8 },
+        ),
+    ];
+    for (flat, about) in ranges {
+        assert_eq!(flat.map(0.4), Some(0.5), "{flat:?}");
+        assert!(
+            (about.map(0.4).expect("a place") - 0.5).abs() < 1e-6,
+            "{about:?}"
+        );
+    }
     let cutaway = |scale| {
         LayerKind::Cutaway(voxstrata_render::CutawayLayer {
             volume: VOLUME,
@@ -309,18 +323,20 @@ fn a_constant_field_takes_the_middle_colour() {
         ("slice", &slice),
     ];
     for (name, kind) in kinds {
-        let shot = |r: &mut Renderer, scale| {
-            let mut s = scene(scale, Colormap::Magma);
-            s.layers[0].kind = kind(scale);
-            pollster::block_on(r.capture(&gpu, &s, 1, (48, 48)))
-        };
-        let (a, b) = (shot(&mut r, flat), shot(&mut r, about));
-        let differ = a
-            .pixels()
-            .zip(b.pixels())
-            .filter(|(p, q)| p.0.iter().zip(q.0.iter()).any(|(x, y)| x.abs_diff(*y) > 1))
-            .count();
-        assert_eq!(differ, 0, "{name}: {differ} pixels differ");
-        assert!(a.pixels().any(|p| p.0[..3] != [0, 0, 0]), "{name} draws");
+        for (flat, about) in ranges {
+            let shot = |r: &mut Renderer, scale| {
+                let mut s = scene(scale, Colormap::Magma);
+                s.layers[0].kind = kind(scale);
+                pollster::block_on(r.capture(&gpu, &s, 1, (48, 48)))
+            };
+            let (a, b) = (shot(&mut r, flat), shot(&mut r, about));
+            let differ = a
+                .pixels()
+                .zip(b.pixels())
+                .filter(|(p, q)| p.0.iter().zip(q.0.iter()).any(|(x, y)| x.abs_diff(*y) > 1))
+                .count();
+            assert_eq!(differ, 0, "{name} {flat:?}: {differ} pixels differ");
+            assert!(a.pixels().any(|p| p.0[..3] != [0, 0, 0]), "{name} draws");
+        }
     }
 }

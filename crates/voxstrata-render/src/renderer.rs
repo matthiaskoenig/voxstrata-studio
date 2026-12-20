@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::budgets::Ledger;
 use crate::cutaway::{Cutaways, Faces};
 use crate::fem::{FemError, Fems};
 use crate::glyphs::Glyphs;
@@ -91,6 +92,8 @@ pub struct Renderer {
     passes: Passes,
     meshes: Meshes,
     fems: Fems,
+    /// The bytes held against the atlas's budget.
+    ledger: Ledger,
     tubes: Tubes,
     glyphs: Glyphs,
     targets: HashMap<ViewId, ViewTarget>,
@@ -244,8 +247,9 @@ impl Renderer {
     /// Upload `geometry` as FEM surface `id` for [`crate::FemLayer`]s, replacing the surface of
     /// that id and its values (missing until [`Renderer::set_fem_values`] gives them). Which
     /// sides of its triangles carry an edge, and what lies across each, is decided here. The
-    /// surfaces take their bytes from the atlas's budget: the atlas is made smaller
-    /// ([`Renderer::atlas_bytes`]), keeping the bricks it can.
+    /// surfaces take their bytes from the atlas's budget: the atlas is made again smaller
+    /// ([`Renderer::atlas_bytes`]), its bricks dropped to be uploaded again as after a lost
+    /// device ([`Renderer::is_resident`] says which are missing).
     ///
     /// # Errors
     /// Refused, with nothing changed, if the adapter's vertex shaders cannot read storage
@@ -259,9 +263,11 @@ impl Renderer {
         geometry: &FemGeometry,
     ) -> Result<(), FemError> {
         let prepared = Fems::prepare(gpu, geometry)?;
-        self.fem_budget(self.fems.bytes() - self.fems.bytes_of(id) + prepared.bytes())?;
-        self.fems.insert(gpu, id, prepared);
-        self.fems_changed(gpu);
+        let after = self.fems.bytes() - self.fems.bytes_of(id) + prepared.bytes();
+        self.fem_budget(after)?;
+        self.change_fems(gpu, after, |fems, ledger| {
+            fems.insert(gpu, id, prepared, ledger)
+        });
         Ok(())
     }
 
@@ -278,16 +284,21 @@ impl Renderer {
         values: FemValues<'_>,
     ) -> Result<(), FemError> {
         let bytes = Fems::check_values(gpu, &values)?;
-        self.fem_budget(self.fems.bytes() - self.fems.value_bytes_of(id) + bytes)?;
-        self.fems.set_values(gpu, id, values);
-        self.fems_changed(gpu);
+        let after = self.fems.bytes() - self.fems.value_bytes_of(id) + bytes;
+        self.fem_budget(after)?;
+        self.change_fems(gpu, after, |fems, ledger| {
+            fems.set_values(gpu, id, values, ledger)
+        });
         Ok(())
     }
 
     /// Forget FEM surface `id`: its layers draw nothing.
     pub fn remove_fem(&mut self, gpu: &Gpu, id: FemId) {
-        if self.fems.remove(id) {
-            self.fems_changed(gpu);
+        if self.fems.bytes_of(id) > 0 {
+            let after = self.fems.bytes() - self.fems.bytes_of(id);
+            self.change_fems(gpu, after, |fems, ledger| {
+                fems.remove(id, ledger);
+            });
         }
     }
 
@@ -301,6 +312,13 @@ impl Renderer {
     /// bricks.
     pub fn atlas_bytes(&self) -> u64 {
         self.volumes.atlas_bytes()
+    }
+
+    /// The most bytes the atlas and the FEM surfaces held on the GPU at once since the renderer
+    /// was made: within the atlas's budget, the atlas made smaller before a surface is uploaded
+    /// and larger only after one is dropped.
+    pub fn peak_bytes(&self) -> u64 {
+        self.ledger.peak()
     }
 
     /// The least the atlas keeps of its budget while FEM surfaces take the rest: a quarter (at
@@ -324,15 +342,24 @@ impl Renderer {
         Ok(())
     }
 
-    /// After the FEM surfaces changed: the atlas is made the size of its budget less theirs,
-    /// the views are drawn again.
-    fn fems_changed(&mut self, gpu: &Gpu) {
+    /// Change the FEM surfaces by `change` to `after` bytes in all, the atlas made the size of
+    /// its budget less theirs: smaller before they grow, larger after they shrink, so that the
+    /// two never hold more than the budget at once (a surface or values replaced are destroyed
+    /// before their successors are made). The views are drawn again.
+    fn change_fems(&mut self, gpu: &Gpu, after: u64, change: impl FnOnce(&mut Fems, &mut Ledger)) {
         let atlas = self
             .budgets
             .gpu_atlas_bytes
-            .saturating_sub(self.fems.bytes())
+            .saturating_sub(after)
             .max(self.least_atlas_bytes());
-        self.volumes.resize(gpu, atlas);
+        let grows = after > self.fems.bytes();
+        if grows {
+            self.volumes.resize(gpu, atlas, &mut self.ledger);
+        }
+        change(&mut self.fems, &mut self.ledger);
+        if !grows {
+            self.volumes.resize(gpu, atlas, &mut self.ledger);
+        }
         self.generation += 1;
     }
 
@@ -477,7 +504,8 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let volumes = Volumes::new(gpu, &budgets);
+        let mut ledger = Ledger::default();
+        let volumes = Volumes::new(gpu, &budgets, &mut ledger);
         Renderer {
             meshes: Meshes::new(gpu),
             fems: Fems::default(),
@@ -492,6 +520,7 @@ impl Renderer {
             targets: HashMap::new(),
             budgets,
             volumes,
+            ledger,
             frame: 0,
             generation: 0,
             drawn_generation: 0,

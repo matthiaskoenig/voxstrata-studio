@@ -127,14 +127,15 @@ fn is_nan(x: f32) -> bool {
 fn place(v: f32) -> f32 {
     let lo = u.look.z;
     let hi = u.look.w;
+    // a range of no width, linear or log: 0, 0.5 or 1 below, at or above it (`Scale::map`)
+    if hi == lo {
+        return select(select(0.5, 0.0, v < lo), 1.0, v > lo);
+    }
     if u.look.y > 0.5 {
         if v <= lo {
             return 0.0;
         }
         return log(v / lo) / log(hi / lo);
-    }
-    if hi == lo {
-        return select(select(0.5, 0.0, v < lo), 1.0, v > lo);
     }
     return (v - lo) / (hi - lo);
 }

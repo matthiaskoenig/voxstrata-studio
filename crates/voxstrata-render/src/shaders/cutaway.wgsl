@@ -88,15 +88,18 @@ fn unit(axis: u32) -> vec3<f32> {
     return vec3<f32>(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
 }
 
+// The place of value `v` in the colour map, as `Scale::map` puts it: on a range of no width,
+// linear or log, 0, 0.5 or 1 below, at or above it. A log scale puts a value not above 0 at -1.
 fn place(v: f32) -> f32 {
-    if u.scale.x > 0.5 {
-        if v <= 0.0 {
-            return -1.0;
-        }
-        return log(v / u.look.x) / log(u.look.y / u.look.x);
+    let log_scale = u.scale.x > 0.5;
+    if log_scale && v <= 0.0 {
+        return -1.0;
     }
     if u.look.y == u.look.x {
         return select(select(0.5, 0.0, v < u.look.x), 1.0, v > u.look.x);
+    }
+    if log_scale {
+        return log(v / u.look.x) / log(u.look.y / u.look.x);
     }
     return (v - u.look.x) / (u.look.y - u.look.x);
 }
