@@ -91,6 +91,20 @@ mod web {
             crate::mesh::stall(deadline_ms);
         }
 
+        /// Take the mesh worker for stopped while it waits for nothing, as a fault between
+        /// messages would (for the page's tests): the next message starts another, given the
+        /// store.
+        pub fn stop_mesh_worker(&self) {
+            crate::mesh::stop();
+        }
+
+        /// Keep the mesh worker busy for `busy_ms` before it answers, and take it for stopped
+        /// when a message waits `deadline_ms` (for the page's tests): busy but alive, it is not
+        /// started again.
+        pub fn slow_mesh_worker(&self, deadline_ms: f64, busy_ms: f64) {
+            crate::mesh::slow(deadline_ms, busy_ms);
+        }
+
         /// Lose the mesh worker's device (for the page's tests): it makes the next pieces on a
         /// new one.
         pub fn lose_mesh_device(&self) {

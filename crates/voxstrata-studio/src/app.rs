@@ -908,6 +908,7 @@ impl StudioApp {
             "times": s.times.len(),
             "mesh_worker": s.dataset.remote_mesh.is_some(),
             "failed": s.stage.failed().len(),
+            "mesh_failed": s.presenter.mesh_failures(),
             "probe": probe,
             "pins": pins,
             "courses": courses,

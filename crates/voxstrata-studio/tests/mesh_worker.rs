@@ -224,3 +224,41 @@ fn a_worker_which_does_not_answer_is_started_again_given_the_store_and_asked_aga
         }
     );
 }
+
+#[test]
+fn a_worker_busy_but_alive_is_waited_for_and_a_silent_one_is_not() {
+    use voxstrata_studio::mesh_worker::Unanswered;
+    let piece = encode(&ToMesh::Refresh);
+    let mut book = Unanswered::new(1000.0);
+    book.send(piece, 0.0);
+    // busy for five deadlines, saying all the while that it is alive
+    for t in (500..5000).step_by(500) {
+        book.alive(f64::from(t));
+        assert!(!book.overdue(f64::from(t) + 900.0), "alive at {t}");
+    }
+    // then silent: taken for stopped a deadline after its last sign of life
+    assert!(!book.overdue(5400.0));
+    assert!(book.overdue(5600.0), "silent since 4500");
+}
+
+#[test]
+fn a_worker_started_after_one_stopped_idle_is_given_the_store_first() {
+    use voxstrata_studio::mesh_worker::{Restart, Unanswered};
+    let open = encode(&ToMesh::Open {
+        url: "http://127.0.0.1/s/result.zarr".to_owned(),
+        token: None,
+    });
+    let mut book = Unanswered::new(1000.0);
+    let opened = book.send(open.clone(), 0.0);
+    assert!(book.answered(opened));
+    // the worker stopped while nothing waited: the next message starts another, which is
+    // given the store first
+    assert!(!book.waiting());
+    assert_eq!(
+        book.restart(50.0),
+        Restart {
+            post: vec![(0, open)],
+            failed: vec![],
+        }
+    );
+}

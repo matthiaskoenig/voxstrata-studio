@@ -399,6 +399,16 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             mesh_restart(out),
             failed,
         );
+        check(
+            "a_mesh_worker_busy_but_alive_is_not_started_again",
+            mesh_busy(),
+            failed,
+        );
+        check(
+            "a_mesh_worker_which_stops_while_idle_is_given_the_store_again",
+            mesh_stopped_idle(out),
+            failed,
+        );
     }
     Ok(())
 }
@@ -540,6 +550,67 @@ fn mesh_restart(out: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{s}"))
+    }
+}
+
+/// Time `k` of the middle ones of the vessel store (not drawn by the checks before: its pieces
+/// are asked of the worker), and the number of times.
+fn middle_time(s: &Value, k: usize) -> Result<(usize, usize), String> {
+    let n = s["times"].as_u64().unwrap_or(0) as usize;
+    if n < 5 {
+        return Err(format!("the vessel store should have times: {s}"));
+    }
+    Ok((n / 2 - 1 + k, n))
+}
+
+/// a_mesh_worker_busy_but_alive_is_not_started_again: the mesh worker takes longer than the
+/// deadline to answer, saying all the while that it is alive; the page waits for it.
+fn mesh_busy() -> Result<(), String> {
+    let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
+    let restarts = s["mesh_restarts"].as_u64().unwrap_or(0);
+    let (target, n) = middle_time(&s, 0)?;
+    eval("() => { window.studio.slow_mesh_worker(3000, 9000); return 1 }")?;
+    let (x, y) = rail_at(&s, target, n)?;
+    point(x, y, true)?;
+    let s = wait_for("the time is drawn", Duration::from_secs(120), |s| {
+        settled(s) && s["time"].as_u64() == Some(target as u64)
+    })?;
+    if s["mesh_restarts"].as_u64().unwrap_or(0) == restarts
+        && s["failed"] == 0
+        && s["mesh_failed"] == 0
+    {
+        Ok(())
+    } else {
+        Err(format!("started again ({restarts} before): {s}"))
+    }
+}
+
+/// a_mesh_worker_which_stops_while_idle_is_given_the_store_again: the mesh worker stops while
+/// the page waits for nothing; the next time's pieces start another, which is given the store
+/// first, and the time is drawn.
+fn mesh_stopped_idle(out: &Path) -> Result<(), String> {
+    let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
+    eval("() => { window.studio.stop_mesh_worker(); return 1 }")?;
+    let (target, n) = middle_time(&s, 1)?;
+    let (x, y) = rail_at(&s, target, n)?;
+    point(x, y, true)?;
+    let s = wait_for("the time is drawn", Duration::from_secs(120), |s| {
+        settled(s) && s["time"].as_u64() == Some(target as u64)
+    })?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-stopped-idle.png").to_string_lossy(),
+    ]);
+    let mut refused = gpu_errors()?;
+    refused.extend(
+        console_errors()?
+            .into_iter()
+            .filter(|e| !e.contains("The mesh worker stopped")),
+    );
+    if s["failed"] == 0 && s["mesh_failed"] == 0 && refused.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{refused:?} {s}"))
     }
 }
 

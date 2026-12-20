@@ -76,9 +76,14 @@ impl ToMesh {
     }
 }
 
-/// How long the page waits for the mesh worker's answer to a message (since it was sent) before
-/// it takes the worker for stopped: hung, or stopped by a fault which never reached the page.
+/// How long the page waits for the mesh worker's answer to a message, since it was sent or the
+/// worker last said it was alive (later of the two), before it takes the worker for stopped:
+/// hung, or stopped by a fault which never reached the page. A worker busy for longer says it
+/// is alive every [`ALIVE_EVERY_MS`] while it has messages to answer.
 pub const ANSWER_DEADLINE_MS: f64 = 60_000.0;
+
+/// How often the mesh worker says it is alive while it has messages to answer, ms.
+pub const ALIVE_EVERY_MS: i32 = 1000;
 
 /// How often a message is sent (to the worker, then to the workers started again after it
 /// stopped) before it fails.
@@ -105,15 +110,17 @@ pub struct Restart {
 }
 
 /// The page's book of the messages it sent the mesh worker: those not answered, and the store's
-/// opening, which a worker started again is given first. A worker which stopped, or did not
-/// answer a message in time ([`Unanswered::overdue`]), is started again and sent each message
-/// again ([`Unanswered::restart`]).
+/// opening, which every worker started is given first ([`Unanswered::restart`]). A worker which
+/// stopped, or neither answered a message nor said it was alive in time
+/// ([`Unanswered::overdue`]), is started again and sent each message again.
 #[derive(Clone, Debug)]
 pub struct Unanswered {
     open: Option<Vec<u8>>,
     sent: std::collections::BTreeMap<u32, Sent>,
     next: u32,
     deadline_ms: f64,
+    /// When the worker last said it was alive (or was started), ms.
+    life: f64,
 }
 
 impl Default for Unanswered {
@@ -130,6 +137,7 @@ impl Unanswered {
             sent: std::collections::BTreeMap::new(),
             next: 1,
             deadline_ms,
+            life: f64::NEG_INFINITY,
         }
     }
 
@@ -161,9 +169,17 @@ impl Unanswered {
         self.sent.remove(&id).is_some()
     }
 
-    /// Whether a message waits past the deadline at `now`: the worker is taken for stopped.
+    /// The worker said at `now` that it is alive (or answered): busy, not hung.
+    pub fn alive(&mut self, now: f64) {
+        self.life = self.life.max(now);
+    }
+
+    /// Whether a message waits past the deadline at `now`, counted from its sending or the
+    /// worker's last sign of life (the later): the worker is taken for stopped.
     pub fn overdue(&self, now: f64) -> bool {
-        self.sent.values().any(|s| now - s.at > self.deadline_ms)
+        self.sent
+            .values()
+            .any(|s| now - s.at.max(self.life) > self.deadline_ms)
     }
 
     /// Whether messages wait for an answer.
@@ -171,9 +187,11 @@ impl Unanswered {
         !self.sent.is_empty()
     }
 
-    /// The worker stopped at `now`: what a worker started again is sent (the opening first
-    /// where it is not among the messages sent again), and the messages which fail.
+    /// A worker is started at `now` (after one stopped, or for the first message after one
+    /// stopped while it waited for nothing): what it is sent (the store's opening first where
+    /// one was sent and it is not among the messages sent again), and the messages which fail.
     pub fn restart(&mut self, now: f64) -> Restart {
+        self.life = now;
         let mut restart = Restart::default();
         let (again, failed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.sent)
             .into_iter()

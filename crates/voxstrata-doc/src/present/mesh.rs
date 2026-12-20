@@ -1036,6 +1036,11 @@ impl Presenter {
                 .is_none_or(|m| m.wants.is_empty() && m.asked.is_empty() && m.updates.is_empty())
     }
 
+    /// How many of the mesh's pieces could not be made (and were not made since).
+    pub fn mesh_failures(&self) -> usize {
+        self.mesh.as_ref().map_or(0, |m| m.failed.len())
+    }
+
     /// What was made of the mesh so far, shared (cheap: the pieces are not copied).
     pub fn mesh_pieces(&self) -> MeshPieces {
         let Some(m) = &self.mesh else {

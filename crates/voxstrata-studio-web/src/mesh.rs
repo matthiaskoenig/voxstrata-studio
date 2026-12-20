@@ -4,10 +4,12 @@
 //! neither decodes the mesh nor runs a kernel. The page asks through
 //! [`voxstrata_studio::mesh_worker::set_mesh_link`].
 //!
-//! A worker that stops (a fault in its wasm), or does not answer a message in time (a hang, or a
-//! fault which never reached the page), is started again at once, given the store the page
-//! opened and asked again what it did not answer
-//! ([`voxstrata_studio::mesh_worker::Unanswered`]).
+//! A worker that stops (a fault in its wasm), or neither answers a message nor says it is alive
+//! in time (a hang, or a fault which never reached the page), is started again: at once where
+//! messages wait, else for the next message. Every worker started is given the store the page
+//! opened first, then asked again what was not answered
+//! ([`voxstrata_studio::mesh_worker::Unanswered`]). A worker busy says it is alive every
+//! [`ALIVE_EVERY_MS`](voxstrata_studio::mesh_worker::ALIVE_EVERY_MS).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,7 +19,9 @@ use futures_util::FutureExt;
 use futures_util::future::{LocalBoxFuture, Shared};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use voxstrata_studio::bridge::{decode, encode};
-use voxstrata_studio::mesh_worker::{Answered, FromMesh, MeshServer, NewGpu, ToMesh, Unanswered};
+use voxstrata_studio::mesh_worker::{
+    ALIVE_EVERY_MS, Answered, FromMesh, MeshServer, NewGpu, ToMesh, Unanswered,
+};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -118,8 +122,34 @@ fn run(link: &Link) -> Result<Running, JsValue> {
     })
 }
 
-/// The worker stopped (or did not answer in time): another is started at once, given the
-/// store and asked again what was not answered; what was asked [`SENDS`] times fails.
+/// Start a worker for `link`, given the store first and then each message not answered
+/// ([`Unanswered::restart`]; the opening left out where `opening` is the message about to be
+/// sent): the messages which fail.
+fn spawn(link: &mut Link, opening: bool) -> Vec<u32> {
+    let restart = link.book.restart(js_sys::Date::now());
+    let mut failed = restart.failed;
+    let post: Vec<_> = restart
+        .post
+        .into_iter()
+        .filter(|(id, _)| !(opening && *id == 0))
+        .collect();
+    match run(link) {
+        Ok(running) => {
+            for (id, bytes) in &post {
+                if post_to(&running.worker, *id, bytes).is_err() && *id != 0 {
+                    failed.push(*id);
+                }
+            }
+            link.worker = Some(running);
+        }
+        Err(_) => failed.extend(post.iter().map(|(id, _)| *id)),
+    }
+    failed
+}
+
+/// The worker stopped (or did not answer in time): another is started at once where messages
+/// wait (else for the next), given the store and asked again what was not answered; what was
+/// asked [`SENDS`] times fails.
 ///
 /// [`SENDS`]: voxstrata_studio::mesh_worker::SENDS
 fn stopped(why: &str) {
@@ -134,29 +164,18 @@ fn stopped(why: &str) {
             running.worker.terminate();
             link.retired = Some(running);
         }
-        let restart = link.book.restart(js_sys::Date::now());
-        let mut failed = restart.failed;
         if link.book.waiting() {
-            match run(link) {
-                Ok(running) => {
-                    for (id, bytes) in &restart.post {
-                        if post(&running.worker, *id, bytes).is_err() && *id != 0 {
-                            failed.push(*id);
-                        }
-                    }
-                    link.worker = Some(running);
-                }
-                Err(_) => failed.extend(restart.post.iter().map(|(id, _)| *id)),
-            }
+            spawn(link, false)
+        } else {
+            Vec::new()
         }
-        failed
-            .into_iter()
-            .filter(|id| *id != 0)
-            .filter_map(|id| {
-                link.book.answered(id);
-                link.waiting.remove(&id)
-            })
-            .collect()
+        .into_iter()
+        .filter(|id| *id != 0)
+        .filter_map(|id| {
+            link.book.answered(id);
+            link.waiting.remove(&id)
+        })
+        .collect()
     });
     for w in failed {
         *w.answer.borrow_mut() = Some(Err(format!("the mesh worker stopped: {why}")));
@@ -166,9 +185,17 @@ fn stopped(why: &str) {
     }
 }
 
-/// The worker's answer to message `id`.
+/// The worker's answer to message `id`, or its saying that it is alive.
 fn answered(data: &JsValue) {
     if crate::errors::kept_from(data) {
+        return;
+    }
+    LINK.with(|l| {
+        if let Some(link) = l.borrow_mut().as_mut() {
+            link.book.alive(js_sys::Date::now());
+        }
+    });
+    if field(data, "alive").is_truthy() {
         return;
     }
     let Some(id) = field(data, "id").as_f64().map(|id| id as u32) else {
@@ -195,7 +222,7 @@ fn answered(data: &JsValue) {
 }
 
 /// Post `bytes` as message `id` to `worker`.
-fn post(worker: &web_sys::Worker, id: u32, bytes: &[u8]) -> Result<(), JsValue> {
+fn post_to(worker: &web_sys::Worker, id: u32, bytes: &[u8]) -> Result<(), JsValue> {
     let message = Object::new();
     let bytes = Uint8Array::from(bytes);
     Reflect::set(&message, &"id".into(), &id.into())?;
@@ -239,11 +266,17 @@ fn ask(request: Vec<u8>) -> Answered {
         let mut l = l.borrow_mut();
         let link = l.as_mut().ok_or("no mesh worker")?;
         if link.worker.is_none() {
-            link.worker = Some(run(link).map_err(|e| format!("the mesh worker: {e:?}"))?);
+            // a worker started for this message (the first, or the first after one stopped
+            // while nothing waited) holds the store first
+            spawn(link, ToMesh::is_open(&request));
         }
-        let worker = &link.worker.as_ref().ok_or("no mesh worker")?.worker;
+        let worker = &link
+            .worker
+            .as_ref()
+            .ok_or("the mesh worker could not be started")?
+            .worker;
         let id = link.book.send(request.clone(), js_sys::Date::now());
-        if let Err(e) = post(worker, id, &request) {
+        if let Err(e) = post_to(worker, id, &request) {
             link.book.answered(id);
             return Err(format!("the mesh worker took no message: {e:?}"));
         }
@@ -290,7 +323,71 @@ pub fn stall(deadline_ms: f64) {
     });
 }
 
+/// Take the running worker for stopped while it waits for nothing (for the page's tests): the
+/// next message starts another.
+pub fn stop() {
+    stopped("stopped for the page's tests");
+}
+
+/// Keep the running worker busy (alive) for `busy_ms` before it answers, and take it for stopped
+/// when a message waits `deadline_ms` (for the page's tests): a worker busy but alive is not
+/// started again.
+pub fn slow(deadline_ms: f64, busy_ms: f64) {
+    LINK.with(|l| {
+        let mut l = l.borrow_mut();
+        let Some(link) = l.as_mut() else {
+            return;
+        };
+        link.book.set_deadline(deadline_ms);
+        if let Some(running) = &link.worker {
+            let message = Object::new();
+            let _ = Reflect::set(&message, &"slow".into(), &busy_ms.into());
+            let _ = running.worker.post_message(&message);
+        }
+    });
+}
+
 // --- in the mesh worker ---------------------------------------------------------------------
+
+thread_local! {
+    /// Until when (ms) this worker is kept busy before it answers (for the page's tests).
+    static SLOW_UNTIL: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    /// The messages this worker is answering.
+    static BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Says the worker is alive while it is busy, every [`ALIVE_EVERY_MS`].
+    static PULSE: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+/// Say that this worker is alive every [`ALIVE_EVERY_MS`] while it answers a message: the page
+/// waits for a worker busy, and takes one silent for stopped.
+fn pulse() {
+    PULSE.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.is_some() {
+            return;
+        }
+        let beat = Closure::<dyn FnMut()>::new(|| {
+            if BUSY.with(std::cell::Cell::get) > 0 {
+                let message = Object::new();
+                let _ = Reflect::set(&message, &"alive".into(), &true.into());
+                let _ = scope().post_message(&message);
+            }
+        });
+        let _ = scope().set_interval_with_callback_and_timeout_and_arguments_0(
+            beat.as_ref().unchecked_ref(),
+            ALIVE_EVERY_MS,
+        );
+        *p = Some(beat);
+    });
+}
+
+/// A future ready after `ms` in this worker.
+async fn sleep(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let _ = scope().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
 
 type Holding = Shared<LocalBoxFuture<'static, Result<Rc<MeshServer>, String>>>;
 
@@ -352,6 +449,10 @@ pub fn mesh_worker_message(data: JsValue) {
             std::hint::spin_loop();
         }
     }
+    if let Some(ms) = field(&data, "slow").as_f64() {
+        SLOW_UNTIL.with(|s| s.set(js_sys::Date::now() + ms));
+        return;
+    }
     let Some(id) = field(&data, "id").as_f64() else {
         return;
     };
@@ -359,9 +460,15 @@ pub fn mesh_worker_message(data: JsValue) {
         return;
     };
     let request = decode::<ToMesh>(&bytes.to_vec());
+    pulse();
+    BUSY.with(|b| b.set(b.get() + 1));
     wasm_bindgen_futures::spawn_local(async move {
         let reply = Object::new();
         let _ = Reflect::set(&reply, &"id".into(), &id.into());
+        // kept busy (for the page's tests), awake all the while
+        while js_sys::Date::now() < SLOW_UNTIL.with(std::cell::Cell::get) {
+            sleep(100).await;
+        }
         let posted = match request {
             Ok(request) => {
                 let bytes = Uint8Array::from(&encode(&answer(request).await)[..]);
@@ -373,6 +480,7 @@ pub fn mesh_worker_message(data: JsValue) {
                 scope().post_message(&reply)
             }
         };
+        BUSY.with(|b| b.set(b.get().saturating_sub(1)));
         if let Err(e) = posted {
             web_sys::console::error_1(&e);
         }
