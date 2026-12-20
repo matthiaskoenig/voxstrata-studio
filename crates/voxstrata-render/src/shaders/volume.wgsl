@@ -54,13 +54,17 @@ const MISSING: u32 = 1u;
 const USED: u32 = 2u;
 // the composited alpha whose depth the volume writes
 const FIRST_OPACITY: f32 = 0.05;
-// the valid weight where a field with missing values ends
-const EDGE: f32 = 0.5;
+// the valid weight where a field with missing values ends: a hair under half, so that voxels
+// which touch only along an edge are joined by a neck a fifth of a voxel wide, which no ray
+// slips through, and not parted by a gap of no width (the edge lies a hundredth of a voxel out)
+const EDGE: f32 = 0.49;
 // how far inside its edge such a field fades in, in voxels
 const EDGE_FADE: f32 = 0.5;
 // the most a ray steps, in voxels, where values are missing, whatever its step elsewhere: a wall
 // one voxel thick is met at every step
 const EDGE_STEP: f32 = 0.5;
+// the same among voxels which touch only along an edge: the neck between them is met
+const NECK_STEP: f32 = 0.125;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -170,6 +174,10 @@ struct Mixed {
     weight: f32,
     // how that weight rises along each axis, per texel
     slope: vec3<f32>,
+    // whether two of the texels with a value touch only along an edge: of the four around a
+    // face of the cell just two across from each other have one, and the field has a neck
+    // between them
+    neck: bool,
 };
 
 // The eight texels around a place, the four lower in z and the four upper, x fastest.
@@ -226,7 +234,7 @@ fn mix_at(texel: vec3<f32>) -> Mixed {
     let cell = cell_at(texel);
     let lo = has_value(cell.lo);
     let hi = has_value(cell.hi);
-    var out = Mixed(0.0, 0.0, vec3<f32>(0.0));
+    var out = Mixed(0.0, 0.0, vec3<f32>(0.0), false);
     if dot(lo + hi, vec4<f32>(1.0)) == 0.0 {
         return out;
     }
@@ -243,6 +251,15 @@ fn mix_at(texel: vec3<f32>) -> Mixed {
     out.weight = mix(hy.x, hy.y, w.z);
     out.slope = vec3<f32>(mix(dxy.x, dxy.y, w.z), mix(h.y - h.x, h.w - h.z, w.z), hy.y - hy.x);
     out.value = mix(vy.x, vy.y, w.z) / max(out.weight, 1e-6);
+    // per face: the two across one diagonal less the two across the other, 2 at a neck
+    let faces = abs(vec4<f32>(
+        lo.x + lo.w - lo.y - lo.z,
+        hi.x + hi.w - hi.y - hi.z,
+        lo.x + hi.z - lo.z - hi.x,
+        lo.y + hi.w - lo.w - hi.y,
+    ));
+    let sides = abs(vec2<f32>(lo.x + hi.y - lo.y - hi.x, lo.z + hi.w - lo.w - hi.z));
+    out.neck = any(faces > vec4<f32>(1.5)) || any(sides > vec2<f32>(1.5));
     return out;
 }
 
@@ -259,10 +276,11 @@ fn clearance(here: Mixed, rd: vec3<f32>) -> f32 {
 
 // How much a ray along `rd` is covered by the field, 0 to 1, by the atlas texel `texel` where it
 // was the deepest inside the edge of missing values without being clear of it. The ray's
-// neighbour EDGE_FADE to the side where the field falls off is looked at, where it would meet
-// the same weight, were the edge flat there, and beside the place: where it is in the field too
-// the ray is not at the rim of what is seen and is covered in full, as a ray which crosses a
-// wall one voxel thick askew is. Where the neighbour misses, the ray grazes the rim and is covered as far as
+// neighbour EDGE_FADE to the side where the field falls off is looked at, a voxel before and
+// behind the place (first where it would meet the same weight, were the edge flat there): where
+// it is in the field too the ray is not at the rim of what is seen and is covered in full, as a
+// ray which crosses a wall one voxel thick is, askew or between two voxels of it which touch
+// along an edge. Where the neighbour misses, the ray grazes the rim and is covered as far as
 // the field reaches towards the neighbour, smooth inside the edge and never past it. (Once a
 // ray, after its march, and from the texel alone: looked at within the march, or with more
 // kept from it, every ray pays for it.)
@@ -277,8 +295,14 @@ fn rim_cover(texel: vec3<f32>, rd: vec3<f32>) -> f32 {
     let beside = texel - EDGE_FADE * off / steep;
     let level = clamp(EDGE_FADE * steep * along / max(along * along, 1e-6), -2.0, 2.0);
     var most = 0.0;
-    for (var i = 0u; i < 2u; i = i + 1u) {
-        let d = select(level, 0.0, i == 1u);
+    // then from beside the place a voxel behind it, and a voxel before it, NECK_STEP apart
+    for (var i = 0u; i < 18u; i = i + 1u) {
+        var d = level;
+        if i > 9u {
+            d = -f32(i - 9u) * NECK_STEP;
+        } else if i > 0u {
+            d = f32(i - 1u) * NECK_STEP;
+        }
         let weight = weight_at(clamp(beside + rd * d, lo, hi));
         if weight >= EDGE {
             return 1.0;
@@ -412,8 +436,10 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var ray = Ray(vec4<f32>(0.0), -1.0, 0.0, 0.0, -1.0, -1.0);
     // where the ray was the deepest inside the edge of missing values (w: -1 nowhere)
     var brink = vec4<f32>(0.0, 0.0, 0.0, -1.0);
-    // the parts a sample is read in where values are missing, EDGE_STEP long or less
+    // the parts a sample is read in where values are missing, EDGE_STEP long or less, and the
+    // parts of such a part in a neck, NECK_STEP long or less
     let parts = u32(clamp(ceil(u.shading.z / EDGE_STEP - 1e-3), 1.0, 8.0));
+    let fine = u32(clamp(ceil(u.shading.z / (f32(parts) * NECK_STEP) - 1e-3), 1.0, 4.0));
     let t_start = max(t_in, 0.0);
     let jitter = hash(in.position.xy);
     var t = t_start;
@@ -505,7 +531,20 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                     if tj < t_start || tj >= t_out || any(in_slot < vec3<f32>(0.5)) || any(in_slot >= vec3<f32>(BRICK - 0.5)) {
                         continue;
                     }
-                    meet(&ray, &brink, mix_at(at), at, rd, tj, k / f32(parts), size, ramp, row);
+                    var here = mix_at(at);
+                    // in a neck the part is read in parts again
+                    let fines = select(1u, fine, here.neck);
+                    for (var i = 0u; i < fines; i = i + 1u) {
+                        var ti = tj;
+                        var fine_at = at;
+                        if fines > 1u {
+                            ti = tj + ((f32(i) + 0.5) / f32(fines) - 0.5) * part;
+                            let lo = s * BRICK + 0.5;
+                            fine_at = clamp((ro + rd * ti) * inv_size + base, lo, lo + (BRICK - 1.0 - 1e-3));
+                            here = mix_at(fine_at);
+                        }
+                        meet(&ray, &brink, here, fine_at, rd, ti, k / f32(parts * fines), size, ramp, row);
+                    }
                 }
             }
             ts = ts + step;

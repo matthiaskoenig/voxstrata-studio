@@ -733,6 +733,140 @@ fn a_wall_one_voxel_thick_between_missing_values_draws_in_full() {
     }
 }
 
+/// A renderer holding one brick of `VOLUME` on a grid of `dims` voxels: a value of 1 at the
+/// voxels (and the texels around the grid) where `valid` says so, missing elsewhere.
+fn with_valid(
+    gpu: &voxstrata_render::Gpu,
+    dims: [u32; 3],
+    valid: impl Fn([i64; 3]) -> bool,
+) -> Renderer {
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(gpu, budgets);
+    r.add_volume(gpu, VOLUME, VolumeGrid::new(dims, 1, 1.0, Vec3::ZERO))
+        .expect("a grid the device holds");
+    let texels: Vec<f32> = (0..BRICK.pow(3))
+        .map(|n| {
+            let at = [n % BRICK, n / BRICK % BRICK, n / (BRICK * BRICK)].map(|t| i64::from(t) - 1);
+            if valid(at) { 1.0 } else { f32::NAN }
+        })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(gpu, VOLUME, key, &texels);
+    r
+}
+
+/// The pixels of `img` in the columns `xs` and rows `ys` darker than an opaque white.
+fn dimmed(
+    img: &image::RgbaImage,
+    xs: std::ops::Range<u32>,
+    ys: std::ops::Range<u32>,
+) -> Vec<(u32, u32, u8)> {
+    img.enumerate_pixels()
+        .filter(|&(px, py, _)| xs.contains(&px) && ys.contains(&py))
+        .map(|(px, py, p)| (px, py, p.0[0].max(p.0[1]).max(p.0[2])))
+        .filter(|&(_, _, shade)| shade < 250)
+        .collect()
+}
+
+#[test]
+fn a_diagonal_wall_one_voxel_thick_draws_without_gaps() {
+    // A wall one voxel thick running diagonally through the voxels, missing values on both
+    // sides: its voxels touch only along their edges. A ray passing between two of them is in
+    // the wall as much as one through a voxel's middle: the wall is drawn opaque everywhere, at
+    // every step Studio draws at, with no stripe where the voxels meet.
+    let gpu = common::gpu();
+    // askew: the wall climbs a voxel in z for each in x and is looked at down z
+    let mut r = with_valid(&gpu, [32, 32, 32], |[i, _, k]| i == k);
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let dim = dimmed(&img, 8..120, 8..120);
+        assert!(
+            dim.is_empty(),
+            "askew, at steps of {step} voxel {} pixels of the wall dimmed: {:?}",
+            dim.len(),
+            &dim[..dim.len().min(8)]
+        );
+    }
+    // square on: the wall runs along x = y and is looked at across it, the rays passing through
+    // the edges its voxels touch along
+    let mut r = with_valid(&gpu, [32, 32, 8], |[i, j, _]| i == j);
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
+        layer.step = step;
+        let mut scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        let centre = Vec3::new(16.0, 16.0, 4.0);
+        scene.views[0].camera = Camera {
+            eye: centre + Vec3::new(1.0, -1.0, 0.0).normalize() * 300.0,
+            target: centre,
+            up: Vec3::Z,
+            projection: voxstrata_render::Projection::Orthographic {
+                height: 8.0,
+                near: 1.0,
+                far: 1000.0,
+            },
+        };
+        // eight pixels a voxel, the middle 28 voxels of the wall's 45 wide and 6 of its 8 high
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (512, 64)));
+        let dim = dimmed(&img, 144..368, 8..56);
+        assert!(
+            dim.is_empty(),
+            "square on, at steps of {step} voxel {} pixels of the wall dimmed: {:?}",
+            dim.len(),
+            &dim[..dim.len().min(8)]
+        );
+    }
+}
+
+#[test]
+fn a_diagonal_wall_seen_along_itself_is_drawn_in_its_voxels_only() {
+    // The wall along x = y looked at down z, along itself: a chain of squares touching at their
+    // corners. Joining them draws nothing beside the wall: no pixel outside the squares is
+    // drawn but within a quarter voxel of a corner two of them share, and their middles are.
+    let gpu = common::gpu();
+    let mut r = with_valid(&gpu, [32, 32, 8], |[i, j, _]| i == j);
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        // four pixels a voxel
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let (mut bleeds, mut holes) = (Vec::new(), Vec::new());
+        for (px, py, p) in img.enumerate_pixels() {
+            let (x, y) = ((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0);
+            let shade = p.0[0].max(p.0[1]).max(p.0[2]);
+            let corner = ((x + y) / 2.0).round();
+            let from_corner = (x - corner).hypot(y - corner);
+            if x.floor() != y.floor() && from_corner > 0.25 && shade > 8 {
+                bleeds.push((px, py, shade));
+            }
+            let from_middle = (x.fract() - 0.5).abs().max((y.fract() - 0.5).abs());
+            if x.floor() == y.floor() && from_middle < 0.2 && shade < 64 {
+                holes.push((px, py, shade));
+            }
+        }
+        assert!(
+            bleeds.is_empty(),
+            "at steps of {step} voxel {} pixels beside the wall drawn: {:?}",
+            bleeds.len(),
+            &bleeds[..bleeds.len().min(8)]
+        );
+        assert!(
+            holes.is_empty(),
+            "at steps of {step} voxel {} pixels in the wall's voxels not drawn: {:?}",
+            holes.len(),
+            &holes[..holes.len().min(8)]
+        );
+    }
+}
+
 fn plain(kind: LayerKind) -> Layer {
     Layer {
         id: 10,
