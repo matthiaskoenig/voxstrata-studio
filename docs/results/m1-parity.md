@@ -7,8 +7,8 @@ frozen in M0). Each of its items now names the tests that show it, or says what 
 
 | Status | Items | What the checklist says |
 | --- | --- | --- |
-| covered | 79 | ticked, with the tests that show the item |
-| partial | 48 | not ticked: the tests that show part of it, and the part open |
+| covered | 78 | ticked, with the tests that show the item |
+| partial | 49 | not ticked: the tests that show part of it, and the part open |
 | open | 16 | not ticked: what is missing |
 | not carried over | 6 | the docs site's example pages and the viewer's custom element sizing |
 | M2 | 23 | unchanged: the FEM (result/4) items, slides, URL state and browser runs |
@@ -67,6 +67,33 @@ its pictures are Studio's panels pixel for pixel
      - `a_course_over_times_without_level_0_reads_a_level_held_at_every_time`
 2. **A store named other than `result.zarr`.** `?store=` took it for a server and said
    "No server". Any path ending in `.zarr` now opens as a store.
+3. **What the final review found** (after the pictures above):
+   - *A run followed live:* the finest level of each time was read once, at open. Every time
+     written afterwards drew from the coarsest level. The store now reads its levels' ranges
+     again as it grows, and a source refuses a level its time does not hold, so no NaN brick
+     poses as data. Playback asks for the level each time holds, and the timeline marks such
+     a time as loaded.
+   - *The panel says why it is coarser:* "Level 0 is not written at this time: drawn from
+     level 1." The flow reads the finest level its images hold.
+   - *Fields of a few percent about a mean far from 0* (0.80 to 0.82, 37.0 to 37.5) drew in
+     bands. Their half floats are now measured from the end of the extent nearer 0. The
+     extent is the one the store records per time, so the default range is exact (it was the
+     coarsest level at three times). A live run whose values outgrow the extent is
+     normalised again.
+   - *"This time"* now follows the time shown.
+   - *A lost device in the web worker* comes back on a new one with the same picture, without
+     a reload. The desktop window, on eframe's device, does not.
+   - *Tests:*
+     - `a_store_that_grows_names_the_finest_level_and_extent_of_its_new_times`
+     - `a_level_a_time_does_not_hold_is_not_read_as_nan`
+     - `playback_runs_through_times_without_level_0`
+     - `a_time_without_level_0_says_the_level_it_is_drawn_from`
+     - `the_flow_reads_the_finest_level_its_images_hold`
+     - `tiny_and_huge_values_draw_as_their_float32_colours`, with the new cases
+     - `a_followed_store_draws_its_new_times_as_a_store_opened_afresh`
+     - `the_range_of_this_time_follows_the_time_shown`
+     - `a_lost_device_in_the_worker_comes_back_with_the_same_picture`
+     - web-e2e `a_lost_device_comes_back_without_a_reload`
 
 ### Differences that remain
 

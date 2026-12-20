@@ -204,6 +204,47 @@ fn tiny_and_huge_values_draw_as_their_float32_colours() {
             },
             Colormap::Diverging,
         ),
+        // a few percent about a mean far from 0: a fraction, a temperature, a pressure
+        (
+            100.83,
+            [100.0, 101.1],
+            Scale::Linear {
+                lo: 100.0,
+                hi: 101.1,
+            },
+            Colormap::Viridis,
+        ),
+        (
+            37.31,
+            [37.0, 37.5],
+            Scale::Linear { lo: 37.0, hi: 37.5 },
+            Colormap::Magma,
+        ),
+        (
+            0.8137,
+            [0.80, 0.82],
+            Scale::Linear { lo: 0.80, hi: 0.82 },
+            Colormap::Viridis,
+        ),
+        (
+            1037.7,
+            [1000.0, 1050.0],
+            Scale::Linear {
+                lo: 1000.0,
+                hi: 1050.0,
+            },
+            Colormap::Cividis,
+        ),
+        // a negative field away from 0
+        (
+            -0.8137,
+            [-0.82, -0.80],
+            Scale::Linear {
+                lo: -0.82,
+                hi: -0.80,
+            },
+            Colormap::Viridis,
+        ),
     ];
     for (value, extent, scale, colormap) in cases {
         let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));

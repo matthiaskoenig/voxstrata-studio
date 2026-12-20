@@ -66,6 +66,14 @@ mod web {
             }
             report.to_string()
         }
+
+        /// Lose the render worker's device, as the browser does where a tab is put away or the
+        /// driver resets (for the page's tests): the worker comes back on a new one.
+        pub fn lose_device(&self) {
+            if let Some(mut app) = self.runner.app_mut::<StudioApp>() {
+                app.lose_worker_device();
+            }
+        }
     }
 
     /// The directory the page is served from.

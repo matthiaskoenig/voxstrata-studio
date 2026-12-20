@@ -9,11 +9,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::BrickKey;
-use voxstrata_render::{Gpu, PickFuture, Renderer, VolumeId};
+use voxstrata_render::{Gpu, MeshId, PickFuture, Renderer, TriMesh, Tube, VolumeId};
 
 use crate::bridge::{FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, WorkerFrame};
 use crate::loader::Loader;
@@ -31,6 +32,14 @@ const FRAMES_EVERY_MS: f64 = 250.0;
 /// The render worker's renderer and loader.
 pub struct Host {
     gpu: Gpu,
+    /// Set when its device is lost (a browser tab put away, a driver reset).
+    lost: Arc<AtomicBool>,
+    /// The window's messages while the device is lost, for the device it comes back on.
+    held_back: Vec<ToWorker>,
+    /// The meshes and tubes (with their values) as the window sent them: a device it comes back
+    /// on gets them again.
+    meshes: HashMap<MeshId, TriMesh>,
+    tubes: HashMap<VolumeId, (Vec<Tube>, Option<Vec<f32>>)>,
     renderer: Renderer,
     loader: Loader,
     workers: usize,
@@ -57,6 +66,10 @@ impl Host {
         Host {
             renderer: Renderer::new(&gpu),
             loader: Loader::new(workers),
+            lost: watch(&gpu),
+            held_back: Vec::new(),
+            meshes: HashMap::new(),
+            tubes: HashMap::new(),
             gpu,
             workers,
             opener,
@@ -82,6 +95,44 @@ impl Host {
         }
     }
 
+    /// Its device.
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
+    }
+
+    /// Whether its device was lost (and it has not come back on another yet).
+    pub fn device_lost(&self) -> bool {
+        // (a device's loss is told as it is polled)
+        if !self.lost.load(Ordering::Acquire) {
+            let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        }
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Come back on `gpu` after the device was lost: the renderer made again on it with the
+    /// volumes, meshes and tubes it had; the bricks are read again as the panels ask for them,
+    /// and the messages that came meanwhile are taken.
+    pub fn recover(&mut self, gpu: Gpu) {
+        self.lost = watch(&gpu);
+        self.gpu = gpu;
+        // the atlas is new: its bricks are asked for again by the panels' wishes and the rays
+        let _ = self.renderer.recover(&self.gpu);
+        for (&id, mesh) in &self.meshes {
+            self.renderer.add_mesh(&self.gpu, id, mesh);
+        }
+        for (&id, (tubes, values)) in &self.tubes {
+            self.renderer.add_tubes(&self.gpu, id, tubes);
+            if let Some(values) = values {
+                self.renderer.set_tube_values(&self.gpu, id, values);
+            }
+        }
+        self.picks.clear();
+        self.resident_changed = true;
+        for message in std::mem::take(&mut self.held_back) {
+            self.handle(message);
+        }
+    }
+
     /// The bricks uploaded since it started.
     pub fn uploads(&self) -> u64 {
         self.uploads
@@ -89,8 +140,14 @@ impl Host {
 
     /// Take a message of the window's.
     pub fn handle(&mut self, message: ToWorker) {
+        if self.lost.load(Ordering::Acquire) {
+            self.held_back.push(message);
+            return;
+        }
         match message {
             ToWorker::Reset => {
+                self.meshes.clear();
+                self.tubes.clear();
                 self.renderer = Renderer::new(&self.gpu);
                 self.loader = Loader::new(self.workers);
                 self.volumes.clear();
@@ -110,20 +167,34 @@ impl Host {
                 self.loader.remove_source(id);
                 self.volumes.remove(&id);
             }
-            ToWorker::Mesh { id, mesh } => self.renderer.add_mesh(&self.gpu, id, &mesh),
-            ToWorker::RemoveMesh { id } => self.renderer.remove_mesh(id),
+            ToWorker::Mesh { id, mesh } => {
+                self.renderer.add_mesh(&self.gpu, id, &mesh);
+                self.meshes.insert(id, mesh);
+            }
+            ToWorker::RemoveMesh { id } => {
+                self.renderer.remove_mesh(id);
+                self.meshes.remove(&id);
+            }
             ToWorker::Tubes { id, tubes } => {
                 self.renderer.add_tubes(&self.gpu, id, &tubes);
+                self.tubes.insert(id, (tubes, None));
             }
             ToWorker::TubeValues { id, values } => {
                 self.renderer.set_tube_values(&self.gpu, id, &values);
+                if let Some(t) = self.tubes.get_mut(&id) {
+                    t.1 = Some(values);
+                }
             }
-            ToWorker::RemoveTubes { id } => self.renderer.remove_tubes(id),
+            ToWorker::RemoveTubes { id } => {
+                self.renderer.remove_tubes(id);
+                self.tubes.remove(&id);
+            }
             ToWorker::ForgetTime { id, time } => {
                 self.renderer.forget_time(id, time);
                 self.resident_changed = true;
             }
             ToWorker::RetryFailed => self.loader.retry_failed(),
+            ToWorker::LoseDevice => self.gpu.device.destroy(),
             ToWorker::Frame(frame) => self.frame = Some(frame),
             ToWorker::Pick {
                 id,
@@ -143,6 +214,10 @@ impl Host {
     pub fn frame(&mut self, now_ms: f64, present: &mut Present<'_>) -> Vec<FromWorker> {
         let start = web_time::Instant::now();
         let mut out = Vec::new();
+        // nothing is drawn on a lost device: the worker comes back on another first
+        if self.device_lost() {
+            return out;
+        }
         self.renderer.collect_feedback(&self.gpu, false);
         for (volume, key, result) in self.loader.poll() {
             // a failure counts towards the brick's retries in the loader's scheduler
@@ -317,6 +392,15 @@ impl Host {
     }
 }
 
+/// A flag set when `gpu`'s device is lost.
+fn watch(gpu: &Gpu) -> Arc<AtomicBool> {
+    let lost = Arc::new(AtomicBool::new(false));
+    let flag = lost.clone();
+    gpu.device
+        .set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
+    lost
+}
+
 /// The time a drawn frame took, ms: since the frame before where that one was drawn on the
 /// tick before (the view moves); otherwise (the first frame after a rest) what drawing it cost,
 /// as a window's frame after a rest counts no time for the rest.
@@ -347,10 +431,6 @@ impl BrickSource for Described {
 
     fn written(&self) -> u32 {
         self.0.written
-    }
-
-    fn finest_level(&self, time: u32) -> u8 {
-        self.0.finest.get(time as usize).copied().unwrap_or(0)
     }
 
     fn value_range(&self) -> [f32; 2] {
@@ -413,9 +493,9 @@ pub struct InProcess {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl InProcess {
-    /// A host on a device of its own.
+    /// A host on a device of its own, of the adapter the window's tests draw on.
     pub fn new() -> InProcess {
-        let gpu = pollster::block_on(Gpu::headless()).expect("a device for the worker");
+        let gpu = worker_gpu();
         InProcess {
             host: std::rc::Rc::new(std::cell::RefCell::new(Host::new(gpu, 4, native_opener()))),
             inbox: std::cell::RefCell::new(Vec::new()),
@@ -427,6 +507,38 @@ impl InProcess {
     pub fn host(&self) -> std::rc::Rc<std::cell::RefCell<Host>> {
         self.host.clone()
     }
+}
+
+/// A device for [`InProcess`]: of the adapter `WGPU_ADAPTER_NAME` names, else of the one
+/// egui_kittest's windows draw on (a software rasterizer first, then a discrete GPU), so that
+/// the worker's pictures and the window's compare pixel for pixel.
+#[cfg(not(target_arch = "wasm32"))]
+fn worker_gpu() -> Gpu {
+    if std::env::var_os("WGPU_ADAPTER_NAME").is_some() {
+        return pollster::block_on(Gpu::headless()).expect("a device for the worker");
+    }
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    adapters.retain(|a| a.get_info().backend != wgpu::Backend::BrowserWebGpu);
+    adapters.sort_by_key(|a| {
+        let info = a.get_info();
+        let backend = match info.backend {
+            wgpu::Backend::Metal => 0,
+            wgpu::Backend::Vulkan => 1,
+            wgpu::Backend::Dx12 => 2,
+            wgpu::Backend::Gl => 4,
+            _ => 7,
+        };
+        let kind = match info.device_type {
+            wgpu::DeviceType::Cpu => 0,
+            wgpu::DeviceType::DiscreteGpu => 1,
+            _ => 2,
+        };
+        (kind, backend)
+    });
+    let adapter = adapters.first().expect("an adapter for the worker");
+    pollster::block_on(Gpu::open(adapter)).expect("a device for the worker")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -445,6 +557,10 @@ impl crate::stage::Link for InProcess {
     }
 
     fn receive(&self) -> Vec<FromWorker> {
+        // a lost device: the worker comes back on a new one of its own
+        if self.host.borrow().device_lost() {
+            self.host.borrow_mut().recover(worker_gpu());
+        }
         let now = self.start.elapsed().as_secs_f64() * 1000.0;
         let out = self.host.borrow_mut().frame(now, &mut |_, _, _, _| {});
         let mut inbox = std::mem::take(&mut *self.inbox.borrow_mut());

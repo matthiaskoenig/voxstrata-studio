@@ -266,6 +266,28 @@ pub struct IsoDrawn {
 /// What a panel whose image is not written at the time shown says.
 pub const NOT_WRITTEN: &str = "Not written at this time.";
 
+/// What a panel says where its time holds no level finer than `finest` (the engine writes the
+/// finest levels of a large grid at some output times only).
+pub fn not_held(finest: u8) -> String {
+    match finest {
+        1 => "Level 0 is not written at this time: drawn from level 1.".to_owned(),
+        _ => format!(
+            "Levels 0 to {} are not written at this time: drawn from level {finest}.",
+            finest - 1
+        ),
+    }
+}
+
+/// The colour range's statistics of `source` at time index `time`: over the times written, and
+/// of that time, as the store records them.
+fn range_stats(source: &dyn BrickSource, time: u32) -> RangeStats {
+    RangeStats {
+        all_times: Some(source.value_range().map(f64::from)),
+        this_time: source.extent_at(time).map(|e| e.map(f64::from)),
+        ..RangeStats::default()
+    }
+}
+
 /// What a panel held in part says of the level it is drawn from.
 pub fn drawn_from(level: u8) -> String {
     format!("Drawn from level {level} where the budget holds it, from coarser levels elsewhere.")
@@ -602,10 +624,7 @@ impl Presenter {
                 notes.push(say(NOT_WRITTEN.into()));
             }
             let settings = &panel.settings;
-            let stats = RangeStats {
-                all_times: Some(source.value_range().map(f64::from)),
-                ..RangeStats::default()
-            };
+            let stats = range_stats(source.as_ref(), time);
             let scale = resolve(&settings.range, settings.log, &stats).scale;
             let first_layer = view.panel as LayerId * 16 + 1;
             let mut layers = Vec::new();
@@ -614,6 +633,14 @@ impl Presenter {
             let camera;
             if three_d {
                 camera = orbit(doc, &grid);
+                // the level about a voxel a pixel where the view is framed
+                let near = level_for(
+                    f64::from(grid.voxel_size) * f64::from(pixels_per_unit(&camera, view.size)),
+                    grid.levels,
+                );
+                if finest > near {
+                    notes.push(say(not_held(finest)));
+                }
                 let axis = slice_axis(doc, &grid);
                 let clip = doc.shared.clip.then(|| {
                     Clip::across(
@@ -647,7 +674,7 @@ impl Presenter {
                         // where the finest voxels are 4 px or more
                         let px = f64::from(grid.voxel_size)
                             * f64::from(pixels_per_unit(&camera, view.size));
-                        let level = level_for(px, grid.levels);
+                        let level = level_for(px, grid.levels).max(finest);
                         let px = px * f64::from(1u32 << level);
                         if settings.edges && px < f64::from(EDGE_MIN_PX) * 0.999 {
                             notes.push(say(sentence(&format!(
@@ -915,8 +942,11 @@ impl Presenter {
                         let top = grid.levels.saturating_sub(1) as u8;
                         // the level whose voxel is about a pixel (0.5 to 1 px), coarser while
                         // its bricks and the coarsest's do not fit in the panel's share
-                        let ideal = level_for(f64::from(grid.voxel_size) / um_per_px, grid.levels)
-                            .max(finest);
+                        let near = level_for(f64::from(grid.voxel_size) / um_per_px, grid.levels);
+                        if finest > near {
+                            notes.push(say(not_held(finest)));
+                        }
+                        let ideal = near.max(finest);
                         let mut level = ideal;
                         let wanted = |level: u8| {
                             let at = SliceLayer { level, ..slice };
@@ -1141,9 +1171,6 @@ fn level_for(px: f64, levels: u32) -> u8 {
 /// The scale of a document's panel (for its colour bar).
 pub fn scale_of(doc: &Document, panel: usize, source: &dyn BrickSource) -> Option<Scale> {
     let settings = &doc.panels.get(panel)?.settings;
-    let stats = RangeStats {
-        all_times: Some(source.value_range().map(f64::from)),
-        ..RangeStats::default()
-    };
+    let stats = range_stats(source, Presenter::time_index(doc, source));
     Some(resolve(&settings.range, settings.log, &stats).scale)
 }

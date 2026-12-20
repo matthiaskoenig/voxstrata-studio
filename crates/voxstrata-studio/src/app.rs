@@ -97,6 +97,8 @@ struct Studio {
     adapter: String,
     /// The variables open, by name: their volumes in the renderer.
     vars: std::collections::BTreeMap<String, VolumeId>,
+    /// How each volume's values became half floats on the GPU (from its extent when added).
+    normalised: std::collections::HashMap<VolumeId, VolumeGrid>,
     /// Where each variable open is read again elsewhere (a render or decode worker).
     specs: std::collections::HashMap<String, Option<crate::bridge::SourceSpec>>,
     /// What the status bar says of where the panels are drawn.
@@ -657,9 +659,8 @@ impl StudioApp {
         let vars: Vec<(String, VolumeId)> = s.vars.iter().map(|(n, &id)| (n.clone(), id)).collect();
         for (name, id) in vars {
             if let Some(source) = s.presenter.source(&name).cloned() {
-                let grid = source.grid().with_values(source.value_range());
                 let spec = s.spec_of(&name);
-                if let Err(e) = s.stage.add_volume(id, grid, source, spec) {
+                if let Err(e) = s.add_volume(id, source, spec) {
                     eprintln!("{name}: {e}");
                 }
             }
@@ -716,6 +717,18 @@ impl StudioApp {
             s.theme_kind = ThemeKind::GraphiteLight;
             s.theme_due = true;
         }
+    }
+
+    /// The times the atlas holds of the first variable shown, as the timeline marks them: all
+    /// of it (from the finest level the store holds at that time), and coarser only.
+    pub fn loaded_times(&self) -> (Vec<usize>, Vec<usize>) {
+        self.st().loaded_times()
+    }
+
+    /// Lose the render worker's device, as a browser does where a tab is put away or the
+    /// driver resets (for tests; nothing where the window draws itself).
+    pub fn lose_worker_device(&mut self) {
+        self.st_mut().stage.lose_worker_device();
     }
 
     /// The number of messages (toasts) the window has shown so far.
@@ -963,6 +976,7 @@ impl Studio {
         let mut s = Studio {
             grid: dataset.source.grid(),
             vars: std::collections::BTreeMap::new(),
+            normalised: Default::default(),
             specs: std::collections::HashMap::new(),
             render_note: base.render_note.clone(),
             worker_failure_told: false,
@@ -1221,6 +1235,19 @@ impl Studio {
         Ok(batch)
     }
 
+    /// Volume `id` of `source`, its values normalised for half floats from its extent now.
+    fn add_volume(
+        &mut self,
+        id: VolumeId,
+        source: Arc<dyn BrickSource>,
+        spec: Option<crate::bridge::SourceSpec>,
+    ) -> Result<(), String> {
+        let grid = source.grid().with_values(source.value_range());
+        self.stage.add_volume(id, grid, source, spec)?;
+        self.normalised.insert(id, grid);
+        Ok(())
+    }
+
     fn spec_of(&self, name: &str) -> Option<crate::bridge::SourceSpec> {
         self.specs.get(name).cloned().flatten()
     }
@@ -1312,11 +1339,7 @@ impl Studio {
         }
         self.next_volume += 1;
         let id = self.next_volume;
-        let grid = source.grid().with_values(source.value_range());
-        if let Err(e) = self
-            .stage
-            .add_volume(id, grid, source.clone(), spec.clone())
-        {
+        if let Err(e) = self.add_volume(id, source.clone(), spec.clone()) {
             // (a store on this machine's disk, which a render worker cannot open)
             self.unopened.push(name.to_owned());
             eprintln!("{name}: {e}");
@@ -1710,9 +1733,14 @@ impl Studio {
             .collect();
         let is_written =
             |volume: VolumeId, key: BrickKey| written.get(&volume).is_none_or(|&w| key.time < w);
+        // a brick of a level its time does not hold (the store writes its finest levels at some
+        // times only) is the brick of the finest level holding it
+        let sources = self.volume_sources();
+        let held = |volume: VolumeId, key: BrickKey| held_in(&sources, volume, key);
         // the panels' wishes of this frame, coarse first, without what the atlas holds
         let mut keys: Vec<(VolumeId, BrickKey)> = Vec::new();
         for (volume, key) in std::mem::take(&mut self.wanted) {
+            let key = held(volume, key);
             if !keys.contains(&(volume, key))
                 && is_written(volume, key)
                 && !failed.contains(&(volume, key))
@@ -1748,8 +1776,11 @@ impl Studio {
             let per_time = shown.len().max(1) as u64;
             for (n, t) in self.playback.ahead(free, per_time).into_iter().enumerate() {
                 for &(volume, key) in &shown {
-                    let key = BrickKey { time: t, ..key };
-                    if is_written(volume, key) && !self.stage.is_resident(volume, key) {
+                    let key = held(volume, BrickKey { time: t, ..key });
+                    if is_written(volume, key)
+                        && !self.stage.is_resident(volume, key)
+                        && !requests.iter().any(|r| r.source == volume && r.key == key)
+                    {
                         requests.push(Request {
                             key,
                             source: volume,
@@ -1761,6 +1792,31 @@ impl Studio {
         }
         let written = written.into_iter().collect();
         self.stage.request(requests, written);
+    }
+
+    /// The times the atlas holds of the first variable shown, as the timeline marks them: all
+    /// of it (from the finest level the store holds at that time), and coarser only.
+    fn loaded_times(&self) -> (Vec<usize>, Vec<usize>) {
+        let (mut resident, mut coarse) = (Vec::new(), Vec::new());
+        let first = self.shown_volumes().first().copied().unwrap_or_default();
+        let source = self.volume_sources().remove(&first);
+        for (time, finest) in self.stage.resident_times(first) {
+            let held = source.as_ref().map_or(0, |s| s.finest_level(time));
+            if finest <= held {
+                resident.push(time as usize);
+            } else {
+                coarse.push(time as usize);
+            }
+        }
+        (resident, coarse)
+    }
+
+    /// The source of each volume.
+    fn volume_sources(&self) -> std::collections::HashMap<VolumeId, Arc<dyn BrickSource>> {
+        self.vars
+            .iter()
+            .filter_map(|(name, &id)| Some((id, self.presenter.source(name)?.clone())))
+            .collect()
     }
 
     /// The volumes of the variables the panels show.
@@ -1793,11 +1849,13 @@ impl Studio {
             })
             .collect();
         let stage = &self.stage;
+        let sources = self.volume_sources();
+        // the bricks shown now, at the time `t`, of the level it holds
         let ready = |t: u32| {
             !shown.is_empty()
-                && shown
-                    .iter()
-                    .all(|&(v, k)| stage.is_resident(v, BrickKey { time: t, ..k }))
+                && shown.iter().all(|&(v, k)| {
+                    stage.is_resident(v, held_in(&sources, v, BrickKey { time: t, ..k }))
+                })
         };
         if let Step::Advance(t) = self.playback.tick(now, ready) {
             self.time = t as usize;
@@ -2149,16 +2207,7 @@ impl Studio {
             }
             ui.add_space(6.0);
         }
-        let mut resident = Vec::new();
-        let mut coarse = Vec::new();
-        let first = self.shown_volumes().first().copied().unwrap_or_default();
-        for (time, finest) in self.stage.resident_times(first) {
-            if finest == 0 {
-                resident.push(time as usize);
-            } else {
-                coarse.push(time as usize);
-            }
-        }
+        let (resident, coarse) = self.loaded_times();
         let (resident, coarse) = (ranges(resident), ranges(coarse));
         let unit = self.dataset.source.time_unit();
         let (_, action, [play, rail]) = Timeline {
@@ -2665,6 +2714,30 @@ impl Studio {
         };
         for &id in self.vars.values() {
             for t in before..after {
+                self.stage.forget_time(id, t);
+            }
+        }
+        // a variable whose values grew beyond what its half floats hold is normalised again,
+        // and its bricks read again
+        let vars: Vec<(String, VolumeId)> =
+            self.vars.iter().map(|(n, &id)| (n.clone(), id)).collect();
+        for (name, id) in vars {
+            let Some(source) = self.presenter.source(&name).cloned() else {
+                continue;
+            };
+            let holds = self
+                .normalised
+                .get(&id)
+                .is_none_or(|g| g.holds_values(source.value_range()));
+            if holds {
+                continue;
+            }
+            let spec = self.spec_of(&name);
+            if let Err(e) = self.add_volume(id, source.clone(), spec) {
+                eprintln!("{name}: {e}");
+                continue;
+            }
+            for t in 0..source.times() {
                 self.stage.forget_time(id, t);
             }
         }
@@ -3632,6 +3705,32 @@ fn level_text(v: f32) -> String {
         }
     }
     v.to_string()
+}
+
+/// Brick `key` of `volume`, of the level its time holds (see [`held_key`]).
+fn held_in(
+    sources: &std::collections::HashMap<VolumeId, Arc<dyn BrickSource>>,
+    volume: VolumeId,
+    key: BrickKey,
+) -> BrickKey {
+    match sources.get(&volume) {
+        Some(source) => held_key(key, source.finest_level(key.time)),
+        None => key,
+    }
+}
+
+/// Brick `key`, or where its time holds no level finer than `finest`, the brick of level
+/// `finest` holding its voxels.
+fn held_key(key: BrickKey, finest: u8) -> BrickKey {
+    if key.level >= finest {
+        return key;
+    }
+    let up = finest - key.level;
+    BrickKey {
+        level: finest,
+        brick: key.brick.map(|b| b >> up),
+        ..key
+    }
 }
 
 #[cfg(test)]

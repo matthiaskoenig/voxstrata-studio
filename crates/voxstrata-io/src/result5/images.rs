@@ -34,6 +34,9 @@ pub(crate) struct ImageSpec {
     pub levels: Option<Vec<String>>,
     /// The leading output times written.
     pub written: Arc<AtomicU32>,
+    /// What its levels hold at each time (shared with the store, which reads it again as it
+    /// grows).
+    pub held: Arc<std::sync::RwLock<super::held::Held>>,
 }
 
 impl ImageSpec {
@@ -72,6 +75,34 @@ impl ImageSpec {
     /// The grid of `levels` levels.
     pub fn grid(&self, levels: usize) -> VolumeGrid {
         VolumeGrid::new(self.dims, levels as u32, self.voxel_size, self.origin)
+    }
+
+    /// The finest level holding time index `time`.
+    pub fn finest_level(&self, time: u32) -> u8 {
+        self.held.read().expect("the image's levels").finest(time)
+    }
+
+    /// The extent of the values at time index `time`, as the store records it.
+    pub fn extent_at(&self, time: u32) -> Option<[f32; 2]> {
+        self.held.read().expect("the image's levels").extent(time)
+    }
+
+    /// The extent of the values over the times written, as the store records it.
+    pub fn extent_written(&self) -> Option<[f32; 2]> {
+        self.held
+            .read()
+            .expect("the image's levels")
+            .extent_until(self.written())
+    }
+
+    /// An error where level `level` of time index `time` is not written: the time is not, or
+    /// its finest levels are not (a brick of them would be all NaN, posing as data).
+    pub fn check_held(&self, time: u32, level: u8) -> Result<(), DataError> {
+        self.check_written(time)?;
+        if self.timed && level < self.finest_level(time) {
+            return Err(DataError::NotWritten);
+        }
+        Ok(())
     }
 
     /// An error where time index `time` is not written.

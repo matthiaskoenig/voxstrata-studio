@@ -30,6 +30,12 @@ pub trait BrickSource: Send + Sync {
         let _ = time;
         0
     }
+    /// The extent of the values at time index `time`, as the source records it (the colour
+    /// range's "this time"); none where it records none.
+    fn extent_at(&self, time: u32) -> Option<[f32; 2]> {
+        let _ = time;
+        None
+    }
     /// The output times in the source's time unit (default: their indices).
     fn time_values(&self) -> Vec<f64> {
         (0..self.times()).map(f64::from).collect()

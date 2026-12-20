@@ -189,6 +189,50 @@ fn refresh_sees_new_times() {
 }
 
 #[test]
+fn a_store_that_grows_names_the_finest_level_and_extent_of_its_new_times() {
+    // a run still writing, its level 0 at every second time: the times written since the store
+    // opened draw from their own finest level, not the coarsest
+    let dir = tempfile::tempdir().unwrap();
+    builder().level0_every(2).written(2).write(dir.path());
+    for (store, plain) in [(open(dir.path()), false), (open_plain(dir.path()), true)] {
+        let field = pollster::block_on(store.field("glucose")).unwrap();
+        assert_eq!(field.finest_level(1), 1, "plain {plain}");
+        builder().level0_every(2).written(4).write(dir.path());
+        assert!(pollster::block_on(store.refresh()).unwrap());
+        assert_eq!(
+            (0..4).map(|t| field.finest_level(t)).collect::<Vec<_>>(),
+            [0, 1, 0, 1],
+            "plain {plain}"
+        );
+        // the extent of a time: of the finest level it holds
+        let at_2 = field.extent_at(2).expect("time 2's extent");
+        assert_eq!(
+            at_2,
+            [code(2, 0, 0, 0), code(2, 39, 23, 8)],
+            "plain {plain}"
+        );
+        builder().level0_every(2).written(2).write(dir.path());
+    }
+}
+
+#[test]
+fn a_level_a_time_does_not_hold_is_not_read_as_nan() {
+    let dir = tempfile::tempdir().unwrap();
+    builder().level0_every(2).write(dir.path());
+    for store in [open(dir.path()), open_plain(dir.path())] {
+        let field = pollster::block_on(store.field("glucose")).unwrap();
+        let key = |time, level| BrickKey {
+            time,
+            level,
+            brick: [0, 0, 0],
+        };
+        assert!(matches!(field.brick(key(1, 0)), Err(DataError::NotWritten)));
+        assert!(field.brick(key(1, 1)).is_ok());
+        assert!(field.brick(key(2, 0)).is_ok());
+    }
+}
+
+#[test]
 fn refresh_forgets_missing_chunks_and_changed_shard_indices() {
     let dir = tempfile::tempdir().unwrap();
     // at first time 1 is empty (no shard) and time 0 has values only below x = 16 (a shard

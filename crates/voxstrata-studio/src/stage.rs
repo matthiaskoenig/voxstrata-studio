@@ -209,9 +209,6 @@ impl Stage {
             times: source.times(),
             written: source.written(),
             value_range: source.value_range(),
-            finest: (0..source.times())
-                .map(|t| source.finest_level(t))
-                .collect(),
         });
         match &mut self.kind {
             Kind::Local(l) => {
@@ -365,6 +362,14 @@ impl Stage {
         match &self.kind {
             Kind::Local(l) => l.loader.failed(),
             Kind::Remote(r) => r.status.failed.clone(),
+        }
+    }
+
+    /// Lose the render worker's device, as a browser does where a tab is put away (for tests:
+    /// the worker comes back on a new one). The window's own device is not touched.
+    pub fn lose_worker_device(&mut self) {
+        if let Kind::Remote(r) = &mut self.kind {
+            r.link.send(&ToWorker::LoseDevice);
         }
     }
 

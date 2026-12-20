@@ -5,8 +5,8 @@
 //! page's thread is blocked for 200 ms.
 //!
 //! The checks: `opens_and_draws`, `scrubs_and_plays`, `main_thread_blocks_do_not_stall_the_view`,
-//! `a_pin_reads_the_same_value_as_native` (against `values_at`, the native reader), and
-//! `the_fallback_says_where_it_draws`. It prints what `docs/results/m1-web.md` records.
+//! `a_pin_reads_the_same_value_as_native` (against `values_at`, the native reader),
+//! `a_lost_device_comes_back_without_a_reload` and `the_fallback_says_where_it_draws`. It prints what `docs/results/m1-web.md` records.
 //!
 //! Chrome gets WebGPU flags unless `CHROME_DEVTOOLS_AXI_CHROME_ARGS` says otherwise.
 
@@ -95,6 +95,20 @@ fn wait_for(what: &str, limit: Duration, ok: impl Fn(&Value) -> bool) -> Result<
             return Err(format!("{what}: not within {limit:?}; the window: {s}"));
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn device_loss() -> Result<(), String> {
+    let before = wait_for("the view rests", Duration::from_secs(60), settled)?;
+    let uploads = before["uploads"].as_u64().unwrap_or(0);
+    eval("() => { window.studio.lose_device(); return 'null' }")?;
+    let after = wait_for("the view comes back", Duration::from_secs(60), |s| {
+        settled(s) && s["uploads"].as_u64().unwrap_or(0) > uploads
+    })?;
+    if after["worker"] == true && after["render_note"].is_null() {
+        Ok(())
+    } else {
+        Err(format!("the worker should draw again: {after}"))
     }
 }
 
@@ -302,6 +316,18 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
     // a_pin_reads_the_same_value_as_native: probe and pin the first panel's centre
     check("a_pin_reads_the_same_value_as_native", pin(), failed);
     let _ = axi(&["screenshot", &out.join("e2e-pinned.png").to_string_lossy()]);
+
+    // a_lost_device_comes_back_without_a_reload: the worker's device is lost (as where a tab is
+    // put away); it comes back on a new one and reads the view's bricks again
+    check(
+        "a_lost_device_comes_back_without_a_reload",
+        device_loss(),
+        failed,
+    );
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-recovered.png").to_string_lossy(),
+    ]);
 
     let errors = console_errors()?;
     check(

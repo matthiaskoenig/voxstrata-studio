@@ -559,3 +559,99 @@ fn vessel_trees_are_drawn_in_3d_as_the_panel_and_the_shared_settings_say() {
         "{notes:?}"
     );
 }
+
+/// A field whose level 0 is written at even times only, of values 0 to `time + 1` at each time
+/// (as its levels' ranges record them) and 0 to 10 over the run.
+struct Sparse(VolumeGrid);
+
+impl BrickSource for Sparse {
+    fn grid(&self) -> VolumeGrid {
+        self.0
+    }
+    fn times(&self) -> u32 {
+        4
+    }
+    fn value_range(&self) -> [f32; 2] {
+        [0.0, 10.0]
+    }
+    fn finest_level(&self, time: u32) -> u8 {
+        (time % 2) as u8
+    }
+    fn extent_at(&self, time: u32) -> Option<[f32; 2]> {
+        Some([0.0, time as f32 + 1.0])
+    }
+    fn brick(&self, _key: BrickKey) -> Result<Vec<f32>, DataError> {
+        unreachable!("the presenter reads no brick")
+    }
+}
+
+fn sparse() -> (Presenter, Document) {
+    let mut sources = Sources::new();
+    sources.insert(
+        "glucose".into(),
+        Arc::new(Sparse(VolumeGrid::new([200, 200, 8], 3, 1.0, Vec3::ZERO)))
+            as Arc<dyn BrickSource>,
+    );
+    let doc = Document {
+        panels: vec![Panel {
+            variable: "glucose".into(),
+            settings: PanelSettings::default(),
+        }],
+        ..Document::new(None)
+    };
+    let mut p = Presenter::new(&doc, sources);
+    p.set_atlas_slots(64);
+    (p, doc)
+}
+
+#[test]
+fn a_time_without_level_0_says_the_level_it_is_drawn_from() {
+    let (mut p, mut doc) = sparse();
+    let view = ViewPort {
+        panel: 0,
+        size: [200, 200],
+        scale: 1.0,
+    };
+    let texts = |notes: &[voxstrata_doc::present::PanelNote]| -> Vec<String> {
+        notes.iter().map(|n| n.text.clone()).collect()
+    };
+    let (_, _, notes) = p.frame(&doc, &[view]);
+    assert!(notes.is_empty(), "time 0 holds level 0: {notes:?}");
+    doc.shared.time = Some(1.0);
+    let (scene, _, notes) = p.frame(&doc, &[view]);
+    assert_eq!(slice_of(&scene).expect("a slice").level, 1);
+    assert_eq!(
+        texts(&notes),
+        ["Level 0 is not written at this time: drawn from level 1."]
+    );
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    let (_, _, notes) = p.frame(&doc, &[view]);
+    assert!(
+        texts(&notes).contains(&"Level 0 is not written at this time: drawn from level 1.".into()),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn the_range_of_this_time_follows_the_time_shown() {
+    let (mut p, mut doc) = sparse();
+    doc.panels[0].settings.range = voxstrata_doc::RangeMode::ThisTime;
+    let hi = |p: &mut Presenter, doc: &Document| {
+        let (scene, _, _) = p.frame(doc, &[port()]);
+        match slice_of(&scene).expect("a slice").scale {
+            voxstrata_render::Scale::Linear { hi, .. } => hi,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(hi(&mut p, &doc), 1.0);
+    doc.shared.time = Some(2.0);
+    assert_eq!(hi(&mut p, &doc), 3.0);
+    // the colour bar says the same
+    let source = Sparse(VolumeGrid::new([200, 200, 8], 3, 1.0, Vec3::ZERO));
+    assert!(matches!(
+        voxstrata_doc::present::scale_of(&doc, 0, &source),
+        Some(voxstrata_render::Scale::Linear { hi: 3.0, .. })
+    ));
+    doc.panels[0].settings.range = voxstrata_doc::RangeMode::AllTimes;
+    assert_eq!(hi(&mut p, &doc), 10.0);
+}

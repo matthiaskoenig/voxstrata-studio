@@ -304,3 +304,45 @@ fn stepping_through_many_times_keeps_the_tables_bounded() {
     assert!(resident.len() <= 8, "{resident:?}");
     assert!(resident.iter().all(|(t, _)| *t >= 192), "{resident:?}");
 }
+
+#[test]
+fn playback_runs_through_times_without_level_0() {
+    // the engine writes level 0 at some times only (bile-200um: every 60th): each time plays
+    // from the finest level it holds, and nothing is asked of a level a time does not hold
+    use voxstrata_io::testing::Result5Builder;
+    let times: Vec<f64> = (0..6).map(f64::from).collect();
+    let dir = tempfile::tempdir().expect("a directory");
+    Result5Builder::new([80, 80, 80], 5.0, &times)
+        .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32)
+        .level0_every(2)
+        .write(dir.path());
+    let dataset = Dataset::open(dir.path(), Some("glucose")).expect("the store");
+    let mut h = Harness::builder()
+        .with_size([1024.0, 700.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(60) && !h.state().settled() {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(h.state().settled(), "{}", h.state().unsettled());
+    h.key_press(egui::Key::Space);
+    let mut seen = std::collections::BTreeSet::new();
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(60) && seen.len() < 6 {
+        h.step();
+        seen.insert(h.state().time());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(seen.len(), 6, "the times played: {seen:?}");
+    assert_eq!(h.state().messages_shown(), 0, "no brick failed");
+    // a time loaded from the finest level it holds is marked loaded, not coarse
+    let (loaded, coarse) = h.state().loaded_times();
+    assert!(
+        loaded.contains(&1) || loaded.contains(&3),
+        "{loaded:?} {coarse:?}"
+    );
+    assert!(coarse.is_empty(), "{loaded:?} {coarse:?}");
+}

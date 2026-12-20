@@ -57,6 +57,8 @@ struct Worker {
     max_gap: f64,
     ticks: u32,
     ticks_told: f64,
+    /// Its device was lost and a new one is asked for.
+    recovering: bool,
 }
 
 thread_local! {
@@ -106,6 +108,7 @@ pub async fn render_worker_start(module: JsValue, pool: u32) {
                     max_gap: 0.0,
                     ticks: 0,
                     ticks_told: now(),
+                    recovering: false,
                 })
             });
             for data in EARLY.with(|e| std::mem::take(&mut *e.borrow_mut())) {
@@ -139,6 +142,12 @@ async fn device() -> Result<(wgpu::Instance, wgpu::Adapter, Gpu), String> {
         backends: wgpu::Backends::BROWSER_WEBGPU,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
+    let (adapter, gpu) = device_on(&instance).await?;
+    Ok((instance, adapter, gpu))
+}
+
+/// An adapter and a device of `instance`'s (the canvases' surfaces are of it).
+async fn device_on(instance: &wgpu::Instance) -> Result<(wgpu::Adapter, Gpu), String> {
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -151,7 +160,7 @@ async fn device() -> Result<(wgpu::Instance, wgpu::Adapter, Gpu), String> {
         .await
         .map_err(|e| format!("no device: {e}"))?;
     let gpu = Gpu::from_device(&adapter.get_info(), device, queue);
-    Ok((instance, adapter, gpu))
+    Ok((adapter, gpu))
 }
 
 /// A message of the page's: the bridge's bytes, or a panel's canvas.
@@ -220,6 +229,19 @@ fn schedule() {
 }
 
 impl Worker {
+    /// Back on device `gpu` of `adapter` after the last was lost: the canvases configured anew.
+    fn come_back(&mut self, adapter: wgpu::Adapter, gpu: Gpu) {
+        self.adapter = adapter;
+        self.gpu = gpu.clone();
+        self.host.recover(gpu);
+        self.blit = None;
+        for canvas in self.canvases.values_mut() {
+            canvas.config = None;
+            canvas.stale = true;
+        }
+        self.recovering = false;
+    }
+
     fn tick(&mut self) {
         let now = now();
         if let Some(last) = self.last_tick {
@@ -227,6 +249,24 @@ impl Worker {
         }
         self.last_tick = Some(now);
         self.ticks += 1;
+        // a lost device (a tab put away, a driver reset): a new one, then the same picture
+        if self.host.device_lost() {
+            if !self.recovering {
+                self.recovering = true;
+                let instance = self.instance.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    match device_on(&instance).await {
+                        Ok((adapter, gpu)) => WORKER.with(|w| {
+                            if let Some(w) = w.borrow_mut().as_mut() {
+                                w.come_back(adapter, gpu);
+                            }
+                        }),
+                        Err(why) => post(&FromWorker::Failed { why }),
+                    }
+                });
+            }
+            return;
+        }
         while let Some(message) = self.inbox.pop_front() {
             if matches!(message, ToWorker::Reset) {
                 for canvas in self.canvases.values_mut() {

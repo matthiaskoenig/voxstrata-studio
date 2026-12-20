@@ -91,7 +91,6 @@ fn messages_round_trip() {
         times: 8,
         written: 5,
         value_range: [0.0, 4.5],
-        finest: vec![0, 1, 1, 1, 1, 1, 0, 1],
     };
     for message in [
         ToWorker::Reset,

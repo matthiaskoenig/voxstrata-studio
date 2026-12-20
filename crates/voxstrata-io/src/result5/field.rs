@@ -16,8 +16,6 @@ pub struct ResultField {
     grid: VolumeGrid,
     range: [f32; 2],
     levels: Vec<Array>,
-    /// The finest level written at each output time.
-    finest: Vec<u8>,
     store: Arc<dyn Store>,
 }
 
@@ -61,7 +59,8 @@ impl ResultField {
                 metas.push(meta);
             },
         }
-        let finest = finest_levels(&metas, spec.times());
+        *spec.held.write().expect("the image's levels") =
+            super::held::Held::from_levels(&metas, spec.times());
         let Some(coarsest) = levels.last() else {
             return Err(DataError::Metadata(format!(
                 "the store has no image {}",
@@ -87,7 +86,6 @@ impl ResultField {
             range: or_unit(range),
             spec,
             levels,
-            finest,
             store,
         })
     }
@@ -126,7 +124,7 @@ impl ResultField {
         lo: [u32; 3],
         hi: [u32; 3],
     ) -> Result<Vec<f32>, DataError> {
-        self.spec.check_written(time)?;
+        self.spec.check_held(time, level)?;
         let array = self.levels.get(usize::from(level)).ok_or_else(|| {
             DataError::Metadata(format!("{} has no level {level}", self.spec.name))
         })?;
@@ -144,26 +142,6 @@ impl ResultField {
     }
 }
 
-/// The finest level written at each of `times` output times, from the levels' `range` (a range
-/// per time, null where the level holds none): the first level whose range of the time is not
-/// null; a level without ranges, or a time beyond them (a run still writing), counts as written.
-/// A time no level holds takes the coarsest.
-pub(super) fn finest_levels(levels: &[serde_json::Value], times: u32) -> Vec<u8> {
-    let holds = |level: &serde_json::Value, t: usize| match level["attributes"]["range"].as_array()
-    {
-        Some(ranges) => ranges.get(t).is_none_or(|r| !r.is_null()),
-        None => true,
-    };
-    (0..times as usize)
-        .map(|t| {
-            levels
-                .iter()
-                .position(|l| holds(l, t))
-                .unwrap_or(levels.len().saturating_sub(1)) as u8
-        })
-        .collect()
-}
-
 impl BrickSource for ResultField {
     fn grid(&self) -> VolumeGrid {
         self.grid
@@ -178,7 +156,11 @@ impl BrickSource for ResultField {
     }
 
     fn finest_level(&self, time: u32) -> u8 {
-        self.finest.get(time as usize).copied().unwrap_or(0)
+        self.spec.finest_level(time)
+    }
+
+    fn extent_at(&self, time: u32) -> Option<[f32; 2]> {
+        self.spec.extent_at(time)
     }
 
     fn time_values(&self) -> Vec<f64> {
@@ -194,7 +176,7 @@ impl BrickSource for ResultField {
     }
 
     fn value_range(&self) -> [f32; 2] {
-        self.range
+        self.spec.extent_written().unwrap_or(self.range)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

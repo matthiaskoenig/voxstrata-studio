@@ -7,6 +7,7 @@
 //! sees the times added since.
 
 mod field;
+mod held;
 mod images;
 mod totals;
 mod vessels;
@@ -38,6 +39,16 @@ use crate::zarr3::{Store, metadata, metadata_if_any};
 /// The root key of a store written before the rename to voxstrata.
 const OLD_KEY: &str = "slidesim";
 
+/// An image open whose levels' holdings the store reads again as it grows: its group, the paths
+/// of its levels, its times and what they hold (gone with the image).
+#[derive(Clone)]
+struct Tracked {
+    group: String,
+    paths: Vec<String>,
+    times: u32,
+    held: Weak<RwLock<held::Held>>,
+}
+
 /// A result/5 store: its attributes, the descriptions of its images, its vessels; its images and
 /// totals are read on demand.
 pub struct ResultStore {
@@ -55,6 +66,8 @@ pub struct ResultStore {
     /// The images open with the pure-Rust reader, whose caches forget what was missing on
     /// [`ResultStore::refresh`].
     opened: Mutex<Vec<Weak<ResultField>>>,
+    /// What the levels of the images open hold, read again on [`ResultStore::refresh`].
+    held: Mutex<Vec<Tracked>>,
 }
 
 impl std::fmt::Debug for ResultStore {
@@ -157,6 +170,7 @@ impl ResultStore {
             has_totals: totals?.is_some(),
             written,
             opened: Mutex::new(Vec::new()),
+            held: Mutex::new(Vec::new()),
             store,
         })
     }
@@ -208,6 +222,7 @@ impl ResultStore {
             units: info.units.clone(),
             levels: levels.clone(),
             written: self.written.clone(),
+            held: Arc::new(RwLock::new(held::Held::default())),
         };
         Ok((spec, info.kind))
     }
@@ -219,7 +234,9 @@ impl ResultStore {
         if let Some(dir) = self.store.local_dir() {
             let (spec, kind) = self.spec(name)?;
             if !matches!(kind, ImageKind::Tags | ImageKind::Domain) {
-                return Ok(Arc::new(ZarrField::open(dir, spec)?));
+                let field = ZarrField::open(dir, spec.clone())?;
+                self.track(&spec, field.grid().levels);
+                return Ok(Arc::new(field));
             }
         }
         Ok(self.field_zarr3(name).await?)
@@ -228,11 +245,28 @@ impl ResultStore {
     /// The image `name` read with the pure-Rust reader, wherever the store is.
     pub async fn field_zarr3(&self, name: &str) -> Result<Arc<ResultField>, IoError> {
         let (spec, _) = self.spec(name)?;
-        let field = Arc::new(ResultField::open(self.store.clone(), spec).await?);
+        let field = Arc::new(ResultField::open(self.store.clone(), spec.clone()).await?);
+        self.track(&spec, field.grid().levels);
         let mut opened = self.opened.lock().expect("the open images");
         opened.retain(|f| f.strong_count() > 0);
         opened.push(Arc::downgrade(&field));
         Ok(field)
+    }
+
+    /// Keep what the levels of image `spec` (of `levels` levels) hold up to date with the store.
+    fn track(&self, spec: &ImageSpec, levels: u32) {
+        let paths = spec
+            .levels
+            .clone()
+            .unwrap_or_else(|| (0..levels).map(|l| l.to_string()).collect());
+        let mut held = self.held.lock().expect("the images' levels");
+        held.retain(|t| t.held.strong_count() > 0);
+        held.push(Tracked {
+            group: spec.group.clone(),
+            paths,
+            times: spec.times(),
+            held: Arc::downgrade(&spec.held),
+        });
     }
 
     /// The vessel pieces (`None`: the store has none).
@@ -278,6 +312,18 @@ impl ResultStore {
             .filter_map(Weak::upgrade)
         {
             field.forget_missing();
+        }
+        // what the levels hold at the times written since
+        let tracked: Vec<_> = self.held.lock().expect("the images' levels").clone();
+        for t in tracked {
+            let Some(held) = t.held.upgrade() else {
+                continue;
+            };
+            let mut levels = Vec::with_capacity(t.paths.len());
+            for path in &t.paths {
+                levels.push(metadata(self.store.as_ref(), &format!("{}/{path}", t.group)).await?);
+            }
+            *held.write().expect("the image's levels") = held::Held::from_levels(&levels, t.times);
         }
         Ok(written > before)
     }

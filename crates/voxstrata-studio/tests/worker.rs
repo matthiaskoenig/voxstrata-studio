@@ -165,3 +165,22 @@ fn the_window_shows_a_panel_in_the_colours_it_was_drawn_in() {
         "the window shows {window:?} where the picture is {picture:?}"
     );
 }
+
+#[test]
+fn a_lost_device_in_the_worker_comes_back_with_the_same_picture() {
+    // a browser tab put away, a driver reset: the worker's device is lost
+    let link = InProcess::new();
+    let host = link.host();
+    let mut h = remote(link);
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let before = host.borrow_mut().capture(0).expect("the worker's picture");
+    h.state_mut().lose_worker_device();
+    // the worker makes a new device and reads again what it showed, without a reload
+    h.step();
+    settle(&mut h);
+    assert!(!host.borrow().device_lost());
+    let after = host.borrow_mut().capture(0).expect("the worker's picture");
+    assert_eq!(before.dimensions(), after.dimensions());
+    assert!(before == after, "the same picture comes back");
+}

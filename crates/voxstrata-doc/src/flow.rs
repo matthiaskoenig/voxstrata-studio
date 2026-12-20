@@ -337,7 +337,9 @@ impl Flow {
                     let [lo, hi] = source.value_range().map(f64::from);
                     let (step, levels) = pressure_levels(lo, hi);
                     if !levels.is_empty() {
-                        let level = flow_level(&source.grid(), plane.axis, plane.ideal);
+                        let finest =
+                            source.finest_level(Flow::time_of(source.as_ref(), plane.time));
+                        let level = flow_level(&source.grid(), plane.axis, plane.ideal.max(finest));
                         let k = key("pressure", source.as_ref(), level);
                         if let Some(FlowData::Pressure(values)) =
                             self.get(FlowWant::Pressure(k.clone()))
@@ -442,7 +444,13 @@ impl Flow {
             lo: range[0],
             hi: range[1],
         };
-        let level = flow_level(&field.source.x.grid(), plane.axis, plane.ideal);
+        // none finer than its components hold at the time
+        let finest = [&field.source.x, &field.source.y, &field.source.z]
+            .iter()
+            .map(|s| s.finest_level(Flow::time_of(s.as_ref(), plane.time)))
+            .max()
+            .unwrap_or(0);
+        let level = flow_level(&field.source.x.grid(), plane.axis, plane.ideal.max(finest));
         let k = key(&field.key, field.source.x.as_ref(), level);
         let mut speed_notes = vec!["Colour log of the speed".to_owned()];
         if arrows_on {

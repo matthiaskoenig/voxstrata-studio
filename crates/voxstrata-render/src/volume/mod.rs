@@ -84,17 +84,22 @@ impl VolumeGrid {
     }
 
     /// The grid with its values normalised for half floats from their extent `[lo, hi]` (the
-    /// store's): about the middle of the extent where it is narrow beside its magnitude (a
-    /// pressure of 1e6 Pa varying by 10 Pa) or holds both signs' magnitudes alike, else about 0
-    /// (so that log scales keep the precision of small values); scaled by a power of two so the
-    /// extent's ends lie near 2^12. A missing or non-finite extent keeps the values as they are.
+    /// store's): measured from the end of the extent nearer 0 where it lies on one side of 0 (a
+    /// fraction of 0.80 to 0.82, a pressure of 1e6 Pa varying by 10 Pa), else from 0; scaled by
+    /// a power of two so the extent's far end lies near 2^12. A value's error is then a part of
+    /// its distance from that end, at most of the value itself, so log scales keep the precision
+    /// of small values too. A missing or non-finite extent keeps the values as they are.
     pub fn with_values(self, [lo, hi]: [f32; 2]) -> VolumeGrid {
         if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
             return self;
         }
-        let magnitude = lo.abs().max(hi.abs());
-        let narrow = (hi - lo) < 0.01 * magnitude;
-        let offset = if narrow { 0.5 * (lo + hi) } else { 0.0 };
+        let offset = if lo > 0.0 {
+            lo
+        } else if hi < 0.0 {
+            hi
+        } else {
+            0.0
+        };
         let reach = (lo - offset).abs().max((hi - offset).abs());
         if reach == 0.0 || !reach.is_normal() {
             return VolumeGrid {
@@ -113,6 +118,20 @@ impl VolumeGrid {
             },
             ..self
         }
+    }
+
+    /// Whether the values of extent `[lo, hi]` keep their colours in this grid's half floats:
+    /// none is clamped, and the normalisation is no more than 16 times coarser than the
+    /// extent's own ([`VolumeGrid::with_values`]).
+    pub fn holds_values(&self, [lo, hi]: [f32; 2]) -> bool {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return true;
+        }
+        let own = self.with_values([lo, hi]);
+        [lo, hi]
+            .iter()
+            .all(|&v| ((v - self.value_offset) * self.value_scale).abs() < HALF_MAX)
+            && own.value_scale <= 16.0 * self.value_scale
     }
 
     /// The texel of value `v`: normalised, and within the half floats' finite range (NaN stays

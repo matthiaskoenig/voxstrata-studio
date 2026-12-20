@@ -239,3 +239,54 @@ fn a_phase_image_keeps_its_flux_overlay_and_reports_zero_velocity() {
             .any(|l| matches!(l.kind, LayerKind::Glyphs(_)))
     );
 }
+
+/// An image whose level 0 is not written (at its one time).
+struct Coarse;
+
+impl BrickSource for Coarse {
+    fn grid(&self) -> VolumeGrid {
+        VolumeGrid::new([40, 30, 20], 2, 2.0, Vec3::ZERO)
+    }
+    fn times(&self) -> u32 {
+        1
+    }
+    fn value_range(&self) -> [f32; 2] {
+        [0.1, 1.0]
+    }
+    fn finest_level(&self, _time: u32) -> u8 {
+        1
+    }
+    fn units(&self) -> String {
+        "um/s".into()
+    }
+    fn brick(&self, _key: BrickKey) -> Result<Vec<f32>, DataError> {
+        unreachable!("the presenter reads no brick")
+    }
+}
+
+#[test]
+fn the_flow_reads_the_finest_level_its_images_hold() {
+    let coarse = || Arc::new(Coarse) as Arc<dyn BrickSource>;
+    let (mut p, mut doc) = presenter(FlowImages {
+        pressure: Some(coarse()),
+        velocity: Some(VectorField::velocity(VectorSource {
+            x: coarse(),
+            y: coarse(),
+            z: coarse(),
+        })),
+        fluxes: Vec::new(),
+    });
+    let s = &mut doc.panels[0].settings;
+    s.pressure_lines = true;
+    s.arrows = true;
+    frame(&mut p, &doc);
+    let wants = p.take_flow_wants();
+    assert!(!wants.is_empty());
+    for want in &wants {
+        let level = match want {
+            FlowWant::Pressure(k) | FlowWant::Vectors(k) => k.level,
+            FlowWant::Lines { plane, .. } => plane.level,
+        };
+        assert_eq!(level, 1, "{want:?}");
+    }
+}

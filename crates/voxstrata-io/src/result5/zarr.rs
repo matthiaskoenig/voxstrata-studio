@@ -19,8 +19,6 @@ pub struct ZarrField {
     grid: VolumeGrid,
     range: [f32; 2],
     levels: Vec<Array<FilesystemStore>>,
-    /// The finest level written at each output time.
-    finest: Vec<u8>,
 }
 
 impl std::fmt::Debug for ZarrField {
@@ -62,7 +60,8 @@ impl ZarrField {
             .iter()
             .map(|l| serde_json::json!({ "attributes": l.attributes() }))
             .collect();
-        let finest = super::field::finest_levels(&metas, spec.times());
+        *spec.held.write().expect("the image's levels") =
+            super::held::Held::from_levels(&metas, spec.times());
         let Some(coarsest) = levels.last() else {
             return Err(DataError::Metadata(format!(
                 "{shown} has no image {}",
@@ -85,7 +84,6 @@ impl ZarrField {
             range: or_unit(range),
             spec,
             levels,
-            finest,
         })
     }
 
@@ -97,7 +95,7 @@ impl ZarrField {
         lo: [u32; 3],
         hi: [u32; 3],
     ) -> Result<Vec<f32>, DataError> {
-        self.spec.check_written(time)?;
+        self.spec.check_held(time, level)?;
         let array = self.levels.get(usize::from(level)).ok_or_else(|| {
             DataError::Metadata(format!("{} has no level {level}", self.spec.name))
         })?;
@@ -123,11 +121,15 @@ impl BrickSource for ZarrField {
     }
 
     fn finest_level(&self, time: u32) -> u8 {
-        self.finest.get(time as usize).copied().unwrap_or(0)
+        self.spec.finest_level(time)
+    }
+
+    fn extent_at(&self, time: u32) -> Option<[f32; 2]> {
+        self.spec.extent_at(time)
     }
 
     fn value_range(&self) -> [f32; 2] {
-        self.range
+        self.spec.extent_written().unwrap_or(self.range)
     }
 
     fn time_values(&self) -> Vec<f64> {

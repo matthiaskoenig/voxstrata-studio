@@ -332,3 +332,39 @@ fn a_run_starts_from_the_form_and_stop_says_so() {
     );
     compare_if(results, fixed);
 }
+
+#[test]
+fn a_followed_store_draws_its_new_times_as_a_store_opened_afresh() {
+    // at first the values are 1 to 2; the run then writes a time of values up to 101, beyond
+    // what the half floats of the first extent hold
+    let grow = || {
+        Result5Builder::new([16, 16, 8], 5.0, &[0.0, 1.0, 2.0]).field(
+            "glucose",
+            "mM",
+            |t, _, _, x| {
+                if t < 2 {
+                    1.0 + x as f32 / 16.0
+                } else {
+                    1.0 + 100.0 * x as f32 / 16.0
+                }
+            },
+        )
+    };
+    let (_dir, path) = store_of(&grow().written(2));
+    let mut h = harness_of(&path, Duration::from_secs(1));
+    settle(&mut h);
+    grow().write(&path);
+    until(&mut h, 20, "the next time", |a| a.time() == 2);
+    settle(&mut h);
+    let followed = h.state_mut().capture_panel(0).expect("a picture");
+    let mut fresh = harness_of(&path, Duration::from_secs(3600));
+    fresh.state_mut().set_time(2);
+    settle(&mut fresh);
+    let afresh = fresh.state_mut().capture_panel(0).expect("a picture");
+    let differ = followed
+        .pixels()
+        .zip(afresh.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 2))
+        .count();
+    assert_eq!(differ, 0, "pixels differ");
+}

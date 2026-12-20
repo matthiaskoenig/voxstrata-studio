@@ -49,8 +49,6 @@ pub struct SourceDesc {
     pub written: u32,
     /// The values it takes.
     pub value_range: [f32; 2],
-    /// The finest level written at each output time.
-    pub finest: Vec<u8>,
 }
 
 /// A brick a panel wishes for.
@@ -151,6 +149,9 @@ pub enum ToWorker {
     },
     /// Ask again for the bricks that failed for good.
     RetryFailed,
+    /// Lose the device, as a browser does where a tab is put away or the driver resets (for the
+    /// page's tests: the worker comes back on a new one).
+    LoseDevice,
     /// What to draw.
     Frame(WorkerFrame),
     /// What is under a pixel of a view.
