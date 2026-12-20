@@ -538,7 +538,7 @@ impl Volumes {
                 if layer.scale.is_log() { 1.0 } else { 0.0 },
                 g.value_offset,
                 1.0 / g.value_scale,
-                0.0,
+                f32::from(layer.min_level),
             ],
             clip: layer.clip.map_or([0.0; 4], |c| c.half_space()),
             view_proj: view_proj.to_cols_array(),

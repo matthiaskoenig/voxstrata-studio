@@ -349,6 +349,10 @@ impl BrickSource for Described {
         self.0.written
     }
 
+    fn finest_level(&self, time: u32) -> u8 {
+        self.0.finest.get(time as usize).copied().unwrap_or(0)
+    }
+
     fn value_range(&self) -> [f32; 2] {
         self.0.value_range
     }

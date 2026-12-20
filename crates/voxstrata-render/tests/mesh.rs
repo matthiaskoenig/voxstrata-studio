@@ -169,6 +169,7 @@ fn the_boundary_is_see_through_by_the_opacity_slider() {
         id: 3,
         visible: true,
         kind: LayerKind::Cutaway(CutawayLayer {
+            min_level: 0,
             volume: VOLUME,
             time: 0,
             clip: None,
@@ -245,6 +246,7 @@ fn an_opaque_boundary_opened_by_the_clip_is_a_box_seen_into() {
         id: 3,
         visible: true,
         kind: LayerKind::Cutaway(CutawayLayer {
+            min_level: 0,
             volume: VOLUME,
             time: 0,
             clip: Some(Clip::across(Axis::Z, 10.0, Side::Below)),

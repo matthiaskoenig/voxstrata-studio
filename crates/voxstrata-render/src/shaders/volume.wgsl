@@ -26,7 +26,8 @@ struct Uniforms {
     // 0 orthographic (a voxel's size on screen does not depend on its distance); w: 1 clipped
     lod: vec4<f32>,
     // x: 1 log, 0 linear (params.xy the values of the ends of the colour map); y: the value
-    // offset; z: 1 / the value scale (a texel holds (value - offset) * scale, in half floats)
+    // offset; z: 1 / the value scale (a texel holds (value - offset) * scale, in half floats);
+    // w: the finest level held at the time shown
     scale: vec4<f32>,
     // the half-space a clip keeps: m . p <= c as (m, c)
     clip: vec4<f32>,
@@ -191,7 +192,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         let p = ro + rd * t;
         let distance = select(1.0, max(length(p - u.eye.xyz), 1e-3), u.lod.z > 0.5);
         // the level whose voxel is about one pixel here
-        let ideal = log2(distance / (u.origin.w * u.params.w)) + u.lod.x;
+        // no finer than the finest level held at this time (scale.w)
+        let ideal = max(log2(distance / (u.origin.w * u.params.w)) + u.lod.x, u.scale.w);
         let want = u32(clamp(ceil(ideal), 0.0, f32(levels - 1u)));
         // the finest resident level from the wanted one up
         var level = want;

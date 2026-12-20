@@ -153,6 +153,7 @@ fn scene(scale: Scale, colormap: Colormap) -> RenderScene {
             id: 10,
             visible: true,
             kind: LayerKind::Volume(VolumeLayer {
+                min_level: 0,
                 volume: VOLUME,
                 time: 0,
                 scale,

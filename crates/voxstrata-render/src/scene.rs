@@ -403,6 +403,9 @@ pub struct CutawayLayer {
     pub volume: VolumeId,
     /// The output time shown.
     pub time: u32,
+    /// The finest level the volume holds at `time` (a store may write its finest levels at
+    /// some times only): no finer level is drawn or asked for.
+    pub min_level: u8,
     /// The cut; none shows the whole grid's surface.
     pub clip: Option<Clip>,
     /// How values map to the colour map.
@@ -633,6 +636,8 @@ pub struct VolumeLayer {
     pub volume: VolumeId,
     /// The output time shown (index).
     pub time: u32,
+    /// The finest level the volume holds at `time`: no finer level is drawn or asked for.
+    pub min_level: u8,
     /// How values map to the colour map.
     pub scale: Scale,
     /// The colour map.

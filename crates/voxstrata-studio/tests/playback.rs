@@ -265,6 +265,7 @@ fn stepping_through_many_times_keeps_the_tables_bounded() {
             id: 1,
             visible: true,
             kind: LayerKind::Volume(VolumeLayer {
+                min_level: 0,
                 volume: 1,
                 time,
                 scale: Scale::Linear { lo: 0.0, hi: 400.0 },

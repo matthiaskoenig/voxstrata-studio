@@ -8,7 +8,7 @@ use voxstrata_data::{BoxFuture, DataError};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 
 use super::images::{ImageSpec, or_unit, widen};
-use crate::zarr3::{Array, Store};
+use crate::zarr3::{Array, Store, metadata};
 
 /// One image of a result store, every level open.
 pub struct ResultField {
@@ -16,6 +16,8 @@ pub struct ResultField {
     grid: VolumeGrid,
     range: [f32; 2],
     levels: Vec<Array>,
+    /// The finest level written at each output time.
+    finest: Vec<u8>,
     store: Arc<dyn Store>,
 }
 
@@ -37,22 +39,29 @@ impl ResultField {
         // the levels the OME multiscales list; without them, 0, 1, ... until one is missing (a
         // request that fails, a 404 in a browser's console)
         let mut levels = Vec::new();
+        let mut metas = Vec::new();
         match &spec.levels {
             Some(paths) => {
                 for path in paths {
-                    levels.push(
-                        Array::open(store.as_ref(), &format!("{}/{path}", spec.group)).await?,
-                    );
+                    let path = format!("{}/{path}", spec.group);
+                    let meta = metadata(store.as_ref(), &path).await?;
+                    levels.push(Array::from_metadata(&path, &meta)?);
+                    metas.push(meta);
                 }
             }
-            None => {
-                while let Ok(array) =
-                    Array::open(store.as_ref(), &format!("{}/{}", spec.group, levels.len())).await
-                {
-                    levels.push(array);
-                }
-            }
+            None => loop {
+                let path = format!("{}/{}", spec.group, levels.len());
+                let Ok(meta) = metadata(store.as_ref(), &path).await else {
+                    break;
+                };
+                let Ok(array) = Array::from_metadata(&path, &meta) else {
+                    break;
+                };
+                levels.push(array);
+                metas.push(meta);
+            },
         }
+        let finest = finest_levels(&metas, spec.times());
         let Some(coarsest) = levels.last() else {
             return Err(DataError::Metadata(format!(
                 "the store has no image {}",
@@ -78,6 +87,7 @@ impl ResultField {
             range: or_unit(range),
             spec,
             levels,
+            finest,
             store,
         })
     }
@@ -134,6 +144,26 @@ impl ResultField {
     }
 }
 
+/// The finest level written at each of `times` output times, from the levels' `range` (a range
+/// per time, null where the level holds none): the first level whose range of the time is not
+/// null; a level without ranges, or a time beyond them (a run still writing), counts as written.
+/// A time no level holds takes the coarsest.
+pub(super) fn finest_levels(levels: &[serde_json::Value], times: u32) -> Vec<u8> {
+    let holds = |level: &serde_json::Value, t: usize| match level["attributes"]["range"].as_array()
+    {
+        Some(ranges) => ranges.get(t).is_none_or(|r| !r.is_null()),
+        None => true,
+    };
+    (0..times as usize)
+        .map(|t| {
+            levels
+                .iter()
+                .position(|l| holds(l, t))
+                .unwrap_or(levels.len().saturating_sub(1)) as u8
+        })
+        .collect()
+}
+
 impl BrickSource for ResultField {
     fn grid(&self) -> VolumeGrid {
         self.grid
@@ -145,6 +175,10 @@ impl BrickSource for ResultField {
 
     fn written(&self) -> u32 {
         self.spec.written()
+    }
+
+    fn finest_level(&self, time: u32) -> u8 {
+        self.finest.get(time as usize).copied().unwrap_or(0)
     }
 
     fn time_values(&self) -> Vec<f64> {

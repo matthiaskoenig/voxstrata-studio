@@ -59,6 +59,7 @@ pub struct Result5Builder {
     totals: Option<(Vec<f64>, Vec<TotalSpec>)>,
     written: Option<u32>,
     provenance: Option<Value>,
+    level0_every: usize,
 }
 
 /// The voxels of each level: halving (rounding up) until a level fits one chunk.
@@ -140,6 +141,7 @@ impl Result5Builder {
             totals: None,
             written: None,
             provenance: None,
+            level0_every: 1,
         }
     }
 
@@ -188,6 +190,13 @@ impl Result5Builder {
     /// The record of the run, as written (a damaged section too).
     pub fn provenance(mut self, record: Value) -> Self {
         self.provenance = Some(record);
+        self
+    }
+
+    /// Level 0 of the timed images written at every `n`th output time only (the first among
+    /// them), as the engine writes the finest level of a large grid; the coarser levels at each.
+    pub fn level0_every(mut self, n: usize) -> Self {
+        self.level0_every = n.max(1);
         self
     }
 
@@ -339,8 +348,14 @@ impl Result5Builder {
                 .collect();
             let space = [d[2], d[1], d[0]].map(u64::from);
             let shard = space.map(|n| (n.div_ceil(c) * c).min(2 * c));
+            // the times this level holds: level 0 of a timed image every `level0_every`th
+            let holds = |t: usize| !timed || k > 0 || t.is_multiple_of(self.level0_every);
             let (shape, chunk, inner, ranges) = if timed {
-                let mut ranges: Vec<Value> = values.iter().map(|v| range(v)).collect();
+                let mut ranges: Vec<Value> = values
+                    .iter()
+                    .enumerate()
+                    .map(|(t, v)| if holds(t) { range(v) } else { Value::Null })
+                    .collect();
                 ranges.resize(self.times.len(), Value::Null);
                 (
                     [&[self.times.len() as u64][..], &space].concat(),
@@ -385,14 +400,23 @@ impl Result5Builder {
                 continue;
             }
             let array = Array::open(storage.clone(), &format!("/{path}")).expect("the level");
-            let flat: Vec<f32> = values.concat();
-            let mut ranges: Vec<_> = space.iter().map(|&n| 0..n).collect();
-            if timed {
-                ranges.insert(0, 0..values.len() as u64);
+            if !timed {
+                let ranges: Vec<_> = space.iter().map(|&n| 0..n).collect();
+                array
+                    .store_array_subset(
+                        &ArraySubset::new_with_ranges(&ranges),
+                        values[0].as_slice(),
+                    )
+                    .expect("the level's values");
+                continue;
             }
-            array
-                .store_array_subset(&ArraySubset::new_with_ranges(&ranges), flat.as_slice())
-                .expect("the level's values");
+            for (t, v) in values.iter().enumerate().filter(|&(t, _)| holds(t)) {
+                let mut ranges: Vec<_> = space.iter().map(|&n| 0..n).collect();
+                ranges.insert(0, t as u64..t as u64 + 1);
+                array
+                    .store_array_subset(&ArraySubset::new_with_ranges(&ranges), v.as_slice())
+                    .expect("the level's values");
+            }
         }
     }
 

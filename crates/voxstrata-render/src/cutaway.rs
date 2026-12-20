@@ -167,7 +167,7 @@ impl Cutaways {
                 layer.opacity.clamp(0.0, 1.0),
                 if layer.cut_face { 1.0 } else { 0.0 },
                 if faces == Faces::Far { 1.0 } else { 0.0 },
-                0.0,
+                f32::from(layer.min_level),
             ],
             levels,
         };

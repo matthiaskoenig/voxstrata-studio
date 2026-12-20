@@ -33,6 +33,7 @@ fn scene() -> RenderScene {
                 id: 7,
                 visible: true,
                 kind: LayerKind::Volume(VolumeLayer {
+                    min_level: 0,
                     volume: 1,
                     time: 4,
                     scale: Scale::Linear { lo: 0.0, hi: 2.5 },
@@ -90,6 +91,7 @@ fn messages_round_trip() {
         times: 8,
         written: 5,
         value_range: [0.0, 4.5],
+        finest: vec![0, 1, 1, 1, 1, 1, 0, 1],
     };
     for message in [
         ToWorker::Reset,

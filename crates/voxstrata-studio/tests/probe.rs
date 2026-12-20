@@ -106,6 +106,46 @@ fn the_probe_reads_the_stored_value_and_its_level() {
 }
 
 #[test]
+fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("result.zarr");
+    Result5Builder::new([40, 24, 9], 5.0, &[0.0, 1.0, 2.0, 4.0])
+        .level0_every(2)
+        .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
+        .write(&path);
+    let source = Dataset::open(&path, Some("glucose")).unwrap().source;
+    let grid = source.grid();
+    let sources = vec![("glucose".to_owned(), source)];
+    let mut probe = Probe::new();
+    // level-0 voxel (3, 5, 2) lies in level-1 voxel (1, 2, 1): the mean of (2..4, 4..6, 2..4)
+    let at = centre(&grid, [3, 5, 2]);
+    match settled(&mut probe, hit(at), &sources, 1) {
+        ProbeReading::Value {
+            per_panel, level, ..
+        } => {
+            assert_eq!(level, 1);
+            assert_eq!(
+                per_panel,
+                vec![("glucose".to_owned(), Some(2.5 + 450.0 + 25_000.0 + 0.5))]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    match settled(&mut probe, hit(at), &sources, 2) {
+        ProbeReading::Value {
+            per_panel, level, ..
+        } => {
+            assert_eq!(level, 0);
+            assert_eq!(
+                per_panel,
+                vec![("glucose".to_owned(), Some(code(2, 3, 5, 2)))]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_read_that_ends_after_the_pointer_left_leaves_the_probe_idle() {
     let (_dir, source) = store();
     let grid = source.grid();
@@ -384,4 +424,34 @@ fn the_legend_by_keyboard() {
     let numbers: Vec<u8> = harness.state().iter().map(|p| p.number).collect();
     assert_eq!(numbers, vec![1, 3]);
     assert!(harness.get_by_label("Remove point 3").is_focused());
+}
+
+#[test]
+fn a_course_over_times_without_level_0_reads_a_level_held_at_every_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("result.zarr");
+    Result5Builder::new([40, 24, 9], 5.0, &[0.0, 1.0, 2.0, 4.0])
+        .level0_every(2)
+        .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
+        .write(&path);
+    let source = Dataset::open(&path, Some("glucose")).unwrap().source;
+    let grid = source.grid();
+    let sources = vec![("glucose".to_owned(), source)];
+    let mut pins = Pins::default();
+    let (lo, hi) = grid_box();
+    pins.set_grid(Some((lo, hi)));
+    pins.add(centre(&grid, [3, 5, 2]).to_array().map(f64::from))
+        .unwrap();
+    let mut courses = Courses::default();
+    let lanes = poll_until(&mut courses, &pins, &sources, 0, |l| {
+        l[0].lines[0].values.iter().flatten().count() == 4
+    });
+    // level 1 at every time: one line without gaps, not level 0 at times 0 and 2 alone
+    assert_eq!(courses.level_text().as_deref(), Some("Values from level 1"));
+    assert_eq!(
+        lanes[0].lines[0].values,
+        (0..4)
+            .map(|t| Some(2.5 + 450.0 + 25_000.0 + 0.5 * t as f32))
+            .collect::<Vec<_>>()
+    );
 }

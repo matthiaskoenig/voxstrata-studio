@@ -180,6 +180,7 @@ fn tubes_are_hidden_by_opaque_tissue_and_seen_through_see_through_tissue() {
     let mut r = common::resident(&gpu, VOLUME, grid, 0, &|_| 0.5);
     r.add_tubes(&gpu, TUBES, &along_x());
     let tissue = |opacity: f32| CutawayLayer {
+        min_level: 0,
         volume: VOLUME,
         time: 0,
         clip: None,
@@ -356,6 +357,7 @@ fn a_tube_in_its_lumen_shows_its_cap_on_the_cut_face_over_the_lumens_grey() {
     // the part below z = 0, its cut face up to the camera, the lumen's grey opaque
     let clip = Some(Clip::across(Axis::Z, 0.0, Side::Below));
     let tissue = CutawayLayer {
+        min_level: 0,
         volume: VOLUME,
         time: 0,
         clip,

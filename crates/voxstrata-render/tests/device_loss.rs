@@ -33,6 +33,7 @@ fn scene() -> RenderScene {
             id: 10,
             visible: true,
             kind: LayerKind::Volume(VolumeLayer {
+                min_level: 0,
                 volume: VOLUME,
                 time: 0,
                 scale: Scale::Linear { lo: 0.0, hi: 1.0 },

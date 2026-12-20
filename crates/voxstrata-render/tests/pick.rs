@@ -105,6 +105,7 @@ fn a_pick_on_a_volume_reads_the_first_opacity_point() {
         if v[2] < 10 { 1.0 } else { 0.0 }
     });
     let volume = VolumeLayer {
+        min_level: 0,
         volume: VOLUME,
         time: 0,
         scale: Scale::Linear { lo: 0.0, hi: 1.0 },
@@ -144,6 +145,7 @@ fn a_pick_on_a_cutaway_reads_its_face_and_one_on_a_mesh_its_triangle() {
     };
     r.add_mesh(&gpu, 9, &square);
     let cutaway = CutawayLayer {
+        min_level: 0,
         volume: VOLUME,
         time: 0,
         clip: None,
@@ -190,6 +192,7 @@ fn a_pick_leaves_the_renderer_settled() {
         if v[2] < 10 { 1.0 } else { 0.0 }
     });
     let volume = VolumeLayer {
+        min_level: 0,
         volume: VOLUME,
         time: 0,
         scale: Scale::Linear { lo: 0.0, hi: 1.0 },

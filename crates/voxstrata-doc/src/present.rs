@@ -435,7 +435,7 @@ impl Presenter {
                     slot,
                     variable: panel.variable.clone(),
                     time,
-                    lod: iso_lod(&grid),
+                    lod: iso_lod(&grid).max(source.finest_level(time)),
                     value,
                 });
             }
@@ -592,6 +592,8 @@ impl Presenter {
             };
             let grid = source.grid();
             let time = Presenter::time_index(doc, source.as_ref());
+            // the finest level the store holds at this time: none finer is drawn or read
+            let finest = source.finest_level(time);
             let say = |text: String| PanelNote {
                 panel: view.panel,
                 text,
@@ -629,6 +631,7 @@ impl Presenter {
                             id: first_layer,
                             visible: true,
                             kind: LayerKind::Cutaway(CutawayLayer {
+                                min_level: finest,
                                 volume,
                                 time,
                                 clip,
@@ -669,6 +672,7 @@ impl Presenter {
                             id: first_layer,
                             visible: true,
                             kind: LayerKind::Volume(VolumeLayer {
+                                min_level: finest,
                                 volume,
                                 time,
                                 scale,
@@ -687,6 +691,7 @@ impl Presenter {
                             id: first_layer,
                             visible: true,
                             kind: LayerKind::Cutaway(CutawayLayer {
+                                min_level: finest,
                                 volume,
                                 time,
                                 clip,
@@ -734,7 +739,7 @@ impl Presenter {
                                 ),
                             }));
                         }
-                        let lod = iso_lod(&grid);
+                        let lod = iso_lod(&grid).max(finest);
                         let levels = iso_values(&settings.iso, scale, raw);
                         let drawn: Vec<Option<IsoDrawn>> = levels
                             .iter()
@@ -910,7 +915,8 @@ impl Presenter {
                         let top = grid.levels.saturating_sub(1) as u8;
                         // the level whose voxel is about a pixel (0.5 to 1 px), coarser while
                         // its bricks and the coarsest's do not fit in the panel's share
-                        let ideal = level_for(f64::from(grid.voxel_size) / um_per_px, grid.levels);
+                        let ideal = level_for(f64::from(grid.voxel_size) / um_per_px, grid.levels)
+                            .max(finest);
                         let mut level = ideal;
                         let wanted = |level: u8| {
                             let at = SliceLayer { level, ..slice };

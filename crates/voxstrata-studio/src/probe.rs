@@ -1,7 +1,7 @@
 //! The probe: the value of each panel's variable at the point under the pointer, at the time
-//! shown, as stored (float32) at the finest level, which it names (`level 0`); "no value" where
-//! the store holds none (a lumen), "Off the grid" beside the grid, and in the iso mode, where only
-//! a surface gives a point, "Point at a surface". A value is always of the time shown: a new time
+//! shown, as stored (float32) at the finest level written then, which it names (`level 0`); "no
+//! value" where the store holds none (a lumen), "Off the grid" beside the grid, and in the iso
+//! mode, where only a surface gives a point, "Point at a surface". A value is always of the time shown: a new time
 //! empties it until its own arrives, while a move keeps the last value until the next.
 
 use std::sync::Arc;
@@ -130,7 +130,12 @@ impl Probe {
         let (_, first) = sources.first()?;
         let grid = first.grid();
         let position_um = hit.position.to_array().map(f64::from);
-        let level = 0u8;
+        // the finest level written at this time (a store may hold level 0 at some times only)
+        let level = sources
+            .iter()
+            .map(|(_, s)| s.finest_level(time))
+            .max()
+            .unwrap_or(0);
         let Some(voxel) = voxel_at(&grid, u32::from(level), position_um) else {
             self.wanted = None;
             return Some(ProbeReading::OffTheGrid);

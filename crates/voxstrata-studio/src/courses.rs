@@ -2,9 +2,10 @@
 //! the store a brick per time and distinct brick of the points (none kept). [`AT_ONCE`] times are
 //! read at once for all lanes together, those nearest the time shown first, so that every lane
 //! fills around it before any lane's far times; a time counts once every lane has it. All points
-//! are read at one level: the finest whose reads fit [`COURSE_READS`], else the coarsest. A new
-//! point reads its own times alone; a new level or store reads them all again. A value is none
-//! (a gap) where the store holds none and at a time not written.
+//! are read at one level: the finest whose reads fit [`COURSE_READS`], else the coarsest, and no
+//! finer than a level written at every time. A new point reads its own times alone; a new level
+//! or store reads them all again. A value is none (a gap) where the store holds none and at a
+//! time not written.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -117,7 +118,14 @@ impl Courses {
             .unwrap_or_default();
         let grids: Vec<VolumeGrid> = sources.iter().map(|(_, s)| s.grid()).collect();
         let points: Vec<[f64; 3]> = pins.iter().map(|p| p.at).collect();
-        let level = course_level(&grids, &points, written);
+        // no finer than a level the store holds at every time written (a store may write its
+        // finest level at some times only): one line without gaps, of one level
+        let held = sources
+            .iter()
+            .flat_map(|(_, s)| (0..written).map(|t| s.finest_level(t)))
+            .max()
+            .unwrap_or(0);
+        let level = course_level(&grids, &points, written).max(held);
         if identities != self.sources || Some(level) != self.level {
             self.generation += 1;
             self.sources = identities;

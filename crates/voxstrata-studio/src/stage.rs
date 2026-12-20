@@ -209,6 +209,9 @@ impl Stage {
             times: source.times(),
             written: source.written(),
             value_range: source.value_range(),
+            finest: (0..source.times())
+                .map(|t| source.finest_level(t))
+                .collect(),
         });
         match &mut self.kind {
             Kind::Local(l) => {

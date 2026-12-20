@@ -23,6 +23,13 @@ pub trait BrickSource: Send + Sync {
     fn written(&self) -> u32 {
         self.times()
     }
+    /// The finest level written at time index `time`: a store may hold its finest levels at
+    /// some output times only (the engine's large grids), the coarser ones at every time. A
+    /// view draws, and a probe reads, no level finer than it. Default 0.
+    fn finest_level(&self, time: u32) -> u8 {
+        let _ = time;
+        0
+    }
     /// The output times in the source's time unit (default: their indices).
     fn time_values(&self) -> Vec<f64> {
         (0..self.times()).map(f64::from).collect()

@@ -26,6 +26,7 @@ fn ramp([x, y, z]: [u32; 3]) -> f32 {
 
 fn cutaway(clip: Option<Clip>) -> CutawayLayer {
     CutawayLayer {
+        min_level: 0,
         volume: VOLUME,
         time: 0,
         clip,

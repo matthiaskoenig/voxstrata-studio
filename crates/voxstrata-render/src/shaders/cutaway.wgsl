@@ -33,7 +33,8 @@ struct Uniforms {
     lod: vec4<f32>,
     // the colour of a voxel without a value (linear, premultiplied by the host)
     lumen: vec4<f32>,
-    // x: opacity (1 opaque), y: 1 draws the cut face, z: 1 the far side's faces, 0 the near
+    // x: opacity (1 opaque), y: 1 draws the cut face, z: 1 the far side's faces, 0 the near;
+    // w: the finest level held at the time shown
     face: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
@@ -276,7 +277,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     // a hair inside the part kept, so that a face on a voxel's border takes the voxel inside
     let inside = p - normal * (u.origin.w * 1e-3);
     let distance = select(1.0, max(length(p - u.eye.xyz), 1e-3), u.eye.w > 0.5);
-    let ideal = log2(distance / (u.origin.w * u.lod.y)) + u.lod.x;
+    // no finer than the finest level held at this time (face.w)
+    let ideal = max(log2(distance / (u.origin.w * u.lod.y)) + u.lod.x, u.face.w);
     let want = u32(clamp(floor(ideal + 1e-6), 0.0, f32(u.dims.w - 1u)));
     let s = fetch(voxel0(inside), want);
     if !s.found {

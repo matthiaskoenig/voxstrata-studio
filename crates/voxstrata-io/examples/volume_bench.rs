@@ -86,6 +86,7 @@ fn scene(source: &dyn BrickSource, yaw: f32, time: u32, volume_scale: f32) -> Re
             id: 1,
             visible: true,
             kind: LayerKind::Volume(VolumeLayer {
+                min_level: 0,
                 volume: VOLUME,
                 time,
                 scale: {

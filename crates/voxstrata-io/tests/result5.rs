@@ -116,6 +116,30 @@ fn a_slidesim_store_is_refused_with_the_contracts_message() {
 }
 
 #[test]
+fn an_image_with_level_0_at_some_times_names_the_finest_level_of_each() {
+    // the engine writes the finest level at some output times only (bile-200um: every 60th);
+    // the others hold the coarser levels
+    let dir = tempfile::tempdir().unwrap();
+    builder().level0_every(2).write(dir.path());
+    for store in [open(dir.path()), open_plain(dir.path())] {
+        let field = pollster::block_on(store.field("glucose")).unwrap();
+        assert_eq!(field.grid().levels, 3);
+        assert_eq!(
+            (0..4).map(|t| field.finest_level(t)).collect::<Vec<_>>(),
+            [0, 1, 0, 1]
+        );
+    }
+    // a store whose levels are written at every time
+    let dir = tempfile::tempdir().unwrap();
+    builder().write(dir.path());
+    let field = pollster::block_on(open(dir.path()).field("glucose")).unwrap();
+    assert_eq!(
+        (0..4).map(|t| field.finest_level(t)).collect::<Vec<_>>(),
+        [0, 0, 0, 0]
+    );
+}
+
+#[test]
 fn a_time_not_written_reads_as_missing_not_as_nan() {
     let dir = tempfile::tempdir().unwrap();
     builder().written(2).write(dir.path());

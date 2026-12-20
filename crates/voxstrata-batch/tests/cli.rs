@@ -340,3 +340,46 @@ fn batch_builds_without_ui_or_studio() {
         );
     }
 }
+
+#[test]
+fn a_time_without_level_0_draws_from_the_finest_level_written() {
+    // the engine writes level 0 of a large grid at some times only (bile-200um: every 60th
+    // output time); the others are drawn from level 1, not left empty
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sparse.zarr");
+    Result5Builder::new([96, 80, 24], 5.0, &TIMES)
+        .level0_every(2)
+        .field("glucose", "mM", |t, z, y, x| {
+            ((x as f32 * 0.3).sin() + (y as f32 * 0.2).cos() + z as f32 * 0.05 + t as f32) / 4.0
+        })
+        .write(&path);
+    let gpu = gpu();
+    for view in [ViewKind::TwoD, ViewKind::ThreeD] {
+        let doc = document(&path, view);
+        let mut b = pollster::block_on(Batch::open(&gpu, &doc)).unwrap();
+        for (time, level) in [(0.0, 0), (1.0, 1)] {
+            let picture = pollster::block_on(b.frame([480, 400], Some(time))).unwrap();
+            let distinct: std::collections::HashSet<[u8; 4]> =
+                picture.pixels().map(|p| p.0).collect();
+            assert!(
+                distinct.len() > 20,
+                "{view:?} at {time}: the field is drawn"
+            );
+            // the lumen's grey: voxels without a value
+            let grey = picture
+                .pixels()
+                .filter(|p| {
+                    let [r, g, b, _] = p.0;
+                    (100..160).contains(&r) && r.abs_diff(g) < 3 && g.abs_diff(b) < 3
+                })
+                .count();
+            assert!(
+                grey < picture.len() / 400,
+                "{view:?} at {time}: {grey} pixels of voxels without a value"
+            );
+            if view == ViewKind::TwoD {
+                assert_eq!(b.slice_levels(), [level], "at {time}");
+            }
+        }
+    }
+}
