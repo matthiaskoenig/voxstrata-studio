@@ -86,6 +86,14 @@ mod web {
             }
         }
 
+        /// Turn the 3D views at a quarter turn a second for `seconds` (for the page's tests:
+        /// the frames of a volume orbited).
+        pub fn turn_views(&self, seconds: f64) {
+            if let Some(mut app) = self.runner.app_mut::<StudioApp>() {
+                app.turn_for(seconds);
+            }
+        }
+
         /// Hang the mesh worker, as a fault which never reaches the page would, and take it for
         /// stopped when a message waits `deadline_ms` for its answer (for the page's tests): the
         /// page starts it again, gives it the store and asks again.

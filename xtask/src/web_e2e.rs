@@ -74,7 +74,8 @@ fn open(url: &str) -> Result<String, String> {
 
 /// The value of `js` (an expression, or a function) in the page: what it returns, as JSON.
 fn eval(js: &str) -> Result<Value, String> {
-    let out = axi(&["eval", js])?;
+    // whole: a large result (the window's stats) is otherwise cut short
+    let out = axi(&["eval", "--full", js])?;
     let line = out
         .lines()
         .find_map(|l| l.strip_prefix("result: "))
@@ -202,6 +203,10 @@ struct Measured {
     seek_bricks: u64,
     main_seek_ms: f64,
     main_seek_bricks: u64,
+    /// The volume of the vessel store orbited: the canvas (px), and its frames' median and
+    /// 95th percentile, ms.
+    orbit_px: [f64; 2],
+    orbit_ms: [f64; 2],
 }
 
 fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
@@ -266,6 +271,16 @@ pub fn web_e2e() -> ExitCode {
         "worker frame gaps: {:.1} ms at rest, {:.1} ms with the page blocked {BLOCK_MS} ms ({} bricks uploaded meanwhile)",
         m.calm_gap_ms, m.block_gap_ms, m.block_bricks
     );
+    if m.orbit_ms[0] > 0.0 {
+        println!(
+            "the volume of a mesh orbited (worker, {:.0} x {:.0} px): frames {:.1} ms median ({:.0} fps), {:.1} ms p95",
+            m.orbit_px[0],
+            m.orbit_px[1],
+            m.orbit_ms[0],
+            1000.0 / m.orbit_ms[0],
+            m.orbit_ms[1]
+        );
+    }
     if failed.is_empty() {
         println!("web-e2e: all checks passed");
         ExitCode::SUCCESS
@@ -413,6 +428,16 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         check(
             "the_volume_of_a_mesh_is_drawn_from_bricks_its_worker_makes",
             mesh_volume(base, out),
+            failed,
+        );
+        check(
+            "a_mesh_worker_which_hangs_making_bricks_is_started_again",
+            mesh_volume_restart(out),
+            failed,
+        );
+        check(
+            "the_volume_of_a_mesh_orbits_at_1440p",
+            mesh_volume_orbit(m),
             failed,
         );
     }
@@ -602,6 +627,77 @@ fn mesh_restart(out: &Path) -> Result<(), String> {
     } else {
         Err(format!("{s}"))
     }
+}
+
+/// a_mesh_worker_which_hangs_making_bricks_is_started_again: with the mesh's volume drawn
+/// (after [`mesh_volume`]), the mesh worker hangs; the bricks of another time, which the render
+/// worker asks of it directly (the page asks nothing), wait past the deadline, the page starts
+/// the worker again, and the volume of that time is drawn.
+fn mesh_volume_restart(out: &Path) -> Result<(), String> {
+    let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
+    let restarts = s["mesh_restarts"].as_u64().unwrap_or(0);
+    let (target, n) = middle_time(&s, 1)?;
+    eval("() => { window.studio.stall_mesh_worker(3000); return 1 }")?;
+    let (x, y) = rail_at(&s, target, n)?;
+    point(x, y, true)?;
+    let s = wait_for(
+        "the volume is drawn by a worker started again",
+        Duration::from_secs(120),
+        |s| {
+            settled(s)
+                && s["time"].as_u64() == Some(target as u64)
+                && s["mesh_restarts"].as_u64().unwrap_or(0) > restarts
+        },
+    )?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-volume-restart.png").to_string_lossy(),
+    ]);
+    if s["failed"] == 0 && s["atlas"][0].as_u64().unwrap_or(0) > 0 {
+        Ok(())
+    } else {
+        Err(format!("{s}"))
+    }
+}
+
+/// the_volume_of_a_mesh_orbits_at_1440p: the window at 2560 x 1440, the volume of the vessel
+/// store (after [`mesh_volume`]) turned for 4 s as after a drag released: its frames' times
+/// (measured, not checked against a bound).
+fn mesh_volume_orbit(m: &mut Measured) -> Result<(), String> {
+    let was = eval("() => [window.outerWidth, window.outerHeight]")?;
+    axi(&["resize", "2560", "1440"])?;
+    wait_for("the view rests", Duration::from_secs(120), settled)?;
+    let px = eval(
+        "() => [window.innerWidth * devicePixelRatio, window.innerHeight * devicePixelRatio]",
+    )?;
+    // the views turned as after a drag released, for 4 s
+    eval("() => { window.studio.turn_views(4); return 1 }")?;
+    std::thread::sleep(Duration::from_millis(4300));
+    let s = stats()?;
+    let frames = s["frame_ms"].as_array().cloned().unwrap_or_default();
+    let last = frames
+        .iter()
+        .filter_map(|f| f[0].as_f64())
+        .fold(f64::NEG_INFINITY, f64::max);
+    // the frames of the turn: its last 3.5 s
+    let mut ms: Vec<f64> = frames
+        .iter()
+        .filter(|f| f[0].as_f64().is_some_and(|at| at >= last - 3.5))
+        .filter_map(|f| f[1].as_f64())
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    let (w, h) = (
+        was[0].as_f64().unwrap_or(1280.0),
+        was[1].as_f64().unwrap_or(800.0),
+    );
+    let _ = axi(&["resize", &format!("{w:.0}"), &format!("{h:.0}")]);
+    if ms.len() < 10 {
+        return Err(format!("too few frames while orbiting: {ms:?}"));
+    }
+    let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
+    m.orbit_px = [px[0].as_f64().unwrap_or(0.0), px[1].as_f64().unwrap_or(0.0)];
+    m.orbit_ms = [at(0.5), at(0.95)];
+    Ok(())
 }
 
 /// Time `k` of the middle ones of the vessel store (not drawn by the checks before: its pieces

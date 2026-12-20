@@ -485,3 +485,22 @@ fn a_store_of_more_levels_than_studio_draws_says_so_in_its_panels() {
     assert!(notes.iter().any(|n| n == want), "{notes:?}");
     assert_eq!(h.state().uploads_total(), 0, "no brick read");
 }
+
+#[test]
+fn the_views_turn_for_as_long_as_asked() {
+    let mut h = harness();
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let before = h.state().camera(0);
+    h.state_mut().turn_for(0.3);
+    for _ in 0..5 {
+        h.step();
+    }
+    let turning = h.state().camera(0);
+    assert_ne!(before.eye, turning.eye, "turning");
+    std::thread::sleep(Duration::from_millis(400));
+    settle(&mut h);
+    let stopped = h.state().camera(0);
+    h.step();
+    assert_eq!(stopped.eye, h.state().camera(0).eye, "stopped after it");
+}

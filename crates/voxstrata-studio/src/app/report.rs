@@ -1,0 +1,94 @@
+//! What the window shows, as a page's tests read it (`window.studio.stats()`).
+
+use super::StudioApp;
+
+impl StudioApp {
+    /// What the window shows, for a page's tests (`window.studio.stats()`): whether it rests,
+    /// where its panels are drawn, the time shown, the bricks read, the probe's reading and the
+    /// pinned points with their time courses.
+    pub fn report(&self) -> serde_json::Value {
+        let Some(s) = self.studio.as_ref() else {
+            return serde_json::json!({ "store": null, "settled": self.settled() });
+        };
+        let probe = match &s.points.reading {
+            Some((
+                panel,
+                crate::probe::ProbeReading::Value {
+                    per_panel,
+                    level,
+                    position_um,
+                },
+            )) => serde_json::json!({
+                "panel": panel,
+                "values": per_panel,
+                "level": level,
+                "resampled": s.presenter.draws_resampled(&s.doc, *panel),
+                "at": position_um,
+            }),
+            Some((_, other)) => serde_json::json!({ "text": other.text() }),
+            None => serde_json::Value::Null,
+        };
+        // the page's CSS pixels
+        let css = |r: egui::Rect| {
+            let z = s.marks.zoom;
+            [r.min.x * z, r.min.y * z, r.max.x * z, r.max.y * z]
+        };
+        let panels: Vec<[f32; 4]> = s.views.iter().map(|v| css(v.rect)).collect();
+        let toggles: Vec<Option<[f32; 4]>> =
+            s.chrome.iter().map(|c| c.view_toggle.map(css)).collect();
+        let places = serde_json::json!({
+            "play": css(s.marks.play),
+            "rail": css(s.marks.rail),
+            "modes": css(s.marks.modes),
+            "panels": panels,
+            "view_toggles": toggles,
+        });
+        let pins: Vec<serde_json::Value> = s
+            .points
+            .pins
+            .iter()
+            .map(|p| serde_json::json!({ "number": p.number, "at": p.at }))
+            .collect();
+        let courses: Vec<serde_json::Value> = s
+            .points
+            .lanes
+            .iter()
+            .map(|lane| {
+                let lines: Vec<serde_json::Value> = lane
+                    .lines
+                    .iter()
+                    .map(|l| serde_json::json!({ "pin": l.pin, "values": l.values }))
+                    .collect();
+                serde_json::json!({ "variable": lane.variable, "lines": lines })
+            })
+            .collect();
+        // the frames of the last seconds, drawn while the view moved or loaded: when (s) and
+        // how long after the frame before (ms)
+        let frame_ms: Vec<[f64; 2]> = s
+            .stats
+            .iter()
+            .map(|&(at, ms, _)| [at, f64::from(ms)])
+            .collect();
+        serde_json::json!({
+            "store": s.dataset.name,
+            "settled": self.settled(),
+            "worker": s.stage.is_remote(),
+            "render_note": s.render_note,
+            "time": s.time,
+            "playing": s.playback.playing,
+            "uploads": s.uploads_total,
+            "atlas": [s.stage.atlas_used(), s.stage.atlas_slots()],
+            "surfaces": s.stage.fem_bytes(),
+            "times": s.times.len(),
+            "mesh_worker": s.dataset.remote_mesh.is_some(),
+            "failed": s.stage.failed().len(),
+            "mesh_failed": s.presenter.mesh_failures(),
+            "probe": probe,
+            "pins": pins,
+            "courses": courses,
+            "course_level": s.points.courses.level(),
+            "places": places,
+            "frame_ms": frame_ms,
+        })
+    }
+}
