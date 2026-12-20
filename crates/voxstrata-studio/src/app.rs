@@ -96,6 +96,8 @@ struct Studio {
     export_dir: Option<std::path::PathBuf>,
     /// Where each panel's overlays and scale bar are (for tests).
     chrome: Vec<PanelChrome>,
+    /// Where the Frame time pane's content is (for tests).
+    frame_times_rect: Option<egui::Rect>,
     /// The bands each panel's overlays take, points: an export frames its slices alike.
     clears: Vec<[f32; 2]>,
     gpu: Gpu,
@@ -777,6 +779,13 @@ impl StudioApp {
         self.st_mut().stats.clear();
     }
 
+    /// Note a frame of `ms` (for tests of the Frame time pane).
+    pub fn note_frame_time(&mut self, ms: f32) {
+        let s = self.st_mut();
+        let uploads = s.uploads;
+        s.stats.push_back((0.0, ms, uploads));
+    }
+
     /// The time shown (index).
     pub fn time(&self) -> usize {
         self.st().time
@@ -905,6 +914,11 @@ impl StudioApp {
             "course_level": s.points.courses.level(),
             "places": places,
         })
+    }
+
+    /// Where the Frame time pane's content was drawn last (for tests).
+    pub fn frame_times_rect(&self) -> Option<egui::Rect> {
+        self.st().frame_times_rect
     }
 
     /// Where panel `index`'s overlays and scale bar were drawn last (for tests).
@@ -1053,6 +1067,7 @@ impl Studio {
             exports: mpsc::channel(),
             export_dir: base.export_dir.clone(),
             chrome: Vec::new(),
+            frame_times_rect: None,
             clears: Vec::new(),
             dataset,
             gpu,
@@ -3353,59 +3368,10 @@ impl Studio {
             egui::StrokeKind::Inside,
         );
         let inner = rect.shrink(8.0);
+        self.frame_times_rect = Some(inner);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-        ui.horizontal(|ui| {
-            ui.label(text("Frame time", weight::SEMIBOLD));
-            if let Some(&(_, last, _)) = self.stats.back() {
-                ui.label(
-                    RichText::new(format!("{last:.1} ms"))
-                        .monospace()
-                        .color(p.muted),
-                );
-            }
-            if ui.available_width() < 120.0 {
-                return;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("60 fps").color(p.muted).size(t.text.small));
-                let (r, _) = ui.allocate_exact_size(vec2(14.0, 8.0), egui::Sense::hover());
-                ui.painter()
-                    .hline(r.x_range(), r.center().y, Stroke::new(1.0, p.muted));
-            });
-        });
-        let points: egui_plot::PlotPoints = self
-            .stats
-            .iter()
-            .enumerate()
-            .map(|(i, &(_, ms, _))| [i as f64, f64::from(ms)])
-            .collect();
-        egui_plot::Plot::new("frame-times")
-            .allow_drag(false)
-            .allow_zoom(false)
-            .allow_scroll(false)
-            .allow_boxed_zoom(false)
-            .show_background(false)
-            .show_grid([false, true])
-            .include_y(0.0)
-            .include_y(20.0)
-            .y_axis_min_width(28.0)
-            .show_x(false)
-            .show_axes([false, true])
-            .include_x(0.0)
-            .include_x(STATS as f64)
-            .y_axis_formatter(|m, _| format!("{:.0}", m.value))
-            .show(&mut ui, |plot| {
-                plot.hline(
-                    egui_plot::HLine::new("60 fps", 1000.0 / 60.0)
-                        .color(p.muted)
-                        .style(egui_plot::LineStyle::dashed_dense()),
-                );
-                plot.line(
-                    egui_plot::Line::new("frame time", points)
-                        .color(p.accent)
-                        .width(1.5),
-                );
-            });
+        let samples: Vec<f32> = self.stats.iter().map(|&(_, ms, _)| ms).collect();
+        crate::frame_times::show(&mut ui, &samples, STATS);
     }
 }
 

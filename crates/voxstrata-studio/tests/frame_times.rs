@@ -1,0 +1,72 @@
+//! The Frame time pane: its axis has room above the longest frame shown, a frame past its ceiling
+//! is drawn capped at the top, and its header never runs past the pane.
+
+mod common;
+
+use common::settle;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use voxstrata_io::testing::Result5Builder;
+use voxstrata_studio::frame_times::{CEILING_MS, axis_top};
+use voxstrata_studio::{Dataset, StudioApp};
+
+#[test]
+fn the_axis_has_room_above_the_longest_frame() {
+    assert_eq!(axis_top(&[]), 20.0);
+    assert_eq!(axis_top(&[16.0, 12.0]), 20.0);
+    // a round number above, with room: the sample is not drawn at the edge
+    assert_eq!(axis_top(&[19.5]), 30.0);
+    assert_eq!(axis_top(&[12.0, 250.0]), 300.0);
+    assert_eq!(axis_top(&[480.0]), 1000.0);
+    // past the ceiling: the ceiling (the frame is drawn capped)
+    assert_eq!(axis_top(&[5000.0]), CEILING_MS);
+}
+
+#[test]
+fn the_header_never_runs_past_the_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.zarr");
+    Result5Builder::new([16, 16, 4], 5.0, &[0.0, 1.0])
+        .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32)
+        .write(&path);
+    for width in [1280.0, 760.0, 700.0, 640.0] {
+        let p = path.clone();
+        let mut h = Harness::builder()
+            .with_size([width, 800.0])
+            .with_max_steps(64)
+            .wgpu()
+            .build_eframe(move |cc| {
+                StudioApp::new(cc, Dataset::open(&p, Some("glucose")).expect("the store"))
+                    .expect("the window")
+            });
+        settle(&mut h);
+        h.state_mut().clear_frame_times();
+        // a slow frame: the header shows its time
+        h.state_mut().note_frame_time(1250.0);
+        h.step();
+        // where there is room, the header shows it
+        if width >= 1280.0 {
+            assert!(
+                h.query_all_by_label_contains(" ms").next().is_some(),
+                "a frame's time at {width} pt"
+            );
+        }
+        let Some(pane) = h.state().frame_times_rect() else {
+            panic!("no Frame time pane at {width} pt");
+        };
+        let title = h.get_by_label("Frame time");
+        let mut parts = vec![("the title", title.rect())];
+        for node in h.query_all_by_label_contains(" ms") {
+            parts.push(("the time", node.rect()));
+        }
+        if let Some(node) = h.query_by_label("60 fps") {
+            parts.push(("the legend", node.rect()));
+        }
+        for (what, r) in parts {
+            assert!(
+                r.right() <= pane.right() + 0.5 && r.left() >= pane.left() - 0.5,
+                "{what} at {width} pt: {r:?} past the pane {pane:?}"
+            );
+        }
+    }
+}
