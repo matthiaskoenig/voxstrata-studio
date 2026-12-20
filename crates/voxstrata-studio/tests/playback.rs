@@ -273,6 +273,7 @@ fn stepping_through_many_times_keeps_the_tables_bounded() {
                 opacity: [0.0, 1.0],
                 mode: VolumeMode::Composite,
                 step: 1.0,
+                clip: None,
             }),
         }],
     };

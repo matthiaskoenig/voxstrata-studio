@@ -7,7 +7,7 @@ use std::sync::{Arc, mpsc};
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
 use voxstrata_doc::present::{PanelNote, Presenter, Sources, ViewPort, VolumeLook, scale_of};
-use voxstrata_doc::{Document, Panel as DocPanel, PanelSettings, ViewKind as PanelView};
+use voxstrata_doc::{Document, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{Colormap, Gpu, LayerKind, Renderer, Scale, VolumeId, VolumeMode};
 use voxstrata_ui::widgets::{
@@ -20,7 +20,7 @@ use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, weight};
 use crate::dataset::Dataset;
 use crate::loader::Loader;
 use crate::playback::{Playback, Step};
-use crate::views::{ViewState, full_uv, pixels};
+use crate::views::{ScaleController, ViewState, full_uv, pixels};
 use crate::{panel2d, slice_bar};
 use voxstrata_data::schedule::{Priority, Request};
 
@@ -74,6 +74,8 @@ struct Studio {
     show_right: bool,
     /// 0: half resolution while the camera moves, 1: always full.
     motion_quality: usize,
+    /// The resolution moving 3D views draw their volumes at, from the frame times.
+    motion_scale: ScaleController,
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
@@ -139,6 +141,7 @@ impl StudioApp {
             render_state.queue.clone(),
         );
         let renderer = Renderer::new(&gpu);
+        let motion_scale = ScaleController::for_class(gpu.caps.class);
         let adapter = adapter_label(&info.name, info.backend);
         let mut s = Studio {
             grid: dataset.source.grid(),
@@ -166,6 +169,7 @@ impl StudioApp {
             show_left: true,
             show_right: true,
             motion_quality: 0,
+            motion_scale,
             palette: CommandPalette::default(),
             toasts: Toasts::default(),
             theme_kind: ThemeKind::GraphiteDark,
@@ -425,6 +429,21 @@ impl Studio {
     }
 
     /// The colour map of panel `index`.
+    /// The mode of the 3D panels (the first panel's: they share it).
+    fn mode(&self) -> Mode3d {
+        self.doc
+            .panels
+            .first()
+            .map_or(Mode3d::Cutaway, |p| p.settings.mode)
+    }
+
+    /// Show the 3D panels in `mode`.
+    fn set_mode(&mut self, mode: Mode3d) {
+        for panel in &mut self.doc.panels {
+            panel.settings.mode = mode;
+        }
+    }
+
     fn colormap(&self, index: usize) -> Colormap {
         self.doc
             .panels
@@ -576,6 +595,7 @@ impl Studio {
             Command::new("time.first", "Time", "First time"),
             Command::new("time.last", "Time", "Last time"),
             Command::new("data.retry", "Data", "Read the bricks that failed again"),
+            Command::new("mode.cutaway", "Rendering", "Cutaway"),
             Command::new("mode.composite", "Rendering", "Volume rendering"),
             Command::new(
                 "mode.mip",
@@ -636,8 +656,15 @@ impl Studio {
             "time.first" => self.show_time(0, now),
             "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
             "data.retry" => self.loader.retry_failed(),
-            "mode.composite" => self.presenter.look.volume.mode = VolumeMode::Composite,
-            "mode.mip" => self.presenter.look.volume.mode = VolumeMode::Mip,
+            "mode.cutaway" => self.set_mode(Mode3d::Cutaway),
+            "mode.composite" => {
+                self.presenter.look.volume.mode = VolumeMode::Composite;
+                self.set_mode(Mode3d::Volume);
+            }
+            "mode.mip" => {
+                self.presenter.look.volume.mode = VolumeMode::Mip;
+                self.set_mode(Mode3d::Volume);
+            }
             "panel.left" => self.show_left = !self.show_left,
             "panel.right" => self.show_right = !self.show_right,
             _ => {
@@ -816,7 +843,22 @@ impl Studio {
         if self.presenter.slice_bar(&self.doc).is_some() {
             let (lo, hi) = self.grid.bounds();
             let bounds = [0, 1, 2].map(|a| [f64::from(lo[a]), f64::from(hi[a])]);
-            slice_bar::show(ui, &mut self.doc.shared.slice, bounds);
+            let any_3d = self
+                .doc
+                .panels
+                .iter()
+                .any(|p| p.settings.view == PanelView::ThreeD);
+            let mut mode = self.mode();
+            let shared = &mut self.doc.shared;
+            let three_d = any_3d.then_some(slice_bar::ThreeD {
+                mode: &mut mode,
+                clip: &mut shared.clip,
+                side: &mut shared.side,
+            });
+            slice_bar::show(ui, &mut shared.slice, bounds, three_d);
+            if mode != self.mode() {
+                self.set_mode(mode);
+            }
             ui.add_space(6.0);
         }
         let mut resident = Vec::new();
@@ -948,14 +990,24 @@ impl Studio {
             ui.label(RichText::new("volume").color(p.muted).size(t.text.title));
         });
         ui.add_space(6.0);
-        let mut mode = match self.presenter.look.volume.mode {
-            VolumeMode::Composite => 0,
-            VolumeMode::Mip => 1,
-        };
-        if segmented(ui, &mut mode, &["Volume", "MIP"], None).changed() {
-            self.presenter.look.volume.mode = [VolumeMode::Composite, VolumeMode::Mip][mode];
+        // the volume's look, where a panel draws it
+        let volume_mode = self.mode() == Mode3d::Volume
+            && self
+                .doc
+                .panels
+                .iter()
+                .any(|p| p.settings.view == PanelView::ThreeD);
+        if volume_mode {
+            let mut mode = match self.presenter.look.volume.mode {
+                VolumeMode::Composite => 0,
+                VolumeMode::Mip => 1,
+            };
+            if segmented(ui, &mut mode, &["Volume", "MIP"], None).changed() {
+                self.presenter.look.volume.mode = [VolumeMode::Composite, VolumeMode::Mip][mode];
+                self.set_mode(Mode3d::Volume);
+            }
+            ui.add_space(8.0);
         }
-        ui.add_space(8.0);
         section(ui, "Colour");
         let mut colormap = self.colormap(0);
         field(ui, "Map", |ui| {
@@ -1033,52 +1085,57 @@ impl Studio {
             });
         }
         ui.add_space(8.0);
-        section(ui, "Opacity");
-        field(ui, "From", |ui| {
-            ValueSlider::new(
-                "Opacity from",
-                &mut self.presenter.look.volume.opacity[0],
-                0.0..=0.99,
-            )
-            .decimals(2)
-            .show(ui)
-        });
-        self.presenter.look.volume.opacity[1] =
-            self.presenter.look.volume.opacity[1].max(self.presenter.look.volume.opacity[0] + 0.01);
-        field(ui, "Full at", |ui| {
-            ValueSlider::new(
-                "Opacity full at",
-                &mut self.presenter.look.volume.opacity[1],
-                0.01..=1.0,
-            )
-            .decimals(2)
-            .show(ui)
-        });
-        self.presenter.look.volume.opacity[0] =
-            self.presenter.look.volume.opacity[0].min(self.presenter.look.volume.opacity[1] - 0.01);
-        field(ui, "Density", |ui| {
-            ValueSlider::new(
-                "Density",
-                &mut self.presenter.look.volume.density,
-                0.001..=1.0,
-            )
-            .logarithmic(true)
-            .decimals(3)
-            .show(ui)
-        });
-        ui.add_space(8.0);
-        section(ui, "Quality");
-        field(ui, "Step", |ui| {
-            ValueSlider::new("Step", &mut self.presenter.look.volume.step, 0.25..=2.0)
-                .unit("vx")
+        if volume_mode {
+            section(ui, "Opacity");
+            field(ui, "From", |ui| {
+                ValueSlider::new(
+                    "Opacity from",
+                    &mut self.presenter.look.volume.opacity[0],
+                    0.0..=0.99,
+                )
                 .decimals(2)
                 .show(ui)
-        });
-        field(ui, "Moving", |ui| {
-            segmented(ui, &mut self.motion_quality, &["Half", "Full"], None)
-        })
-        .on_hover_text("The resolution while the camera moves");
-        ui.add_space(8.0);
+            });
+            self.presenter.look.volume.opacity[1] = self.presenter.look.volume.opacity[1]
+                .max(self.presenter.look.volume.opacity[0] + 0.01);
+            field(ui, "Full at", |ui| {
+                ValueSlider::new(
+                    "Opacity full at",
+                    &mut self.presenter.look.volume.opacity[1],
+                    0.01..=1.0,
+                )
+                .decimals(2)
+                .show(ui)
+            });
+            self.presenter.look.volume.opacity[0] = self.presenter.look.volume.opacity[0]
+                .min(self.presenter.look.volume.opacity[1] - 0.01);
+            field(ui, "Density", |ui| {
+                ValueSlider::new(
+                    "Density",
+                    &mut self.presenter.look.volume.density,
+                    0.001..=1.0,
+                )
+                .logarithmic(true)
+                .decimals(3)
+                .show(ui)
+            });
+            ui.add_space(8.0);
+            section(ui, "Quality");
+            field(ui, "Step", |ui| {
+                ValueSlider::new("Step", &mut self.presenter.look.volume.step, 0.25..=2.0)
+                    .unit("vx")
+                    .decimals(2)
+                    .show(ui)
+            });
+            field(ui, "Moving", |ui| {
+                segmented(ui, &mut self.motion_quality, &["Adaptive", "Full"], None)
+            })
+            .on_hover_text(
+                "The volume's resolution while the camera moves: as fine as the frame budget allows, \
+                 or full",
+            );
+            ui.add_space(8.0);
+        }
         section(ui, "Display");
         field(ui, "Bounds", |ui| {
             switch(ui, &mut self.bounds_visible, "Show bounds")
@@ -1098,6 +1155,7 @@ impl Studio {
         };
         let variable = panel.variable.clone();
         let three_d = panel.settings.view == PanelView::ThreeD && self.grid.dims[2] > 1;
+        let panel_mode = panel.settings.mode;
         let (rect, response) = panel2d::allocate(ui, &format!("Panel {}: {variable}", index + 1));
         let size = pixels(ui, rect);
         let port = ViewPort {
@@ -1135,15 +1193,16 @@ impl Studio {
             let view = &self.views[index];
             for v in &mut scene.views {
                 v.camera = view.camera();
+                // moving at the scale whose frames meet the target; at rest at full resolution
                 v.volume_scale = if (view.moving || view.spinning()) && self.motion_quality == 0 {
-                    0.5
+                    self.motion_scale.scale()
                 } else {
                     1.0
                 };
             }
         }
         for layer in &mut scene.layers {
-            if matches!(layer.kind, LayerKind::Volume(_)) {
+            if matches!(layer.kind, LayerKind::Volume(_) | LayerKind::Cutaway(_)) {
                 layer.visible = self.volume_visible;
             }
         }
@@ -1194,9 +1253,11 @@ impl Studio {
         );
         let oid = ui.scope_id().with(("view", index));
         let what = if three_d {
-            let mode = match self.presenter.look.volume.mode {
-                VolumeMode::Composite => "volume",
-                VolumeMode::Mip => "MIP",
+            let mode = match (panel_mode, self.presenter.look.volume.mode) {
+                (Mode3d::Cutaway, _) => "cutaway",
+                (Mode3d::Iso, _) => "iso",
+                (Mode3d::Volume, VolumeMode::Composite) => "volume",
+                (Mode3d::Volume, VolumeMode::Mip) => "MIP",
             };
             format!("{mode} \u{00b7} 3D")
         } else {
@@ -1489,6 +1550,9 @@ impl eframe::App for StudioApp {
         let dt = ctx.input(|i| i.unstable_dt) * 1000.0;
         if s.busy {
             s.stats.push_back((now, dt, s.uploads));
+        }
+        if s.views.iter().any(|v| v.moving || v.spinning()) {
+            s.motion_scale.next(dt);
         }
         while s.stats.len() > STATS {
             s.stats.pop_front();

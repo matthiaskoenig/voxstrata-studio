@@ -11,11 +11,11 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::range::{RangeStats, resolve};
 use voxstrata_render::volume::VolumeGrid;
 use voxstrata_render::{
-    BoxLayer, Camera, EDGE_MIN_PX, Layer, LayerId, LayerKind, RenderScene, Scale, SliceLayer, View,
-    ViewId, VolumeId, VolumeLayer, VolumeMode, plane_bricks,
+    BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, Projection,
+    RenderScene, Scale, SliceLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode, plane_bricks,
 };
 
-use crate::{Axis, Document, View2d, ViewKind};
+use crate::{Axis, Document, Mode3d, Side, View2d, ViewKind};
 
 /// The open sources of a document by variable name.
 pub type Sources = BTreeMap<String, Arc<dyn BrickSource>>;
@@ -101,6 +101,10 @@ impl Default for Look {
 /// What the GPU budget holding a picture only in part makes a panel say (voxstrata-viewer).
 pub const HELD_IN_PART: &str =
     "The GPU budget holds the picture only in part: open with a larger budget (MiB).";
+
+/// The colour of a cut lumen in the cutaway (linear RGBA): voxstrata-viewer's neutral grey,
+/// sRGB 0.5, apart from the colour maps' ends and either theme's page.
+pub const LUMEN_GREY: [f32; 4] = [0.214_041, 0.214_041, 0.214_041, 1.0];
 
 /// What a panel whose image is not written at the time shown says.
 pub const NOT_WRITTEN: &str = "Not written at this time.";
@@ -278,28 +282,75 @@ impl Presenter {
             let camera;
             if three_d {
                 camera = orbit(doc, &grid);
-                if let Some(along) = flat {
-                    notes.push(say(sentence(&format!(
-                        "the volume view needs more than one layer, and this store is one voxel \
-                         thick along {}: the slice view shows it",
+                let axis = slice_axis(doc, &grid);
+                let clip = doc.shared.clip.then(|| {
+                    Clip::across(
+                        render_axis(axis),
+                        position(doc, &grid, axis) as f32,
+                        match doc.shared.side {
+                            Side::Low => voxstrata_render::Side::Below,
+                            Side::High => voxstrata_render::Side::Above,
+                        },
+                    )
+                });
+                match (settings.mode, flat) {
+                    (Mode3d::Cutaway, _) => {
+                        layers.push(Layer {
+                            id: first_layer,
+                            visible: true,
+                            kind: LayerKind::Cutaway(CutawayLayer {
+                                volume,
+                                time,
+                                clip,
+                                scale,
+                                colormap: settings.colormap.into(),
+                                edges: settings.edges,
+                                lumen_grey: LUMEN_GREY,
+                            }),
+                        });
+                        // the faces are drawn at about a voxel a pixel: their edges show only
+                        // where the finest voxels are 4 px or more
+                        let px = f64::from(grid.voxel_size)
+                            * f64::from(pixels_per_unit(&camera, view.size));
+                        let level = level_for(px, grid.levels);
+                        let px = px * f64::from(1u32 << level);
+                        if settings.edges && px < f64::from(EDGE_MIN_PX) * 0.999 {
+                            notes.push(say(sentence(&format!(
+                                "voxel edges hidden: voxels under {} px at level {level}",
+                                EDGE_MIN_PX
+                            ))));
+                        }
+                    }
+                    (mode, Some(along)) => notes.push(say(sentence(&format!(
+                        "{} more than one layer, and this store is one voxel thick along {}: \
+                         the slice view shows it",
+                        if mode == Mode3d::Iso {
+                            "iso-surfaces need"
+                        } else {
+                            "the volume view needs"
+                        },
                         along.label()
-                    ))));
-                } else {
-                    let look = self.look.volume;
-                    layers.push(Layer {
-                        id: first_layer,
-                        visible: true,
-                        kind: LayerKind::Volume(VolumeLayer {
-                            volume,
-                            time,
-                            scale,
-                            colormap: settings.colormap.into(),
-                            density: look.density,
-                            opacity: look.opacity,
-                            mode: look.mode,
-                            step: look.step,
-                        }),
-                    });
+                    )))),
+                    (Mode3d::Volume, None) => {
+                        let look = self.look.volume;
+                        layers.push(Layer {
+                            id: first_layer,
+                            visible: true,
+                            kind: LayerKind::Volume(VolumeLayer {
+                                volume,
+                                time,
+                                scale,
+                                colormap: settings.colormap.into(),
+                                density: look.density,
+                                opacity: look.opacity,
+                                mode: look.mode,
+                                step: look.step,
+                                clip,
+                            }),
+                        });
+                    }
+                    // the iso-surfaces come with their pass
+                    (Mode3d::Iso, None) => {}
                 }
                 if let Some(colour) = self.look.bounds {
                     let (min, max) = grid.bounds();
@@ -349,9 +400,7 @@ impl Presenter {
                         let top = grid.levels.saturating_sub(1) as u8;
                         // the level whose voxel is about a pixel (0.5 to 1 px), coarser while
                         // its bricks and the coarsest's do not fit in the panel's share
-                        let ideal = ((um_per_px / f64::from(grid.voxel_size)).log2() + 1e-9)
-                            .floor()
-                            .clamp(0.0, f64::from(top)) as u8;
+                        let ideal = level_for(f64::from(grid.voxel_size) / um_per_px, grid.levels);
                         let mut level = ideal;
                         let wanted = |level: u8| {
                             let at = SliceLayer { level, ..slice };
@@ -490,6 +539,24 @@ fn orbit(doc: &Document, grid: &VolumeGrid) -> Camera {
         ),
         None => Camera::orbit((lo + hi) * 0.5, (hi - lo).length() * 1.6, 0.7, 0.45),
     }
+}
+
+/// Pixels per world unit at the target of `camera` in a view of `size` px.
+fn pixels_per_unit(camera: &Camera, size: [u32; 2]) -> f32 {
+    match camera.projection {
+        Projection::Perspective { fov_y, .. } => {
+            let distance = (camera.target - camera.eye).length().max(1e-6);
+            size[1] as f32 / (2.0 * distance * (fov_y / 2.0).tan())
+        }
+        Projection::Orthographic { height, .. } => size[1] as f32 / height.abs().max(1e-12),
+    }
+}
+
+/// The level whose voxels are about a pixel (0.5 to 1 px) where level-0 voxels are `px` px:
+/// voxstrata-viewer's `floor(log2(1 / px))`, at least 0, at most the coarsest.
+fn level_for(px: f64, levels: u32) -> u8 {
+    let level = ((1.0 / px.max(1e-12)).log2() + 1e-9).floor().max(0.0);
+    (level as u32).min(levels.saturating_sub(1)) as u8
 }
 
 /// The scale of a document's panel (for its colour bar).

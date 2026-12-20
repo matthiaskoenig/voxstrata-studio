@@ -61,6 +61,38 @@ fn the_main_window() {
 }
 
 #[test]
+fn the_3d_panel_opens_on_the_cutaway_with_its_clip() {
+    let mut h = harness();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "3D").click();
+    settle(&mut h);
+    assert!(h.query_all_by_label("cutaway \u{00b7} 3D").next().is_some());
+    // the slice bar holds the 3D view's mode, the clip and the flip
+    assert_eq!(
+        h.state().document().panels[0].settings.mode,
+        voxstrata_doc::Mode3d::Cutaway
+    );
+    let _ = h.get_by_role_and_label(Role::Tab, "Cutaway");
+    assert!(h.state().document().shared.clip);
+    h.get_by_label("Keep the part above the plane").click();
+    h.run();
+    assert_eq!(h.state().document().shared.side, voxstrata_doc::Side::High);
+    h.get_by_role_and_label(Role::Switch, "Clip").click();
+    h.run();
+    assert!(!h.state().document().shared.clip);
+    h.get_by_role_and_label(Role::Switch, "Clip").click();
+    h.get_by_label("Keep the part below the plane").click();
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    let mut results = SnapshotResults::new();
+    results.add(h.try_snapshot("studio_cutaway"));
+    results.extend_harness(&mut h);
+    check(results);
+}
+
+#[test]
 fn the_command_palette_switches_to_mip() {
     let mut h = harness();
     settle(&mut h);

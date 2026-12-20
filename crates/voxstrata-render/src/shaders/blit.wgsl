@@ -1,7 +1,9 @@
-// Draw a texture over the whole view (premultiplied alpha): volumes marched at a lower resolution.
+// Draw a texture over the whole view (premultiplied alpha) with its depth: volumes marched at a
+// lower resolution.
 
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linear_clamp: sampler;
+@group(0) @binding(2) var source_depth: texture_depth_2d;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -17,7 +19,18 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
     return out;
 }
 
+struct FragmentOut {
+    @location(0) colour: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
 @fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    return textureSampleLevel(source, linear_clamp, in.uv, 0.0);
+fn fs_main(in: VertexOut) -> FragmentOut {
+    var out: FragmentOut;
+    out.colour = textureSampleLevel(source, linear_clamp, in.uv, 0.0);
+    // the depth of the low-resolution texel under this pixel (depths do not blend)
+    let size = vec2<f32>(textureDimensions(source_depth));
+    let texel = vec2<i32>(min(floor(in.uv * size), size - 1.0));
+    out.depth = textureLoad(source_depth, texel, 0);
+    return out;
 }

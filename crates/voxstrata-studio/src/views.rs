@@ -191,6 +191,56 @@ pub fn full_uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
 }
 
+/// The resolution a moving 3D view draws its volumes at: from the frame times, the scale whose
+/// frames meet the target (16.7 ms on a discrete GPU, 33 ms on an integrated one), assuming a
+/// frame's time grows with the volume's pixels; at rest the host draws at full resolution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScaleController {
+    target_ms: f32,
+    scale: f32,
+}
+
+impl ScaleController {
+    /// The coarsest scale.
+    pub const MIN: f32 = 0.25;
+
+    /// A controller aiming at frames of `target_ms`, starting at full resolution.
+    pub fn new(target_ms: f32) -> ScaleController {
+        ScaleController {
+            target_ms,
+            scale: 1.0,
+        }
+    }
+
+    /// The controller of an adapter of `class`: 60 frames a second on a discrete GPU, 30 on
+    /// the others.
+    pub fn for_class(class: voxstrata_render::AdapterClass) -> ScaleController {
+        match class {
+            voxstrata_render::AdapterClass::Discrete => ScaleController::new(16.7),
+            _ => ScaleController::new(33.3),
+        }
+    }
+
+    /// The scale of the next frame, after one of `frame_ms` drawn at the current scale (none
+    /// measured, 0, keeps it).
+    pub fn next(&mut self, frame_ms: f32) -> f32 {
+        if frame_ms.is_nan() || frame_ms <= 0.0 {
+            return self.scale;
+        }
+        // pixels in proportion to the time, a tenth under the target; a step halfway there (in
+        // the ratio) so that one slow frame does not halve the picture
+        let wanted = self.scale * (0.9 * self.target_ms / frame_ms).sqrt();
+        let next = (self.scale * (wanted / self.scale).sqrt()).clamp(Self::MIN, 1.0);
+        self.scale = if next > 0.98 { 1.0 } else { next };
+        self.scale
+    }
+
+    /// The current scale.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +278,50 @@ mod tests {
                 assert!((extent(&v, aspect) - FIT).abs() < 0.01);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::ScaleController;
+
+    /// A view whose frame takes `base` ms plus `full` ms for the volume at full resolution,
+    /// in proportion to its pixels.
+    fn settle(controller: &mut ScaleController, base: f32, full: f32) -> (f32, f32) {
+        let mut scale = 1.0;
+        let mut frame = base + full;
+        for _ in 0..40 {
+            scale = controller.next(frame);
+            frame = base + full * scale * scale;
+        }
+        (scale, frame)
+    }
+
+    #[test]
+    fn the_scale_controller_meets_the_frame_budget() {
+        // a discrete GPU's 16.7 ms: a heavy volume is drawn coarser until the frame fits
+        let mut dgpu = ScaleController::new(16.7);
+        let (scale, frame) = settle(&mut dgpu, 4.0, 40.0);
+        assert!(frame <= 16.7, "{frame} ms at scale {scale}");
+        assert!(
+            frame >= 0.7 * 16.7,
+            "the budget is used: {frame} ms at scale {scale}"
+        );
+        // an integrated GPU's 33 ms holds more of it
+        let mut igpu = ScaleController::new(33.3);
+        let (finer, frame) = settle(&mut igpu, 4.0, 40.0);
+        assert!(
+            frame <= 33.3 && finer > scale,
+            "{frame} ms at scale {finer}"
+        );
+        // a light volume is drawn whole
+        let mut light = ScaleController::new(16.7);
+        assert_eq!(settle(&mut light, 2.0, 6.0).0, 1.0);
+        // one too heavy for any scale stops at the coarsest
+        let mut heavy = ScaleController::new(16.7);
+        assert_eq!(settle(&mut heavy, 20.0, 400.0).0, ScaleController::MIN);
+        // a frame of no time (no sample yet) keeps the scale
+        let mut idle = ScaleController::new(16.7);
+        assert_eq!(idle.next(0.0), 1.0);
     }
 }

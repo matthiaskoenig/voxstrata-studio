@@ -54,6 +54,8 @@ pub enum LayerKind {
     Volume(VolumeLayer),
     /// A plane across a volume, its voxels drawn from the bricks.
     Slice(SliceLayer),
+    /// The faces of the part of a volume's grid a clip keeps, coloured by their voxels.
+    Cutaway(CutawayLayer),
 }
 
 /// An axis of the grid: a slice's normal.
@@ -94,6 +96,103 @@ impl Axis {
     pub fn label(self) -> &'static str {
         ["x", "y", "z"][self.index()]
     }
+}
+
+/// A plane in world units: the points `p` with `normal · p = offset`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plane {
+    /// The normal (any length but zero).
+    pub normal: Vec3,
+    /// The plane's value of `normal · p`.
+    pub offset: f32,
+}
+
+/// The side of a plane kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Side {
+    /// The points with `normal · p <= offset` (below a plane across an axis).
+    #[default]
+    Below,
+    /// The points with `normal · p >= offset` (above it).
+    Above,
+}
+
+impl Side {
+    /// The other side.
+    pub fn flipped(self) -> Side {
+        match self {
+            Side::Below => Side::Above,
+            Side::Above => Side::Below,
+        }
+    }
+}
+
+/// A cut through what a view draws: the part on the side `keep` of `plane` stays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clip {
+    /// The cutting plane.
+    pub plane: Plane,
+    /// The side kept.
+    pub keep: Side,
+}
+
+impl Clip {
+    /// The cut by the plane across `axis` at `position` (world units), keeping `keep`.
+    pub fn across(axis: Axis, position: f32, keep: Side) -> Clip {
+        let mut normal = Vec3::ZERO;
+        normal[axis.index()] = 1.0;
+        Clip {
+            plane: Plane {
+                normal,
+                offset: position,
+            },
+            keep,
+        }
+    }
+
+    /// The kept half-space as `m · p <= c`: `[m, c]`, `m` of unit length.
+    pub fn half_space(&self) -> [f32; 4] {
+        let length = self.plane.normal.length().max(1e-30);
+        let sign = match self.keep {
+            Side::Below => 1.0,
+            Side::Above => -1.0,
+        };
+        let m = self.plane.normal * (sign / length);
+        [m.x, m.y, m.z, self.plane.offset * sign / length]
+    }
+
+    /// Whether the clip keeps point `p`.
+    pub fn keeps(&self, p: Vec3) -> bool {
+        let [x, y, z, c] = self.half_space();
+        Vec3::new(x, y, z).dot(p) <= c
+    }
+}
+
+/// The surface of the part of a volume's grid that `clip` keeps (the whole grid's box without
+/// one): the cut face unlit, its voxels' colours those of the slice there, and the grid's
+/// boundary lit by a light at the camera. The faces are drawn at about a voxel a pixel, from
+/// coarser bricks where finer ones are missing; the bricks the faces need are asked for as the
+/// volume's rays ask for theirs. A voxel without a value (NaN) shows `lumen_grey` at the depth
+/// of the first voxel with a value behind it (a vessel's lumen and its floor); with
+/// `lumen_grey` transparent, the face is looked through to the field's surface behind it, lit
+/// as the boundary is, or to nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutawayLayer {
+    /// The volume.
+    pub volume: VolumeId,
+    /// The output time shown.
+    pub time: u32,
+    /// The cut; none shows the whole grid's surface.
+    pub clip: Option<Clip>,
+    /// How values map to the colour map.
+    pub scale: Scale,
+    /// The colour map.
+    pub colormap: Colormap,
+    /// Whether the voxels' edges are drawn where a voxel is [`EDGE_MIN_PX`] or more.
+    pub edges: bool,
+    /// The colour of a voxel without a value (linear RGBA, as the background): opaque for a
+    /// lumen, transparent to look through it.
+    pub lumen_grey: [f32; 4],
 }
 
 /// A plane across a volume at `position` along `axis` (world units), its voxels drawn flat in
@@ -315,6 +414,8 @@ pub struct VolumeLayer {
     pub mode: VolumeMode,
     /// The distance between samples in voxels of the level sampled (0.5 is fine, 1 is fast).
     pub step: f32,
+    /// The cut; none marches the whole grid.
+    pub clip: Option<Clip>,
 }
 
 /// How the samples along a ray combine.

@@ -161,6 +161,7 @@ fn scene(scale: Scale, colormap: Colormap) -> RenderScene {
                 opacity: [0.0, 1.0],
                 mode: VolumeMode::Mip,
                 step: 0.5,
+                clip: None,
             }),
         }],
     }

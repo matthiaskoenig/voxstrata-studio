@@ -92,7 +92,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     let p = ro + rd * ((u.plane.y - ro[axis]) / rd[axis]);
-    let v0 = (p - u.origin.xyz) / u.origin.w;
+    var v0 = (p - u.origin.xyz) / u.origin.w;
+    // along the axis, the plane's own position: a plane on a voxels' border takes the voxel
+    // above it, not one the ray's rounding picks
+    v0[axis] = (u.plane.y - u.origin[axis]) / u.origin.w;
     // the plane is clamped to the grid along its axis by the host; across it, the outside of
     // the grid draws nothing
     let size0 = vec3<f32>(u.dims.xyz);

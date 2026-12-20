@@ -4,7 +4,7 @@
 mod common;
 
 use glam::Vec3;
-use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{
     Axis, Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, Scale, SliceLayer,
     View,
@@ -13,47 +13,17 @@ use voxstrata_render::{
 const VOLUME: u64 = 5;
 const BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-/// The texels of brick `key` of `grid` (core plus apron, x fastest) of the voxel values `f`.
 fn brick(grid: &VolumeGrid, key: BrickKey, f: &dyn Fn([u32; 3]) -> f32) -> Vec<f32> {
-    let dims = grid.level_dims(key.level.into());
-    let mut out = Vec::with_capacity((BRICK * BRICK * BRICK) as usize);
-    for k in 0..BRICK {
-        for j in 0..BRICK {
-            for i in 0..BRICK {
-                let v = [i, j, k].map(|t| t as i64 - 1);
-                let v = [0, 1, 2].map(|a| {
-                    (key.brick[a] as i64 * CORE as i64 + v[a]).clamp(0, dims[a] as i64 - 1) as u32
-                });
-                out.push(grid.texel(f(v)));
-            }
-        }
-    }
-    out
+    common::brick_of(grid, key, f)
 }
 
-/// A renderer holding every brick of `level` of `grid`, of values `f`.
 fn renderer(
     gpu: &voxstrata_render::Gpu,
     grid: VolumeGrid,
     level: u8,
     f: &dyn Fn([u32; 3]) -> f32,
 ) -> Renderer {
-    let mut renderer = Renderer::with_budgets(gpu, Budgets::for_caps(&gpu.caps, false));
-    renderer.add_volume(gpu, VOLUME, grid);
-    let [bx, by, bz] = grid.bricks(level.into());
-    for z in 0..bz {
-        for y in 0..by {
-            for x in 0..bx {
-                let key = BrickKey {
-                    time: 0,
-                    level,
-                    brick: [x, y, z],
-                };
-                assert!(renderer.upload_brick(gpu, VOLUME, key, &brick(&grid, key, f)));
-            }
-        }
-    }
-    renderer
+    common::resident(gpu, VOLUME, grid, level, f)
 }
 
 fn slice(axis: Axis, position: f32, edges: bool) -> SliceLayer {
@@ -283,4 +253,27 @@ fn a_slice_draws_coarser_bricks_where_finer_ones_are_missing_and_says_which() {
     empty.add_volume(&gpu, VOLUME, grid);
     let drawn = empty.render_view(&gpu, &s, 1, (100, 100));
     assert!(drawn.missing);
+}
+
+#[test]
+fn a_plane_on_a_voxels_border_shows_the_voxel_above_it() {
+    let gpu = common::gpu();
+    let grid = VolumeGrid::new([16, 16, 16], 1, 1.0, Vec3::ZERO);
+    let f = |[_, _, z]: [u32; 3]| z as f32 / 15.0;
+    let mut renderer = renderer(&gpu, grid, 0, &f);
+    let want = colour(f([0, 0, 10]));
+    // seen from cameras at skew distances, whose rays round either way
+    for height in [7.0, 8.3, 9.1, 10.0] {
+        let camera = Camera::slice(Axis::Z, Vec3::new(8.0, 8.0, 10.0), height);
+        let img = pollster::block_on(renderer.capture(
+            &gpu,
+            &scene(camera, slice(Axis::Z, 10.0, false)),
+            1,
+            (48, 32),
+        ));
+        for (i, j) in [(3, 3), (24, 16), (44, 29)] {
+            let got = rgb(&img, i, j);
+            assert!(close(got, want, 2), "{got:?} against {want:?} at {height}");
+        }
+    }
 }

@@ -189,3 +189,95 @@ fn voxel_edges_under_4_px_are_said_to_be_hidden() {
     let texts: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
     assert_eq!(texts, ["Voxel edges hidden: voxels under 4 px at level 0."]);
 }
+
+fn three_d(doc: &mut Document, mode: voxstrata_doc::Mode3d) {
+    doc.panels[0].settings.view = voxstrata_doc::ViewKind::ThreeD;
+    doc.panels[0].settings.mode = mode;
+}
+
+#[test]
+fn the_3d_view_opens_on_the_cutaway_clipped_by_the_slice() {
+    use voxstrata_render::{Clip, Side};
+    let (mut p, mut doc) = presenter([40, 30, 20]);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    let cutaway = |p: &mut Presenter, doc: &Document| {
+        let (scene, _, notes) = p.frame(doc, &[port()]);
+        assert!(notes.is_empty(), "{notes:?}");
+        scene
+            .layers
+            .iter()
+            .find_map(|l| match l.kind {
+                LayerKind::Cutaway(c) => Some(c),
+                _ => None,
+            })
+            .expect("a cutaway")
+    };
+    // the part below the slice's plane, z at mid-height; the lumens' neutral grey
+    let c = cutaway(&mut p, &doc);
+    assert_eq!(
+        c.clip,
+        Some(Clip::across(voxstrata_render::Axis::Z, 20.0, Side::Below))
+    );
+    assert_eq!(c.lumen_grey, voxstrata_doc::present::LUMEN_GREY);
+    // the flip keeps the other side; a moved slice moves the cut
+    doc.shared.side = voxstrata_doc::Side::High;
+    doc.shared.slice.axis = Axis::X;
+    doc.shared.slice.position_um[0] = Some(12.5);
+    let c = cutaway(&mut p, &doc);
+    assert_eq!(
+        c.clip,
+        Some(Clip::across(voxstrata_render::Axis::X, 12.5, Side::Above))
+    );
+    // the clip off: the whole surface
+    doc.shared.clip = false;
+    assert_eq!(cutaway(&mut p, &doc).clip, None);
+}
+
+#[test]
+fn the_volume_mode_is_clipped_by_the_same_plane() {
+    use voxstrata_render::{Clip, Side};
+    let (mut p, mut doc) = presenter([40, 30, 20]);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Volume);
+    let (scene, _, _) = p.frame(&doc, &[port()]);
+    let v = scene
+        .layers
+        .iter()
+        .find_map(|l| match l.kind {
+            LayerKind::Volume(v) => Some(v),
+            _ => None,
+        })
+        .expect("a volume");
+    assert_eq!(
+        v.clip,
+        Some(Clip::across(voxstrata_render::Axis::Z, 20.0, Side::Below))
+    );
+}
+
+#[test]
+fn a_store_one_voxel_thick_shows_in_the_cutaway_but_not_the_volume() {
+    let (mut p, mut doc) = presenter([1, 30, 20]);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    let (scene, _, notes) = p.frame(&doc, &[port()]);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(
+        scene
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, LayerKind::Cutaway(_)))
+    );
+    three_d(&mut doc, voxstrata_doc::Mode3d::Volume);
+    let (scene, _, notes) = p.frame(&doc, &[port()]);
+    assert_eq!(
+        notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        [
+            "The volume view needs more than one layer, and this store is one voxel thick along x: \
+          the slice view shows it."
+        ]
+    );
+    assert!(
+        !scene
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, LayerKind::Volume(_)))
+    );
+}

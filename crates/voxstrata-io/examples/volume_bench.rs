@@ -97,6 +97,7 @@ fn scene(source: &dyn BrickSource, yaw: f32, time: u32, volume_scale: f32) -> Re
                 opacity: [0.04, 0.9],
                 mode: VolumeMode::Composite,
                 step: 0.5,
+                clip: None,
             }),
         }],
     }

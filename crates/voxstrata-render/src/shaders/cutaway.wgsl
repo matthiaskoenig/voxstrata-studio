@@ -1,0 +1,331 @@
+// The cutaway of a multiscale volume: the faces of the part of its grid a clip keeps (the grid's
+// box cut by a plane), each pixel coloured by the voxel at the point its ray enters that part,
+// as the slice colours it (nearest, as stored), at about a voxel a pixel from the finest
+// resident level, the bricks it used and missed marked in the feedback as the volume's rays
+// mark theirs. The cut face is unlit; the grid's boundary is lit by a light at the camera (the
+// colours of the legend where a face faces it). A voxel without a value shows the lumen's grey
+// at the depth of the first voxel with a value behind it (the lumen's floor), or, with the grey
+// transparent, the field's surface behind it, lit as the boundary is. The depth written is the
+// surface's, so that lines and tubes inside the part kept are hidden by its faces.
+
+struct Uniforms {
+    inv_view_proj: mat4x4<f32>,
+    view_proj: mat4x4<f32>,
+    // xyz: the eye, w: 1 perspective, 0 orthographic
+    eye: vec4<f32>,
+    // xyz: lower corner of the volume, w: edge of a level-0 voxel
+    origin: vec4<f32>,
+    // xyz: level-0 voxels, w: levels
+    dims: vec4<u32>,
+    // xyz: slots per atlas axis, w: pages
+    atlas: vec4<u32>,
+    // the half-space the clip keeps: m . p <= c as (m, c)
+    clip: vec4<f32>,
+    // x, y: the values of the ends of the colour map, z: its row, w: 1 clipped
+    look: vec4<f32>,
+    // x: 1 log, 0 linear; y: the value offset; z: 1 / the value scale; w: 1 draws the edges
+    scale: vec4<f32>,
+    // x: levels added to the one whose voxel is a pixel; y: px per world unit at distance 1;
+    // z, w: the view's size in px
+    lod: vec4<f32>,
+    // the colour of a voxel without a value (linear, premultiplied by the host)
+    lumen: vec4<f32>,
+    // per level: bricks per axis (xyz) and the first page (w)
+    levels: array<vec4<u32>, 16>,
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var atlas: texture_3d<f32>;
+@group(0) @binding(2) var linear_clamp: sampler;
+@group(0) @binding(3) var colormaps: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> pages: array<u32>;
+@group(0) @binding(5) var<storage, read> ranges: array<vec2<f32>>;
+@group(0) @binding(6) var<storage, read_write> feedback: array<atomic<u32>>;
+
+const CORE: u32 = 62u;
+const BRICK: u32 = 64u;
+const COLORMAP_ROWS: f32 = 5.0;
+const MISSING: u32 = 1u;
+const USED: u32 = 2u;
+// the light at the camera (voxstrata-viewer's HEADLIGHT): ambient plus Lambert, adding up to 1
+const AMBIENT: f32 = 0.4;
+const DIFFUSE: f32 = 0.6;
+const EDGE_MIN_PX: f32 = 4.0;
+const EDGE_ALPHA: f32 = 0.3;
+// the most voxels a ray crosses through a lumen to its floor
+const LUMEN_STEPS: u32 = 512u;
+
+struct VertexOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+struct FragmentOut {
+    @location(0) colour: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
+    let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+    var out: VertexOut;
+    out.position = vec4<f32>(xy, 0.0, 1.0);
+    out.ndc = xy;
+    return out;
+}
+
+fn place(v: f32) -> f32 {
+    if u.scale.x > 0.5 {
+        if v <= 0.0 {
+            return -1.0;
+        }
+        return log(v / u.look.x) / log(u.look.y / u.look.x);
+    }
+    return (v - u.look.x) / max(u.look.y - u.look.x, 1e-30);
+}
+
+fn colour(t: f32) -> vec3<f32> {
+    let x = (0.5 + 255.0 * clamp(t, 0.0, 1.0)) / 256.0;
+    let row = (u.look.z + 0.5) / COLORMAP_ROWS;
+    return textureSampleLevel(colormaps, linear_clamp, vec2<f32>(x, row), 0.0).rgb;
+}
+
+fn is_nan(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u;
+}
+
+fn level_dims(level: u32) -> vec3<u32> {
+    let s = (1u << level) - 1u;
+    return max((u.dims.xyz + vec3<u32>(s)) >> vec3<u32>(level), vec3<u32>(1u));
+}
+
+fn page_at(voxel: vec3<u32>, level: u32) -> u32 {
+    let brick = voxel / CORE;
+    let nb = u.levels[level].xyz;
+    return u.levels[level].w + brick.x + nb.x * (brick.y + nb.y * brick.z);
+}
+
+// The level-0 voxel coordinates of point `p`.
+fn voxel0(p: vec3<f32>) -> vec3<f32> {
+    return (p - u.origin.xyz) / u.origin.w;
+}
+
+struct Sample {
+    found: bool,
+    stored: f32,
+    level: u32,
+    // the point's voxel coordinates at `level` (fractional)
+    v: vec3<f32>,
+};
+
+// The stored value of the voxel holding level-0 voxel point `v0`, at the finest resident level
+// from `want` up; the brick used and the next finer one wanted are marked in the feedback.
+fn fetch(v0: vec3<f32>, want: u32) -> Sample {
+    let levels = u.dims.w;
+    let n = u.atlas.xyz;
+    var s: Sample;
+    s.found = false;
+    s.level = want;
+    loop {
+        s.v = v0 / f32(1u << s.level);
+        let dims = level_dims(s.level);
+        let voxel = min(vec3<u32>(max(floor(s.v), vec3<f32>(0.0))), dims - vec3<u32>(1u));
+        let page = page_at(voxel, s.level);
+        if page < u.atlas.w && pages[page] != 0u {
+            let slot = pages[page] - 1u;
+            let at = vec3<u32>(slot % n.x, (slot / n.x) % n.y, slot / (n.x * n.y));
+            let brick = voxel / CORE;
+            let texel = at * BRICK + vec3<u32>(1u) + voxel - brick * CORE;
+            s.stored = textureLoad(atlas, vec3<i32>(texel), 0).r;
+            s.found = true;
+            atomicOr(&feedback[page], USED);
+            break;
+        }
+        if s.level + 1u >= levels {
+            break;
+        }
+        s.level = s.level + 1u;
+    }
+    // one level finer a round, or the coarsest where nothing is resident
+    var missing = 0xffffffffu;
+    let v = v0 / f32(1u << (levels - 1u));
+    if !s.found {
+        let dims = level_dims(levels - 1u);
+        missing = page_at(min(vec3<u32>(max(floor(v), vec3<f32>(0.0))), dims - vec3<u32>(1u)), levels - 1u);
+    } else if s.level > want {
+        let finer = s.level - 1u;
+        let vf = v0 / f32(1u << finer);
+        let dims = level_dims(finer);
+        missing = page_at(min(vec3<u32>(max(floor(vf), vec3<f32>(0.0))), dims - vec3<u32>(1u)), finer);
+    }
+    if missing < u.atlas.w {
+        atomicOr(&feedback[missing], MISSING);
+    }
+    return s;
+}
+
+fn depth_of(p: vec3<f32>) -> f32 {
+    let clip = u.view_proj * vec4<f32>(p, 1.0);
+    return clamp(clip.z / clip.w, 0.0, 1.0);
+}
+
+// Colour `rgb` (linear) under the light at the camera on a face of normal `normal` seen along
+// `dir`: the light scales the colour as shown (sRGB), as the viewer's surfaces are lit.
+fn lit(rgb: vec3<f32>, normal: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let light = AMBIENT + DIFFUSE * abs(dot(normal, dir));
+    let srgb = select(1.055 * pow(rgb, vec3<f32>(1.0 / 2.4)) - 0.055, rgb * 12.92, rgb <= vec3<f32>(0.0031308));
+    let shown = srgb * light;
+    return select(pow((shown + 0.055) / 1.055, vec3<f32>(2.4)), shown / 12.92, shown <= vec3<f32>(0.04045));
+}
+
+// The ray of the pixel at `ndc`: origin and direction (not normalised).
+fn ray(ndc: vec2<f32>) -> array<vec3<f32>, 2> {
+    let near = u.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
+    let far = u.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+    let ro = near.xyz / near.w;
+    return array<vec3<f32>, 2>(ro, far.xyz / far.w - ro);
+}
+
+// Where the ray of the pixel at `ndc` meets the plane through `p` of normal `normal`.
+fn on_face(ndc: vec2<f32>, p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let r = ray(ndc);
+    let along = dot(normal, r[1]);
+    if abs(along) < 1e-30 {
+        return p;
+    }
+    return r[0] + r[1] * (dot(normal, p - r[0]) / along);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> FragmentOut {
+    let r = ray(in.ndc);
+    let ro = r[0];
+    let rd = r[1];
+    let dir = normalize(rd);
+    let lo = u.origin.xyz;
+    let hi = lo + vec3<f32>(u.dims.xyz) * u.origin.w;
+    let inv = 1.0 / rd;
+    let ta = (lo - ro) * inv;
+    let tb = (hi - ro) * inv;
+    let near = min(ta, tb);
+    let far = max(ta, tb);
+    var t_in = max(max(near.x, near.y), near.z);
+    var t_out = min(min(far.x, far.y), far.z);
+    // the face entered: the box's along the axis whose slab is entered last, or the cut
+    var axis = 0u;
+    if near.y >= near.x && near.y >= near.z {
+        axis = 1u;
+    } else if near.z >= near.x && near.z >= near.y {
+        axis = 2u;
+    }
+    var normal = vec3<f32>(0.0);
+    normal[axis] = -sign(rd[axis]);
+    var cut = false;
+    if u.look.w > 0.5 {
+        let along = dot(u.clip.xyz, rd);
+        let room = u.clip.w - dot(u.clip.xyz, ro);
+        if abs(along) < 1e-30 {
+            if room < 0.0 {
+                discard;
+            }
+        } else if along > 0.0 {
+            t_out = min(t_out, room / along);
+        } else if room / along > t_in {
+            t_in = room / along;
+            normal = u.clip.xyz;
+            cut = true;
+        }
+    }
+    if t_out <= t_in || t_in < 0.0 {
+        discard;
+    }
+    let p = ro + rd * t_in;
+    // a hair inside the part kept, so that a face on a voxel's border takes the voxel inside
+    let inside = p - normal * (u.origin.w * 1e-3);
+    let distance = select(1.0, max(length(p - u.eye.xyz), 1e-3), u.eye.w > 0.5);
+    let ideal = log2(distance / (u.origin.w * u.lod.y)) + u.lod.x;
+    let want = u32(clamp(floor(ideal + 1e-6), 0.0, f32(u.dims.w - 1u)));
+    let s = fetch(voxel0(inside), want);
+    if !s.found {
+        discard;
+    }
+    var out: FragmentOut;
+    if is_nan(s.stored) {
+        // through the voxels without a value to the first with one
+        let size = u.origin.w * f32(1u << s.level);
+        let step = size * 0.5 / length(rd);
+        var t = t_in;
+        var last = vec3<i32>(floor(s.v));
+        var floor_t = t_out;
+        var hit = false;
+        var hit_normal = normal;
+        var stored = 0.0;
+        for (var i = 0u; i < LUMEN_STEPS; i = i + 1u) {
+            t = t + step;
+            if t >= t_out {
+                break;
+            }
+            let q = fetch(voxel0(ro + rd * t), want);
+            if !q.found {
+                break;
+            }
+            let cell = vec3<i32>(floor(q.v));
+            if !is_nan(q.stored) {
+                hit = true;
+                stored = q.stored;
+                floor_t = t;
+                // the face crossed into this voxel
+                let crossed = cell != last;
+                var best = -1.0;
+                for (var a = 0u; a < 3u; a = a + 1u) {
+                    if crossed[a] && abs(dir[a]) > best {
+                        best = abs(dir[a]);
+                        var n = vec3<f32>(0.0);
+                        n[a] = -sign(rd[a]);
+                        hit_normal = n;
+                    }
+                }
+                break;
+            }
+            last = cell;
+        }
+        if u.lumen.a > 0.0 {
+            out.colour = u.lumen;
+            out.depth = depth_of(ro + rd * floor_t);
+            return out;
+        }
+        if !hit {
+            discard;
+        }
+        let rgb = colour(place(stored * u.scale.z + u.scale.y));
+        out.colour = vec4<f32>(lit(rgb, hit_normal, dir), 1.0);
+        out.depth = depth_of(ro + rd * floor_t);
+        return out;
+    }
+    var rgb = colour(place(s.stored * u.scale.z + u.scale.y));
+    if u.scale.w > 0.5 {
+        // 1 px lines inside the lower borders of the voxels on the face, antialiased: the
+        // voxels a pixel across, from the neighbouring pixels' points on the face
+        let px = 2.0 / u.lod.zw;
+        let level_size = f32(1u << s.level);
+        let dx = voxel0(on_face(in.ndc + vec2<f32>(px.x, 0.0), p, normal)) / level_size - s.v;
+        let dy = voxel0(on_face(in.ndc + vec2<f32>(0.0, px.y), p, normal)) / level_size - s.v;
+        var cover = 0.0;
+        for (var a = 0u; a < 3u; a = a + 1u) {
+            if abs(normal[a]) < 0.999 {
+                let per_px = length(vec2<f32>(dx[a], dy[a]));
+                if per_px > 0.0 && 1.0 / per_px >= EDGE_MIN_PX * 0.999 {
+                    let d = fract(s.v[a]) / per_px;
+                    cover = max(cover, clamp(min(d + 0.5, 1.0) - max(d - 0.5, 0.0), 0.0, 1.0));
+                }
+            }
+        }
+        rgb = mix(rgb, vec3<f32>(0.0), EDGE_ALPHA * cover);
+    }
+    if !cut {
+        rgb = lit(rgb, normal, dir);
+    }
+    out.colour = vec4<f32>(rgb, 1.0);
+    out.depth = depth_of(p);
+    return out;
+}

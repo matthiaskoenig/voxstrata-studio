@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::cutaway::Cutaways;
 use crate::slice::{Slices, plane_bricks};
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{BrickKey, VolumeGrid, select_bricks};
@@ -61,11 +62,17 @@ struct ViewTarget {
     volume: Option<Box<ViewTarget>>,
 }
 
+/// The pipelines of a view's passes but the volume's (which [`Volumes`] holds).
+struct Passes {
+    lines: wgpu::RenderPipeline,
+    view_layout: wgpu::BindGroupLayout,
+    slices: Slices,
+    cutaways: Cutaways,
+}
+
 /// Draws the views of a [`RenderScene`].
 pub struct Renderer {
-    lines: wgpu::RenderPipeline,
-    slices: Slices,
-    view_layout: wgpu::BindGroupLayout,
+    passes: Passes,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
     volumes: Volumes,
@@ -189,34 +196,36 @@ impl Renderer {
             .iter()
             .filter_map(|id| scene.layers.iter().find(|l| l.id == *id))
         {
-            let LayerKind::Volume(vol) = &layer.kind else {
-                continue;
+            let (volume, time) = match &layer.kind {
+                LayerKind::Volume(v) => (v.volume, v.time),
+                LayerKind::Cutaway(c) => (c.volume, c.time),
+                _ => continue,
             };
             if !layer.visible {
                 continue;
             }
-            let Some(grid) = self.volumes.grid(vol.volume).copied() else {
+            let Some(grid) = self.volumes.grid(volume).copied() else {
                 continue;
             };
-            self.volumes.show_time(gpu, vol.volume, vol.time);
+            self.volumes.show_time(gpu, volume, time);
             let top = grid.levels.saturating_sub(1) as u8;
             let selected = select_bricks(
                 &grid,
                 &v.camera,
                 size,
-                vol.time,
+                time,
                 self.volumes.capacity() as usize,
             );
             for key in &selected {
-                if self.volumes.is_resident(vol.volume, *key) {
-                    self.volumes.touch(vol.volume, *key, self.frame);
+                if self.volumes.is_resident(volume, *key) {
+                    self.volumes.touch(volume, *key, self.frame);
                 } else if key.level == top {
-                    out.push((vol.volume, *key));
+                    out.push((volume, *key));
                 }
             }
-            for key in self.volumes.misses(vol.volume) {
-                if !self.volumes.is_resident(vol.volume, key) {
-                    out.push((vol.volume, key));
+            for key in self.volumes.misses(volume) {
+                if !self.volumes.is_resident(volume, key) {
+                    out.push((volume, key));
                 }
             }
         }
@@ -289,9 +298,12 @@ impl Renderer {
         });
         let volumes = Volumes::new(gpu, &budgets);
         Renderer {
-            slices: Slices::new(gpu, &volumes),
-            lines,
-            view_layout,
+            passes: Passes {
+                slices: Slices::new(gpu, &volumes),
+                cutaways: Cutaways::new(gpu, &volumes),
+                lines,
+                view_layout,
+            },
             targets: HashMap::new(),
             budgets,
             volumes,
@@ -339,10 +351,12 @@ impl Renderer {
             .filter_map(|id| scene.layers.iter().find(|l| l.id == *id))
             .cloned()
             .collect();
-        let generation = if layers
-            .iter()
-            .any(|l| matches!(l.kind, LayerKind::Volume(_) | LayerKind::Slice(_)))
-        {
+        let generation = if layers.iter().any(|l| {
+            matches!(
+                l.kind,
+                LayerKind::Volume(_) | LayerKind::Slice(_) | LayerKind::Cutaway(_)
+            )
+        }) {
             self.generation
         } else {
             0
@@ -392,6 +406,7 @@ impl Renderer {
         for layer in drawn.layers.iter().filter(|l| l.visible) {
             match &layer.kind {
                 LayerKind::Volume(vol) => self.volumes.show_time(gpu, vol.volume, vol.time),
+                LayerKind::Cutaway(cut) => self.volumes.show_time(gpu, cut.volume, cut.time),
                 LayerKind::Slice(slice) => {
                     self.volumes.show_time(gpu, slice.volume, slice.time);
                     let Some(grid) = self.volumes.grid(slice.volume).copied() else {
@@ -424,9 +439,7 @@ impl Renderer {
         self.volumes.generation = self.generation;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         draw(
-            &self.lines,
-            &self.slices,
-            &self.view_layout,
+            &self.passes,
             &mut self.volumes,
             gpu,
             &mut encoder,
@@ -496,7 +509,7 @@ impl ViewTarget {
         let depth = texture(
             "view depth",
             DEPTH_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         ViewTarget {
             color_view: color.create_view(&Default::default()),
@@ -511,11 +524,8 @@ impl ViewTarget {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw(
-    lines: &wgpu::RenderPipeline,
-    slices: &Slices,
-    view_layout: &wgpu::BindGroupLayout,
+    passes: &Passes,
     volumes: &mut Volumes,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
@@ -533,7 +543,7 @@ fn draw(
         });
     let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("view uniforms"),
-        layout: view_layout,
+        layout: &passes.view_layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
             resource: uniforms.as_entire_binding(),
@@ -588,7 +598,8 @@ fn draw(
                 view: &low.depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
+                    // the depth of the first opacity, for the blit
+                    store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
@@ -624,9 +635,18 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    // the opaque faces first, with depth; the flat slices; the volumes, writing the depth of
+    // their first opacity; the lines last, under the depth test
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Cutaway(cut) = &layer.kind {
+            passes
+                .cutaways
+                .draw(gpu, &mut pass, volumes, cut, &drawn.view.camera, drawn.size);
+        }
+    }
     for layer in drawn.layers.iter().filter(|l| l.visible) {
         if let LayerKind::Slice(slice) = &layer.kind {
-            slices.draw(
+            passes.slices.draw(
                 gpu,
                 &mut pass,
                 volumes,
@@ -638,14 +658,14 @@ fn draw(
     }
     if low_res {
         let low = target.volume.as_ref().expect("the volume target");
-        volumes.blit(gpu, &mut pass, &low.color_view);
+        volumes.blit(gpu, &mut pass, &low.color_view, &low.depth_view);
     } else {
         for vol in &volume_layers {
             volumes.draw(gpu, &mut pass, vol, &drawn.view.camera, drawn.size);
         }
     }
     if let Some(buffer) = &vertex_buffer {
-        pass.set_pipeline(lines);
+        pass.set_pipeline(&passes.lines);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(0..vertices.len() as u32, 0..1);
@@ -655,7 +675,7 @@ fn draw(
 /// The twelve edges of a box layer as a line list.
 fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
     match &layer.kind {
-        LayerKind::Volume(_) | LayerKind::Slice(_) => Vec::new(),
+        LayerKind::Volume(_) | LayerKind::Slice(_) | LayerKind::Cutaway(_) => Vec::new(),
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [

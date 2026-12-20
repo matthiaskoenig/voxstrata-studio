@@ -67,3 +67,71 @@ pub fn assert_golden(gpu: &Gpu, name: &str, image: &image::RgbaImage, tolerance:
         );
     }
 }
+
+use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_render::{Budgets, Renderer};
+
+/// The texels of brick `key` of `grid` (core plus apron, x fastest) of the voxel values `f`.
+pub fn brick_of(grid: &VolumeGrid, key: BrickKey, f: &dyn Fn([u32; 3]) -> f32) -> Vec<f32> {
+    let dims = grid.level_dims(key.level.into());
+    let mut out = Vec::with_capacity((BRICK * BRICK * BRICK) as usize);
+    for k in 0..BRICK {
+        for j in 0..BRICK {
+            for i in 0..BRICK {
+                let v = [i, j, k].map(|t| t as i64 - 1);
+                let v = [0, 1, 2].map(|a| {
+                    (key.brick[a] as i64 * CORE as i64 + v[a]).clamp(0, dims[a] as i64 - 1) as u32
+                });
+                out.push(grid.texel(f(v)));
+            }
+        }
+    }
+    out
+}
+
+/// A renderer holding every brick of `level` of `grid` as volume `volume`, of values `f`.
+pub fn resident(
+    gpu: &Gpu,
+    volume: u64,
+    grid: VolumeGrid,
+    level: u8,
+    f: &dyn Fn([u32; 3]) -> f32,
+) -> Renderer {
+    let mut renderer = Renderer::with_budgets(gpu, Budgets::for_caps(&gpu.caps, false));
+    renderer.add_volume(gpu, volume, grid);
+    let [bx, by, bz] = grid.bricks(level.into());
+    for z in 0..bz {
+        for y in 0..by {
+            for x in 0..bx {
+                let key = BrickKey {
+                    time: 0,
+                    level,
+                    brick: [x, y, z],
+                };
+                assert!(renderer.upload_brick(gpu, volume, key, &brick_of(&grid, key, f)));
+            }
+        }
+    }
+    renderer
+}
+
+/// The linear value of an 8-bit sRGB channel.
+pub fn linear(c: u8) -> f32 {
+    let c = f32::from(c) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The 8-bit sRGB channel of a linear value.
+pub fn srgb(v: f32) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let s = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
+}

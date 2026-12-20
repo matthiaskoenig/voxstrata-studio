@@ -33,6 +33,9 @@ struct Uniforms {
     lod: [f32; 4],
     // x: 1 log, 0 linear; y: the value offset; z: 1 / the value scale (value = texel * z + y)
     scale: [f32; 4],
+    // the half-space a clip keeps (m . p <= c)
+    clip: [f32; 4],
+    view_proj: [f32; 16],
     levels: [[u32; 4]; MAX_LEVELS],
 }
 
@@ -176,9 +179,10 @@ impl Volumes {
                 buffers: &[],
             },
             primitive: Default::default(),
+            // the depth of the first opacity, for what is drawn after
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: crate::renderer::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
+                depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -447,7 +451,8 @@ impl Volumes {
             return;
         };
         let aspect = size.0 as f32 / size.1.max(1) as f32;
-        let inv = camera.view_proj(aspect).inverse();
+        let view_proj = camera.view_proj(aspect);
+        let inv = view_proj.inverse();
         let ppu = match camera.projection {
             crate::Projection::Perspective { fov_y, .. } => {
                 size.1 as f32 / (2.0 * (fov_y / 2.0).tan())
@@ -489,7 +494,7 @@ impl Volumes {
                     crate::Projection::Perspective { .. } => 1.0,
                     crate::Projection::Orthographic { .. } => 0.0,
                 },
-                0.0,
+                if layer.clip.is_some() { 1.0 } else { 0.0 },
             ],
             scale: [
                 if layer.scale.is_log() { 1.0 } else { 0.0 },
@@ -497,20 +502,32 @@ impl Volumes {
                 1.0 / g.value_scale,
                 0.0,
             ],
+            clip: layer.clip.map_or([0.0; 4], |c| c.half_space()),
+            view_proj: view_proj.to_cols_array(),
             levels,
         };
         let Some(bind_group) = self.bind(gpu, layer.volume, bytemuck::bytes_of(&uniforms)) else {
             return;
         };
-        let v = self
-            .volumes
-            .get_mut(&layer.volume)
-            .expect("the volume bound");
-        v.feedback_written = true;
-        v.written_generation = self.generation;
+        self.feedback_drawn(layer.volume);
         encoder_pass.set_pipeline(&self.pipeline);
         encoder_pass.set_bind_group(0, &bind_group, &[]);
         encoder_pass.draw(0..3, 0..1);
+    }
+
+    /// A pass which marks the feedback of volume `id` (the bricks its rays used and missed) was
+    /// recorded: the feedback is read after the frame.
+    pub(crate) fn feedback_drawn(&mut self, id: VolumeId) {
+        if let Some(v) = self.volumes.get_mut(&id) {
+            v.feedback_written = true;
+            v.written_generation = self.generation;
+        }
+    }
+
+    /// The levels a pass over volume `id` adds to the one whose voxel is a pixel (raised while
+    /// the bricks its views need outgrow the atlas).
+    pub(crate) fn lod_bias(&self, id: VolumeId) -> f32 {
+        self.volumes.get(&id).map_or(0.0, |v| v.lod_bias)
     }
 
     /// The layout of the bind group of a pass over the bricks (the volume's and the slice's).
@@ -571,12 +588,13 @@ impl Volumes {
         }))
     }
 
-    /// Draw `source` (volumes marched at a lower resolution) over the view.
+    /// Draw `source` (volumes marched at a lower resolution) over the view, with its depth.
     pub(crate) fn blit(
         &self,
         gpu: &Gpu,
         pass: &mut wgpu::RenderPass<'_>,
         source: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
     ) {
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("volume blit"),
@@ -589,6 +607,10 @@ impl Volumes {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(depth),
                 },
             ],
         });
@@ -755,7 +777,7 @@ fn map_readback(v: &VolumeState) {
         });
 }
 
-/// The pipeline drawing a texture over a view, premultiplied, under the view's depth test.
+/// The pipeline drawing a texture over a view, premultiplied, and writing its depth.
 fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
     let device = &gpu.device;
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -775,6 +797,16 @@ fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
                 binding: 1,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],
@@ -797,7 +829,7 @@ fn blit_pipeline(gpu: &Gpu) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: crate::renderer::DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
+            depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::Always),
             stencil: Default::default(),
             bias: Default::default(),

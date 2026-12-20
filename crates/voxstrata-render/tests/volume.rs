@@ -79,6 +79,7 @@ fn scene() -> RenderScene {
                 opacity: [0.05, 1.0],
                 mode: VolumeMode::Composite,
                 step: 0.5,
+                clip: None,
             }),
         }],
     }
@@ -551,4 +552,176 @@ fn a_constant_field_with_a_range_of_zero_width_is_drawn() {
     assert_ne!(centre(&flat), [0, 0, 0, 255], "the constant field is drawn");
     let tiny = draw(&mut r, [0.5 - 5e-4, 0.5 + 5e-4]);
     assert_eq!(centre(&flat), centre(&tiny));
+}
+
+/// Looking down z at the middle of a 32 x 32 grid from above, one pixel a voxel.
+fn down_z() -> Camera {
+    Camera {
+        eye: Vec3::new(16.0, 16.0, 300.0),
+        target: Vec3::new(16.0, 16.0, 0.0),
+        up: Vec3::Y,
+        projection: voxstrata_render::Projection::Orthographic {
+            height: 32.0,
+            near: 1.0,
+            far: 1000.0,
+        },
+    }
+}
+
+fn plain(kind: LayerKind) -> Layer {
+    Layer {
+        id: 10,
+        visible: true,
+        kind,
+    }
+}
+
+fn slab_layer(colormap: Colormap, density: f32, mode: VolumeMode) -> VolumeLayer {
+    VolumeLayer {
+        volume: VOLUME,
+        time: 0,
+        scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+        colormap,
+        density,
+        opacity: [0.0, 1.0],
+        mode,
+        step: 0.1,
+        clip: None,
+    }
+}
+
+fn looking_down(layers: Vec<Layer>) -> RenderScene {
+    RenderScene {
+        views: vec![View {
+            id: 1,
+            camera: down_z(),
+            background: [0.0, 0.0, 0.0, 1.0],
+            layers: layers.iter().map(|l| l.id).collect(),
+            volume_scale: 1.0,
+        }],
+        layers,
+    }
+}
+
+#[test]
+fn voxel_volume_composites_to_analytic_opacity() {
+    let gpu = common::gpu();
+    let grid = VolumeGrid::new([32, 32, 20], 1, 1.0, Vec3::ZERO);
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &|_| 1.0);
+    // white at the top of the range: the pixel is the opacity of 20 voxels at 0.05 each
+    let layer = slab_layer(Colormap::Grey, 0.05, VolumeMode::Composite);
+    let img = pollster::block_on(r.capture(
+        &gpu,
+        &looking_down(vec![plain(LayerKind::Volume(layer))]),
+        1,
+        (32, 32),
+    ));
+    let alpha = 1.0 - (-0.05f32 * 20.0).exp();
+    let want = common::srgb(alpha);
+    for (x, y) in [(16, 16), (3, 5), (28, 27)] {
+        let got = img.get_pixel(x, y).0[0];
+        assert!(
+            got.abs_diff(want) <= 1,
+            "{got} against {want} at ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn mip_shows_the_largest_value_on_each_ray() {
+    let gpu = common::gpu();
+    let grid = VolumeGrid::new([32, 32, 20], 1, 1.0, Vec3::ZERO);
+    // the largest value of a column is in its middle, 0.8 at most and less towards x = 0
+    let f = |[x, _, z]: [u32; 3]| (0.8 - (z as f32 - 10.0).abs() * 0.03) * (0.5 + x as f32 / 62.0);
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &f);
+    let layer = slab_layer(Colormap::Viridis, 0.05, VolumeMode::Mip);
+    let img = pollster::block_on(r.capture(
+        &gpu,
+        &looking_down(vec![plain(LayerKind::Volume(layer))]),
+        1,
+        (32, 32),
+    ));
+    for x in [2u32, 16, 30] {
+        let want = Colormap::Viridis
+            .sample(f([x, 0, 10]))
+            .map(|c| (c * 255.0).round() as u8);
+        let p = img.get_pixel(x, 16).0;
+        assert!(
+            p.iter().zip(want.iter()).all(|(a, b)| a.abs_diff(*b) <= 3),
+            "{p:?} against {want:?} at x {x}"
+        );
+    }
+}
+
+#[test]
+fn nan_is_transparent() {
+    let gpu = common::gpu();
+    let grid = VolumeGrid::new([32, 32, 20], 1, 1.0, Vec3::ZERO);
+    let f = |[x, _, _]: [u32; 3]| if x < 16 { f32::NAN } else { 1.0 };
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &f);
+    let layer = slab_layer(Colormap::Grey, 0.05, VolumeMode::Composite);
+    let img = pollster::block_on(r.capture(
+        &gpu,
+        &looking_down(vec![plain(LayerKind::Volume(layer))]),
+        1,
+        (32, 32),
+    ));
+    for y in 0..32 {
+        assert_eq!(img.get_pixel(4, y).0, [0, 0, 0, 255], "row {y}");
+        assert!(img.get_pixel(28, y).0[0] > 100, "row {y}");
+    }
+}
+
+#[test]
+fn a_clipped_volume_keeps_one_side() {
+    let gpu = common::gpu();
+    let grid = VolumeGrid::new([32, 32, 20], 1, 1.0, Vec3::ZERO);
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &|_| 1.0);
+    let mut layer = slab_layer(Colormap::Grey, 0.05, VolumeMode::Composite);
+    layer.clip = Some(voxstrata_render::Clip::across(
+        voxstrata_render::Axis::X,
+        16.0,
+        voxstrata_render::Side::Below,
+    ));
+    let img = pollster::block_on(r.capture(
+        &gpu,
+        &looking_down(vec![plain(LayerKind::Volume(layer))]),
+        1,
+        (32, 32),
+    ));
+    assert!(img.get_pixel(8, 16).0[0] > 100, "the kept side");
+    assert_eq!(img.get_pixel(24, 16).0, [0, 0, 0, 255], "the side cut away");
+}
+
+#[test]
+fn lines_behind_an_opaque_volume_are_hidden() {
+    let gpu = common::gpu();
+    let grid = VolumeGrid::new([32, 32, 20], 1, 1.0, Vec3::ZERO);
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &|_| 1.0);
+    // a red box under the volume, seen through it from above
+    let lines = Layer {
+        id: 20,
+        visible: true,
+        kind: LayerKind::Box(voxstrata_render::BoxLayer {
+            min: Vec3::new(8.0, 8.0, -10.0),
+            max: Vec3::new(24.0, 24.0, -9.0),
+            color: [1.0, 0.0, 0.0, 1.0],
+        }),
+    };
+    let alone =
+        pollster::block_on(r.capture(&gpu, &looking_down(vec![lines.clone()]), 1, (32, 32)));
+    let red = |img: &image::RgbaImage| {
+        img.pixels()
+            .filter(|p| p.0[0] > 200 && p.0[1] < 60 && p.0[2] < 60)
+            .count()
+    };
+    assert!(red(&alone) > 20, "the box shows alone");
+    let layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+    let both = pollster::block_on(r.capture(
+        &gpu,
+        &looking_down(vec![plain(LayerKind::Volume(layer)), lines]),
+        1,
+        (32, 32),
+    ));
+    assert_eq!(red(&both), 0, "the opaque volume hides the box behind it");
 }
