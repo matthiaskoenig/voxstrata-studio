@@ -29,6 +29,8 @@ egui-phosphor = "0.15"
 egui_plot = "0.39"
 
 # The contracts of voxstrata (result/5, serve-1, ...), pinned to its release.
+serde = { version = "1", features = ["derive"] }
+schemars = "1"
 contracts = { git = "https://github.com/matthiaskoenig/voxstrata", tag = "v0.3.0-rc.1", package = "contracts" }
 
 bytemuck = { version = "1", features = ["derive"] }
