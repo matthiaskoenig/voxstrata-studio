@@ -200,10 +200,16 @@ fn messages_round_trip() {
             }),
         },
         FromWorker::Picked { id: 6, hit: None },
-        FromWorker::Frames(vec![FrameTime {
-            cpu_ms: 1.5,
-            interval_ms: 16.7,
-        }]),
+        FromWorker::Frames(vec![
+            FrameTime {
+                cpu_ms: 1.5,
+                interval_ms: Some(16.7),
+            },
+            FrameTime {
+                cpu_ms: 0.4,
+                interval_ms: None,
+            },
+        ]),
     ] {
         round_trip_from(message);
     }

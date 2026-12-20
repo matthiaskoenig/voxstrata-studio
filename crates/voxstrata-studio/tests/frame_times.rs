@@ -7,7 +7,9 @@ use common::settle;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use voxstrata_io::testing::Result5Builder;
-use voxstrata_studio::frame_times::{CEILING_MS, axis_top};
+use voxstrata_studio::frame_times::{
+    CEILING_MS, Drawn, LABEL_ROOM, MOST_LABELS, axis_step, axis_top, show,
+};
 use voxstrata_studio::{Dataset, StudioApp};
 
 #[test]
@@ -20,6 +22,80 @@ fn the_axis_has_room_above_the_longest_frame() {
     assert_eq!(axis_top(&[480.0]), 1000.0);
     // past the ceiling: the ceiling (the frame is drawn capped)
     assert_eq!(axis_top(&[5000.0]), CEILING_MS);
+}
+
+#[test]
+fn the_axis_labels_a_few_round_steps() {
+    // a tall pane: steps of 5 ms, not of 1
+    assert_eq!(axis_step(20.0, 600.0), 5.0);
+    // a short one: fewer labels, apart by their room
+    assert_eq!(axis_step(20.0, 100.0), 10.0);
+    assert_eq!(axis_step(300.0, 600.0), 100.0);
+    assert_eq!(axis_step(1000.0, 600.0), 500.0);
+    for top in [20.0, 30.0, 50.0, 100.0, 200.0, 300.0, 500.0, 1000.0] {
+        for height in [60.0, 120.0, 240.0, 600.0, 1400.0] {
+            let step = axis_step(top, height);
+            let power = 10f64.powf(step.log10().floor());
+            assert!(
+                [1.0, 2.0, 5.0]
+                    .iter()
+                    .any(|m| (step / power - m).abs() < 1e-9),
+                "{step} ms is not round"
+            );
+            assert!(
+                ((top / step).floor() as usize) < MOST_LABELS,
+                "{top} by {step}"
+            );
+            assert!(
+                step * height / top >= LABEL_ROOM,
+                "{top} by {step} in {height} pt"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_plot_labels_its_axis_in_round_steps_at_any_height() {
+    // frames of about 60 fps: an axis to 30 ms
+    let samples: Vec<f32> = (0..300).map(|i| 16.7 + (i % 11) as f32 * 0.3).collect();
+    for height in [160.0, 320.0, 720.0, 1200.0] {
+        let samples = samples.clone();
+        let mut h = Harness::builder()
+            .with_size([260.0, height])
+            .build_ui_state(
+                move |ui, drawn: &mut Drawn| *drawn = show(ui, &samples, 300),
+                Drawn::default(),
+            );
+        h.run();
+        let labels = h.state().labels.clone();
+        assert_eq!(h.state().top, 30.0 * 1.06, "{height} pt");
+        assert!(
+            labels.len() >= 2 && labels.len() <= MOST_LABELS,
+            "{labels:?} at {height} pt"
+        );
+        assert_eq!(labels[0], 0.0, "{labels:?}");
+        // apart by room to read them, in round steps
+        let step = labels[1] - labels[0];
+        assert!(
+            step >= 5.0,
+            "labels every {step} ms at {height} pt: {labels:?}"
+        );
+    }
+    // the window's pane, as drawn
+    let mut h = Harness::builder()
+        .with_size([1280.0, 1440.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(32, 1, 2)).expect("the window"));
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.state_mut().note_frame_time(16.7);
+    h.step();
+    let labels = h.state().frame_times_labels();
+    assert!(
+        labels.len() >= 2 && labels.len() <= MOST_LABELS,
+        "{labels:?}"
+    );
 }
 
 #[test]

@@ -367,7 +367,7 @@ impl Host {
         out.extend(answered);
         if presented {
             let cpu_ms = start.elapsed().as_secs_f32() * 1000.0;
-            let interval = frame_interval(self.last_frame_ms, self.last_tick_ms, now_ms, cpu_ms);
+            let interval = frame_interval(self.last_frame_ms, self.last_tick_ms, now_ms);
             self.last_frame_ms = Some(now_ms);
             self.frames.push(FrameTime {
                 cpu_ms,
@@ -460,18 +460,18 @@ fn watch(gpu: &Gpu) -> Arc<AtomicBool> {
     lost
 }
 
-/// The time a drawn frame took, ms: since the frame before where that one was drawn on the
-/// tick before (the view moves); otherwise (the first frame after a rest) what drawing it cost,
-/// as a window's frame after a rest counts no time for the rest.
+/// The time a drawn frame took, ms: since the frame before, where that one was drawn on the tick
+/// before (the view moves); none for the first frame after a rest, whose time since the frame
+/// before counts the rest, and whose drawing alone is not a frame's time (a frame of a moving view
+/// waits for the display).
 fn frame_interval(
     last_frame_ms: Option<f64>,
     last_tick_ms: Option<f64>,
     now_ms: f64,
-    cpu_ms: f32,
-) -> f32 {
+) -> Option<f32> {
     match (last_frame_ms, last_tick_ms) {
-        (Some(frame), Some(tick)) if frame == tick => (now_ms - frame) as f32,
-        _ => cpu_ms,
+        (Some(frame), Some(tick)) if frame == tick => Some((now_ms - frame) as f32),
+        _ => None,
     }
 }
 
@@ -729,14 +729,14 @@ mod tests {
     use super::frame_interval;
 
     #[test]
-    fn a_frame_after_a_rest_counts_its_own_time_not_the_rest() {
+    fn a_frame_after_a_rest_has_no_frame_time() {
         // frames on consecutive ticks: the time between them
         assert_eq!(
-            frame_interval(Some(1000.0), Some(1000.0), 1016.7, 2.0),
-            16.7
+            frame_interval(Some(1000.0), Some(1000.0), 1016.7),
+            Some(16.7)
         );
-        // the first frame after the view rested 5 s: what it cost, not the rest
-        assert_eq!(frame_interval(Some(1000.0), Some(6000.0), 6016.7, 2.0), 2.0);
-        assert_eq!(frame_interval(None, None, 0.0, 3.0), 3.0);
+        // the first frame after the view rested 5 s: neither the rest nor its drawing alone
+        assert_eq!(frame_interval(Some(1000.0), Some(6000.0), 6016.7), None);
+        assert_eq!(frame_interval(None, None, 0.0), None);
     }
 }

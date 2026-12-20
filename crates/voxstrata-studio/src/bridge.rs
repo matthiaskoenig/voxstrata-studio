@@ -256,8 +256,9 @@ pub struct Status {
 pub struct FrameTime {
     /// Its time on the worker's thread.
     pub cpu_ms: f32,
-    /// The time since the frame before.
-    pub interval_ms: f32,
+    /// The time since the frame before, drawn on the tick before; none for the first frame after
+    /// a rest (its time is not a frame's: no frame came before it to time it from).
+    pub interval_ms: Option<f32>,
 }
 
 /// A message from the render worker to the window.

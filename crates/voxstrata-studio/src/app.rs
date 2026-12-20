@@ -103,7 +103,7 @@ struct Studio {
     /// Where the Frame time pane's content is (for tests).
     frame_times_rect: Option<egui::Rect>,
     /// The top of the Frame time plot's axis as drawn, ms (for tests).
-    frame_times_top: Option<f64>,
+    frame_times_drawn: Option<crate::frame_times::Drawn>,
     /// The bands each panel's overlays take, points: an export frames its slices alike.
     clears: Vec<[f32; 2]>,
     gpu: Gpu,
@@ -861,7 +861,16 @@ impl StudioApp {
 
     /// The top of the Frame time plot's axis as drawn last, ms (for tests).
     pub fn frame_times_top(&self) -> Option<f64> {
-        self.st().frame_times_top
+        self.st().frame_times_drawn.as_ref().map(|d| d.top)
+    }
+
+    /// The values labelled on the Frame time plot's axis as drawn last, ms (for tests).
+    pub fn frame_times_labels(&self) -> Vec<f64> {
+        self.st()
+            .frame_times_drawn
+            .as_ref()
+            .map(|d| d.labels.clone())
+            .unwrap_or_default()
     }
 
     /// Where the Frame time pane's content was drawn last (for tests).
@@ -1047,7 +1056,7 @@ impl Studio {
             export_dir: base.export_dir.clone(),
             chrome: Vec::new(),
             frame_times_rect: None,
-            frame_times_top: None,
+            frame_times_drawn: None,
             clears: Vec::new(),
             dataset,
             gpu,
@@ -3411,7 +3420,7 @@ impl Studio {
         self.frame_times_rect = Some(inner);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         let samples: Vec<f32> = self.stats.iter().map(|&(_, ms, _)| ms).collect();
-        self.frame_times_top = Some(crate::frame_times::show(&mut ui, &samples, STATS));
+        self.frame_times_drawn = Some(crate::frame_times::show(&mut ui, &samples, STATS));
     }
 }
 
@@ -3677,13 +3686,12 @@ impl StudioApp {
         let moving = s.views.iter().any(|v| v.moving || v.spinning());
         if s.stage.is_remote() {
             let mut uploads = s.uploads;
-            for f in s.stage.take_frames() {
-                if f.interval_ms > 0.0 {
-                    s.stats
-                        .push_back((now, f.interval_ms, std::mem::take(&mut uploads)));
-                    if moving {
-                        s.motion_scale.next(f.interval_ms);
-                    }
+            // a frame after a rest has no frame time: the pane shows frames only
+            for interval in s.stage.take_frames().iter().filter_map(|f| f.interval_ms) {
+                s.stats
+                    .push_back((now, interval, std::mem::take(&mut uploads)));
+                if moving {
+                    s.motion_scale.next(interval);
                 }
             }
         } else {

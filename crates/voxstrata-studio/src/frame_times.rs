@@ -1,7 +1,8 @@
 //! The Frame time pane: the time each frame took against the 60 fps line, the last frame's in
 //! its header. Its axis has room above the longest frame shown, up to a ceiling: a frame past it
 //! is drawn capped at the top (a marker pointing up), never at the plot's edge. Its header shows
-//! the title, the last frame's time and the legend as far as they fit, in that order.
+//! the title, the last frame's time and the legend as far as they fit, in that order. Its axis
+//! is labelled in round steps, a few labels apart by room enough to read them.
 
 use egui::{Stroke, Ui, vec2};
 use voxstrata_ui::{text, theme_in, weight};
@@ -17,6 +18,35 @@ const ROOM: f64 = 0.1;
 
 /// The plot's room above its axis's top, a share of it.
 const HEADROOM: f64 = 0.06;
+
+/// The most labels on the plot's axis, 0 among them.
+pub const MOST_LABELS: usize = 5;
+
+/// The least room between two labels of the plot's axis, points (where egui_plot draws them at
+/// full strength).
+pub const LABEL_ROOM: f64 = 30.0;
+
+/// The step between the labels of an axis to `top` (ms) drawn `height` points tall: the least
+/// round number (1, 2 or 5 times a power of ten) giving at most [`MOST_LABELS`] labels from 0 to
+/// the top, [`LABEL_ROOM`] apart.
+pub fn axis_step(top: f64, height: f64) -> f64 {
+    let least = (top / (MOST_LABELS - 1) as f64).max(LABEL_ROOM * top / height.max(1.0));
+    let power = 10f64.powf(least.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * power)
+        .find(|&r| r >= least * (1.0 - 1e-9))
+        .unwrap_or(10.0 * power)
+}
+
+/// The plot as drawn: the top of its axis and its labels, ms.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawn {
+    /// The top of the axis, ms.
+    pub top: f64,
+    /// The values labelled on the axis, ms, from 0 up.
+    pub labels: Vec<f64>,
+}
 
 /// The top of the plot's axis for `samples` (ms): a round number (1, 2, 3 or 5 times a power of
 /// ten) with room above the longest, between [`TOP_LEAST_MS`] and [`CEILING_MS`].
@@ -36,12 +66,26 @@ pub fn axis_top(samples: &[f32]) -> f64 {
 }
 
 /// The pane in `ui`: the frames' times `samples` (ms, oldest first) of at most `capacity`. The
-/// top of the plot's axis as drawn, ms.
-pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> f64 {
+/// plot as drawn.
+pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> Drawn {
     let t = theme_in(ui);
     let p = t.palette;
     header(ui, samples.last().copied());
     let top = axis_top(samples);
+    // the plot fills the rest of the pane
+    let height = f64::from(ui.available_height());
+    let step = axis_step(top * (1.0 + HEADROOM), height);
+    let labels: Vec<f64> = (0..)
+        .map(|i| f64::from(i) * step)
+        .take_while(|&v| v <= top * (1.0 + HEADROOM))
+        .collect();
+    let marks: Vec<egui_plot::GridMark> = labels
+        .iter()
+        .map(|&value| egui_plot::GridMark {
+            value,
+            step_size: step,
+        })
+        .collect();
     let capped = |ms: f32| f64::from(ms).min(top);
     let line: egui_plot::PlotPoints = samples
         .iter()
@@ -58,7 +102,7 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> f64 {
     let last: Option<egui_plot::PlotPoints> = samples
         .last()
         .map(|&ms| vec![[samples.len() as f64 - 1.0, capped(ms)]].into());
-    egui_plot::Plot::new("frame-times")
+    let shown = egui_plot::Plot::new("frame-times")
         .allow_drag(false)
         .allow_zoom(false)
         .allow_scroll(false)
@@ -72,6 +116,8 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> f64 {
         .show_x(false)
         .show_axes([false, true])
         .y_axis_formatter(|m, _| format!("{:.0}", m.value))
+        // a few round steps, not a label a millisecond on a tall pane
+        .y_grid_spacer(move |_| marks.clone())
         .show(ui, |plot| {
             // the plot keeps its bounds from frame to frame: they follow the frames shown
             plot.set_plot_bounds_x(0.0..=capacity as f64);
@@ -102,10 +148,11 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> f64 {
                         .color(p.accent),
                 );
             }
-        })
-        .transform
-        .bounds()
-        .max()[1]
+        });
+    Drawn {
+        top: shown.transform.bounds().max()[1],
+        labels,
+    }
 }
 
 /// The header: the title, the last frame's time `last` (ms) and the 60 fps legend, as far as

@@ -19,6 +19,9 @@ use serde_json::Value;
 /// The worst gap allowed between two of the render worker's frames, ms.
 const MAX_GAP_MS: f64 = 50.0;
 
+/// The shortest time between two frames a display shows, ms (a refresh of 500 Hz).
+const SHORTEST_FRAME_MS: f64 = 2.0;
+
 /// How long the page's thread is blocked, ms.
 const BLOCK_MS: f64 = 200.0;
 
@@ -653,10 +656,30 @@ fn mesh_volume_restart(out: &Path) -> Result<(), String> {
         "screenshot",
         &out.join("e2e-mesh-volume-restart.png").to_string_lossy(),
     ]);
-    if s["failed"] == 0 && s["atlas"][0].as_u64().unwrap_or(0) > 0 {
+    if s["failed"] != 0 || s["atlas"][0].as_u64().unwrap_or(0) == 0 {
+        return Err(format!("{s}"));
+    }
+    // the Frame time pane shows frames only: no frame of the worker's comes sooner than a
+    // display's refresh after the one before (a frame after a rest has no time of its own)
+    let frames: Vec<f64> = s["frame_ms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f[1].as_f64())
+        .collect();
+    let short: Vec<f64> = frames
+        .iter()
+        .copied()
+        .filter(|&ms| ms < SHORTEST_FRAME_MS)
+        .collect();
+    if short.is_empty() {
         Ok(())
     } else {
-        Err(format!("{s}"))
+        Err(format!(
+            "{} of {} frame times under {SHORTEST_FRAME_MS} ms: {short:?}",
+            short.len(),
+            frames.len()
+        ))
     }
 }
 
