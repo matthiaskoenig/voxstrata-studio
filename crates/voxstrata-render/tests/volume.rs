@@ -558,6 +558,35 @@ fn a_constant_field_with_a_range_of_zero_width_is_drawn() {
     assert_eq!(centre(&flat), centre(&tiny));
 }
 
+#[test]
+fn the_skip_of_empty_bricks_takes_their_values_as_the_texels_hold_them() {
+    // A range of no width a little above a constant field, within a half float's step: the
+    // texels hold the field at the range's value, so the field is drawn mid-map, and the bricks
+    // the rays skip as empty are judged by the same values, not by the field's own.
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    let constant = vec![0.5; (BRICK * BRICK * BRICK) as usize];
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &constant);
+    }
+    let draw = |r: &mut Renderer, lo: f32| {
+        let s = with_layer(|v| {
+            v.scale = Scale::Linear { lo, hi: lo };
+            v.opacity = [0.1, 1.0];
+        });
+        pollster::block_on(r.capture(&gpu, &s, 1, (64, 64)))
+    };
+    let at = draw(&mut r, 0.5);
+    assert_ne!(centre(&at), [0, 0, 0, 255], "the constant field is drawn");
+    let within = draw(&mut r, 0.5 + 1e-4);
+    assert_eq!(
+        centre(&within),
+        centre(&at),
+        "within a half float's step of it"
+    );
+}
+
 /// Looking down z at the middle of a 32 x 32 grid from above, one pixel a voxel.
 fn down_z() -> Camera {
     Camera {

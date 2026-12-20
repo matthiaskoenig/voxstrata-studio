@@ -232,7 +232,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             }
             level = level + 1u;
         }
-        let visible = found && place(ranges[page].y) >= u.shading.x;
+        // the brick's largest stored texel, placed as its texels are
+        let visible = found && place_stored(ranges[page].y) >= u.shading.x;
         if found {
             atomicOr(&feedback[page], USED);
         }

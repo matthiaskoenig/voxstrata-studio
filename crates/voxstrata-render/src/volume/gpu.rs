@@ -47,6 +47,7 @@ struct VolumeState {
     grid: VolumeGrid,
     page_time: u32,
     pages: Vec<u32>,
+    /// Per page, the least and largest texel of its brick as stored (half floats).
     ranges: Vec<[f32; 2]>,
     page_buffer: wgpu::Buffer,
     range_buffer: wgpu::Buffer,
@@ -436,10 +437,12 @@ impl Volumes {
                 depth_or_array_layers: BRICK,
             },
         );
-        let range = texels
+        // the brick's range as its texels hold it (stored half floats), as the rays read it
+        let range = halves
             .iter()
+            .map(|h| h.to_f32())
             .filter(|v| !v.is_nan())
-            .fold([f32::INFINITY, f32::NEG_INFINITY], |[lo, hi], &v| {
+            .fold([f32::INFINITY, f32::NEG_INFINITY], |[lo, hi], v| {
                 [lo.min(v), hi.max(v)]
             });
         self.brick_ranges.insert((id, key), range);
