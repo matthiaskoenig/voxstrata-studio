@@ -73,6 +73,18 @@ pub enum Colormap {
     Grey,
 }
 
+impl From<voxstrata_render::Colormap> for Colormap {
+    fn from(c: voxstrata_render::Colormap) -> Colormap {
+        match c {
+            voxstrata_render::Colormap::Viridis => Colormap::Viridis,
+            voxstrata_render::Colormap::Cividis => Colormap::Cividis,
+            voxstrata_render::Colormap::Magma => Colormap::Magma,
+            voxstrata_render::Colormap::Diverging => Colormap::Diverging,
+            voxstrata_render::Colormap::Grey => Colormap::Grey,
+        }
+    }
+}
+
 impl From<Colormap> for voxstrata_render::Colormap {
     fn from(c: Colormap) -> voxstrata_render::Colormap {
         match c {
@@ -277,6 +289,21 @@ pub struct SliceState {
     pub position_um: [Option<f64>; 3],
 }
 
+/// How the 2D panels frame their slice: the point at their centre and the zoom, shared by the
+/// panels; none fits the slice to each panel. A framing of another axis than the slice's is
+/// not used (a new axis opens fitted).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct View2d {
+    /// The slice's axis it frames.
+    pub axis: Axis,
+    /// The point at the panels' centre along the two axes of the picture (y and z on a slice
+    /// across x), um.
+    pub centre_um: [f64; 2],
+    /// The zoom: um per point of the screen.
+    pub um_per_point: f64,
+}
+
 /// The colour scheme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -297,6 +324,8 @@ pub struct Shared {
     pub camera: Option<CameraState>,
     /// The slice.
     pub slice: SliceState,
+    /// How the 2D panels frame the slice (not in the URL: a reload fits it).
+    pub view2d: Option<View2d>,
     /// The pinned points in um, at most 8.
     pub pins: Vec<[f64; 3]>,
     /// The cut by the slice's plane in the 3D view.
@@ -336,6 +365,7 @@ impl Default for Shared {
             time: None,
             camera: None,
             slice: SliceState::default(),
+            view2d: None,
             pins: Vec::new(),
             clip: true,
             side: Side::Low,

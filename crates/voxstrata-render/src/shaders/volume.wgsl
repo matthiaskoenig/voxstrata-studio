@@ -77,6 +77,12 @@ fn colour(t: f32, row: f32) -> vec3<f32> {
     return textureSampleLevel(colormaps, linear_clamp, vec2<f32>(x, row), 0.0).rgb;
 }
 
+// Whether `x` is NaN, by its bits: WGSL lets a compiler assume no float is NaN, so `x != x`
+// may be folded away.
+fn is_nan(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u;
+}
+
 fn level_size(level: u32) -> f32 {
     return u.origin.w * f32(1u << level);
 }
@@ -208,10 +214,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
             let value = stored * u.scale.z + u.scale.y;
             if mip {
-                if value == value {
+                if !is_nan(stored) {
                     peak = max(peak, clamp(place(value), 0.0, 1.0));
                 }
-            } else if value == value {
+            } else if !is_nan(stored) {
                 let norm = clamp(place(value), 0.0, 1.0);
                 let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
                 if opacity > 0.0 {

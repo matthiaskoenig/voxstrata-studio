@@ -443,7 +443,7 @@ impl Volumes {
         camera: &Camera,
         size: (u32, u32),
     ) {
-        let Some(v) = self.volumes.get_mut(&layer.volume) else {
+        let Some(v) = self.volumes.get(&layer.volume) else {
             return;
         };
         let aspect = size.0 as f32 / size.1.max(1) as f32;
@@ -499,16 +499,44 @@ impl Volumes {
             ],
             levels,
         };
+        let Some(bind_group) = self.bind(gpu, layer.volume, bytemuck::bytes_of(&uniforms)) else {
+            return;
+        };
+        let v = self
+            .volumes
+            .get_mut(&layer.volume)
+            .expect("the volume bound");
+        v.feedback_written = true;
+        v.written_generation = self.generation;
+        encoder_pass.set_pipeline(&self.pipeline);
+        encoder_pass.set_bind_group(0, &bind_group, &[]);
+        encoder_pass.draw(0..3, 0..1);
+    }
+
+    /// The layout of the bind group of a pass over the bricks (the volume's and the slice's).
+    pub(crate) fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
+    }
+
+    /// Bricks per atlas axis.
+    pub(crate) fn slots(&self) -> [u32; 3] {
+        self.slots
+    }
+
+    /// The bind group of a pass over the bricks of volume `id` with `uniforms`, in the layout of
+    /// [`Volumes::layout`]; none for a volume not registered.
+    pub(crate) fn bind(&self, gpu: &Gpu, id: VolumeId, uniforms: &[u8]) -> Option<wgpu::BindGroup> {
+        let v = self.volumes.get(&id)?;
         let uniform_buffer = wgpu::util::DeviceExt::create_buffer_init(
             &gpu.device,
             &wgpu::util::BufferInitDescriptor {
-                label: Some("volume uniforms"),
-                contents: bytemuck::bytes_of(&uniforms),
+                label: Some("brick pass uniforms"),
+                contents: uniforms,
                 usage: wgpu::BufferUsages::UNIFORM,
             },
         );
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("volume"),
+        Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("brick pass"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -540,12 +568,7 @@ impl Volumes {
                     resource: v.feedback.as_entire_binding(),
                 },
             ],
-        });
-        v.feedback_written = true;
-        v.written_generation = self.generation;
-        encoder_pass.set_pipeline(&self.pipeline);
-        encoder_pass.set_bind_group(0, &bind_group, &[]);
-        encoder_pass.draw(0..3, 0..1);
+        }))
     }
 
     /// Draw `source` (volumes marched at a lower resolution) over the view.
@@ -700,7 +723,7 @@ impl Volumes {
 /// A colour range of some width: a range of no width beside its magnitude (a constant field) is
 /// widened about its value by 5e-4 of its magnitude (5e-4 about 0), so the field draws in the
 /// middle colour. Ranges of tiny values (1e-9 mM) are as wide as their values and stay.
-fn drawable_range([lo, hi]: [f32; 2]) -> [f32; 2] {
+pub(crate) fn drawable_range([lo, hi]: [f32; 2]) -> [f32; 2] {
     let c = 0.5 * (lo + hi);
     let magnitude = lo.abs().max(hi.abs());
     if hi - lo > 1e-6 * magnitude {

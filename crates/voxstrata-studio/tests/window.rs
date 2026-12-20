@@ -73,7 +73,9 @@ fn the_command_palette_switches_to_mip() {
     // one frame applies the command; the volume then refines (settle below), which a slow
     // rasterizer (WARP on Windows CI) takes more than `max_steps` frames for
     h.step();
-    assert_eq!(h.state().layer().mode, VolumeMode::Mip);
+    assert_eq!(h.state().volume_look().mode, VolumeMode::Mip);
+    // the panel opens on its slice; its 3D view draws the projection
+    h.get_by_role_and_label(Role::Tab, "3D").click();
     settle(&mut h);
     assert!(h.query_all_by_label("MIP \u{00b7} 3D").next().is_some());
 }
@@ -230,4 +232,94 @@ fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
             .is_some(),
         "the status bar says so"
     );
+}
+
+/// The canvas of the first panel, focused by a click (and the frame the focus asks for).
+fn focus_canvas(h: &mut Harness<'static, StudioApp>) {
+    h.get_by_role_and_label(Role::Canvas, "Panel 1: blobs")
+        .click();
+    h.step();
+    h.step();
+}
+
+#[test]
+fn keys_pan_zoom_and_fit_the_focused_canvas() {
+    let mut h = harness();
+    settle(&mut h);
+    assert_eq!(h.state().document().shared.view2d, None, "fitted");
+    focus_canvas(&mut h);
+    assert_eq!(
+        h.state().document().shared.view2d,
+        None,
+        "a click pans nothing"
+    );
+    // the arrows pan a tenth of the smaller side: x to the right, y downwards on a z slice
+    h.key_press(egui::Key::ArrowRight);
+    h.step();
+    let moved = h.state().document().shared.view2d.expect("panned");
+    let side = h.state().panel_points(0).min_elem() as f64;
+    assert!((moved.centre_um[0] - 64.0 - 0.1 * side * moved.um_per_point).abs() < 1e-6);
+    assert_eq!(moved.centre_um[1], 64.0);
+    h.key_press(egui::Key::ArrowDown);
+    h.step();
+    let down = h.state().document().shared.view2d.expect("panned");
+    assert!(down.centre_um[1] > 64.0, "{down:?}");
+    // + and - zoom about the centre
+    h.key_press(egui::Key::Plus);
+    h.step();
+    let zoomed = h.state().document().shared.view2d.expect("zoomed");
+    assert!(zoomed.um_per_point < moved.um_per_point);
+    assert_eq!(zoomed.centre_um, down.centre_um);
+    h.key_press(egui::Key::Minus);
+    h.step();
+    let back = h.state().document().shared.view2d.expect("zoomed");
+    assert!((back.um_per_point - moved.um_per_point).abs() < 1e-9);
+    // Home (or 0) fits
+    h.key_press(egui::Key::Home);
+    h.step();
+    assert_eq!(h.state().document().shared.view2d, None);
+    h.key_press(egui::Key::ArrowLeft);
+    h.step();
+    assert!(h.state().document().shared.view2d.is_some());
+    h.key_press(egui::Key::Num0);
+    h.step();
+    assert_eq!(h.state().document().shared.view2d, None);
+}
+
+#[test]
+fn the_slice_bar_moves_the_plane_by_keys() {
+    let mut h = harness();
+    settle(&mut h);
+    let at = |h: &Harness<'static, StudioApp>| {
+        let s = &h.state().document().shared.slice;
+        (s.axis, s.position_um[2])
+    };
+    // a 128 um cube opens on z at mid-height
+    assert_eq!(h.state().slice_position(), Some(64.0));
+    h.get_by_role_and_label(Role::Slider, "Slice position")
+        .focus();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    h.step();
+    assert_eq!(at(&h), (voxstrata_doc::Axis::Z, Some(64.1)));
+    // an arrow moves a hundredth of the extent, Page Up a tenth (to 0.1 um), End to the bound
+    h.key_press(egui::Key::ArrowLeft);
+    h.step();
+    assert_eq!(h.state().slice_position(), Some(62.8));
+    h.key_press(egui::Key::PageUp);
+    h.step();
+    assert_eq!(h.state().slice_position(), Some(75.6));
+    h.key_press(egui::Key::End);
+    h.step();
+    assert_eq!(h.state().slice_position(), Some(128.0));
+    h.key_press(egui::Key::Home);
+    h.step();
+    assert_eq!(h.state().slice_position(), Some(0.0));
+    // each axis keeps its position; one not chosen yet opens at its middle
+    h.get_by_role_and_label(Role::Tab, "x").click();
+    h.step();
+    assert_eq!(h.state().slice_position(), Some(64.0));
+    h.get_by_role_and_label(Role::Tab, "z").click();
+    h.step();
+    assert_eq!(h.state().slice_position(), Some(0.0));
 }

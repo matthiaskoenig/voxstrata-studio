@@ -7,7 +7,9 @@
 mod app;
 mod dataset;
 mod loader;
+pub mod panel2d;
 pub mod playback;
+pub mod slice_bar;
 mod views;
 #[cfg(target_arch = "wasm32")]
 mod web;

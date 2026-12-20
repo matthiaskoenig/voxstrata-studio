@@ -12,6 +12,7 @@ mod colormap_tables;
 mod context;
 mod renderer;
 mod scene;
+mod slice;
 pub mod volume;
 
 pub use budgets::Budgets;
@@ -19,6 +20,7 @@ pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError};
 pub use renderer::{COLOR_FORMAT, RenderedView, Renderer};
 pub use scene::{
-    BoxLayer, Colormap, Layer, LayerId, LayerKind, RenderScene, Scale, View, ViewId, VolumeId,
-    VolumeLayer, VolumeMode,
+    Axis, BoxLayer, Colormap, EDGE_MIN_PX, Layer, LayerId, LayerKind, RenderScene, Scale,
+    SliceLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode,
 };
+pub use slice::plane_bricks;

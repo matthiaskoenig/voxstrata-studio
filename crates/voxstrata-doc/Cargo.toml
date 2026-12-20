@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+glam.workspace = true
 voxstrata-pipeline.workspace = true
 voxstrata-render.workspace = true
 voxstrata-data.workspace = true

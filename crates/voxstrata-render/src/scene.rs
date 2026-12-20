@@ -52,7 +52,79 @@ pub enum LayerKind {
     Box(BoxLayer),
     /// A volume ray marched from its bricks.
     Volume(VolumeLayer),
+    /// A plane across a volume, its voxels drawn from the bricks.
+    Slice(SliceLayer),
 }
+
+/// An axis of the grid: a slice's normal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Axis {
+    /// The first axis.
+    X,
+    /// The second axis.
+    Y,
+    /// The third axis (up in the 3D view).
+    #[default]
+    Z,
+}
+
+impl Axis {
+    /// The axes in order.
+    pub const ALL: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
+
+    /// 0, 1 or 2.
+    pub fn index(self) -> usize {
+        match self {
+            Axis::X => 0,
+            Axis::Y => 1,
+            Axis::Z => 2,
+        }
+    }
+
+    /// The two others in increasing order: the picture's axes on a slice across this one.
+    pub fn in_plane(self) -> [usize; 2] {
+        match self {
+            Axis::X => [1, 2],
+            Axis::Y => [0, 2],
+            Axis::Z => [0, 1],
+        }
+    }
+
+    /// "x", "y" or "z".
+    pub fn label(self) -> &'static str {
+        ["x", "y", "z"][self.index()]
+    }
+}
+
+/// A plane across a volume at `position` along `axis` (world units), its voxels drawn flat in
+/// their colours: from the bricks of `level` (about one voxel a pixel, or coarser where the
+/// budget holds no finer), from coarser ones where those are missing; no value (NaN) and the
+/// outside of the grid draw nothing. A plane at the grid's upper bound shows its last layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SliceLayer {
+    /// The volume cut.
+    pub volume: VolumeId,
+    /// The output time shown.
+    pub time: u32,
+    /// The plane's normal.
+    pub axis: Axis,
+    /// The plane's place along `axis`, world units (clamped to the grid's bounds).
+    pub position: f32,
+    /// The finest level drawn.
+    pub level: u8,
+    /// How values map onto the colour map.
+    pub scale: Scale,
+    /// The colour map.
+    pub colormap: Colormap,
+    /// The voxels' edges at the level drawn, where its voxels are [`EDGE_MIN_PX`] px or more.
+    pub edges: bool,
+    /// The opacity of the slice's colours (the tissue's opacity).
+    pub opacity: f32,
+}
+
+/// The least width of a voxel on the screen, px, whose edges a slice draws (voxstrata-viewer's
+/// `EDGE_MIN_PX`): a grid finer than that would hide the values under it.
+pub const EDGE_MIN_PX: f32 = 4.0;
 
 /// The id of a volume registered with [`crate::Renderer::add_volume`].
 pub type VolumeId = u64;

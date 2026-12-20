@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::slice::{Slices, plane_bricks};
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{BrickKey, VolumeGrid, select_bricks};
-use crate::{Budgets, Gpu, Layer, LayerKind, RenderScene, View, ViewId, VolumeId};
+use crate::{Budgets, Gpu, Layer, LayerId, LayerKind, RenderScene, View, ViewId, VolumeId};
 
 /// The format of a view's colour texture: what hosts show and captures read.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -22,6 +23,11 @@ pub struct RenderedView {
     pub texture: wgpu::TextureView,
     /// Whether it was drawn this time (false: nothing changed since the last frame).
     pub redrawn: bool,
+    /// Per slice layer of the view: the coarsest level it draws from on the part of the plane
+    /// shown (its own level where every brick of it is in the atlas).
+    pub levels: Vec<(LayerId, u8)>,
+    /// Whether a part of a slice shown has no brick in the atlas at any level (drawn empty).
+    pub missing: bool,
 }
 
 #[repr(C)]
@@ -47,6 +53,9 @@ struct ViewTarget {
     depth_view: wgpu::TextureView,
     size: (u32, u32),
     drawn: Option<Drawn>,
+    /// The levels and gaps of the slices last drawn ([`RenderedView`]).
+    levels: Vec<(LayerId, u8)>,
+    missing: bool,
     /// The lower-resolution target volumes are marched into when the view's volume scale is
     /// below 1.
     volume: Option<Box<ViewTarget>>,
@@ -55,6 +64,7 @@ struct ViewTarget {
 /// Draws the views of a [`RenderScene`].
 pub struct Renderer {
     lines: wgpu::RenderPipeline,
+    slices: Slices,
     view_layout: wgpu::BindGroupLayout,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
@@ -277,12 +287,14 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let volumes = Volumes::new(gpu, &budgets);
         Renderer {
+            slices: Slices::new(gpu, &volumes),
             lines,
             view_layout,
             targets: HashMap::new(),
             budgets,
-            volumes: Volumes::new(gpu, &budgets),
+            volumes,
             frame: 0,
             generation: 0,
             drawn_generation: 0,
@@ -329,7 +341,7 @@ impl Renderer {
             .collect();
         let generation = if layers
             .iter()
-            .any(|l| matches!(l.kind, LayerKind::Volume(_)))
+            .any(|l| matches!(l.kind, LayerKind::Volume(_) | LayerKind::Slice(_)))
         {
             self.generation
         } else {
@@ -356,6 +368,8 @@ impl Renderer {
             return RenderedView {
                 texture: target.color_view.clone(),
                 redrawn: false,
+                levels: target.levels.clone(),
+                missing: target.missing,
             };
         }
         if self.submitted - self.finished.load(Ordering::Acquire) >= limit {
@@ -367,13 +381,41 @@ impl Renderer {
             return RenderedView {
                 texture: target.color_view.clone(),
                 redrawn: false,
+                levels: target.levels.clone(),
+                missing: target.missing,
             };
         }
         self.held.remove(&view);
         self.frame += 1;
+        let mut levels = Vec::new();
+        let mut missing = false;
         for layer in drawn.layers.iter().filter(|l| l.visible) {
-            if let LayerKind::Volume(vol) = &layer.kind {
-                self.volumes.show_time(gpu, vol.volume, vol.time);
+            match &layer.kind {
+                LayerKind::Volume(vol) => self.volumes.show_time(gpu, vol.volume, vol.time),
+                LayerKind::Slice(slice) => {
+                    self.volumes.show_time(gpu, slice.volume, slice.time);
+                    let Some(grid) = self.volumes.grid(slice.volume).copied() else {
+                        continue;
+                    };
+                    // the bricks the slice draws are kept: the level of each part shown
+                    let mut coarsest = None;
+                    for key in plane_bricks(&grid, &drawn.view.camera, size, slice) {
+                        let mut at = Some(key);
+                        while let Some(k) = at {
+                            if self.volumes.is_resident(slice.volume, k) {
+                                self.volumes.touch(slice.volume, k, self.frame);
+                                break;
+                            }
+                            at = (u32::from(k.level) + 1 < grid.levels).then(|| k.parent());
+                        }
+                        match at {
+                            Some(k) => coarsest = coarsest.max(Some(k.level)),
+                            None => missing = true,
+                        }
+                    }
+                    levels.push((layer.id, coarsest.unwrap_or(slice.level)));
+                }
+                LayerKind::Box(_) => {}
             }
         }
         if generation != 0 {
@@ -383,6 +425,7 @@ impl Renderer {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         draw(
             &self.lines,
+            &self.slices,
             &self.view_layout,
             &mut self.volumes,
             gpu,
@@ -400,9 +443,13 @@ impl Renderer {
         self.volumes.after_submit();
         let texture = target.color_view.clone();
         target.drawn = Some(drawn);
+        target.levels = levels.clone();
+        target.missing = missing;
         RenderedView {
             texture,
             redrawn: true,
+            levels,
+            missing,
         }
     }
 
@@ -457,6 +504,8 @@ impl ViewTarget {
             color,
             size,
             drawn: None,
+            levels: Vec::new(),
+            missing: false,
             volume: None,
         }
     }
@@ -465,6 +514,7 @@ impl ViewTarget {
 #[allow(clippy::too_many_arguments)]
 fn draw(
     lines: &wgpu::RenderPipeline,
+    slices: &Slices,
     view_layout: &wgpu::BindGroupLayout,
     volumes: &mut Volumes,
     gpu: &Gpu,
@@ -574,6 +624,18 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Slice(slice) = &layer.kind {
+            slices.draw(
+                gpu,
+                &mut pass,
+                volumes,
+                slice,
+                &drawn.view.camera,
+                drawn.size,
+            );
+        }
+    }
     if low_res {
         let low = target.volume.as_ref().expect("the volume target");
         volumes.blit(gpu, &mut pass, &low.color_view);
@@ -593,7 +655,7 @@ fn draw(
 /// The twelve edges of a box layer as a line list.
 fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
     match &layer.kind {
-        LayerKind::Volume(_) => Vec::new(),
+        LayerKind::Volume(_) | LayerKind::Slice(_) => Vec::new(),
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [

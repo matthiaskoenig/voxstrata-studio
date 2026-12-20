@@ -6,12 +6,13 @@
 //! ([`Document::from_query`], [`Document::to_query`]).
 
 mod document;
+pub mod present;
 mod query;
 mod schema;
 
 pub use document::{
     Axis, CameraState, Colormap, DEFAULT_BUDGET_MIB, Document, Iso, MAX_PINS, Mode3d, Note, Panel,
     PanelSettings, RangeMode, Shared, Side, SliceState, Source, Theme, VectorOverlay, VesselColour,
-    VesselStyle, ViewFormat, ViewKind,
+    VesselStyle, View2d, ViewFormat, ViewKind,
 };
 pub use schema::schema;

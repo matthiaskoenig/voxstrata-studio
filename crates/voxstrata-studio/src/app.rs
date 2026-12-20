@@ -6,11 +6,10 @@ use std::sync::{Arc, mpsc};
 
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
+use voxstrata_doc::present::{PanelNote, Presenter, Sources, ViewPort, VolumeLook, scale_of};
+use voxstrata_doc::{Document, Panel as DocPanel, PanelSettings, ViewKind as PanelView};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
-use voxstrata_render::{
-    BoxLayer, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeId,
-    VolumeLayer, VolumeMode,
-};
+use voxstrata_render::{Colormap, Gpu, LayerKind, Renderer, Scale, VolumeId, VolumeMode};
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, TimelineAction,
     ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay, pill,
@@ -21,11 +20,10 @@ use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, weight};
 use crate::dataset::Dataset;
 use crate::loader::Loader;
 use crate::playback::{Playback, Step};
-use crate::views::{ViewKind, ViewState, allocate, full_uv, pixels};
+use crate::views::{ViewState, full_uv, pixels};
+use crate::{panel2d, slice_bar};
 use voxstrata_data::schedule::{Priority, Request};
 
-const VOLUME_LAYER: u64 = 1;
-const BOUNDS_LAYER: u64 = 2;
 /// Frames kept for the performance plot.
 const STATS: usize = 300;
 
@@ -56,7 +54,14 @@ struct Studio {
     grid: VolumeGrid,
     loader: Loader,
     times: Vec<f64>,
-    layer: VolumeLayer,
+    /// What the window shows, panel by panel.
+    doc: Document,
+    /// Turns the document into pictures, brick requests and notes.
+    presenter: Presenter,
+    /// What the panels said in their last frame.
+    notes: Vec<PanelNote>,
+    /// The bricks the panels drawn this frame want.
+    wanted: Vec<BrickKey>,
     volume_visible: bool,
     bounds_visible: bool,
     views: Vec<ViewState>,
@@ -139,16 +144,10 @@ impl StudioApp {
             grid: dataset.source.grid(),
             loader: Loader::new(dataset.source.clone(), workers()),
             times: Vec::new(),
-            layer: VolumeLayer {
-                volume: 0,
-                time: 0,
-                scale: Scale::Linear { lo: 0.0, hi: 1.0 },
-                colormap: Colormap::Viridis,
-                density: 0.02,
-                opacity: [0.04, 0.9],
-                mode: VolumeMode::Composite,
-                step: 0.5,
-            },
+            doc: Document::new(None),
+            presenter: Presenter::new(&Document::new(None), Sources::new()),
+            notes: Vec::new(),
+            wanted: Vec::new(),
             opening: None,
             opened: mpsc::channel(),
             dataset,
@@ -179,14 +178,8 @@ impl StudioApp {
             busy: false,
         };
         s.show_source();
-        let (lo, hi) = s.grid.bounds();
-        s.views = [ViewKind::Orbit, ViewKind::Top, ViewKind::Front]
-            .into_iter()
-            .enumerate()
-            .map(|(i, kind)| ViewState::new(i as u64 + 1, kind, lo, hi))
-            .collect();
         Ok(StudioApp {
-            tree: layout(),
+            tree: layout(s.doc.panels.len()),
             s,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
@@ -296,9 +289,27 @@ impl StudioApp {
         self
     }
 
-    /// The volume layer shown.
-    pub fn layer(&self) -> &VolumeLayer {
-        &self.s.layer
+    /// How the 3D views draw the volume.
+    pub fn volume_look(&self) -> VolumeLook {
+        self.s.presenter.look.volume
+    }
+
+    /// The document the window shows.
+    pub fn document(&self) -> &Document {
+        &self.s.doc
+    }
+
+    /// The slice's position along its axis (um); none for a 2D result.
+    pub fn slice_position(&self) -> Option<f64> {
+        self.s.presenter.slice_bar(&self.s.doc).map(|b| b.position)
+    }
+
+    /// The size of panel `index` on the screen, points.
+    pub fn panel_points(&self, index: usize) -> egui::Vec2 {
+        self.s
+            .views
+            .get(index)
+            .map_or(egui::Vec2::ZERO, |v| v.rect.size())
     }
 
     /// The bricks uploaded since the window opened.
@@ -307,17 +318,15 @@ impl StudioApp {
     }
 }
 
-/// Views on top (the 3D view twice as wide as the axis views), performance below.
-fn layout() -> Tree<Pane> {
+/// The panels on top, side by side, performance below.
+fn layout(panels: usize) -> Tree<Pane> {
     let mut tiles = Tiles::default();
-    let orbit = tiles.insert_pane(Pane::View(0));
-    let top = tiles.insert_pane(Pane::View(1));
-    let front = tiles.insert_pane(Pane::View(2));
-    let axes = tiles.insert_vertical_tile(vec![top, front]);
-    let views = tiles.insert_horizontal_tile(vec![orbit, axes]);
+    let panes: Vec<TileId> = (0..panels.max(1))
+        .map(|i| tiles.insert_pane(Pane::View(i)))
+        .collect();
+    let views = tiles.insert_horizontal_tile(panes);
     let performance = tiles.insert_pane(Pane::Performance);
     let root = tiles.insert_vertical_tile(vec![views, performance]);
-    set_shares(&mut tiles, views, &[(orbit, 2.0), (axes, 1.0)]);
     set_shares(&mut tiles, root, &[(views, 4.0), (performance, 1.0)]);
     Tree::new(egui::Id::unique("studio-tiles"), root, tiles)
 }
@@ -384,12 +393,43 @@ impl Studio {
         self.loader = Loader::new(source.clone(), workers());
         self.times = source.time_values();
         self.time = self.time.min(self.times.len().saturating_sub(1));
-        self.layer.volume = self.volume;
-        let [lo, hi] = source.value_range();
-        self.layer.scale = Scale::Linear { lo, hi };
+        // every panel shows the field (one panel per variable comes with more variables)
+        let field = self.dataset.field.clone();
+        if self.doc.panels.is_empty() {
+            self.doc.panels.push(DocPanel {
+                variable: field.clone(),
+                settings: PanelSettings::default(),
+            });
+        }
+        for panel in &mut self.doc.panels {
+            panel.variable = field.clone();
+        }
+        let mut sources = Sources::new();
+        sources.insert(field, source);
+        let mut look = self.presenter.look;
         // about the same look at any size: an optical depth of a few across the grid
         let edge = self.grid.dims.into_iter().max().unwrap_or(1) as f32;
-        self.layer.density = (8.0 / edge).clamp(0.002, 0.2);
+        look.volume.density = (8.0 / edge).clamp(0.002, 0.2);
+        self.presenter = Presenter::new(&self.doc, sources).numbered_from(self.volume);
+        self.presenter.look = look;
+        self.presenter.set_atlas_slots(self.renderer.atlas_slots());
+        let (lo, hi) = self.grid.bounds();
+        self.views = (0..self.doc.panels.len())
+            .map(|_| ViewState::new(lo, hi))
+            .collect();
+    }
+
+    /// The colour scale of panel `index`.
+    fn scale(&self, index: usize) -> Scale {
+        scale_of(&self.doc, index, self.dataset.source.as_ref()).unwrap_or_default()
+    }
+
+    /// The colour map of panel `index`.
+    fn colormap(&self, index: usize) -> Colormap {
+        self.doc
+            .panels
+            .get(index)
+            .map_or(Colormap::Viridis, |p| p.settings.colormap.into())
     }
 
     /// Ask for field `name` of the store; [`Studio::receive`] shows it once open.
@@ -413,45 +453,8 @@ impl Studio {
     }
 
     fn sample(&self) -> impl Fn(f32) -> Color32 + use<> {
-        let map = self.layer.colormap;
+        let map = self.colormap(0);
         move |t| color(map.sample(t))
-    }
-
-    fn scene(&self, view: &ViewState) -> RenderScene {
-        let (lo, hi) = self.grid.bounds();
-        let moving = view.moving || view.spinning();
-        RenderScene {
-            views: vec![View {
-                id: view.id,
-                camera: view.camera(),
-                background: linear(self.view_bg),
-                layers: vec![VOLUME_LAYER, BOUNDS_LAYER],
-                volume_scale: if moving && self.motion_quality == 0 {
-                    0.5
-                } else {
-                    1.0
-                },
-            }],
-            layers: vec![
-                Layer {
-                    id: VOLUME_LAYER,
-                    visible: self.volume_visible,
-                    kind: LayerKind::Volume(VolumeLayer {
-                        time: self.time as u32,
-                        ..self.layer
-                    }),
-                },
-                Layer {
-                    id: BOUNDS_LAYER,
-                    visible: self.bounds_visible,
-                    kind: LayerKind::Box(BoxLayer {
-                        min: lo,
-                        max: hi,
-                        color: linear(Color32::from_rgb(0x5a, 0x61, 0x6a)),
-                    }),
-                },
-            ],
-        }
     }
 
     /// Upload the bricks that arrived; report the ones that failed once each.
@@ -504,19 +507,14 @@ impl Studio {
         // the bricks that failed for good are not wished for (until asked to read them again)
         let failed: std::collections::HashSet<BrickKey> =
             self.loader.failed().into_iter().map(|(k, _)| k).collect();
+        // the panels' wishes of this frame, coarse first, without what the atlas holds
         let mut keys: Vec<BrickKey> = Vec::new();
-        for i in 0..self.views.len() {
-            let view = &self.views[i];
-            if !view.rect.is_positive() {
-                continue;
-            }
-            let size = view.texture.map_or((1, 1), |(_, size)| size);
-            let scene = self.scene(view);
-            let id = view.id;
-            for (volume, key) in self.renderer.volume_requests(&self.gpu, &scene, id, size) {
-                if volume == self.volume && !keys.contains(&key) && !failed.contains(&key) {
-                    keys.push(key);
-                }
+        for key in std::mem::take(&mut self.wanted) {
+            if !keys.contains(&key)
+                && !failed.contains(&key)
+                && !self.renderer.is_resident(self.volume, key)
+            {
+                keys.push(key);
             }
         }
         keys.sort_by_key(|k| std::cmp::Reverse(k.level));
@@ -630,19 +628,24 @@ impl Studio {
     fn run(&mut self, ctx: &egui::Context, id: &str) {
         let now = ctx.input(|i| i.time);
         match id {
-            "view.reset" => self.views.iter_mut().for_each(ViewState::reset),
+            "view.reset" => {
+                self.views.iter_mut().for_each(ViewState::reset);
+                self.doc.shared.view2d = None;
+            }
             "play.toggle" => self.toggle_play(now),
             "time.first" => self.show_time(0, now),
             "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
             "data.retry" => self.loader.retry_failed(),
-            "mode.composite" => self.layer.mode = VolumeMode::Composite,
-            "mode.mip" => self.layer.mode = VolumeMode::Mip,
+            "mode.composite" => self.presenter.look.volume.mode = VolumeMode::Composite,
+            "mode.mip" => self.presenter.look.volume.mode = VolumeMode::Mip,
             "panel.left" => self.show_left = !self.show_left,
             "panel.right" => self.show_right = !self.show_right,
             _ => {
                 if let Some(name) = id.strip_prefix("colormap.") {
                     if let Some(map) = Colormap::ALL.into_iter().find(|m| m.label() == name) {
-                        self.layer.colormap = map;
+                        for panel in &mut self.doc.panels {
+                            panel.settings.colormap = map.into();
+                        }
                     }
                 } else if let Some(name) = id.strip_prefix("theme.") {
                     if let Some(kind) = ThemeKind::ALL
@@ -810,6 +813,12 @@ impl Studio {
     }
 
     fn timeline(&mut self, ui: &mut Ui) {
+        if self.presenter.slice_bar(&self.doc).is_some() {
+            let (lo, hi) = self.grid.bounds();
+            let bounds = [0, 1, 2].map(|a| [f64::from(lo[a]), f64::from(hi[a])]);
+            slice_bar::show(ui, &mut self.doc.shared.slice, bounds);
+            ui.add_space(6.0);
+        }
         let mut resident = Vec::new();
         let mut coarse = Vec::new();
         for (time, finest) in self.renderer.resident_times(self.volume) {
@@ -856,7 +865,7 @@ impl Studio {
                     .icon(icons::DATABASE)
                     .mono_tag(&self.dataset.contract)
                     .show(ui);
-                let mid = color(self.layer.colormap.sample(0.6));
+                let mid = color(self.colormap(0).sample(0.6));
                 let fields = self.dataset.fields.clone();
                 for f in &fields {
                     let shown = f.name == self.dataset.field;
@@ -939,32 +948,36 @@ impl Studio {
             ui.label(RichText::new("volume").color(p.muted).size(t.text.title));
         });
         ui.add_space(6.0);
-        let mut mode = match self.layer.mode {
+        let mut mode = match self.presenter.look.volume.mode {
             VolumeMode::Composite => 0,
             VolumeMode::Mip => 1,
         };
         if segmented(ui, &mut mode, &["Volume", "MIP"], None).changed() {
-            self.layer.mode = [VolumeMode::Composite, VolumeMode::Mip][mode];
+            self.presenter.look.volume.mode = [VolumeMode::Composite, VolumeMode::Mip][mode];
         }
         ui.add_space(8.0);
         section(ui, "Colour");
+        let mut colormap = self.colormap(0);
         field(ui, "Map", |ui| {
             egui::ComboBox::from_id_salt("colormap")
-                .selected_text(self.layer.colormap.label())
+                .selected_text(colormap.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for map in Colormap::ALL {
-                        ui.selectable_value(&mut self.layer.colormap, map, map.label());
+                        ui.selectable_value(&mut colormap, map, map.label());
                     }
                 })
                 .response
                 .widget_info(|| {
                     let mut info =
                         egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Colour map");
-                    info.current_text_value = Some(self.layer.colormap.label().to_owned());
+                    info.current_text_value = Some(colormap.label().to_owned());
                     info
                 });
         });
+        for panel in &mut self.doc.panels {
+            panel.settings.colormap = colormap.into();
+        }
         let sample = self.sample();
         field(ui, "", |ui| {
             voxstrata_ui::widgets::colormap_bar(ui, 10.0, &sample)
@@ -975,7 +988,8 @@ impl Studio {
         field(ui, "Range", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = ((ui.available_width() - 40.0) / 2.0).max(40.0);
-            let mut ends = self.layer.scale.ends();
+            let old = self.scale(0).ends();
+            let mut ends = old;
             for (k, end) in ends.iter_mut().enumerate() {
                 ui.add_sized(
                     [w, t.sizes.control],
@@ -991,10 +1005,15 @@ impl Studio {
                     )
                 });
             }
-            self.layer.scale = Scale::Linear {
-                lo: ends[0],
-                hi: ends[1],
-            };
+            if ends != old {
+                // a value entered fixes the range
+                for panel in &mut self.doc.panels {
+                    panel.settings.range = voxstrata_doc::RangeMode::Fixed {
+                        lo: f64::from(ends[0]),
+                        hi: f64::from(ends[1]),
+                    };
+                }
+            }
             if icon_button(
                 ui,
                 icons::ARROW_COUNTER_CLOCKWISE,
@@ -1003,10 +1022,9 @@ impl Studio {
             )
             .clicked()
             {
-                self.layer.scale = Scale::Linear {
-                    lo: source_range[0],
-                    hi: source_range[1],
-                };
+                for panel in &mut self.doc.panels {
+                    panel.settings.range = voxstrata_doc::RangeMode::AllTimes;
+                }
             }
         });
         if !units.is_empty() {
@@ -1017,27 +1035,41 @@ impl Studio {
         ui.add_space(8.0);
         section(ui, "Opacity");
         field(ui, "From", |ui| {
-            ValueSlider::new("Opacity from", &mut self.layer.opacity[0], 0.0..=0.99)
-                .decimals(2)
-                .show(ui)
+            ValueSlider::new(
+                "Opacity from",
+                &mut self.presenter.look.volume.opacity[0],
+                0.0..=0.99,
+            )
+            .decimals(2)
+            .show(ui)
         });
-        self.layer.opacity[1] = self.layer.opacity[1].max(self.layer.opacity[0] + 0.01);
+        self.presenter.look.volume.opacity[1] =
+            self.presenter.look.volume.opacity[1].max(self.presenter.look.volume.opacity[0] + 0.01);
         field(ui, "Full at", |ui| {
-            ValueSlider::new("Opacity full at", &mut self.layer.opacity[1], 0.01..=1.0)
-                .decimals(2)
-                .show(ui)
+            ValueSlider::new(
+                "Opacity full at",
+                &mut self.presenter.look.volume.opacity[1],
+                0.01..=1.0,
+            )
+            .decimals(2)
+            .show(ui)
         });
-        self.layer.opacity[0] = self.layer.opacity[0].min(self.layer.opacity[1] - 0.01);
+        self.presenter.look.volume.opacity[0] =
+            self.presenter.look.volume.opacity[0].min(self.presenter.look.volume.opacity[1] - 0.01);
         field(ui, "Density", |ui| {
-            ValueSlider::new("Density", &mut self.layer.density, 0.001..=1.0)
-                .logarithmic(true)
-                .decimals(3)
-                .show(ui)
+            ValueSlider::new(
+                "Density",
+                &mut self.presenter.look.volume.density,
+                0.001..=1.0,
+            )
+            .logarithmic(true)
+            .decimals(3)
+            .show(ui)
         });
         ui.add_space(8.0);
         section(ui, "Quality");
         field(ui, "Step", |ui| {
-            ValueSlider::new("Step", &mut self.layer.step, 0.25..=2.0)
+            ValueSlider::new("Step", &mut self.presenter.look.volume.step, 0.25..=2.0)
                 .unit("vx")
                 .decimals(2)
                 .show(ui)
@@ -1061,20 +1093,71 @@ impl Studio {
     fn view_ui(&mut self, ui: &mut Ui, index: usize) {
         let t = theme(ui.ctx());
         let p = t.palette;
-        let (rect, response) = allocate(ui);
+        let Some(panel) = self.doc.panels.get(index) else {
+            return;
+        };
+        let variable = panel.variable.clone();
+        let three_d = panel.settings.view == PanelView::ThreeD && self.grid.dims[2] > 1;
+        let (rect, response) = panel2d::allocate(ui, &format!("Panel {}: {variable}", index + 1));
         let size = pixels(ui, rect);
+        let port = ViewPort {
+            panel: index,
+            size: [size.0, size.1],
+            scale: ui.pixels_per_point(),
+        };
         {
             let view = &mut self.views[index];
             if view.needs_fit() && rect.is_positive() {
                 view.fit(rect.aspect_ratio());
             }
             view.rect = rect;
-            view.interact(ui, &response);
         }
-        let scene = self.scene(&self.views[index]);
-        let rendered = self
-            .renderer
-            .render_view(&self.gpu, &scene, self.views[index].id, size);
+        let mut points_per_um = None;
+        if three_d {
+            let view = &mut self.views[index];
+            view.interact(ui, &response);
+            points_per_um = Some(view.points_per_unit(rect.height()));
+        } else if let Some(fitted) = self.presenter.view2d(&self.doc, &port) {
+            panel2d::interact(ui, &response, &mut self.doc.shared, fitted);
+            let framing = self.presenter.view2d(&self.doc, &port).unwrap_or(fitted);
+            points_per_um = Some((1.0 / framing.um_per_point) as f32);
+        }
+        // the document's time and the panel's picture
+        self.doc.shared.time = self.times.get(self.time).copied();
+        self.presenter.look.background = linear(self.view_bg);
+        self.presenter.look.bounds = self
+            .bounds_visible
+            .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
+        let (mut scene, requests, notes) = self.presenter.frame(&self.doc, &[port]);
+        let id = Presenter::view_id(index);
+        if three_d {
+            // the orbit's camera: the view keeps its inertia
+            let view = &self.views[index];
+            for v in &mut scene.views {
+                v.camera = view.camera();
+                v.volume_scale = if (view.moving || view.spinning()) && self.motion_quality == 0 {
+                    0.5
+                } else {
+                    1.0
+                };
+            }
+        }
+        for layer in &mut scene.layers {
+            if matches!(layer.kind, LayerKind::Volume(_)) {
+                layer.visible = self.volume_visible;
+            }
+        }
+        self.wanted.extend(requests.into_iter().map(|r| r.key));
+        if three_d {
+            for (volume, key) in self.renderer.volume_requests(&self.gpu, &scene, id, size) {
+                if volume == self.volume {
+                    self.wanted.push(key);
+                }
+            }
+        }
+        self.notes.retain(|n| n.panel != index);
+        self.notes.extend(notes);
+        let rendered = self.renderer.render_view(&self.gpu, &scene, id, size);
         let view = &mut self.views[index];
         // the target's texture changes only with its size
         let texture = match view.texture {
@@ -1102,37 +1185,76 @@ impl Studio {
             .uv(full_uv())
             .corner_radius(t.radii.control)
             .paint_at(ui, rect);
+        let focused = response.has_focus();
         ui.painter().rect_stroke(
             rect,
             t.radii.control,
-            Stroke::new(1.0, p.line),
+            Stroke::new(1.0, if focused { p.accent } else { p.line }),
             egui::StrokeKind::Inside,
         );
-        let kind = view.kind;
-        let id = ui.scope_id().with(("view", index));
-        let mode = match self.layer.mode {
-            VolumeMode::Composite => "volume",
-            VolumeMode::Mip => "MIP",
-        };
-        overlay(ui, rect, Corner::TopLeft, id.with("tl"), |ui| {
-            ui.label(text(self.dataset.field.as_str(), weight::SEMIBOLD));
-            ui.label(RichText::new(format!("{mode} \u{00b7} {}", kind.label())).weak());
-        });
-        overlay(ui, rect, Corner::TopRight, id.with("tr"), |ui| {
-            if icon_button(
-                ui,
-                icons::ARROW_COUNTER_CLOCKWISE,
-                "Reset camera",
-                Some("double-click"),
-            )
-            .clicked()
-            {
-                self.views[index].reset();
+        let oid = ui.scope_id().with(("view", index));
+        let what = if three_d {
+            let mode = match self.presenter.look.volume.mode {
+                VolumeMode::Composite => "volume",
+                VolumeMode::Mip => "MIP",
+            };
+            format!("{mode} \u{00b7} 3D")
+        } else {
+            match self.presenter.slice_bar(&self.doc) {
+                Some(bar) => format!(
+                    "{} = {} \u{00b5}m",
+                    ["x", "y", "z"][bar.axis.index()],
+                    format_value(bar.position as f32)
+                ),
+                None => "2D".to_owned(),
             }
+        };
+        let notes: Vec<String> = self
+            .notes
+            .iter()
+            .filter(|n| n.panel == index)
+            .map(|n| n.text.clone())
+            .collect();
+        overlay(ui, rect, Corner::TopLeft, oid.with("tl"), |ui| {
+            ui.label(text(variable.as_str(), weight::SEMIBOLD));
+            ui.label(RichText::new(what).weak());
+            for note in &notes {
+                ui.label(RichText::new(note).color(p.warning).size(t.text.small));
+            }
+        });
+        let store_3d = self.grid.dims[2] > 1;
+        overlay(ui, rect, Corner::TopRight, oid.with("tr"), |ui| {
+            ui.horizontal(|ui| {
+                if store_3d {
+                    let mut kind = usize::from(three_d);
+                    if segmented(ui, &mut kind, &["2D", "3D"], Some(84.0)).changed() {
+                        self.doc.panels[index].settings.view =
+                            [PanelView::TwoD, PanelView::ThreeD][kind];
+                    }
+                }
+                if icon_button(
+                    ui,
+                    icons::ARROW_COUNTER_CLOCKWISE,
+                    if three_d {
+                        "Reset camera"
+                    } else {
+                        "Fit the slice"
+                    },
+                    Some(if three_d { "double-click" } else { "Home" }),
+                )
+                .clicked()
+                {
+                    if three_d {
+                        self.views[index].reset();
+                    } else {
+                        self.doc.shared.view2d = None;
+                    }
+                }
+            });
         });
         if let Some(&now) = self.times.get(self.time) {
             let unit = self.dataset.source.time_unit();
-            overlay(ui, rect, Corner::BottomLeft, id.with("bl"), |ui| {
+            overlay(ui, rect, Corner::BottomLeft, oid.with("bl"), |ui| {
                 ui.label(RichText::new("t").weak());
                 ui.label(RichText::new(format_value(now as f32)).monospace().strong());
                 if !unit.is_empty() {
@@ -1140,13 +1262,14 @@ impl Studio {
                 }
             });
         }
-        if kind == ViewKind::Orbit && rect.width() > 360.0 {
+        if rect.width() > 360.0 {
             let sample = self.sample();
             let label = self.label();
-            overlay(ui, rect, Corner::BottomRight, id.with("br"), |ui| {
+            let range = self.scale(index).ends();
+            overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
                 Colorbar {
                     sample: &sample,
-                    range: self.layer.scale.ends(),
+                    range,
                     label: &label,
                     width: 150.0,
                 }
@@ -1154,8 +1277,11 @@ impl Studio {
             });
         }
         // a scale bar of about a sixth of the view's width
-        let ppu = self.views[index].points_per_unit(rect.height());
-        if ppu.is_finite() && ppu > 0.0 && rect.width() > 200.0 {
+        if let Some(ppu) = points_per_um
+            && ppu.is_finite()
+            && ppu > 0.0
+            && rect.width() > 200.0
+        {
             let length = nice_length(rect.width() / 6.0 / ppu);
             let bar = length * ppu;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
@@ -1260,7 +1386,13 @@ impl Behavior<Pane> for Panes<'_> {
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
         match *pane {
-            Pane::View(i) => self.s.views[i].kind.label().into(),
+            Pane::View(i) => self
+                .s
+                .doc
+                .panels
+                .get(i)
+                .map_or_else(String::new, |p| p.variable.clone())
+                .into(),
             Pane::Performance => "Performance".into(),
         }
     }

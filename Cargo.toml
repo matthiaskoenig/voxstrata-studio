@@ -14,6 +14,7 @@ repository = "https://github.com/matthiaskoenig/voxstrata-studio"
 voxstrata-render = { path = "crates/voxstrata-render" }
 voxstrata-kernels = { path = "crates/voxstrata-kernels" }
 voxstrata-pipeline = { path = "crates/voxstrata-pipeline" }
+voxstrata-doc = { path = "crates/voxstrata-doc" }
 voxstrata-data = { path = "crates/voxstrata-data" }
 voxstrata-io = { path = "crates/voxstrata-io" }
 voxstrata-ui = { path = "crates/voxstrata-ui" }

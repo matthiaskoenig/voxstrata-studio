@@ -60,6 +60,28 @@ impl Camera {
         }
     }
 
+    /// An orthographic camera looking across `axis` at `centre`, `height` world units tall:
+    /// across z, x to the right and y downwards; across x (y to the right) or y (x to the
+    /// right), z upwards.
+    pub fn slice(axis: crate::Axis, centre: Vec3, height: f32) -> Camera {
+        let (forward, up) = match axis {
+            crate::Axis::X => (-Vec3::X, Vec3::Z),
+            crate::Axis::Y => (Vec3::Y, Vec3::Z),
+            crate::Axis::Z => (Vec3::Z, -Vec3::Y),
+        };
+        let distance = height.abs().max(1e-6) * 4.0;
+        Camera {
+            eye: centre - forward * distance,
+            target: centre,
+            up,
+            projection: Projection::Orthographic {
+                height,
+                near: distance * 0.01,
+                far: distance * 100.0,
+            },
+        }
+    }
+
     /// The projection times the view matrix for a view of `aspect` = width / height, with depth in
     /// wgpu's 0..1.
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
