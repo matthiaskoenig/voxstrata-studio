@@ -532,7 +532,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var cleared = t_start;
     let jitter = hash(in.position.xy);
     var t = t_start;
-    // brick by brick: the level is chosen where the ray enters a brick and kept inside it
+    // brick by brick: the level is chosen where the ray enters a brick, and again where a run
+    // of places in the field ends inside one (the march leaves the brick there and comes back
+    // here mid-brick)
     for (var b = 0u; b < 1024u; b = b + 1u) {
         // where a run of places in the field ends, and where the ray does, it is covered as the
         // run's brink is, and no less than by a run before: a rim grazed in front of a wall
