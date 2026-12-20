@@ -27,6 +27,7 @@ use super::{
     NOT_WRITTEN, PanelNote, Presenter, ViewPort, iso_values, legend_colour, nearest_time,
     no_iso_note, time_said, uniform_note,
 };
+use crate::flow::{OUTLINE_HALO_PX, OUTLINE_PX};
 use crate::format::format_quantity;
 use crate::{Axis, Document, Iso, Mode3d, RangeMode, Side, ViewKind};
 
@@ -53,10 +54,6 @@ const ISO_KEPT: usize = 6;
 /// The first id of the meshes of the iso-surfaces of meshes, apart from those a host numbers
 /// itself (the iso-surfaces of voxels).
 pub const FIRST_MESH_ISO: MeshId = 1 << 40;
-
-/// The width in px of the outlines of the tags, and of the halo beneath them.
-const OUTLINE_PX: f32 = 2.0;
-const OUTLINE_HALO_PX: f32 = 4.0;
 
 /// What a mesh panel draws its values on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

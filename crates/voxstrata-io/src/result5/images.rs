@@ -159,7 +159,8 @@ pub(crate) struct Named {
     pub kind: ImageKind,
 }
 
-/// The images of a store in order: its fields, then its properties, then its tags.
+/// The images of a store in order: its fields, then its properties, then its tags and its
+/// domain.
 pub(crate) fn named(meta: &VoxelResultMeta) -> Vec<Named> {
     let fields = meta.fields.iter().map(|n| Named {
         name: n.clone(),
@@ -176,7 +177,12 @@ pub(crate) fn named(meta: &VoxelResultMeta) -> Vec<Named> {
         group: "tags".to_owned(),
         kind: ImageKind::Tags,
     });
-    fields.chain(properties).chain(tags).collect()
+    let domain = meta.domain.then(|| Named {
+        name: "domain".to_owned(),
+        group: "domain".to_owned(),
+        kind: ImageKind::Domain,
+    });
+    fields.chain(properties).chain(tags).chain(domain).collect()
 }
 
 /// The description of image `named` from its group's metadata (`None`: none was found): its

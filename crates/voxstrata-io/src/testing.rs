@@ -7,7 +7,7 @@ mod result4;
 use std::path::Path;
 use std::sync::Arc;
 
-use contracts::{Derivation, GridMeta, ImageKind, RESULT_VOXEL_CONTRACT, VoxelResultMeta};
+use contracts::{Derivation, GridMeta, ImageKind, RESULT_VOXEL_CONTRACT, TagKind, VoxelResultMeta};
 use serde_json::{Value, json};
 use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
@@ -18,6 +18,9 @@ pub use result4::Result4Builder;
 type FieldFn = Box<dyn Fn(u32, u32, u32, u32) -> f32>;
 /// The value of a property at (z, y, x).
 type PropertyFn = Box<dyn Fn(u32, u32, u32) -> f32>;
+
+/// The bits of a voxel (z, y, x): its tags, or 1 in the domain.
+type BitsFn = Box<dyn Fn(u32, u32, u32) -> u8>;
 
 /// The vessel pieces of a store.
 #[derive(Clone, Debug, Default)]
@@ -64,6 +67,9 @@ pub struct Result5Builder {
     written: Option<u32>,
     provenance: Option<Value>,
     level0_every: usize,
+    tags: Vec<(String, TagKind)>,
+    tag_bits: Option<BitsFn>,
+    domain: Option<BitsFn>,
 }
 
 /// The voxels of each level: halving (rounding up) until a level fits one chunk.
@@ -146,6 +152,9 @@ impl Result5Builder {
             written: None,
             provenance: None,
             level0_every: 1,
+            tags: Vec::new(),
+            tag_bits: None,
+            domain: None,
         }
     }
 
@@ -176,6 +185,25 @@ impl Result5Builder {
     ) -> Self {
         self.properties
             .push((name.to_owned(), units.to_owned(), Box::new(f)));
+        self
+    }
+
+    /// The tags `tags` (at most 8, a bit each, and the kind of each) of the voxels, bit `k` of
+    /// `bits(z, y, x)` the tag `tags[k]`: the image `tags`.
+    pub fn tags(
+        mut self,
+        tags: &[(&str, TagKind)],
+        bits: impl Fn(u32, u32, u32) -> u8 + 'static,
+    ) -> Self {
+        self.tags = tags.iter().map(|(n, k)| ((*n).to_owned(), *k)).collect();
+        self.tag_bits = Some(Box::new(bits));
+        self
+    }
+
+    /// The domain of the field: the voxels (z, y, x) where `inside` is true, the image
+    /// `domain`.
+    pub fn domain(mut self, inside: impl Fn(u32, u32, u32) -> bool + 'static) -> Self {
+        self.domain = Some(Box::new(move |z, y, x| u8::from(inside(z, y, x))));
         self
     }
 
@@ -223,9 +251,9 @@ impl Result5Builder {
             times: self.times.clone(),
             fields: self.fields.iter().map(|f| f.0.clone()).collect(),
             properties: self.properties.iter().map(|p| p.0.clone()).collect(),
-            tags: Vec::new(),
-            tag_kinds: Vec::new(),
-            domain: false,
+            tags: self.tags.iter().map(|t| t.0.clone()).collect(),
+            tag_kinds: self.tags.iter().map(|t| t.1).collect(),
+            domain: self.domain.is_some(),
             mri_level: None,
             written: Some(written),
             provenance: None,
@@ -283,6 +311,25 @@ impl Result5Builder {
                 None,
             );
             self.levels(&storage, dir, &format!("properties/{name}"), &[out], false);
+        }
+        for (node, kind, bits) in [
+            ("tags", ImageKind::Tags, &self.tag_bits),
+            ("domain", ImageKind::Domain, &self.domain),
+        ] {
+            let Some(bits) = bits else {
+                continue;
+            };
+            let mut out = Vec::new();
+            let [nx, ny, nz] = self.dims;
+            for z in 0..nz {
+                for y in 0..ny {
+                    for x in 0..nx {
+                        out.push(bits(z, y, x));
+                    }
+                }
+            }
+            self.image(&storage, dir, node, node, "", kind, None);
+            self.bits_levels(&storage, dir, node, &out);
         }
         if let Some(v) = &self.vessels {
             self.write_vessels(&storage, dir, v, written);
@@ -421,6 +468,64 @@ impl Result5Builder {
                     .store_array_subset(&ArraySubset::new_with_ranges(&ranges), v.as_slice())
                     .expect("the level's values");
             }
+        }
+    }
+
+    /// The levels of a fixed image of bits (uint8): a coarse voxel the OR of its block.
+    fn bits_levels(&self, storage: &Arc<FilesystemStore>, dir: &Path, node: &str, level0: &[u8]) {
+        let c = u64::from(self.chunk);
+        let d0 = self.dims;
+        for (k, d) in level_dims(self.dims, self.chunk).iter().enumerate() {
+            let b = 1u32 << k;
+            let mut values = Vec::with_capacity((d[0] * d[1] * d[2]) as usize);
+            for z in 0..d[2] {
+                for y in 0..d[1] {
+                    for x in 0..d[0] {
+                        let mut v = 0u8;
+                        for zz in z * b..((z + 1) * b).min(d0[2]) {
+                            for yy in y * b..((y + 1) * b).min(d0[1]) {
+                                for xx in x * b..((x + 1) * b).min(d0[0]) {
+                                    v |= level0[(xx + d0[0] * (yy + d0[1] * zz)) as usize];
+                                }
+                            }
+                        }
+                        values.push(v);
+                    }
+                }
+            }
+            let space = [d[2], d[1], d[0]].map(u64::from);
+            let shard = space.map(|n| (n.div_ceil(c) * c).min(2 * c));
+            let or = values.iter().fold(0u8, |a, v| a | v);
+            let meta = json!({
+                "zarr_format": 3,
+                "node_type": "array",
+                "shape": space,
+                "data_type": "uint8",
+                "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": shard}},
+                "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                "fill_value": 0,
+                "codecs": [{"name": "sharding_indexed", "configuration": {
+                    "chunk_shape": [c, c, c],
+                    "codecs": [
+                        {"name": "bytes"},
+                        {"name": "zstd", "configuration": {"level": 3, "checksum": false}}
+                    ],
+                    "index_codecs": [
+                        {"name": "bytes", "configuration": {"endian": "little"}},
+                        {"name": "crc32c"}
+                    ],
+                    "index_location": "end"
+                }}],
+                "dimension_names": ["z", "y", "x"],
+                "attributes": {"range": [0, or]}
+            });
+            let path = format!("{node}/{k}");
+            write_json(dir, &path, &meta);
+            let array = Array::open(storage.clone(), &format!("/{path}")).expect("the level");
+            let ranges: Vec<_> = space.iter().map(|&n| 0..n).collect();
+            array
+                .store_array_subset(&ArraySubset::new_with_ranges(&ranges), values.as_slice())
+                .expect("the level's values");
         }
     }
 

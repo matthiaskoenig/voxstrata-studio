@@ -233,7 +233,7 @@ impl Presenter {
                     cut: settings.mode == Mode3d::Cutaway && clip.is_some(),
                     time,
                 };
-                let (flow, said) = self.flow.panel(view.panel, settings, &plane);
+                let (flow, said) = self.flow.panel(view.panel, settings, &plane, &self.look);
                 notes.extend(said.into_iter().map(say));
                 layers.extend(flow.into_iter().map(|(offset, kind)| Layer {
                     id: first_layer + offset,
@@ -403,7 +403,7 @@ impl Presenter {
                         cut: false,
                         time,
                     };
-                    let (flow, said) = self.flow.panel(view.panel, settings, &plane);
+                    let (flow, said) = self.flow.panel(view.panel, settings, &plane, &self.look);
                     notes.extend(said.into_iter().map(say));
                     layers.extend(flow.into_iter().map(|(offset, kind)| Layer {
                         id: first_layer + offset,

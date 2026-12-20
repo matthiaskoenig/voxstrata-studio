@@ -30,7 +30,7 @@ pub use mesh::{
 use crate::flow::Flow;
 pub use crate::flow::{
     ARROWS_IN_2D, FlowData, FlowImages, FlowLegend, FlowWant, NO_PRESSURE, NO_VELOCITY, PlaneKey,
-    SPEED_FROM, STILL, SpeedLegend, VectorField, read_flow,
+    SPEED_FROM, STILL, SpeedLegend, TagImages, VectorField, read_flow,
 };
 
 /// The open sources of a document by variable name.

@@ -280,3 +280,58 @@ fn flow_lines_follow_the_velocity_and_stop_where_it_has_no_value() {
     assert_eq!(seeds.len(), 256);
     assert_eq!(seeds[0], Vec3::new(2.5, 1.25, 7.0));
 }
+
+#[test]
+fn a_boundary_tag_is_outlined_where_the_field_ends_from_its_own_side() {
+    use voxstrata_data::TagKind;
+    use voxstrata_pipeline::contours::tag_outlines;
+    // 4 x 3 voxels of 1 um: the domain the left two columns (x < 2); a vein's wall (bit 0,
+    // outside) on the third column, the outer cut (bit 1, inside) on the first, a bead (bit 2,
+    // a region) on the fourth
+    let domain = slice(4, 3, |x, _| if x < 2.0 { 1.0 } else { 0.0 });
+    let tags = slice(4, 3, |x, _| match x as u32 {
+        0 => 2.0,
+        2 => 1.0,
+        3 => 4.0,
+        _ => 0.0,
+    });
+    let kinds = [
+        TagKind::BoundaryOutside,
+        TagKind::BoundaryInside,
+        TagKind::Region,
+    ];
+    let lines = tag_outlines(&tags, &domain, &kinds, 0b111);
+    let length = |segments: &[[[f32; 3]; 2]]| -> f32 {
+        segments
+            .iter()
+            .map(|[a, b]| ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt())
+            .sum()
+    };
+    // the wall: along x = 2 (the border of the second and third columns), between the voxels'
+    // centres and round the corners of the domain (marching squares cut them)
+    let within = |segments: &[[[f32; 3]; 2]], lo: f32, hi: f32| {
+        segments
+            .iter()
+            .flatten()
+            .all(|p| p[0] >= lo - 1e-6 && p[0] <= hi + 1e-6)
+    };
+    assert!(within(&lines[0], 1.75, 2.0), "{:?}", lines[0]);
+    let wall = length(&lines[0]);
+    assert!(wall > 2.5 && wall < 3.0, "{wall}");
+    // the cut: along the grid's sides where its voxels (the first column) are, x = 0 and the
+    // first column's ends, up to the next voxel's centre
+    assert!(within(&lines[1], 0.0, 1.0), "{:?}", lines[1]);
+    let side: f32 = lines[1]
+        .iter()
+        .filter(|[a, b]| a[0] == 0.0 && b[0] == 0.0)
+        .map(|[a, b]| (b[1] - a[1]).abs())
+        .sum();
+    assert!((side - 2.0).abs() < 1e-5, "{side}");
+    let cut = length(&lines[1]);
+    // a region tag: no outline
+    assert!(lines[2].is_empty());
+    // a tag not shown: none, and the border is no other tag's
+    let lines = tag_outlines(&tags, &domain, &kinds, 0b010);
+    assert!(lines[0].is_empty());
+    assert!((length(&lines[1]) - cut).abs() < 1e-5);
+}

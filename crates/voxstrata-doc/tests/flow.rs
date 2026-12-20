@@ -102,6 +102,7 @@ fn answer(p: &mut Presenter, speed: f32) {
                 z: plane(|_, _| 0.0),
             })),
             FlowWant::Lines { .. } => FlowData::Lines(Arc::from(Vec::new())),
+            FlowWant::Tags(_) => unreachable!("no tags"),
         };
         p.set_flow_data(&want, data);
     }
@@ -113,6 +114,7 @@ fn a_store_without_velocities_turns_flow_off_with_a_note() {
         pressure: Some(image([0.0, 1000.0], "Pa")),
         velocity: None,
         fluxes: Vec::new(),
+        tags: None,
     });
     let caps = p.caps(&doc, 0);
     assert!(!caps.flow && caps.pressure);
@@ -175,6 +177,7 @@ fn a_phase_image_keeps_its_flux_overlay_and_reports_zero_velocity() {
             "lenvatinib",
             vectors([-2.0, 4.0], "mM*um/s"),
         )],
+        tags: None,
     });
     let zero = "The fluid velocity is zero throughout the grid: no flow is drawn.";
     assert_eq!(p.caps(&doc, 0).reason(Setting::Flow), Some(zero));
@@ -275,6 +278,7 @@ fn the_flow_reads_the_finest_level_its_images_hold() {
             z: coarse(),
         })),
         fluxes: Vec::new(),
+        tags: None,
     });
     let s = &mut doc.panels[0].settings;
     s.pressure_lines = true;
@@ -284,7 +288,7 @@ fn the_flow_reads_the_finest_level_its_images_hold() {
     assert!(!wants.is_empty());
     for want in &wants {
         let level = match want {
-            FlowWant::Pressure(k) | FlowWant::Vectors(k) => k.level,
+            FlowWant::Pressure(k) | FlowWant::Vectors(k) | FlowWant::Tags(k) => k.level,
             FlowWant::Lines { plane, .. } => plane.level,
         };
         assert_eq!(level, 1, "{want:?}");

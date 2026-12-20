@@ -1,20 +1,23 @@
 //! A panel's flow: the Lines bar's pressure lines, flow arrows and flow lines, and the Vectors
-//! overlay drawn in their place (voxstrata-viewer's voxel flow). The presenter reads nothing: it
-//! asks the host for the planes and lines it lacks ([`FlowWant`]), keeps what comes back
-//! ([`FlowData`]), and makes the lines and arrows of each from it.
+//! overlay drawn in their place (voxstrata-viewer's voxel flow); with them the outlines of the
+//! boundary tags on the slice. The presenter reads nothing: it asks the host for the planes and
+//! lines it lacks ([`FlowWant`]), keeps what comes back ([`FlowData`]), and makes the lines and
+//! arrows of each from it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use voxstrata_data::TagKind;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::arrows::{self, ARROW_MIN_PX, ARROW_SPACING_UM, VectorSource};
-use voxstrata_pipeline::contours::{lines_on_slice, pressure_levels};
+use voxstrata_pipeline::contours::{lines_on_slice, pressure_levels, tag_outlines};
 use voxstrata_pipeline::slice::{SliceValues, SliceValues3, flow_level};
 use voxstrata_render::{
     Arrow, Axis, Colormap, GlyphLayer, LayerKind, LineColour, LinesLayer, Scale, Segment,
 };
 
 use crate::format::{display_units, format_quantity};
+use crate::present::{Look, TAG_COLOURS};
 use crate::{PanelSettings, VectorOverlay};
 
 /// What a store without velocities says where its flow is asked for.
@@ -42,6 +45,28 @@ pub const SPEED_FROM: f32 = 0.4;
 
 /// The planes and lines kept (the last few planes a slice was moved through).
 const KEPT: usize = 24;
+
+/// A tag's outline: its colour over a halo of the background (CSS px), a mesh's and a voxel
+/// store's alike.
+pub(crate) const OUTLINE_PX: f32 = 2.0;
+pub(crate) const OUTLINE_HALO_PX: f32 = 4.0;
+
+/// The outlines of the tags on a plane, by bit.
+type Outlines = Arc<[Arc<[Segment]>]>;
+
+/// The layer of tag `k`'s outline on a voxel slice, from a panel's first.
+const TAG_OUTLINES: u64 = 32;
+
+/// The tags of a store's voxels, and where its field ends: what their outlines are drawn from.
+#[derive(Clone)]
+pub struct TagImages {
+    /// The image `tags`: bit `k` of a voxel the tag `kinds[k]`.
+    pub tags: Arc<dyn BrickSource>,
+    /// The image `domain`: 1 where the field has a value.
+    pub domain: Arc<dyn BrickSource>,
+    /// The tags, by bit: their names and kinds.
+    pub kinds: Vec<(String, TagKind)>,
+}
 
 /// A vector field of a store: the velocity, or a substance's flux.
 #[derive(Clone)]
@@ -92,17 +117,39 @@ pub struct FlowImages {
     pub velocity: Option<VectorField>,
     /// The substances' fluxes.
     pub fluxes: Vec<VectorField>,
+    /// The tags and the domain, where the store has boundary tags.
+    pub tags: Option<TagImages>,
 }
 
 impl FlowImages {
-    /// Whether the image `name` is a flow image (to open for [`FlowImages::of`]).
+    /// Whether the image `name` is one drawn over a slice (to open for [`FlowImages::of`]).
     pub fn is_flow(name: &str) -> bool {
-        name == "pressure" || name.starts_with("velocity_") || name.starts_with("flux.")
+        matches!(name, "pressure" | "tags" | "domain")
+            || name.starts_with("velocity_")
+            || name.starts_with("flux.")
     }
 
     /// The flow images among `names`, opened by `open`: `pressure`, `velocity_x/y/z` and the
-    /// fluxes `flux.<id>.x/y/z`, each vector of three components in the same units.
-    pub fn of(names: &[String], open: impl Fn(&str) -> Option<Arc<dyn BrickSource>>) -> FlowImages {
+    /// fluxes `flux.<id>.x/y/z`, each vector of three components in the same units; `tags` and
+    /// `domain` where one of the store's `tags` (by bit, with its kind) is a boundary's.
+    pub fn of(
+        names: &[String],
+        tags: &[(String, TagKind)],
+        open: impl Fn(&str) -> Option<Arc<dyn BrickSource>>,
+    ) -> FlowImages {
+        let has = |n: &str| names.iter().any(|m| m == n);
+        let boundary = tags
+            .iter()
+            .any(|(_, k)| matches!(k, TagKind::BoundaryOutside | TagKind::BoundaryInside));
+        let tags = (boundary && has("tags") && has("domain"))
+            .then(|| {
+                Some(TagImages {
+                    tags: open("tags")?,
+                    domain: open("domain")?,
+                    kinds: tags.to_vec(),
+                })
+            })
+            .flatten();
         let vector = |x: &str, y: &str, z: &str| {
             let [x, y, z] =
                 [x, y, z].map(|n| names.iter().any(|m| m == n).then(|| open(n)).flatten());
@@ -129,6 +176,7 @@ impl FlowImages {
                 .flatten(),
             velocity: vector("velocity_x", "velocity_y", "velocity_z").map(VectorField::velocity),
             fluxes,
+            tags,
         }
     }
 
@@ -193,6 +241,8 @@ pub enum FlowWant {
     Pressure(PlaneKey),
     /// A vector field's on a plane ([`VectorSource::read_slice`]).
     Vectors(PlaneKey),
+    /// The tags' and the domain's on a plane.
+    Tags(PlaneKey),
     /// A vector field's lines from the seeds of a plane
     /// ([`voxstrata_pipeline::arrows::lines_from_slice`]); `in_plane`: on the plane (2D).
     Lines {
@@ -212,6 +262,13 @@ pub enum FlowData {
     Vectors(Arc<SliceValues3>),
     /// Flow lines, each segment valued by its speed.
     Lines(Arc<[Segment]>),
+    /// The tags (their bits) and the domain on a plane.
+    Tags {
+        /// The tags.
+        tags: Arc<SliceValues>,
+        /// The domain.
+        domain: Arc<SliceValues>,
+    },
 }
 
 /// The legend of a panel's flow.
@@ -262,6 +319,8 @@ pub(crate) struct Flow {
     wants: Vec<FlowWant>,
     contours: HashMap<PlaneKey, Arc<[Segment]>>,
     arrows: HashMap<(PlaneKey, u64), Arc<[Arrow]>>,
+    /// The outlines of the boundary tags on a plane, by bit, for the bits shown.
+    outlines: HashMap<(PlaneKey, u32), Outlines>,
     pub legends: HashMap<usize, FlowLegend>,
 }
 
@@ -293,6 +352,9 @@ impl Flow {
         if self.arrows.len() > KEPT {
             self.arrows.clear();
         }
+        if self.outlines.len() > KEPT {
+            self.outlines.clear();
+        }
     }
 
     /// The data of `want`, asked for where there is none.
@@ -312,14 +374,16 @@ impl Flow {
     }
 
     /// The layers of panel `panel` with `settings` on `plane` (each with its offset from the
-    /// panel's first layer), the notes it says, its legend.
+    /// panel's first layer), the notes it says, its legend; the tags' outlines in `look`'s
+    /// colours.
     pub fn panel(
         &mut self,
         panel: usize,
         settings: &PanelSettings,
         plane: &Plane,
+        look: &Look,
     ) -> (Vec<(u64, LayerKind)>, Vec<String>) {
-        let mut layers = Vec::new();
+        let mut layers = self.tag_layers(settings, plane, look);
         let mut notes = Vec::new();
         let mut legend = FlowLegend::default();
         let key = |image: &str, source: &dyn BrickSource, level: u8| PlaneKey {
@@ -539,6 +603,83 @@ impl Flow {
     }
 }
 
+impl Flow {
+    /// The outlines of the boundary tags shown (those `settings` name, else all) on the slice of
+    /// `plane`, or on the cut face of the 3D cutaway: a layer each, from [`TAG_OUTLINES`] on.
+    fn tag_layers(
+        &mut self,
+        settings: &PanelSettings,
+        plane: &Plane,
+        look: &Look,
+    ) -> Vec<(u64, LayerKind)> {
+        let Some(images) = self.images.tags.clone() else {
+            return Vec::new();
+        };
+        if plane.three_d && !plane.cut {
+            return Vec::new();
+        }
+        let shown = (0..images.kinds.len().min(TAG_COLOURS))
+            .filter(|&k| {
+                let (name, kind) = &images.kinds[k];
+                matches!(kind, TagKind::BoundaryOutside | TagKind::BoundaryInside)
+                    && settings.tags.as_ref().is_none_or(|n| n.contains(name))
+            })
+            .fold(0u32, |m, k| m | 1 << k);
+        if shown == 0 {
+            return Vec::new();
+        }
+        let finest = images.tags.finest_level(0);
+        let level = flow_level(&images.tags.grid(), plane.axis, plane.ideal.max(finest));
+        let k = PlaneKey {
+            image: "tags".to_owned(),
+            time: 0,
+            level,
+            axis: plane.axis,
+            position: f64::from(plane.position).to_bits(),
+        };
+        let Some(FlowData::Tags { tags, domain }) = self.get(FlowWant::Tags(k.clone())) else {
+            return Vec::new();
+        };
+        let kinds: Vec<TagKind> = images.kinds.iter().map(|t| t.1).collect();
+        let outlines = self
+            .outlines
+            .entry((k, shown))
+            .or_insert_with(|| {
+                tag_outlines(&tags, &domain, &kinds, shown)
+                    .into_iter()
+                    .map(|segments| {
+                        segments
+                            .into_iter()
+                            .map(|[a, b]| Segment {
+                                a: a.into(),
+                                b: b.into(),
+                                value: 0.0,
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .clone();
+        outlines
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(k, segments)| {
+                (
+                    TAG_OUTLINES + k as u64,
+                    LayerKind::Lines(LinesLayer {
+                        segments: segments.clone(),
+                        colour: LineColour::Fixed(look.tags[k % TAG_COLOURS]),
+                        width_px: OUTLINE_PX,
+                        halo: Some((look.background, OUTLINE_HALO_PX)),
+                        opacity: 1.0,
+                    }),
+                )
+            })
+            .collect()
+    }
+}
+
 /// The digits a step of 2.5 needs (2), else 1 (voxstrata-viewer's legend).
 fn step_digits(step: f64) -> usize {
     let lead = step / 10f64.powf(step.abs().log10().floor());
@@ -594,6 +735,22 @@ pub async fn read_flow(images: &FlowImages, want: &FlowWant) -> Result<FlowData,
             .await
             .map_err(|e| e.to_string())?;
             Ok(FlowData::Lines(Arc::from(lines)))
+        }
+        FlowWant::Tags(k) => {
+            let images = images.tags.as_ref().ok_or("the store has no tags")?;
+            let read = |source: &Arc<dyn BrickSource>| {
+                let source = source.clone();
+                async move {
+                    read_slice(source.as_ref(), 0, k.level, k.axis, k.position_um())
+                        .await
+                        .map(Arc::new)
+                        .map_err(|e| e.to_string())
+                }
+            };
+            Ok(FlowData::Tags {
+                tags: read(&images.tags).await?,
+                domain: read(&images.domain).await?,
+            })
         }
     }
 }

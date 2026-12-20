@@ -8,7 +8,7 @@ pub mod volume;
 use std::future::Future;
 use std::pin::Pin;
 
-pub use contracts::ImageKind;
+pub use contracts::{ImageKind, TagKind};
 
 /// A boxed future, `Send` off the web (browser futures hold JavaScript values).
 #[cfg(not(target_arch = "wasm32"))]

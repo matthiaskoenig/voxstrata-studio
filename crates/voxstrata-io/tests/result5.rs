@@ -520,3 +520,75 @@ fn bricks_read_at_once_fetch_and_decode_each_chunk_once() {
     // each shard index and inner chunk once; the second pass (brick) came from the cache
     assert_eq!(asked.len(), unique.len(), "{asked:?}");
 }
+
+#[test]
+fn the_tags_and_the_domain_are_read_with_their_kinds_a_coarse_voxel_the_or_of_its_block() {
+    use voxstrata_data::{ImageKind, TagKind};
+    let dir = tempfile::tempdir().unwrap();
+    Result5Builder::new([40, 24, 9], 5.0, &[0.0])
+        .field("glucose", "mM", |_, _, _, x| x as f32)
+        .tags(
+            &[
+                ("vein", TagKind::BoundaryOutside),
+                ("bead", TagKind::Region),
+            ],
+            |_, _, x| match x {
+                20 => 1,
+                21 => 2,
+                _ => 0,
+            },
+        )
+        .domain(|_, _, x| x < 20)
+        .write(dir.path());
+    let store = open(dir.path());
+    assert_eq!(
+        store.tags(),
+        vec![
+            ("vein".to_owned(), TagKind::BoundaryOutside),
+            ("bead".to_owned(), TagKind::Region)
+        ]
+    );
+    let kinds: Vec<_> = store
+        .images()
+        .iter()
+        .map(|i| (i.name.as_str(), i.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("glucose", ImageKind::Field),
+            ("tags", ImageKind::Tags),
+            ("domain", ImageKind::Domain)
+        ]
+    );
+    for read in [open, open_plain] {
+        let store = read(dir.path());
+        let tags = pollster::block_on(store.field("tags")).unwrap();
+        let domain = pollster::block_on(store.field("domain")).unwrap();
+        let fine = pollster::block_on(tags.brick_async(BrickKey {
+            time: 0,
+            level: 0,
+            brick: [0, 0, 0],
+        }))
+        .unwrap();
+        // brick (0, 0, 0) of level 0 holds voxels 0..CORE; x = 20, 21 are in the next
+        assert_eq!(texel(&fine, 1, 1, 1), 0.0);
+        let coarse = pollster::block_on(tags.brick_async(BrickKey {
+            time: 0,
+            level: 1,
+            brick: [0, 0, 0],
+        }))
+        .unwrap();
+        // level 1: voxel 10 holds 20 and 21 of level 0
+        assert_eq!(texel(&coarse, 11, 1, 1), 3.0);
+        assert_eq!(texel(&coarse, 10, 1, 1), 0.0);
+        let inside = pollster::block_on(domain.brick_async(BrickKey {
+            time: 0,
+            level: 1,
+            brick: [0, 0, 0],
+        }))
+        .unwrap();
+        assert_eq!(texel(&inside, 10, 1, 1), 1.0);
+        assert_eq!(texel(&inside, 11, 1, 1), 0.0);
+    }
+}

@@ -23,8 +23,8 @@ use contracts::{
 };
 use glam::Vec3;
 use serde_json::Value;
-use voxstrata_data::ImageInfo;
 use voxstrata_data::volume::BrickSource;
+use voxstrata_data::{ImageInfo, TagKind};
 
 pub use field::ResultField;
 use images::ImageSpec;
@@ -205,7 +205,18 @@ impl ResultStore {
         self.provenance.read().expect("the record").clone()
     }
 
-    /// The images: the fields, then the properties, then the tags.
+    /// The tags of the image `tags` (bit `k` of a voxel: `tags()[k]`) and the kind of each,
+    /// which says how it is outlined; none without the image.
+    pub fn tags(&self) -> Vec<(String, TagKind)> {
+        let meta = self.meta.read().expect("the root attributes");
+        meta.tags
+            .iter()
+            .cloned()
+            .zip(meta.tag_kinds.iter().copied())
+            .collect()
+    }
+
+    /// The images: the fields, then the properties, then the tags and the domain.
     pub fn images(&self) -> &[ImageInfo] {
         &self.images
     }

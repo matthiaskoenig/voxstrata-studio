@@ -246,6 +246,95 @@ fn edges_and_tags_draw() {
 }
 
 #[test]
+fn edges_and_tags_draw_on_voxels() {
+    use voxstrata_data::TagKind;
+    // 32 x 32 x 4 voxels of 1 um: the field's domain the left half (x < 16); a vein's wall
+    // (outside) on the two columns right of it, the outer cut (inside) on the first column, a
+    // bead (a region) in the middle of the domain
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tags.zarr");
+    voxstrata_io::testing::Result5Builder::new([32, 32, 4], 1.0, &[0.0])
+        .field(
+            "glucose",
+            "mM",
+            |_, _, _, x| {
+                if x < 16 { 1.0 } else { f32::NAN }
+            },
+        )
+        .tags(
+            &[
+                ("vein", TagKind::BoundaryOutside),
+                ("cut", TagKind::BoundaryInside),
+                ("bead", TagKind::Region),
+            ],
+            |_, y, x| match x {
+                0 => 2,
+                16 | 17 => 1,
+                6..10 if (12..20).contains(&y) => 4,
+                _ => 0,
+            },
+        )
+        .domain(|_, _, x| x < 16)
+        .write(&path);
+    let mut h = window(Dataset::open(&path, Some("glucose")).expect("the store"));
+    show(&mut h, "glucose");
+    settle(&mut h);
+    let rgb = |k: usize| {
+        let c = voxstrata_ui::tokens::TAG_COLOURS[k].to_array();
+        [c[0], c[1], c[2]]
+    };
+    let on = h.state_mut().capture_panel(0).expect("the panel");
+    let [x0, y0, x1, y1] = mesh_rect(&on);
+    let (vein, cut, bead) = (
+        of_colour(&on, rgb(0), 24),
+        of_colour(&on, rgb(1), 24),
+        of_colour(&on, rgb(2), 24),
+    );
+    // the drawn: the domain, 16 voxels wide; the outlines on its sides, their ends round its
+    // corners (between the voxels' centres) within a voxel of them
+    let voxel = (x1 - x0) / 16;
+    let span = |p: &[(u32, u32)]| {
+        p.iter()
+            .fold((u32::MAX, 0), |(t, b), &(_, y)| (t.min(y), b.max(y)))
+    };
+    assert!(
+        vein.len() > 100,
+        "the wall's outline: {} pixels",
+        vein.len()
+    );
+    assert!(
+        vein.iter().all(|&(x, _)| x.abs_diff(x1) <= voxel),
+        "along the domain's right side"
+    );
+    let (top, bottom) = span(&vein);
+    assert!(bottom - top > (y1 - y0) * 9 / 10, "along the whole side");
+    assert!(cut.len() > 100, "the cut's outline: {} pixels", cut.len());
+    assert!(
+        cut.iter().all(|&(x, _)| x.abs_diff(x0) <= voxel),
+        "along the left side"
+    );
+    let (top, bottom) = span(&cut);
+    assert!(bottom - top > (y1 - y0) * 9 / 10, "along the whole side");
+    assert!(bead.is_empty(), "a region tag has no outline");
+    // a tag left out: no outline of it, the others stay
+    h.state_mut().document_mut().panels[0].settings.tags = Some(vec!["cut".to_owned()]);
+    settle(&mut h);
+    let some = h.state_mut().capture_panel(0).expect("the panel");
+    assert!(of_colour(&some, rgb(0), 24).is_empty());
+    assert!(of_colour(&some, rgb(1), 24).len() > 100);
+    // on the cut face of the 3D cutaway too
+    h.state_mut().document_mut().panels[0].settings.tags = None;
+    h.state_mut().set_all_3d();
+    h.state_mut().document_mut().panels[0].settings.mode = Mode3d::Cutaway;
+    settle(&mut h);
+    let cutaway = h.state_mut().capture_panel(0).expect("the panel");
+    assert!(
+        of_colour(&cutaway, rgb(0), 24).len() > 50,
+        "the wall on the cut face"
+    );
+}
+
+#[test]
 fn the_tags_take_the_tokens_colours_outside_studio() {
     // voxstrata-batch and a presenter of no host draw with the tokens' tag colours, which the
     // presenter's default look mirrors (it does not depend on voxstrata-ui)

@@ -122,7 +122,7 @@ pub async fn open_store(doc: &Document) -> Result<Opened, BatchError> {
         .map_err(|e| BatchError::Data(format!("{url}: {e}")))
 }
 
-/// The flow images of `store` (pressure, velocity, fluxes), opened (Studio's too).
+/// The flow images of `store` (pressure, velocity, fluxes, the tags and the domain), opened.
 pub async fn flow_images(store: &ResultStore) -> FlowImages {
     let names: Vec<String> = store.images().iter().map(|i| i.name.clone()).collect();
     let mut opened = HashMap::new();
@@ -131,7 +131,7 @@ pub async fn flow_images(store: &ResultStore) -> FlowImages {
             opened.insert(name.clone(), source);
         }
     }
-    FlowImages::of(&names, |n| opened.get(n).cloned())
+    FlowImages::of(&names, &store.tags(), |n| opened.get(n).cloned())
 }
 
 /// A brick read: its volume, key and texels.
