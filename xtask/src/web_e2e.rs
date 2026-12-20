@@ -56,6 +56,22 @@ fn axi(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Open `url` in the session's browser: where the browser has lost its page (a session left
+/// without one), it is started again and the page opened once more.
+fn open(url: &str) -> Result<String, String> {
+    let mut tries = 0;
+    loop {
+        match axi(&["open", url]) {
+            Err(why) if why.contains("No page is currently selected") && tries < 2 => {
+                tries += 1;
+                let _ = axi(&["stop"]);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            opened => return opened,
+        }
+    }
+}
+
 /// The value of `js` (an expression, or a function) in the page: what it returns, as JSON.
 fn eval(js: &str) -> Result<Value, String> {
     let out = axi(&["eval", js])?;
@@ -260,7 +276,7 @@ pub fn web_e2e() -> ExitCode {
 
 fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> Result<(), String> {
     let _ = axi(&["stop"]);
-    axi(&["open", base])?;
+    open(base)?;
     let start = Instant::now();
 
     // opens_and_draws: the panels drawn in the worker, every brick of the view read
@@ -329,6 +345,7 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         &out.join("e2e-recovered.png").to_string_lossy(),
     ]);
 
+    webgpu_takes_everything("the worker's", failed)?;
     let errors = console_errors()?;
     check(
         "no_console_errors",
@@ -341,7 +358,7 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
     );
 
     // the_fallback_says_where_it_draws: drawn on the page, decoded in the pool
-    axi(&["open", &format!("{base}?render=main")])?;
+    open(&format!("{base}?render=main"))?;
     let start = Instant::now();
     let fallback = wait_for("the page's view settles", Duration::from_secs(120), |s| {
         s["store"].is_string() && settled(s) && s["uploads"].as_u64().unwrap_or(0) > 0
@@ -364,6 +381,7 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         "screenshot",
         &out.join("e2e-fallback.png").to_string_lossy(),
     ]);
+    webgpu_takes_everything("the page's", failed)?;
     let errors = console_errors()?;
     check(
         "no_console_errors_in_the_fallback",
@@ -375,6 +393,13 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         failed,
     );
     check("a_mesh_is_made_in_its_worker", mesh(base, out), failed);
+    if Path::new(VESSELS).exists() {
+        check(
+            "a_mesh_worker_which_hangs_is_started_again",
+            mesh_restart(out),
+            failed,
+        );
+    }
     Ok(())
 }
 
@@ -382,14 +407,56 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
 const VESSELS: &str =
     "/datam2/workspaces/voxstrata-examples/example-vessels-ged-308f3c9/run/result.zarr";
 
-/// The console's warnings of WebGPU: a shader or a pipeline it refused.
-fn webgpu_warnings() -> Result<Vec<String>, String> {
-    let out = axi(&["console", "--type", "warn"])?;
-    Ok(out
-        .lines()
-        .filter(|l| l.contains("WGSL") || l.contains("Invalid"))
-        .map(|l| l.trim().to_owned())
-        .collect())
+/// What WebGPU says in the console of a shader module or a pipeline it refused (a warning of
+/// Chrome's, or a validation error wgpu reports).
+const REFUSALS: &[&str] = &[
+    "WGSL",
+    "Tint",
+    "Invalid",
+    "ShaderModule",
+    "Pipeline",
+    "Validation Error",
+    "GPUValidationError",
+];
+
+/// The errors of the devices of the page and of its workers which nothing caught.
+fn gpu_errors() -> Result<Vec<String>, String> {
+    Ok(stats()?["gpu_errors"]
+        .as_array()
+        .map(|e| e.iter().map(ToString::to_string).collect())
+        .unwrap_or_default())
+}
+
+/// The console's warnings and errors of WebGPU: a shader module or a pipeline it refused.
+fn webgpu_refusals() -> Result<Vec<String>, String> {
+    let mut refused = Vec::new();
+    for kind in ["warn", "error"] {
+        let out = axi(&["console", "--type", kind])?;
+        refused.extend(
+            out.lines()
+                .filter(|l| REFUSALS.iter().any(|r| l.contains(r)))
+                .map(|l| l.trim().to_owned()),
+        );
+    }
+    Ok(refused)
+}
+
+/// webgpu_takes_every_shader_and_pipeline (of the page `page`): WebGPU refused no shader
+/// module and no pipeline, on the page or in its workers (whose devices' errors the page keeps:
+/// a worker's console is not the page's).
+fn webgpu_takes_everything(page: &str, failed: &mut Vec<String>) -> Result<(), String> {
+    let mut refused = webgpu_refusals()?;
+    refused.extend(gpu_errors()?);
+    check(
+        &format!("webgpu_takes_every_shader_and_pipeline ({page})"),
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            Err(refused.join("; "))
+        },
+        failed,
+    );
+    Ok(())
 }
 
 /// a_mesh_is_made_in_its_worker: the vessel store (where the examples are) opens, its cut made
@@ -404,7 +471,7 @@ fn mesh(base: &str, out: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(&link);
     #[cfg(unix)]
     std::os::unix::fs::symlink(VESSELS, &link).map_err(|e| format!("{}: {e}", link.display()))?;
-    axi(&["open", &format!("{base}?store={base}vessels.zarr")])?;
+    open(&format!("{base}?store={base}vessels.zarr"))?;
     let drawn = |what: &str| {
         wait_for(what, Duration::from_secs(120), |s| {
             s["store"].is_string() && settled(s) && s["surfaces"].as_u64().unwrap_or(0) > 0
@@ -429,12 +496,50 @@ fn mesh(base: &str, out: &Path) -> Result<(), String> {
         settled(s) && s["surfaces"].as_u64().unwrap_or(0) > slice
     })?;
     let _ = axi(&["screenshot", &out.join("e2e-mesh.png").to_string_lossy()]);
-    let mut refused = webgpu_warnings()?;
+    let mut refused = webgpu_refusals()?;
+    refused.extend(gpu_errors()?);
     refused.extend(console_errors()?);
     if refused.is_empty() && s["failed"] == 0 {
         Ok(())
     } else {
         Err(format!("{refused:?} {s}"))
+    }
+}
+
+/// a_mesh_worker_which_hangs_is_started_again: with the vessel store open (after
+/// [`mesh`]), the mesh worker hangs; the next time's pieces wait past the deadline, the page
+/// starts the worker again, gives it the store and asks again, and the time is drawn.
+fn mesh_restart(out: &Path) -> Result<(), String> {
+    let s = stats()?;
+    let n = s["times"].as_u64().unwrap_or(0) as usize;
+    if n < 2 {
+        return Err(format!("the vessel store should have times: {s}"));
+    }
+    let target = if s["time"].as_u64() == Some(n as u64 - 1) {
+        0
+    } else {
+        n - 1
+    };
+    eval("() => { window.studio.stall_mesh_worker(3000); return 1 }")?;
+    let (x, y) = rail_at(&s, target, n)?;
+    point(x, y, true)?;
+    let s = wait_for(
+        "the time is drawn by a worker started again",
+        Duration::from_secs(120),
+        |s| {
+            settled(s)
+                && s["time"].as_u64() == Some(target as u64)
+                && s["mesh_restarts"].as_u64().unwrap_or(0) >= 1
+        },
+    )?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-restart.png").to_string_lossy(),
+    ]);
+    if s["failed"] == 0 && s["surfaces"].as_u64().unwrap_or(0) > 0 {
+        Ok(())
+    } else {
+        Err(format!("{s}"))
     }
 }
 

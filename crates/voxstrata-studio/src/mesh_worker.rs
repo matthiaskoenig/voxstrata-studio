@@ -76,6 +76,122 @@ impl ToMesh {
     }
 }
 
+/// How long the page waits for the mesh worker's answer to a message (since it was sent) before
+/// it takes the worker for stopped: hung, or stopped by a fault which never reached the page.
+pub const ANSWER_DEADLINE_MS: f64 = 60_000.0;
+
+/// How often a message is sent (to the worker, then to the workers started again after it
+/// stopped) before it fails.
+pub const SENDS: u32 = 2;
+
+/// A message sent to the mesh worker and not answered.
+#[derive(Clone, Debug)]
+struct Sent {
+    bytes: Vec<u8>,
+    /// When it was last sent, ms.
+    at: f64,
+    /// How often it was sent.
+    sends: u32,
+}
+
+/// What a worker started again is sent, and the messages which fail.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Restart {
+    /// The messages to post, by id, in order: the store's opening first (id 0: its answer is
+    /// not waited for), then each message not answered.
+    pub post: Vec<(u32, Vec<u8>)>,
+    /// The messages which fail: sent [`SENDS`] times.
+    pub failed: Vec<u32>,
+}
+
+/// The page's book of the messages it sent the mesh worker: those not answered, and the store's
+/// opening, which a worker started again is given first. A worker which stopped, or did not
+/// answer a message in time ([`Unanswered::overdue`]), is started again and sent each message
+/// again ([`Unanswered::restart`]).
+#[derive(Clone, Debug)]
+pub struct Unanswered {
+    open: Option<Vec<u8>>,
+    sent: std::collections::BTreeMap<u32, Sent>,
+    next: u32,
+    deadline_ms: f64,
+}
+
+impl Default for Unanswered {
+    fn default() -> Unanswered {
+        Unanswered::new(ANSWER_DEADLINE_MS)
+    }
+}
+
+impl Unanswered {
+    /// Nothing sent; a message is overdue after `deadline_ms`.
+    pub fn new(deadline_ms: f64) -> Unanswered {
+        Unanswered {
+            open: None,
+            sent: std::collections::BTreeMap::new(),
+            next: 1,
+            deadline_ms,
+        }
+    }
+
+    /// Wait `deadline_ms` for an answer from now on (for the page's tests).
+    pub fn set_deadline(&mut self, deadline_ms: f64) {
+        self.deadline_ms = deadline_ms;
+    }
+
+    /// Note `bytes` (a [`ToMesh`]'s) sent at `now` (ms): the message's id (never 0).
+    pub fn send(&mut self, bytes: Vec<u8>, now: f64) -> u32 {
+        if ToMesh::is_open(&bytes) {
+            self.open = Some(bytes.clone());
+        }
+        let id = self.next;
+        self.next = self.next.wrapping_add(1).max(1);
+        self.sent.insert(
+            id,
+            Sent {
+                bytes,
+                at: now,
+                sends: 1,
+            },
+        );
+        id
+    }
+
+    /// Message `id` was answered: whether it was waited for.
+    pub fn answered(&mut self, id: u32) -> bool {
+        self.sent.remove(&id).is_some()
+    }
+
+    /// Whether a message waits past the deadline at `now`: the worker is taken for stopped.
+    pub fn overdue(&self, now: f64) -> bool {
+        self.sent.values().any(|s| now - s.at > self.deadline_ms)
+    }
+
+    /// Whether messages wait for an answer.
+    pub fn waiting(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
+    /// The worker stopped at `now`: what a worker started again is sent (the opening first
+    /// where it is not among the messages sent again), and the messages which fail.
+    pub fn restart(&mut self, now: f64) -> Restart {
+        let mut restart = Restart::default();
+        let (again, failed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.sent)
+            .into_iter()
+            .partition(|(_, s)| s.sends < SENDS);
+        restart.failed = failed.into_iter().map(|(id, _)| id).collect();
+        let open_again = again.iter().any(|(_, s)| ToMesh::is_open(&s.bytes));
+        if let Some(open) = self.open.clone().filter(|_| !open_again) {
+            restart.post.push((0, open));
+        }
+        for (id, mut s) in again {
+            s.at = now;
+            s.sends += 1;
+            restart.post.push((id, s.bytes.clone()));
+            self.sent.insert(id, s);
+        }
+        restart
+    }
+}
 /// What the mesh worker answers.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum FromMesh {

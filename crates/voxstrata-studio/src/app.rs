@@ -877,6 +877,7 @@ impl StudioApp {
             "uploads": s.uploads_total,
             "atlas": [s.stage.atlas_used(), s.stage.atlas_slots()],
             "surfaces": s.stage.fem_bytes(),
+            "times": s.times.len(),
             "mesh_worker": s.dataset.remote_mesh.is_some(),
             "failed": s.stage.failed().len(),
             "probe": probe,

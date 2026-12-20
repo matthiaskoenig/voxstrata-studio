@@ -168,3 +168,59 @@ fn an_opening_is_told_from_its_first_byte() {
         assert!(!ToMesh::is_open(&encode(&other)), "{other:?}");
     }
 }
+
+#[test]
+fn a_worker_which_does_not_answer_is_started_again_given_the_store_and_asked_again() {
+    use voxstrata_studio::mesh_worker::{Restart, Unanswered};
+    let open = encode(&ToMesh::Open {
+        url: "http://127.0.0.1/s/result.zarr".to_owned(),
+        token: None,
+    });
+    let piece = |z: f32| {
+        encode(&ToMesh::Make(MeshWant::Geometry(GeometryKey::Cut {
+            axis: Axis::Z,
+            at: z.to_bits(),
+            keeps_plane: false,
+        })))
+    };
+    let mut book = Unanswered::new(1000.0);
+    let opened = book.send(open.clone(), 0.0);
+    assert!(book.answered(opened));
+    let a = book.send(piece(1.0), 10.0);
+    let b = book.send(piece(2.0), 20.0);
+    assert!(!book.overdue(900.0), "in time");
+    assert!(book.overdue(1011.0), "a message waited past the deadline");
+    // the worker started again holds the store first, then is asked again
+    assert_eq!(
+        book.restart(1011.0),
+        Restart {
+            post: vec![(0, open.clone()), (a, piece(1.0)), (b, piece(2.0))],
+            failed: vec![],
+        }
+    );
+    assert!(
+        !book.overdue(1500.0),
+        "the deadline from the second sending"
+    );
+    assert!(book.answered(a));
+    // a message not answered by a worker started again fails
+    assert!(book.overdue(2100.0));
+    assert_eq!(
+        book.restart(2100.0),
+        Restart {
+            post: vec![(0, open.clone())],
+            failed: vec![b],
+        }
+    );
+    assert!(!book.waiting());
+    // a worker which stops while it opens the store is sent the opening once
+    let mut book = Unanswered::new(1000.0);
+    let opened = book.send(open.clone(), 0.0);
+    assert_eq!(
+        book.restart(5.0),
+        Restart {
+            post: vec![(opened, open)],
+            failed: vec![],
+        }
+    );
+}

@@ -4,8 +4,10 @@
 //! neither decodes the mesh nor runs a kernel. The page asks through
 //! [`voxstrata_studio::mesh_worker::set_mesh_link`].
 //!
-//! A worker that stops (a fault in its wasm) is started again at the next message, and given
-//! the store the page opened before it.
+//! A worker that stops (a fault in its wasm), or does not answer a message in time (a hang, or a
+//! fault which never reached the page), is started again at once, given the store the page
+//! opened and asked again what it did not answer
+//! ([`voxstrata_studio::mesh_worker::Unanswered`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,7 +17,7 @@ use futures_util::FutureExt;
 use futures_util::future::{LocalBoxFuture, Shared};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use voxstrata_studio::bridge::{decode, encode};
-use voxstrata_studio::mesh_worker::{Answered, FromMesh, MeshServer, NewGpu, ToMesh};
+use voxstrata_studio::mesh_worker::{Answered, FromMesh, MeshServer, NewGpu, ToMesh, Unanswered};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -32,10 +34,14 @@ struct Link {
     script: String,
     module: JsValue,
     worker: Option<Running>,
-    /// The store's opening, sent again to a worker started again.
-    open: Option<Vec<u8>>,
+    /// The last worker stopped, terminated: kept until the next stops (its handlers may be
+    /// running when it stops).
+    retired: Option<Running>,
+    /// The messages sent and not answered, and the store's opening.
+    book: Unanswered,
     waiting: HashMap<u32, Waiting>,
-    next: u32,
+    /// Looks for a message not answered in time, every second.
+    _watch: Option<(i32, Closure<dyn FnMut()>)>,
 }
 
 struct Running {
@@ -54,14 +60,33 @@ fn field(object: &JsValue, name: &str) -> JsValue {
 
 /// Hold the mesh stores the page opens in a mesh worker (from `script`, the wasm `module`).
 pub fn start(module: &JsValue, script: &str) {
+    let watch = Closure::<dyn FnMut()>::new(|| {
+        let overdue = LINK.with(|l| {
+            l.borrow()
+                .as_ref()
+                .is_some_and(|link| link.book.overdue(js_sys::Date::now()))
+        });
+        if overdue {
+            stopped("it did not answer in time");
+        }
+    });
+    let watch = web_sys::window().and_then(|w| {
+        w.set_interval_with_callback_and_timeout_and_arguments_0(
+            watch.as_ref().unchecked_ref(),
+            1000,
+        )
+        .ok()
+        .map(|id| (id, watch))
+    });
     LINK.with(|l| {
         *l.borrow_mut() = Some(Link {
             script: script.to_owned(),
             module: module.clone(),
             worker: None,
-            open: None,
+            retired: None,
+            book: Unanswered::default(),
             waiting: HashMap::new(),
-            next: 1,
+            _watch: watch,
         })
     });
     voxstrata_studio::mesh_worker::set_mesh_link(ask);
@@ -93,20 +118,47 @@ fn run(link: &Link) -> Result<Running, JsValue> {
     })
 }
 
-/// The worker stopped: what it was asked fails, the next message starts another.
+/// The worker stopped (or did not answer in time): another is started at once, given the
+/// store and asked again what was not answered; what was asked [`SENDS`] times fails.
+///
+/// [`SENDS`]: voxstrata_studio::mesh_worker::SENDS
 fn stopped(why: &str) {
     web_sys::console::error_1(&format!("The mesh worker stopped: {why}").into());
-    let waiting = LINK.with(|l| {
+    RESTARTS.with(|r| r.set(r.get() + 1));
+    let failed = LINK.with(|l| {
         let mut l = l.borrow_mut();
         let Some(link) = l.as_mut() else {
             return Vec::new();
         };
         if let Some(running) = link.worker.take() {
             running.worker.terminate();
+            link.retired = Some(running);
         }
-        link.waiting.drain().map(|(_, w)| w).collect()
+        let restart = link.book.restart(js_sys::Date::now());
+        let mut failed = restart.failed;
+        if link.book.waiting() {
+            match run(link) {
+                Ok(running) => {
+                    for (id, bytes) in &restart.post {
+                        if post(&running.worker, *id, bytes).is_err() && *id != 0 {
+                            failed.push(*id);
+                        }
+                    }
+                    link.worker = Some(running);
+                }
+                Err(_) => failed.extend(restart.post.iter().map(|(id, _)| *id)),
+            }
+        }
+        failed
+            .into_iter()
+            .filter(|id| *id != 0)
+            .filter_map(|id| {
+                link.book.answered(id);
+                link.waiting.remove(&id)
+            })
+            .collect()
     });
-    for w in waiting {
+    for w in failed {
         *w.answer.borrow_mut() = Some(Err(format!("the mesh worker stopped: {why}")));
         if let Some(waker) = w.waker {
             waker.wake();
@@ -116,6 +168,9 @@ fn stopped(why: &str) {
 
 /// The worker's answer to message `id`.
 fn answered(data: &JsValue) {
+    if crate::errors::kept_from(data) {
+        return;
+    }
     let Some(id) = field(data, "id").as_f64().map(|id| id as u32) else {
         return;
     };
@@ -125,7 +180,12 @@ fn answered(data: &JsValue) {
             .as_string()
             .unwrap_or_else(|| "the mesh worker failed".to_owned())),
     };
-    let waiting = LINK.with(|l| l.borrow_mut().as_mut()?.waiting.remove(&id));
+    let waiting = LINK.with(|l| {
+        let mut l = l.borrow_mut();
+        let link = l.as_mut()?;
+        link.book.answered(id);
+        link.waiting.remove(&id)
+    });
     if let Some(w) = waiting {
         *w.answer.borrow_mut() = Some(result);
         if let Some(waker) = w.waker {
@@ -178,22 +238,15 @@ fn ask(request: Vec<u8>) -> Answered {
     let sent = LINK.with(|l| {
         let mut l = l.borrow_mut();
         let link = l.as_mut().ok_or("no mesh worker")?;
-        if ToMesh::is_open(&request) {
-            link.open = Some(request.clone());
-        }
         if link.worker.is_none() {
-            let running = run(link).map_err(|e| format!("the mesh worker: {e:?}"))?;
-            // a worker started again holds the store first (its answer is not waited for)
-            if let Some(open) = link.open.clone().filter(|o| *o != request) {
-                post(&running.worker, 0, &open).map_err(|e| format!("{e:?}"))?;
-            }
-            link.worker = Some(running);
+            link.worker = Some(run(link).map_err(|e| format!("the mesh worker: {e:?}"))?);
         }
-        let id = link.next;
-        link.next = link.next.wrapping_add(1).max(1);
         let worker = &link.worker.as_ref().ok_or("no mesh worker")?.worker;
-        post(worker, id, &request)
-            .map_err(|e| format!("the mesh worker took no message: {e:?}"))?;
+        let id = link.book.send(request.clone(), js_sys::Date::now());
+        if let Err(e) = post(worker, id, &request) {
+            link.book.answered(id);
+            return Err(format!("the mesh worker took no message: {e:?}"));
+        }
         let answer: Answer = Rc::new(RefCell::new(None));
         link.waiting.insert(
             id,
@@ -208,6 +261,33 @@ fn ask(request: Vec<u8>) -> Answered {
         Ok(asked) => Box::pin(asked),
         Err(why) => Box::pin(std::future::ready(Err(why))),
     }
+}
+
+thread_local! {
+    /// How often the page started a worker again.
+    static RESTARTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How often the page started its mesh worker again (after it stopped or did not answer).
+pub fn restarts() -> u32 {
+    RESTARTS.with(std::cell::Cell::get)
+}
+
+/// Hang the running worker (for the page's tests) and take it for stopped once a message
+/// waits `deadline_ms`.
+pub fn stall(deadline_ms: f64) {
+    LINK.with(|l| {
+        let mut l = l.borrow_mut();
+        let Some(link) = l.as_mut() else {
+            return;
+        };
+        link.book.set_deadline(deadline_ms);
+        if let Some(running) = &link.worker {
+            let message = Object::new();
+            let _ = Reflect::set(&message, &"stall".into(), &true.into());
+            let _ = running.worker.post_message(&message);
+        }
+    });
 }
 
 // --- in the mesh worker ---------------------------------------------------------------------
@@ -225,6 +305,7 @@ fn scope() -> web_sys::DedicatedWorkerGlobalScope {
 
 /// A device of this worker's for the kernels; none where it has no WebGPU.
 fn new_gpu() -> NewGpu {
+    crate::errors::in_a_worker();
     Box::pin(async {
         match crate::worker::device().await {
             Ok((_, _, gpu)) => Some(gpu),
@@ -265,6 +346,12 @@ async fn answer(request: ToMesh) -> FromMesh {
 /// (transferred).
 #[wasm_bindgen]
 pub fn mesh_worker_message(data: JsValue) {
+    if field(&data, "stall").is_truthy() {
+        // a hang, as a fault which never reaches the page (for the page's tests)
+        loop {
+            std::hint::spin_loop();
+        }
+    }
     let Some(id) = field(&data, "id").as_f64() else {
         return;
     };

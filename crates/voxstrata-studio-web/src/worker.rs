@@ -87,6 +87,7 @@ fn post(message: &FromWorker) {
 #[wasm_bindgen]
 pub async fn render_worker_start(module: JsValue, pool: u32) {
     console_error_panic_hook();
+    crate::errors::in_a_worker();
     match device().await {
         Ok((instance, adapter, gpu)) => {
             let decode = format!("{}/decode-worker.js", base_url());

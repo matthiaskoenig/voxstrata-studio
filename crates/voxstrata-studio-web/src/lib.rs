@@ -15,6 +15,8 @@
 #[cfg(target_arch = "wasm32")]
 pub mod bridge;
 #[cfg(target_arch = "wasm32")]
+pub mod errors;
+#[cfg(target_arch = "wasm32")]
 pub mod mesh;
 #[cfg(target_arch = "wasm32")]
 pub mod pool;
@@ -67,6 +69,10 @@ mod web {
                     .collect();
                 map.insert("worker_ticks".into(), seconds.into());
             }
+            if let Some(map) = report.as_object_mut() {
+                map.insert("mesh_restarts".into(), crate::mesh::restarts().into());
+                map.insert("gpu_errors".into(), crate::errors::told().into());
+            }
             report.to_string()
         }
 
@@ -76,6 +82,13 @@ mod web {
             if let Some(mut app) = self.runner.app_mut::<StudioApp>() {
                 app.lose_worker_device();
             }
+        }
+
+        /// Hang the mesh worker, as a fault which never reaches the page would, and take it for
+        /// stopped when a message waits `deadline_ms` for its answer (for the page's tests): the
+        /// page starts it again, gives it the store and asks again.
+        pub fn stall_mesh_worker(&self, deadline_ms: f64) {
+            crate::mesh::stall(deadline_ms);
         }
 
         /// Lose the mesh worker's device (for the page's tests): it makes the next pieces on a
@@ -168,6 +181,7 @@ mod web {
     /// starts the workers.
     #[wasm_bindgen]
     pub async fn start(canvas_id: &str, module: JsValue) -> Result<WebHandle, JsValue> {
+        crate::errors::on_the_page();
         let window = web_sys::window().ok_or("no window")?;
         let location = window.location();
         let params = web_sys::UrlSearchParams::new_with_str(&location.search()?)?;

@@ -109,6 +109,7 @@ impl WorkerLink {
             let (inbox, ticks, ctx) = (inbox.clone(), ticks.clone(), ctx.clone());
             Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
                 let data = event.data();
+                crate::errors::kept_from(&data);
                 if let Ok(bytes) = field(&data, "bytes").dyn_into::<Uint8Array>() {
                     match decode::<FromWorker>(&bytes.to_vec()) {
                         Ok(message) => {
