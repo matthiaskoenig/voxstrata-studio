@@ -7,7 +7,7 @@ use glam::Vec3;
 use voxstrata_data::DataError;
 use voxstrata_data::schedule::Priority;
 use voxstrata_data::volume::BrickSource;
-use voxstrata_doc::present::{Presenter, Sources, ViewPort};
+use voxstrata_doc::present::{IsoDrawn, Presenter, Sources, ViewPort};
 use voxstrata_doc::{Axis, Document, Panel, PanelSettings};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{LayerKind, RenderScene, SliceLayer};
@@ -279,5 +279,206 @@ fn a_store_one_voxel_thick_shows_in_the_cutaway_but_not_the_volume() {
             .layers
             .iter()
             .any(|l| matches!(l.kind, LayerKind::Volume(_)))
+    );
+}
+
+/// A field whose values are 0.5 at every time.
+struct Uniform(VolumeGrid);
+
+impl BrickSource for Uniform {
+    fn grid(&self) -> VolumeGrid {
+        self.0
+    }
+    fn times(&self) -> u32 {
+        4
+    }
+    fn value_range(&self) -> [f32; 2] {
+        [0.5, 0.5]
+    }
+    fn brick(&self, _key: BrickKey) -> Result<Vec<f32>, DataError> {
+        unreachable!("the presenter reads no brick")
+    }
+}
+
+fn iso_doc(source: Arc<dyn BrickSource>) -> (Presenter, Document) {
+    let mut sources = Sources::new();
+    sources.insert("glucose".into(), source);
+    let mut doc = Document {
+        panels: vec![Panel {
+            variable: "glucose".into(),
+            settings: PanelSettings::default(),
+        }],
+        ..Document::new(None)
+    };
+    three_d(&mut doc, voxstrata_doc::Mode3d::Iso);
+    (Presenter::new(&doc, sources), doc)
+}
+
+fn field() -> Arc<dyn BrickSource> {
+    Arc::new(Field(VolumeGrid::new([40, 30, 20], 2, 2.0, Vec3::ZERO)))
+}
+
+fn meshes(scene: &RenderScene) -> Vec<voxstrata_render::MeshLayer> {
+    scene
+        .layers
+        .iter()
+        .filter_map(|l| match l.kind {
+            LayerKind::Mesh(m) => Some(m),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every iso-surface the presenter wants, built: mesh ids from 100, `triangles` each.
+fn build(p: &mut Presenter, doc: &Document, triangles: u32, complete: bool, span: [f32; 2]) {
+    for (i, want) in p.iso_wants(doc).iter().enumerate() {
+        p.set_iso(
+            want,
+            IsoDrawn {
+                mesh: 100 + i as u64,
+                triangles,
+                complete,
+                span: Some(span),
+            },
+        );
+    }
+}
+
+/// The linear colour of `place` on the viridis map.
+fn viridis(place: f32) -> [f32; 4] {
+    let lin = |c: f32| {
+        let c = (c * 255.0).round() / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let [r, g, b] = voxstrata_render::Colormap::Viridis.sample(place).map(lin);
+    [r, g, b, 1.0]
+}
+
+#[test]
+fn the_iso_mode_draws_three_levels_inside_the_see_through_boundary() {
+    let (mut p, mut doc) = iso_doc(field());
+    doc.shared.tissue_opacity = 0.3;
+    let wants = p.iso_wants(&doc);
+    assert_eq!(
+        wants.iter().map(|w| w.value).collect::<Vec<_>>(),
+        [0.25, 0.5, 0.75]
+    );
+    build(&mut p, &doc, 10, true, [0.0, 1.0]);
+    let (scene, _, notes) = p.frame(&doc, &[port()]);
+    assert!(notes.is_empty(), "{notes:?}");
+    let boundary = scene
+        .layers
+        .iter()
+        .find_map(|l| match l.kind {
+            LayerKind::Cutaway(c) => Some(c),
+            _ => None,
+        })
+        .expect("the boundary");
+    assert_eq!((boundary.opacity, boundary.cut_face), (0.3, false));
+    let m = meshes(&scene);
+    assert_eq!(
+        m.iter().map(|m| m.mesh).collect::<Vec<_>>(),
+        [100, 101, 102]
+    );
+    assert!(m.iter().all(|m| m.lit && m.clip == boundary.clip));
+}
+
+#[test]
+fn iso_colours_are_their_levels() {
+    let (mut p, mut doc) = iso_doc(field());
+    build(&mut p, &doc, 10, true, [0.0, 1.0]);
+    let (scene, _, _) = p.frame(&doc, &[port()]);
+    let colours: Vec<_> = meshes(&scene).iter().map(|m| m.colour).collect();
+    assert_eq!(colours, [viridis(0.25), viridis(0.5), viridis(0.75)]);
+    // in a log scale too: the colour of the level's place in the decades
+    doc.panels[0].settings.range = voxstrata_doc::RangeMode::Fixed {
+        lo: 1.0,
+        hi: 1000.0,
+    };
+    doc.panels[0].settings.log = true;
+    build(&mut p, &doc, 10, true, [1.0, 1000.0]);
+    let (scene, _, _) = p.frame(&doc, &[port()]);
+    let place = |v: f32| (v / 1.0).ln() / 1000f32.ln();
+    let colours: Vec<_> = meshes(&scene).iter().map(|m| m.colour).collect();
+    assert_eq!(
+        colours,
+        [
+            viridis(place(5.62)),
+            viridis(place(31.6)),
+            viridis(place(178.0))
+        ]
+    );
+}
+
+#[test]
+fn an_edited_level_stays_in_units_and_follows_no_range() {
+    use voxstrata_doc::Iso;
+    let (p, mut doc) = iso_doc(field());
+    doc.panels[0].settings.iso = [Iso::At(0.3), Iso::Off, Iso::Auto];
+    let values = |p: &Presenter, doc: &Document| {
+        p.iso_wants(doc).iter().map(|w| w.value).collect::<Vec<_>>()
+    };
+    assert_eq!(values(&p, &doc), [0.3, 0.75]);
+    doc.panels[0].settings.range = voxstrata_doc::RangeMode::Fixed { lo: 0.0, hi: 10.0 };
+    assert_eq!(values(&p, &doc), [0.3, 7.5]);
+}
+
+#[test]
+fn a_level_outside_the_field_draws_nothing_and_says_why() {
+    let (mut p, doc) = iso_doc(field());
+    build(&mut p, &doc, 0, true, [0.2, 0.4]);
+    let (scene, _, notes) = p.frame(&doc, &[port()]);
+    assert!(meshes(&scene).is_empty());
+    assert_eq!(
+        notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        ["No iso-surface of glucose at 0\u{a0}s: its values lie between 0.200 and 0.400."]
+    );
+    // a uniform field there
+    build(&mut p, &doc, 0, true, [0.5, 0.5]);
+    let (_, _, notes) = p.frame(&doc, &[port()]);
+    assert_eq!(
+        notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        ["No iso-surface of glucose at 0\u{a0}s: its values are uniform there (0.500)."]
+    );
+}
+
+#[test]
+fn a_uniform_field_says_so() {
+    let (mut p, mut doc) = iso_doc(Arc::new(Uniform(VolumeGrid::new(
+        [40, 30, 20],
+        2,
+        2.0,
+        Vec3::ZERO,
+    ))));
+    assert!(p.iso_wants(&doc).is_empty());
+    let (_, _, notes) = p.frame(&doc, &[port()]);
+    assert_eq!(
+        notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        ["glucose is uniform at all times (0.500): it has no default iso levels."]
+    );
+    doc.panels[0].settings.range = voxstrata_doc::RangeMode::Fixed { lo: 0.5, hi: 0.5 };
+    let (_, _, notes) = p.frame(&doc, &[port()]);
+    assert_eq!(
+        notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        ["The colour range of glucose has no width (0.500): it gives no default iso levels."]
+    );
+}
+
+#[test]
+fn an_iso_surface_over_the_device_limit_is_told_incomplete() {
+    let (mut p, doc) = iso_doc(field());
+    p.set_triangle_limit(1000);
+    build(&mut p, &doc, 1000, false, [0.0, 1.0]);
+    let (_, _, notes) = p.frame(&doc, &[port()]);
+    assert_eq!(
+        notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        [
+            "The iso-surface is incomplete: it has more triangles than the graphics device holds \
+          (1,000); those past them are not drawn."
+        ]
     );
 }

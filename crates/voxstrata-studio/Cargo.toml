@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 voxstrata-doc.workspace = true
+voxstrata-pipeline.workspace = true
+voxstrata-kernels.workspace = true
 voxstrata-render.workspace = true
 voxstrata-data.workspace = true
 voxstrata-io.workspace = true

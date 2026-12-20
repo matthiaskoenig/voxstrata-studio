@@ -93,6 +93,29 @@ fn the_3d_panel_opens_on_the_cutaway_with_its_clip() {
 }
 
 #[test]
+fn the_iso_mode_draws_three_levels_inside_the_see_through_boundary() {
+    let mut h = harness();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "3D").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Iso").click();
+    settle(&mut h);
+    assert!(h.query_all_by_label("iso \u{00b7} 3D").next().is_some());
+    assert_eq!(
+        h.state().document().panels[0].settings.mode,
+        voxstrata_doc::Mode3d::Iso
+    );
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    let mut results = SnapshotResults::new();
+    results.add(h.try_snapshot("studio_iso"));
+    results.extend_harness(&mut h);
+    check(results);
+}
+
+#[test]
 fn the_command_palette_switches_to_mip() {
     let mut h = harness();
     settle(&mut h);

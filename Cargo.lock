@@ -4091,8 +4091,11 @@ dependencies = [
 name = "voxstrata-pipeline"
 version = "0.1.0"
 dependencies = [
+ "glam",
+ "pollster 0.4.0",
  "schemars",
  "serde",
+ "voxstrata-data",
  "voxstrata-kernels",
  "voxstrata-render",
 ]
@@ -4129,6 +4132,8 @@ dependencies = [
  "voxstrata-data",
  "voxstrata-doc",
  "voxstrata-io",
+ "voxstrata-kernels",
+ "voxstrata-pipeline",
  "voxstrata-render",
  "voxstrata-ui",
  "wasm-bindgen-futures",

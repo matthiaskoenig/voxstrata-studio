@@ -6,6 +6,7 @@
 //! ([`Document::from_query`], [`Document::to_query`]).
 
 mod document;
+pub mod format;
 pub mod present;
 mod query;
 mod schema;

@@ -6,10 +6,16 @@ use std::sync::{Arc, mpsc};
 
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
-use voxstrata_doc::present::{PanelNote, Presenter, Sources, ViewPort, VolumeLook, scale_of};
-use voxstrata_doc::{Document, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView};
+use voxstrata_doc::present::{
+    IsoDrawn, IsoWant, PanelNote, Presenter, Sources, ViewPort, VolumeLook, scale_of,
+};
+use voxstrata_doc::{
+    Document, Iso, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView,
+};
+use voxstrata_kernels::Kernels;
+use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
-use voxstrata_render::{Colormap, Gpu, LayerKind, Renderer, Scale, VolumeId, VolumeMode};
+use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Renderer, Scale, VolumeId, VolumeMode};
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, TimelineAction,
     ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay, pill,
@@ -18,9 +24,14 @@ use voxstrata_ui::widgets::{
 use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, weight};
 
 use crate::dataset::Dataset;
+use crate::iso_jobs::IsoJobs;
 use crate::loader::Loader;
 use crate::playback::{Playback, Step};
 use crate::views::{ScaleController, ViewState, full_uv, pixels};
+
+/// The iso-surfaces kept uploaded beyond those the panels draw (the last levels and times, for
+/// going back).
+const ISO_MESHES: usize = 24;
 use crate::{panel2d, slice_bar};
 use voxstrata_data::schedule::{Priority, Request};
 
@@ -76,6 +87,14 @@ struct Studio {
     motion_quality: usize,
     /// The resolution moving 3D views draw their volumes at, from the frame times.
     motion_scale: ScaleController,
+    /// The iso-surfaces on their way.
+    iso_jobs: IsoJobs,
+    /// The iso-surfaces uploaded, oldest first, and their meshes.
+    iso_meshes: Vec<(IsoWant, MeshId)>,
+    /// The id of the next mesh.
+    next_mesh: MeshId,
+    /// The most triangles the device holds.
+    triangle_limit: u32,
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
@@ -142,6 +161,8 @@ impl StudioApp {
         );
         let renderer = Renderer::new(&gpu);
         let motion_scale = ScaleController::for_class(gpu.caps.class);
+        let iso_jobs = IsoJobs::new(IsoBuilder::new(gpu.clone(), Arc::new(Kernels::new(&gpu))));
+        let triangle_limit = triangle_limit(&gpu.caps);
         let adapter = adapter_label(&info.name, info.backend);
         let mut s = Studio {
             grid: dataset.source.grid(),
@@ -170,6 +191,10 @@ impl StudioApp {
             show_right: true,
             motion_quality: 0,
             motion_scale,
+            iso_jobs,
+            iso_meshes: Vec::new(),
+            next_mesh: 1,
+            triangle_limit,
             palette: CommandPalette::default(),
             toasts: Toasts::default(),
             theme_kind: ThemeKind::GraphiteDark,
@@ -246,6 +271,7 @@ impl StudioApp {
             && self.s.renderer.settled()
             && !self.s.playback.playing
             && !self.s.views.iter().any(ViewState::spinning)
+            && !self.s.iso_jobs.busy()
     }
 
     /// What keeps the window from settling, for a test that waited too long.
@@ -417,10 +443,137 @@ impl Studio {
         self.presenter = Presenter::new(&self.doc, sources).numbered_from(self.volume);
         self.presenter.look = look;
         self.presenter.set_atlas_slots(self.renderer.atlas_slots());
+        self.presenter.set_triangle_limit(self.triangle_limit);
+        for (_, mesh) in self.iso_meshes.drain(..) {
+            self.renderer.remove_mesh(mesh);
+        }
         let (lo, hi) = self.grid.bounds();
         self.views = (0..self.doc.panels.len())
             .map(|_| ViewState::new(lo, hi))
             .collect();
+    }
+
+    /// Ask for the iso-surfaces the panels want and upload those built; forget the oldest
+    /// unwanted ones past [`ISO_MESHES`].
+    fn update_iso(&mut self, ctx: &egui::Context) {
+        let wants = self.presenter.iso_wants(&self.doc);
+        let same = |a: &IsoWant, b: &IsoWant| {
+            (&a.variable, a.time, a.lod, a.value.to_bits())
+                == (&b.variable, b.time, b.lod, b.value.to_bits())
+        };
+        for want in &wants {
+            if self.iso_meshes.iter().any(|(w, _)| same(w, want)) {
+                continue;
+            }
+            if let Some(source) = self.presenter.source(&want.variable).cloned() {
+                self.iso_jobs.ask(want, source, self.triangle_limit);
+            }
+        }
+        for (want, result) in self.iso_jobs.take() {
+            match result {
+                Ok(surface) => {
+                    let mesh = self.next_mesh;
+                    self.next_mesh += 1;
+                    self.renderer.add_mesh(&self.gpu, mesh, &surface.mesh);
+                    self.presenter.set_iso(
+                        &want,
+                        IsoDrawn {
+                            mesh,
+                            triangles: surface.mesh.triangles() as u32,
+                            complete: surface.complete,
+                            span: surface.span,
+                        },
+                    );
+                    self.iso_meshes.push((want, mesh));
+                }
+                Err(e) => self.toasts.add(
+                    ctx,
+                    ToastKind::Error,
+                    format!("The iso-surfaces could not be drawn ({e})."),
+                    6.0,
+                ),
+            }
+        }
+        while self.iso_meshes.len() > ISO_MESHES {
+            let Some(i) = self
+                .iso_meshes
+                .iter()
+                .position(|(w, _)| !wants.iter().any(|want| same(w, want)))
+            else {
+                break;
+            };
+            let (want, mesh) = self.iso_meshes.remove(i);
+            self.renderer.remove_mesh(mesh);
+            self.presenter.forget_iso(&want);
+        }
+    }
+
+    /// The three iso levels of panel `index` in its variable's units: a value entered stays, a
+    /// field emptied turns its level off, the button brings the default levels back.
+    fn iso_fields(&mut self, ui: &mut Ui, index: usize, id: egui::Id) {
+        let Some(settings) = self.doc.panels.get(index).map(|p| p.settings.clone()) else {
+            return;
+        };
+        let raw = match settings.range {
+            voxstrata_doc::RangeMode::Fixed { lo, hi } => [lo, hi],
+            _ => self.dataset.source.value_range().map(f64::from),
+        };
+        let values = voxstrata_doc::present::iso_values(&settings.iso, self.scale(index), raw);
+        let mut iso = settings.iso;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(RichText::new("Iso").weak());
+            for (slot, level) in iso.iter_mut().enumerate() {
+                let shown = values
+                    .iter()
+                    .find(|(s, _)| *s == slot)
+                    .map(|&(_, v)| level_text(v))
+                    .unwrap_or_default();
+                let key = id.with(slot);
+                // the text being edited stays as typed until the field is left
+                let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or(shown);
+                let response = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut text)
+                            .id(key.with("edit"))
+                            .desired_width(52.0)
+                            .font(egui::TextStyle::Monospace),
+                    )
+                    .on_hover_text(format!("Iso level {} (empty: off)", slot + 1));
+                if response.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(key, text.clone()));
+                }
+                if response.lost_focus() {
+                    ui.data_mut(|d| d.remove::<String>(key));
+                    let entered = text.trim();
+                    let entered = if entered.is_empty() {
+                        Some(Iso::Off)
+                    } else {
+                        entered
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .map(Iso::At)
+                    };
+                    if let Some(entered) = entered {
+                        *level = entered;
+                    }
+                }
+            }
+            if settings.iso != [Iso::Auto; 3]
+                && icon_button(
+                    ui,
+                    icons::ARROW_COUNTER_CLOCKWISE,
+                    "Default iso levels",
+                    None,
+                )
+                .clicked()
+            {
+                iso = [Iso::Auto; 3];
+            }
+        });
+        self.doc.panels[index].settings.iso = iso;
+        ui.add_space(4.0);
     }
 
     /// The colour scale of panel `index`.
@@ -428,7 +581,6 @@ impl Studio {
         scale_of(&self.doc, index, self.dataset.source.as_ref()).unwrap_or_default()
     }
 
-    /// The colour map of panel `index`.
     /// The mode of the 3D panels (the first panel's: they share it).
     fn mode(&self) -> Mode3d {
         self.doc
@@ -444,6 +596,7 @@ impl Studio {
         }
     }
 
+    /// The colour map of panel `index`.
     fn colormap(&self, index: usize) -> Colormap {
         self.doc
             .panels
@@ -1136,6 +1289,26 @@ impl Studio {
             );
             ui.add_space(8.0);
         }
+        if self.mode() == Mode3d::Iso
+            && self
+                .doc
+                .panels
+                .iter()
+                .any(|p| p.settings.view == PanelView::ThreeD)
+        {
+            section(ui, "Iso-surfaces");
+            field(ui, "Tissue", |ui| {
+                ValueSlider::new(
+                    "Tissue opacity",
+                    &mut self.doc.shared.tissue_opacity,
+                    0.0..=1.0,
+                )
+                .decimals(2)
+                .show(ui)
+            })
+            .on_hover_text("The opacity of the boundary over the iso-surfaces");
+            ui.add_space(8.0);
+        }
         section(ui, "Display");
         field(ui, "Bounds", |ui| {
             switch(ui, &mut self.bounds_visible, "Show bounds")
@@ -1327,7 +1500,11 @@ impl Studio {
             let sample = self.sample();
             let label = self.label();
             let range = self.scale(index).ends();
+            let iso_mode = three_d && panel_mode == Mode3d::Iso;
             overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
+                if iso_mode {
+                    self.iso_fields(ui, index, oid.with("iso"));
+                }
                 Colorbar {
                     sample: &sample,
                     range,
@@ -1542,6 +1719,7 @@ impl eframe::App for StudioApp {
                 self.tree.ui(&mut Panes { s }, ui);
             });
         let s = &mut self.s;
+        s.update_iso(&ctx);
         s.request(&ctx);
         s.toasts.show(&ctx);
 
@@ -1561,6 +1739,7 @@ impl eframe::App for StudioApp {
             || s.loader.pending() > 0
             || !s.renderer.settled()
             || s.playback.playing
+            || s.iso_jobs.busy()
             || s.views.iter().any(|v| v.moving || v.spinning());
         if busy {
             ctx.request_repaint();
@@ -1588,9 +1767,37 @@ fn adapter_label(name: &str, backend: wgpu::Backend) -> String {
     }
 }
 
+/// The text of an iso level's field: 3 significant digits, or as many more as say it exactly
+/// (2.00, 0.900, 4.991), in fixed point.
+fn level_text(v: f32) -> String {
+    for digits in 3..=9 {
+        let r = voxstrata_pipeline::iso::to_precision(f64::from(v), digits);
+        if r as f32 == v || digits == 9 {
+            let exponent = if r == 0.0 {
+                0
+            } else {
+                r.abs().log10().floor() as i32
+            };
+            let decimals = (digits as i32 - 1 - exponent).max(0) as usize;
+            return format!("{r:.decimals$}");
+        }
+    }
+    v.to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::adapter_label;
+    use super::{adapter_label, level_text};
+
+    #[test]
+    fn an_iso_level_shows_three_digits_or_as_many_as_say_it() {
+        assert_eq!(level_text(2.0), "2.00");
+        assert_eq!(level_text(0.9), "0.900");
+        assert_eq!(level_text(4.991), "4.991");
+        assert_eq!(level_text(178.0), "178");
+        assert_eq!(level_text(5.62), "5.62");
+        assert_eq!(level_text(1234.0), "1234");
+    }
 
     #[test]
     fn the_status_bar_names_the_adapter_and_its_api() {

@@ -2,7 +2,7 @@
 //! needs and what each panel says. The window, the browser and the batch binary present a
 //! document through it alike, so the three draw the same picture.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use glam::Vec3;
@@ -11,11 +11,14 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::range::{RangeStats, resolve};
 use voxstrata_render::volume::VolumeGrid;
 use voxstrata_render::{
-    BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, Projection,
-    RenderScene, Scale, SliceLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode, plane_bricks,
+    BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MeshId,
+    MeshLayer, Projection, RenderScene, Scale, SliceLayer, View, ViewId, VolumeId, VolumeLayer,
+    VolumeMode, plane_bricks,
 };
 
-use crate::{Axis, Document, Mode3d, Side, View2d, ViewKind};
+use crate::format::{distinct_digits, format_count, format_quantity, format_time, time_unit};
+use crate::{Axis, Document, Iso, Mode3d, RangeMode, Side, View2d, ViewKind};
+use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
 /// The open sources of a document by variable name.
 pub type Sources = BTreeMap<String, Arc<dyn BrickSource>>;
@@ -106,6 +109,37 @@ pub const HELD_IN_PART: &str =
 /// sRGB 0.5, apart from the colour maps' ends and either theme's page.
 pub const LUMEN_GREY: [f32; 4] = [0.214_041, 0.214_041, 0.214_041, 1.0];
 
+/// An iso-surface a panel draws: of its variable at the time shown, from the bricks of `lod`, at
+/// `value`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IsoWant {
+    /// The panel.
+    pub panel: usize,
+    /// The level's slot (0 to 2).
+    pub slot: usize,
+    /// The panel's variable.
+    pub variable: String,
+    /// The output time (index).
+    pub time: u32,
+    /// The level of detail of the bricks.
+    pub lod: u8,
+    /// The value.
+    pub value: f32,
+}
+
+/// An iso-surface the host built for an [`IsoWant`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IsoDrawn {
+    /// The renderer's mesh.
+    pub mesh: MeshId,
+    /// Its triangles.
+    pub triangles: u32,
+    /// Whether it holds them all (the device's limit).
+    pub complete: bool,
+    /// The values the field took where it was built.
+    pub span: Option<[f32; 2]>,
+}
+
 /// What a panel whose image is not written at the time shown says.
 pub const NOT_WRITTEN: &str = "Not written at this time.";
 
@@ -122,6 +156,9 @@ pub struct Presenter {
     sources: Sources,
     ids: BTreeMap<String, VolumeId>,
     slots: u32,
+    /// The iso-surfaces built, by variable, time, level and value.
+    iso: HashMap<(String, u32, u8, u32), IsoDrawn>,
+    triangle_limit: u32,
     /// What the views draw besides the data.
     pub look: Look,
 }
@@ -138,8 +175,73 @@ impl Presenter {
             sources,
             ids,
             slots: u32::MAX,
+            iso: HashMap::new(),
+            triangle_limit: u32::MAX,
             look: Look::default(),
         }
+    }
+
+    /// The iso-surfaces the document's 3D panels in the iso mode draw.
+    pub fn iso_wants(&self, doc: &Document) -> Vec<IsoWant> {
+        let mut out = Vec::new();
+        for (index, panel) in doc.panels.iter().enumerate() {
+            let settings = &panel.settings;
+            let Some(source) = self.sources.get(&panel.variable) else {
+                continue;
+            };
+            let grid = source.grid();
+            if settings.view != ViewKind::ThreeD
+                || settings.mode != Mode3d::Iso
+                || grid.dims[2] <= 1
+                || flat_axis(&grid).is_some()
+            {
+                continue;
+            }
+            let time = Presenter::time_index(doc, source.as_ref());
+            let Some(scale) = scale_of(doc, index, source.as_ref()) else {
+                continue;
+            };
+            let raw = raw_range(&settings.range, source.as_ref());
+            for (slot, value) in iso_values(&settings.iso, scale, raw) {
+                out.push(IsoWant {
+                    panel: index,
+                    slot,
+                    variable: panel.variable.clone(),
+                    time,
+                    lod: iso_lod(&grid),
+                    value,
+                });
+            }
+        }
+        out
+    }
+
+    /// The iso-surface built for `want`.
+    pub fn set_iso(&mut self, want: &IsoWant, drawn: IsoDrawn) {
+        self.iso.insert(
+            (
+                want.variable.clone(),
+                want.time,
+                want.lod,
+                want.value.to_bits(),
+            ),
+            drawn,
+        );
+    }
+
+    /// Forget the iso-surface built for `want` (its mesh is gone).
+    pub fn forget_iso(&mut self, want: &IsoWant) {
+        self.iso.remove(&(
+            want.variable.clone(),
+            want.time,
+            want.lod,
+            want.value.to_bits(),
+        ));
+    }
+
+    /// The most triangles the graphics device holds (for the note of an incomplete surface).
+    pub fn set_triangle_limit(&mut self, limit: u32) {
+        self.triangle_limit = limit;
     }
 
     /// The presenter with its volumes numbered from `first` (a window opening another store
@@ -306,6 +408,8 @@ impl Presenter {
                                 colormap: settings.colormap.into(),
                                 edges: settings.edges,
                                 lumen_grey: LUMEN_GREY,
+                                opacity: 1.0,
+                                cut_face: true,
                             }),
                         });
                         // the faces are drawn at about a voxel a pixel: their edges show only
@@ -349,8 +453,116 @@ impl Presenter {
                             }),
                         });
                     }
-                    // the iso-surfaces come with their pass
-                    (Mode3d::Iso, None) => {}
+                    (Mode3d::Iso, None) => {
+                        // the boundary, see-through, over the surfaces of the levels
+                        layers.push(Layer {
+                            id: first_layer,
+                            visible: true,
+                            kind: LayerKind::Cutaway(CutawayLayer {
+                                volume,
+                                time,
+                                clip,
+                                scale,
+                                colormap: settings.colormap.into(),
+                                edges: false,
+                                lumen_grey: LUMEN_GREY,
+                                opacity: doc.shared.tissue_opacity.clamp(0.0, 1.0),
+                                cut_face: false,
+                            }),
+                        });
+                        let colormap: voxstrata_render::Colormap = settings.colormap.into();
+                        let raw = raw_range(&settings.range, source.as_ref());
+                        let auto = settings.iso.contains(&Iso::Auto);
+                        let name = panel.variable.as_str();
+                        let units = source.units();
+                        if auto && uniform_span(raw[0], raw[1]) {
+                            let value = format_quantity(raw[0], &units, 3);
+                            notes.push(say(match settings.range {
+                                RangeMode::Fixed { .. } => format!(
+                                    "The colour range of {name} has no width ({value}): it \
+                                     gives no default iso levels."
+                                ),
+                                RangeMode::ThisTime => format!(
+                                    "{name} is uniform at {} ({value}): its default iso \
+                                     levels, of the colour range of this time, are drawn at \
+                                     the times where it varies.",
+                                    time_text(source.as_ref(), time)
+                                ),
+                                RangeMode::AllTimes if source.written() < source.times() => {
+                                    let n = source.written();
+                                    format!(
+                                        "{name} is uniform at {} written so far ({value}): it \
+                                         has no default iso levels yet.",
+                                        if n == 1 {
+                                            "the one time".to_owned()
+                                        } else {
+                                            format!("the {n} times")
+                                        }
+                                    )
+                                }
+                                RangeMode::AllTimes => format!(
+                                    "{name} is uniform at all times ({value}): it has no \
+                                     default iso levels."
+                                ),
+                            }));
+                        }
+                        let lod = iso_lod(&grid);
+                        let levels = iso_values(&settings.iso, scale, raw);
+                        let drawn: Vec<Option<IsoDrawn>> = levels
+                            .iter()
+                            .map(|&(_, value)| {
+                                self.iso
+                                    .get(&(panel.variable.clone(), time, lod, value.to_bits()))
+                                    .copied()
+                            })
+                            .collect();
+                        for (&(slot, value), d) in levels.iter().zip(&drawn) {
+                            let Some(d) = d.filter(|d| d.triangles > 0) else {
+                                continue;
+                            };
+                            layers.push(Layer {
+                                id: first_layer + 4 + slot as LayerId,
+                                visible: true,
+                                kind: LayerKind::Mesh(MeshLayer {
+                                    mesh: d.mesh,
+                                    colour: legend_colour(
+                                        colormap,
+                                        scale.map(value).unwrap_or(0.0),
+                                    ),
+                                    clip,
+                                    lit: true,
+                                }),
+                            });
+                        }
+                        if drawn.iter().flatten().any(|d| !d.complete) {
+                            notes.push(say(format!(
+                                "The iso-surface is incomplete: it has more triangles than the \
+                                 graphics device holds ({}); those past them are not drawn.",
+                                format_count(u64::from(self.triangle_limit))
+                            )));
+                        }
+                        let all: Option<Vec<IsoDrawn>> = drawn.iter().copied().collect();
+                        if let Some(all) = all.filter(|a| !a.is_empty())
+                            && all.iter().all(|d| d.triangles == 0)
+                            && let Some([lo, hi]) = all[0].span
+                        {
+                            let (lo, hi) = (f64::from(lo), f64::from(hi));
+                            let digits = distinct_digits(&[lo, hi]);
+                            let at = time_text(source.as_ref(), time);
+                            let where_ = if uniform_span(lo, hi) {
+                                format!("are uniform there ({})", format_quantity(lo, &units, 3))
+                            } else {
+                                format!(
+                                    "lie between {} and {}",
+                                    format_quantity(lo, &units, digits),
+                                    format_quantity(hi, &units, digits)
+                                )
+                            };
+                            notes.push(say(format!(
+                                "No iso-surface of {name} at {at}: its values {where_}."
+                            )));
+                        }
+                    }
                 }
                 if let Some(colour) = self.look.bounds {
                     let (min, max) = grid.bounds();
@@ -539,6 +751,53 @@ fn orbit(doc: &Document, grid: &VolumeGrid) -> Camera {
         ),
         None => Camera::orbit((lo + hi) * 0.5, (hi - lo).length() * 1.6, 0.7, 0.45),
     }
+}
+
+/// The values of the iso levels `slots` under colour range `scale`: an entered value as it is,
+/// a default one at 25, 50 or 75 % of the range (none where the range, `raw` before it was
+/// widened to draw, is of no width), none for one switched off; with their slots.
+pub fn iso_values(slots: &[Iso; 3], scale: Scale, raw: [f64; 2]) -> Vec<(usize, f32)> {
+    let defaults = (!uniform_span(raw[0], raw[1]))
+        .then(|| default_levels(scale))
+        .flatten();
+    slots
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, iso)| match *iso {
+            Iso::At(v) => Some((slot, v)),
+            Iso::Off => None,
+            Iso::Auto => defaults.map(|d| (slot, d[slot])),
+        })
+        .collect()
+}
+
+/// The colour range a panel asks for, before it is widened to draw: the one entered, else the
+/// values the source takes.
+fn raw_range(range: &RangeMode, source: &dyn BrickSource) -> [f64; 2] {
+    match *range {
+        RangeMode::Fixed { lo, hi } => [lo, hi],
+        _ => source.value_range().map(f64::from),
+    }
+}
+
+/// Output time `time` of `source` as the notes say it: `16 min`.
+fn time_text(source: &dyn BrickSource, time: u32) -> String {
+    let times = source.time_values();
+    let t = times.get(time as usize).copied().unwrap_or(0.0);
+    format_time(t, time_unit(&times))
+}
+
+/// The linear colour of place `t` of `colormap` as the legend shows it (its 8-bit sRGB colour).
+fn legend_colour(colormap: voxstrata_render::Colormap, t: f32) -> [f32; 4] {
+    let [r, g, b] = colormap.sample(t).map(|c| {
+        let c = (c * 255.0).round() / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    [r, g, b, 1.0]
 }
 
 /// Pixels per world unit at the target of `camera` in a view of `size` px.

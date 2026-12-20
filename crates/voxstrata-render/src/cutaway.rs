@@ -22,12 +22,22 @@ struct Uniforms {
     scale: [f32; 4],
     lod: [f32; 4],
     lumen: [f32; 4],
+    face: [f32; 4],
     levels: [[u32; 4]; MAX_LEVELS],
 }
 
-/// The cutaway pipeline, over the bricks' bind group of [`Volumes`].
+/// The faces a pass draws: where the rays enter the part kept, or where they leave it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Faces {
+    Near,
+    Far,
+}
+
+/// The cutaway pipelines, over the bricks' bind group of [`Volumes`]: opaque (writing depth)
+/// and see-through (under the depth of what is opaque, writing none).
 pub(crate) struct Cutaways {
-    pipeline: wgpu::RenderPipeline,
+    opaque: wgpu::RenderPipeline,
+    blended: wgpu::RenderPipeline,
 }
 
 impl Cutaways {
@@ -39,50 +49,69 @@ impl Cutaways {
             immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::include_wgsl!("shaders/cutaway.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cutaway"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::renderer::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::COLOR_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Cutaways { pipeline }
+        let pipeline = |write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(if write {
+                    "cutaway"
+                } else {
+                    "cutaway see-through"
+                }),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::renderer::DEPTH_FORMAT,
+                    depth_write_enabled: Some(write),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::COLOR_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Cutaways {
+            opaque: pipeline(true),
+            blended: pipeline(false),
+        }
     }
 
-    /// Record `layer` into `pass`.
+    /// Whether `layer` is drawn see-through (in two passes, after what is opaque).
+    pub(crate) fn see_through(layer: &CutawayLayer) -> bool {
+        layer.opacity < 1.0
+    }
+
+    /// Record the `faces` of `layer` into `pass`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &self,
         gpu: &Gpu,
         pass: &mut wgpu::RenderPass<'_>,
         volumes: &mut Volumes,
         layer: &CutawayLayer,
+        faces: Faces,
         camera: &Camera,
         size: (u32, u32),
     ) {
+        if layer.opacity <= 0.0 {
+            return;
+        }
         let Some(g) = volumes.grid(layer.volume).copied() else {
             return;
         };
@@ -134,6 +163,12 @@ impl Cutaways {
                 size.1.max(1) as f32,
             ],
             lumen: [r * a, gr * a, b * a, a],
+            face: [
+                layer.opacity.clamp(0.0, 1.0),
+                if layer.cut_face { 1.0 } else { 0.0 },
+                if faces == Faces::Far { 1.0 } else { 0.0 },
+                0.0,
+            ],
             levels,
         };
         let Some(bind_group) = volumes.bind(gpu, layer.volume, bytemuck::bytes_of(&uniforms))
@@ -141,7 +176,11 @@ impl Cutaways {
             return;
         };
         volumes.feedback_drawn(layer.volume);
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if Self::see_through(layer) {
+            &self.blended
+        } else {
+            &self.opaque
+        });
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }

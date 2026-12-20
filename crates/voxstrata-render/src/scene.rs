@@ -56,6 +56,43 @@ pub enum LayerKind {
     Slice(SliceLayer),
     /// The faces of the part of a volume's grid a clip keeps, coloured by their voxels.
     Cutaway(CutawayLayer),
+    /// A mesh of triangles in one colour (an iso-surface).
+    Mesh(MeshLayer),
+}
+
+/// The id of a mesh the host added to the renderer.
+pub type MeshId = u64;
+
+/// A mesh of triangles.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TriMesh {
+    /// The vertices' positions.
+    pub positions: Vec<[f32; 3]>,
+    /// Their normals, of length 1 (0 where there is none).
+    pub normals: Vec<[f32; 3]>,
+    /// Three vertices per triangle.
+    pub indices: Vec<u32>,
+}
+
+impl TriMesh {
+    /// The number of triangles.
+    pub fn triangles(&self) -> usize {
+        self.indices.len() / 3
+    }
+}
+
+/// A mesh drawn in one colour, lit by the light at the camera on either side (so its shape
+/// reads; a face turned to the camera shows the colour whole), cut by a clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshLayer {
+    /// The mesh ([`crate::Renderer::add_mesh`]).
+    pub mesh: MeshId,
+    /// Its colour (linear RGBA; alpha below 1 draws it see-through).
+    pub colour: [f32; 4],
+    /// The cut; none draws it whole.
+    pub clip: Option<Clip>,
+    /// Whether the light at the camera shades it (else flat).
+    pub lit: bool,
 }
 
 /// An axis of the grid: a slice's normal.
@@ -193,6 +230,13 @@ pub struct CutawayLayer {
     /// The colour of a voxel without a value (linear RGBA, as the background): opaque for a
     /// lumen, transparent to look through it.
     pub lumen_grey: [f32; 4],
+    /// The faces' opacity: 1 draws the cutaway; less draws the boundary see-through, both its
+    /// sides (of each side the face nearest the eye, the far side under the near one), over
+    /// what lies inside, without the lumens.
+    pub opacity: f32,
+    /// Whether the cut face is drawn (the cutaway's); without it the part kept is a box seen
+    /// into (the iso-surfaces' boundary).
+    pub cut_face: bool,
 }
 
 /// A plane across a volume at `position` along `axis` (world units), its voxels drawn flat in

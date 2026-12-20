@@ -33,6 +33,8 @@ fn cutaway(clip: Option<Clip>) -> CutawayLayer {
         colormap: Colormap::Viridis,
         edges: false,
         lumen_grey: LUMEN,
+        opacity: 1.0,
+        cut_face: true,
     }
 }
 

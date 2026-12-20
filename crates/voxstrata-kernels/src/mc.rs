@@ -167,16 +167,7 @@ pub fn triangle_table() -> &'static [i32; 256 * TRIANGLE_ENTRIES] {
     })
 }
 
-/// A mesh of triangles.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct TriMesh {
-    /// The vertices' positions.
-    pub positions: Vec<[f32; 3]>,
-    /// Their normals, of length 1 (0 where there is none).
-    pub normals: Vec<[f32; 3]>,
-    /// Three vertices per triangle.
-    pub indices: Vec<u32>,
-}
+pub use voxstrata_render::TriMesh;
 
 /// The texel (i, j, k) of a brick.
 fn at(brick: &[f32], i: u32, j: u32, k: u32) -> f32 {

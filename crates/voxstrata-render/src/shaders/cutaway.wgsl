@@ -6,7 +6,10 @@
 // colours of the legend where a face faces it). A voxel without a value shows the lumen's grey
 // at the depth of the first voxel with a value behind it (the lumen's floor), or, with the grey
 // transparent, the field's surface behind it, lit as the boundary is. The depth written is the
-// surface's, so that lines and tubes inside the part kept are hidden by its faces.
+// surface's, so that lines and tubes inside the part kept are hidden by its faces. Drawn
+// see-through (the boundary of the iso-surfaces), a pass draws the faces where the rays enter the
+// part kept or, a pass before it, where they leave it (the far side under the near one), each
+// under the depth of what is opaque inside, without the lumens and, if asked, the cut face.
 
 struct Uniforms {
     inv_view_proj: mat4x4<f32>,
@@ -30,6 +33,8 @@ struct Uniforms {
     lod: vec4<f32>,
     // the colour of a voxel without a value (linear, premultiplied by the host)
     lumen: vec4<f32>,
+    // x: opacity (1 opaque), y: 1 draws the cut face, z: 1 the far side's faces, 0 the near
+    face: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
 };
@@ -221,6 +226,16 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var normal = vec3<f32>(0.0);
     normal[axis] = -sign(rd[axis]);
     var cut = false;
+    // the face left: the box's along the axis whose slab is left first, or the cut
+    var exit_axis = 0u;
+    if far.y <= far.x && far.y <= far.z {
+        exit_axis = 1u;
+    } else if far.z <= far.x && far.z <= far.y {
+        exit_axis = 2u;
+    }
+    var exit_normal = vec3<f32>(0.0);
+    exit_normal[exit_axis] = sign(rd[exit_axis]);
+    var exit_cut = false;
     if u.look.w > 0.5 {
         let along = dot(u.clip.xyz, rd);
         let room = u.clip.w - dot(u.clip.xyz, ro);
@@ -229,7 +244,11 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                 discard;
             }
         } else if along > 0.0 {
-            t_out = min(t_out, room / along);
+            if room / along < t_out {
+                t_out = room / along;
+                exit_normal = u.clip.xyz;
+                exit_cut = true;
+            }
         } else if room / along > t_in {
             t_in = room / along;
             normal = u.clip.xyz;
@@ -239,7 +258,17 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     if t_out <= t_in || t_in < 0.0 {
         discard;
     }
-    let p = ro + rd * t_in;
+    let see_through = u.face.x < 1.0;
+    var t_face = t_in;
+    if u.face.z > 0.5 {
+        t_face = t_out;
+        normal = exit_normal;
+        cut = exit_cut;
+    }
+    if cut && u.face.y < 0.5 {
+        discard;
+    }
+    let p = ro + rd * t_face;
     // a hair inside the part kept, so that a face on a voxel's border takes the voxel inside
     let inside = p - normal * (u.origin.w * 1e-3);
     let distance = select(1.0, max(length(p - u.eye.xyz), 1e-3), u.eye.w > 0.5);
@@ -250,6 +279,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         discard;
     }
     var out: FragmentOut;
+    if is_nan(s.stored) && see_through {
+        discard;
+    }
     if is_nan(s.stored) {
         // through the voxels without a value to the first with one
         let size = u.origin.w * f32(1u << s.level);
@@ -325,7 +357,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     if !cut {
         rgb = lit(rgb, normal, dir);
     }
-    out.colour = vec4<f32>(rgb, 1.0);
+    let opacity = clamp(u.face.x, 0.0, 1.0);
+    out.colour = vec4<f32>(rgb * opacity, opacity);
     out.depth = depth_of(p);
     return out;
 }

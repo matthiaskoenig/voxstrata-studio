@@ -7,11 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::cutaway::Cutaways;
+use crate::cutaway::{Cutaways, Faces};
+use crate::mesh::Meshes;
 use crate::slice::{Slices, plane_bricks};
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{BrickKey, VolumeGrid, select_bricks};
-use crate::{Budgets, Gpu, Layer, LayerId, LayerKind, RenderScene, View, ViewId, VolumeId};
+use crate::{
+    Budgets, Gpu, Layer, LayerId, LayerKind, MeshId, RenderScene, TriMesh, View, ViewId, VolumeId,
+};
 
 /// The format of a view's colour texture: what hosts show and captures read.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -73,6 +76,7 @@ struct Passes {
 /// Draws the views of a [`RenderScene`].
 pub struct Renderer {
     passes: Passes,
+    meshes: Meshes,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
     volumes: Volumes,
@@ -161,6 +165,19 @@ impl Renderer {
     /// Register a volume: its bricks can then be uploaded and drawn by volume layers.
     pub fn add_volume(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
         self.volumes.add(gpu, id, grid);
+    }
+
+    /// Upload `mesh` as `id` for [`crate::MeshLayer`]s (replacing the mesh of that id).
+    pub fn add_mesh(&mut self, gpu: &Gpu, id: MeshId, mesh: &TriMesh) {
+        self.meshes.add(gpu, id, mesh);
+        self.generation += 1;
+    }
+
+    /// Forget mesh `id`: its layers draw nothing.
+    pub fn remove_mesh(&mut self, id: MeshId) {
+        if self.meshes.remove(id) {
+            self.generation += 1;
+        }
     }
 
     /// Upload brick `key` of volume `id`: [`crate::volume::BRICK`]^3 texels, x fastest, core
@@ -298,6 +315,7 @@ impl Renderer {
         });
         let volumes = Volumes::new(gpu, &budgets);
         Renderer {
+            meshes: Meshes::new(gpu),
             passes: Passes {
                 slices: Slices::new(gpu, &volumes),
                 cutaways: Cutaways::new(gpu, &volumes),
@@ -354,7 +372,10 @@ impl Renderer {
         let generation = if layers.iter().any(|l| {
             matches!(
                 l.kind,
-                LayerKind::Volume(_) | LayerKind::Slice(_) | LayerKind::Cutaway(_)
+                LayerKind::Volume(_)
+                    | LayerKind::Slice(_)
+                    | LayerKind::Cutaway(_)
+                    | LayerKind::Mesh(_)
             )
         }) {
             self.generation
@@ -407,6 +428,7 @@ impl Renderer {
             match &layer.kind {
                 LayerKind::Volume(vol) => self.volumes.show_time(gpu, vol.volume, vol.time),
                 LayerKind::Cutaway(cut) => self.volumes.show_time(gpu, cut.volume, cut.time),
+                LayerKind::Mesh(_) => {}
                 LayerKind::Slice(slice) => {
                     self.volumes.show_time(gpu, slice.volume, slice.time);
                     let Some(grid) = self.volumes.grid(slice.volume).copied() else {
@@ -440,6 +462,7 @@ impl Renderer {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         draw(
             &self.passes,
+            &self.meshes,
             &mut self.volumes,
             gpu,
             &mut encoder,
@@ -526,6 +549,7 @@ impl ViewTarget {
 
 fn draw(
     passes: &Passes,
+    meshes: &Meshes,
     volumes: &mut Volumes,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
@@ -635,13 +659,29 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    // the opaque faces first, with depth; the flat slices; the volumes, writing the depth of
-    // their first opacity; the lines last, under the depth test
+    // the opaque faces and meshes first, with depth; the flat slices; the volumes, writing the
+    // depth of their first opacity; the lines, under the depth test; what is see-through last,
+    // over all of it: a boundary's far side, then its near side, then see-through meshes
+    let camera = &drawn.view.camera;
     for layer in drawn.layers.iter().filter(|l| l.visible) {
-        if let LayerKind::Cutaway(cut) = &layer.kind {
-            passes
-                .cutaways
-                .draw(gpu, &mut pass, volumes, cut, &drawn.view.camera, drawn.size);
+        match &layer.kind {
+            LayerKind::Cutaway(cut) if !Cutaways::see_through(cut) => {
+                // without a cut face the opening the clip makes shows the box's far side
+                let faces: &[Faces] = if cut.cut_face || cut.clip.is_none() {
+                    &[Faces::Near]
+                } else {
+                    &[Faces::Far, Faces::Near]
+                };
+                for &faces in faces {
+                    passes
+                        .cutaways
+                        .draw(gpu, &mut pass, volumes, cut, faces, camera, drawn.size);
+                }
+            }
+            LayerKind::Mesh(mesh) if !Meshes::see_through(mesh) => {
+                meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
+            }
+            _ => {}
         }
     }
     for layer in drawn.layers.iter().filter(|l| l.visible) {
@@ -670,12 +710,29 @@ fn draw(
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(0..vertices.len() as u32, 0..1);
     }
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        match &layer.kind {
+            LayerKind::Cutaway(cut) if Cutaways::see_through(cut) => {
+                for faces in [Faces::Far, Faces::Near] {
+                    passes
+                        .cutaways
+                        .draw(gpu, &mut pass, volumes, cut, faces, camera, drawn.size);
+                }
+            }
+            LayerKind::Mesh(mesh) if Meshes::see_through(mesh) => {
+                meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The twelve edges of a box layer as a line list.
 fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
     match &layer.kind {
-        LayerKind::Volume(_) | LayerKind::Slice(_) | LayerKind::Cutaway(_) => Vec::new(),
+        LayerKind::Volume(_) | LayerKind::Slice(_) | LayerKind::Cutaway(_) | LayerKind::Mesh(_) => {
+            Vec::new()
+        }
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [

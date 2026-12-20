@@ -9,8 +9,13 @@ repository.workspace = true
 [dependencies]
 voxstrata-render.workspace = true
 voxstrata-kernels.workspace = true
+voxstrata-data.workspace = true
 serde.workspace = true
 schemars.workspace = true
+
+[dev-dependencies]
+glam.workspace = true
+pollster.workspace = true
 
 [lints]
 workspace = true

@@ -6,6 +6,7 @@
 
 mod app;
 mod dataset;
+pub mod iso_jobs;
 mod loader;
 pub mod panel2d;
 pub mod playback;
