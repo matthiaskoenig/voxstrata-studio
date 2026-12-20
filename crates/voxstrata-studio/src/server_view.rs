@@ -522,14 +522,14 @@ fn refusal_text(e: &ServeError) -> String {
     }
 }
 
-/// Whether `url` is that of a store (its `result.zarr`, or below `stores/`), not of a server.
+/// Whether `url` is that of a store (a `.zarr` directory, or below `stores/`), not of a server.
 pub fn is_store_url(url: &str) -> bool {
     let path = url
         .split(['#', '?'])
         .next()
         .unwrap_or(url)
         .trim_end_matches('/');
-    path.ends_with("result.zarr") || path.contains("/stores/")
+    path.ends_with(".zarr") || path.contains("/stores/")
 }
 
 /// The token in the fragment of `url` (`#token=...`), as the server prints its address.
@@ -551,6 +551,10 @@ mod tests {
             "http://h:8080/g/0123/stores/runs/a/result.zarr"
         ));
         assert!(is_store_url("http://h:8080/stores/runs/a/result.zarr/"));
+        // a store of any name (as the viewer's `?result=` takes it)
+        assert!(is_store_url("http://h:8080/runs/bile200.zarr"));
+        assert!(is_store_url("http://h:8080/runs/bile200.zarr/"));
+        assert!(!is_store_url("http://h:8080/runs/"));
         assert!(!is_store_url("http://h:8080/"));
         assert!(!is_store_url("http://h:8080/#token=abc"));
         let url = Url::parse("http://h:8080/#token=abc").unwrap();
