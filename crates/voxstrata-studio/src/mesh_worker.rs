@@ -68,6 +68,14 @@ pub enum ToMesh {
     LoseDevice,
 }
 
+impl ToMesh {
+    /// Whether `bytes` (a message's) are a [`ToMesh::Open`], told by the variant's tag alone
+    /// (postcard writes it first): a piece's message need not be decoded to tell.
+    pub fn is_open(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&0)
+    }
+}
+
 /// What the mesh worker answers.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum FromMesh {
@@ -388,8 +396,8 @@ impl MeshServer {
         made
     }
 
-    /// Answer `request` (the bytes of a [`ToMesh`] but [`ToMesh::Open`], which the worker
-    /// answers by holding the store): the bytes of a [`FromMesh`].
+    /// Answer `request` (any but [`ToMesh::Open`], which the worker answers by holding the
+    /// store).
     pub async fn answer(&self, request: ToMesh) -> FromMesh {
         match request {
             ToMesh::Open { .. } => FromMesh::Opened(Ok(self.state())),

@@ -178,7 +178,7 @@ fn ask(request: Vec<u8>) -> Answered {
     let sent = LINK.with(|l| {
         let mut l = l.borrow_mut();
         let link = l.as_mut().ok_or("no mesh worker")?;
-        if matches!(decode::<ToMesh>(&request), Ok(ToMesh::Open { .. })) {
+        if ToMesh::is_open(&request) {
             link.open = Some(request.clone());
         }
         if link.worker.is_none() {

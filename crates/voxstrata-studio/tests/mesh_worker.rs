@@ -142,3 +142,19 @@ fn the_worker_makes_its_pieces_again_on_a_new_device_once_its_device_is_lost() {
         assert_eq!(&again, made, "{:?}", job.want);
     }
 }
+
+#[test]
+fn an_opening_is_told_from_its_first_byte() {
+    let open = ToMesh::Open {
+        url: "http://127.0.0.1/s/result.zarr".to_owned(),
+        token: Some("t".to_owned()),
+    };
+    assert!(ToMesh::is_open(&encode(&open)));
+    for other in [
+        ToMesh::Make(MeshJob::new(MeshWant::Geometry(GeometryKey::Surface))),
+        ToMesh::Refresh,
+        ToMesh::LoseDevice,
+    ] {
+        assert!(!ToMesh::is_open(&encode(&other)), "{other:?}");
+    }
+}
