@@ -587,6 +587,10 @@ fn the_skip_of_empty_bricks_takes_their_values_as_the_texels_hold_them() {
     );
 }
 
+/// The steps of a ray, in voxels, the tests of the edge of missing values draw at: the ends, the
+/// default and a step between of Studio's range, and a fine one.
+const STEPS: [f32; 5] = [0.1, 0.25, 0.5, 1.0, 2.0];
+
 /// Looking down z at the middle of a 32 x 32 grid from above, one pixel a voxel.
 fn down_z() -> Camera {
     Camera {
@@ -605,7 +609,8 @@ fn down_z() -> Camera {
 fn the_edge_of_missing_values_fades_in_without_steps() {
     // The turned square of values inside and missing outside, composited: its rim fades from
     // nothing at the edge to the inside over about a voxel (no step of all or nothing, which
-    // draws a toothed edge where the rim runs across the voxels), and nothing is drawn outside.
+    // draws a toothed edge where the rim runs across the voxels), and nothing is drawn outside,
+    // at every step Studio draws at.
     let gpu = common::gpu();
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
@@ -635,45 +640,52 @@ fn the_edge_of_missing_values_fades_in_without_steps() {
         brick: [0, 0, 0],
     };
     r.upload_brick(&gpu, VOLUME, key, &texels);
-    let layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
-    let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
-    // four pixels a voxel
-    let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
-    let shade = |p: &image::Rgba<u8>| f32::from(p.0[0].max(p.0[1]).max(p.0[2]));
-    let mut inner: Vec<f32> = img
-        .enumerate_pixels()
-        .filter(|&(px, py, _)| {
-            inside((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0) > 2.0
-        })
-        .map(|(_, _, p)| shade(p))
-        .collect();
-    inner.sort_by(f32::total_cmp);
-    let full = inner[inner.len() / 2];
-    assert!(full > 64.0, "the inside is drawn: {full}");
-    let (mut rim, mut between, mut bleeds) = (0, 0, Vec::new());
-    for (px, py, p) in img.enumerate_pixels() {
-        let d = inside((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0);
-        let f = shade(p) / full;
-        if d < -0.75 && shade(p) > 8.0 {
-            bleeds.push((px, py, d));
-        }
-        if d.abs() < 0.5 {
-            rim += 1;
-            if f > 0.1 && f < 0.9 {
-                between += 1;
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        // four pixels a voxel
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let shade = |p: &image::Rgba<u8>| f32::from(p.0[0].max(p.0[1]).max(p.0[2]));
+        let mut inner: Vec<f32> = img
+            .enumerate_pixels()
+            .filter(|&(px, py, _)| {
+                inside((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0) > 2.0
+            })
+            .map(|(_, _, p)| shade(p))
+            .collect();
+        inner.sort_by(f32::total_cmp);
+        let full = inner[inner.len() / 2];
+        assert!(
+            full > 64.0,
+            "at steps of {step} voxel the inside is drawn: {full}"
+        );
+        let (mut rim, mut between, mut bleeds) = (0, 0, Vec::new());
+        for (px, py, p) in img.enumerate_pixels() {
+            let d = inside((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0);
+            let f = shade(p) / full;
+            if d < -0.75 && shade(p) > 8.0 {
+                bleeds.push((px, py, d));
+            }
+            if d.abs() < 0.5 {
+                rim += 1;
+                if f > 0.1 && f < 0.9 {
+                    between += 1;
+                }
             }
         }
+        assert!(
+            bleeds.is_empty(),
+            "at steps of {step} voxel {} pixels outside drawn: {:?}",
+            bleeds.len(),
+            &bleeds[..bleeds.len().min(8)]
+        );
+        assert!(
+            between * 3 >= rim,
+            "at steps of {step} voxel the rim steps from all to nothing: {between} of its {rim} \
+             pixels between"
+        );
     }
-    assert!(
-        bleeds.is_empty(),
-        "{} pixels outside drawn: {:?}",
-        bleeds.len(),
-        &bleeds[..bleeds.len().min(8)]
-    );
-    assert!(
-        between * 4 >= rim,
-        "the rim steps from all to nothing: {between} of its {rim} pixels between"
-    );
 }
 
 #[test]
@@ -701,7 +713,7 @@ fn a_wall_one_voxel_thick_between_missing_values_draws_in_full() {
         brick: [0, 0, 0],
     };
     r.upload_brick(&gpu, VOLUME, key, &texels);
-    for step in [0.1, 0.25, 0.5, 1.0] {
+    for step in STEPS {
         let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
         layer.step = step;
         let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);

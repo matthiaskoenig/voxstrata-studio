@@ -54,6 +54,13 @@ const MISSING: u32 = 1u;
 const USED: u32 = 2u;
 // the composited alpha whose depth the volume writes
 const FIRST_OPACITY: f32 = 0.05;
+// the valid weight where a field with missing values ends
+const EDGE: f32 = 0.5;
+// how far inside its edge such a field fades in, in voxels
+const EDGE_FADE: f32 = 0.5;
+// the most a ray steps, in voxels, where values are missing, whatever its step elsewhere: a wall
+// one voxel thick is met at every step
+const EDGE_STEP: f32 = 0.5;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -155,40 +162,208 @@ fn brick_exit(p: vec3<f32>, rd: vec3<f32>, level: u32) -> f32 {
     return min(t.x, min(t.y, t.z));
 }
 
-// The stored value at atlas texel `texel` (texel units), trilinear, and how much the field
-// covers there (y, 0 to 1): where a voxel it would mix has no value (NaN), the mix of those that
-// have one, weighed again, covering as much as their weight holds past half: none below half,
-// all at `full` and more. The edge of a field with missing values (a mesh's, a lumen's)
-// lies halfway between a voxel with a value and one without, not a voxel in from it. A ray is
-// drawn as much as the most it met is covered: one which only grazes the edge fades with how
-// near it comes, smooth inside the edge and never past it. (A NaN is not returned: WGSL lets a
-// compiler assume there is none.)
-fn sample_stored(texel: vec3<f32>, inv_atlas: vec3<f32>, full: f32) -> vec2<f32> {
-    let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
-    if !is_nan(stored) {
-        return vec2<f32>(stored, 1.0);
-    }
-    let f = texel - 0.5;
-    let i0 = vec3<i32>(floor(f));
-    let w = f - floor(f);
+// The field at a place among texels where some have no value (NaN).
+struct Mixed {
+    // the mix of the texels which have a value, weighed again
+    value: f32,
+    // the trilinear weight those texels hold (0 to 1)
+    weight: f32,
+    // how that weight rises along each axis, per texel
+    slope: vec3<f32>,
+};
+
+// The eight texels around a place, the four lower in z and the four upper, x fastest.
+struct Cell {
+    lo: vec4<f32>,
+    hi: vec4<f32>,
+};
+
+// The texels around atlas texel `texel` (texel units), as they are stored.
+fn cell_at(texel: vec3<f32>) -> Cell {
     let top = vec3<i32>(textureDimensions(atlas)) - 1;
-    var sum = 0.0;
-    var weight = 0.0;
-    for (var c = 0u; c < 8u; c = c + 1u) {
-        let o = vec3<u32>(c & 1u, (c >> 1u) & 1u, (c >> 2u) & 1u);
-        let v = textureLoad(atlas, clamp(i0 + vec3<i32>(o), vec3<i32>(0), top), 0).r;
-        let k = select(1.0 - w, w, vec3<bool>(o == vec3<u32>(1u)));
-        let wk = k.x * k.y * k.z;
-        if !is_nan(v) {
-            sum = sum + wk * v;
-            weight = weight + wk;
+    let i0 = vec3<i32>(floor(texel - 0.5));
+    let a = clamp(i0, vec3<i32>(0), top);
+    let b = clamp(i0 + 1, vec3<i32>(0), top);
+    return Cell(
+        vec4<f32>(
+            textureLoad(atlas, vec3<i32>(a.x, a.y, a.z), 0).r,
+            textureLoad(atlas, vec3<i32>(b.x, a.y, a.z), 0).r,
+            textureLoad(atlas, vec3<i32>(a.x, b.y, a.z), 0).r,
+            textureLoad(atlas, vec3<i32>(b.x, b.y, a.z), 0).r,
+        ),
+        vec4<f32>(
+            textureLoad(atlas, vec3<i32>(a.x, a.y, b.z), 0).r,
+            textureLoad(atlas, vec3<i32>(b.x, a.y, b.z), 0).r,
+            textureLoad(atlas, vec3<i32>(a.x, b.y, b.z), 0).r,
+            textureLoad(atlas, vec3<i32>(b.x, b.y, b.z), 0).r,
+        ),
+    );
+}
+
+// 1 for each of `v` which is a value, 0 for each NaN (by its bits, as `is_nan`).
+fn has_value(v: vec4<f32>) -> vec4<f32> {
+    let nan = (bitcast<vec4<u32>>(v) & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
+    return select(vec4<f32>(1.0), vec4<f32>(0.0), nan);
+}
+
+// The trilinear weight the texels with a value hold at atlas texel `texel`.
+fn weight_at(texel: vec3<f32>) -> f32 {
+    let cell = cell_at(texel);
+    let lo = has_value(cell.lo);
+    let hi = has_value(cell.hi);
+    let w = fract(texel - 0.5);
+    let h = mix(vec4<f32>(lo.xz, hi.xz), vec4<f32>(lo.yw, hi.yw), w.x);
+    let hy = mix(h.xz, h.yw, w.y);
+    return mix(hy.x, hy.y, w.z);
+}
+
+// The field at atlas texel `texel` (texel units) by its eight texels themselves, those with no
+// value (NaN) left out. The field ends where the texels with a value hold half the weight: the
+// edge of a field with missing values (a mesh's, a lumen's) lies halfway between a voxel with
+// a value and one without, not a voxel in from it. (A NaN is not returned: WGSL lets a compiler
+// assume there is none.)
+fn mix_at(texel: vec3<f32>) -> Mixed {
+    let cell = cell_at(texel);
+    let lo = has_value(cell.lo);
+    let hi = has_value(cell.hi);
+    var out = Mixed(0.0, 0.0, vec3<f32>(0.0));
+    if dot(lo + hi, vec4<f32>(1.0)) == 0.0 {
+        return out;
+    }
+    let v_lo = select(vec4<f32>(0.0), cell.lo, lo > vec4<f32>(0.5));
+    let v_hi = select(vec4<f32>(0.0), cell.hi, hi > vec4<f32>(0.5));
+    let w = fract(texel - 0.5);
+    // along x, then y, then z
+    let h = mix(vec4<f32>(lo.xz, hi.xz), vec4<f32>(lo.yw, hi.yw), w.x);
+    let v = mix(vec4<f32>(v_lo.xz, v_hi.xz), vec4<f32>(v_lo.yw, v_hi.yw), w.x);
+    let dx = vec4<f32>(lo.yw, hi.yw) - vec4<f32>(lo.xz, hi.xz);
+    let hy = mix(h.xz, h.yw, w.y);
+    let vy = mix(v.xz, v.yw, w.y);
+    let dxy = mix(dx.xz, dx.yw, w.y);
+    out.weight = mix(hy.x, hy.y, w.z);
+    out.slope = vec3<f32>(mix(dxy.x, dxy.y, w.z), mix(h.y - h.x, h.w - h.z, w.z), hy.y - hy.x);
+    out.value = mix(vy.x, vy.y, w.z) / max(out.weight, 1e-6);
+    return out;
+}
+
+// How far the field `here` reaches to the side of a ray along `rd`, of EDGE_FADE, going by how
+// its valid weight falls off across the ray there: 1 and more where the ray is clear of the edge
+// of missing values.
+fn clearance(here: Mixed, rd: vec3<f32>) -> f32 {
+    if here.weight >= 0.999 {
+        return 1.0;
+    }
+    let off = here.slope - rd * dot(here.slope, rd);
+    return (here.weight - EDGE) / (EDGE_FADE * max(length(off), 1e-6));
+}
+
+// How much a ray along `rd` is covered by the field, 0 to 1, by the atlas texel `texel` where it
+// was the deepest inside the edge of missing values without being clear of it. The ray's
+// neighbour EDGE_FADE to the side where the field falls off is looked at, where it would meet
+// the same weight, were the edge flat there, and beside the place: where it is in the field too
+// the ray is not at the rim of what is seen and is covered in full, as a ray which crosses a
+// wall one voxel thick askew is. Where the neighbour misses, the ray grazes the rim and is covered as far as
+// the field reaches towards the neighbour, smooth inside the edge and never past it. (Once a
+// ray, after its march, and from the texel alone: looked at within the march, or with more
+// kept from it, every ray pays for it.)
+fn rim_cover(texel: vec3<f32>, rd: vec3<f32>) -> f32 {
+    let here = mix_at(texel);
+    let along = dot(here.slope, rd);
+    let off = here.slope - rd * along;
+    let steep = max(length(off), 1e-6);
+    // the texels of the place's brick, apron and all, which a place can be mixed from
+    let lo = floor(texel / BRICK) * BRICK + 0.5;
+    let hi = lo + (BRICK - 1.0 - 1e-3);
+    let beside = texel - EDGE_FADE * off / steep;
+    let level = clamp(EDGE_FADE * steep * along / max(along * along, 1e-6), -2.0, 2.0);
+    var most = 0.0;
+    for (var i = 0u; i < 2u; i = i + 1u) {
+        let d = select(level, 0.0, i == 1u);
+        let weight = weight_at(clamp(beside + rd * d, lo, hi));
+        if weight >= EDGE {
+            return 1.0;
+        }
+        most = max(most, weight);
+    }
+    return clamp((here.weight - EDGE) / max(here.weight - most, 1e-6), 0.0, 1.0);
+}
+
+// What a ray gathered so far.
+struct Ray {
+    // the colour composited, premultiplied
+    acc: vec4<f32>,
+    // the largest place met (maximum intensity projection) and where
+    peak: f32,
+    t_peak: f32,
+    // 1 once the ray met a place the field covers in full: one where no value is missing, or
+    // one clear of the edge of missing values (0 before)
+    cover: f32,
+    // where the composited alpha reached FIRST_OPACITY (-1: nowhere yet)
+    t_first: f32,
+    // once opaque the ray goes on to here, a voxel further, until it is fully covered (to know
+    // whether it only grazed the edge of missing values, or crossed it)
+    t_reach: f32,
+};
+
+// Whether the ray is done at `t`: opaque, and fully covered or past its reach.
+fn done(ray: Ray, t: f32) -> bool {
+    return ray.acc.a > 0.99 && (ray.cover >= 1.0 || t >= ray.t_reach);
+}
+
+// The stored value `stored` met at `t` taken into the ray: `k` its optical depth at full
+// opacity, `size` the edge of a voxel of its level.
+fn take(ray: ptr<function, Ray>, stored: f32, t: f32, k: f32, size: f32, ramp: f32, row: f32) {
+    let norm = clamp(place_stored(stored), 0.0, 1.0);
+    if u.lod.y > 0.5 {
+        if norm > (*ray).peak {
+            (*ray).peak = norm;
+            (*ray).t_peak = t;
+        }
+        return;
+    }
+    let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
+    if opacity <= 0.0 {
+        return;
+    }
+    let alpha = 1.0 - exp(-k * opacity);
+    let acc = (*ray).acc;
+    (*ray).acc = vec4<f32>(acc.rgb + (1.0 - acc.a) * alpha * colour(norm, row), acc.a + (1.0 - acc.a) * alpha);
+    if (*ray).t_first < 0.0 && (*ray).acc.a >= FIRST_OPACITY {
+        (*ray).t_first = t;
+    }
+    if (*ray).t_reach < 0.0 && (*ray).acc.a > 0.99 {
+        (*ray).t_reach = t + size;
+    }
+}
+
+// The field `here` at `texel`, met at `t` by a ray along `rd` where values are missing: nothing
+// outside the field; inside it the value is taken, and until the ray is covered in full the
+// place is kept as its brink (`brink`: the texel, and its clearance in w) where it is clearer of
+// the edge than any before.
+fn meet(
+    ray: ptr<function, Ray>,
+    brink: ptr<function, vec4<f32>>,
+    here: Mixed,
+    texel: vec3<f32>,
+    rd: vec3<f32>,
+    t: f32,
+    k: f32,
+    size: f32,
+    ramp: f32,
+    row: f32,
+) {
+    if here.weight < EDGE {
+        return;
+    }
+    if (*ray).cover < 1.0 {
+        let clear = clearance(here, rd);
+        if clear >= 1.0 {
+            (*ray).cover = 1.0;
+        } else if clear > (*brink).w {
+            *brink = vec4<f32>(texel, clear);
         }
     }
-    if weight < 0.5 {
-        return vec2<f32>(0.0, 0.0);
-    }
-    let fade = clamp((weight - 0.5) / max(full - 0.5, 1e-6), 0.0, 1.0);
-    return vec2<f32>(sum / weight, select(fade, 1.0, weight >= full));
+    take(ray, here.value, t, k, size, ramp, row);
 }
 
 fn hash(p: vec2<f32>) -> f32 {
@@ -233,25 +408,18 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     let row = (u.shading.w + 0.5) / COLORMAP_ROWS;
     let n = u.atlas.xyz;
     let inv_atlas = 1.0 / (vec3<f32>(n) * BRICK);
-    var acc = vec4<f32>(0.0);
     let mip = u.lod.y > 0.5;
-    var peak = -1.0;
-    var t_peak = 0.0;
-    // the most the ray met is covered by the field (less only along the edge of missing values)
-    var ray_cover = 0.0;
-    // full cover where the voxels with a value hold all the weight but what a step may miss: a
-    // ray crossing a wall one voxel thick has a sample within half a step of its middle, where
-    // they hold at least 1 - step / 2 (a wall is not dimmed; steps of a voxel and more: no fade)
-    let full_cover = max(1.0 - 0.5 * u.shading.z, 0.5);
-    // once opaque the ray goes on up to a voxel, until it is fully covered (to know whether it
-    // only grazed the edge of missing values, or crossed it)
-    var t_reach = -1.0;
-    var t_first = -1.0;
+    var ray = Ray(vec4<f32>(0.0), -1.0, 0.0, 0.0, -1.0, -1.0);
+    // where the ray was the deepest inside the edge of missing values (w: -1 nowhere)
+    var brink = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    // the parts a sample is read in where values are missing, EDGE_STEP long or less
+    let parts = u32(clamp(ceil(u.shading.z / EDGE_STEP - 1e-3), 1.0, 8.0));
+    let t_start = max(t_in, 0.0);
     let jitter = hash(in.position.xy);
-    var t = max(t_in, 0.0);
+    var t = t_start;
     // brick by brick: the level is chosen where the ray enters a brick and kept inside it
     for (var b = 0u; b < 1024u; b = b + 1u) {
-        if t >= t_out || (acc.a > 0.99 && (ray_cover >= 1.0 || t >= t_reach)) {
+        if t >= t_out || done(ray, t) {
             break;
         }
         let p = ro + rd * t;
@@ -316,51 +484,49 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         }
         let k = u.params.z * step / u.origin.w;
         loop {
-            if ts >= t_exit || (acc.a > 0.99 && (ray_cover >= 1.0 || ts >= t_reach)) {
+            if ts >= t_exit || done(ray, ts) {
                 break;
             }
             let texel = (ro + rd * ts) * inv_size + base;
-            let sampled = sample_stored(texel, inv_atlas, full_cover);
-            let stored = sampled.x;
-            let cover = sampled.y;
-            ray_cover = max(ray_cover, cover);
-            if mip {
-                if cover > 0.0 {
-                    let norm = clamp(place_stored(stored), 0.0, 1.0);
-                    if norm > peak {
-                        peak = norm;
-                        t_peak = ts;
+            let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            if !is_nan(stored) {
+                // every voxel mixed here has a value
+                ray.cover = 1.0;
+                take(&ray, stored, ts, k, size, ramp, row);
+            } else {
+                // where values are missing the sample is read in parts over its step, each from
+                // its voxels with a value, where they hold the field
+                let part = step / f32(parts);
+                for (var j = 0u; j < parts; j = j + 1u) {
+                    let tj = ts + (f32(j) + 0.5) * part - 0.5 * step;
+                    let at = (ro + rd * tj) * inv_size + base;
+                    // (a part outside the brick's texels, apron and all, cannot be mixed)
+                    let in_slot = at - s * BRICK;
+                    if tj < t_start || tj >= t_out || any(in_slot < vec3<f32>(0.5)) || any(in_slot >= vec3<f32>(BRICK - 0.5)) {
+                        continue;
                     }
-                }
-            } else if cover > 0.0 {
-                let norm = clamp(place_stored(stored), 0.0, 1.0);
-                let opacity = clamp((norm - u.shading.x) * ramp, 0.0, 1.0);
-                if opacity > 0.0 {
-                    let alpha = 1.0 - exp(-k * opacity);
-                    let color = colour(norm, row);
-                    acc = vec4<f32>(acc.rgb + (1.0 - acc.a) * alpha * color, acc.a + (1.0 - acc.a) * alpha);
-                    if t_first < 0.0 && acc.a >= FIRST_OPACITY {
-                        t_first = ts;
-                    }
-                    if t_reach < 0.0 && acc.a > 0.99 {
-                        t_reach = ts + size;
-                    }
+                    meet(&ray, &brink, mix_at(at), at, rd, tj, k / f32(parts), size, ramp, row);
                 }
             }
             ts = ts + step;
         }
         t = t_exit;
     }
+    // a ray which met the field only along the edge of missing values is covered as its brink is
+    var cover = ray.cover;
+    if cover < 1.0 && brink.w >= 0.0 {
+        cover = rim_cover(brink.xyz, rd);
+    }
     if mip {
-        if peak < 0.0 {
+        if ray.peak < 0.0 {
             return fragment(vec4<f32>(0.0), ro, false);
         }
         // opaque where the peak clears the start of the opacity ramp
-        let alpha = smoothstep(u.shading.x, u.shading.x + 0.1, peak) * ray_cover;
-        let color = colour(peak, row);
-        return fragment(vec4<f32>(color * alpha, alpha), ro + rd * t_peak, alpha >= FIRST_OPACITY);
+        let alpha = smoothstep(u.shading.x, u.shading.x + 0.1, ray.peak) * cover;
+        let color = colour(ray.peak, row);
+        return fragment(vec4<f32>(color * alpha, alpha), ro + rd * ray.t_peak, alpha >= FIRST_OPACITY);
     }
     // a ray grazing the edge of missing values fades with how near it comes
-    let drawn = acc * ray_cover;
-    return fragment(drawn, ro + rd * t_first, t_first >= 0.0 && drawn.a >= FIRST_OPACITY);
+    let drawn = ray.acc * cover;
+    return fragment(drawn, ro + rd * ray.t_first, ray.t_first >= 0.0 && drawn.a >= FIRST_OPACITY);
 }

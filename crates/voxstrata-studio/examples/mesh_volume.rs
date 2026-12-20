@@ -1,8 +1,8 @@
 //! The volume of a mesh measured headless: a variable of a result/4 store resampled into the
 //! bricks of its grid ([`voxstrata_studio::mesh_bricks`]) and drawn by the volume pass.
 //!
-//! `mesh_volume <result.zarr> [<variable>] [--png <file>]` (the store's first field by default)
-//! prints:
+//! `mesh_volume <result.zarr> [<variable>] [--png <file>] [--step <voxels>]` (the store's first
+//! field by default, rays stepping half a voxel as Studio's do by default) prints:
 //! - the grid (voxels of the median edge, levels, bricks) and the time to open the store;
 //! - the time to make the mesh's copy for the kernels and the locator of its cells (once);
 //! - the time to resample each level's bricks, and per brick, at the last time written;
@@ -37,7 +37,7 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-fn scene(bricks: &MeshBricks, yaw: f32, time: u32, volume_scale: f32) -> RenderScene {
+fn scene(bricks: &MeshBricks, yaw: f32, time: u32, volume_scale: f32, step: f32) -> RenderScene {
     let (lo, hi) = bricks.grid().bounds();
     let centre = (lo + hi) * 0.5;
     let radius = (hi - lo).length() * 0.5;
@@ -62,7 +62,7 @@ fn scene(bricks: &MeshBricks, yaw: f32, time: u32, volume_scale: f32) -> RenderS
                 density: voxstrata_doc::present::volume_density(&bricks.grid()),
                 opacity: [0.04, 0.9],
                 mode: VolumeMode::Composite,
-                step: 0.5,
+                step,
                 clip: None,
             }),
         }],
@@ -82,6 +82,14 @@ fn main() -> Result<(), String> {
         .iter()
         .position(|a| a == "--png")
         .and_then(|i| args.drain(i..(i + 2).min(args.len())).nth(1));
+    let step = match args.iter().position(|a| a == "--step") {
+        Some(i) => args
+            .drain(i..(i + 2).min(args.len()))
+            .nth(1)
+            .and_then(|v| v.parse().ok())
+            .ok_or("--step takes the rays' step in voxels")?,
+        None => 0.5,
+    };
     let Some(path) = args.first().cloned() else {
         println!("skipped: no store given");
         return Ok(());
@@ -177,7 +185,7 @@ fn main() -> Result<(), String> {
             bricks.grid().with_values(bricks.value_range()),
         )
         .map_err(|e| e.to_string())?;
-    let s = scene(&bricks, 0.6, time, 1.0);
+    let s = scene(&bricks, 0.6, time, 1.0, step);
     let mut first_picture = None;
     let mut loaded = 0;
     for _ in 0..64 {
@@ -209,7 +217,7 @@ fn main() -> Result<(), String> {
     for volume_scale in [1.0, 0.5] {
         let mut times: Vec<f64> = (0..FRAMES)
             .map(|i| {
-                let s = scene(&bricks, 0.6 + i as f32 * 0.02, time, volume_scale);
+                let s = scene(&bricks, 0.6 + i as f32 * 0.02, time, volume_scale, step);
                 let t = Instant::now();
                 renderer.render_view(&gpu, &s, 1, SIZE);
                 wait(&gpu);
