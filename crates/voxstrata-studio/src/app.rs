@@ -1583,6 +1583,21 @@ impl Studio {
             .map_or(Mode3d::Cutaway, |p| p.settings.mode)
     }
 
+    /// Give each panel whose 3D mode it cannot draw (a document given in the volume mode on a
+    /// mesh) the cutaway, which every store has: its controls show what it draws.
+    fn modes_allowed(&mut self) {
+        for i in 0..self.doc.panels.len() {
+            let setting = match self.doc.panels[i].settings.mode {
+                Mode3d::Cutaway => continue,
+                Mode3d::Iso => voxstrata_doc::present::Setting::Iso,
+                Mode3d::Volume => voxstrata_doc::present::Setting::Volume,
+            };
+            if self.presenter.caps(&self.doc, i).reason(setting).is_some() {
+                self.doc.panels[i].settings.mode = Mode3d::Cutaway;
+            }
+        }
+    }
+
     /// Show the 3D panels in `mode`.
     fn set_mode(&mut self, mode: Mode3d) {
         for panel in &mut self.doc.panels {
@@ -3355,6 +3370,7 @@ impl StudioApp {
         s.flow_drawn = [0; 2];
         s.receive(&ctx);
         s.follow_store(&ctx);
+        s.modes_allowed();
         s.play(&ctx);
         s.shortcuts(&ctx);
         s.update_points(&ctx);

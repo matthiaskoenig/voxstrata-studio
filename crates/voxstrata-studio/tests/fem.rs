@@ -698,6 +698,37 @@ fn the_volume_mode_is_off_for_a_mesh_and_says_why() {
 }
 
 #[test]
+fn a_document_in_the_volume_mode_opens_a_mesh_in_the_cutaway() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut h = window(store(dir.path()));
+    // a document given (not clicked): its panels in 3D, in the volume mode
+    h.state_mut().set_all_3d();
+    for panel in &mut h.state_mut().document_mut().panels {
+        panel.settings.mode = Mode3d::Volume;
+    }
+    settle(&mut h);
+    assert_eq!(
+        h.state().document().panels[0].settings.mode,
+        Mode3d::Cutaway,
+        "a mode the store has"
+    );
+    let selected = |h: &Harness<'static, StudioApp>, tab: &str| {
+        // egui says a chosen tab is toggled
+        h.get_by_role_and_label(Role::Tab, tab)
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(
+        !selected(&h, "Volume"),
+        "the Volume tab, off, is not chosen"
+    );
+    assert!(selected(&h, "Cutaway"));
+}
+
+#[test]
 fn the_mesh_switch_hides_everything_of_the_mesh() {
     use egui_kittest::kittest::Queryable;
     let dir = tempfile::tempdir().expect("a directory");
