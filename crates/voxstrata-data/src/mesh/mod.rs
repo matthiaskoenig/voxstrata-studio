@@ -66,7 +66,37 @@ impl FemMesh {
             vertices: self.vertices.len(),
             cells: self.cells.len(),
             facet_tags: self.facet_tags.iter().map(|(n, _)| n.clone()).collect(),
+            edge: self.median_edge(),
         }
+    }
+
+    /// The median length of the cells' edges in um (the lower of the middle two), each edge
+    /// counted once per cell holding it; an edge with a vertex that is not finite is left out.
+    /// 0 for a mesh without an edge.
+    pub fn median_edge(&self) -> f64 {
+        let corners = self.corners();
+        let mut lengths: Vec<f64> = Vec::with_capacity(self.cells.len() * 6);
+        for cell in &self.cells {
+            for a in 0..corners {
+                for b in a + 1..corners {
+                    let (Some(p), Some(q)) = (
+                        self.vertices.get(cell[a] as usize),
+                        self.vertices.get(cell[b] as usize),
+                    ) else {
+                        continue;
+                    };
+                    let length = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
+                    if length.is_finite() {
+                        lengths.push(length);
+                    }
+                }
+            }
+        }
+        if lengths.is_empty() {
+            return 0.0;
+        }
+        let middle = (lengths.len() - 1) / 2;
+        *lengths.select_nth_unstable_by(middle, f64::total_cmp).1
     }
 }
 
@@ -85,6 +115,9 @@ pub struct MeshSummary {
     pub cells: usize,
     /// The names of its facet tags, in order.
     pub facet_tags: Vec<String>,
+    /// The median length of its cells' edges, um ([`FemMesh::median_edge`]): the edge of the
+    /// voxels its volume is resampled into.
+    pub edge: f64,
 }
 
 /// Where the values of a property are.

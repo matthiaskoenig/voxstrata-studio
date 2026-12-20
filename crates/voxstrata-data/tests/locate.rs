@@ -275,3 +275,18 @@ fn a_vertex_that_is_not_finite_leaves_its_cells_out() {
         }
     }
 }
+
+#[test]
+fn the_summary_holds_the_median_edge_of_the_cells() {
+    // each cube's six tetrahedra have three edges of the cube's, two of a face's diagonal and
+    // one of its own: the median (the lower of the middle two) is the cube's edge
+    let mesh = cubes([3, 2, 2], 2.5, [0.0; 3], |_| false);
+    assert_eq!(mesh.summary().edge, 2.5);
+    let flat = squares([4, 3], 1.5, [0.0; 2]);
+    assert_eq!(flat.summary().edge, 1.5);
+    // an edge to a vertex that is not finite is not one
+    let mut broken = cubes([1, 1, 1], 2.0, [0.0; 3], |_| false);
+    broken.vertices[7] = [f64::NAN, 0.0, 0.0];
+    assert!(broken.summary().edge.is_finite());
+    assert_eq!(FemMesh::default().summary().edge, 0.0);
+}
