@@ -89,6 +89,8 @@ impl StudioApp {
             "course_level": s.points.courses.level(),
             "places": places,
             "frame_ms": frame_ms,
+            // each panel's camera (its 3D view's), the angles in degrees
+            "cameras": s.views.iter().map(|v| v.state()).collect::<Vec<_>>(),
         })
     }
 }

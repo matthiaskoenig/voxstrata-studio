@@ -443,6 +443,7 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             mesh_volume_orbit(m),
             failed,
         );
+        check("a_drag_orbits_the_view", drag_orbits(out), failed);
     }
     Ok(())
 }
@@ -720,6 +721,63 @@ fn mesh_volume_orbit(m: &mut Measured) -> Result<(), String> {
     let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
     m.orbit_px = [px[0].as_f64().unwrap_or(0.0), px[1].as_f64().unwrap_or(0.0)];
     m.orbit_ms = [at(0.5), at(0.95)];
+    Ok(())
+}
+
+/// A drag by the primary button from (x, y), `dx` to the right, as a user's hand gives it: a
+/// press, moves a frame apart, a release; each sent where the browser's hit-testing sends it.
+fn drag_js(x: f64, y: f64, dx: f64) -> String {
+    format!(
+        "async () => {{
+           const frame = () => new Promise(r => requestAnimationFrame(() => r()));
+           const at = (x, extra) => ({{ clientX: x, clientY: {y}, bubbles: true, cancelable: true,
+             pointerId: 1, pointerType: 'mouse', isPrimary: true, view: window, ...extra }});
+           const send = (x, kind, Kind, extra) => {{
+             const c = document.elementFromPoint(x, {y}) ?? document.getElementById('studio');
+             c.dispatchEvent(new PointerEvent('pointer' + kind, at(x, extra)));
+             c.dispatchEvent(new Kind('mouse' + kind, at(x, extra)));
+           }};
+           send({x}, 'move', MouseEvent, {{ buttons: 0 }});
+           await frame();
+           send({x}, 'down', MouseEvent, {{ button: 0, buttons: 1 }});
+           await frame();
+           const steps = 12;
+           for (let i = 1; i <= steps; i++) {{
+             send({x} + {dx} * i / steps, 'move', MouseEvent, {{ button: -1, buttons: 1 }});
+             await frame();
+           }}
+           send({x} + {dx}, 'up', MouseEvent, {{ button: 0, buttons: 0 }});
+           await frame();
+           return 1;
+         }}"
+    )
+}
+
+/// a_drag_orbits_the_view: a drag over the 3D panel of the vessel store (after
+/// [`mesh_volume_orbit`]) turns its camera, and is not taken for a click (no point is pinned).
+fn drag_orbits(out: &Path) -> Result<(), String> {
+    let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
+    let panel = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+    let (x, y) = centre(panel);
+    let yaw = |s: &Value| s["cameras"][0]["yaw"].as_f64();
+    let before = yaw(&s).ok_or_else(|| format!("no camera: {s}"))?;
+    let pins = s["pins"].as_array().map_or(0, Vec::len);
+    eval(&drag_js(x, y, 0.25 * (panel[2] - panel[0])))?;
+    let after = stats()?;
+    let _ = axi(&["screenshot", &out.join("e2e-dragged.png").to_string_lossy()]);
+    let turned = yaw(&after).map(|a| (a - before).abs());
+    let pinned = after["pins"].as_array().map_or(0, Vec::len);
+    if !turned.is_some_and(|d| d > 5.0) {
+        return Err(format!(
+            "the drag did not turn the camera: yaw {before} then {:?}",
+            yaw(&after)
+        ));
+    }
+    if pinned != pins {
+        return Err(format!(
+            "the drag was taken for a click: {pins} points, then {pinned}"
+        ));
+    }
     Ok(())
 }
 
