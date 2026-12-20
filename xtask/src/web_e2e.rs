@@ -436,6 +436,11 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             failed,
         );
         check(
+            "a_mesh_worker_alive_but_never_answering_is_asked_again_then_fails",
+            mesh_capped(out),
+            failed,
+        );
+        check(
             "the_volume_of_a_mesh_is_drawn_from_bricks_its_worker_makes",
             mesh_volume(base, out),
             failed,
@@ -853,6 +858,40 @@ fn mesh_busy() -> Result<(), String> {
     } else {
         Err(format!("started again ({restarts} before): {s}"))
     }
+}
+
+/// a_mesh_worker_alive_but_never_answering_is_asked_again_then_fails: the mesh worker says it
+/// is alive but answers nothing for longer than twice the cap on a message (ten deadlines); the
+/// page asks it again once, then the time's pieces fail and the panel says why, and the worker
+/// is not started again.
+fn mesh_capped(out: &Path) -> Result<(), String> {
+    let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
+    let restarts = s["mesh_restarts"].as_u64().unwrap_or(0);
+    let (target, n) = middle_time(&s, 2)?;
+    // a deadline of 0.4 s: the cap is 4 s; busy for 12 s, past the cap twice
+    eval("() => { window.studio.slow_mesh_worker(400, 12000); return 1 }")?;
+    let (x, y) = rail_at(&s, target, n)?;
+    point(x, y, true)?;
+    let s = wait_for("the time's pieces fail", Duration::from_secs(60), |s| {
+        s["mesh_failed"].as_u64().unwrap_or(0) > 0
+    })?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-capped.png").to_string_lossy(),
+    ]);
+    let said = console_errors()?
+        .into_iter()
+        .any(|e| e.contains("did not answer in 4 s, asked twice"));
+    if s["mesh_restarts"].as_u64().unwrap_or(0) != restarts {
+        return Err(format!("started again ({restarts} before): {s}"));
+    }
+    if !said {
+        return Err("the console does not say why the pieces failed".to_owned());
+    }
+    // the worker answers again once it is no longer busy: the deadline back to its own
+    std::thread::sleep(Duration::from_millis(12_500));
+    eval("() => { window.studio.slow_mesh_worker(60000, 0); return 1 }")?;
+    Ok(())
 }
 
 /// a_mesh_worker_which_stops_while_idle_is_given_the_store_again: the mesh worker stops while

@@ -292,3 +292,51 @@ fn a_worker_started_after_one_stopped_idle_is_given_the_store_first() {
         }
     );
 }
+
+#[test]
+fn a_message_a_worker_alive_never_answers_is_sent_again_then_fails() {
+    use voxstrata_studio::mesh_worker::{ANSWER_CAP, Capped, Unanswered};
+    let piece = encode(&ToMesh::Refresh);
+    let mut book = Unanswered::new(1000.0);
+    let cap = ANSWER_CAP * 1000.0;
+    let id = book.send(piece.clone(), 0.0);
+    let mut t = 0.0;
+    // busy and alive all the while: never taken for stopped
+    let mut said = Vec::new();
+    while t < 3.0 * cap {
+        t += 500.0;
+        book.alive(t);
+        assert!(!book.overdue(t + 900.0), "alive at {t}");
+        let capped = book.capped(t);
+        if capped != Capped::default() {
+            said.push((t, capped));
+        }
+    }
+    // past the cap it is sent again, to the worker running; past it again, it fails
+    assert_eq!(
+        said,
+        vec![
+            (
+                cap + 500.0,
+                Capped {
+                    again: vec![(id, piece.clone())],
+                    failed: vec![],
+                }
+            ),
+            (
+                2.0 * cap + 1000.0,
+                Capped {
+                    again: vec![],
+                    failed: vec![id],
+                }
+            ),
+        ],
+        "sent again past the cap, then failed"
+    );
+    assert!(!book.waiting());
+    // a message answered in time is not capped
+    let other = book.send(piece, t);
+    assert_eq!(book.capped(t + cap - 1.0), Capped::default());
+    assert!(book.answered(other));
+    assert_eq!(book.capped(t + 5.0 * cap), Capped::default());
+}

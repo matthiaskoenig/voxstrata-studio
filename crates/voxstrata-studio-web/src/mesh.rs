@@ -9,7 +9,9 @@
 //! messages wait, else for the next message. Every worker started is given the store the page
 //! opened first, then asked again what was not answered
 //! ([`voxstrata_studio::mesh_worker::Unanswered`]). A worker busy says it is alive every
-//! [`ALIVE_EVERY_MS`](voxstrata_studio::mesh_worker::ALIVE_EVERY_MS).
+//! [`ALIVE_EVERY_MS`](voxstrata_studio::mesh_worker::ALIVE_EVERY_MS); a message it leaves
+//! unanswered for long though alive ([`ANSWER_CAP`](voxstrata_studio::mesh_worker::ANSWER_CAP)
+//! deadlines) is sent to it again, and then fails with why.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -110,6 +112,8 @@ pub fn start(module: &JsValue, script: &str) {
         });
         if overdue {
             stopped("it did not answer in time");
+        } else {
+            capped();
         }
     });
     let watch = web_sys::window().and_then(|w| {
@@ -218,6 +222,55 @@ fn stopped(why: &str) {
     });
     for w in failed {
         *w.answer.borrow_mut() = Some(Err(format!("the mesh worker stopped: {why}")));
+        if let Some(waker) = w.waker {
+            waker.wake();
+        }
+    }
+}
+
+/// The messages the worker, alive, has not answered within the cap
+/// ([`ANSWER_CAP`](voxstrata_studio::mesh_worker::ANSWER_CAP) deadlines): sent again to it,
+/// and where sent again already, failed with why.
+fn capped() {
+    let (failed, cap_ms) = LINK.with(|l| {
+        let mut l = l.borrow_mut();
+        let Some(link) = l.as_mut() else {
+            return (Vec::new(), 0.0);
+        };
+        let capped = link.book.capped(js_sys::Date::now());
+        let mut failed: Vec<u32> = capped.failed;
+        for (id, bytes) in &capped.again {
+            web_sys::console::warn_1(
+                &format!("The mesh worker has not answered message {id} in time: asked again")
+                    .into(),
+            );
+            let posted = link
+                .worker
+                .as_ref()
+                .is_some_and(|running| post_to(&running.worker, *id, bytes).is_ok());
+            if !posted {
+                link.book.answered(*id);
+                failed.push(*id);
+            }
+        }
+        let failed: Vec<Waiting> = failed
+            .into_iter()
+            .filter_map(|id| link.waiting.remove(&id))
+            .collect();
+        (failed, link.book.cap_ms())
+    });
+    if failed.is_empty() {
+        return;
+    }
+    let waited = if cap_ms >= 60_000.0 {
+        format!("{:.0} min", cap_ms / 60_000.0)
+    } else {
+        format!("{:.0} s", cap_ms / 1000.0)
+    };
+    let why = format!("the mesh worker is running but did not answer in {waited}, asked twice");
+    web_sys::console::error_1(&format!("The mesh worker failed: {why}").into());
+    for w in failed {
+        *w.answer.borrow_mut() = Some(Err(why.clone()));
         if let Some(waker) = w.waker {
             waker.wake();
         }

@@ -103,6 +103,12 @@ impl ToMesh {
 /// is alive every [`ALIVE_EVERY_MS`] while it has messages to answer.
 pub const ANSWER_DEADLINE_MS: f64 = 60_000.0;
 
+/// How many deadlines ([`ANSWER_DEADLINE_MS`]) the page waits for the answer to a message at
+/// most, since it was last sent, even while the worker says it is alive: then it sends the
+/// message again, and past it again the message fails ([`Unanswered::capped`]). A worker alive
+/// whose answer never comes (lost, or a task which never ends) is not waited for forever.
+pub const ANSWER_CAP: f64 = 10.0;
+
 /// How often the mesh worker says it is alive while it has messages to answer, ms.
 pub const ALIVE_EVERY_MS: i32 = 1000;
 
@@ -126,6 +132,15 @@ pub struct Restart {
     /// The messages to post, by id, in order: the store's opening first (id 0: its answer is
     /// not waited for), then each message not answered.
     pub post: Vec<(u32, Vec<u8>)>,
+    /// The messages which fail: sent [`SENDS`] times.
+    pub failed: Vec<u32>,
+}
+
+/// The messages waiting past the cap ([`ANSWER_CAP`]) though the worker is alive.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Capped {
+    /// The messages to post again to the worker running, by id.
+    pub again: Vec<(u32, Vec<u8>)>,
     /// The messages which fail: sent [`SENDS`] times.
     pub failed: Vec<u32>,
 }
@@ -205,6 +220,39 @@ impl Unanswered {
     pub fn overdue(&self, now: f64) -> bool {
         let late = |at: f64| now - at.max(self.life) > self.deadline_ms;
         self.sent.values().any(|s| late(s.at)) || self.port.is_some_and(late)
+    }
+
+    /// The messages waiting at `now` (ms) past the cap ([`ANSWER_CAP`] deadlines since they
+    /// were last sent), whether or not the worker says it is alive: those sent fewer than
+    /// [`SENDS`] times are sent again (from now), the others fail and are forgotten.
+    pub fn capped(&mut self, now: f64) -> Capped {
+        let cap = self.cap_ms();
+        let mut capped = Capped::default();
+        let late: Vec<u32> = self
+            .sent
+            .iter()
+            .filter(|(_, s)| now - s.at > cap)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            let Some(s) = self.sent.get_mut(&id) else {
+                continue;
+            };
+            if s.sends < SENDS {
+                s.at = now;
+                s.sends += 1;
+                capped.again.push((id, s.bytes.clone()));
+            } else {
+                self.sent.remove(&id);
+                capped.failed.push(id);
+            }
+        }
+        capped
+    }
+
+    /// How long a message is waited for at most since it was last sent, ms ([`ANSWER_CAP`]).
+    pub fn cap_ms(&self) -> f64 {
+        ANSWER_CAP * self.deadline_ms
     }
 
     /// Whether messages wait for an answer.
