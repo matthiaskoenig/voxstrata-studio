@@ -144,6 +144,7 @@ fn run(link: &Link) -> Result<Running, JsValue> {
     options.set_type(web_sys::WorkerType::Module);
     options.set_name("mesh");
     let worker = web_sys::Worker::new_with_options(&link.script, &options)?;
+    crate::leaving::stop_on_leaving(&worker);
     let onmessage =
         Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
             answered(&event.data())

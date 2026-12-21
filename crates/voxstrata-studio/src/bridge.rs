@@ -29,6 +29,21 @@ pub struct SlideSpec {
     pub token: Option<String>,
 }
 
+/// Why the device which draws does not show a slide the window opened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlideRefusal {
+    /// Where it draws, the slide could not be opened (or nothing says where it is): why.
+    Unopened(String),
+    /// Its tiles of `tile` pixels (`[rows, cols]`) do not fit the textures of the GPU, of at
+    /// most `most` pixels a side.
+    TooLarge {
+        /// The tile's pixels, `[rows, cols]`.
+        tile: [u32; 2],
+        /// The most pixels a side of a tile the GPU takes.
+        most: u32,
+    },
+}
+
 /// Where the bricks of a source come from, so that another wasm instance (a decode worker)
 /// opens the same source.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -358,6 +373,13 @@ pub enum FromWorker {
         id: VolumeId,
         /// Why.
         why: VolumeRefused,
+    },
+    /// The worker does not show a slide: the window lets it go and says why.
+    SlideRefused {
+        /// The slide.
+        id: SlideId,
+        /// Why.
+        why: SlideRefusal,
     },
     /// The renderer refused a FEM surface or its values.
     FemRefused {

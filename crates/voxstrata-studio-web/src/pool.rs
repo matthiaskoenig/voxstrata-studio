@@ -72,6 +72,8 @@ pub fn start(module: &JsValue, size: u32, script: &str) -> Result<(), JsValue> {
         options.set_type(web_sys::WorkerType::Module);
         options.set_name(&format!("decode-{i}"));
         let worker = web_sys::Worker::new_with_options(script, &options)?;
+        // where the page starts the pool (the render worker's stops with it)
+        crate::leaving::stop_on_leaving(&worker);
         let onmessage = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
             move |event: web_sys::MessageEvent| answered(&event.data()),
         );

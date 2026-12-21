@@ -4,10 +4,8 @@
 
 use std::path::Path;
 
-use voxstrata_io::slide::{Slide, accept};
-use voxstrata_io::testing::{
-    SLIDE_UM_PER_PX, SlideBuilder, SlideCodec, SlideFormat, gzip, kept_dir,
-};
+use voxstrata_io::slide::{Fit, Refusal, Slide, accept};
+use voxstrata_io::testing::{SLIDE_UM_PER_PX, SlideBuilder, SlideCodec, SlideFormat, kept_dir};
 use voxstrata_io::zarr2;
 use voxstrata_io::zarr3::{FsStore, HttpStore, Store};
 
@@ -173,39 +171,32 @@ fn a_slide_of_another_pixel_size_is_refused_naming_both() {
         um_per_px,
     };
     let tissue_frame = frame("tissue", tissue.um_per_px);
-    // its own frame: shown, nothing to say
-    assert_eq!(accept(Some(&tissue_frame), &tissue), Ok(None));
-    // another pixel size: both slides and both sizes named
-    let refused = accept(Some(&tissue_frame), &small).unwrap_err();
+    // its own frame: shown, as its own
+    assert_eq!(accept(Some(&tissue_frame), &tissue), Ok(Fit::Own));
+    // another slide at another pixel size, or at the same
     assert_eq!(
-        refused,
-        "The slide small-v2 at 0.2210677572676025 um a pixel is not shown: the store shown is in \
-         the frame of the slide tissue at 0.5 um a pixel. Open the slide tissue, which the \
-         store was made from."
+        accept(Some(&tissue_frame), &small),
+        Err(Refusal::OtherSlide)
     );
-    // the same pixel size, another slide
-    let refused = accept(Some(&tissue_frame), &another).unwrap_err();
     assert_eq!(
-        refused,
-        "The slide another at 0.5 um a pixel is not shown: the store shown is in the frame of \
-         the slide tissue at 0.5 um a pixel. Open the slide tissue, which the store was made \
-         from."
+        accept(Some(&tissue_frame), &another),
+        Err(Refusal::OtherSlide)
+    );
+    // this slide at another pixel size (another copy of it)
+    assert_eq!(
+        accept(Some(&frame("tissue", 0.25)), &tissue),
+        Err(Refusal::OtherSize)
     );
     // a store of no slide's frame
-    let refused = accept(None, &tissue).unwrap_err();
-    assert_eq!(
-        refused,
-        "The slide tissue is not shown: the store shown is in no slide's frame (its scene was \
-         not made from a slide), so nothing places the slide under it."
-    );
+    assert_eq!(accept(None, &tissue), Err(Refusal::NoFrame));
     // the multiscale's name counts as the slide's too, and a name given (a URL's last part)
     let titled = frame("small", SLIDE_UM_PER_PX);
-    assert_eq!(accept(Some(&titled), &small), Ok(None));
+    assert_eq!(accept(Some(&titled), &small), Ok(Fit::Own));
     let small = small.named("mouse_he");
     assert_eq!(small.name, "mouse_he");
     assert_eq!(
         accept(Some(&frame("mouse_he", SLIDE_UM_PER_PX)), &small),
-        Ok(None)
+        Ok(Fit::Own)
     );
     assert_eq!(
         voxstrata_io::slide::store_name_of("https://h/d/mouse%20he.ome.zarr/?x=1"),
@@ -227,21 +218,20 @@ fn a_slide_of_another_pixel_size_is_refused_naming_both() {
     let store: std::sync::Arc<dyn Store> = std::sync::Arc::new(FsStore::new(&path));
     let opened = pollster::block_on(Slide::open(store)).expect("the slide");
     assert_eq!(opened.name, "mouse_he");
-    // a sibling stain registered onto the tissue's frame: shown, said with its warp's error
+    // a sibling stain registered onto the tissue's frame: shown, with its warp's error
+    let registered = sibling.registered.as_ref().expect("registered");
     assert_eq!(
         accept(Some(&tissue_frame), &sibling),
-        Ok(Some(
-            "sibling is registered onto the slide tissue: the non-rigid step left a median \
-             error of 23.3 um, 50.4 um at the 95th percentile."
-                .to_owned()
-        ))
+        Ok(Fit::Registered(registered.clone()))
     );
-    let registered = sibling.registered.as_ref().expect("registered");
     assert_eq!(registered.to, "tissue");
     assert_eq!(registered.median_um, Some(23.3));
     assert_eq!(registered.p95_um, Some(50.4));
     // registered onto another frame: refused as any other slide
-    assert!(accept(Some(&frame("small", 0.5)), &sibling).is_err());
+    assert_eq!(
+        accept(Some(&frame("small", 0.5)), &sibling),
+        Err(Refusal::OtherSlide)
+    );
 }
 
 #[test]
@@ -275,103 +265,18 @@ fn a_store_not_of_a_slide_is_refused_saying_what_is_read() {
     assert!(error.contains("no OME-Zarr image there"), "{error}");
 }
 
-/// A host which gzips what it serves whole (GitHub Pages does): a `HEAD` gives the gzipped
-/// length; a range is answered from the file as it is. The requests it got are sent on the
-/// channel.
-fn gzipping_host(root: std::path::PathBuf) -> (String, std::sync::mpsc::Receiver<String>) {
-    use std::io::{BufRead, BufReader, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let (sent, got) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                    break;
-                }
-                request.push_str(&line);
-            }
-            let _ = sent.send(request.clone());
-            let mut words = request.split_whitespace();
-            let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or("/"));
-            let header = |name: &str| {
-                request.lines().find_map(|l| {
-                    let (k, v) = l.split_once(':')?;
-                    k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
-                })
-            };
-            let answer = match std::fs::read(root.join(path.trim_start_matches('/'))) {
-                Err(_) => {
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .to_vec()
-                }
-                Ok(body) => {
-                    let gzipped = gzip(&body);
-                    match header("range") {
-                        Some(range) => {
-                            let spec = range.trim_start_matches("bytes=");
-                            let n = body.len();
-                            let (start, end) = match spec.split_once('-').unwrap() {
-                                ("", suffix) => (n - suffix.parse::<usize>().unwrap().min(n), n),
-                                (a, "") => (a.parse().unwrap(), n),
-                                (a, b) => (a.parse().unwrap(), b.parse::<usize>().unwrap() + 1),
-                            };
-                            let mut a = format!(
-                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{}/{n}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                end - 1,
-                                end - start
-                            )
-                            .into_bytes();
-                            a.extend_from_slice(&body[start..end]);
-                            a
-                        }
-                        None if method == "HEAD" => format!(
-                            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            gzipped.len()
-                        )
-                        .into_bytes(),
-                        None if header("accept-encoding").is_some_and(|e| e.contains("gzip")) => {
-                            let mut a = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                gzipped.len()
-                            )
-                            .into_bytes();
-                            a.extend_from_slice(&gzipped);
-                            a
-                        }
-                        None => {
-                            let mut a = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                body.len()
-                            )
-                            .into_bytes();
-                            a.extend_from_slice(&body);
-                            a
-                        }
-                    }
-                }
-            };
-            let _ = stream.write_all(&answer);
-        }
-    });
-    (base, got)
-}
-
 #[test]
 fn a_shard_index_is_read_by_a_suffix_range_where_the_host_gzips() {
     let dir = kept_dir("slide-gzipping-host");
     let builder = SlideBuilder::fixture("small-v3.zarr");
     builder.write(&dir.join("small-v3.zarr"));
-    let (base, got) = gzipping_host(dir.clone());
+    // a host which gzips what it sends whole (nginx's `gzip on`), as the web build's does
+    let host = voxstrata_devhost::serve(dir.clone(), 0).expect("the host");
     let store: std::sync::Arc<dyn Store> =
-        std::sync::Arc::new(HttpStore::new(&format!("{base}/small-v3.zarr"), None));
+        std::sync::Arc::new(HttpStore::new(&host.url("/gzip/small-v3.zarr"), None));
     let slide = pollster::block_on(Slide::open(store)).expect("the slide opens over HTTP");
     reads_as_built(&slide, &builder);
-    let requests: Vec<String> = got.try_iter().collect();
+    let requests: Vec<String> = host.asked.try_iter().collect();
     // no length taken from a HEAD (the gzipped one); each shard's index by a suffix range
     assert!(
         requests.iter().all(|r| !r.starts_with("HEAD ")),
@@ -383,4 +288,33 @@ fn a_shard_index_is_read_by_a_suffix_range_where_the_host_gzips() {
         .count();
     assert!(suffixes > 0, "{requests:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_blosc_frame_which_lies_about_its_size_is_refused_before_it_is_read() {
+    // a chunk of 64 x 64 bytes, its frame's header then made to say other sizes: 4 GiB (which
+    // would be made room for before a byte is read), and fewer bytes than the chunk holds
+    let chunk: Vec<u8> = (0..64 * 64).map(|i| (i % 7) as u8).collect();
+    let good = zarr2::blosc::encode(&chunk, 1, 1, lz4_flex::block::compress);
+    assert_eq!(
+        zarr2::decode_compressed("blosc", &good, chunk.len()).as_deref(),
+        Ok(chunk.as_slice())
+    );
+    for (says, said) in [(u32::MAX, "4294967295"), (100, "100")] {
+        let mut lying = good.clone();
+        lying[4..8].copy_from_slice(&says.to_le_bytes());
+        let error = zarr2::decode_compressed("blosc", &lying, chunk.len()).unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "the chunk's blosc frame says it holds {said} bytes, where a chunk of the array \
+                 holds 4096"
+            )),
+            "{error}"
+        );
+    }
+    // stored as they are, the same
+    let stored = zarr2::blosc::encode(&chunk, 1, 1, |b| b.to_vec());
+    let mut lying = stored.clone();
+    lying[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(zarr2::decode_compressed("blosc", &lying, chunk.len()).is_err());
 }

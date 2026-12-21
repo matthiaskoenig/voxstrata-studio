@@ -91,12 +91,23 @@ impl Scheduler {
         Scheduler::with_clock(bytes_in_flight, timeout, system_clock())
     }
 
+    /// A scheduler of `slots` reads at once (at least one), whatever a read's size (a slide's
+    /// tiles), a read not done within `timeout` counting as failed.
+    pub fn with_slots(slots: usize, timeout: Duration) -> Scheduler {
+        Scheduler::of(slots, timeout, system_clock())
+    }
+
     /// [`Scheduler::new`] on `clock`.
     pub fn with_clock(bytes_in_flight: usize, timeout: Duration, clock: Clock) -> Scheduler {
+        Scheduler::of(bytes_in_flight / BRICK_BYTES, timeout, clock)
+    }
+
+    /// A scheduler of `slots` reads at once (at least one) on `clock`.
+    fn of(slots: usize, timeout: Duration, clock: Clock) -> Scheduler {
         Scheduler {
             clock,
             timeout,
-            slots: (bytes_in_flight / BRICK_BYTES).max(1),
+            slots: slots.max(1),
             frame: 0,
             queue: Vec::new(),
             in_flight: HashMap::new(),

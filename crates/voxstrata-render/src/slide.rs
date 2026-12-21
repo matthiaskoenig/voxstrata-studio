@@ -158,6 +158,22 @@ pub struct Rgba8Tile {
 /// The relative difference of pixel sizes taken as equal.
 pub const PIXEL_SIZE_TOLERANCE: f64 = 1e-6;
 
+/// The tile of `pyramid` (`[rows, cols]`) too large for the textures of a GPU of at most
+/// `max_side` pixels a side (with the texel of its neighbours around it), if any: the slide is
+/// then not drawn, its tiles never read.
+pub fn oversized_tile(pyramid: &SlidePyramid, max_side: u32) -> Option<[u32; 2]> {
+    pyramid
+        .levels
+        .iter()
+        .map(|l| l.tile)
+        .find(|t| t[0].saturating_add(2) > max_side || t[1].saturating_add(2) > max_side)
+}
+
+/// The most pixels a side of a slide's tile on a GPU of at most `max_side` pixels a side.
+pub fn most_tile_side(max_side: u32) -> u32 {
+    max_side.saturating_sub(2)
+}
+
 /// The level of `pyramid` drawn at `um_per_px` world units per device pixel: the coarsest whose
 /// pixel is not coarser than the screen's (never magnified while a finer level is there); level 0
 /// where even its pixel is coarser.
@@ -758,6 +774,16 @@ impl Slides {
     /// View `view` was drawn without a slide: it no longer shares the budget.
     pub(crate) fn forget_view(&mut self, view: u64) {
         self.views.remove(&view);
+    }
+
+    /// How many views share the budget.
+    pub(crate) fn view_count(&self) -> usize {
+        self.views.len()
+    }
+
+    /// Only the views `views` are drawn still: the others no longer share the budget.
+    pub(crate) fn keep_views(&mut self, views: &[u64]) {
+        self.views.retain(|v, _| views.contains(v));
     }
 
     /// Out with the least recently used tiles while over the budget, but for those the views

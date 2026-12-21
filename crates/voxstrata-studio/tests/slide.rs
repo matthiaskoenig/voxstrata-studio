@@ -115,6 +115,10 @@ fn pixel_of(h: &Harness<'static, StudioApp>, img: &image::RgbaImage, x: f32, y: 
     let camera = h.state().camera_drawn(0).expect("the panel's camera");
     let clip = camera.view_proj(w as f32 / hgt as f32) * Vec4::new(x, y, 0.0, 1.0);
     let ndc = clip.truncate() / clip.w;
+    assert!(
+        ndc.x.abs() < 1.0 && ndc.y.abs() < 1.0,
+        "({x}, {y}) um lies off the panel's picture"
+    );
     [
         ((ndc.x + 1.0) / 2.0 * w as f32) as u32,
         ((1.0 - ndc.y) / 2.0 * hgt as f32) as u32,
@@ -173,15 +177,10 @@ fn slide_under_mesh_aligned() {
     // the slide reaches past the mesh, and the panel's background past the slide
     let beside = pixel_of(&h, &img, 150.0, 50.0);
     let off = pixel_of(&h, &img, -10.0, 50.0);
-    let (w, _) = img.dimensions();
-    if beside[0] < w {
-        let p = img.get_pixel(beside[0], beside[1]).0;
-        assert!(p[0] > 200 && p[1] > 200, "the paper beside the mesh: {p:?}");
-    }
-    if off[0] < w {
-        let p = img.get_pixel(off[0], off[1]).0;
-        assert!(p[0] < 120, "the background past the slide: {p:?}");
-    }
+    let p = img.get_pixel(beside[0], beside[1]).0;
+    assert!(p[0] > 200 && p[1] > 200, "the paper beside the mesh: {p:?}");
+    let p = img.get_pixel(off[0], off[1]).0;
+    assert!(p[0] < 120, "the background past the slide: {p:?}");
     // only the tiles in view were read: of the level the panel shows (0: a pixel of the panel
     // is finer than one of the slide), and the coarsest's (2) under them, which stands in while
     // they come
@@ -221,13 +220,35 @@ fn a_slide_of_another_pixel_size_is_refused_naming_both() {
     settle(&mut h);
     h.state_mut()
         .add_slide(&dir.path().join("other.zarr").display().to_string());
-    let said = "The slide other at 0.25 um a pixel is not shown: the store shown is in the frame \
-                of the slide marks at 0.5 um a pixel. Open the slide marks, which the store was \
-                made from.";
+    // in Studio's number format, a no-break space before the units
+    let said = "The slide other at 0.250\u{a0}µm a pixel is not shown: the store shown is in the \
+                frame of the slide marks at 0.500\u{a0}µm a pixel. Open the slide marks, which \
+                the store was made from.";
     until(&mut h, "the refusal", |h| h.query_by_label(said).is_some());
     settle(&mut h);
     assert!(h.state().slide_name().is_none());
     assert!(slide_layer(&h).is_none());
+    // the store's own slide at a pixel size only a little off: the digits which tell the sizes
+    // apart, and the copy to open said
+    marks()
+        .sized([400, 400], 0.5001, 128, 3)
+        .write(&dir.path().join("copy").join("marks.zarr"));
+    h.state_mut().add_slide(
+        &dir.path()
+            .join("copy")
+            .join("marks.zarr")
+            .display()
+            .to_string(),
+    );
+    let said = "The slide marks at 0.5001\u{a0}µm a pixel is not shown: the store shown is in the \
+                frame of this slide at 0.5000\u{a0}µm a pixel, where its pixels would not lie on \
+                the store's. Open the copy of marks at 0.5000\u{a0}µm a pixel, which the store \
+                was made from.";
+    until(&mut h, "the refusal of the copy", |h| {
+        h.query_by_label(said).is_some()
+    });
+    settle(&mut h);
+    assert!(h.state().slide_name().is_none());
     // a store which is not a slide is said so
     let not = dir.path().join("run").join("result.zarr");
     h.state_mut().add_slide(&not.display().to_string());
@@ -254,7 +275,7 @@ fn a_registered_slide_is_shown_and_says_so() {
     // under its own name, said to be a stain registered onto the result's slide
     assert_eq!(h.state().slide_name().as_deref(), Some("sibling"));
     let note = "sibling is registered onto the slide tissue: the non-rigid step left a median \
-                error of 23.3 um, 50.4 um at the 95th percentile.";
+                error of 23.3\u{a0}µm, 50.4\u{a0}µm at the 95th percentile.";
     assert_eq!(h.state().slide_note().as_deref(), Some(note));
     assert!(h.query_by_label(note).is_some(), "the slide bar says so");
     assert!(slide_layer(&h).is_some());
@@ -375,6 +396,119 @@ fn brightness_contrast_opacity() {
     assert!((layer.contrast - 1.03).abs() < 1e-4);
 }
 
+/// The opacity of the data (the mesh's layer) panel 0 drew last.
+fn data_opacity(h: &Harness<'static, StudioApp>) -> f32 {
+    h.state()
+        .layers_drawn(0)
+        .into_iter()
+        .find_map(|l| match l.kind {
+            LayerKind::Fem(f) if l.visible => Some(f.opacity),
+            _ => None,
+        })
+        .expect("the data's layer")
+}
+
+#[test]
+fn the_data_is_see_through_only_while_the_slide_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    marks().write(&dir.path().join("marks.zarr"));
+    let mut h = of(result_on(dir.path(), "marks", 0.5));
+    settle(&mut h);
+    // the data's own opacity, as the user set it
+    h.state_mut().document_mut().shared.tissue_opacity = 0.9;
+    settle(&mut h);
+    assert!((data_opacity(&h) - 0.9).abs() < 1e-6);
+    // over the slide, the data shows it through
+    add(&mut h, &dir.path().join("marks.zarr"));
+    assert!(
+        (data_opacity(&h) - 0.6).abs() < 1e-6,
+        "{}",
+        data_opacity(&h)
+    );
+    // the slide bar sets it in every mode, the 2D panel's here: an arrow a hundredth
+    let slider = h.get_by_label("Data opacity over the slide");
+    slider.focus();
+    h.step();
+    h.step();
+    h.key_press(egui::Key::ArrowLeft);
+    settle(&mut h);
+    assert!(
+        (data_opacity(&h) - 0.59).abs() < 1e-4,
+        "{}",
+        data_opacity(&h)
+    );
+    // hidden, the data is drawn at the user's opacity again, and the document never changed
+    h.get_by_label("Show the slide").click();
+    settle(&mut h);
+    assert!(
+        (data_opacity(&h) - 0.9).abs() < 1e-6,
+        "{}",
+        data_opacity(&h)
+    );
+    assert_eq!(h.state().document().shared.tissue_opacity, 0.9);
+    // shown again, over it at what the bar set
+    h.get_by_label("Show the slide").click();
+    settle(&mut h);
+    assert!(
+        (data_opacity(&h) - 0.59).abs() < 1e-4,
+        "{}",
+        data_opacity(&h)
+    );
+    assert_eq!(h.state().document().shared.tissue_opacity, 0.9);
+}
+
+#[test]
+fn a_closed_panel_gives_back_its_share_of_the_slide_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    marks().write(&dir.path().join("marks.zarr"));
+    let mut h = of(result_on(dir.path(), "marks", 0.5));
+    settle(&mut h);
+    add(&mut h, &dir.path().join("marks.zarr"));
+    assert_eq!(h.state().slide_views(), 1);
+    // a second panel shares the budget
+    let first = h.state().document().panels[0].clone();
+    h.state_mut().document_mut().panels.push(first);
+    settle(&mut h);
+    assert_eq!(h.state().slide_views(), 2);
+    // closed, it gives its share back
+    h.state_mut().document_mut().panels.pop();
+    settle(&mut h);
+    assert_eq!(h.state().slide_views(), 1);
+}
+
+/// The names of the slide bar's sliders.
+const LOOKS: [&str; 4] = [
+    "Slide brightness",
+    "Slide contrast",
+    "Slide opacity",
+    "Data opacity over the slide",
+];
+
+#[test]
+fn the_slide_bar_takes_a_second_row_only_where_one_is_too_narrow() {
+    let dir = tempfile::tempdir().unwrap();
+    marks().write(&dir.path().join("marks.zarr"));
+    let mut h = of(result_on(dir.path(), "marks", 0.5));
+    settle(&mut h);
+    add(&mut h, &dir.path().join("marks.zarr"));
+    let middle =
+        |h: &Harness<'static, StudioApp>, name: &str| h.get_by_label(name).rect().center().y;
+    // narrow: the sliders under the switch, all on one row
+    let (switch, data) = (
+        middle(&h, "Show the slide"),
+        middle(&h, "Data opacity over the slide"),
+    );
+    assert!(data > switch + 20.0, "{switch} {data}");
+    assert!((middle(&h, "Slide brightness") - data).abs() < 0.5);
+    // wide: all on the switch's row
+    h.set_size(egui::vec2(1920.0, 800.0));
+    settle(&mut h);
+    for name in LOOKS {
+        let (at, switch) = (middle(&h, name), middle(&h, "Show the slide"));
+        assert!((at - switch).abs() < 0.5, "{name}: {at} {switch}");
+    }
+}
+
 #[test]
 fn a_frame_takes_at_most_a_few_tiles_so_that_a_burst_does_not_stall_it() {
     use voxstrata_studio::tiles::{TILE_UPLOADS_PER_FRAME, TileLoader};
@@ -402,8 +536,16 @@ fn a_frame_takes_at_most_a_few_tiles_so_that_a_burst_does_not_stall_it() {
         }
     }
     tiles.request(&wished);
-    // all read before a frame takes any (they take milliseconds here)
-    std::thread::sleep(Duration::from_secs(2));
+    // all read before a frame takes any
+    let start = Instant::now();
+    while tiles.ready() < wished.len() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "{} read",
+            tiles.ready()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
     // a frame takes a few, the next frame is due at once while some wait, and none is lost
     let mut taken = 0;
     while taken < wished.len() {
@@ -421,4 +563,103 @@ fn a_frame_takes_at_most_a_few_tiles_so_that_a_burst_does_not_stall_it() {
         }
     }
     assert!(tiles.poll().is_empty());
+}
+
+/// The slide `marks` opened from `dir`.
+fn opened(dir: &Path) -> std::sync::Arc<voxstrata_io::slide::Slide> {
+    let store: std::sync::Arc<dyn voxstrata_io::zarr3::Store> =
+        std::sync::Arc::new(voxstrata_io::zarr3::FsStore::new(dir.join("marks.zarr")));
+    std::sync::Arc::new(pollster::block_on(voxstrata_io::slide::Slide::open(store)).unwrap())
+}
+
+#[test]
+fn a_slide_whose_tiles_do_not_fit_the_gpu_is_said_and_never_read() {
+    use voxstrata_studio::bridge::{SlideRefusal, SlideSpec};
+    use voxstrata_studio::stage::Stage;
+    let dir = tempfile::tempdir().unwrap();
+    marks().write(&dir.path().join("marks.zarr"));
+    // a GPU of textures of 100 pixels a side: a tile of 128 and its apron do not fit
+    let mut gpu = InProcess::gpu();
+    gpu.caps.limits.max_texture_dimension_2d = 100;
+    let too_large = SlideRefusal::TooLarge {
+        tile: [128, 128],
+        most: 98,
+    };
+    let spec = SlideSpec {
+        url: dir.path().join("marks.zarr").display().to_string(),
+        token: None,
+    };
+    // on the window's thread: refused as it is added, no tile asked for
+    let mut stage = Stage::local(&gpu, 1);
+    let refused = stage.add_slide(1, opened(dir.path()), Some(spec.clone()));
+    assert_eq!(refused, Err(too_large.clone()));
+    assert_eq!(stage.tiles_pending(), 0);
+    assert_eq!(
+        voxstrata_studio::slide::refused("marks", &spec.url, &too_large),
+        "The slide marks is not shown: its tiles of 128 by 128 pixels are larger than the GPU \
+         draws, at most 98 pixels a side. Write the slide again in smaller tiles to show it."
+    );
+    // in a worker: the window says so once and lets the slide go
+    let result = result_on(dir.path(), "marks", 0.5);
+    let link = InProcess::on(gpu);
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| {
+            let dataset = Dataset::open(&result, None).expect("the store opens");
+            StudioApp::with_link(cc, dataset, std::rc::Rc::new(link)).expect("the window")
+        });
+    settle(&mut h);
+    h.state_mut()
+        .add_slide(&dir.path().join("marks.zarr").display().to_string());
+    until(&mut h, "the refusal", |h| {
+        says(h, |l| {
+            l.starts_with("The slide marks is not shown: its tiles of 128 by 128")
+        })
+    });
+    settle(&mut h);
+    assert!(h.state().slide_name().is_none());
+    assert!(
+        h.state().report()["slide"].is_null(),
+        "{}",
+        h.state().report()["slide"]
+    );
+}
+
+#[test]
+fn a_slide_the_worker_cannot_open_is_said() {
+    use voxstrata_studio::bridge::{FromWorker, SlideRefusal, SlideSpec, ToWorker};
+    use voxstrata_studio::stage::Link;
+    let dir = tempfile::tempdir().unwrap();
+    marks().write(&dir.path().join("marks.zarr"));
+    let slide = opened(dir.path());
+    // the window opened it; where the worker reads it, it is gone
+    let gone = dir.path().join("gone.zarr").display().to_string();
+    let link = InProcess::new();
+    link.send(&ToWorker::Slide {
+        id: 1,
+        pyramid: slide.pyramid(),
+        spec: SlideSpec {
+            url: gone.clone(),
+            token: None,
+        },
+    });
+    let why = link
+        .receive()
+        .into_iter()
+        .find_map(|m| match m {
+            FromWorker::SlideRefused { id: 1, why } => Some(why),
+            _ => None,
+        })
+        .expect("the worker says it does not show the slide");
+    let SlideRefusal::Unopened(reason) = &why else {
+        panic!("{why:?}");
+    };
+    let said = voxstrata_studio::slide::refused("gone", &gone, &why);
+    assert!(
+        said.starts_with(&format!("The slide {gone} could not be opened"))
+            && said.contains(reason.trim_end_matches('.')),
+        "{said}"
+    );
 }

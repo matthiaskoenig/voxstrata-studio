@@ -73,6 +73,7 @@ impl WorkerLink {
         options.set_name("render");
         let worker = web_sys::Worker::new_with_options(script, &options)
             .map_err(|e| format!("the render worker could not start: {e:?}"))?;
+        crate::leaving::stop_on_leaving(&worker);
         // its first answer: ready, or why not
         let first = js_sys::Promise::new(&mut |resolve, _reject| {
             let w = worker.clone();

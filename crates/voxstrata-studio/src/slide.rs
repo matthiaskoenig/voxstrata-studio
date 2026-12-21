@@ -1,18 +1,88 @@
 //! The window's slide: an OME-Zarr image of the stained section under the store shown, in the
 //! store's slide frame. It is opened off the window's thread ([`open`]), accepted or refused by
-//! the store's frame ([`voxstrata_io::slide::accept`]), then drawn under each panel's data as a
+//! the store's frame ([`accept`]), then drawn under each panel's data as a
 //! slide layer, its tiles read as the panels show them ([`crate::tiles`]). The slide bar
 //! ([`crate::slide_bar`]) shows and hides it and sets its brightness, contrast and opacity.
 
 use std::sync::Arc;
 
-use voxstrata_io::slide::Slide;
+use voxstrata_doc::format::{NBSP, distinct_digits, format_number};
+use voxstrata_io::slide::{Fit, Refusal, Slide};
 use voxstrata_render::{SlideId, SlideLayer};
 
-use crate::bridge::SlideSpec;
+use voxstrata_doc::format::format_count;
+
+use crate::bridge::{SlideRefusal, SlideSpec};
 
 /// The opacity the data is drawn at over a slide once one is shown (the slide shows through).
 pub const OPACITY_OVER_SLIDE: f32 = 0.6;
+
+/// `um` micrometres as Studio says them, to `digits` significant digits, the units after a
+/// space which does not break.
+fn um(value: f64, digits: usize) -> String {
+    format!("{}{NBSP}µm", format_number(value, digits))
+}
+
+/// Whether `slide` is shown under a store whose slide frame is `frame` (`None`: a store of no
+/// slide's frame) ([`voxstrata_io::slide::accept`]): what the window says of it where it is a
+/// registered stain, else why it is not shown and what to open instead. Pixel sizes are said
+/// with the digits which tell them apart.
+pub fn accept(frame: Option<&contracts::Slide>, slide: &Slide) -> Result<Option<String>, String> {
+    let name = &slide.name;
+    match voxstrata_io::slide::accept(frame, slide) {
+        Ok(Fit::Own) => Ok(None),
+        Ok(Fit::Registered(r)) => {
+            let error = match (r.median_um, r.p95_um) {
+                (Some(m), Some(p)) => format!(
+                    "the non-rigid step left a median error of {}, {} at the 95th percentile",
+                    um(m, 3),
+                    um(p, 3)
+                ),
+                (Some(m), None) => {
+                    format!("the non-rigid step left a median error of {}", um(m, 3))
+                }
+                (None, Some(p)) => format!(
+                    "the non-rigid step left an error of {} at the 95th percentile",
+                    um(p, 3)
+                ),
+                (None, None) => "the error of its non-rigid step was not measured".to_owned(),
+            };
+            Ok(Some(format!(
+                "{name} is registered onto the slide {}: {error}.",
+                r.to
+            )))
+        }
+        Err(Refusal::NoFrame) => Err(format!(
+            "The slide {name} is not shown: the store shown is in no slide's frame (its scene \
+             was not made from a slide), so nothing places the slide under it."
+        )),
+        Err(refusal) => {
+            let frame = frame.expect("a refusal by a frame has one");
+            let digits = distinct_digits(&[slide.um_per_px, frame.um_per_px]);
+            let (here, there) = (um(slide.um_per_px, digits), um(frame.um_per_px, digits));
+            let other = &frame.name;
+            Err(match refusal {
+                Refusal::OtherSize => format!(
+                    "The slide {name} at {here} a pixel is not shown: the store shown is in the \
+                     frame of this slide at {there} a pixel, where its pixels would not lie on \
+                     the store's. Open the copy of {name} at {there} a pixel, which the store \
+                     was made from."
+                ),
+                _ if voxstrata_io::slide::same_size(slide.um_per_px, frame.um_per_px) => {
+                    format!(
+                        "The slide {name} is not shown: the store shown is in the frame of the \
+                         slide {other}. Open the slide {other}, which the store was made from."
+                    )
+                }
+                _ => format!(
+                    "The slide {name} at {here} a pixel is not shown: the store shown is in the \
+                     frame of the slide {other} at {there} a pixel. Open the slide {other}, \
+                     which the store was made from."
+                ),
+            })
+        }
+    }
+}
 
 /// The renderer's id of the window's slide.
 pub const SLIDE_ID: SlideId = 1;
@@ -44,6 +114,9 @@ pub struct Shown {
     pub contrast: f32,
     /// See `brightness`.
     pub opacity: f32,
+    /// The opacity the data is drawn at over it while it is shown (0 to 1); the data's own
+    /// (the document's) while it is hidden.
+    pub data_opacity: f32,
 }
 
 impl Shown {
@@ -57,6 +130,7 @@ impl Shown {
             brightness: 0.0,
             contrast: 1.0,
             opacity: 1.0,
+            data_opacity: OPACITY_OVER_SLIDE,
         }
     }
 
@@ -112,6 +186,22 @@ pub async fn open(address: String, token: Option<String>) -> Added {
             slide: Arc::new(slide),
         }),
         Err(why) => Err(not_opened(&spec.url, &why)),
+    }
+}
+
+/// The window's message of the slide `name` at `address` which the device that draws does not
+/// show, for `why`, and what to do.
+pub fn refused(name: &str, address: &str, why: &SlideRefusal) -> String {
+    match why {
+        SlideRefusal::Unopened(why) => not_opened(address, why),
+        SlideRefusal::TooLarge { tile, most } => format!(
+            "The slide {name} is not shown: its tiles of {} by {} pixels are larger than the \
+             GPU draws, at most {} pixels a side. Write the slide again in smaller tiles to \
+             show it.",
+            format_count(u64::from(tile[1])),
+            format_count(u64::from(tile[0])),
+            format_count(u64::from(*most)),
+        ),
     }
 }
 

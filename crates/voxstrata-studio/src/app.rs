@@ -936,6 +936,12 @@ impl StudioApp {
         self.st().stage.slide_tiles(crate::slide::SLIDE_ID)
     }
 
+    /// How many panels share the slide's budget on the window's device (none where a worker
+    /// draws).
+    pub fn slide_views(&self) -> usize {
+        self.st().stage.slide_views()
+    }
+
     /// The slide's tiles that failed for good.
     pub fn tiles_failed(&self) -> usize {
         self.st().stage.tiles_failed().len()
@@ -1923,7 +1929,7 @@ impl Studio {
     /// drawn see-through over it, at first); else say why not.
     fn show_opened_slide(&mut self, ctx: &egui::Context, opened: crate::slide::Opened) {
         let frame = self.slide_frame();
-        let note = match voxstrata_io::slide::accept(frame.as_ref(), &opened.slide) {
+        let note = match crate::slide::accept(frame.as_ref(), &opened.slide) {
             Ok(note) => note,
             Err(why) => {
                 self.toasts.add(ctx, ToastKind::Error, why, 8.0);
@@ -1935,15 +1941,34 @@ impl Studio {
             .stage
             .add_slide(id, opened.slide.clone(), Some(opened.spec.clone()))
         {
-            let why = crate::slide::not_opened(&opened.spec.url, &why);
+            let why = crate::slide::refused(&opened.slide.name, &opened.spec.url, &why);
             self.toasts.add(ctx, ToastKind::Error, why, 8.0);
             return;
         }
-        if self.slide.is_none() {
-            self.doc.shared.tissue_opacity = crate::slide::OPACITY_OVER_SLIDE;
-        }
         self.tiles_failure_told = false;
         self.slide = Some(crate::slide::Shown::new(opened, note));
+    }
+
+    /// Let go of the slide where the worker does not show it, saying why.
+    fn take_slide_refusals(&mut self, ctx: &egui::Context) {
+        for (id, why) in self.stage.take_slide_refusals() {
+            if id != crate::slide::SLIDE_ID {
+                continue;
+            }
+            if let Some(slide) = self.slide.take() {
+                self.stage.remove_slide(id);
+                let why = crate::slide::refused(&slide.slide.name, &slide.spec.url, &why);
+                self.toasts.add(ctx, ToastKind::Error, why, 8.0);
+            }
+        }
+    }
+
+    /// The opacity the data is drawn at over the slide while one is shown; none while none is.
+    fn data_opacity_over_slide(&self) -> Option<f32> {
+        self.slide
+            .as_ref()
+            .filter(|s| s.visible)
+            .map(|s| s.data_opacity.clamp(0.0, 1.0))
     }
 
     /// Show or hide the slide; shown again, the tiles that failed are read again.
@@ -3567,14 +3592,15 @@ impl Studio {
             })
         {
             section(ui, "Iso-surfaces");
+            // over a slide shown, the opacity over the slide (the slide bar's too)
+            let opacity = match &mut self.slide {
+                Some(slide) if slide.visible => &mut slide.data_opacity,
+                _ => &mut self.doc.shared.tissue_opacity,
+            };
             field(ui, "Tissue", |ui| {
-                ValueSlider::new(
-                    "Tissue opacity",
-                    &mut self.doc.shared.tissue_opacity,
-                    0.0..=1.0,
-                )
-                .decimals(2)
-                .show(ui)
+                ValueSlider::new("Tissue opacity", opacity, 0.0..=1.0)
+                    .decimals(2)
+                    .show(ui)
             })
             .on_hover_text("The opacity of the boundary over the iso-surfaces");
             ui.add_space(8.0);
@@ -3921,7 +3947,14 @@ impl Studio {
         for (id, why) in self.stage.take_volume_refusals() {
             self.presenter.volume_refused(id, why);
         }
+        // over a slide shown, the data at its opacity over the slide (the document keeps the
+        // one the user set for the data alone, back as soon as the slide is hidden)
+        let alone = self.doc.shared.tissue_opacity;
+        if let Some(over) = self.data_opacity_over_slide() {
+            self.doc.shared.tissue_opacity = over;
+        }
         let (mut scene, requests, notes) = self.presenter.frame(&self.doc, &[port]);
+        self.doc.shared.tissue_opacity = alone;
         // the mesh's surfaces of this frame go on the stage before it draws
         crate::mesh::apply(&mut self.presenter, &mut self.stage);
         if scene
@@ -4780,6 +4813,7 @@ impl StudioApp {
         };
         s.update_iso(&ctx);
         s.update_lumen();
+        s.take_slide_refusals(&ctx);
         if let Some(jobs) = &mut s.mesh_jobs {
             jobs.update(&mut s.presenter);
         }

@@ -599,3 +599,66 @@ fn a_lost_device_draws_the_slide_again() {
         .unwrap_or(0);
     assert!(worst <= 1, "the pictures differ by up to {worst}");
 }
+
+#[test]
+fn a_view_no_longer_drawn_gives_back_its_share_of_the_budget() {
+    let gpu = common::gpu();
+    let tile_bytes = 34 * 34 * 4;
+    // room for 4 tiles: a view alone shows the 4 tiles of level 0 in view, two views share it
+    // and each shows the one tile of level 1 there
+    let budgets = Budgets {
+        gpu_slide_bytes: 4 * tile_bytes,
+        ..Renderer::new(&gpu).budgets()
+    };
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    let p = pyramid([64, 64], 32, 2);
+    r.add_slide(SLIDE, p.clone());
+    let size = (40, 40);
+    let s = |view: u64| {
+        let mut s = slide_scene(
+            view_2d([16.0, 16.0], size, 1.25),
+            slide_layer(0.0, 1.0, 1.0),
+        );
+        s.views[0].id = view;
+        s
+    };
+    let level = |r: &Renderer, view: u64| {
+        let layer = s(view).layers[0].id;
+        r.slide_plan(&s(view), view, layer, size)
+            .expect("a plan")
+            .level
+    };
+    r.render_view(&gpu, &s(1), 1, size);
+    assert_eq!(level(&r, 1), 0);
+    r.render_view(&gpu, &s(2), 2, size);
+    assert_eq!(level(&r, 1), 1, "half the budget");
+    // the second view closed: the first has the whole budget again
+    assert_eq!(r.slide_views(), 2);
+    r.keep_views(&[1]);
+    assert_eq!(r.slide_views(), 1);
+    assert_eq!(level(&r, 1), 0);
+    // and a view kept stays
+    r.keep_views(&[1]);
+    assert_eq!(level(&r, 1), 0);
+}
+
+#[test]
+fn a_tile_larger_than_the_gpu_textures_is_said() {
+    use voxstrata_render::slide::{most_tile_side, oversized_tile};
+    let p = pyramid([256, 256], 32, 2);
+    // a tile and the texel of its neighbours on each side
+    assert_eq!(oversized_tile(&p, 34), None);
+    assert_eq!(oversized_tile(&p, 33), Some([32, 32]));
+    assert_eq!(most_tile_side(34), 32);
+    // nor is it put on the GPU
+    let gpu = common::gpu();
+    let mut tight = gpu.clone();
+    tight.caps.limits.max_texture_dimension_2d = 33;
+    let mut r = Renderer::new(&gpu);
+    r.add_slide(SLIDE, p.clone());
+    let key = TileKey {
+        level: 0,
+        tile: [0, 0],
+    };
+    assert!(!r.upload_slide_tile(&tight, SLIDE, key, &tile_of(&p, key, &|_, _| [9, 9, 9])));
+}

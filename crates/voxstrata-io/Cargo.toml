@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 # `testing::Result5Builder`, which writes small result/5 stores (native only).
-testing = []
+testing = ["dep:voxstrata-devhost"]
 # The totals as serde values (sent from a mesh worker).
 serde = ["dep:serde"]
 
@@ -25,6 +25,7 @@ crc32c.workspace = true
 lz4_flex.workspace = true
 miniz_oxide.workspace = true
 futures-util.workspace = true
+voxstrata-devhost = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 zarrs.workspace = true
@@ -39,6 +40,7 @@ web-sys = { workspace = true, features = ["AbortSignal", "Headers", "Request", "
 
 [dev-dependencies]
 voxstrata-io = { path = ".", features = ["testing"] }
+voxstrata-devhost.workspace = true
 pollster.workspace = true
 rayon.workspace = true
 wgpu.workspace = true

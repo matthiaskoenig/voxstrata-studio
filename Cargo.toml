@@ -21,6 +21,7 @@ voxstrata-batch = { path = "crates/voxstrata-batch" }
 voxstrata-ui = { path = "crates/voxstrata-ui" }
 voxstrata-studio = { path = "crates/voxstrata-studio" }
 voxstrata-compute = { path = "crates/voxstrata-compute" }
+voxstrata-devhost = { path = "crates/voxstrata-devhost" }
 
 # The GPU and the shell. wgpu follows egui-wgpu's major (30 for egui 0.38): the renderer and egui
 # share one device, so they must use the same wgpu (design, "Settled by the designer" 2).

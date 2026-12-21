@@ -193,3 +193,11 @@ fn a_brick_read_is_not_asked_for_again_before_it_was_delivered() {
     s.submit(3, vec![request(0, 0, Priority::Visible)]);
     assert_eq!(drain(&mut s), [key(0, 0)]);
 }
+
+#[test]
+fn a_scheduler_of_reads_not_bricks_has_its_slots_as_given() {
+    // the slides' tiles: so many reads at once, whatever a read's size
+    let s = Scheduler::with_slots(6, Duration::from_secs(1));
+    assert_eq!(s.slots(), 6);
+    assert_eq!(Scheduler::with_slots(0, Duration::from_secs(1)).slots(), 1);
+}

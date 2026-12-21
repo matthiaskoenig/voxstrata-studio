@@ -1,0 +1,73 @@
+//! The host: files as they are, and under `/gzip/` gzipped whole where the client takes gzip,
+//! a range sent as it is on the disk, a HEAD without its body; the requests told.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+/// The answer of the host on `port` to `request`: its head and its body.
+fn ask(port: u16, request: &str) -> (String, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut all = Vec::new();
+    stream.read_to_end(&mut all).unwrap();
+    let end = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    (
+        String::from_utf8(all[..end].to_vec()).unwrap(),
+        all[end + 4..].to_vec(),
+    )
+}
+
+#[test]
+fn files_are_served_as_the_web_builds_hosts_serve_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let body: Vec<u8> = (0..5000u32).map(|i| (i % 13) as u8).collect();
+    std::fs::write(dir.path().join("c.bin"), &body).unwrap();
+    let host = voxstrata_devhost::serve(dir.path().to_path_buf(), 0).unwrap();
+    let get = |path: &str, headers: &str| {
+        ask(
+            host.port,
+            &format!("GET {path} HTTP/1.1\r\nHost: h\r\n{headers}\r\n"),
+        )
+    };
+    // as it is
+    let (head, got) = get("/c.bin", "Accept-Encoding: gzip\r\n");
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+    assert_eq!(got, body);
+    // gzipped whole where the client takes gzip, its length the gzipped one
+    let (head, got) = get("/gzip/c.bin", "Accept-Encoding: gzip, deflate\r\n");
+    assert!(head.contains("Content-Encoding: gzip"), "{head}");
+    assert_eq!(got, voxstrata_devhost::gzip(&body));
+    assert!(
+        head.contains(&format!("Content-Length: {}", got.len())),
+        "{head}"
+    );
+    assert_eq!(&got[..2], &[0x1f, 0x8b]);
+    // not where it does not
+    let (head, got) = get("/gzip/c.bin", "");
+    assert!(!head.contains("Content-Encoding"), "{head}");
+    assert_eq!(got, body);
+    // a range as it is on the disk, a suffix range too
+    let (head, got) = get(
+        "/gzip/c.bin",
+        "Range: bytes=10-19\r\nAccept-Encoding: gzip\r\n",
+    );
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    assert!(head.contains("Content-Range: bytes 10-19/5000"), "{head}");
+    assert_eq!(got, body[10..20]);
+    let (_, got) = get("/gzip/c.bin", "Range: bytes=-8\r\n");
+    assert_eq!(got, body[4992..]);
+    // a HEAD: the gzipped length, no body
+    let (head, got) = ask(
+        host.port,
+        "HEAD /gzip/c.bin HTTP/1.1\r\nAccept-Encoding: gzip\r\n\r\n",
+    );
+    assert!(head.contains("Content-Encoding: gzip"), "{head}");
+    assert!(got.is_empty());
+    // nothing outside the directory, nothing not there
+    assert!(get("/../c.bin", "").0.starts_with("HTTP/1.1 404"));
+    assert!(get("/d.bin", "").0.starts_with("HTTP/1.1 404"));
+    // each request told
+    let told: Vec<String> = host.asked.try_iter().collect();
+    assert_eq!(told.len(), 8, "{told:?}");
+    assert!(told[3].contains("Range: bytes=10-19"), "{told:?}");
+}

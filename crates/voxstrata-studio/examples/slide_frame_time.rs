@@ -4,16 +4,16 @@
 //! to the slide's own pixels and back, as one reads a slide.
 //!
 //! `slide_frame_time <result.zarr> <slide.zarr> [--png <file>] [--frames <n>]`. The slide's
-//! tiles are read as the window reads them: off the drawing thread, by six readers, the
-//! tiles each frame shows and does not hold asked for, and put on the GPU between frames as
-//! they arrive, at most [`voxstrata_studio::tiles::TILE_UPLOADS_PER_FRAME`] a frame. It prints the adapter, the least, median, 90th and 99th percentile and longest
-//! frame (the tiles put on the GPU in it included, the GPU's work too), the frames per second,
-//! the tiles read, and the frames which drew a part of the slide from another level than the
-//! one they show (their tiles not yet there). With `--png <file>` it saves the last frame.
+//! tiles are read by the window's reader ([`voxstrata_studio::tiles::TileLoader`]): off the
+//! drawing thread, the tiles each frame shows and does not hold asked for, and put on the GPU
+//! between frames as they arrive, a few a frame. It prints the adapter, the least, median, 90th
+//! and 99th percentile and longest frame (the tiles put on the GPU in it included, the GPU's
+//! work too), the frames per second, the tiles read, and the frames which drew a part of the
+//! slide from another level than the one they show (their tiles not yet there). With
+//! `--png <file>` it saves the last frame.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use glam::Vec3;
 use voxstrata_data::mesh::MeshSource;
@@ -22,11 +22,11 @@ use voxstrata_io::slide::Slide;
 use voxstrata_io::zarr3::FsStore;
 use voxstrata_render::{
     Axis, Camera, Colormap, EdgeStyle, FemGeometry, FemLayer, FemValues, Gpu, Layer, LayerKind,
-    RenderScene, Renderer, Rgba8Tile, Scale, SlideLayer, TileKey, View,
+    RenderScene, Renderer, Scale, SlideLayer, View,
 };
+use voxstrata_studio::tiles::TileLoader;
 
 const SIZE: (u32, u32) = (2560, 1440);
-const READERS: usize = 6;
 
 fn main() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -138,26 +138,9 @@ fn main() -> Result<(), String> {
             layers: layers.clone(),
         }
     };
-    // the readers: the tiles asked for, read off this thread
-    let (ask, asked) = mpsc::channel::<TileKey>();
-    let asked = Arc::new(Mutex::new(asked));
-    let (send, read) = mpsc::channel::<(TileKey, Result<Rgba8Tile, String>)>();
-    for _ in 0..READERS {
-        let (asked, send, slide) = (asked.clone(), send.clone(), slide.clone());
-        std::thread::spawn(move || {
-            loop {
-                let key = match asked.lock().expect("the queue").recv() {
-                    Ok(key) => key,
-                    Err(_) => return,
-                };
-                let tile =
-                    pollster::block_on(slide.tile(key.level, key.tile)).map_err(|e| e.to_string());
-                if send.send((key, tile)).is_err() {
-                    return;
-                }
-            }
-        });
-    }
+    // the window's reader of the tiles
+    let mut loader = TileLoader::new();
+    loader.add_slide(1, Some(slide.clone()), None);
     let wait = || {
         gpu.device
             .poll(wgpu::PollType::Wait {
@@ -166,7 +149,6 @@ fn main() -> Result<(), String> {
             })
             .expect("the GPU finishes");
     };
-    let mut in_flight: HashSet<TileKey> = HashSet::new();
     let (mut tiles, mut failed, mut stand_in) = (0usize, 0usize, 0usize);
     let mut times = Vec::with_capacity(frames);
     // the first picture settled: every tile of it there
@@ -174,21 +156,17 @@ fn main() -> Result<(), String> {
     loop {
         let scene = at(0);
         let wished = renderer.slide_requests(&scene, 1, SIZE);
-        if wished.is_empty() && in_flight.is_empty() {
+        if wished.is_empty() && loader.pending() == 0 {
             break;
         }
-        for (_, key) in wished {
-            if in_flight.insert(key) {
-                ask.send(key).map_err(|e| e.to_string())?;
-            }
+        loader.request(&wished);
+        let arrived = loader.poll();
+        if arrived.is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
         }
-        let (key, tile) = read.recv().map_err(|e| e.to_string())?;
-        in_flight.remove(&key);
-        match tile {
-            Ok(tile) => {
-                renderer.upload_slide_tile(&gpu, 1, key, &tile);
-            }
-            Err(why) => return Err(format!("{key:?}: {why}")),
+        for (id, key, tile) in arrived {
+            let tile = tile.map_err(|why| format!("{key:?}: {why}"))?;
+            renderer.upload_slide_tile(&gpu, id, key, &tile);
         }
         renderer.render_view(&gpu, &scene, 1, SIZE);
         wait();
@@ -198,15 +176,10 @@ fn main() -> Result<(), String> {
     for k in 0..frames {
         let start = Instant::now();
         // as the window does: a few of those which arrived a frame
-        for (key, tile) in read
-            .try_iter()
-            .take(voxstrata_studio::tiles::TILE_UPLOADS_PER_FRAME)
-            .collect::<Vec<_>>()
-        {
-            in_flight.remove(&key);
+        for (id, key, tile) in loader.poll() {
             match tile {
                 Ok(tile) => {
-                    renderer.upload_slide_tile(&gpu, 1, key, &tile);
+                    renderer.upload_slide_tile(&gpu, id, key, &tile);
                     tiles += 1;
                 }
                 Err(_) => failed += 1,
@@ -219,11 +192,7 @@ fn main() -> Result<(), String> {
         if drawn.slides.iter().any(|(_, s)| s.resident < s.tiles) {
             stand_in += 1;
         }
-        for (_, key) in renderer.slide_requests(&scene, 1, SIZE) {
-            if in_flight.insert(key) {
-                ask.send(key).map_err(|e| e.to_string())?;
-            }
-        }
+        loader.request(&renderer.slide_requests(&scene, 1, SIZE));
     }
     let seconds = started.elapsed().as_secs_f64();
     let mut sorted = times.clone();

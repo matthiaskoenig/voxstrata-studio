@@ -171,7 +171,7 @@ impl Compressor {
             }
             Compressor::Gzip => gunzip(&bytes, size).map_err(|e| meta_error(what, e)),
             Compressor::Zstd => unzstd(&bytes, size).map_err(|e| meta_error(what, e)),
-            Compressor::Blosc => blosc::decode(&bytes).map_err(|e| meta_error(what, e)),
+            Compressor::Blosc => blosc::decode(&bytes, size).map_err(|e| meta_error(what, e)),
         }
     }
 }
@@ -182,7 +182,7 @@ pub fn decode_compressed(id: &str, bytes: &[u8], size: usize) -> Result<Vec<u8>,
     let compressor =
         Compressor::of(&serde_json::json!({ "id": id }), id).map_err(|e| e.to_string())?;
     compressor
-        .decode(bytes.to_vec(), size, id)
+        .decode(bytes.to_vec(), size, "the chunk")
         .map_err(|e| e.to_string())
 }
 
@@ -402,8 +402,10 @@ pub mod blosc {
             .ok_or_else(|| "blosc: the frame is cut short".to_owned())
     }
 
-    /// The bytes a blosc frame holds.
-    pub fn decode(frame: &[u8]) -> Result<Vec<u8>, String> {
+    /// The bytes a blosc frame of a chunk of `expected` bytes holds; refused before a byte is
+    /// read where its header says another size (no room made for what a corrupt or hostile
+    /// header claims).
+    pub fn decode(frame: &[u8], expected: usize) -> Result<Vec<u8>, String> {
         if frame.len() < HEADER {
             return Err("blosc: the frame is cut short".to_owned());
         }
@@ -413,6 +415,12 @@ pub mod blosc {
         let nbytes = word(frame, 4)?;
         let blocksize = word(frame, 8)?;
         let cbytes = word(frame, 12)?;
+        if nbytes != expected {
+            return Err(format!(
+                "the chunk's blosc frame says it holds {nbytes} bytes, where a chunk of the \
+                 array holds {expected}: it is damaged"
+            ));
+        }
         if cbytes > frame.len() {
             return Err(format!(
                 "blosc: the frame says {cbytes} bytes, {} are there",

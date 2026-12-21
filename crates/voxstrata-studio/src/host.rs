@@ -17,12 +17,12 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::BrickKey;
 use voxstrata_render::{
     FemGeometry, FemId, Gpu, MeshId, PickFuture, Point, PointsId, Renderer, SlideId, TileKey,
-    TriMesh, Tube, VolumeId,
+    TriMesh, Tube, ViewId, VolumeId,
 };
 
 use crate::bridge::{
-    FemData, FrameTime, FromWorker, SlideSpec, SourceDesc, SourceSpec, Status, ToWorker,
-    WorkerFrame,
+    FemData, FrameTime, FromWorker, SlideRefusal, SlideSpec, SourceDesc, SourceSpec, Status,
+    ToWorker, WorkerFrame,
 };
 use crate::loader::Loader;
 use crate::tiles::TileLoader;
@@ -279,13 +279,26 @@ impl Host {
             }
             ToWorker::RetryFailed => self.loader.retry_failed(),
             ToWorker::Slide { id, pyramid, spec } => {
+                // it replaces the slide of its id, if it is drawn or not
+                self.renderer.remove_slide(id);
+                self.tiles.remove_slide(id);
+                self.slides.remove(&id);
+                // the window opened it, and the window is told where it is not drawn here
+                let max_side = self.gpu.caps.limits.max_texture_dimension_2d;
+                if let Some(tile) = voxstrata_render::slide::oversized_tile(&pyramid, max_side) {
+                    let most = voxstrata_render::slide::most_tile_side(max_side);
+                    let why = SlideRefusal::TooLarge { tile, most };
+                    self.refused.push(FromWorker::SlideRefused { id, why });
+                    return;
+                }
                 // natively the slide is opened here; in the browser the decode workers read it
                 #[cfg(not(target_arch = "wasm32"))]
                 let slide = match pollster::block_on(crate::slide::open_spec(&spec)) {
                     Ok(slide) => Some(Arc::new(slide)),
                     Err(why) => {
-                        eprintln!("the render worker could not open a slide: {why}");
-                        None
+                        let why = SlideRefusal::Unopened(why.to_string());
+                        self.refused.push(FromWorker::SlideRefused { id, why });
+                        return;
                     }
                 };
                 #[cfg(target_arch = "wasm32")]
@@ -432,6 +445,9 @@ impl Host {
                 present(v.key, &rendered.texture, size, rendered.redrawn);
                 presented |= rendered.redrawn;
             }
+            // the views of panels closed are let go
+            let views: Vec<ViewId> = frame.views.iter().map(|v| v.view).collect();
+            self.renderer.keep_views(&views);
         }
         let mut answered = Vec::new();
         self.picks.retain_mut(|(id, pick)| match pick.try_get() {

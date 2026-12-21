@@ -7,9 +7,14 @@
 /// are free).
 pub const ALLOWED: &[(&str, &[&str])] = &[
     ("voxstrata-render", &[]),
+    // the static host of the web build and of the tests' HTTP stores
+    ("voxstrata-devhost", &[]),
+    (
+        "voxstrata-io",
+        &["voxstrata-data", "voxstrata-render", "voxstrata-devhost"],
+    ),
     ("voxstrata-kernels", &["voxstrata-render"]),
     ("voxstrata-data", &["voxstrata-render"]),
-    ("voxstrata-io", &["voxstrata-data", "voxstrata-render"]),
     (
         "voxstrata-pipeline",
         &["voxstrata-data", "voxstrata-kernels", "voxstrata-render"],
@@ -51,7 +56,7 @@ pub const ALLOWED: &[(&str, &[&str])] = &[
         "voxstrata-studio-web",
         &["voxstrata-studio", "voxstrata-render", "voxstrata-ui"],
     ),
-    ("xtask", &[]),
+    ("xtask", &["voxstrata-devhost"]),
 ];
 
 /// The violations in `cargo metadata --no-deps` output: one line per forbidden edge, then one per

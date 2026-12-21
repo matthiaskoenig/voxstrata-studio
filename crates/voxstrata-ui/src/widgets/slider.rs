@@ -86,7 +86,11 @@ impl<'a> ValueSlider<'a> {
         let th = theme_in(ui);
         let p = th.palette;
         let box_width = self.box_width;
-        ui.horizontal(|ui| {
+        // a row of the track's height, so that the slider sits on the middle of a row it is
+        // put in (a row of egui's begins lower, by half the room a control has over a button)
+        let row = vec2(ui.available_width(), th.sizes.control);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(row, layout, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let track_width = (ui.available_width() - box_width - 8.0).max(40.0);
             let (rect, mut response) = ui

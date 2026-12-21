@@ -592,47 +592,49 @@ impl Slide {
     }
 }
 
+/// How a slide accepted under a store lies in the store's slide frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fit {
+    /// It is the frame's slide.
+    Own,
+    /// It is a stain registered onto the frame's slide (its pixels warped onto it).
+    Registered(Registered),
+}
+
+/// Why a slide is not shown under a store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The store is in no slide's frame.
+    NoFrame,
+    /// The store is in the frame of another slide (at the slide's pixel size or not).
+    OtherSlide,
+    /// The store is in the frame of this slide, at another pixel size (another copy of it).
+    OtherSize,
+}
+
 /// Whether `slide` is shown under a store whose slide frame is `frame` (`None`: a store of no
 /// slide's frame): shown when it is the frame's slide (by its name or its multiscale's) at the
-/// frame's pixel size, or registered onto that slide's frame at that size, which the note
-/// returned says with the error its non-rigid step left. Else the refusal, naming both slides
-/// and both pixel sizes.
-pub fn accept(frame: Option<&SlideRef>, slide: &Slide) -> Result<Option<String>, String> {
+/// frame's pixel size, or registered onto that slide's frame at that size; else why not.
+pub fn accept(frame: Option<&SlideRef>, slide: &Slide) -> Result<Fit, Refusal> {
     let Some(frame) = frame else {
-        return Err(format!(
-            "The slide {} is not shown: the store shown is in no slide's frame (its scene was not \
-             made from a slide), so nothing places the slide under it.",
-            slide.name
-        ));
+        return Err(Refusal::NoFrame);
     };
-    let same_size =
-        (slide.um_per_px - frame.um_per_px).abs() <= PIXEL_SIZE_TOLERANCE * frame.um_per_px.abs();
-    let registered = slide
-        .registered
-        .as_ref()
-        .filter(|r| r.to == frame.name.trim());
-    if same_size && slide.is_named(&frame.name) {
-        return Ok(None);
-    }
-    if same_size && let Some(r) = registered {
-        let error = match (r.median_um, r.p95_um) {
-            (Some(m), Some(p)) => format!(
-                "the non-rigid step left a median error of {m} um, {p} um at the 95th percentile"
-            ),
-            (Some(m), None) => format!("the non-rigid step left a median error of {m} um"),
-            (None, Some(p)) => {
-                format!("the non-rigid step left an error of {p} um at the 95th percentile")
-            }
-            (None, None) => "the error of its non-rigid step was not measured".to_owned(),
+    let same_size = same_size(slide.um_per_px, frame.um_per_px);
+    let named = slide.is_named(&frame.name);
+    if named {
+        return if same_size {
+            Ok(Fit::Own)
+        } else {
+            Err(Refusal::OtherSize)
         };
-        return Ok(Some(format!(
-            "{} is registered onto the slide {}: {error}.",
-            slide.name, r.to
-        )));
     }
-    Err(format!(
-        "The slide {} at {} um a pixel is not shown: the store shown is in the frame of the slide \
-         {} at {} um a pixel. Open the slide {}, which the store was made from.",
-        slide.name, slide.um_per_px, frame.name, frame.um_per_px, frame.name
-    ))
+    match &slide.registered {
+        Some(r) if same_size && r.to == frame.name.trim() => Ok(Fit::Registered(r.clone())),
+        _ => Err(Refusal::OtherSlide),
+    }
+}
+
+/// Whether the pixel sizes `a` and `b` (um) are the same, within [`PIXEL_SIZE_TOLERANCE`].
+pub fn same_size(a: f64, b: f64) -> bool {
+    (a - b).abs() <= PIXEL_SIZE_TOLERANCE * b.abs()
 }

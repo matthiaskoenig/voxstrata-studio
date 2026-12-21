@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-miniz_oxide.workspace = true
+voxstrata-devhost.workspace = true
 serde_json.workspace = true
 
 [lints]

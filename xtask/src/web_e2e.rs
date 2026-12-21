@@ -471,11 +471,11 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         failed,
     );
     check("a_slide_draws_under_a_store", slide(base, out), failed);
-    // a fresh browser for what follows: Chrome frees the wasm memory of the workers of a page
-    // left only late, and a tab whose pages were opened again and again (those above, about
-    // 18 wasm instances each) has none left to give the next ("WebAssembly.instantiate(): Out
-    // of memory")
-    let _ = axi(&["stop"]);
+    check(
+        "a_page_left_lets_its_workers_go_and_is_loaded_again_on_return",
+        back_and_forth(base),
+        failed,
+    );
     check("a_mesh_is_made_in_its_worker", mesh(base, out), failed);
     if Path::new(VESSELS).exists() {
         check(
@@ -835,6 +835,36 @@ fn webgpu_takes_everything(page: &str, failed: &mut Vec<String>) -> Result<(), S
 /// a_mesh_is_made_in_its_worker: the vessel store (where the examples are) opens, its cut made
 /// in the mesh worker and drawn; with the worker's device lost, the 3D view's pieces are made
 /// on a new one; WebGPU refuses no shader.
+/// A page left for another: its workers stop as Chrome keeps it in the back/forward cache
+/// (else the cached pages' wasm memories leave the tab's next pages none, after about four),
+/// and back to it, it is loaded again and draws.
+fn back_and_forth(base: &str) -> Result<(), String> {
+    open(&format!("{base}?left=1"))?;
+    wait_for("the page draws", Duration::from_secs(60), settled)?;
+    eval("() => { window.left_as_it_was = true; return 1 }")?;
+    open(&format!("{base}?left=2"))?;
+    wait_for("the next page draws", Duration::from_secs(60), settled)?;
+    axi(&["back"])?;
+    let start = Instant::now();
+    loop {
+        let back = eval(
+            "() => { try { const s = JSON.parse(window.studio.stats()); return [location.search, window.left_as_it_was === true, s.settled === true] } catch (e) { return null } }",
+        )?;
+        if back[0] == "?left=1" && back[2] == true {
+            if back[1] == true {
+                return Err(
+                    "the page came back from the cache as it was, its workers stopped".into(),
+                );
+            }
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(60) {
+            return Err(format!("the page did not draw again: {back}"));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 fn mesh(base: &str, out: &Path) -> Result<(), String> {
     if !Path::new(VESSELS).exists() {
         println!("     (no vessel store at {VESSELS}: skipped)");

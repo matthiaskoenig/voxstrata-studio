@@ -13,12 +13,15 @@
 //! bricks are decoded in a pool of decode workers ([`pool`]); where the browser cannot draw in a
 //! worker (no WebGPU or no OffscreenCanvas there), or with `?render=main`, the page draws them
 //! itself, still decoding in the pool, and the status bar says so. A mesh store is held by a
-//! mesh worker ([`mesh`]), which reads it and makes its pieces.
+//! mesh worker ([`mesh`]), which reads it and makes its pieces. The workers stop as the page
+//! goes into the browser's back/forward cache ([`leaving`]).
 
 #[cfg(target_arch = "wasm32")]
 pub mod bridge;
 #[cfg(target_arch = "wasm32")]
 pub mod errors;
+#[cfg(target_arch = "wasm32")]
+pub mod leaving;
 #[cfg(target_arch = "wasm32")]
 pub mod mesh;
 #[cfg(target_arch = "wasm32")]
@@ -221,6 +224,7 @@ mod web {
     pub async fn start(canvas_id: &str, module: JsValue) -> Result<WebHandle, JsValue> {
         crate::errors::on_the_page();
         let window = web_sys::window().ok_or("no window")?;
+        crate::leaving::on_the_page(&window)?;
         let location = window.location();
         let params = web_sys::UrlSearchParams::new_with_str(&location.search()?)?;
         let token = location

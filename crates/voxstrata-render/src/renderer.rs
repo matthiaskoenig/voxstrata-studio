@@ -552,7 +552,9 @@ impl Renderer {
     }
 
     /// The tiles the visible slide layers of `view` of `scene` at `size` pixels show and are
-    /// not on the GPU: of the level the view shows, nearest the view's centre first.
+    /// not on the GPU: first the coarsest level's tiles under those in view (a few, which
+    /// stand in for the rest while they come, so that no part of the view is empty), then
+    /// those of the level the view shows, nearest the view's centre first.
     pub fn slide_requests(
         &self,
         scene: &RenderScene,
@@ -626,6 +628,19 @@ impl Renderer {
         };
         self.slides
             .plan(slide, view, &v.camera, (size.0.max(1), size.1.max(1)))
+    }
+
+    /// How many views share the slide budget (those whose last picture showed a slide).
+    pub fn slide_views(&self) -> usize {
+        self.slides.view_count()
+    }
+
+    /// Only the views `views` are drawn from now on (the panels open): the others' pictures
+    /// are let go, and their shares of the slide budget go to the views kept.
+    pub fn keep_views(&mut self, views: &[ViewId]) {
+        self.targets.retain(|v, _| views.contains(v));
+        self.held.retain(|v| views.contains(v));
+        self.slides.keep_views(views);
     }
 
     /// A renderer for a GPU with explicit budgets.

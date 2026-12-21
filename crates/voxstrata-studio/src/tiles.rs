@@ -135,7 +135,7 @@ impl Default for TileLoader {
 impl TileLoader {
     /// A tile loader of no slide yet: natively [`TILES_IN_FLIGHT`] threads of its own.
     pub fn new() -> TileLoader {
-        let scheduler = Scheduler::new(TILES_IN_FLIGHT << 20, READ_TIMEOUT);
+        let scheduler = Scheduler::with_slots(TILES_IN_FLIGHT, READ_TIMEOUT);
         let shared = Arc::new((
             Mutex::new(Shared {
                 scheduler,
@@ -294,6 +294,20 @@ impl TileLoader {
                 });
             }
         }
+        self.gather();
+        let mut arrived = self.arrived.lock().expect("the tiles arrived");
+        let n = arrived.len().min(TILE_UPLOADS_PER_FRAME);
+        arrived.drain(..n).collect()
+    }
+
+    /// The tiles read (or failed) and not yet taken by a frame ([`TileLoader::poll`]).
+    pub fn ready(&self) -> usize {
+        self.gather();
+        self.arrived.lock().expect("the tiles arrived").len()
+    }
+
+    /// The tiles the readers finished, to the backlog the frames take them from.
+    fn gather(&self) {
         let fetched: Vec<FetchedTile> = self.results.try_iter().collect();
         if !fetched.is_empty() {
             let mut s = self.shared.0.lock().expect("the tile scheduler");
@@ -301,10 +315,10 @@ impl TileLoader {
                 s.scheduler.delivered(*slide, brick_of(*key));
             }
         }
-        let mut arrived = self.arrived.lock().expect("the tiles arrived");
-        arrived.extend(fetched);
-        let n = arrived.len().min(TILE_UPLOADS_PER_FRAME);
-        arrived.drain(..n).collect()
+        self.arrived
+            .lock()
+            .expect("the tiles arrived")
+            .extend(fetched);
     }
 }
 

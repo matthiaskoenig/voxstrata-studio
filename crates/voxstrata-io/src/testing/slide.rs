@@ -577,21 +577,4 @@ fn compress(codec: SlideCodec, bytes: &[u8], typesize: usize) -> Vec<u8> {
 }
 
 /// `bytes` as a gzip member (RFC 1952).
-pub fn gzip(bytes: &[u8]) -> Vec<u8> {
-    let mut crc = !0u32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
-    out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(bytes, 6));
-    out.extend_from_slice(&(!crc).to_le_bytes());
-    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    out
-}
+pub use voxstrata_devhost::gzip;

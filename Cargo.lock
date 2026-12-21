@@ -4319,6 +4319,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxstrata-devhost"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "tempfile",
+]
+
+[[package]]
 name = "voxstrata-doc"
 version = "0.1.0"
 dependencies = [
@@ -4355,6 +4363,7 @@ dependencies = [
  "thiserror 2.0.21",
  "ureq",
  "voxstrata-data",
+ "voxstrata-devhost",
  "voxstrata-io",
  "voxstrata-render",
  "wasm-bindgen",
@@ -5292,8 +5301,8 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
- "miniz_oxide 0.8.9",
  "serde_json",
+ "voxstrata-devhost",
 ]
 
 [[package]]
