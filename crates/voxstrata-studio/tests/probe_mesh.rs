@@ -944,3 +944,121 @@ fn points_clicked_on_a_real_mesh_s_surface_pin_again_when_their_link_is_opened()
             })
     });
 }
+
+/// Spoil the chunks of `array` of the store at `path` ([`spoil`]); what they held, to
+/// [`mend`] them with.
+fn spoilt(path: &Path, array: &str) -> tempfile::TempDir {
+    let kept = tempfile::tempdir().unwrap();
+    copy_dir(&path.join(array), kept.path());
+    spoil(path, array);
+    kept
+}
+
+/// Write the chunks of `array` of the store at `path` again as they were `kept`.
+fn mend(path: &Path, array: &str, kept: &tempfile::TempDir) {
+    copy_dir(kept.path(), &path.join(array));
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let (p, q) = (entry.path(), to.join(entry.file_name()));
+        if p.is_dir() {
+            copy_dir(&p, &q);
+        } else {
+            std::fs::copy(&p, &q).unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_probe_reads_a_value_that_failed_again_once_it_is_asked_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cubes(dir.path());
+    let kept = spoilt(&path, "fields/glucose");
+    let store = open(&path);
+    let what = readable(&store, "fields/glucose");
+    let mut probe = Probe::new();
+    let p = [15.0, 25.0, 15.0];
+    let read = |probe: &mut Probe| match probed(probe, &what, p, 1) {
+        ProbeReading::Value { per_panel, .. } => per_panel[0].1.clone(),
+        other => panic!("a value, not {other:?}"),
+    };
+    // the value cannot be read
+    let failed = read(&mut probe);
+    assert!(failed.is_err(), "{failed:?}");
+    // the store is whole again: the probe does not read the point again by itself
+    mend(&path, "fields/glucose", &kept);
+    for _ in 0..50 {
+        assert_eq!(read(&mut probe), failed);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // asked to read what failed again, it does
+    probe.retry();
+    let start = Instant::now();
+    let value = loop {
+        if let Ok(value) = read(&mut probe) {
+            break value;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the value was not read again"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let want = 1.0 + 0.01 * 15.0 + 0.5;
+    assert!((value.expect("a value") - want).abs() < 1e-9, "{value:?}");
+    // a value that was read is not read again
+    probe.retry();
+    assert_eq!(read(&mut probe), Ok(value));
+    assert!(!probe.loading() && !probe.busy());
+}
+
+#[test]
+fn the_courses_read_on_after_a_failure_once_they_are_asked_to() {
+    use voxstrata_studio::courses::Courses;
+    use voxstrata_studio::pins::Pins;
+    let dir = tempfile::tempdir().unwrap();
+    let path = cubes(dir.path());
+    let kept = spoilt(&path, "fields/glucose");
+    let store = open(&path);
+    let what = readable(&store, "fields/glucose");
+    let mut pins = Pins::default();
+    pins.add([15.0, 25.0, 15.0]).unwrap();
+    let mut courses = Courses::default();
+    let poll_until = |courses: &mut Courses, what_for: &str, done: &dyn Fn(&Courses) -> bool| {
+        let start = Instant::now();
+        loop {
+            let lanes = courses.poll(&pins, what.clone(), 0);
+            if done(courses) && !courses.busy() {
+                return lanes;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "{what_for}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // the course cannot be read: the courses stop, and say why
+    let lanes = poll_until(&mut courses, "the courses fail", &|c| c.failure().is_some());
+    assert!(lanes[0].lines[0].values.iter().all(Option::is_none));
+    let why = courses.failure().unwrap().to_owned();
+    // the store is whole again: they do not read on by themselves
+    mend(&path, "fields/glucose", &kept);
+    for _ in 0..50 {
+        let lanes = courses.poll(&pins, what.clone(), 0);
+        assert_eq!(courses.failure(), Some(why.as_str()));
+        assert!(lanes[0].lines[0].values.iter().all(Option::is_none));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // asked to read what failed again, they read the course
+    courses.retry();
+    assert_eq!(courses.failure(), None);
+    let lanes = poll_until(&mut courses, "the course is read", &|c| {
+        c.status().is_none() && c.failure().is_none()
+    });
+    let values = &lanes[0].lines[0].values;
+    assert_eq!(values.len(), 3);
+    for (t, v) in values.iter().enumerate() {
+        let want = 1.0 + 0.01 * 15.0 + 0.5 * t as f64;
+        assert!((v.expect("a value") - want).abs() < 1e-9, "time {t}: {v:?}");
+    }
+}
