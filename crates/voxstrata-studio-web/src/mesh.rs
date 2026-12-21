@@ -221,7 +221,9 @@ fn stopped(why: &str) {
         .collect()
     });
     for w in failed {
-        *w.answer.borrow_mut() = Some(Err(format!("the mesh worker stopped: {why}")));
+        *w.answer.borrow_mut() = Some(Err(format!(
+            "the mesh worker stopped ({why}), asked twice; reload the page to start it again"
+        )));
         if let Some(waker) = w.waker {
             waker.wake();
         }
@@ -359,12 +361,14 @@ fn ask(request: Vec<u8>) -> Answered {
         let worker = &link
             .worker
             .as_ref()
-            .ok_or("the mesh worker could not be started")?
+            .ok_or("the mesh worker could not be started; reload the page to try again")?
             .worker;
         let id = link.book.send(request.clone(), js_sys::Date::now());
         if let Err(e) = post_to(worker, id, &request) {
             link.book.answered(id);
-            return Err(format!("the mesh worker took no message: {e:?}"));
+            return Err(format!(
+                "the mesh worker took no message ({e:?}); reload the page to start it again"
+            ));
         }
         let answer: Answer = Rc::new(RefCell::new(None));
         link.waiting.insert(
