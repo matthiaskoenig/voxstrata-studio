@@ -550,7 +550,7 @@ fn the_probe_readout_leaves_the_pointer_to_the_panel_under_it() {
         let pinned = h.state().report()["pins"]
             .as_array()
             .is_some_and(|p| !p.is_empty());
-        if pinned || h.query_by_label_contains("off the grid").is_some() {
+        if pinned || h.query_by_label_contains("not on the grid").is_some() {
             break;
         }
         assert!(

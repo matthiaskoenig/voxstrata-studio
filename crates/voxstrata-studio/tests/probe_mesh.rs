@@ -813,9 +813,8 @@ fn click_at(h: &mut Harness<'static, StudioApp>, at: egui::Pos2) {
 /// The toasts of points not pinned.
 fn not_pinned(h: &Harness<'static, StudioApp>) -> Vec<String> {
     h.query_all_by(|n| {
-        n.value().is_some_and(|v| {
-            v.contains("not pinned") || v.contains("pinned point is off") || v.contains("is not on")
-        })
+        n.value()
+            .is_some_and(|v| v.contains("not pinned") || v.contains("no point was pinned"))
     })
     .filter_map(|n| n.value())
     .collect()
@@ -1130,4 +1129,33 @@ fn clicks_on_the_top_face_of_a_real_mesh_at_the_home_view_each_pin_a_point() {
         }
     }
     assert!(refused.is_empty(), "clicks refused: {refused:?}");
+}
+
+#[test]
+fn a_click_beside_the_mesh_pins_nothing_and_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cubes(dir.path());
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    // a corner of the panel: the view fits the mesh around its centre, nothing is drawn there
+    let canvas = h
+        .get_by_role_and_label(Role::Canvas, "Panel 1: glucose")
+        .rect();
+    click_at(&mut h, canvas.left_bottom() + egui::vec2(12.0, -70.0));
+    let said = |h: &Harness<'static, StudioApp>| -> Vec<String> {
+        h.query_all_by(|n| n.value().is_some_and(|v| v.contains("pinned")))
+            .filter_map(|n| n.value())
+            .collect()
+    };
+    until(&mut h, "the click is answered", |h| !said(h).is_empty());
+    assert!(
+        told(
+            &h,
+            "That click is not on the mesh, so no point was pinned: click the mesh's surface."
+        ),
+        "{:?}",
+        said(&h)
+    );
+    assert_eq!(h.state().report()["pins"].as_array().map(Vec::len), Some(0));
 }

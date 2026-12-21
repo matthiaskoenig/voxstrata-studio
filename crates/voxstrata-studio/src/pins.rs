@@ -18,7 +18,7 @@ pub const MARKER_RADIUS: f32 = 8.0;
 pub enum PinRefused {
     /// Eight points are pinned.
     Ninth,
-    /// The point is off the mesh.
+    /// The click is not on the mesh.
     OffTheMesh,
     /// The point is beyond the grid's box.
     OffTheGrid,
@@ -27,12 +27,16 @@ pub enum PinRefused {
 }
 
 impl PinRefused {
-    /// What the window says (voxstrata-viewer's words).
+    /// What the window says: what happened, and what to do.
     pub fn text(self) -> &'static str {
         match self {
             PinRefused::Ninth => "At most 8 points: remove one first.",
-            PinRefused::OffTheMesh => "The pinned point is off the mesh.",
-            PinRefused::OffTheGrid => "The pinned point is off the grid.",
+            PinRefused::OffTheMesh => {
+                "That click is not on the mesh, so no point was pinned: click the mesh's surface."
+            }
+            PinRefused::OffTheGrid => {
+                "That click is not on the grid, so no point was pinned: click inside the grid."
+            }
             PinRefused::NoSurface => "Click a surface to pin a point.",
         }
     }

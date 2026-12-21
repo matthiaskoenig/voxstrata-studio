@@ -240,7 +240,7 @@ fn the_ninth_click_is_refused() {
     assert_eq!(pins.add([500.0, 1.0, 1.0]), Err(PinRefused::OffTheGrid));
     assert_eq!(
         PinRefused::OffTheGrid.text(),
-        "The pinned point is off the grid."
+        "That click is not on the grid, so no point was pinned: click inside the grid."
     );
     assert_eq!(
         PinRefused::NoSurface.text(),
@@ -248,7 +248,7 @@ fn the_ninth_click_is_refused() {
     );
     assert_eq!(
         PinRefused::OffTheMesh.text(),
-        "The pinned point is off the mesh."
+        "That click is not on the mesh, so no point was pinned: click the mesh's surface."
     );
     // the box's faces are of the grid
     assert_eq!(pins.add([200.0, 120.0, 45.0]), Ok(3));
