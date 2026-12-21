@@ -570,11 +570,7 @@ impl BrickSource for MeshDescribed {
         Result<voxstrata_render::volume::Brick, voxstrata_data::DataError>,
     > {
         let (ask, var, grid) = (self.ask, self.var.clone(), self.desc.grid);
-        Box::pin(async move {
-            crate::mesh_worker::ask_brick(ask, &var, grid, key)
-                .await
-                .map_err(crate::mesh_bricks::failed)
-        })
+        Box::pin(async move { crate::mesh_worker::ask_brick(ask, &var, grid, key).await })
     }
 }
 
@@ -610,8 +606,8 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, String> {
 pub async fn read_brick(
     source: &Opened,
     key: BrickKey,
-) -> Result<voxstrata_render::volume::Brick, String> {
-    source.brick_made(key).await.map_err(|e| e.to_string())
+) -> Result<voxstrata_render::volume::Brick, voxstrata_data::DataError> {
+    source.brick_made(key).await
 }
 
 /// Opens the sources a native host reads: the synthetic field, and stores over HTTP.

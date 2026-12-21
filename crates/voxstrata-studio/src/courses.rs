@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
 
 use voxstrata_doc::present::PointsWant;
+use voxstrata_doc::said;
 
 use crate::pins::{Pin, Pins};
 use crate::probe::{Readable, voxel_at};
@@ -293,10 +294,9 @@ async fn read_time(
                 .reader
                 .read_points(&want)
                 .await
-                .map_err(|e| format!("The time courses could not be read: {e}"))?;
+                .map_err(|e| said::unread("The time courses", &e))?;
             for per_point in read.values {
-                let per_point =
-                    per_point.map_err(|e| format!("The time courses could not be read: {e}"))?;
+                let per_point = per_point.map_err(|e| said::unread("The time courses", &e))?;
                 for (slot, v) in out.iter_mut().zip(per_point) {
                     slot.1.push(v);
                 }
@@ -319,7 +319,7 @@ async fn read_time(
                     Some(voxel) => source
                         .sample_at(time, level, *voxel, *p)
                         .await
-                        .map_err(|e| format!("The time course of {name} could not be read: {e}"))?,
+                        .map_err(|e| said::unread(&format!("The time courses of {name}"), &e))?,
                     None => None,
                 };
                 slot.1.push(value.map(f64::from));
@@ -336,7 +336,7 @@ async fn read_time(
             let texels = source
                 .brick_async(BrickKey { time, level, brick })
                 .await
-                .map_err(|e| format!("The time course of {name} could not be read: {e}"))?;
+                .map_err(|e| said::unread(&format!("The time courses of {name}"), &e))?;
             read.insert(brick, texels);
         }
         for (slot, voxel) in out.iter_mut().zip(&voxels) {

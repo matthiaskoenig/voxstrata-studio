@@ -25,7 +25,7 @@ use voxstrata_render::volume::{BrickKey, CORE, MAX_LEVELS, VolumeGrid, VolumeRef
 use voxstrata_render::{Clip, Colormap, Layer, LayerId, LayerKind, Scale, VolumeId, VolumeLayer};
 
 use super::mesh::at_vertices;
-use super::{MeshKept, NOT_WRITTEN, PanelNote, Presenter, VolumeLook};
+use super::{MeshKept, PanelNote, Presenter, VolumeLook};
 use crate::format::{format_count, format_quantity};
 use crate::{Document, Mode3d, ViewKind};
 
@@ -99,12 +99,12 @@ pub async fn make_brick(
     var: &str,
     grid: &VolumeGrid,
     key: BrickKey,
-) -> Result<Vec<f32>, String> {
+) -> Result<Vec<f32>, DataError> {
     let values = at_vertices(maker, source, kept, var, read_at(source, var, key.time)).await?;
     maker
         .resample(&values, buckets, grid, key.level, key.brick)
         .await
-        .map_err(|e| format!("The volume of the mesh could not be made ({e})."))
+        .map_err(|e| DataError::Failed(format!("the volume of the mesh could not be made ({e})")))
 }
 
 /// The time index whose values the volume of the variable of key `var` of `source` at time
@@ -127,7 +127,7 @@ pub struct PointsRead {
     /// Per variable asked for, per point its value (float64), none off the mesh or where the
     /// store holds no value; or why the variable could not be read (each variable stands
     /// alone: one that fails leaves the others read).
-    pub values: Vec<Result<Vec<Option<f64>>, String>>,
+    pub values: Vec<Result<Vec<Option<f64>>, DataError>>,
     /// Per point the steady perfusion's velocity in its cell (um/s), where it was asked for and
     /// the store has a perfusion; empty where it was not.
     pub velocity: Vec<Option<[f64; 3]>>,
@@ -204,20 +204,14 @@ async fn read_variable(
     var: &str,
     time: u32,
     located: &[Option<(u32, [f64; 4])>],
-) -> Result<Vec<Option<f64>>, String> {
+) -> Result<Vec<Option<f64>>, DataError> {
     let Some(v) = variables.iter().find(|v| v.key() == var) else {
-        return Err(format!("The store has no variable {var}."));
+        return Err(super::mesh::no_variable(var));
     };
     if located.iter().all(Option::is_none) {
         return Ok(vec![None; located.len()]);
     }
-    let raw = source
-        .values(var, read_at(source, var, time))
-        .await
-        .map_err(|e| match e {
-            DataError::NotWritten => NOT_WRITTEN.to_owned(),
-            e => format!("The values of {} could not be read ({e}).", v.name),
-        })?;
+    let raw = source.values(var, read_at(source, var, time)).await?;
     let at = |i: usize| raw.get(i).copied().unwrap_or(f64::NAN);
     let cell_of_value = matches!(v.kind, MeshVarKind::CellValue).then(|| source.cell_of_value());
     Ok(located

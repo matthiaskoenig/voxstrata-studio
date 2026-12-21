@@ -17,10 +17,12 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
-/// Why data could not be read.
-#[derive(Debug, thiserror::Error)]
+/// Why data could not be read, by its cause: what Studio says of it, and what it advises, follow
+/// from the cause.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DataError {
-    /// The store could not be read.
+    /// The store could not be read (it did not answer: a disk, a network).
     #[error("cannot read {what}: {message}")]
     Store {
         /// What was being read.
@@ -28,9 +30,14 @@ pub enum DataError {
         /// Why it failed.
         message: String,
     },
-    /// The store's metadata is not what the contract says.
+    /// The store's data is damaged or not what the contract says: its metadata, or its chunks
+    /// (which do not decode, or decode to the wrong size).
     #[error("{0}")]
     Metadata(String),
+    /// What reads or makes the values for the window failed (a worker of the page's, the
+    /// kernels): its words say what happened, and what to do where something can be done.
+    #[error("{0}")]
+    Failed(String),
     /// The time asked for is not written yet (a store that is still being written): no value,
     /// not a NaN one.
     #[error("Not written at this time.")]

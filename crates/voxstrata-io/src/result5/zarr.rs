@@ -37,6 +37,36 @@ fn store_error(what: &str, e: impl std::fmt::Display) -> DataError {
     }
 }
 
+/// Why zarrs could not read an array, by its cause: the store not answering, else its data
+/// damaged (a chunk which does not decode or decodes to the wrong size, a file shorter than
+/// its shard says; a decoder's failure is an IO error of its own, not the store's).
+fn array_error(what: &str, e: zarrs::array::ArrayError) -> DataError {
+    use zarrs::array::ArrayError;
+    use zarrs::array::codec::api::CodecError;
+    let storage = match &e {
+        ArrayError::StorageError(s) | ArrayError::CodecError(CodecError::StorageError(s)) => s,
+        _ => return DataError::Metadata(format!("{what}: {e}")),
+    };
+    if unanswered(storage) {
+        store_error(what, e)
+    } else {
+        DataError::Metadata(format!("{what}: {e}"))
+    }
+}
+
+/// Whether the store did not answer (a disk, a network), rather than answered with data which
+/// is not what it says (cut short, of metadata which does not parse).
+fn unanswered(e: &zarrs::storage::StorageError) -> bool {
+    use zarrs::storage::StorageError;
+    match e {
+        StorageError::IOError(io) => io.kind() != std::io::ErrorKind::UnexpectedEof,
+        StorageError::InvalidMetadata(..)
+        | StorageError::MissingMetadata(_)
+        | StorageError::InvalidByteRangeError(_) => false,
+        _ => true,
+    }
+}
+
 impl ZarrField {
     /// Open the image `spec` of the store in the directory `dir`.
     pub(crate) fn open(dir: &Path, spec: ImageSpec) -> Result<ZarrField, DataError> {
@@ -76,7 +106,7 @@ impl ZarrField {
             ranges.extend(shape[shape.len() - 3..].iter().map(|&n| 0..n));
             let values: Vec<f32> = coarsest
                 .retrieve_array_subset(&ArraySubset::new_with_ranges(&ranges))
-                .map_err(|e| store_error(&format!("{shown} {}", spec.name), e))?;
+                .map_err(|e| array_error(&format!("{shown} {}", spec.name), e))?;
             widen(&mut range, &values);
         }
         Ok(ZarrField {
@@ -103,7 +133,7 @@ impl ZarrField {
         ranges.extend([2, 1, 0].map(|a| u64::from(lo[a])..u64::from(hi[a])));
         array
             .retrieve_array_subset::<Vec<f32>>(&ArraySubset::new_with_ranges(&ranges))
-            .map_err(|e| store_error(&format!("{} level {level} time {time}", self.spec.name), e))
+            .map_err(|e| array_error(&format!("{} level {level} time {time}", self.spec.name), e))
     }
 }
 

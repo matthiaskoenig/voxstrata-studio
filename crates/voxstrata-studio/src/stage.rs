@@ -445,7 +445,7 @@ impl Stage {
     }
 
     /// The bricks that failed for good, with why.
-    pub fn failed(&self) -> Vec<(VolumeId, BrickKey, String)> {
+    pub fn failed(&self) -> Vec<(VolumeId, BrickKey, voxstrata_data::DataError)> {
         match &self.kind {
             Kind::Local(l) => l.loader.failed(),
             Kind::Remote(r) => r.status.failed.clone(),

@@ -42,11 +42,11 @@ struct Shared {
 
 /// Reads brick `key` of the source `desc` describes elsewhere: in a decode worker.
 #[cfg(target_arch = "wasm32")]
-pub type ReadFn = fn(
-    &crate::bridge::SourceDesc,
-    BrickKey,
-)
-    -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Brick, String>>>>;
+pub type ReadFn =
+    fn(
+        &crate::bridge::SourceDesc,
+        BrickKey,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Brick, DataError>>>>;
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
@@ -231,7 +231,7 @@ impl Loader {
     }
 
     /// The bricks that failed for good, of which source, with why.
-    pub fn failed(&self) -> Vec<(SourceId, BrickKey, String)> {
+    pub fn failed(&self) -> Vec<(SourceId, BrickKey, DataError)> {
         self.shared
             .0
             .lock()
@@ -296,7 +296,7 @@ impl Loader {
                 wasm_bindgen_futures::spawn_local(async move {
                     let result = match (reader, desc) {
                         (Some(read), Some(desc)) if desc.spec.decoded() => {
-                            read(&desc, request.key).await.map_err(DataError::Metadata)
+                            read(&desc, request.key).await
                         }
                         _ => source.brick_made(request.key).await,
                     };

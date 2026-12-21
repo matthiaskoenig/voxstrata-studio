@@ -14,7 +14,7 @@ use voxstrata_data::mesh::{Locator, MeshSource, MeshVar};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_data::{BoxFuture, DataError};
 use voxstrata_doc::present::{
-    MeshKept, NOT_WRITTEN, PointsRead, PointsWant, make_brick, mesh_grid, read_points,
+    MeshKept, PointsRead, PointsWant, make_brick, mesh_grid, read_points,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use voxstrata_pipeline::mesh::MeshInput;
@@ -62,7 +62,7 @@ impl MeshVolumes {
         var: &str,
         grid: &VolumeGrid,
         key: BrickKey,
-    ) -> Result<Vec<f32>, String> {
+    ) -> Result<Vec<f32>, DataError> {
         let buckets = self.locator().grid();
         let source = self.source.as_ref();
         make_brick(maker, buckets, source, &self.kept, var, grid, key).await
@@ -110,7 +110,12 @@ impl MeshVolume {
         self.volumes.kept()
     }
 
-    async fn brick(&self, var: &str, grid: &VolumeGrid, key: BrickKey) -> Result<Vec<f32>, String> {
+    async fn brick(
+        &self,
+        var: &str,
+        grid: &VolumeGrid,
+        key: BrickKey,
+    ) -> Result<Vec<f32>, DataError> {
         self.volumes.brick(&self.maker(), var, grid, key).await
     }
 }
@@ -129,10 +134,14 @@ pub enum Resampler {
 impl Resampler {
     /// What the store holds at the points of `want`, read where the mesh is held
     /// ([`voxstrata_doc::present::read_points`]).
-    pub async fn read_points(&self, want: &PointsWant) -> Result<PointsRead, String> {
+    pub async fn read_points(&self, want: &PointsWant) -> Result<PointsRead, DataError> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Resampler::Here(volume) => volume.volumes.read_points(want).await,
+            Resampler::Here(volume) => volume
+                .volumes
+                .read_points(want)
+                .await
+                .map_err(DataError::Failed),
             Resampler::Worker(remote) => remote.read_points(want).await,
         }
     }
@@ -165,15 +174,6 @@ impl MeshBricks {
             source,
             resampler,
         })
-    }
-}
-
-/// A message of the mesh's as the loader's error.
-pub(crate) fn failed(why: String) -> DataError {
-    if why == NOT_WRITTEN {
-        DataError::NotWritten
-    } else {
-        DataError::Metadata(why)
     }
 }
 
@@ -237,10 +237,9 @@ impl BrickSource for MeshBricks {
             match &self.resampler {
                 // its guide is made by the reader (a loader's thread)
                 #[cfg(not(target_arch = "wasm32"))]
-                Resampler::Here(volume) if key.time < self.written() => volume
-                    .brick(&self.key, &self.grid, key)
-                    .await
-                    .map_err(failed),
+                Resampler::Here(volume) if key.time < self.written() => {
+                    volume.brick(&self.key, &self.grid, key).await
+                }
                 _ => self.brick_made(key).await.map(|b| b.texels),
             }
         })
@@ -261,7 +260,6 @@ impl BrickSource for MeshBricks {
                     .map(Brick::new),
                 Resampler::Worker(remote) => remote.brick(&self.key, self.grid, key).await,
             }
-            .map_err(failed)
         })
     }
 
@@ -298,13 +296,8 @@ impl BrickSource for MeshBricks {
                 velocity: false,
                 picked: false,
             };
-            let read = self.resampler.read_points(&want).await.map_err(failed)?;
-            let values = read
-                .values
-                .into_iter()
-                .next()
-                .unwrap_or(Ok(Vec::new()))
-                .map_err(failed)?;
+            let read = self.resampler.read_points(&want).await?;
+            let values = read.values.into_iter().next().unwrap_or(Ok(Vec::new()))?;
             Ok(values.first().copied().flatten().map(|v| v as f32))
         })
     }

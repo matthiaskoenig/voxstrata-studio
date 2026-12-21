@@ -167,7 +167,11 @@ fn a_failing_brick_comes_back_after_half_a_second_one_and_two_then_is_named() {
     let failed = s.failed();
     assert_eq!(failed.len(), 1);
     assert_eq!((failed[0].0, failed[0].1), (7, key(0, 0)));
-    assert!(failed[0].2.contains("HTTP 503"), "{}", failed[0].2);
+    assert!(
+        failed[0].2.to_string().contains("HTTP 503"),
+        "{}",
+        failed[0].2
+    );
     // asked to try again (the store grew, the user asked): it is read again
     s.retry_failed();
     s.submit(4, vec![request(0, 0, Priority::Visible)]);

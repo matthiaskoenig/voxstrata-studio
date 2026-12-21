@@ -1941,7 +1941,7 @@ impl Studio {
             self.toasts.add(
                 ctx,
                 ToastKind::Error,
-                format!("Bricks could not be read: {why}"),
+                voxstrata_doc::said::unread("Some bricks", why),
                 8.0,
             );
         }

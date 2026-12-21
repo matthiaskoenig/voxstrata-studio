@@ -15,7 +15,7 @@ use futures_util::future::{LocalBoxFuture, Shared};
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
 use voxstrata_render::volume::{Brick, BrickKey};
 use voxstrata_studio::bridge::{
-    GuideSaid, SourceDesc, SourceSpec, decode, encode, guide_heard, guide_said,
+    DataError, GuideSaid, SourceDesc, SourceSpec, decode, encode, guide_heard, guide_said,
 };
 use voxstrata_studio::host::{Opened, open_spec, read_brick};
 use wasm_bindgen::JsCast;
@@ -26,7 +26,7 @@ pub fn pool_size(threads: f64) -> u32 {
     (threads as u32).saturating_sub(2).max(2)
 }
 
-type Answer = Rc<RefCell<Option<Result<Brick, String>>>>;
+type Answer = Rc<RefCell<Option<Result<Brick, DataError>>>>;
 
 /// A read waiting for its worker's answer.
 struct Waiting {
@@ -106,14 +106,18 @@ fn answered(data: &JsValue) {
             // the guide as the decode worker made it: its words, or its tag
             let guide = field(data, "guide");
             let words = guide.dyn_ref::<Uint32Array>().map(Uint32Array::to_vec);
-            guide_heard(guide.as_string().as_deref(), words).map(|guide| Brick {
-                texels: texels.to_vec(),
-                guide,
-            })
+            guide_heard(guide.as_string().as_deref(), words)
+                .map(|guide| Brick {
+                    texels: texels.to_vec(),
+                    guide,
+                })
+                .map_err(DataError::Failed)
         }
-        Err(_) => Err(field(data, "error")
-            .as_string()
-            .unwrap_or_else(|| "a decode worker failed".to_owned())),
+        // why, as the decode worker said it (its cause kept)
+        Err(_) => Err(match field(data, "error").dyn_into::<Uint8Array>() {
+            Ok(bytes) => decode::<DataError>(&bytes.to_vec()).unwrap_or_else(DataError::Failed),
+            Err(_) => DataError::Failed("a decode worker failed".to_owned()),
+        }),
     };
     POOL.with(|p| {
         let mut p = p.borrow_mut();
@@ -139,7 +143,7 @@ struct Read {
 }
 
 impl Future for Read {
-    type Output = Result<Brick, String>;
+    type Output = Result<Brick, DataError>;
 
     fn poll(
         self: Pin<&mut Self>,
@@ -162,7 +166,10 @@ impl Future for Read {
 }
 
 /// Read brick `key` of the source `desc` describes in the least busy worker.
-fn read(desc: &SourceDesc, key: BrickKey) -> Pin<Box<dyn Future<Output = Result<Brick, String>>>> {
+fn read(
+    desc: &SourceDesc,
+    key: BrickKey,
+) -> Pin<Box<dyn Future<Output = Result<Brick, DataError>>>> {
     let request = encode(&(desc.spec.clone(), key));
     let sent = POOL.with(|p| {
         let mut p = p.borrow_mut();
@@ -195,7 +202,7 @@ fn read(desc: &SourceDesc, key: BrickKey) -> Pin<Box<dyn Future<Output = Result<
     });
     match sent {
         Ok(read) => Box::pin(read),
-        Err(why) => Box::pin(std::future::ready(Err(why.to_owned()))),
+        Err(why) => Box::pin(std::future::ready(Err(DataError::Failed(why.to_owned())))),
     }
 }
 
@@ -228,6 +235,7 @@ fn scope() -> web_sys::DedicatedWorkerGlobalScope {
 /// with its texels (transferred) or why it failed.
 #[wasm_bindgen]
 pub fn decode_message(data: JsValue) {
+    crate::errors::log_reads();
     let Some(id) = field(&data, "id").as_f64() else {
         return;
     };
@@ -242,10 +250,10 @@ pub fn decode_message(data: JsValue) {
                 Err(e) => {
                     // opened again at the next read (the server may answer then)
                     SOURCES.with(|s| s.borrow_mut().remove(&spec));
-                    Err(e)
+                    Err(DataError::Failed(e))
                 }
             },
-            Err(e) => Err(e),
+            Err(e) => Err(DataError::Failed(e)),
         };
         let answer = Object::new();
         let _ = Reflect::set(&answer, &"id".into(), &id.into());
@@ -268,7 +276,8 @@ pub fn decode_message(data: JsValue) {
                 scope().post_message_with_transfer(&answer, &transfer)
             }
             Err(why) => {
-                let _ = Reflect::set(&answer, &"error".into(), &why.into());
+                let why = Uint8Array::from(&encode(&why)[..]);
+                let _ = Reflect::set(&answer, &"error".into(), &why);
                 scope().post_message(&answer)
             }
         };

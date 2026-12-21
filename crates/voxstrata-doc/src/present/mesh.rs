@@ -351,7 +351,9 @@ pub async fn make(
     match want {
         MeshWant::Geometry(key) => shape_of(maker, kept, *key).await.map(MeshMade::Geometry),
         MeshWant::Values { var, time } => {
-            let (values, per_cell) = values_of(source, kept, var, *time).await?;
+            let (values, per_cell) = values_of(source, kept, var, *time)
+                .await
+                .map_err(|e| unread(source, var, &e))?;
             Ok(MeshMade::Values { values, per_cell })
         }
         MeshWant::OnGeometry {
@@ -359,7 +361,9 @@ pub async fn make(
             var,
             time,
         } => {
-            let (values, per_cell) = values_of(source, kept, var, *time).await?;
+            let (values, per_cell) = values_of(source, kept, var, *time)
+                .await
+                .map_err(|e| unread(source, var, &e))?;
             if per_cell || *geometry == GeometryKey::Surface {
                 return Ok(MeshMade::Values { values, per_cell });
             }
@@ -370,7 +374,9 @@ pub async fn make(
             })
         }
         MeshWant::Iso { var, time, level } => {
-            let nodal = at_vertices(maker, source, kept, var, *time).await?;
+            let nodal = at_vertices(maker, source, kept, var, *time)
+                .await
+                .map_err(|e| unread(source, var, &e))?;
             maker
                 .iso(&nodal, f32::from_bits(*level))
                 .await
@@ -378,6 +384,17 @@ pub async fn make(
                 .map_err(|e| failed("iso-surface", e))
         }
     }
+}
+
+/// What a panel says of the values of the variable of key `var` of `source` that `e` kept from
+/// being read ([`crate::said`]).
+fn unread(source: &dyn MeshSource, var: &str, e: &DataError) -> String {
+    let variables = source.variables();
+    let name = variables
+        .iter()
+        .find(|v| v.key() == var)
+        .map_or(var, |v| v.name.as_str());
+    crate::said::values_unread(name, e)
 }
 
 /// What a panel says of a piece of the mesh, `what`, which could not be made.
@@ -411,23 +428,20 @@ async fn shape_of(
 }
 
 /// The values of `var` at `time` as the GPU draws them, and whether one per cell: kept, else
-/// read (and kept).
+/// read (and kept); or why they could not be read.
 pub(super) async fn values_of(
     source: &dyn MeshSource,
     kept: &MeshKept,
     var: &str,
     time: u32,
-) -> Result<(Arc<[f32]>, bool), String> {
+) -> Result<(Arc<[f32]>, bool), DataError> {
     if let Some(found) = kept.values(var, time) {
         return Ok(found);
     }
     let Some(v) = source.variables().into_iter().find(|v| v.key() == var) else {
-        return Err(format!("The store has no variable {var}."));
+        return Err(no_variable(var));
     };
-    let raw = source.values(var, time).await.map_err(|e| match e {
-        DataError::NotWritten => NOT_WRITTEN.to_owned(),
-        e => format!("The values of {} could not be read ({e}).", v.name),
-    })?;
+    let raw = source.values(var, time).await?;
     let (values, per_cell) = drawn_values(&v, &raw, &source.cell_of_value());
     let values: Arc<[f32]> = values.into();
     kept.keep_values(var, time, values.clone(), per_cell);
@@ -442,7 +456,7 @@ pub(super) async fn at_vertices(
     kept: &MeshKept,
     var: &str,
     time: u32,
-) -> Result<Arc<[f32]>, String> {
+) -> Result<Arc<[f32]>, DataError> {
     let (values, per_cell) = values_of(source, kept, var, time).await?;
     if !per_cell {
         return Ok(values);
@@ -453,10 +467,18 @@ pub(super) async fn at_vertices(
     let means: Arc<[f32]> = maker
         .averaged(&values)
         .await
-        .map_err(|e| failed("mean at the vertices", e))?
+        .map_err(|e| {
+            DataError::Failed(format!("the mean at the vertices could not be made ({e})"))
+        })?
         .into();
     kept.keep_means(var, time, means.clone());
     Ok(means)
+}
+
+/// Why the values of `var` could not be read: the store does not hold it (its variables are
+/// not what it said they are).
+pub(super) fn no_variable(var: &str) -> DataError {
+    DataError::Metadata(format!("the store has no variable {var}"))
 }
 
 /// How often a piece which could not be made is asked for again.

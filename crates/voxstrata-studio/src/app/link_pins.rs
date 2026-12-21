@@ -88,7 +88,11 @@ impl Studio {
                 Ok(on) => self.pin_located(located, &on),
                 Err(e) => {
                     for (named, _) in located {
-                        self.tell_link_point(&named, &format!("it could not be located ({e})"));
+                        let said = voxstrata_doc::said::unread(
+                            &format!("The place on the mesh of the link's point {named}"),
+                            &e,
+                        );
+                        self.toasts.add(&self.ctx, ToastKind::Warning, said, 6.0);
                     }
                 }
             }

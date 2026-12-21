@@ -43,6 +43,7 @@ pub(crate) fn keep(error: String) {
 
 /// The page's devices' errors: said in its console and kept.
 pub(crate) fn on_the_page() {
+    log_reads();
     voxstrata_render::set_gpu_error_hook(|error| {
         web_sys::console::error_1(&format!("WebGPU: {error}").into());
         keep(error);
@@ -52,6 +53,7 @@ pub(crate) fn on_the_page() {
 /// A worker's devices' errors: said in its console and sent to the page (as a message whose
 /// `gpu_error` is the text).
 pub(crate) fn in_a_worker() {
+    log_reads();
     voxstrata_render::set_gpu_error_hook(|error| {
         web_sys::console::error_1(&format!("WebGPU: {error}").into());
         let message = Object::new();
@@ -59,6 +61,12 @@ pub(crate) fn in_a_worker() {
         let scope: web_sys::DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
         let _ = scope.post_message(&message);
     });
+}
+
+/// The raw details of reads which failed (a decoder's words, an HTTP status), which Studio's
+/// words leave out ([`voxstrata_studio::said`]): said in the console.
+pub(crate) fn log_reads() {
+    voxstrata_studio::said::set_log(|line| web_sys::console::warn_1(&line.into()));
 }
 
 /// Keep the error a worker's message `data` carries, if it carries one: whether it did.

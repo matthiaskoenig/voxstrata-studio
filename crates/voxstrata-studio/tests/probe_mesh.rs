@@ -479,11 +479,18 @@ fn a_read_that_fails_says_why_and_the_other_rows_still_read() {
     assert_eq!(unread.len(), 1, "{probe}");
     assert_eq!(unread[0][0], "oxygen", "{probe}");
     let why = unread[0][1].as_str().unwrap().to_owned();
-    // what happened, and what to do
-    assert!(why.contains("could not be read"), "{why}");
-    assert!(why.ends_with("Move the pointer to read it again."), "{why}");
+    // what happened in Studio's words (not the decoder's), and the one thing to do: moving
+    // the pointer reads the damaged data again to no end
+    assert_eq!(why, damaged("oxygen"));
     assert!(h.query_by_label("not read").is_some(), "the row says so");
-    assert!(h.query_by_label(&why).is_some(), "the readout says why");
+    // the readout says why, and the panel showing oxygen says the same
+    assert_eq!(
+        h.query_all_by_label(&why).count(),
+        2,
+        "the readout and the panel say why"
+    );
+    let notes = h.state().notes();
+    assert!(notes.contains(&damaged("oxygen")), "{notes:?}");
     // a voxel store whose pressure cannot be read: the same
     let path = dir.path().join("voxels.zarr");
     Result5Builder::new([12, 10, 6], 5.0, &[0.0, 1.0])
@@ -504,10 +511,18 @@ fn a_read_that_fails_says_why_and_the_other_rows_still_read() {
     assert_eq!(unread.len(), 1, "{probe}");
     assert_eq!(unread[0][0], "pressure", "{probe}");
     let why = unread[0][1].as_str().unwrap().to_owned();
-    assert!(why.contains("could not be read"), "{why}");
-    assert!(why.ends_with("Move the pointer to read it again."), "{why}");
+    assert_eq!(why, damaged("pressure"));
     assert!(h.query_by_label("not read").is_some(), "the row says so");
     assert!(h.query_by_label(&why).is_some(), "the readout says why");
+}
+
+/// What Studio says of the values of `name` whose data is damaged: no decoder's words, and no
+/// advice to read them again.
+fn damaged(name: &str) -> String {
+    format!(
+        "The values of {name} could not be read: the store's data is damaged or not in a \
+         format Studio reads. Write the store again, or open another."
+    )
 }
 
 #[test]

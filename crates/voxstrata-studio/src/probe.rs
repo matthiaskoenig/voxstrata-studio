@@ -23,7 +23,7 @@ use voxstrata_data::DataError;
 use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::format::format_quantity;
-use voxstrata_doc::present::{NOT_WRITTEN, PointsWant};
+use voxstrata_doc::present::PointsWant;
 use voxstrata_render::Hit;
 use voxstrata_render::volume::VolumeGrid;
 
@@ -288,25 +288,10 @@ pub fn value_text(value: Option<f64>, units: &str) -> String {
 /// said below the rows).
 pub const NOT_READ: &str = "not read";
 
-/// The message of a value that could not be read, `why` saying what happened: and what to do.
-fn unread(why: &str) -> String {
-    format!("{} Move the pointer to read it again.", why.trim_end())
-}
-
-/// The message of the value of `name` that `e` kept from being read.
+/// The message of the value of `name` that `e` kept from being read: what happened, and the
+/// one thing to do, as Studio says it everywhere ([`voxstrata_doc::said`]).
 fn unread_data(name: &str, e: &DataError) -> String {
-    match e {
-        DataError::NotWritten => not_written(name),
-        e => unread(&format!("The value of {name} could not be read ({e}).")),
-    }
-}
-
-/// The message of the values of `name` not written at the time shown.
-fn not_written(name: &str) -> String {
-    format!(
-        "The values of {name} are not written at this time yet: choose an earlier time, or wait \
-         until the run writes it."
-    )
+    voxstrata_doc::said::values_unread(name, e)
 }
 
 /// The voxel of `grid`'s level `level` holding `p`, none beyond the grid's box (its faces are
@@ -633,12 +618,9 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
     };
     let read = match mesh.reader.read_points(&want).await {
         Ok(read) => read,
-        Err(why) => {
+        Err(e) => {
             // where the mesh is held could not read: every row says why
-            let why = unread(&format!(
-                "The values here could not be read: {}.",
-                why.trim_end_matches('.')
-            ));
+            let why = voxstrata_doc::said::unread("The values here", &e);
             return Found {
                 values: vec![Err(why.clone()); mesh.vars.len()],
                 on_mesh: true,
@@ -662,8 +644,7 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
         .zip(names)
         .map(|(read, name)| match read {
             Ok(v) => Ok(v[0]),
-            Err(why) if why == NOT_WRITTEN => Err(not_written(name)),
-            Err(why) => Err(unread(&why)),
+            Err(e) => Err(unread_data(name, &e)),
         })
         .collect();
     let flow = mesh.flow.as_ref().map(|pressure| FlowAt {

@@ -11,6 +11,8 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+/// Why a read failed, as it crosses between the page's workers (encoded as their messages are).
+pub use voxstrata_data::DataError;
 use voxstrata_render::volume::{BrickGuide, BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
     FemGeometry, FemId, FemValues, Hit, LayerId, MeshId, RenderScene, TriMesh, Tube, ViewId,
@@ -234,7 +236,7 @@ pub struct Status {
     /// The bricks wished for and not arrived.
     pub pending: u32,
     /// The bricks that failed for good, with why.
-    pub failed: Vec<(VolumeId, BrickKey, String)>,
+    pub failed: Vec<(VolumeId, BrickKey, DataError)>,
     /// The bricks in the atlas.
     pub atlas_used: u32,
     /// The bricks the atlas holds.

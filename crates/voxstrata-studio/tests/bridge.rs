@@ -182,7 +182,14 @@ fn messages_round_trip() {
             frame: 42,
             settled: false,
             pending: 3,
-            failed: vec![(1, key(2), "404".into())],
+            failed: vec![(
+                1,
+                key(2),
+                voxstrata_studio::bridge::DataError::Store {
+                    what: "brick".into(),
+                    message: "HTTP 404".into(),
+                },
+            )],
             atlas_used: 12,
             atlas_slots: 512,
             fem_bytes: 1 << 20,

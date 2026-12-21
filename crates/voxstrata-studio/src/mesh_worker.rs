@@ -335,7 +335,7 @@ pub enum FromMesh {
     Done,
     /// A brick of a volume resampled, with its guide made in the worker, or why it could not
     /// be.
-    Brick(Result<Brick, String>),
+    Brick(Result<Brick, DataError>),
     /// What the store holds at points, or why it could not be read.
     Points(Result<PointsRead, String>),
 }
@@ -447,8 +447,12 @@ impl RemoteMesh {
 
     /// Make `want` in the worker, which holds the pieces it names.
     pub async fn make(&self, want: &MeshWant) -> Result<MeshMade, String> {
-        let answer = (self.ask)(encode(&ToMesh::Make(want.clone()))).await?;
-        match decode::<FromMesh>(&answer)? {
+        // what failed on the way is said as a failed read of what the panel wanted
+        let said = |why: String| self.unmade(want, why);
+        let answer = (self.ask)(encode(&ToMesh::Make(want.clone())))
+            .await
+            .map_err(said)?;
+        match decode::<FromMesh>(&answer).map_err(said)? {
             FromMesh::Made { made, extents } => {
                 if let Some((key, extents)) = extents {
                     let mut state = self.state.write().expect("the mesh's state");
@@ -458,28 +462,51 @@ impl RemoteMesh {
                 }
                 made
             }
-            other => Err(format!(
+            other => Err(said(format!(
                 "the mesh worker answered {} to a piece",
                 other.what()
-            )),
+            ))),
+        }
+    }
+
+    /// What a panel says of `want`, which failed on its way to the worker or back for `why`
+    /// ([`voxstrata_doc::said`]): of the values of its variable, else of the mesh.
+    fn unmade(&self, want: &MeshWant, why: String) -> String {
+        let e = DataError::Failed(why);
+        let name = var_of(want).map(|key| {
+            self.variables()
+                .into_iter()
+                .find(|v| v.key() == key)
+                .map_or_else(|| key.to_owned(), |v| v.name)
+        });
+        match name {
+            Some(name) => voxstrata_doc::said::values_unread(&name, &e),
+            None => voxstrata_doc::said::unread("The mesh", &e),
         }
     }
 
     /// Brick `key` of the volume on `grid` of the variable of key `var`, resampled in the
     /// worker.
-    pub async fn brick(&self, var: &str, grid: VolumeGrid, key: BrickKey) -> Result<Brick, String> {
+    pub async fn brick(
+        &self,
+        var: &str,
+        grid: VolumeGrid,
+        key: BrickKey,
+    ) -> Result<Brick, DataError> {
         ask_brick(self.ask, var, grid, key).await
     }
 
-    /// What the store holds at the points of `want`, read in the worker.
-    pub async fn read_points(&self, want: &PointsWant) -> Result<PointsRead, String> {
+    /// What the store holds at the points of `want`, read in the worker; what failed on the
+    /// way (the worker, its answer) said in the worker's words.
+    pub async fn read_points(&self, want: &PointsWant) -> Result<PointsRead, DataError> {
         let ask = ToMesh::Points(want.clone());
-        match decode::<FromMesh>(&(self.ask)(encode(&ask)).await?)? {
-            FromMesh::Points(read) => read,
-            other => Err(format!(
+        let answer = (self.ask)(encode(&ask)).await.map_err(DataError::Failed)?;
+        match decode::<FromMesh>(&answer).map_err(DataError::Failed)? {
+            FromMesh::Points(read) => read.map_err(DataError::Failed),
+            other => Err(DataError::Failed(format!(
                 "the mesh worker answered {} to values at points",
                 other.what()
-            )),
+            ))),
         }
     }
 
@@ -520,7 +547,7 @@ impl MeshSource for RemoteMesh {
     }
 
     fn values(&self, _var: &str, _time: u32) -> BoxFuture<'_, Result<Arc<[f64]>, DataError>> {
-        Box::pin(std::future::ready(Err(DataError::Metadata(
+        Box::pin(std::future::ready(Err(DataError::Failed(
             "the values of this mesh are read in its worker".into(),
         ))))
     }
@@ -542,14 +569,14 @@ impl MeshSource for RemoteMesh {
         Box::pin(async move {
             let answer = (self.ask)(encode(&ToMesh::Refresh))
                 .await
-                .map_err(DataError::Metadata)?;
-            match decode::<FromMesh>(&answer).map_err(DataError::Metadata)? {
+                .map_err(DataError::Failed)?;
+            match decode::<FromMesh>(&answer).map_err(DataError::Failed)? {
                 FromMesh::Refreshed(Ok((more, state))) => {
                     *self.state.write().expect("the mesh's state") = state;
                     Ok(more)
                 }
                 FromMesh::Refreshed(Err(why)) => Err(DataError::Metadata(why)),
-                other => Err(DataError::Metadata(format!(
+                other => Err(DataError::Failed(format!(
                     "the mesh worker answered {} to a refresh",
                     other.what()
                 ))),
@@ -565,18 +592,19 @@ pub async fn ask_brick(
     var: &str,
     grid: VolumeGrid,
     key: BrickKey,
-) -> Result<Brick, String> {
+) -> Result<Brick, DataError> {
     let request = ToMesh::Brick {
         var: var.to_owned(),
         grid,
         key,
     };
-    match decode::<FromMesh>(&ask(encode(&request)).await?)? {
+    let answer = ask(encode(&request)).await.map_err(DataError::Failed)?;
+    match decode::<FromMesh>(&answer).map_err(DataError::Failed)? {
         FromMesh::Brick(made) => made,
-        other => Err(format!(
+        other => Err(DataError::Failed(format!(
             "the mesh worker answered {} to a brick",
             other.what()
-        )),
+        ))),
     }
 }
 
@@ -704,7 +732,7 @@ impl MeshServer {
         var: &str,
         grid: &VolumeGrid,
         key: BrickKey,
-    ) -> Result<Brick, String> {
+    ) -> Result<Brick, DataError> {
         let maker = self.maker().await;
         let mut made = self.volumes.brick(&maker, var, grid, key).await;
         if made.is_err() && self.lost() {

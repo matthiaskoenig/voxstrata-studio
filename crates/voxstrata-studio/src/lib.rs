@@ -50,5 +50,6 @@ pub use loader::IN_FLIGHT;
 #[cfg(target_arch = "wasm32")]
 pub use loader::{ReadFn, set_reader};
 pub use voxstrata_compute::serve::Url;
+pub use voxstrata_doc::said;
 #[cfg(target_arch = "wasm32")]
 pub use web::bench_bricks;

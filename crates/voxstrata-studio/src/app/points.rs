@@ -85,7 +85,10 @@ pub(super) struct Points {
     /// Whether the panel probed draws the trees.
     vessels_probed: bool,
     /// The points of a link being located on the mesh.
-    pub(super) link: crate::reads::Reads<(super::link_pins::LinkPoints, Result<Vec<bool>, String>)>,
+    pub(super) link: crate::reads::Reads<(
+        super::link_pins::LinkPoints,
+        Result<Vec<bool>, voxstrata_data::DataError>,
+    )>,
     /// Whether the courses' failure was told.
     failure_told: bool,
 }
