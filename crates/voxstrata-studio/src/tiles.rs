@@ -69,6 +69,13 @@ pub fn set_tile_reader(read: TileReadFn) {
     let _ = read;
 }
 
+/// Read the slides' tiles on this thread again (the decode workers were let go): a page's
+/// instance used again by another element starts as a new one does.
+pub fn unset_tile_reader() {
+    #[cfg(target_arch = "wasm32")]
+    TILE_READER.with(|r| r.set(None));
+}
+
 /// A slide read: the slide itself (where it was opened here) and where another reader opens it.
 #[derive(Clone)]
 struct Source {

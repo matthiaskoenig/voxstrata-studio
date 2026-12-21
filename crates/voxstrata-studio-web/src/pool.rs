@@ -108,10 +108,13 @@ pub fn start(module: &JsValue, size: u32, script: &str) -> Result<(), JsValue> {
 }
 
 /// Let the pool go (its element is let go): its workers terminated, each read waiting failed,
-/// the sources its workers opened forgotten.
+/// the sources its workers opened forgotten, the window's reads no longer sent to it.
 pub fn let_go() {
     let pool = POOL.with(|p| p.borrow_mut().take());
     SOURCES.with(|s| s.borrow_mut().clear());
+    // the readers through the pool gone with it
+    voxstrata_studio::unset_reader();
+    voxstrata_studio::unset_tile_reader();
     let Some(pool) = pool else {
         return;
     };

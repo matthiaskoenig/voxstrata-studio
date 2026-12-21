@@ -169,32 +169,55 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
 ```
 
 - **Attributes** are the link's names and values, read by the same parser. The page's own
-  attributes (`id`, `class`, `style`, `data-*`, `aria-*`, ...) are left alone. What Studio does
-  not know is said once, in the element's `error` event and in the console, in the words of
-  [What is said](#what-is-said) with "The element's" for "The link's", and left out. A change
-  of the attributes shows their view, in place for the store shown; another store starts the
-  element anew. `render` and `synthetic` are the element's options, as they are the page's.
+  attributes (`id`, `class`, `style`, `hidden`, `data-*`, `aria-*`, ...) are left alone: a
+  change of them leaves the view as the reader set it. What Studio does not know is said in the
+  element's `error` event and in the console, in the words of [What is said](#what-is-said)
+  with "The element's" for "The link's", and left out. A change of Studio's attributes shows
+  their view, in place for the store shown; another store starts the element anew, as does a
+  change of an element that could not start (a store corrected). A name added later that
+  Studio does not know is said as the element next starts. `render` and `synthetic` are the
+  element's options, as they are the page's.
 - **Events** (they do not bubble): `change`, once the view is first shown and on each change of
   it (as often as the page's address would be written), with `detail.query` (the link's query,
   without `?`) and `detail.document` (the view's document); `open`, for each store opened, with
-  `detail.store`, `detail.name` and `detail.format`; `error`, for each warning and error, with
-  `detail.message` and `detail.kind` (`warning` or `error`).
-- **The address is the page's.** The element never reads or writes its page's address or
-  history; the page follows the view through `change`. "Copy link" in the element copies the
-  link of Studio's own page, beside `element.js`.
-- **The token** of a locked store is the element's `token` property, set by the page's script.
-  It is never an attribute (a page's markup is read by anyone who reads the page; a `token`
-  attribute is said and left out), never in an event and never in the console. A token typed
-  at a server's prompt in the element is kept in it.
-- **Its size:** the element is a block as wide as its container. Its height is the page's CSS,
-  else 16 by 10 of its width and at least 480 px, what Studio's bars and a panel take. Its
-  canvas follows the element's own size.
+  `detail.store`, `detail.name` and `detail.format`; `error`, for each warning and error (told
+  once while it shows, and again where it happens again), with `detail.message` and
+  `detail.kind` (`warning` or `error`).
+- **The address is the page's.** Studio's code never reads or writes its page's address or
+  history; the page follows the view through `change`. (eframe, which runs Studio's window,
+  reads `location` for its own information and listens to `hashchange` and `popstate`; it never
+  writes them.) `cargo xtask check-deps` holds every module of `voxstrata-studio-web` but the
+  full page's, and `element.js`, to this. "Copy link" in the element copies the link of
+  Studio's own page, beside `element.js`.
+- **The focus is the page's.** An element starting (or starting anew) leaves the page's focus
+  where it is; the reader gives it the focus by a click in it.
+- **The wheel** over an element scrolls the page. It zooms Studio's view with Ctrl held (Cmd on
+  a Mac), by a pinch, or once the reader clicked the element, until the focus leaves it; the
+  wheel alone over it says so: "Hold Ctrl and scroll to zoom, or click the figure first."
+- **The token** of a locked store is the element's `token` property, set by the page's script
+  (also before `element.js` defines the element: the element takes it as it is defined). It is
+  never an attribute (a page's markup is read by anyone who reads the page; a `token` attribute
+  is said and left out), never in an event, never in a link copied and never in the console. A
+  token typed at a server's prompt in the element is kept in its `token`.
+- **Its size:** the element is a block as wide as its container; where the page fits it to its
+  content (a float, an inline block, a centred flex row), it is 640 px wide, and a flex row
+  narrower than that narrows it (a float or an inline block in a narrower column needs a
+  width of its own there). Its height is the page's CSS, else 16 by 10 of its width and at least
+  480 px, what Studio's bars and a panel take. Its canvas follows the element's own size.
+  Hidden (`hidden`, a closed `<details>`, `display: none`), it draws nothing until it is shown.
 - **Its theme:** the page's `color-scheme` where the element is (light or dark; the system's
-  where the page offers both, or says none), unless its `theme` attribute names one.
+  where the page offers both, or says none), unless its `theme` attribute names one. It follows
+  the scheme as the page changes it on any element the element is in, by a stylesheet in the
+  page's `<head>`, or as the system's changes.
 - **Several on a page:** each element has a wasm instance, a canvas and workers of its own (at
-  most 4 decode workers), so one that fails leaves the others drawing. Taken out of its page,
-  or in a page left for the back/forward cache, an element lets its workers and its device go;
-  put back, or shown again, it starts anew and shows the view it showed last.
+  most 4 decode workers), so one that fails leaves the others drawing. Its memory budgets are
+  its own too: its GPU atlas (the device's own budget, on the web at most 512 MiB, or its
+  `budget` attribute), its slides' tiles and its host cache of chunks read (up to 1 GiB on the
+  web), so several elements on a page take several times the memory; a page of many elements
+  gives each a smaller `budget`. Taken out of its
+  page, or in a page left for the back/forward cache, an element lets its workers and its
+  device go; put back, or shown again, it starts anew and shows the view it showed last. Its
+  wasm instance is kept for the next element, which starts in it as in a new one.
 
 ## Natively
 

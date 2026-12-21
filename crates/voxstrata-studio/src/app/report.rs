@@ -103,6 +103,7 @@ impl StudioApp {
             "rail": css(s.marks.rail),
             "modes": css(s.marks.modes),
             "back": css(s.marks.back),
+            "copy_link": css(s.marks.copy_link),
             "panels": panels,
             "view_toggles": toggles,
         });
@@ -185,6 +186,8 @@ impl StudioApp {
             "course_level": s.points.courses.level(),
             "places": places,
             "frame_ms": frame_ms,
+            // the frames the window ran (an element hidden runs none)
+            "frames": self.base.ctx.cumulative_frame_nr(),
             // each panel's camera (its 3D view's), the angles in degrees
             "cameras": s.views.iter().map(|v| v.state()).collect::<Vec<_>>(),
         })

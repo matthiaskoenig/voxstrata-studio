@@ -210,4 +210,29 @@ mod tests {
         assert_eq!(told.len(), Toasts::TOLD_KEPT);
         assert_eq!(told.last().map(|(_, t)| t.as_str()), Some("message 99"));
     }
+
+    #[test]
+    fn an_error_that_happens_again_once_it_is_gone_is_told_again() {
+        let ctx = Context::default();
+        let mut toasts = Toasts::default();
+        let frame = |toasts: &mut Toasts, time: f64| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| toasts.show(ui.ctx()));
+            output.textures_delta.clear();
+        };
+        frame(&mut toasts, 0.0);
+        toasts.add(&ctx, ToastKind::Error, "the read failed", 2.0);
+        assert_eq!(toasts.take_told().len(), 1);
+        // gone after its seconds and its fade
+        frame(&mut toasts, 10.0);
+        assert!(toasts.is_empty());
+        toasts.add(&ctx, ToastKind::Error, "the read failed", 2.0);
+        assert_eq!(
+            toasts.take_told(),
+            [(ToastKind::Error, "the read failed".to_owned())]
+        );
+    }
 }

@@ -67,5 +67,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-data -p voxstrata-io -p voxstrata-pipeline -p voxstrata-doc -p voxstrata-kernels -p voxstrata-studio -p voxstrata-studio-web
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-data -p voxstrata-io -p voxstrata-pipeline -p voxstrata-doc -p voxstrata-kernels -p voxstrata-studio -p voxstrata-studio-web -p voxstrata-compute
+      # the element's browser tests (the other crates' tests are native)
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p voxstrata-studio-web --tests
       - run: cargo build --locked --target wasm32-unknown-unknown -p voxstrata-render -p voxstrata-ui -p voxstrata-studio-web
+      - name: wasm-bindgen of Cargo.lock
+        id: bindgen
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+      # the element's work in headless Chrome (the runner's Chrome and its chromedriver), as
+      # `cargo xtask web-e2e` runs it first
+      - run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked --target wasm32-unknown-unknown -p voxstrata-studio-web --test element

@@ -51,7 +51,8 @@ mod web;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
 pub use app::{
-    Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE, StudioApp, Told, is_link,
+    Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE, StudioApp, Told,
+    element_attributes, is_link,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
@@ -59,8 +60,8 @@ pub use dataset::{Dataset, FieldOpener, Shown, StoreInfo, VesselsOf};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;
 #[cfg(target_arch = "wasm32")]
-pub use loader::{ReadFn, set_reader};
-pub use tiles::{TileReadFn, set_tile_reader};
+pub use loader::{ReadFn, set_reader, unset_reader};
+pub use tiles::{TileReadFn, set_tile_reader, unset_tile_reader};
 pub use voxstrata_compute::serve::Url;
 pub use voxstrata_doc::said;
 #[cfg(target_arch = "wasm32")]

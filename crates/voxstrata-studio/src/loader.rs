@@ -60,6 +60,13 @@ pub fn set_reader(read: ReadFn) {
     READER.with(|r| r.set(Some(read)));
 }
 
+/// Read the bricks on this thread again (the decode workers were let go): a page's instance
+/// used again by another element starts as a new one does.
+#[cfg(target_arch = "wasm32")]
+pub fn unset_reader() {
+    READER.with(|r| r.set(None));
+}
+
 /// The brick reader of the window's volume sources.
 pub struct Loader {
     shared: Arc<(Mutex<Shared>, Condvar)>,

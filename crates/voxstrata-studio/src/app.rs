@@ -43,7 +43,7 @@ mod link;
 mod link_pins;
 mod points;
 pub use host::Told;
-pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, is_link};
+pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, element_attributes, is_link};
 mod readable;
 
 pub use points::Marker;
@@ -85,6 +85,8 @@ struct Marks {
     modes: egui::Rect,
     /// Back to the server (nothing: none).
     back: egui::Rect,
+    /// Copy link (nothing: not shown, where the top bar is narrow).
+    copy_link: egui::Rect,
 }
 
 impl Default for Marks {
@@ -95,6 +97,7 @@ impl Default for Marks {
             modes: egui::Rect::NOTHING,
             rail: egui::Rect::NOTHING,
             back: egui::Rect::NOTHING,
+            copy_link: egui::Rect::NOTHING,
         }
     }
 }
@@ -3087,6 +3090,7 @@ impl Studio {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let gear = icon_button(ui, icons::GEAR_SIX, "Settings", None);
                 let copy = icon_button(ui, icons::LINK, "Copy link", None);
+                self.marks.copy_link = copy.rect;
                 if copy.clicked() {
                     self.copy_asked = true;
                 }

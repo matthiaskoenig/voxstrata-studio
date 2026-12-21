@@ -185,3 +185,28 @@ fn a_view_of_the_store_shown_is_shown_in_place_and_another_stores_is_not() {
     assert!(!h.state_mut().show_link(other), "another store opens anew");
     assert_eq!(h.state().document().panels[0].variable, "glucose");
 }
+
+/// A pinch (or the wheel with Ctrl or Cmd held: an element's page scrolls with the wheel alone
+/// until the reader clicks the element) zooms the 3D view, as the wheel does.
+#[test]
+fn a_pinch_zooms_the_3d_view() {
+    use egui_kittest::kittest::Queryable;
+    let (_dir, path) = store();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let mut h = element(&path, pairs(&[("p1.view", "3d")]), told);
+    settle(&mut h);
+    let distance = |h: &Harness<'static, StudioApp>| {
+        h.state().report()["cameras"][0]["distance"]
+            .as_f64()
+            .unwrap()
+    };
+    let home = distance(&h);
+    let canvas = h
+        .get_by_role_and_label(egui::accesskit::Role::Canvas, "Panel 1: glucose")
+        .rect();
+    h.hover_at(egui::pos2(canvas.center().x, canvas.center().y));
+    h.event(egui::Event::Zoom(2.0));
+    settle(&mut h);
+    let near = distance(&h) / home;
+    assert!((0.45..0.55).contains(&near), "{near} of the home distance");
+}

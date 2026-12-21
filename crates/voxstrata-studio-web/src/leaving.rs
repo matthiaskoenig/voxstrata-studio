@@ -29,8 +29,8 @@ pub fn stop_workers() {
     }
 }
 
-/// Stop the page's workers when it goes into the back/forward cache, and load the page again
-/// when it is shown from there.
+/// Stop the page's workers when it goes into the back/forward cache (the page loads itself
+/// again when it is shown from there, [`crate::start`]).
 pub fn on_the_page(window: &web_sys::Window) -> Result<(), JsValue> {
     let hide = Closure::<dyn FnMut(web_sys::PageTransitionEvent)>::new(
         |event: web_sys::PageTransitionEvent| {
@@ -41,16 +41,5 @@ pub fn on_the_page(window: &web_sys::Window) -> Result<(), JsValue> {
     );
     window.add_event_listener_with_callback("pagehide", hide.as_ref().unchecked_ref())?;
     hide.forget();
-    let show = Closure::<dyn FnMut(web_sys::PageTransitionEvent)>::new(
-        |event: web_sys::PageTransitionEvent| {
-            if event.persisted()
-                && let Some(window) = web_sys::window()
-            {
-                let _ = window.location().reload();
-            }
-        },
-    );
-    window.add_event_listener_with_callback("pageshow", show.as_ref().unchecked_ref())?;
-    show.forget();
     Ok(())
 }

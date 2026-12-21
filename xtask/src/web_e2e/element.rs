@@ -1,10 +1,17 @@
 //! The `<voxstrata-studio>` element in a page of its own (`element-test.html`, written beside
 //! the web app), as a docs page holds it: its attributes are the link's (the same view as the
-//! full page's of that query), it fires `change` with the query and the document (the page's
-//! address never touched), its canvas is as wide as the element, it follows the page's colour
-//! scheme; two elements of different stores draw side by side, and one failing leaves the
-//! others; taken out it lets its workers and its device go, put back it shows its view again;
-//! in a page left for the back/forward cache likewise; a token is its property's, never seen.
+//! full page's of that query), and the page's own leave the view as it is; it fires `change`
+//! with the query and the document (the page's address never touched); its canvas is as wide
+//! as the element, in a column or fitted to its content, and it waits while hidden; it follows
+//! the page's colour scheme and the system's; two elements of different stores draw side by
+//! side, one failing leaves the others, and one failing starts once its attributes are
+//! corrected; taken out it lets its workers and its device go, put back it shows its view
+//! again, and its instance used again shows only the next element's store; in a page left for
+//! the back/forward cache likewise; a token is its property's (set before the element is
+//! defined too, or typed at a server's prompt in it), never seen, never in a link copied; the
+//! page's focus stays where it is as an element starts; the wheel scrolls the page and zooms
+//! with Ctrl or once the reader clicked the element. Every check fails on a console error but
+//! the ones it brings about.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -22,6 +29,7 @@ const PAGE: &str = r#"<!DOCTYPE html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Elements of Voxstrata Studio</title>
+  <link rel="icon" href="data:,">
   <style>
     body { margin: 0; padding: 24px 32px; font: 15px/1.5 system-ui, sans-serif; }
     :root { color-scheme: light; }
@@ -31,7 +39,11 @@ const PAGE: &str = r#"<!DOCTYPE html>
     voxstrata-studio { margin: 16px 0; border-radius: 6px; }
   </style>
   <script>
-    window.e2e = { workers: [], destroyed: 0, events: [] };
+    window.e2e = { workers: [], destroyed: 0, events: [], copied: [] };
+    // what a link copied would put in the clipboard
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText = (text) => { e2e.copied.push(text); return Promise.resolve(); };
+    }
     const Made = window.Worker;
     window.Worker = class extends Made {
       constructor(...args) { super(...args); this.terminated = false; e2e.workers.push(this); }
@@ -66,6 +78,7 @@ const NO_WEBGPU: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <link rel="icon" href="data:,">
   <script>
     Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
     window.e2e = { events: [] };
@@ -76,6 +89,23 @@ const NO_WEBGPU: &str = r#"<!DOCTYPE html>
   <script type="module" src="./element.js"></script>
 </head>
 <body><voxstrata-studio id="a"></voxstrata-studio></body>
+</html>
+"#;
+
+/// A page whose script sets the token of its element before `element.js` (a module, run once
+/// the page is read) defines the element: `{store}`, `{token}` filled in.
+const EARLY: &str = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>A token set early</title>
+  <link rel="icon" href="data:,">
+  <script type="module" src="./element.js"></script>
+</head>
+<body>
+  <voxstrata-studio id="a" store="{store}"></voxstrata-studio>
+  <script>document.getElementById("a").token = "{token}";</script>
+</body>
 </html>
 "#;
 
@@ -188,59 +218,148 @@ fn theme(s: &Value) -> &str {
     s["theme"].as_str().unwrap_or_default()
 }
 
-/// Run the element's checks; what the first picture took, s.
+/// The console's errors but those holding one of `brought` (what the check brought about).
+fn console_clean(brought: &[&str]) -> Result<(), String> {
+    let errors: Vec<String> = console_errors()?
+        .into_iter()
+        .filter(|e| !brought.iter().any(|b| e.contains(b)))
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the console: {errors:?}"))
+    }
+}
+
+/// What a store that is not there brings about in the console.
+const NOT_THERE: &[&str] = &[
+    "nothing-here.zarr",
+    "status of 404",
+    "The store could not be opened",
+];
+
+/// Run the element's checks: each fails on a console error but the ones it brings about.
 pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), String> {
     std::fs::write(out.join("element-test.html"), PAGE).map_err(|e| e.to_string())?;
     std::fs::write(out.join("element-no-webgpu.html"), NO_WEBGPU).map_err(|e| e.to_string())?;
+    let secret = voxstrata_devhost::LOCKED_TOKEN;
+    std::fs::write(
+        out.join("element-early.html"),
+        EARLY
+            .replace("{store}", &format!("{base}locked/geometry-cube-quad.zarr"))
+            .replace("{token}", secret),
+    )
+    .map_err(|e| e.to_string())?;
+    super::link_geometries(out)?;
+    let server = super::served(base, out)?;
     let page = format!("{base}element-test.html");
     // a window wider than a docs page's column (a browser just started takes a page of its own
     // first: the driver loses the first page it opens of a server's)
     open("data:text/html,<title>Elements</title>")?;
     axi(&["resize", "1280", "900"])?;
-    check(
+    let mut run = |name: &str, result: Result<(), String>, brought: &[&str]| {
+        check(name, result.and_then(|()| console_clean(brought)), failed);
+    };
+    run(
         "the_element_takes_the_attributes_of_the_url",
         takes_the_attributes(base, &page),
-        failed,
+        &[],
     );
-    check(
+    run(
+        "the_pages_own_attributes_leave_the_view_the_reader_set",
+        the_pages_own_attributes(&page),
+        &[],
+    );
+    run(
         "the_element_fires_change_with_the_query_and_document",
         fires_change(&page, out),
-        failed,
+        &[],
     );
-    check(
+    run(
         "a_narrow_element_sizes_its_canvas_by_its_own_width",
         narrow(&page, out),
-        failed,
+        &[],
     );
-    check(
+    run(
+        "an_element_fitted_to_its_content_is_640_px_wide_and_no_wider_than_its_container",
+        fitted(&page, out),
+        &[],
+    );
+    run(
+        "a_hidden_element_draws_nothing_until_it_is_shown",
+        hidden(&page),
+        &[],
+    );
+    run(
         "the_element_follows_the_pages_color_scheme",
         follows_the_scheme(&page, out),
-        failed,
+        &[],
     );
-    check(
+    run(
+        "the_element_follows_the_systems_color_scheme_unless_its_theme_names_one",
+        follows_the_system(&page),
+        &[],
+    );
+    run(
         "two_elements_of_different_stores_draw_and_one_failing_leaves_the_others",
         two_elements(base, &page, out),
-        failed,
+        NOT_THERE,
     );
-    check(
+    run(
+        "an_element_that_could_not_start_starts_once_its_attributes_are_corrected",
+        corrected(base, &page),
+        NOT_THERE,
+    );
+    run(
+        "a_failure_that_happens_again_is_told_again",
+        told_again(base, &page),
+        NOT_THERE,
+    );
+    run(
         "an_element_taken_out_lets_its_workers_and_device_go_and_put_back_shows_its_view",
         taken_out(&page),
-        failed,
+        &[],
     );
-    check(
+    run(
+        "an_instance_used_again_shows_only_the_next_elements_store",
+        used_again(base, &page),
+        &[],
+    );
+    run(
         "an_element_in_a_page_left_for_the_back_forward_cache_draws_again_on_return",
         back_forward(base, &page),
-        failed,
+        &[],
     );
-    check(
+    run(
         "a_locked_store_is_read_with_the_token_property_which_is_never_shown",
         token(base, &page),
-        failed,
+        &[],
     );
-    check(
+    run(
+        "a_token_set_before_the_element_is_defined_opens_its_store",
+        token_set_early(base),
+        &[],
+    );
+    run(
+        "a_token_typed_in_the_element_is_kept_in_its_property_never_shown",
+        token_typed(&page, &server),
+        // the server's list asked for without the token: refused, as it asks for it
+        &["status of 401"],
+    );
+    run(
+        "the_pages_focus_stays_where_it_is_as_an_element_starts",
+        focus(base, &page),
+        &[],
+    );
+    run(
+        "the_wheel_scrolls_the_page_and_zooms_with_ctrl_or_once_the_element_is_clicked",
+        wheel(&page, out),
+        &[],
+    );
+    run(
         "an_element_without_webgpu_says_what_it_needs",
         no_webgpu(base),
-        failed,
+        &["WebGPU is not available"],
     );
     Ok(())
 }
@@ -435,11 +554,12 @@ fn narrow(page: &str, out: &Path) -> Result<(), String> {
 
 /// the_element_follows_the_pages_color_scheme: an element in a page of a dark colour scheme is
 /// dark, light in a light one, following the page as it changes; its `theme` attribute wins over
-/// the page's, and taken away, the page's shows again.
+/// the page's, and taken away, the page's shows again. The scheme set on a block the element is
+/// in, or by a stylesheet the page adds, is followed too.
 fn follows_the_scheme(page: &str, out: &Path) -> Result<(), String> {
     open(page)?;
     eval("() => { document.documentElement.classList.add('dark'); return 1 }")?;
-    put(r#"<voxstrata-studio id="a"></voxstrata-studio>"#)?;
+    put(r#"<div id="box"><voxstrata-studio id="a"></voxstrata-studio></div>"#)?;
     let themed = |want: &str, what: &str| {
         wait_on("a", what, Duration::from_secs(60), |s| {
             drawn(s) && theme(s) == want
@@ -460,6 +580,16 @@ fn follows_the_scheme(page: &str, out: &Path) -> Result<(), String> {
     themed("dark", "the element's theme wins over the page's")?;
     eval("() => { document.getElementById('a').removeAttribute('theme'); return 1 }")?;
     themed("light", "the page's scheme shows again")?;
+    eval("() => { document.getElementById('box').style.colorScheme = 'dark'; return 1 }")?;
+    themed("dark", "the scheme of the block the element is in")?;
+    eval("() => { document.getElementById('box').style.colorScheme = ''; return 1 }")?;
+    themed("light", "the block's scheme taken away")?;
+    eval(
+        "() => { const sheet = document.createElement('style'); sheet.id = 'sheet'; sheet.textContent = '#box { color-scheme: dark }'; document.head.append(sheet); return 1 }",
+    )?;
+    themed("dark", "the scheme of a stylesheet the page added")?;
+    eval("() => { document.getElementById('sheet').remove(); return 1 }")?;
+    themed("light", "the stylesheet taken away")?;
     Ok(())
 }
 
@@ -507,17 +637,6 @@ fn two_elements(base: &str, page: &str, out: &Path) -> Result<(), String> {
     wait_on("a", "the cube draws on", Duration::from_secs(10), |s| {
         s["settled"] == true
     })?;
-    let errors: Vec<String> = console_errors()?
-        .into_iter()
-        .filter(|e| {
-            !e.contains("nothing-here.zarr")
-                && !e.contains("status of 404")
-                && !e.contains("The store could not be opened")
-        })
-        .collect();
-    if !errors.is_empty() {
-        return Err(format!("the console: {errors:?}"));
-    }
     Ok(())
 }
 
@@ -649,34 +768,33 @@ fn back_forward(base: &str, page: &str) -> Result<(), String> {
 }
 
 /// a_locked_store_is_read_with_the_token_property_which_is_never_shown: an element of a store
-/// under the host's `/locked/` draws with its `token` property set; the token is in no
-/// attribute, no event and no console line. A token given as an attribute is said and left out.
+/// under the host's `/locked/` draws with its `token` property set; Copy link copies its view's
+/// link; the token is in no attribute, no event, no link copied and no console line. A token
+/// given as an attribute is said and left out.
 fn token(base: &str, page: &str) -> Result<(), String> {
     open(page)?;
     let secret = voxstrata_devhost::LOCKED_TOKEN;
     eval(&format!(
         "() => {{ const e = document.createElement('voxstrata-studio'); e.id = 'a'; e.setAttribute('store', '{base}locked/geometry-cube-quad.zarr'); e.token = '{secret}'; document.getElementById('column').append(e); return 1 }}"
     ))?;
-    wait_on("a", "the locked geometry", Duration::from_secs(120), |s| {
-        s["geometry"].is_string()
-            && s["settled"] == true
-            && s["geometry_drawn"][0]["points"].as_u64().unwrap_or(0) > 0
-    })?;
-    let markup = eval("() => document.documentElement.outerHTML")?;
-    let events = eval("() => JSON.stringify(e2e.events)")?.to_string();
-    let mut console = String::new();
-    for kind in ["log", "warn", "error", "info", "debug"] {
-        console.push_str(&axi(&["console", "--type", kind])?);
+    let s = wait_on(
+        "a",
+        "the locked geometry",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    // Copy link: the view's link, opening Studio's page beside element.js, without the token
+    let [x0, y0, x1, y1] = rect(&s["places"]["copy_link"]).ok_or("no Copy link")?;
+    click_in("a", 0.5 * (x0 + x1), 0.5 * (y0 + y1))?;
+    let copied = wait_until(
+        || eval("() => JSON.stringify(e2e.copied)"),
+        |c| c.as_array().is_some_and(|c| !c.is_empty()),
+    )?;
+    let link = copied[0].as_str().unwrap_or_default();
+    if !link.starts_with(&format!("{base}?")) || !link.contains("store=") {
+        return Err(format!("Copy link should copy the view's link: {link}"));
     }
-    for (what, text) in [
-        ("the page's markup", markup.to_string()),
-        ("an event", events),
-        ("the console", console),
-    ] {
-        if text.contains(secret) {
-            return Err(format!("{what} holds the token"));
-        }
-    }
+    never_shown(secret)?;
     put(
         r#"<voxstrata-studio id="b" token="seen-by-all" style="height: 120px"></voxstrata-studio>"#,
     )?;
@@ -711,6 +829,516 @@ fn no_webgpu(base: &str) -> Result<(), String> {
         return Err(format!(
             "the element should say: {said}; {heard} / {status}"
         ));
+    }
+    Ok(())
+}
+
+/// The id of the page's element that has the focus (the element's, where it is in it).
+fn focused() -> Result<Value, String> {
+    eval("() => document.activeElement ? document.activeElement.id : null")
+}
+
+/// The geometry of the cube (or another) drawn by the element `id`.
+fn geometry_drawn(s: &Value) -> bool {
+    s["geometry"].is_string()
+        && s["settled"] == true
+        && s["geometry_drawn"][0]["points"].as_u64().unwrap_or(0) > 0
+}
+
+/// the_pages_own_attributes_leave_the_view_the_reader_set: the reader seeks an element's
+/// timeline; the page then sets its own attributes on it (a class, a style, `data-*`,
+/// `aria-*`, a tabindex, a title, a slot) and hides and shows it: the view stays the reader's
+/// (its time), and nothing is told again (no `change`, no note said twice). A change of one of
+/// Studio's attributes (`time`) is shown.
+fn the_pages_own_attributes(page: &str) -> Result<(), String> {
+    open(page)?;
+    put(r#"<voxstrata-studio id="a" zoom="2"></voxstrata-studio>"#)?;
+    let s = wait_on("a", "the element draws", Duration::from_secs(120), drawn)?;
+    let n = s["times"].as_u64().unwrap_or(0) as usize;
+    seek_in("a", &s, 5, n)?;
+    wait_on("a", "the seek", Duration::from_secs(60), |t| {
+        t["time"] == 5 && t["settled"] == true
+    })?;
+    wait_until(
+        || events("a", "change"),
+        |c| {
+            c.iter()
+                .any(|e| e["query"].as_str().is_some_and(|q| q.contains("time=")))
+        },
+    )?;
+    std::thread::sleep(Duration::from_millis(600));
+    let told = (events("a", "change")?.len(), events("a", "error")?.len());
+    eval(
+        "() => { const e = document.getElementById('a'); e.className = 'figure wide'; e.style.border = '1px solid #ccc'; e.dataset.chapter = '3'; e.setAttribute('aria-label', 'The synthetic field'); e.tabIndex = -1; e.title = 'A figure'; e.setAttribute('slot', 'figure'); return 1 }",
+    )?;
+    std::thread::sleep(Duration::from_millis(800));
+    eval("() => { document.getElementById('a').hidden = true; return 1 }")?;
+    std::thread::sleep(Duration::from_millis(800));
+    eval("() => { document.getElementById('a').hidden = false; return 1 }")?;
+    let s = wait_on("a", "shown again", Duration::from_secs(60), drawn)?;
+    std::thread::sleep(Duration::from_millis(800));
+    let now = (events("a", "change")?.len(), events("a", "error")?.len());
+    if s["time"] != 5 || now != told {
+        return Err(format!(
+            "the page's own attributes should leave the reader's view: time {} (5), (changes, errors) {told:?} -> {now:?}",
+            s["time"]
+        ));
+    }
+    let said = "The element's zoom is not a setting Studio knows, so it is left out.";
+    if console_says("warn", said)? != 1 {
+        return Err(format!("the console should say once: {said}"));
+    }
+    // Studio's own: shown in place
+    eval("() => { document.getElementById('a').setAttribute('time', '2'); return 1 }")?;
+    wait_on(
+        "a",
+        "the time of the attribute",
+        Duration::from_secs(60),
+        |t| t["time"] == 2 && t["settled"] == true,
+    )?;
+    Ok(())
+}
+
+/// an_element_fitted_to_its_content_is_640_px_wide_and_no_wider_than_its_container: an
+/// element in a centred flex row and in an inline block (layouts that fit a box to its
+/// content) is 640 px wide; in a flex row narrower than that, it is as wide as the row; each
+/// draws.
+fn fitted(page: &str, out: &Path) -> Result<(), String> {
+    open(page)?;
+    put(
+        r#"<div style="display: flex; justify-content: center"><voxstrata-studio id="a"></voxstrata-studio></div><span style="display: inline-block"><voxstrata-studio id="b"></voxstrata-studio></span><div style="display: flex; width: 400px"><voxstrata-studio id="c"></voxstrata-studio></div>"#,
+    )?;
+    for (id, width) in [("a", 640.0), ("b", 640.0), ("c", 400.0)] {
+        wait_on(id, "the element draws", Duration::from_secs(120), drawn)?;
+        let b = boxes(id)?;
+        let w = b["host"][2].as_f64().unwrap_or(0.0);
+        if (w - width).abs() > 1.0 || b["canvas"] != b["host"] {
+            return Err(format!(
+                "the element {id} should be {width} px wide, its canvas as the element: {b}"
+            ));
+        }
+    }
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-element-fitted.png").to_string_lossy(),
+    ]);
+    Ok(())
+}
+
+/// a_hidden_element_draws_nothing_until_it_is_shown: an element in a closed `<details>` and
+/// one in a block of `display: none` start (no panic, no device error) and run no frames while
+/// hidden; shown, each draws, its canvas as the element.
+fn hidden(page: &str) -> Result<(), String> {
+    open(page)?;
+    put(
+        r#"<details id="more"><summary>The synthetic field</summary><voxstrata-studio id="a"></voxstrata-studio></details><div id="away" style="display: none"><voxstrata-studio id="b"></voxstrata-studio></div>"#,
+    )?;
+    std::thread::sleep(Duration::from_secs(8));
+    // the frames the two windows ran (none started yet: none)
+    let frames = || -> Result<u64, String> {
+        let mut n = 0;
+        for id in ["a", "b"] {
+            n += stats_of(id)?["frames"].as_u64().unwrap_or(0);
+        }
+        Ok(n)
+    };
+    let before = frames()?;
+    std::thread::sleep(Duration::from_secs(2));
+    let ran = frames()? - before;
+    // (two windows at 60 a second would run some 240)
+    if ran > 6 {
+        return Err(format!(
+            "hidden elements should run no frames: {ran} in 2 s"
+        ));
+    }
+    for id in ["a", "b"] {
+        let s = stats_of(id)?;
+        if s.is_object() && s["gpu_errors"].as_array().is_some_and(|e| !e.is_empty()) {
+            return Err(format!("the hidden element {id}: {s}"));
+        }
+    }
+    eval("() => { document.getElementById('more').open = true; return 1 }")?;
+    eval("() => { document.getElementById('away').style.display = 'block'; return 1 }")?;
+    for id in ["a", "b"] {
+        let s = wait_on(
+            id,
+            "shown, the element draws",
+            Duration::from_secs(120),
+            drawn,
+        )?;
+        let b = boxes(id)?;
+        if b["canvas"] != b["host"]
+            || b["host"][2].as_f64().unwrap_or(0.0) < 100.0
+            || s["gpu_errors"].as_array().is_some_and(|e| !e.is_empty())
+        {
+            return Err(format!(
+                "shown, the element {id} should draw as wide as it is: {b} {s}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// the_element_follows_the_systems_color_scheme_unless_its_theme_names_one: in a page that
+/// offers both schemes (`color-scheme: light dark`) an element shows the system's, following
+/// it as it changes; its `theme` attribute wins over it.
+fn follows_the_system(page: &str) -> Result<(), String> {
+    let result = (|| {
+        open(page)?;
+        eval("() => { document.documentElement.style.colorScheme = 'light dark'; return 1 }")?;
+        axi(&["emulate", "--color-scheme", "dark"])?;
+        put(r#"<voxstrata-studio id="a"></voxstrata-studio>"#)?;
+        let themed = |want: &str, what: &str| {
+            wait_on("a", what, Duration::from_secs(60), |s| {
+                drawn(s) && theme(s) == want
+            })
+        };
+        themed("dark", "the element in a dark system is dark")?;
+        axi(&["emulate", "--color-scheme", "light"])?;
+        themed("light", "the element follows the system to light")?;
+        eval("() => { document.getElementById('a').setAttribute('theme', 'dark'); return 1 }")?;
+        themed("dark", "the element's theme wins over the system's")?;
+        eval("() => { document.getElementById('a').removeAttribute('theme'); return 1 }")?;
+        themed("light", "the system's scheme shows again")?;
+        Ok(())
+    })();
+    let _ = axi(&["emulate", "--color-scheme", "auto"]);
+    result
+}
+
+/// an_element_that_could_not_start_starts_once_its_attributes_are_corrected: an element of a
+/// store that is not there says so; its `store` set to one that is, it draws that store.
+fn corrected(base: &str, page: &str) -> Result<(), String> {
+    open(page)?;
+    put(&format!(
+        r#"<voxstrata-studio id="a" store="{base}nothing-here.zarr"></voxstrata-studio>"#
+    ))?;
+    wait_until(|| events("a", "error"), |e| !e.is_empty())?;
+    eval(&format!(
+        "() => {{ document.getElementById('a').setAttribute('store', '{base}geometry-cube-quad.zarr'); return 1 }}"
+    ))?;
+    wait_on(
+        "a",
+        "the store corrected draws",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    let status =
+        eval("() => document.getElementById('a').shadowRoot.querySelector('.status').textContent")?;
+    if status != "" {
+        return Err(format!("the status should say nothing now: {status}"));
+    }
+    Ok(())
+}
+
+/// a_failure_that_happens_again_is_told_again: an element whose store is not there says so;
+/// started anew (its token set), it fails again, and says so again, in an event and in the
+/// console.
+fn told_again(base: &str, page: &str) -> Result<(), String> {
+    open(page)?;
+    put(&format!(
+        r#"<voxstrata-studio id="a" store="{base}nothing-here.zarr" style="height: 200px"></voxstrata-studio>"#
+    ))?;
+    let first = wait_until(|| events("a", "error"), |e| !e.is_empty())?;
+    eval("() => { document.getElementById('a').token = 'another'; return 1 }")?;
+    let all = wait_until(|| events("a", "error"), |e| e.len() >= 2)?;
+    if all[1]["message"] != first[0]["message"] {
+        return Err(format!("the same failure should be told again: {all:?}"));
+    }
+    let message = first[0]["message"].as_str().unwrap_or_default();
+    if console_says("error", message)? != 2 {
+        return Err(format!("the console should say twice: {message}"));
+    }
+    Ok(())
+}
+
+/// an_instance_used_again_shows_only_the_next_elements_store: an element of the slide's
+/// geometry, drawn on the page's thread (`render=main`: the page's decode workers read its
+/// raster), is taken out; the next element, in the same wasm instance, shows the cube's
+/// geometry alone (no raster, no lines, nothing failed), and the one after the synthetic field
+/// in a render worker.
+fn used_again(base: &str, page: &str) -> Result<(), String> {
+    open(page)?;
+    put(&format!(
+        r#"<voxstrata-studio id="a" store="{base}geometry-slide-field.zarr" render="main"></voxstrata-studio>"#
+    ))?;
+    // its raster's bricks read by the page's decode workers, its chains drawn as lines
+    wait_on("a", "the slide's geometry", Duration::from_secs(120), |s| {
+        s["geometry"].is_string()
+            && s["settled"] == true
+            && s["uploads"].as_u64().unwrap_or(0) > 0
+            && s["geometry_drawn"][0]["lines"].as_u64().unwrap_or(0) > 0
+    })?;
+    eval("() => { document.getElementById('a').remove(); return 1 }")?;
+    std::thread::sleep(Duration::from_secs(1));
+    put(&format!(
+        r#"<voxstrata-studio id="b" store="{base}geometry-cube-quad.zarr" render="main"></voxstrata-studio>"#
+    ))?;
+    let b = wait_on(
+        "b",
+        "the cube's geometry",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    if b["geometry_drawn"][0]["lines"].as_u64().unwrap_or(0) != 0
+        || b["uploads"].as_u64().unwrap_or(0) != 0
+        || b["failed"] != 0
+        || !b["geometry"].as_str().is_some_and(|g| g.contains("cube"))
+    {
+        return Err(format!("the next element should show the cube alone: {b}"));
+    }
+    eval("() => { document.getElementById('b').remove(); return 1 }")?;
+    std::thread::sleep(Duration::from_secs(1));
+    put(r#"<voxstrata-studio id="c"></voxstrata-studio>"#)?;
+    let c = wait_on("c", "the synthetic field", Duration::from_secs(120), drawn)?;
+    if !c["geometry"].is_null() || !c["slide"].is_null() || c["failed"] != 0 || c["worker"] != true
+    {
+        return Err(format!(
+            "the one after should show the synthetic field alone, in its worker: {c}"
+        ));
+    }
+    let made = eval(
+        "() => performance.getEntriesByType('resource').filter(e => e.name.includes('voxstrata_studio_web.js?instance=')).length",
+    )?;
+    if made != 1 {
+        return Err(format!("the three should have used one instance: {made}"));
+    }
+    Ok(())
+}
+
+/// a_token_set_before_the_element_is_defined_opens_its_store: a page's script sets the token
+/// of its element before `element.js` defines it; defined, the element reads its locked store
+/// with it, and its `token` is the element's property, not one of the page's.
+fn token_set_early(base: &str) -> Result<(), String> {
+    open(&format!("{base}element-early.html"))?;
+    wait_on(
+        "a",
+        "the locked geometry, its token set early",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    let own = eval(
+        "() => JSON.stringify([Object.hasOwn(document.getElementById('a'), 'token'), document.getElementById('a').token !== null])",
+    )?;
+    if own != serde_json::json!([false, true]) {
+        return Err(format!(
+            "the token should be the element's property: [own, held] {own}"
+        ));
+    }
+    Ok(())
+}
+
+/// a_token_typed_in_the_element_is_kept_in_its_property_never_shown: an element of a server
+/// under the host's `/locked/` asks for its token; the reader clicks the element and types it:
+/// the server's list shows, the token is kept in the element's `token`, and it is in no
+/// attribute, no event, no console line.
+fn token_typed(page: &str, server: &str) -> Result<(), String> {
+    open(page)?;
+    let secret = voxstrata_devhost::LOCKED_TOKEN;
+    put(&format!(
+        r#"<voxstrata-studio id="a" server="{server}"></voxstrata-studio>"#
+    ))?;
+    wait_on(
+        "a",
+        "the server asks for its token",
+        Duration::from_secs(60),
+        |s| s["asks_token"] == true && s["settled"] == true,
+    )?;
+    let b = boxes("a")?;
+    let (w, h) = (
+        b["host"][2].as_f64().unwrap_or(0.0),
+        b["host"][3].as_f64().unwrap_or(0.0),
+    );
+    click_in("a", w / 2.0, h / 2.0)?;
+    std::thread::sleep(Duration::from_millis(DOUBLE_CLICK_MS + 200));
+    axi(&["type", secret])?;
+    axi(&["press", "Enter"])?;
+    wait_on("a", "the server's list", Duration::from_secs(60), |s| {
+        s["connected"] == true && s["server_stores"][0]["rect"].is_array() && s["settled"] == true
+    })?;
+    let kept = eval(&format!(
+        "() => document.getElementById('a').token === '{secret}'"
+    ))?;
+    if kept != true {
+        return Err("the token typed should be kept in the element's token".into());
+    }
+    never_shown(secret)
+}
+
+/// The token `secret` is in no attribute (the page's markup), no event, no link copied and no
+/// console line.
+fn never_shown(secret: &str) -> Result<(), String> {
+    let markup = eval("() => document.documentElement.outerHTML")?;
+    let events = eval("() => JSON.stringify(e2e.events)")?.to_string();
+    let copied = eval("() => JSON.stringify(e2e.copied)")?.to_string();
+    let mut console = String::new();
+    for kind in ["log", "warn", "error", "info", "debug"] {
+        console.push_str(&axi(&["console", "--type", kind])?);
+    }
+    for (what, text) in [
+        ("the page's markup", markup.to_string()),
+        ("an event", events),
+        ("a link copied", copied),
+        ("the console", console),
+    ] {
+        if text.contains(secret) {
+            return Err(format!("{what} holds the token"));
+        }
+    }
+    Ok(())
+}
+
+/// the_pages_focus_stays_where_it_is_as_an_element_starts: the page's search field has the
+/// focus as an element starts, and as it starts anew (another store): it keeps it. The reader
+/// clicks the element: the focus is in it, and stays there as it starts anew.
+fn focus(base: &str, page: &str) -> Result<(), String> {
+    open(page)?;
+    put(r#"<input id="search" aria-label="Search the docs">"#)?;
+    eval("() => { document.getElementById('search').focus(); return 1 }")?;
+    put(r#"<voxstrata-studio id="a"></voxstrata-studio>"#)?;
+    wait_on("a", "the element draws", Duration::from_secs(120), drawn)?;
+    std::thread::sleep(Duration::from_millis(500));
+    if focused()? != "search" {
+        return Err(format!(
+            "the element took the page's focus as it started: {}",
+            focused()?
+        ));
+    }
+    eval(&format!(
+        "() => {{ document.getElementById('a').setAttribute('store', '{base}geometry-cube-quad.zarr'); return 1 }}"
+    ))?;
+    wait_on(
+        "a",
+        "started anew",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    std::thread::sleep(Duration::from_millis(500));
+    if focused()? != "search" {
+        return Err(format!(
+            "the element took the page's focus as it started anew: {}",
+            focused()?
+        ));
+    }
+    // the reader clicks the element (its status bar)
+    let b = boxes("a")?;
+    click_in("a", 40.0, b["host"][3].as_f64().unwrap_or(0.0) - 8.0)?;
+    std::thread::sleep(Duration::from_millis(500));
+    if focused()? != "a" {
+        return Err(format!(
+            "clicked, the element should have the focus: {}",
+            focused()?
+        ));
+    }
+    eval("() => { document.getElementById('a').token = 'any'; return 1 }")?;
+    std::thread::sleep(Duration::from_millis(500));
+    wait_on(
+        "a",
+        "started anew again",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    if focused()? != "a" {
+        return Err(format!(
+            "the reader's focus should stay in the element as it starts anew: {}",
+            focused()?
+        ));
+    }
+    Ok(())
+}
+
+/// A wheel turned at `(x, y)` of the element `id`'s canvas, the pointer there first, Ctrl held
+/// or not; whether its default (the page's scroll, or its zoom) was prevented.
+fn wheel_at(id: &str, x: f64, y: f64, ctrl: bool) -> Result<bool, String> {
+    let prevented = eval(&format!(
+        "() => {{ const e = document.getElementById('{id}'); const r = e.shadowRoot.querySelector('canvas.studio').getBoundingClientRect();
+           const x = r.left + {x}, y = r.top + {y};
+           const t = e.shadowRoot.elementFromPoint(x, y) ?? e.shadowRoot.querySelector('canvas.studio');
+           const at = {{ clientX: x, clientY: y, bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true }};
+           t.dispatchEvent(new PointerEvent('pointermove', at));
+           t.dispatchEvent(new MouseEvent('mousemove', at));
+           const w = new WheelEvent('wheel', {{ ...at, deltaY: -240, deltaMode: 0, ctrlKey: {ctrl}, cancelable: true }});
+           t.dispatchEvent(w);
+           return w.defaultPrevented }}"
+    ))?;
+    Ok(prevented == true)
+}
+
+/// the_wheel_scrolls_the_page_and_zooms_with_ctrl_or_once_the_element_is_clicked: the wheel
+/// alone over an element's 3D view is the page's (its scroll not prevented, the view as it
+/// was), and the element says how to zoom; with Ctrl held (a pinch is one) it zooms the view
+/// (the browser's own zoom prevented); clicked, the element zooms with the wheel alone, until
+/// the focus leaves it. (A wheel turned by a script scrolls nothing: the page's scroll is the
+/// browser's, for a wheel not prevented.)
+fn wheel(page: &str, out: &Path) -> Result<(), String> {
+    open(page)?;
+    put(
+        r#"<voxstrata-studio id="a" p1.view="3d"></voxstrata-studio><div style="height: 2000px"></div>"#,
+    )?;
+    let s = wait_on("a", "the 3D view", Duration::from_secs(120), drawn)?;
+    let distance = |s: &Value| s["cameras"][0]["distance"].as_f64().unwrap_or(0.0);
+    let [x0, y0, x1, y1] = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+    let (x, y) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+    let home = distance(&s);
+    if wheel_at("a", x, y, false)? {
+        return Err("the wheel alone should be the page's (not prevented)".into());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let hint = eval(
+        "() => { const h = document.getElementById('a').shadowRoot.querySelector('.hint'); return JSON.stringify([h.textContent, h.classList.contains('shown')]) }",
+    )?;
+    let said = "Hold Ctrl and scroll to zoom, or click the figure first.";
+    if hint != serde_json::json!([said, true]) {
+        return Err(format!("the element should say: {said}; {hint}"));
+    }
+    // (once more, for the picture of what it says)
+    wheel_at("a", x, y, false)?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-element-wheel.png").to_string_lossy(),
+    ]);
+    let s = stats_of("a")?;
+    if (distance(&s) - home).abs() > 1e-3 {
+        return Err(format!(
+            "the wheel alone should leave the view: {home} -> {}",
+            distance(&s)
+        ));
+    }
+    if !wheel_at("a", x, y, true)? {
+        return Err("the wheel with Ctrl should be Studio's (prevented)".into());
+    }
+    let near = wait_on(
+        "a",
+        "Ctrl and the wheel zoom",
+        Duration::from_secs(10),
+        |s| distance(s) < home * 0.95,
+    )?;
+    // the reader clicks the element (its status bar): the wheel alone is Studio's
+    let b = boxes("a")?;
+    click_in("a", 40.0, b["host"][3].as_f64().unwrap_or(0.0) - 8.0)?;
+    std::thread::sleep(Duration::from_millis(400));
+    let clicked = distance(&near);
+    if !wheel_at("a", x, y, false)? {
+        return Err("clicked, the wheel alone should be Studio's (prevented)".into());
+    }
+    let nearer = wait_on(
+        "a",
+        "clicked, the wheel zooms",
+        Duration::from_secs(10),
+        |s| distance(s) < clicked * 0.95,
+    )?;
+    // the focus elsewhere: the page's again
+    eval(
+        "() => { const e = document.getElementById('a'); e.shadowRoot.activeElement?.blur(); return 1 }",
+    )?;
+    std::thread::sleep(Duration::from_millis(300));
+    let left = distance(&nearer);
+    if wheel_at("a", x, y, false)? {
+        return Err("the focus gone, the wheel alone should be the page's again".into());
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    if (distance(&stats_of("a")?) - left).abs() > 1e-3 {
+        return Err("the focus gone, the wheel alone should leave the view".into());
     }
     Ok(())
 }

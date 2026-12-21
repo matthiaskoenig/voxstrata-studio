@@ -1,16 +1,19 @@
-//! The page's address is the full page's: the code of the `<voxstrata-studio>` element
-//! (`element.js`, and the Rust it starts Studio with) never reads or writes its page's
-//! location or history. A docs page owns its address; the element tells its view in its
-//! `change` events instead.
+//! The page's address is the full page's: no code of `voxstrata-studio-web` but the full
+//! page's own (`src/page.rs`) reads or writes its page's location or history, so that the
+//! `<voxstrata-studio>` element (`element.js`, and the Rust it starts Studio with) never
+//! touches the address of the docs page it is in; it tells its view in its `change` events
+//! instead. Every Rust module of the crate and every script of its `web/` is read, so a module
+//! added later is held to this too. (eframe, which runs the window, reads `location` for its
+//! own `web_info` and listens to `hashchange` and `popstate`; it never writes them, and it is
+//! not read here.)
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// The element's sources, from the workspace's root.
-pub const ELEMENT_SOURCES: &[&str] = &[
-    "crates/voxstrata-studio-web/web/element.js",
-    "crates/voxstrata-studio-web/src/element.rs",
-    "crates/voxstrata-studio-web/src/embed.rs",
-];
+/// The crate whose sources are read, from the workspace's root.
+const CRATE: &str = "crates/voxstrata-studio-web";
+
+/// The full page's module, which owns its address and the tab's history.
+const PAGE: &str = "src/page.rs";
 
 /// What reaches the page's address or history, in JavaScript or through web-sys.
 const TOUCHES: &[&str] = &[
@@ -24,6 +27,10 @@ const TOUCHES: &[&str] = &[
     "popstate",
 ];
 
+/// What reads like it and is not: a WGSL output's `@location(n)`, and a worker's own
+/// `location` (the address of its script, not the page's).
+const NOT_THE_PAGES: &[&str] = &["@location(", "scope().location()"];
+
 /// The lines of `source` (code, not comments) that reach the page's address or history: their
 /// numbers (from 1) and text.
 pub fn touches(source: &str) -> Vec<(usize, String)> {
@@ -36,7 +43,10 @@ pub fn touches(source: &str) -> Vec<(usize, String)> {
                 return None;
             }
             // a comment after the code
-            let code = code.split(" // ").next().unwrap_or_default();
+            let mut code = code.split(" // ").next().unwrap_or_default().to_owned();
+            for not in NOT_THE_PAGES {
+                code = code.replace(not, "");
+            }
             TOUCHES
                 .iter()
                 .any(|t| code.contains(t))
@@ -45,12 +55,40 @@ pub fn touches(source: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
-/// What of the element's sources under `root` reaches the page's address or history (or could
+/// The sources read: every `.rs` of the crate's `src/` (but the full page's) and every `.js` of
+/// its `web/`, from the workspace's root, in order.
+pub fn sources(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for (dir, extension) in [("src", "rs"), ("web", "js")] {
+        let dir = root.join(CRATE).join(dir);
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_some_and(|e| e == extension) && !path.ends_with(Path::new(PAGE))
+            {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// What of the crate's sources under `root` reaches the page's address or history (or could
 /// not be read).
 pub fn violations(root: &Path) -> Vec<String> {
+    let sources = match sources(root) {
+        Ok(sources) => sources,
+        Err(e) => return vec![e],
+    };
     let mut out = Vec::new();
-    for name in ELEMENT_SOURCES {
-        match std::fs::read_to_string(root.join(name)) {
+    for path in sources {
+        let name = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        match std::fs::read_to_string(&path) {
             Ok(source) => out.extend(
                 touches(&source)
                     .into_iter()
@@ -73,7 +111,9 @@ mod tests {
                       history.replaceState(null, '', '?x');\n\
                       let l = window.location(); // the address\n\
                       /// `window.location` is the page's\n\
-                      f(); // never history\n";
+                      f(); // never history\n\
+                      @fragment fn fs() -> @location(0) vec4f {}\n\
+                      let href = scope().location().href();\n";
         assert_eq!(
             touches(source),
             [
@@ -81,6 +121,27 @@ mod tests {
                 (4, "let l = window.location(); // the address".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn every_source_but_the_full_pages_is_read() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let names: Vec<String> = sources(&root)
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        for name in [
+            "element.rs",
+            "embed.rs",
+            "leaving.rs",
+            "lib.rs",
+            "element.js",
+            "render-worker.js",
+        ] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+        assert!(!names.iter().any(|n| n == "page.rs"), "{names:?}");
     }
 
     #[test]

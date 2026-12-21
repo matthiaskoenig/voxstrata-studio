@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use voxstrata_doc::query::{Given, MAX_PANELS, is_name, pairs_of, query_of};
+use voxstrata_doc::query::{Given, MAX_PANELS, NAMES, PANEL_NAMES, is_name, pairs_of, query_of};
 use voxstrata_doc::{Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var};
 use voxstrata_ui::ThemeKind;
 use voxstrata_ui::widgets::ToastKind;
@@ -26,6 +26,22 @@ const WRITE_EVERY: f64 = 0.25;
 /// part of a link: `render=main` (the page draws the panels itself) and `synthetic=<edge>` (the
 /// synthetic field's edge, where the link opens no store).
 pub const PAGE_OPTIONS: &[&str] = &["render", "synthetic"];
+
+/// The attributes of a `<voxstrata-studio>` element that are Studio's: the link's names (the
+/// panels' of `p1.` to `p16.`), the page's options, and `token`, which is said and left out
+/// (it belongs in the element's property). The element follows a change of these alone; the
+/// page's own attributes (`class`, `style`, `hidden`, `data-*`, ...) leave its view as it is.
+pub fn element_attributes() -> Vec<String> {
+    let panels =
+        (1..=MAX_PANELS).flat_map(|n| PANEL_NAMES.iter().map(move |own| format!("p{n}.{own}")));
+    NAMES
+        .iter()
+        .chain(PAGE_OPTIONS)
+        .chain(&["token"])
+        .map(|name| (*name).to_owned())
+        .chain(panels)
+        .collect()
+}
 
 /// What of the link `d` names a directory of this machine: `store`, `geometry`, `slide`.
 fn local_parts(d: &Document) -> Vec<&'static str> {
@@ -835,6 +851,28 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_elements_attributes_are_the_links_names_its_pages_options_and_the_token() {
+        let names = super::element_attributes();
+        for name in [
+            "store",
+            "time",
+            "theme",
+            "budget",
+            "render",
+            "synthetic",
+            "token",
+            "p1.var",
+            "p16.vessels.colour",
+        ] {
+            assert!(names.iter().any(|n| n == name), "{name}");
+        }
+        for page in ["class", "style", "hidden", "id", "p17.var", "data-x"] {
+            assert!(!names.iter().any(|n| n == page), "{page}");
+        }
+        assert_eq!(names.len(), 25 + 2 + 1 + 16 * 16);
+    }
+
     use super::*;
 
     #[test]

@@ -6,36 +6,53 @@
 //   </voxstrata-studio>
 //
 // Attributes: the names and values of Studio's link (docs/url.md), read by its parser; the
-// page's own (id, class, style, data-*, aria-*, ...) are left alone. What Studio does not know
-// is said once, in an `error` event and in the console, and left out. A change of the
-// attributes shows their view: in place for the store shown, else Studio starts anew.
+// page's own (id, class, style, hidden, data-*, aria-*, ...) are left alone, and a change of them
+// leaves the view as the reader set it. What Studio does not know is said in an `error` event
+// and in the console, and left out. A change of Studio's attributes shows their view: in place
+// for the store shown, else Studio starts anew (also where it could not start before).
 //
 // Properties: `token`, the bearer token of `voxstrata serve` for a locked store. It is never an
-// attribute (the page's markup is read by anyone who reads the page), never in an event and
-// never in the console; a token typed at a server's prompt in the element is kept in it.
+// attribute (the page's markup is read by anyone who reads the page), never in an event, never
+// in a link copied and never in the console; a token typed at a server's prompt in the element
+// is kept in it. A token set before this script defined the element (an inline script of the
+// page) is taken as the element is defined.
 //
 // Events (not bubbling): `change` once the view is first shown and on each change of it, its
 // detail `{ query, document }` (the query of its link, as Studio's page would hold it in its
 // address, and the view's document); `open` for each store opened, `{ store, name, format }`;
 // `error` for each warning and error, `{ message, kind }` (kind "warning" or "error").
 //
-// The element never reads or writes its page's address or history: the page owns them.
+// The page owns its address, its history and its focus. Studio's code never reads or writes the
+// page's address or history (eframe, which runs the window, reads `location` for its own
+// information and listens to `hashchange` and `popstate`, never writing them), and an element
+// starting never takes the page's focus: the reader gives it by a click.
 //
-// Sizing: the element is a block as wide as its container; its height is the page's CSS, else
-// 16 by 10 of its width. Its canvas follows the element's own size. Theme: the page's
-// `color-scheme` (light or dark; the system's where the page offers both), unless the element's
-// `theme` attribute names one (light, dark, contrast).
+// The wheel over the element scrolls the page; it zooms Studio's view with Ctrl (Cmd on a Mac)
+// held, by a pinch, or once the reader clicked the element (until they click elsewhere).
 //
-// Each element runs in a wasm instance of its own on the page's thread, with its own workers, so
-// that one which fails leaves the others drawing. An element taken out of its page (or in a page
-// gone into the browser's back/forward cache) lets its workers and its device go; put back (or
-// shown again), it starts anew, showing the view it showed last.
+// Sizing: the element is a block as wide as its container (640 px where the page fits it to its
+// content, a flex row narrower than that narrowing it); its height is the page's CSS, else 16 by 10 of its width and at least 480 px,
+// what Studio's bars and a panel take. Its canvas follows the element's own size; hidden (or in
+// a closed <details>), it draws nothing until it is shown. Theme: the page's `color-scheme` where
+// the element is (light or dark; the system's where the page offers both or says none), unless
+// the element's `theme` attribute names one (light, dark, contrast).
+//
+// Each element runs in a wasm instance of its own on the page's thread, with its own workers and
+// its own memory budgets (its `budget` attribute sets its atlas), so that one which fails leaves
+// the others drawing. An element taken out of its page (or in a page gone into the browser's
+// back/forward cache) lets its workers and its device go; put back (or shown again), it starts
+// anew, showing the view it showed last.
 
 const BASE = new URL("./", import.meta.url);
 
 // the browsers with WebGPU
 const BROWSERS =
   "a recent Chrome, Edge or Safari (version 26 or later), or Firefox on Windows or macOS";
+
+// what the wheel alone does over an element, said as the reader scrolls over it
+const MAC = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform ?? navigator.platform ?? "");
+const WHEEL_HINT = `Hold ${MAC ? "Cmd" : "Ctrl"} and scroll to zoom, or click the figure first.`;
+const HINT_MS = 2000;
 
 // the wasm, compiled once for every element and its workers
 let compiled;
@@ -56,6 +73,10 @@ async function instance() {
   return { glue, module };
 }
 
+// The names of Studio's attributes (the link's parser's), from the first instance: the element
+// follows a change of these alone.
+let NAMES = null;
+
 // why WebGPU cannot draw here ("": it can), asked once for the page
 let missing;
 const webgpu = () =>
@@ -64,41 +85,60 @@ const webgpu = () =>
     : Promise.resolve("no navigator.gpu"));
 
 const STYLE = `
-  :host { display: block; position: relative; overflow: hidden; container-type: inline-size; }
+  :host {
+    display: block; position: relative; overflow: hidden; max-width: 100%; min-width: 0;
+    container-type: inline-size; contain-intrinsic-inline-size: 640px;
+  }
   :host([hidden]) { display: none; }
   /* the element's height where the page gives none: 16 by 10 of its width, at least what
      Studio's bars and a panel take */
   .size { height: max(480px, 62.5cqi); }
   .frame { position: absolute; inset: 0; }
   .studio { display: block; width: 100%; height: 100%; outline: none; }
+  .status, .hint { font: 13px system-ui, sans-serif; pointer-events: none; }
   .status {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     box-sizing: border-box; padding: 24px; text-align: center; overflow: hidden;
-    font: 13px system-ui, sans-serif; overflow-wrap: anywhere; pointer-events: none;
+    overflow-wrap: anywhere;
     color: var(--status-text, inherit); background: var(--status-back, transparent);
   }
   .status:empty { display: none; }
+  .hint {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    max-width: calc(100% - 48px); box-sizing: border-box; padding: 8px 14px; border-radius: 6px;
+    text-align: center; color: #fff; background: rgb(20 22 26 / 0.8);
+    opacity: 0; transition: opacity 0.2s;
+  }
+  .hint.shown { opacity: 1; }
 `;
 
 class VoxstrataStudio extends HTMLElement {
   #token = null;
   // the query of the view shown last: an element started anew shows it
   #view = null;
-  // the messages said for these attributes, each once
-  #said = new Set();
-  // the instance it runs in: { glue, module, started, handle }
+  // Studio's attributes as the view shows them (their names and values)
+  #shown = null;
+  // the instance it runs in: { glue, module, started, handle, failed, again, focused }
   #run = null;
   // counts the starts: what an earlier start tells is not heard
   #generation = 0;
   // the instance being let go, which a start waits for
   #letting = Promise.resolve();
+  // the page's colour scheme where the element is, as last shown
+  #scheme = null;
   #frame;
   #canvas;
   #status;
+  #hint;
+  #hintTimer = 0;
   #attributes = new MutationObserver(() => this.#attributesChanged());
   #page = new MutationObserver(() => this.#followPage());
   #media = matchMedia("(prefers-color-scheme: dark)");
-  #onMedia = () => this.#followPage();
+  #onMedia = () => this.#followPage(true);
+  // a stylesheet of the page loaded (its colour scheme may be another)
+  #onLoad = (event) => {
+    if (event.target instanceof HTMLLinkElement) this.#followPage();
+  };
   #onHide = (event) => {
     if (event.persisted) this.#stop();
   };
@@ -109,10 +149,32 @@ class VoxstrataStudio extends HTMLElement {
   constructor() {
     super();
     const root = this.attachShadow({ mode: "open" });
-    root.innerHTML = `<style>${STYLE}</style><div class="size"></div><div class="frame" part="frame"><canvas class="studio" part="canvas"></canvas><div class="status" role="status"></div></div>`;
+    root.innerHTML = `<style>${STYLE}</style><div class="size"></div><div class="frame" part="frame"><canvas class="studio" part="canvas"></canvas><div class="status" role="status"></div><div class="hint" aria-hidden="true"></div></div>`;
     this.#frame = root.querySelector(".frame");
     this.#canvas = root.querySelector(".studio");
     this.#status = root.querySelector(".status");
+    this.#hint = root.querySelector(".hint");
+    // the wheel alone scrolls the page: Studio is not given it (its default, the page's scroll,
+    // is left to the browser)
+    this.#frame.addEventListener("wheel", (event) => this.#wheel(event), {
+      capture: true,
+      passive: true,
+    });
+    // a click in the element during its start: the focus it then takes is the reader's
+    this.addEventListener(
+      "pointerdown",
+      () => {
+        if (this.#run) this.#run.focused = true;
+      },
+      { capture: true },
+    );
+    // a token the page set before the element was defined: an own property of the element,
+    // over the class's; taken, and set through it
+    if (Object.hasOwn(this, "token")) {
+      const token = this.token;
+      delete this.token;
+      this.token = token;
+    }
   }
 
   /** The bearer token locked stores are read with; set, Studio starts anew with it. */
@@ -133,21 +195,22 @@ class VoxstrataStudio extends HTMLElement {
   }
 
   connectedCallback() {
-    this.#attributes.observe(this, { attributes: true });
-    for (const part of [document.documentElement, document.body]) {
-      if (part) this.#page.observe(part, { attributes: true });
-    }
+    this.#observe();
+    this.#watchPage();
     this.#media.addEventListener("change", this.#onMedia);
+    document.addEventListener("load", this.#onLoad, true);
     addEventListener("pagehide", this.#onHide);
     addEventListener("pageshow", this.#onShow);
     // moved within the page: it runs on
     if (!this.#run) this.#start();
+    else this.#followPage();
   }
 
   disconnectedCallback() {
     this.#attributes.disconnect();
     this.#page.disconnect();
     this.#media.removeEventListener("change", this.#onMedia);
+    document.removeEventListener("load", this.#onLoad, true);
     removeEventListener("pagehide", this.#onHide);
     removeEventListener("pageshow", this.#onShow);
     // taken out, not moved: its workers and its device go
@@ -156,20 +219,69 @@ class VoxstrataStudio extends HTMLElement {
     });
   }
 
+  // Follow a change of Studio's attributes (once their names are known).
+  #observe() {
+    if (NAMES && this.isConnected) this.#attributes.observe(this, { attributeFilter: NAMES });
+  }
+
+  // Studio's attributes now, their names and values.
+  #studios() {
+    const names = new Set(NAMES ?? []);
+    return JSON.stringify(
+      this.getAttributeNames()
+        .filter((name) => names.has(name))
+        .sort()
+        .map((name) => [name, this.getAttribute(name)]),
+    );
+  }
+
+  // Follow where the page sets its colour scheme over the element: the attributes of each
+  // element it is in (a class, a style, a data-theme), the page's stylesheets, the system's.
+  #watchPage() {
+    this.#page.disconnect();
+    for (let node = this.parentNode; node; ) {
+      if (node instanceof Element) this.#page.observe(node, { attributes: true });
+      node = node instanceof ShadowRoot ? node.host : node.parentNode;
+    }
+    if (document.head) {
+      this.#page.observe(document.head, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["media", "disabled", "href"],
+      });
+    }
+  }
+
   async #start() {
     const generation = ++this.#generation;
     // ready: its instance; started: Studio in it
-    const run = {};
+    const run = { focused: this.matches(":focus-within") };
     this.#run = run;
     this.#say("Opening Voxstrata Studio...");
     run.ready = this.#letting.then(instance);
+    // The focus eframe takes as Studio starts is given back to where it was in the page (or
+    // let go), unless the reader is in the element.
+    const giveBack = (event) => {
+      if (run.focused || run !== this.#run) return;
+      const back = event.relatedTarget;
+      if (back instanceof HTMLElement && back.isConnected && back !== this) {
+        back.focus({ preventScroll: true });
+      } else {
+        event.target.blur?.();
+      }
+    };
+    this.shadowRoot.addEventListener("focusin", giveBack);
     try {
       Object.assign(run, await run.ready);
       if (generation !== this.#generation) return;
+      NAMES ??= run.glue.studio_attributes();
+      this.#observe();
       this.#colour();
       const why = await webgpu();
       if (why) throw `WebGPU is not available (${why}). Voxstrata Studio needs ${BROWSERS}.`;
       if (generation !== this.#generation) return;
+      this.#shown = this.#studios();
       run.started = run.glue.start_element(
         this,
         this.#canvas,
@@ -185,16 +297,24 @@ class VoxstrataStudio extends HTMLElement {
       );
       run.handle = await run.started;
       if (generation !== this.#generation) return;
-      this.#followPage();
+      this.#followPage(true);
       // the attributes changed while it started
       if (run.again && !run.handle.show(this)) this.#restart();
     } catch (e) {
       if (generation !== this.#generation) return;
+      run.failed = true;
       // what it started of its workers goes
       run.glue?.let_go();
+      // the attributes changed while it started: their view, not the old one's failure
+      if (run.again) {
+        this.#restart();
+        return;
+      }
       const message = typeof e === "string" ? e : String(e?.message ?? e);
       this.#say(message);
       this.#tell(generation, "error", { message, kind: "error" });
+    } finally {
+      this.shadowRoot.removeEventListener("focusin", giveBack);
     }
   }
 
@@ -235,12 +355,19 @@ class VoxstrataStudio extends HTMLElement {
   }
 
   #attributesChanged() {
-    // the attributes are the view now, their notes said anew
-    this.#said.clear();
+    const shown = this.#studios();
+    if (shown === this.#shown) return;
+    this.#shown = shown;
+    // the attributes are the view now
     this.#view = null;
     this.#colour();
     const run = this.#run;
     if (!run) return;
+    // it could not start: anew, with these
+    if (run.failed) {
+      this.#restart();
+      return;
+    }
     if (!run.handle) {
       run.again = true;
       return;
@@ -248,8 +375,13 @@ class VoxstrataStudio extends HTMLElement {
     if (!run.handle.show(this)) this.#restart();
   }
 
-  // The page's colour scheme changed, or the system's.
-  #followPage() {
+  // The page's colour scheme where the element is changed (or may have: `always`, the system's).
+  #followPage(always = false) {
+    const glue = this.#run?.glue;
+    if (!glue) return;
+    const scheme = glue.scheme_of(this);
+    if (!always && scheme === this.#scheme) return;
+    this.#scheme = scheme;
     this.#colour();
     this.#run?.handle?.follow_page(this);
   }
@@ -263,18 +395,27 @@ class VoxstrataStudio extends HTMLElement {
     this.#frame.style.setProperty("--status-text", text);
   }
 
+  // The wheel over the element: Studio's with Ctrl or Cmd held (a pinch is one), or once the
+  // reader is in the element; else the page's, and the element says how to zoom.
+  #wheel(event) {
+    if (event.ctrlKey || event.metaKey || this.matches(":focus-within")) return;
+    event.stopPropagation();
+    this.#hint.textContent = WHEEL_HINT;
+    this.#hint.classList.add("shown");
+    clearTimeout(this.#hintTimer);
+    this.#hintTimer = setTimeout(() => this.#hint.classList.remove("shown"), HINT_MS);
+  }
+
   #say(text) {
     this.#status.textContent = text;
   }
 
-  // What Studio told of the start `generation`: an event, and each warning and error once in the
-  // console.
+  // What Studio told of the start `generation`: an event, and each warning and error in the
+  // console. (Studio tells a message once while it shows, and again where it happens again.)
   #tell(generation, kind, detail) {
     if (generation !== this.#generation) return;
     if (kind === "change") this.#view = detail.query;
     if (kind === "error") {
-      if (this.#said.has(detail.message)) return;
-      this.#said.add(detail.message);
       const log = detail.kind === "error" ? console.error : console.warn;
       log(`voxstrata-studio: ${detail.message}`);
     }

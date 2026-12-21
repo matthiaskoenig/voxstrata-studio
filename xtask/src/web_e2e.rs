@@ -270,6 +270,11 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     let base = format!("http://127.0.0.1:{port}/");
     let mut m = Measured::default();
     let mut failed = Vec::new();
+    check(
+        "the_elements_wasm_tests_pass_in_chrome",
+        wasm_tests(),
+        &mut failed,
+    );
     let result = if only_element {
         let _ = axi(&["stop"]);
         Ok(())
@@ -281,6 +286,9 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     if let Err(why) = result {
         println!("FAIL the run stopped: {why}");
         failed.push("run".to_owned());
+    }
+    if only_element {
+        return verdict(&failed);
     }
     println!();
     println!("adapter: {}", m.adapter);
@@ -350,6 +358,11 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
             m.geometry_ms[1]
         );
     }
+    verdict(&failed)
+}
+
+/// What the run says of its checks `failed`, and its exit.
+fn verdict(failed: &[String]) -> ExitCode {
     if failed.is_empty() {
         println!("web-e2e: all checks passed");
         ExitCode::SUCCESS
@@ -357,6 +370,95 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         println!("web-e2e: failed: {}", failed.join(", "));
         ExitCode::FAILURE
     }
+}
+
+/// the_elements_wasm_tests_pass_in_chrome: the element's wasm-bindgen tests
+/// (`crates/voxstrata-studio-web/tests/element.rs`) in headless Chrome, through chromedriver
+/// (`CHROMEDRIVER`, else one on the `PATH`, else the one of the Chrome installed, fetched once
+/// into the target directory) and wasm-bindgen-test-runner (`.cargo/config.toml`).
+fn wasm_tests() -> Result<(), String> {
+    let driver = chromedriver()?;
+    let out = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args([
+            "test",
+            "--target",
+            "wasm32-unknown-unknown",
+            "-p",
+            "voxstrata-studio-web",
+            "--test",
+            "element",
+        ])
+        .env("CHROMEDRIVER", &driver)
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result = text
+        .lines()
+        .find(|l| l.starts_with("test result:"))
+        .unwrap_or_default()
+        .to_owned();
+    if out.status.success() && result.starts_with("test result: ok") {
+        println!("     {result}");
+        Ok(())
+    } else {
+        let failed: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("FAILED") || l.contains("panicked") || l.starts_with("error"))
+            .take(12)
+            .collect();
+        Err(format!("{result} {failed:?}"))
+    }
+}
+
+/// The chromedriver of the Chrome installed: `CHROMEDRIVER`, else `chromedriver` on the `PATH`,
+/// else the one of `google-chrome --version`, fetched (by `@puppeteer/browsers`) once into the
+/// target directory.
+fn chromedriver() -> Result<String, String> {
+    if let Ok(driver) = std::env::var("CHROMEDRIVER")
+        && !driver.is_empty()
+    {
+        return Ok(driver);
+    }
+    if Command::new("chromedriver")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return Ok("chromedriver".to_owned());
+    }
+    let version = Command::new("google-chrome")
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("google-chrome --version: {e}"))?;
+    let version = String::from_utf8_lossy(&version.stdout)
+        .split_whitespace()
+        .last()
+        .unwrap_or_default()
+        .to_owned();
+    let into = crate::web::target_dir().join("chromedriver");
+    let fetched = Command::new("npx")
+        .args(["-y", "@puppeteer/browsers", "install"])
+        .arg(format!("chromedriver@{version}"))
+        .arg("--path")
+        .arg(&into)
+        .output()
+        .map_err(|e| format!("npx @puppeteer/browsers: {e}"))?;
+    // "chromedriver@<version> <path>"
+    String::from_utf8_lossy(&fetched.stdout)
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix(&format!("chromedriver@{version} ")))
+        .map(|path| path.trim().to_owned())
+        .ok_or_else(|| {
+            format!(
+                "no chromedriver {version}: {}",
+                String::from_utf8_lossy(&fetched.stderr)
+            )
+        })
 }
 
 fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> Result<(), String> {
@@ -661,12 +763,8 @@ const GEOMETRY: &str = concat!(
     "/../crates/voxstrata-io/tests/data"
 );
 
-/// a_geometry_store_opens_and_draws: the cube's geometry opened alone over HTTP
-/// (`?store=`), its trees drawn as tubes and its terminals as points in the render worker,
-/// orbited at 1440p (its frames measured); the slide's geometry alone, its first raster drawn
-/// as an image plane under its areas' outlines and its chains; nothing fails, the console has
-/// no error.
-fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
+/// The geometry stores of voxstrata-io's tests (the cube's, the slide's) served beside the app.
+fn link_geometries(out: &Path) -> Result<(), String> {
     for name in ["geometry-cube-quad.zarr", "geometry-slide-field.zarr"] {
         let link = out.join(name);
         let _ = std::fs::remove_file(&link);
@@ -674,6 +772,16 @@ fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&at, &link).map_err(|e| format!("{}: {e}", link.display()))?;
     }
+    Ok(())
+}
+
+/// a_geometry_store_opens_and_draws: the cube's geometry opened alone over HTTP
+/// (`?store=`), its trees drawn as tubes and its terminals as points in the render worker,
+/// orbited at 1440p (its frames measured); the slide's geometry alone, its first raster drawn
+/// as an image plane under its areas' outlines and its chains; nothing fails, the console has
+/// no error.
+fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
+    link_geometries(out)?;
     let drawn = |s: &Value, kind: &str| s["geometry_drawn"][0][kind].as_u64().unwrap_or(0);
     open(&format!("{base}?store={base}geometry-cube-quad.zarr"))?;
     let s = wait_for(
@@ -1077,15 +1185,10 @@ fn a_token_store_back_and_forth(base: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A server's list under the host's `/locked/served/` (a static stand-in of `voxstrata serve`'s
-/// API as serve-1 has it: its info, a `store` event of the cube's geometry, its files under
-/// `g/<generation>/stores/cube`, a 401 naming the bearer scheme) asks for its token; the token
-/// typed at its prompt opens the list, and the store from it. The page's address names the
-/// store and the server, never the token, which the tab keeps (`history.state`): a reload
-/// opens the store again, without asking, and Back goes to the server's list. A link of the
-/// store alone, refused for want of the token, shows its server's list (under its sub-path),
-/// which asks for it, then the store.
-fn a_token_typed_for_a_server(base: &str, out: &Path) -> Result<(), String> {
+/// A stand-in of `voxstrata serve` under the host's `/locked/` (its token the host's), as
+/// serve-1 answers: its info, a `store` event of one geometry store (the cube's, under
+/// `g/<generation>/stores/cube`); its address.
+fn served(base: &str, out: &Path) -> Result<String, String> {
     let served = out.join("served");
     std::fs::create_dir_all(served.join("api")).map_err(|e| e.to_string())?;
     let write = |name: &str, text: &str| {
@@ -1110,7 +1213,19 @@ fn a_token_typed_for_a_server(base: &str, out: &Path) -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::fs::symlink(Path::new(GEOMETRY).join("geometry-cube-quad.zarr"), &cube)
         .map_err(|e| format!("{}: {e}", cube.display()))?;
-    let server = format!("{base}locked/served/");
+    Ok(format!("{base}locked/served/"))
+}
+
+/// A server's list under the host's `/locked/served/` (a static stand-in of `voxstrata serve`'s
+/// API as serve-1 has it: its info, a `store` event of the cube's geometry, its files under
+/// `g/<generation>/stores/cube`, a 401 naming the bearer scheme) asks for its token; the token
+/// typed at its prompt opens the list, and the store from it. The page's address names the
+/// store and the server, never the token, which the tab keeps (`history.state`): a reload
+/// opens the store again, without asking, and Back goes to the server's list. A link of the
+/// store alone, refused for want of the token, shows its server's list (under its sub-path),
+/// which asks for it, then the store.
+fn a_token_typed_for_a_server(base: &str, out: &Path) -> Result<(), String> {
+    let server = served(base, out)?;
     let store = format!("{server}g/{GENERATION}/stores/cube");
     let drawn = |s: &Value| {
         s["geometry"].is_string()

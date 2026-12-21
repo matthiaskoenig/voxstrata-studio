@@ -1,18 +1,21 @@
 //! The `<voxstrata-studio>` element (registered by `element.js`): Studio in a page that is not
 //! its own, a docs page. Its attributes are a link's names and values, read by the link's
-//! parser ([`PageLink::of_element`], `docs/url.md`); it draws in an open shadow root, its canvas
-//! sized by the element's own width (its height the page's CSS, else an aspect of 16 by 10);
-//! it shows the page's colour scheme where it names no theme ([`page_scheme`]); it tells the
-//! page what it shows through its events ([`detail_of`]): `change` (the view: `query`,
-//! `document`), `open` (a store: `store`, `name`, `format`) and `error` (a warning or an
-//! error: `message`, `kind`).
+//! parser ([`PageLink::of_element`], `docs/url.md`); the element follows a change of those
+//! alone ([`studio_attributes`]), the page's own (`class`, `style`, `hidden`, ...) leaving the
+//! view as it is. It draws in an open shadow root, its canvas sized by the element's own width
+//! (its height the page's CSS, else 16 by 10 of its width and at least 480 px, what Studio's
+//! bars and a panel take); it shows the page's colour scheme where it names no theme
+//! ([`page_scheme`]); it tells the page what it shows through its events ([`detail_of`]):
+//! `change` (the view: `query`, `document`), `open` (a store: `store`, `name`, `format`) and
+//! `error` (a warning or an error: `message`, `kind`).
 //!
-//! **The page's address is the page's.** An element never reads or writes it, nor its history
-//! (`history.replaceState`, `history.state`): the full page ([`crate::start`]) owns them, and
-//! an element tells its view in its `change` events instead. Nothing here reaches
-//! `window.location` or `window.history`; `cargo xtask check-deps` holds this module to that.
-//! A token for a locked store is given by the element's `token` property, which is never an
-//! attribute, never in an event and never in the console.
+//! **The page's address is the page's.** Studio's code here never reads or writes it, nor its
+//! history: the full page (`page.rs`, [`crate::start`]) owns them, and an element tells its
+//! view in its `change` events instead. `cargo xtask check-deps` holds every module of this
+//! crate but the full page's, and `element.js`, to that. (eframe, which runs the window, reads
+//! `location` for its own `web_info` and listens to `hashchange` and `popstate`; it never
+//! writes them.) A token for a locked store is given by the element's `token` property, which
+//! is never an attribute, never in an event and never in the console.
 //!
 //! Each element runs in a wasm instance of its own on the page's thread, with its own workers
 //! ([`let_go`]), so that one which fails leaves the others drawing.
@@ -73,6 +76,16 @@ fn is_html_attribute(name: &str) -> bool {
         || name.starts_with("data-")
         || name.starts_with("aria-")
         || name.starts_with("on")
+}
+
+/// The names of the element's attributes that are Studio's (the link's, the page's options and
+/// `token`), which the element follows as they change: the one list of the link's parser.
+#[wasm_bindgen]
+pub fn studio_attributes() -> Vec<String> {
+    voxstrata_studio::element_attributes()
+        .into_iter()
+        .filter(|name| !is_html_attribute(name))
+        .collect()
 }
 
 /// The attributes of the element `host` that are Studio's, in their order: its names and

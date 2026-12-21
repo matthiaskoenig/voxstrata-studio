@@ -12,7 +12,9 @@
 
 use js_sys::{JSON, Reflect};
 use voxstrata_studio::{PageLink, Told};
-use voxstrata_studio_web::element::{attributes_of, colours_of, detail_of, page_scheme};
+use voxstrata_studio_web::element::{
+    attributes_of, colours_of, detail_of, page_scheme, studio_attributes,
+};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
@@ -31,6 +33,36 @@ fn host_in(parent: &web_sys::Element) -> web_sys::HtmlElement {
 
 fn get(object: &JsValue, name: &str) -> JsValue {
     Reflect::get(object, &name.into()).unwrap()
+}
+
+/// The attributes the element follows (`element.js` observes these alone): the link's names,
+/// the page's options and `token`; never the page's own, which leave the view as it is.
+#[wasm_bindgen_test]
+fn the_attributes_followed_are_the_links_names_never_the_pages_own() {
+    let followed = studio_attributes();
+    for name in [
+        "store", "p1.var", "p16.map", "time", "theme", "render", "token",
+    ] {
+        assert!(followed.iter().any(|n| n == name), "{name}");
+    }
+    for name in [
+        "class",
+        "style",
+        "hidden",
+        "id",
+        "data-chapter",
+        "aria-label",
+        "tabindex",
+    ] {
+        assert!(!followed.iter().any(|n| n == name), "{name}");
+    }
+    // each of them read as Studio's where the element holds it
+    let host = host_in(&document().body().unwrap());
+    for name in &followed {
+        host.set_attribute(name, "1").unwrap();
+    }
+    assert_eq!(attributes_of(&host).len(), followed.len());
+    host.remove();
 }
 
 #[wasm_bindgen_test]

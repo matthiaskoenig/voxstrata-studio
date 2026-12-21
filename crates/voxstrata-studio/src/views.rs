@@ -234,9 +234,10 @@ impl ViewState {
             self.spin = Vec2::ZERO;
         }
         if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                self.distance = (self.distance * (-scroll * 0.002).exp()).max(1e-3);
+            // the wheel, and a pinch (or the wheel with Ctrl or Cmd held, which egui reads as one)
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if scroll != 0.0 || pinch != 1.0 {
+                self.distance = (self.distance * (-scroll * 0.002).exp() / pinch).max(1e-3);
                 moved = true;
             }
         }
