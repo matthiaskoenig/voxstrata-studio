@@ -113,6 +113,14 @@ impl StudioApp {
             "store": s.dataset.name,
             "geometry": s.geometry.as_ref().map(|g| g.shown.name.clone()),
             "geometry_drawn": geometry_drawn,
+            // the slide under the store: its name, what it is, and its tiles on the device
+            "slide": s.slide.as_ref().map(|slide| serde_json::json!({
+                "name": slide.slide.name,
+                "note": slide.note,
+                "visible": slide.visible,
+                "tiles": s.stage.tiles_resident(),
+                "tiles_failed": s.stage.tiles_failed().len(),
+            })),
             "settled": self.settled(),
             "worker": s.stage.is_remote(),
             "adapter": s.adapter,

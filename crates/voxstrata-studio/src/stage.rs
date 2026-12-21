@@ -18,14 +18,15 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::{BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
     FemGeometry, FemId, Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, Point, PointsId,
-    RenderScene, Renderer, TriMesh, Tube, ViewId, VolumeId,
+    RenderScene, Renderer, SlideId, TileKey, TriMesh, Tube, ViewId, VolumeId,
 };
 
 use crate::bridge::{
-    FemData, FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, ViewFrame, Wish,
-    WorkerFrame,
+    FemData, FrameTime, FromWorker, SlideSpec, SourceDesc, SourceSpec, Status, ToWorker, ViewFrame,
+    Wish, WorkerFrame,
 };
 use crate::loader::Loader;
+use crate::tiles::TileLoader;
 
 /// Where a panel's canvas goes under the window, as egui placed it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +89,9 @@ pub struct Drawn {
 struct Local {
     renderer: Renderer,
     loader: Loader,
+    /// The slides' tile reader, and the tiles the panels of this frame wish for.
+    tiles: TileLoader,
+    tile_wishes: Vec<(SlideId, TileKey)>,
     /// The FEM surfaces refused, with why.
     refused: Vec<(FemId, String)>,
     /// The volumes refused, with why.
@@ -144,6 +148,8 @@ impl Stage {
             kind: Kind::Local(Box::new(Local {
                 renderer: Renderer::new(gpu),
                 loader: Loader::new(workers),
+                tiles: TileLoader::new(),
+                tile_wishes: Vec::new(),
                 refused: Vec::new(),
                 volumes_refused: Vec::new(),
             })),
@@ -455,6 +461,82 @@ impl Stage {
         }
     }
 
+    /// Slide `id` of `slide`'s pyramid, its tiles read from `slide` here or (in a worker) where
+    /// `spec` says, replacing the slide of that id. Fails where a worker draws and nothing says
+    /// where the slide is.
+    pub fn add_slide(
+        &mut self,
+        id: SlideId,
+        slide: Arc<voxstrata_io::slide::Slide>,
+        spec: Option<SlideSpec>,
+    ) -> Result<(), String> {
+        let pyramid = slide.pyramid();
+        match &mut self.kind {
+            Kind::Local(l) => {
+                l.renderer.add_slide(id, pyramid);
+                l.tiles.add_slide(id, Some(slide), spec);
+                Ok(())
+            }
+            Kind::Remote(r) => {
+                let spec = spec.ok_or("the render worker cannot read this slide")?;
+                r.link.send(&ToWorker::Slide { id, pyramid, spec });
+                Ok(())
+            }
+        }
+    }
+
+    /// Forget slide `id` and its tiles.
+    pub fn remove_slide(&mut self, id: SlideId) {
+        match &mut self.kind {
+            Kind::Local(l) => {
+                l.renderer.remove_slide(id);
+                l.tiles.remove_slide(id);
+            }
+            Kind::Remote(r) => r.link.send(&ToWorker::RemoveSlide { id }),
+        }
+    }
+
+    /// Ask again for the slides' tiles that failed for good.
+    pub fn retry_tiles(&mut self) {
+        match &mut self.kind {
+            Kind::Local(l) => l.tiles.retry_failed(),
+            Kind::Remote(r) => r.link.send(&ToWorker::RetrySlides),
+        }
+    }
+
+    /// The slides' tiles wished for and not arrived.
+    pub fn tiles_pending(&self) -> usize {
+        match &self.kind {
+            Kind::Local(l) => l.tiles.pending(),
+            Kind::Remote(r) => r.status.tiles_pending as usize,
+        }
+    }
+
+    /// The slides' tiles that failed for good, with why.
+    pub fn tiles_failed(&self) -> Vec<(SlideId, TileKey, voxstrata_data::DataError)> {
+        match &self.kind {
+            Kind::Local(l) => l.tiles.failed(),
+            Kind::Remote(r) => r.status.tiles_failed.clone(),
+        }
+    }
+
+    /// How many tiles of the slides are on the device which draws them (the window's, or the
+    /// worker's).
+    pub fn tiles_resident(&self) -> usize {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.slide_tile_count(),
+            Kind::Remote(r) => r.status.tiles_resident as usize,
+        }
+    }
+
+    /// The tiles of slide `id` on the window's device (none where a worker draws).
+    pub fn slide_tiles(&self, id: SlideId) -> Vec<TileKey> {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.slide_tiles(id),
+            Kind::Remote(_) => Vec::new(),
+        }
+    }
+
     /// The bricks wished for and not arrived.
     pub fn pending(&self) -> usize {
         match &self.kind {
@@ -490,7 +572,10 @@ impl Stage {
     /// How long until a retry or a timeout is due.
     pub fn next_due(&self) -> Option<Duration> {
         match &self.kind {
-            Kind::Local(l) => l.loader.next_due(),
+            Kind::Local(l) => match (l.loader.next_due(), l.tiles.next_due()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
             Kind::Remote(r) => r
                 .status
                 .next_due_ms
@@ -502,7 +587,12 @@ impl Stage {
     /// last frame sent).
     pub fn settled(&self) -> bool {
         match &self.kind {
-            Kind::Local(l) => l.loader.pending() == 0 && l.renderer.settled(),
+            Kind::Local(l) => {
+                l.loader.pending() == 0
+                    && l.tiles.pending() == 0
+                    && l.tile_wishes.is_empty()
+                    && l.renderer.settled()
+            }
             Kind::Remote(r) => {
                 r.failed.is_some()
                     || (r.status.settled
@@ -552,6 +642,13 @@ impl Stage {
                     // a failure counts towards the brick's retries in the loader's scheduler
                     if let Ok(brick) = result {
                         l.renderer.upload_brick(&self.gpu, volume, key, &brick);
+                        uploads += 1;
+                    }
+                }
+                for (slide, key, result) in l.tiles.poll() {
+                    if let Ok(tile) = result
+                        && l.renderer.upload_slide_tile(&self.gpu, slide, key, &tile)
+                    {
                         uploads += 1;
                     }
                 }
@@ -618,6 +715,11 @@ impl Stage {
                 } else {
                     Vec::new()
                 };
+                for wish in l.renderer.slide_requests(&scene, view, size) {
+                    if !l.tile_wishes.contains(&wish) {
+                        l.tile_wishes.push(wish);
+                    }
+                }
                 let rendered = l.renderer.render_view(&self.gpu, &scene, view, size);
                 Drawn {
                     texture: Some(rendered.display),
@@ -686,8 +788,13 @@ impl Stage {
         }
     }
 
-    /// End the frame: send the worker what to draw, if it changed.
+    /// End the frame: ask for the tiles the panels wish for, or send the worker what to draw,
+    /// if it changed.
     pub fn end_frame(&mut self) {
+        if let Kind::Local(l) = &mut self.kind {
+            let wishes = std::mem::take(&mut l.tile_wishes);
+            l.tiles.request(&wishes);
+        }
         if let Kind::Remote(r) = &mut self.kind {
             let frame = WorkerFrame {
                 seq: r.seq,

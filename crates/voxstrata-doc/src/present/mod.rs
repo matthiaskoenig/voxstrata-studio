@@ -490,6 +490,19 @@ pub struct Presenter {
 /// The layer ids of a panel: its first is `panel * LAYERS + 1`.
 const LAYERS: LayerId = 128;
 
+/// The offset of a panel's slide layer from its first (the window adds it under the data).
+const SLIDE: LayerId = 63;
+
+/// The id of the slide layer of panel `panel` (the window's slide under the data).
+pub fn slide_layer(panel: usize) -> LayerId {
+    panel as LayerId * LAYERS + 1 + SLIDE
+}
+
+/// Whether layer `id` is a panel's slide layer.
+pub fn is_slide_layer(id: LayerId) -> bool {
+    id > 0 && (id - 1) % LAYERS == SLIDE
+}
+
 /// Whether layer `id` is one of a panel's perfusion: its pressure lines, its flow lines or its
 /// arrows (drawn over the data, shown with it hidden).
 pub fn is_flow_layer(id: LayerId) -> bool {

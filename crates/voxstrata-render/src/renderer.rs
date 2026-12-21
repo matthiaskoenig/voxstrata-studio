@@ -15,6 +15,7 @@ use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
 use crate::points::{Part, Points};
 use crate::slice::{Slices, plane_bricks};
+use crate::slide::{Plan, Rgba8Tile, SlideId, SlidePyramid, Slides, TileKey};
 use crate::tubes::Tubes;
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{Brick, BrickKey, VolumeGrid, VolumeLimits, VolumeRefused, select_bricks};
@@ -46,6 +47,20 @@ pub struct RenderedView {
     pub levels: Vec<(LayerId, u8)>,
     /// Whether a part of a slice shown has no brick in the atlas at any level (drawn empty).
     pub missing: bool,
+    /// Per slide layer of the view: the level it shows and whether every tile of it in view is
+    /// there (else coarser or finer tiles stand in, or nothing is drawn yet).
+    pub slides: Vec<(LayerId, SlideShown)>,
+}
+
+/// What a view shows of a slide layer ([`RenderedView::slides`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlideShown {
+    /// The level drawn (0 the finest).
+    pub level: u8,
+    /// Its tiles in view.
+    pub tiles: u32,
+    /// Of them those there, drawn at the level.
+    pub resident: u32,
 }
 
 #[repr(C)]
@@ -75,6 +90,7 @@ struct ViewTarget {
     /// The levels and gaps of the slices last drawn ([`RenderedView`]).
     levels: Vec<(LayerId, u8)>,
     missing: bool,
+    slides: Vec<(LayerId, SlideShown)>,
     /// The lower-resolution target volumes are marched into when the view's volume scale is
     /// below 1.
     volume: Option<Box<ViewTarget>>,
@@ -98,6 +114,7 @@ pub struct Renderer {
     tubes: Tubes,
     points: Points,
     glyphs: Glyphs,
+    slides: Slides,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
     volumes: Volumes,
@@ -133,9 +150,11 @@ impl Renderer {
     }
 
     /// Come back on `gpu` after the device was lost: every GPU resource made again (the
-    /// pipelines, the atlas, the views' targets), the volumes registered again with their grids.
-    /// The meshes, tubes and FEM surfaces are gone (their owner adds them again). Returns the
-    /// bricks the atlas held, to be uploaded again; the next frames draw them as they arrive.
+    /// pipelines, the atlas, the views' targets), the volumes registered again with their grids
+    /// and the slides with their pyramids. The meshes, tubes and FEM surfaces are gone (their
+    /// owner adds them again), and the slides' tiles (asked for again by
+    /// [`Renderer::slide_requests`]). Returns the bricks the atlas held, to be uploaded again;
+    /// the next frames draw them as they arrive.
     pub fn recover(&mut self, gpu: &Gpu) -> Vec<(VolumeId, BrickKey)> {
         let held = self.volumes.resident_all();
         let grids = self.volumes.grids();
@@ -143,6 +162,9 @@ impl Renderer {
         for (id, grid) in grids {
             // each was held before: the new device's limits are the adapter's again
             let _ = fresh.add_volume(gpu, id, grid);
+        }
+        for (id, pyramid) in self.slides.pyramids() {
+            fresh.slides.add(*id, pyramid.clone());
         }
         // the generations go on, so a view drawn before is drawn again
         fresh.generation = self.generation + 1;
@@ -483,6 +505,129 @@ impl Renderer {
         out
     }
 
+    /// Register slide `id` by its pyramid (replacing one of the id, its tiles dropped where the
+    /// pyramid differs). Its tiles come by [`Renderer::upload_slide_tile`].
+    pub fn add_slide(&mut self, id: SlideId, pyramid: SlidePyramid) {
+        self.slides.add(id, pyramid);
+        self.generation += 1;
+    }
+
+    /// Forget slide `id` and its tiles.
+    pub fn remove_slide(&mut self, id: SlideId) {
+        if self.slides.remove(id) {
+            self.generation += 1;
+        }
+    }
+
+    /// Put `tile` of slide `id` on the GPU as `key`, filtered seamlessly with its neighbours
+    /// there; the least recently used tiles out down to the budget, never one drawn in the
+    /// frame. False where the slide, the tile or its size is not that of the pyramid.
+    pub fn upload_slide_tile(
+        &mut self,
+        gpu: &Gpu,
+        id: SlideId,
+        key: TileKey,
+        tile: &Rgba8Tile,
+    ) -> bool {
+        let uploaded = self.slides.upload(gpu, id, key, tile, self.frame);
+        if uploaded {
+            self.generation += 1;
+        }
+        uploaded
+    }
+
+    /// The tiles of slide `id` on the GPU.
+    pub fn slide_tiles(&self, id: SlideId) -> Vec<TileKey> {
+        self.slides.resident(id)
+    }
+
+    /// The number of the slides' tiles on the GPU.
+    pub fn slide_tile_count(&self) -> usize {
+        self.slides.tile_count()
+    }
+
+    /// The bytes of the slides' tiles on the GPU.
+    pub fn slide_bytes(&self) -> u64 {
+        self.slides.bytes()
+    }
+
+    /// The tiles the visible slide layers of `view` of `scene` at `size` pixels show and are
+    /// not on the GPU: of the level the view shows, nearest the view's centre first.
+    pub fn slide_requests(
+        &self,
+        scene: &RenderScene,
+        view: ViewId,
+        size: (u32, u32),
+    ) -> Vec<(SlideId, TileKey)> {
+        let Some(v) = scene.views.iter().find(|v| v.id == view) else {
+            return Vec::new();
+        };
+        let size = (size.0.max(1), size.1.max(1));
+        let mut out = Vec::new();
+        for id in &v.layers {
+            let Some(layer) = scene.layers.iter().find(|l| l.id == *id && l.visible) else {
+                continue;
+            };
+            let LayerKind::Slide(slide) = &layer.kind else {
+                continue;
+            };
+            let Some(plan) = self.slides.plan(slide, view, &v.camera, size) else {
+                continue;
+            };
+            // first the coarsest level's tiles under them (few, often one): they stand in for
+            // the rest at once until those come, so that a part of the view is never empty
+            let mut wanted = Vec::new();
+            if let Some(pyramid) = self.slides.pyramids().get(&slide.slide)
+                && let Some(top) = pyramid.levels.len().checked_sub(1)
+                && usize::from(plan.level) < top
+            {
+                let (level, coarsest) = (
+                    &pyramid.levels[usize::from(plan.level)],
+                    &pyramid.levels[top],
+                );
+                for key in &plan.visible {
+                    let (rows, cols) = coarsest.tiles_in(level.tile_box(key.tile));
+                    for row in rows[0]..rows[1] {
+                        for col in cols[0]..cols[1] {
+                            let coarse = TileKey {
+                                level: top as u8,
+                                tile: [row, col],
+                            };
+                            if !wanted.contains(&coarse) {
+                                wanted.push(coarse);
+                            }
+                        }
+                    }
+                }
+            }
+            wanted.extend(plan.visible);
+            for key in wanted {
+                if !self.slides.is_resident(slide.slide, key) && !out.contains(&(slide.slide, key))
+                {
+                    out.push((slide.slide, key));
+                }
+            }
+        }
+        out
+    }
+
+    /// What view `view` of `scene` at `size` pixels draws of slide layer `layer`; none where it
+    /// shows no part of a slide.
+    pub fn slide_plan(
+        &self,
+        scene: &RenderScene,
+        view: ViewId,
+        layer: LayerId,
+        size: (u32, u32),
+    ) -> Option<Plan> {
+        let v = scene.views.iter().find(|v| v.id == view)?;
+        let LayerKind::Slide(slide) = &scene.layers.iter().find(|l| l.id == layer)?.kind else {
+            return None;
+        };
+        self.slides
+            .plan(slide, view, &v.camera, (size.0.max(1), size.1.max(1)))
+    }
+
     /// A renderer for a GPU with explicit budgets.
     pub fn with_budgets(gpu: &Gpu, budgets: Budgets) -> Renderer {
         let device = &gpu.device;
@@ -551,6 +696,7 @@ impl Renderer {
             tubes: Tubes::new(gpu),
             points: Points::new(gpu),
             glyphs: Glyphs::new(gpu),
+            slides: Slides::new(gpu, budgets.gpu_slide_bytes),
             passes: Passes {
                 slices: Slices::new(gpu, &volumes),
                 cutaways: Cutaways::new(gpu, &volumes),
@@ -620,6 +766,7 @@ impl Renderer {
                     | LayerKind::Points(_)
                     | LayerKind::Glyphs(_)
                     | LayerKind::Lines(_)
+                    | LayerKind::Slide(_)
             )
         }) {
             self.generation
@@ -650,6 +797,7 @@ impl Renderer {
                 redrawn: false,
                 levels: target.levels.clone(),
                 missing: target.missing,
+                slides: target.slides.clone(),
             };
         }
         if self.submitted - self.finished.load(Ordering::Acquire) >= limit {
@@ -664,6 +812,7 @@ impl Renderer {
                 redrawn: false,
                 levels: target.levels.clone(),
                 missing: target.missing,
+                slides: target.slides.clone(),
             };
         }
         self.held.remove(&view);
@@ -702,15 +851,23 @@ impl Renderer {
                 | LayerKind::Tubes(_)
                 | LayerKind::Points(_)
                 | LayerKind::Glyphs(_)
-                | LayerKind::Lines(_) => {}
+                | LayerKind::Lines(_)
+                | LayerKind::Slide(_) => {}
             }
+        }
+        if !drawn
+            .layers
+            .iter()
+            .any(|l| l.visible && matches!(l.kind, LayerKind::Slide(_)))
+        {
+            self.slides.forget_view(view);
         }
         if generation != 0 {
             self.drawn_generation = generation;
         }
         self.volumes.generation = self.generation;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        draw(
+        let plans = draw(
             &self.passes,
             &self.meshes,
             &self.fems,
@@ -718,12 +875,31 @@ impl Renderer {
             &self.points,
             &self.glyphs,
             &mut self.volumes,
+            Some((&mut self.slides, view, self.frame)),
             gpu,
             &mut encoder,
             target,
             &drawn,
             None,
         );
+        let slides: Vec<(LayerId, SlideShown)> = plans
+            .into_iter()
+            .map(|(id, plan)| {
+                let resident = plan
+                    .quads
+                    .iter()
+                    .filter(|q| q.key.level == plan.level)
+                    .count();
+                (
+                    id,
+                    SlideShown {
+                        level: plan.level,
+                        tiles: plan.visible.len() as u32,
+                        resident: resident.min(plan.visible.len()) as u32,
+                    },
+                )
+            })
+            .collect();
         self.volumes.end_frame(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
         self.submitted += 1;
@@ -737,12 +913,14 @@ impl Renderer {
         target.drawn = Some(drawn);
         target.levels = levels.clone();
         target.missing = missing;
+        target.slides = slides.clone();
         RenderedView {
             texture,
             display,
             redrawn: true,
             levels,
             missing,
+            slides,
         }
     }
 
@@ -914,6 +1092,7 @@ impl Renderer {
                     &self.points,
                     &self.glyphs,
                     &mut self.volumes,
+                    None,
                     gpu,
                     &mut encoder,
                     &mut pick_target,
@@ -1028,12 +1207,15 @@ impl ViewTarget {
             drawn: None,
             levels: Vec::new(),
             missing: false,
+            slides: Vec::new(),
             volume: None,
         }
     }
 }
 
-/// Draw `drawn` into `target`; for a pick only at pixel `pick`, keeping the depth.
+/// Draw `drawn` into `target`; for a pick only at pixel `pick`, keeping the depth. The slides
+/// are drawn where `slides` (with the view and the frame) is given: the plans drawn, per
+/// slide layer.
 #[allow(clippy::too_many_arguments)]
 fn draw(
     passes: &Passes,
@@ -1043,12 +1225,13 @@ fn draw(
     points: &Points,
     glyphs: &Glyphs,
     volumes: &mut Volumes,
+    slides: Option<(&mut Slides, ViewId, u64)>,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
     target: &mut ViewTarget,
     drawn: &Drawn,
     pick: Option<[u32; 2]>,
-) {
+) -> Vec<(LayerId, Plan)> {
     let aspect = drawn.size.0 as f32 / drawn.size.1.max(1) as f32;
     let view_proj = drawn.view.camera.view_proj(aspect);
     let uniforms = gpu
@@ -1159,11 +1342,23 @@ fn draw(
     if let Some([x, y]) = pick {
         pass.set_scissor_rect(x, y, 1, 1);
     }
-    // the opaque faces, meshes and FEM surfaces first, with depth; the flat slices; the
-    // volumes, writing the depth of their first opacity; the lines, under the depth test; what
-    // is see-through last, over all of it: a boundary's far side, then its near side, then
-    // see-through meshes and FEM surfaces
+    // the slides first, under all (a 2D view) or as a plane behind what lies on it; the opaque
+    // faces, meshes and FEM surfaces, with depth; the flat slices; the volumes, writing the
+    // depth of their first opacity; the lines, under the depth test; what is see-through last,
+    // over all of it: a boundary's far side, then its near side, then see-through meshes and
+    // FEM surfaces
     let camera = &drawn.view.camera;
+    let mut plans = Vec::new();
+    if let Some((slides, view, frame)) = slides {
+        for layer in drawn.layers.iter().filter(|l| l.visible) {
+            if let LayerKind::Slide(slide) = &layer.kind
+                && let Some(plan) =
+                    slides.draw(gpu, &mut pass, slide, view, frame, camera, drawn.size)
+            {
+                plans.push((layer.id, plan));
+            }
+        }
+    }
     for layer in drawn.layers.iter().filter(|l| l.visible) {
         match &layer.kind {
             LayerKind::Cutaway(cut) if !Cutaways::see_through(cut) => {
@@ -1267,6 +1462,7 @@ fn draw(
             _ => {}
         }
     }
+    plans
 }
 
 /// The twelve edges of a box layer as a line list.
@@ -1280,7 +1476,8 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
         | LayerKind::Tubes(_)
         | LayerKind::Points(_)
         | LayerKind::Glyphs(_)
-        | LayerKind::Lines(_) => Vec::new(),
+        | LayerKind::Lines(_)
+        | LayerKind::Slide(_) => Vec::new(),
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [

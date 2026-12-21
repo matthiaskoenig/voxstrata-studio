@@ -148,19 +148,98 @@ pub fn web(args: &[String]) -> ExitCode {
     }
 }
 
-/// Answer one GET with a file of `root` (no listing, nothing outside it).
-fn answer(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
+/// What a request asks: its method, its path (without query), and the headers the server
+/// heeds.
+struct Request {
+    method: String,
+    path: String,
+    range: Option<String>,
+    gzip: bool,
+}
+
+/// Read the request line and the headers of `reader`.
+fn request(reader: &mut impl BufRead) -> std::io::Result<Request> {
     let mut line = String::new();
-    let mut reader = BufReader::new(stream.try_clone()?);
     reader.read_line(&mut line)?;
+    let mut words = line.split_whitespace();
+    let method = words.next().unwrap_or("GET").to_owned();
+    let path = words.next().unwrap_or("/");
+    let path = path.split(['?', '#']).next().unwrap_or("/").to_owned();
+    let (mut range, mut gzip) = (None, false);
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header == "\r\n" {
             break;
         }
+        let Some((name, value)) = header.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "range" => range = Some(value.to_owned()),
+            "accept-encoding" => gzip = value.split(',').any(|e| e.trim().starts_with("gzip")),
+            _ => {}
+        }
     }
-    let path = line.split_whitespace().nth(1).unwrap_or("/");
-    let path = path.split(['?', '#']).next().unwrap_or("/");
+    Ok(Request {
+        method,
+        path,
+        range,
+        gzip,
+    })
+}
+
+/// The bytes `[start, end)` of `len` a `Range` header asks (`bytes=a-b`, `bytes=a-`,
+/// `bytes=-n`); none: it asks none of them.
+fn byte_range(header: &str, len: usize) -> Option<(usize, usize)> {
+    let spec = header.strip_prefix("bytes=")?.split(',').next()?.trim();
+    let (a, b) = spec.split_once('-')?;
+    let (start, end) = if a.is_empty() {
+        let n: usize = b.parse().ok()?;
+        (len.saturating_sub(n), len)
+    } else {
+        let start: usize = a.parse().ok()?;
+        let end = if b.is_empty() {
+            len
+        } else {
+            (b.parse::<usize>().ok()? + 1).min(len)
+        };
+        (start, end)
+    };
+    (start < end).then_some((start, end))
+}
+
+/// `bytes` in a gzip member (deflated, with its CRC-32 and length).
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut crc = !0u32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+    out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(bytes, 6));
+    out.extend_from_slice(&(!crc).to_le_bytes());
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out
+}
+
+/// Answer one GET (or HEAD) with a file of `root` (no listing, nothing outside it). Under
+/// `/gzip/` the file is served as a host which compresses does (nginx's `gzip on`): whole
+/// files gzipped where the client takes gzip, their `Content-Length` (a HEAD's too) the
+/// compressed one; a range of one sent as it is on the disk (206).
+fn answer(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let asked = request(&mut reader)?;
+    let (compressing, path) = match asked.path.strip_prefix("/gzip/") {
+        Some(rest) => (true, format!("/{rest}")),
+        None => (false, asked.path.clone()),
+    };
     let name = if path == "/" {
         "index.html"
     } else {
@@ -168,22 +247,50 @@ fn answer(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
     };
     let file = root.join(name);
     let inside = !name.split('/').any(|c| c == ".." || c.is_empty());
+    let mut headers = String::new();
     let (status, body, kind) = match (inside, std::fs::read(&file)) {
         (true, Ok(body)) => {
             let kind = match file.extension().and_then(|e| e.to_str()) {
                 Some("html") => "text/html; charset=utf-8",
                 Some("js") => "text/javascript",
                 Some("wasm") => "application/wasm",
+                Some("json") if compressing => "application/json",
                 _ => "application/octet-stream",
             };
-            ("200 OK", body, kind)
+            let len = body.len();
+            match (compressing, asked.range.as_deref()) {
+                (true, Some(range)) => match byte_range(range, len) {
+                    Some((start, end)) => {
+                        headers.push_str(&format!(
+                            "Content-Range: bytes {start}-{}/{len}\r\n",
+                            end - 1
+                        ));
+                        ("206 Partial Content", body[start..end].to_vec(), kind)
+                    }
+                    None => {
+                        headers.push_str(&format!("Content-Range: bytes */{len}\r\n"));
+                        ("416 Range Not Satisfiable", Vec::new(), kind)
+                    }
+                },
+                (true, None) if asked.gzip => {
+                    headers.push_str("Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
+                    ("200 OK", gzip(&body), kind)
+                }
+                _ => ("200 OK", body, kind),
+            }
         }
         _ => ("404 Not Found", b"not found".to_vec(), "text/plain"),
     };
+    if compressing {
+        headers.push_str("Accept-Ranges: bytes\r\n");
+    }
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{headers}Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
+    if asked.method == "HEAD" {
+        return Ok(());
+    }
     stream.write_all(&body)
 }

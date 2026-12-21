@@ -31,10 +31,13 @@ pub mod refresh;
 pub mod server_view;
 pub mod settings_popover;
 pub mod slice_bar;
+pub mod slide;
+pub mod slide_bar;
 pub mod stage;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod test_adapter;
 pub mod ticker;
+pub mod tiles;
 pub mod token;
 pub mod totals;
 pub mod vessels;
@@ -54,6 +57,7 @@ pub use dataset::{Dataset, FieldOpener, Shown, StoreInfo, VesselsOf};
 pub use loader::IN_FLIGHT;
 #[cfg(target_arch = "wasm32")]
 pub use loader::{ReadFn, set_reader};
+pub use tiles::{TileReadFn, set_tile_reader};
 pub use voxstrata_compute::serve::Url;
 pub use voxstrata_doc::said;
 #[cfg(target_arch = "wasm32")]

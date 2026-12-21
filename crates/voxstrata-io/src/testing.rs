@@ -1,8 +1,10 @@
 //! Small result stores for tests, written as the engines write them (voxstrata
 //! `docs/contracts.md`). result/5: sharded float32 pyramids with the `range` of each level, a time
 //! not written holding no chunk, the vessel pieces and the totals. result/4: [`Result4Builder`].
+//! OME-Zarr slides: [`SlideBuilder`].
 
 mod result4;
+mod slide;
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -14,6 +16,7 @@ use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 
 pub use result4::Result4Builder;
+pub use slide::{SLIDE_UM_PER_PX, SlideBuilder, SlideCodec, SlideFormat, gzip};
 
 /// The locks this process holds on its kept directories ([`kept_dir`]), until it ends.
 static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());

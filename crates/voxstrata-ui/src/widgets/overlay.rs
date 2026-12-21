@@ -177,6 +177,17 @@ pub fn view_toolbar(ui: &mut Ui, selected: &mut usize, modes: &[&str]) -> Respon
 
 /// A scale bar of `pixels` length labelled `label` (inside an overlay or bare on a view).
 pub fn scale_bar(ui: &mut Ui, pixels: f32, label: &str) -> Response {
+    bar(ui, pixels, label, false)
+}
+
+/// A scale bar of `pixels` length labelled `label` on an overlay's backing of its own: bare on
+/// a view whose picture may be light where it lies (a slide's), where a bare one is lost.
+pub fn scale_bar_backed(ui: &mut Ui, pixels: f32, label: &str) -> Response {
+    bar(ui, pixels, label, true)
+}
+
+/// A scale bar ([`scale_bar`]), `backed` on an overlay's backing ([`scale_bar_backed`]).
+fn bar(ui: &mut Ui, pixels: f32, label: &str, backed: bool) -> Response {
     let t = theme_in(ui);
     let p = t.palette;
     let g = galley(
@@ -190,6 +201,22 @@ pub fn scale_bar(ui: &mut Ui, pixels: f32, label: &str) -> Response {
         vec2(pixels.max(g.size().x), g.size().y + 6.0),
         Sense::hover(),
     );
+    if backed {
+        // as the overlays are: their fill and hairline, a margin around the label and the line
+        // (the label's line has room above its glyphs: less margin above than below the bar)
+        let half = pixels.max(g.size().x) / 2.0 + 6.0;
+        let back = Rect::from_min_max(
+            pos2(rect.center().x - half, rect.top() - 2.0),
+            pos2(rect.center().x + half, rect.bottom() + 5.0),
+        );
+        ui.painter().rect(
+            back,
+            CornerRadius::same(t.radii.control),
+            p.overlay,
+            Stroke::new(1.0, p.overlay_line),
+            egui::StrokeKind::Inside,
+        );
+    }
     ui.painter().galley(
         pos2(rect.center().x - g.size().x / 2.0, rect.top()),
         g,

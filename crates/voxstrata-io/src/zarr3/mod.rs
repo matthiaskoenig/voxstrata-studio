@@ -1,6 +1,7 @@
 //! A Zarr v3 reader in pure Rust for native and wasm alike (spike c): the regular chunk grid,
 //! the default and v2 chunk key encodings, `sharding_indexed` (index at the end or the start,
-//! checked with `crc32c`), `bytes`, `zstd` (ruzstd) and `crc32c`, for numeric data read as `f32`.
+//! checked with `crc32c`), `bytes`, `zstd` (ruzstd), `blosc` and `gzip` ([`crate::zarr2`]'s) and
+//! `crc32c`, for numeric data read as `f32`.
 //!
 //! It reads through a [`Store`] that answers byte ranges: the files of a directory
 //! ([`FsStore`], native), HTTP with `Range` requests ([`HttpStore`], ureq natively, `fetch` in the
@@ -255,6 +256,8 @@ impl DataType {
 enum BytesCodec {
     Zstd,
     Crc32c,
+    /// `blosc` and `gzip`, decoded as Zarr v2's compressors are ([`crate::zarr2`]).
+    Compressor(crate::zarr2::Compressor),
 }
 
 /// The codec chain of a chunk: `bytes` (with its endianness) and the bytes-to-bytes codecs after it.
@@ -275,21 +278,22 @@ pub fn chunks_decoded_here() -> u64 {
     DECODED.with(std::cell::Cell::get)
 }
 
+/// Count a chunk decoded on the calling thread ([`chunks_decoded_here`]).
+pub(crate) fn count_decoded() {
+    DECODED.with(|d| d.set(d.get() + 1));
+}
+
 impl Chain {
     /// Undo the bytes-to-bytes codecs, last first; `size` is the decoded size when known.
     fn decode(&self, mut bytes: Vec<u8>, size: usize, what: &str) -> Result<Vec<u8>, DataError> {
-        DECODED.with(|d| d.set(d.get() + 1));
+        count_decoded();
         for codec in self.after.iter().rev() {
             bytes = match codec {
                 BytesCodec::Crc32c => checked(bytes, what)?,
                 BytesCodec::Zstd => {
-                    let mut out = vec![0u8; size];
-                    let n = ruzstd::decoding::FrameDecoder::new()
-                        .decode_all(&bytes, &mut out)
-                        .map_err(|e| meta_error(what, format!("zstd: {e}")))?;
-                    out.truncate(n);
-                    out
+                    crate::zarr2::unzstd(&bytes, size).map_err(|e| meta_error(what, e))?
                 }
+                BytesCodec::Compressor(c) => c.decode(bytes, size, what)?,
             };
         }
         Ok(bytes)
@@ -322,6 +326,8 @@ fn parse_chain(codecs: &[Value], what: &str) -> Result<Chain, DataError> {
             }
             "zstd" => after.push(BytesCodec::Zstd),
             "crc32c" => after.push(BytesCodec::Crc32c),
+            "blosc" => after.push(BytesCodec::Compressor(crate::zarr2::Compressor::Blosc)),
+            "gzip" => after.push(BytesCodec::Compressor(crate::zarr2::Compressor::Gzip)),
             other => return Err(meta_error(what, format!("the codec {other} is not read"))),
         }
     }
@@ -626,7 +632,12 @@ impl Array {
                     )?,
                     index_at_end: conf["index_location"].as_str() != Some("start"),
                 };
-                if sharding.index_chain.after.contains(&BytesCodec::Zstd) {
+                if sharding
+                    .index_chain
+                    .after
+                    .iter()
+                    .any(|c| *c != BytesCodec::Crc32c)
+                {
                     return Err(meta_error(what, "a compressed shard index is not read"));
                 }
                 (sharding.chain.clone(), Some(sharding))
@@ -676,6 +687,16 @@ impl Array {
     /// The array's shape.
     pub fn shape(&self) -> &[u64] {
         &self.shape
+    }
+
+    /// The largest value of its elements where they are 8- or 16-bit unsigned integers (an
+    /// image's full scale); `None` for other types.
+    pub fn unsigned_max(&self) -> Option<f32> {
+        match self.dtype {
+            DataType::U8 => Some(255.0),
+            DataType::U16 => Some(65535.0),
+            _ => None,
+        }
     }
 
     /// The shape of the chunks read one at a time (inner chunks when sharded).
@@ -952,47 +973,55 @@ impl Array {
 
     /// The read chunks the region `[lo, hi)` touches, last axis fastest.
     fn chunks_of(&self, lo: &[u64], hi: &[u64]) -> Result<Vec<Vec<u64>>, DataError> {
-        let nd = self.shape.len();
-        if lo.len() != nd
-            || hi.len() != nd
-            || (0..nd).any(|a| lo[a] >= hi[a] || hi[a] > self.shape[a])
-        {
-            return Err(meta_error(
-                &self.path,
-                format!("the region {lo:?}..{hi:?} is outside {:?}", self.shape),
-            ));
-        }
-        let cs = self.read_chunk_shape().to_vec();
-        let first: Vec<u64> = (0..nd).map(|a| lo[a] / cs[a]).collect();
-        let last: Vec<u64> = (0..nd).map(|a| (hi[a] - 1) / cs[a]).collect();
-        let mut chunks = Vec::new();
-        let mut c = first.clone();
+        chunks_in(&self.shape, self.read_chunk_shape(), lo, hi, &self.path)
+    }
+}
+
+/// The chunks (of shape `cs`) of an array of `shape` (at `path`) the region `[lo, hi)` touches,
+/// last axis fastest.
+pub(crate) fn chunks_in(
+    shape: &[u64],
+    cs: &[u64],
+    lo: &[u64],
+    hi: &[u64],
+    path: &str,
+) -> Result<Vec<Vec<u64>>, DataError> {
+    let nd = shape.len();
+    if lo.len() != nd || hi.len() != nd || (0..nd).any(|a| lo[a] >= hi[a] || hi[a] > shape[a]) {
+        return Err(meta_error(
+            path,
+            format!("the region {lo:?}..{hi:?} is outside {shape:?}"),
+        ));
+    }
+    let first: Vec<u64> = (0..nd).map(|a| lo[a] / cs[a]).collect();
+    let last: Vec<u64> = (0..nd).map(|a| (hi[a] - 1) / cs[a]).collect();
+    let mut chunks = Vec::new();
+    let mut c = first.clone();
+    loop {
+        chunks.push(c.clone());
+        // the next chunk coordinate, last axis fastest
+        let mut a = nd;
         loop {
-            chunks.push(c.clone());
-            // the next chunk coordinate, last axis fastest
-            let mut a = nd;
-            loop {
-                if a == 0 {
-                    break;
-                }
-                a -= 1;
-                if c[a] < last[a] {
-                    c[a] += 1;
-                    break;
-                }
-                c[a] = first[a];
-            }
-            if c == first {
+            if a == 0 {
                 break;
             }
+            a -= 1;
+            if c[a] < last[a] {
+                c[a] += 1;
+                break;
+            }
+            c[a] = first[a];
         }
-        Ok(chunks)
+        if c == first {
+            break;
+        }
     }
+    Ok(chunks)
 }
 
 /// Copy the part of chunk `chunk` (of shape `cs`, values `values`) inside the region at `lo` of
 /// `extent` into `out`, row by row along the last axis.
-fn copy_overlap<T: Copy>(
+pub(crate) fn copy_overlap<T: Copy>(
     values: &[T],
     cs: &[u64],
     chunk: &[u64],

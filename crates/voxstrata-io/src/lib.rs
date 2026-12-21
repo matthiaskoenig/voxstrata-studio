@@ -16,8 +16,10 @@ use contracts::GEOMETRY_VERSION;
 pub mod geometry;
 pub mod result4;
 pub mod result5;
+pub mod slide;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod testing;
+pub mod zarr2;
 pub mod zarr3;
 
 pub use voxstrata_data::DataError;

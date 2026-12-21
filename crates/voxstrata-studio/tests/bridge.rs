@@ -25,7 +25,7 @@ fn scene() -> RenderScene {
             id: 3,
             camera: Camera::orbit(Vec3::new(1.0, 2.0, 3.0), 40.0, 0.3, 0.5),
             background: [0.1, 0.1, 0.12, 1.0],
-            layers: vec![7, 8],
+            layers: vec![9, 7, 8],
             volume_scale: 0.5,
         }],
         layers: vec![
@@ -52,6 +52,16 @@ fn scene() -> RenderScene {
                     min: Vec3::ZERO,
                     max: Vec3::splat(64.0),
                     color: [0.3, 0.3, 0.3, 1.0],
+                }),
+            },
+            Layer {
+                id: 9,
+                visible: true,
+                kind: LayerKind::Slide(voxstrata_render::SlideLayer {
+                    slide: 1,
+                    brightness: -0.1,
+                    contrast: 1.3,
+                    opacity: 0.8,
                 }),
             },
         ],
@@ -159,6 +169,23 @@ fn messages_round_trip() {
         },
         ToWorker::ForgetTime { id: 1, time: 4 },
         ToWorker::RetryFailed,
+        ToWorker::Slide {
+            id: 1,
+            pyramid: voxstrata_render::SlidePyramid {
+                levels: vec![voxstrata_render::SlideLevel {
+                    size: [26040, 41945],
+                    tile: [1024, 1024],
+                    um_per_px: 0.221_067_757_267_602_5,
+                    origin_um: [0.0, 0.0],
+                }],
+            },
+            spec: voxstrata_studio::bridge::SlideSpec {
+                url: "http://127.0.0.1:8787/slide.ome.zarr".into(),
+                token: Some("t0ken".into()),
+            },
+        },
+        ToWorker::RemoveSlide { id: 1 },
+        ToWorker::RetrySlides,
         ToWorker::Frame(WorkerFrame {
             seq: 42,
             views: vec![ViewFrame {
@@ -218,6 +245,16 @@ fn messages_round_trip() {
             next_due_ms: Some(500),
             report: "generation 3 drawn 2".into(),
             resident: Some(vec![(1, vec![key(0), key(1)])]),
+            tiles_pending: 4,
+            tiles_failed: vec![(
+                1,
+                voxstrata_render::TileKey {
+                    level: 3,
+                    tile: [2, 5],
+                },
+                voxstrata_studio::bridge::DataError::Failed("no answer".into()),
+            )],
+            tiles_resident: 7,
         }),
         FromWorker::Picked {
             id: 5,

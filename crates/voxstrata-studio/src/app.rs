@@ -20,7 +20,7 @@ use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Scale, VolumeId, Volume
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, OVERLAY_INSET, RowState, Timeline,
     TimelineAction, ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay,
-    overlay_rect, pill, primary_button, scale_bar, section, segmented, switch,
+    overlay_rect, pill, primary_button, scale_bar, scale_bar_backed, section, segmented, switch,
 };
 use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, theme_in, weight};
 
@@ -240,6 +240,17 @@ struct Studio {
     geometry_added: (mpsc::Sender<GeometryAdded>, mpsc::Receiver<GeometryAdded>),
     /// How many are being added.
     geometry_adding: usize,
+    /// The slide under the store, once accepted in its frame.
+    slide: Option<crate::slide::Shown>,
+    /// The slides being opened, sent once open.
+    slide_added: (
+        mpsc::Sender<crate::slide::Added>,
+        mpsc::Receiver<crate::slide::Added>,
+    ),
+    /// How many are being opened.
+    slide_adding: usize,
+    /// Whether the slide's tiles that failed for good were said.
+    tiles_failure_told: bool,
     /// The address typed to add a geometry.
     geometry_address: String,
     /// Whether the field to type it in is open.
@@ -254,6 +265,8 @@ struct Studio {
     /// The layers each panel drew last, where they are kept ([`StudioApp::keep_drawn`]; a
     /// test's: the window keeps none otherwise).
     kept_layers: Option<Vec<Vec<voxstrata_render::Layer>>>,
+    /// The cameras the panels drew with last, where the layers are kept.
+    kept_cameras: Vec<Option<voxstrata_render::Camera>>,
 }
 
 /// The kinds of the geometry's layers the window counts per panel (for its report).
@@ -888,6 +901,46 @@ impl StudioApp {
         self.st().geometry.as_ref().map(|g| g.shown.name.clone())
     }
 
+    /// Show the OME-Zarr slide at `address` (a directory, or a URL) under the store shown:
+    /// opened off the window's thread, refused where it is not of the store's slide frame.
+    pub fn add_slide(&mut self, address: &str) {
+        self.st_mut().add_slide(address, None);
+    }
+
+    /// The window, the slide at `address` (read with `token`) under its store
+    /// ([`StudioApp::add_slide`]; none: the window as it is).
+    pub fn with_slide(mut self, address: Option<&str>, token: Option<String>) -> StudioApp {
+        if let (Some(address), Some(s)) = (address, self.studio.as_mut()) {
+            s.add_slide(address, token);
+        }
+        self
+    }
+
+    /// The name of the slide under the store (none: none).
+    pub fn slide_name(&self) -> Option<String> {
+        self.st().slide.as_ref().map(|s| s.slide.name.clone())
+    }
+
+    /// What the slide bar says of the slide besides its name (a registered stain's warp).
+    pub fn slide_note(&self) -> Option<String> {
+        self.st().slide.as_ref().and_then(|s| s.note.clone())
+    }
+
+    /// Show or hide the slide, as its switch does.
+    pub fn show_slide(&mut self, visible: bool) {
+        self.st_mut().show_slide(visible);
+    }
+
+    /// The tiles of the slide on the window's device (none where a worker draws).
+    pub fn slide_tiles(&self) -> Vec<voxstrata_render::TileKey> {
+        self.st().stage.slide_tiles(crate::slide::SLIDE_ID)
+    }
+
+    /// The slide's tiles that failed for good.
+    pub fn tiles_failed(&self) -> usize {
+        self.st().stage.tiles_failed().len()
+    }
+
     /// The layers panel `index` drew last, where they are kept ([`Self::keep_drawn`]).
     pub fn layers_drawn(&self, index: usize) -> Vec<voxstrata_render::Layer> {
         self.st()
@@ -895,6 +948,12 @@ impl StudioApp {
             .as_ref()
             .and_then(|k| k.get(index).cloned())
             .unwrap_or_default()
+    }
+
+    /// The camera panel `index` drew with last, where the layers are kept
+    /// ([`Self::keep_drawn`]).
+    pub fn camera_drawn(&self, index: usize) -> Option<voxstrata_render::Camera> {
+        self.st().kept_cameras.get(index).copied().flatten()
     }
 
     /// The keys of the geometry's sets the legend of panel `index` shows.
@@ -1240,6 +1299,7 @@ impl Studio {
             && self.mesh_jobs.as_ref().is_none_or(|j| !j.busy())
             && self.presenter.mesh_settled()
             && self.geometry_adding == 0
+            && self.slide_adding == 0
     }
 
     /// The store `dataset` on the window's device, in `theme_kind`; `back_label`: the server it
@@ -1337,12 +1397,17 @@ impl Studio {
             rasters: std::collections::HashMap::new(),
             geometry_added: mpsc::channel(),
             geometry_adding: 0,
+            slide: None,
+            slide_added: mpsc::channel(),
+            slide_adding: 0,
+            tiles_failure_told: false,
             geometry_address: String::new(),
             geometry_field_open: false,
             geometry_visible: true,
             areas_choice: None,
             geometry_drawn: Vec::new(),
             kept_layers: None,
+            kept_cameras: Vec::new(),
         };
         s.show_source();
         // a store still being written opens at its last time written: the run as it goes
@@ -1822,6 +1887,76 @@ impl Studio {
         std::thread::spawn(move || pollster::block_on(work));
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(work);
+    }
+
+    /// Open the slide at `address` (a directory, or a URL read with `token`, else with the
+    /// store's) off the window's thread, to lie under the store once accepted in its frame.
+    fn add_slide(&mut self, address: &str, token: Option<String>) {
+        let address = address.trim().to_owned();
+        if address.is_empty() {
+            return;
+        }
+        let token = token.or_else(|| self.store_token());
+        let sender = self.slide_added.0.clone();
+        let wake = self.ctx.clone();
+        self.slide_adding += 1;
+        let work = async move {
+            let _ = sender.send(crate::slide::open(address, token).await);
+            wake.request_repaint();
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || pollster::block_on(work));
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(work);
+    }
+
+    /// The slide frame of the store shown: its own, or that of the geometry over it.
+    fn slide_frame(&self) -> Option<contracts::Slide> {
+        self.dataset.slide().or_else(|| {
+            self.geometry
+                .as_ref()
+                .and_then(|g| g.store.frame_slide().cloned())
+        })
+    }
+
+    /// Show the slide `opened` under the store where it is of the store's frame (the data then
+    /// drawn see-through over it, at first); else say why not.
+    fn show_opened_slide(&mut self, ctx: &egui::Context, opened: crate::slide::Opened) {
+        let frame = self.slide_frame();
+        let note = match voxstrata_io::slide::accept(frame.as_ref(), &opened.slide) {
+            Ok(note) => note,
+            Err(why) => {
+                self.toasts.add(ctx, ToastKind::Error, why, 8.0);
+                return;
+            }
+        };
+        let id = crate::slide::SLIDE_ID;
+        if let Err(why) = self
+            .stage
+            .add_slide(id, opened.slide.clone(), Some(opened.spec.clone()))
+        {
+            let why = crate::slide::not_opened(&opened.spec.url, &why);
+            self.toasts.add(ctx, ToastKind::Error, why, 8.0);
+            return;
+        }
+        if self.slide.is_none() {
+            self.doc.shared.tissue_opacity = crate::slide::OPACITY_OVER_SLIDE;
+        }
+        self.tiles_failure_told = false;
+        self.slide = Some(crate::slide::Shown::new(opened, note));
+    }
+
+    /// Show or hide the slide; shown again, the tiles that failed are read again.
+    fn show_slide(&mut self, visible: bool) {
+        let Some(slide) = &mut self.slide else {
+            return;
+        };
+        let again = visible && !slide.visible;
+        slide.visible = visible;
+        if again {
+            self.stage.retry_tiles();
+            self.tiles_failure_told = false;
+        }
     }
 
     /// The bearer token the store shown is read with (none: none, or on this machine's disk).
@@ -2348,6 +2483,16 @@ impl Studio {
                 Err(why) => self.toasts.add(ctx, ToastKind::Error, why, 8.0),
             }
         }
+        // a slide opened while a geometry is being added waits for its frame
+        if self.geometry_adding == 0 {
+            while let Ok(added) = self.slide_added.1.try_recv() {
+                self.slide_adding = self.slide_adding.saturating_sub(1);
+                match added {
+                    Ok(opened) => self.show_opened_slide(ctx, opened),
+                    Err(why) => self.toasts.add(ctx, ToastKind::Error, why, 8.0),
+                }
+            }
+        }
         if !self.opening.is_empty() {
             // the browser opens a field over the network: look again soon
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -2362,6 +2507,22 @@ impl Studio {
         {
             self.worker_failure_told = true;
             let text = format!("The panels can no longer be drawn: {why}");
+            self.toasts.add(ctx, ToastKind::Error, text, 8.0);
+        }
+        let tiles_failed = self.stage.tiles_failed();
+        if tiles_failed.is_empty() {
+            self.tiles_failure_told = false;
+        } else if !self.tiles_failure_told
+            && let Some(slide) = &self.slide
+        {
+            self.tiles_failure_told = true;
+            let (_, _, why) = &tiles_failed[0];
+            let subject = format!("Tiles of the slide {}", slide.slide.name);
+            let said = voxstrata_doc::said::unread(&subject, why);
+            let text = format!(
+                "{} Hide the slide and show it again to read them again.",
+                said.trim_end()
+            );
             self.toasts.add(ctx, ToastKind::Error, text, 8.0);
         }
         let failed = self.stage.failed();
@@ -3534,6 +3695,16 @@ impl Studio {
         }
         self.fit_views();
         ui.add_space(4.0);
+        if let Some(slide) = &mut self.slide {
+            let was = slide.visible;
+            let changed = crate::slide_bar::show(ui, slide);
+            if changed.visible {
+                let now = slide.visible;
+                slide.visible = was;
+                self.show_slide(now);
+            }
+            ui.add_space(4.0);
+        }
         let area = ui.available_rect_before_wrap();
         let rects = crate::panels::layout(self.doc.panels.len(), area.width());
         for (i, r) in rects.iter().enumerate() {
@@ -3818,6 +3989,18 @@ impl Studio {
             self.dataset.mesh().is_some(),
             self.volume_visible,
         );
+        // the slide under the data, in the store's frame
+        if let Some(slide) = self.slide.as_ref().filter(|s| s.visible) {
+            let layer = voxstrata_doc::present::slide_layer(index);
+            scene.layers.push(voxstrata_render::Layer {
+                id: layer,
+                visible: true,
+                kind: LayerKind::Slide(slide.layer()),
+            });
+            if let Some(v) = scene.views.iter_mut().find(|v| v.id == id) {
+                v.layers.insert(0, layer);
+            }
+        }
         let mut kinds = [0; GEOMETRY_KINDS.len()];
         for layer in &mut scene.layers {
             if voxstrata_doc::present::is_geometry_layer(layer.id) {
@@ -3844,6 +4027,12 @@ impl Studio {
             self.geometry_drawn.resize(index + 1, kinds);
         }
         self.geometry_drawn[index] = kinds;
+        if self.kept_layers.is_some() {
+            if self.kept_cameras.len() <= index {
+                self.kept_cameras.resize(index + 1, None);
+            }
+            self.kept_cameras[index] = scene.views.iter().find(|v| v.id == id).map(|v| v.camera);
+        }
         if let Some(kept) = &mut self.kept_layers {
             if kept.len() <= index {
                 kept.resize(index + 1, Vec::new());
@@ -4219,7 +4408,14 @@ impl Studio {
                     ))
                     .layout(egui::Layout::top_down(egui::Align::Center)),
             );
-            drawn_bar = Some(scale_bar(&mut child, bar, &format_length(length)).rect);
+            // over a slide (light where it has no tissue) on a backing, else lost there
+            let label = format_length(length);
+            let over_slide = self.slide.as_ref().is_some_and(|s| s.visible);
+            drawn_bar = Some(if over_slide {
+                scale_bar_backed(&mut child, bar, &label).rect
+            } else {
+                scale_bar(&mut child, bar, &label).rect
+            });
         }
         // where it all is, for tests
         let ctx = ui.ctx().clone();

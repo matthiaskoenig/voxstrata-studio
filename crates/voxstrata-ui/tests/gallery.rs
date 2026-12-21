@@ -379,3 +379,48 @@ fn a_narrow_timeline_s_time_takes_its_width_and_the_rail_the_rest() {
         assert!(rail >= 60.0, "at {width}: a rail of {rail}");
     }
 }
+
+#[test]
+fn a_backed_scale_bar_reads_on_a_light_picture() {
+    // a white picture (a slide's paper) under a bare bar and a backed one, side by side
+    for kind in [ThemeKind::GraphiteDark, ThemeKind::GraphiteLight] {
+        let mut h = Harness::builder()
+            .with_size([240.0, 60.0])
+            .with_context_setup(move |ctx| install(ctx, kind))
+            .wgpu()
+            .build_ui(|ui| {
+                let all = ui.ctx().content_rect();
+                ui.painter().rect_filled(all, 0.0, egui::Color32::WHITE);
+                for (k, backed) in [false, true].into_iter().enumerate() {
+                    let centre = egui::pos2(60.0 + 120.0 * k as f32, 30.0);
+                    let rect = egui::Rect::from_center_size(centre, egui::vec2(80.0, 20.0));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    if backed {
+                        voxstrata_ui::widgets::scale_bar_backed(&mut child, 60.0, "200 µm");
+                    } else {
+                        voxstrata_ui::widgets::scale_bar(&mut child, 60.0, "200 µm");
+                    }
+                }
+            });
+        h.run();
+        let image = h.render().expect("the picture");
+        // the darkest pixel of each half: the bare bar's light ink is lost on white, the
+        // backed one sits on the overlays' dark fill
+        let darkest = |x0: u32, x1: u32| {
+            (x0..x1)
+                .flat_map(|x| (0..image.height()).map(move |y| (x, y)))
+                .map(|(x, y)| {
+                    let p = image.get_pixel(x, y).0;
+                    u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])
+                })
+                .min()
+                .unwrap_or(0)
+        };
+        let w = image.width();
+        assert!(darkest(0, w / 2) > 450, "{kind:?}: the bare bar is light");
+        assert!(
+            darkest(w / 2, w) < 300,
+            "{kind:?}: the backed bar is on a dark backing"
+        );
+    }
+}

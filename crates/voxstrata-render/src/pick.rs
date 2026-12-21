@@ -381,13 +381,14 @@ pub(crate) fn opaque(layer: &Layer) -> Option<Layer> {
             opacity: 1.0,
             ..f.clone()
         }),
-        // a slice's and tubes' points are computed on the CPU
+        // a slice's and tubes' points are computed on the CPU; a slide is never picked
         LayerKind::Slice(_)
         | LayerKind::Box(_)
         | LayerKind::Tubes(_)
         | LayerKind::Points(_)
         | LayerKind::Glyphs(_)
-        | LayerKind::Lines(_) => return None,
+        | LayerKind::Lines(_)
+        | LayerKind::Slide(_) => return None,
     };
     Some(Layer {
         id: layer.id,

@@ -15,9 +15,19 @@ use serde::{Deserialize, Serialize};
 pub use voxstrata_data::DataError;
 use voxstrata_render::volume::{BrickGuide, BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
-    FemGeometry, FemId, FemValues, Hit, LayerId, MeshId, Point, PointsId, RenderScene, TriMesh,
-    Tube, ViewId, VolumeId,
+    FemGeometry, FemId, FemValues, Hit, LayerId, MeshId, Point, PointsId, RenderScene, SlideId,
+    SlidePyramid, TileKey, TriMesh, Tube, ViewId, VolumeId,
 };
+
+/// Where a slide's tiles are read, so that another wasm instance (a decode worker, the render
+/// worker) opens the same slide.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SlideSpec {
+    /// The slide store's address (a URL; natively also a directory).
+    pub url: String,
+    /// The bearer token it is read with.
+    pub token: Option<String>,
+}
 
 /// Where the bricks of a source come from, so that another wasm instance (a decode worker)
 /// opens the same source.
@@ -138,6 +148,15 @@ impl FemData {
     }
 }
 
+/// What a decode worker of the page is asked to read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Asked {
+    /// A brick of a source.
+    Brick(SourceSpec, BrickKey),
+    /// A tile of a slide.
+    Tile(SlideSpec, TileKey),
+}
+
 /// A message from the window to the render worker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToWorker {
@@ -229,6 +248,23 @@ pub enum ToWorker {
     },
     /// Ask again for the bricks that failed for good.
     RetryFailed,
+    /// A slide of the renderer (its pyramid placed in the slide frame) and where its tiles are
+    /// read, replacing the one of its id.
+    Slide {
+        /// Its id.
+        id: SlideId,
+        /// Its levels.
+        pyramid: SlidePyramid,
+        /// Where its tiles are read.
+        spec: SlideSpec,
+    },
+    /// Forget a slide and its tiles.
+    RemoveSlide {
+        /// Its id.
+        id: SlideId,
+    },
+    /// Ask again for the slides' tiles that failed for good.
+    RetrySlides,
     /// Lose the device, as a browser does where a tab is put away or the driver resets (for the
     /// page's tests: the worker comes back on a new one).
     LoseDevice,
@@ -272,6 +308,12 @@ pub struct Status {
     pub report: String,
     /// The bricks in the atlas by volume, when they changed.
     pub resident: Option<Vec<(VolumeId, Vec<BrickKey>)>>,
+    /// The slides' tiles wished for and not arrived.
+    pub tiles_pending: u32,
+    /// The slides' tiles that failed for good, with why.
+    pub tiles_failed: Vec<(SlideId, TileKey, DataError)>,
+    /// The slides' tiles on the worker's device.
+    pub tiles_resident: u32,
 }
 
 /// A frame the worker drew.

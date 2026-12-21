@@ -13,16 +13,19 @@ pub struct Budgets {
     pub host_cache_bytes: u64,
     /// Bytes uploaded to the GPU in one frame.
     pub upload_bytes_per_frame: u64,
+    /// Bytes of the tiles of slides on the GPU (beside the atlas), shared by the views showing
+    /// a slide.
+    pub gpu_slide_bytes: u64,
 }
 
 impl Budgets {
     /// The defaults for an adapter, natively or in the browser (`web`).
     pub fn for_caps(caps: &Caps, web: bool) -> Budgets {
         const MIB: u64 = 1 << 20;
-        let (atlas, upload) = match caps.class {
-            AdapterClass::Discrete => (1024 * MIB, 64 * MIB),
-            AdapterClass::Integrated | AdapterClass::Other => (512 * MIB, 32 * MIB),
-            AdapterClass::Software => (128 * MIB, 16 * MIB),
+        let (atlas, upload, slides) = match caps.class {
+            AdapterClass::Discrete => (1024 * MIB, 64 * MIB, 256 * MIB),
+            AdapterClass::Integrated | AdapterClass::Other => (512 * MIB, 32 * MIB, 256 * MIB),
+            AdapterClass::Software => (128 * MIB, 16 * MIB, 64 * MIB),
         };
         let (atlas, upload, host) = if web {
             (atlas.min(512 * MIB), upload.min(32 * MIB), 1024 * MIB)
@@ -35,6 +38,7 @@ impl Budgets {
             gpu_atlas_bytes: atlas.min(dim * dim * dim * 2),
             host_cache_bytes: host,
             upload_bytes_per_frame: upload,
+            gpu_slide_bytes: slides,
         }
     }
 }

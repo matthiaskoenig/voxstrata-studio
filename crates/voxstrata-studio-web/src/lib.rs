@@ -5,7 +5,8 @@
 //! token of `voxstrata serve` in the fragment (`#token=<token>`, never sent to a server). A
 //! `store` that is the address of the server itself (`?store=http://host:port/`) lists its stores
 //! and runs. `geometry=<url of a geometry store>` draws that geometry (`voxstrata import`'s) over
-//! the store, in its um frame, or alone without a store. Without either it shows the synthetic
+//! the store, in its um frame, or alone without a store; `slide=<url of an OME-Zarr slide>` the
+//! slide under it, in its slide frame. Without a store or a geometry it shows the synthetic
 //! field.
 //!
 //! The panels are drawn in a render worker ([`worker`]) into canvases under egui's, and the
@@ -235,8 +236,10 @@ mod web {
         }
         let time: usize = params.get("time").and_then(|t| t.parse().ok()).unwrap_or(0);
         let geometry = params.get("geometry");
+        let slide = params.get("slide");
         let params_store = params.get("store").map(|_| ());
         let token_geometry = token.clone();
+        let token_slide = token.clone();
         // a mesh store is read in the mesh worker, its pieces made there
         let base = base_url(&window);
         crate::mesh::start(&module, &format!("{base}/mesh-worker.js"));
@@ -310,8 +313,11 @@ mod web {
                     };
                     // a geometry over the store (`?store=…&geometry=…`), read with its token
                     let over = params_store.and(geometry.as_deref());
+                    // a slide under it (`&slide=…`), read with its token
                     Ok(Box::new(
-                        app.with_time(time).with_geometry(over, token_geometry),
+                        app.with_time(time)
+                            .with_geometry(over, token_geometry)
+                            .with_slide(slide.as_deref(), token_slide),
                     ))
                 }),
             )

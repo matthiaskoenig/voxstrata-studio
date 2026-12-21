@@ -1,8 +1,8 @@
 //! The decode pool: workers (one wasm instance each) that fetch and decode the bricks of the
-//! sources a description names, and hand them back as transferred buffers, so that neither the
-//! page's thread nor the render worker decodes. The loader of the thread that starts the pool
-//! (the render worker, or the page where no worker draws) reads through it
-//! ([`voxstrata_studio::set_reader`]).
+//! sources a description names and the tiles of slides, and hand them back as transferred
+//! buffers, so that neither the page's thread nor the render worker decodes. The loaders of the
+//! thread that starts the pool (the render worker, or the page where no worker draws) read
+//! through it ([`voxstrata_studio::set_reader`], [`voxstrata_studio::set_tile_reader`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,8 +14,10 @@ use futures_util::FutureExt;
 use futures_util::future::{LocalBoxFuture, Shared};
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
 use voxstrata_render::volume::{Brick, BrickKey};
+use voxstrata_render::{Rgba8Tile, TileKey};
 use voxstrata_studio::bridge::{
-    DataError, GuideSaid, SourceDesc, SourceSpec, decode, encode, guide_heard, guide_said,
+    Asked, DataError, GuideSaid, SlideSpec, SourceDesc, SourceSpec, decode, encode, guide_heard,
+    guide_said,
 };
 use voxstrata_studio::host::{Opened, open_spec, read_brick};
 use wasm_bindgen::JsCast;
@@ -26,7 +28,13 @@ pub fn pool_size(threads: f64) -> u32 {
     (threads as u32).saturating_sub(2).max(2)
 }
 
-type Answer = Rc<RefCell<Option<Result<Brick, DataError>>>>;
+/// What a decode worker read.
+enum Read {
+    Brick(Brick),
+    Tile(Rgba8Tile),
+}
+
+type Answer = Rc<RefCell<Option<Result<Read, DataError>>>>;
 
 /// A read waiting for its worker's answer.
 struct Waiting {
@@ -93,6 +101,7 @@ pub fn start(module: &JsValue, size: u32, script: &str) -> Result<(), JsValue> {
         })
     });
     voxstrata_studio::set_reader(read);
+    voxstrata_studio::set_tile_reader(read_tile);
     Ok(())
 }
 
@@ -101,15 +110,26 @@ fn answered(data: &JsValue) {
     let Some(id) = field(data, "id").as_f64().map(|id| id as u32) else {
         return;
     };
+    let rgba = field(data, "rgba").dyn_into::<Uint8Array>().ok();
     let result = match field(data, "texels").dyn_into::<Float32Array>() {
+        // a slide's tile, rows by columns
+        _ if let Some(rgba) = rgba => {
+            let size = ["rows", "cols"].map(|k| field(data, k).as_f64().unwrap_or(0.0) as u32);
+            Ok(Read::Tile(Rgba8Tile {
+                size,
+                pixels: rgba.to_vec(),
+            }))
+        }
         Ok(texels) => {
             // the guide as the decode worker made it: its words, or its tag
             let guide = field(data, "guide");
             let words = guide.dyn_ref::<Uint32Array>().map(Uint32Array::to_vec);
             guide_heard(guide.as_string().as_deref(), words)
-                .map(|guide| Brick {
-                    texels: texels.to_vec(),
-                    guide,
+                .map(|guide| {
+                    Read::Brick(Brick {
+                        texels: texels.to_vec(),
+                        guide,
+                    })
                 })
                 .map_err(DataError::Failed)
         }
@@ -137,13 +157,13 @@ fn answered(data: &JsValue) {
 }
 
 /// A read of the pool: done once its answer arrived.
-struct Read {
+struct Reading {
     id: u32,
     answer: Answer,
 }
 
-impl Future for Read {
-    type Output = Result<Brick, DataError>;
+impl Future for Reading {
+    type Output = Result<Read, DataError>;
 
     fn poll(
         self: Pin<&mut Self>,
@@ -170,7 +190,32 @@ fn read(
     desc: &SourceDesc,
     key: BrickKey,
 ) -> Pin<Box<dyn Future<Output = Result<Brick, DataError>>>> {
-    let request = encode(&(desc.spec.clone(), key));
+    let reading = ask(&Asked::Brick(desc.spec.clone(), key));
+    Box::pin(async move {
+        match reading.await? {
+            Read::Brick(brick) => Ok(brick),
+            Read::Tile(_) => Err(DataError::Failed("a decode worker answered a tile".into())),
+        }
+    })
+}
+
+/// Read tile `key` of the slide `spec` names in the least busy worker.
+fn read_tile(
+    spec: &SlideSpec,
+    key: TileKey,
+) -> Pin<Box<dyn Future<Output = Result<Rgba8Tile, DataError>>>> {
+    let reading = ask(&Asked::Tile(spec.clone(), key));
+    Box::pin(async move {
+        match reading.await? {
+            Read::Tile(tile) => Ok(tile),
+            Read::Brick(_) => Err(DataError::Failed("a decode worker answered a brick".into())),
+        }
+    })
+}
+
+/// Send `asked` to the least busy worker; its answer.
+fn ask(asked: &Asked) -> Pin<Box<dyn Future<Output = Result<Read, DataError>>>> {
+    let request = encode(asked);
     let sent = POOL.with(|p| {
         let mut p = p.borrow_mut();
         let pool = p.as_mut().ok_or("no decode pool")?;
@@ -198,7 +243,7 @@ fn read(
                 member,
             },
         );
-        Ok::<_, &str>(Read { id, answer })
+        Ok::<_, &str>(Reading { id, answer })
     });
     match sent {
         Ok(read) => Box::pin(read),
@@ -242,10 +287,32 @@ pub fn decode_message(data: JsValue) {
     let Ok(bytes) = field(&data, "request").dyn_into::<Uint8Array>() else {
         return;
     };
-    let request = decode::<(SourceSpec, BrickKey)>(&bytes.to_vec());
+    let request = decode::<Asked>(&bytes.to_vec());
     wasm_bindgen_futures::spawn_local(async move {
         let result = match request {
-            Ok((spec, key)) => match open(&spec).await {
+            Ok(Asked::Tile(spec, key)) => {
+                let answer = Object::new();
+                let _ = Reflect::set(&answer, &"id".into(), &id.into());
+                let posted = match voxstrata_studio::slide::read_tile(spec, key).await {
+                    Ok(tile) => {
+                        let rgba = Uint8Array::from(&tile.pixels[..]);
+                        let _ = Reflect::set(&answer, &"rgba".into(), &rgba);
+                        let _ = Reflect::set(&answer, &"rows".into(), &tile.size[0].into());
+                        let _ = Reflect::set(&answer, &"cols".into(), &tile.size[1].into());
+                        scope().post_message_with_transfer(&answer, &Array::of1(&rgba.buffer()))
+                    }
+                    Err(why) => {
+                        let why = Uint8Array::from(&encode(&why)[..]);
+                        let _ = Reflect::set(&answer, &"error".into(), &why);
+                        scope().post_message(&answer)
+                    }
+                };
+                if let Err(e) = posted {
+                    web_sys::console::error_1(&e);
+                }
+                return;
+            }
+            Ok(Asked::Brick(spec, key)) => match open(&spec).await {
                 Ok(source) => read_brick(&source, key).await,
                 Err(e) => {
                     // opened again at the next read (the server may answer then); said by its

@@ -72,6 +72,26 @@ pub enum LayerKind {
     Fem(FemLayer),
     /// Points as spheres of a size on the screen (the terminals of vessel trees).
     Points(PointsLayer),
+    /// The tiles of a slide's pyramid on the plane z = 0, under what else is drawn.
+    Slide(SlideLayer),
+}
+
+/// A slide ([`crate::Renderer::add_slide`]) as one layer: its tiles on the plane z = 0 of the
+/// world, the level whose pixel is about a device pixel, under everything else in a 2D view
+/// (an orthographic camera along z) and a plane behind what lies on z = 0 in others. Its
+/// colours as stored are changed by `brightness` (added) and `contrast` (about the middle
+/// grey), then drawn at `opacity`. Never picked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SlideLayer {
+    /// The slide.
+    pub slide: crate::SlideId,
+    /// Added to its colours, -1 to 1 (0: as stored).
+    pub brightness: f32,
+    /// Its colours' distance from the middle grey scaled, 0 up (1: as stored).
+    pub contrast: f32,
+    /// Its opacity, 0 to 1.
+    pub opacity: f32,
 }
 
 /// The id of a set of points the host added to the renderer.

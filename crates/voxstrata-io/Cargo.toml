@@ -22,6 +22,8 @@ serde = { workspace = true, optional = true }
 thiserror.workspace = true
 ruzstd.workspace = true
 crc32c.workspace = true
+lz4_flex.workspace = true
+miniz_oxide.workspace = true
 futures-util.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -48,6 +50,10 @@ futures-util.workspace = true
 
 [[example]]
 name = "grow_store"
+required-features = ["testing"]
+
+[[example]]
+name = "write_slide"
 required-features = ["testing"]
 
 [lints]

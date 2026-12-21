@@ -16,13 +16,16 @@ use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::BrickKey;
 use voxstrata_render::{
-    FemGeometry, FemId, Gpu, MeshId, PickFuture, Point, PointsId, Renderer, TriMesh, Tube, VolumeId,
+    FemGeometry, FemId, Gpu, MeshId, PickFuture, Point, PointsId, Renderer, SlideId, TileKey,
+    TriMesh, Tube, VolumeId,
 };
 
 use crate::bridge::{
-    FemData, FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, WorkerFrame,
+    FemData, FrameTime, FromWorker, SlideSpec, SourceDesc, SourceSpec, Status, ToWorker,
+    WorkerFrame,
 };
 use crate::loader::Loader;
+use crate::tiles::TileLoader;
 
 /// Opens the source a description names, where the worker reads its bricks.
 pub type Opener = Box<dyn Fn(&SourceDesc) -> Result<Arc<dyn BrickSource>, String>>;
@@ -53,6 +56,11 @@ pub struct Host {
     refused: Vec<FromWorker>,
     renderer: Renderer,
     loader: Loader,
+    /// The slides' tile reader, and the slides as the window sent them.
+    tiles: TileLoader,
+    slides: HashMap<SlideId, SlideSpec>,
+    /// The tiles the panels of the frame wish for and do not hold.
+    tile_requests: usize,
     workers: usize,
     opener: Opener,
     volumes: HashSet<VolumeId>,
@@ -75,6 +83,9 @@ impl Host {
         Host {
             renderer: Renderer::new(&gpu),
             loader: Loader::new(workers),
+            tiles: TileLoader::new(),
+            slides: HashMap::new(),
+            tile_requests: 0,
             lost: watch(&gpu),
             held_back: Vec::new(),
             meshes: HashMap::new(),
@@ -121,8 +132,8 @@ impl Host {
     }
 
     /// Come back on `gpu` after the device was lost: the renderer made again on it with the
-    /// volumes, meshes and tubes it had; the bricks are read again as the panels ask for them,
-    /// and the messages that came meanwhile are taken.
+    /// volumes, slides, meshes and tubes it had; the bricks and tiles are read again as the
+    /// panels ask for them, and the messages that came meanwhile are taken.
     pub fn recover(&mut self, gpu: Gpu) {
         self.lost = watch(&gpu);
         self.gpu = gpu;
@@ -189,6 +200,8 @@ impl Host {
                 self.refused.clear();
                 self.renderer = Renderer::new(&self.gpu);
                 self.loader = Loader::new(self.workers);
+                self.tiles = TileLoader::new();
+                self.slides.clear();
                 self.volumes.clear();
                 self.frame = None;
                 self.picks.clear();
@@ -265,6 +278,28 @@ impl Host {
                 self.resident_changed = true;
             }
             ToWorker::RetryFailed => self.loader.retry_failed(),
+            ToWorker::Slide { id, pyramid, spec } => {
+                // natively the slide is opened here; in the browser the decode workers read it
+                #[cfg(not(target_arch = "wasm32"))]
+                let slide = match pollster::block_on(crate::slide::open_spec(&spec)) {
+                    Ok(slide) => Some(Arc::new(slide)),
+                    Err(why) => {
+                        eprintln!("the render worker could not open a slide: {why}");
+                        None
+                    }
+                };
+                #[cfg(target_arch = "wasm32")]
+                let slide = None;
+                self.renderer.add_slide(id, pyramid);
+                self.tiles.add_slide(id, slide, Some(spec.clone()));
+                self.slides.insert(id, spec);
+            }
+            ToWorker::RemoveSlide { id } => {
+                self.renderer.remove_slide(id);
+                self.tiles.remove_slide(id);
+                self.slides.remove(&id);
+            }
+            ToWorker::RetrySlides => self.tiles.retry_failed(),
             ToWorker::LoseDevice => self.gpu.device.destroy(),
             ToWorker::Frame(frame) => self.frame = Some(frame),
             ToWorker::Pick {
@@ -298,8 +333,37 @@ impl Host {
                 self.resident_changed = true;
             }
         }
+        for (slide, key, result) in self.tiles.poll() {
+            if let Ok(tile) = result
+                && self
+                    .renderer
+                    .upload_slide_tile(&self.gpu, slide, key, &tile)
+            {
+                self.uploads += 1;
+            }
+        }
         let mut presented = false;
         if let Some(frame) = &self.frame {
+            // the tiles the panels show and do not hold, nearest their centres first
+            let mut tiles: Vec<(SlideId, TileKey)> = Vec::new();
+            for v in &frame.views {
+                for wish in self
+                    .renderer
+                    .slide_requests(&v.scene, v.view, (v.size[0], v.size[1]))
+                {
+                    if self.slides.contains_key(&wish.0) && !tiles.contains(&wish) {
+                        tiles.push(wish);
+                    }
+                }
+            }
+            let failed: HashSet<(SlideId, TileKey)> = self
+                .tiles
+                .failed()
+                .into_iter()
+                .map(|(s, k, _)| (s, k))
+                .collect();
+            self.tile_requests = tiles.iter().filter(|t| !failed.contains(t)).count();
+            self.tiles.request(&tiles);
             let failed: HashSet<(VolumeId, BrickKey)> = self
                 .loader
                 .failed()
@@ -419,10 +483,17 @@ impl Host {
     /// The worker's state, without the bricks it holds.
     fn status(&self) -> Status {
         let pending = self.loader.pending();
+        let tiles_pending = self.tiles.pending();
+        let next_due = match (self.loader.next_due(), self.tiles.next_due()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         Status {
             frame: self.frame.as_ref().map_or(0, |f| f.seq),
             settled: self.requests == 0
                 && pending == 0
+                && self.tile_requests == 0
+                && tiles_pending == 0
                 && self.renderer.settled()
                 && self.picks.is_empty(),
             pending: pending as u32,
@@ -431,16 +502,16 @@ impl Host {
             atlas_slots: self.renderer.atlas_slots(),
             fem_bytes: self.renderer.fem_bytes(),
             uploads: self.uploads,
-            next_due_ms: self
-                .loader
-                .next_due()
-                .map(|d| d.as_millis().min(u128::from(u32::MAX)) as u32),
+            next_due_ms: next_due.map(|d| d.as_millis().min(u128::from(u32::MAX)) as u32),
             report: if self.renderer.settled() {
                 String::new()
             } else {
                 self.renderer.settle_report()
             },
             resident: None,
+            tiles_pending: tiles_pending as u32,
+            tiles_failed: self.tiles.failed(),
+            tiles_resident: self.renderer.slide_tile_count() as u32,
         }
     }
 

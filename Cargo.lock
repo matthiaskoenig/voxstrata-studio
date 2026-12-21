@@ -2237,6 +2237,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4338,6 +4344,8 @@ dependencies = [
  "futures-util",
  "glam",
  "js-sys",
+ "lz4_flex",
+ "miniz_oxide 0.8.9",
  "pollster 0.4.0",
  "rayon",
  "ruzstd",
@@ -5284,6 +5292,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide 0.8.9",
  "serde_json",
 ]
 

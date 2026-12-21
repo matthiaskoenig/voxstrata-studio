@@ -4,7 +4,8 @@
 //! within `--wait`. A store may be an address (`http://host:port/...`): of a store
 //! `voxstrata serve` serves, or of the server itself, whose stores and runs the window lists;
 //! its token comes from the address (`#token=...`) or `VOXSTRATA_TOKEN`. `--geometry <store>`
-//! draws a geometry store (`voxstrata import`'s) over the store, in its um frame.
+//! draws a geometry store (`voxstrata import`'s) over the store, in its um frame; `--slide
+//! <store>` an OME-Zarr slide under it, in its slide frame.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
@@ -17,6 +18,7 @@ fn main() -> eframe::Result {
     let mut size: Option<[f32; 2]> = None;
     let mut time: usize = 0;
     let mut geometry: Option<String> = None;
+    let mut slide: Option<String> = None;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -36,6 +38,12 @@ fn main() -> eframe::Result {
             "--geometry" => {
                 geometry = Some(it.next().cloned().unwrap_or_else(|| {
                     eprintln!("--geometry needs a geometry store: a directory or an address");
+                    std::process::exit(2)
+                }));
+            }
+            "--slide" => {
+                slide = Some(it.next().cloned().unwrap_or_else(|| {
+                    eprintln!("--slide needs an OME-Zarr slide: a directory or an address");
                     std::process::exit(2)
                 }));
             }
@@ -70,11 +78,12 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "voxstrata-studio [<store> [<field>]] [--geometry <store>] [--synthetic <edge>] [--time <index>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
+                    "voxstrata-studio [<store> [<field>]] [--geometry <store>] [--slide <store>] [--synthetic <edge>] [--time <index>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
                      <store>: a directory, or the address of a store or of a server (voxstrata serve);\n\
                      \x20 a server's token: #token=<token> in its address, or VOXSTRATA_TOKEN\n\
                      --geometry: a geometry store (voxstrata import) drawn over the store, in its\n\
                      \x20 um frame\n\
+                     --slide: an OME-Zarr slide drawn under the store, in its slide frame\n\
                      --screenshot: save the window once every brick arrived, then close\n\
                      --bench: after the first picture, turn the 3D views while playing for <s> seconds;\n\
                      \x20 print the first picture's time, the frame times and the playback rate as JSON\n\
@@ -135,20 +144,26 @@ fn main() -> eframe::Result {
                 ),
             };
             let app = app.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
-            // the geometry's token: in its address, or the store's
-            let (geometry, token) = match geometry.as_deref().map(voxstrata_studio::Url::parse) {
+            // the geometry's and the slide's tokens: in their addresses, or the store's
+            let with_token = |address: Option<String>| match address
+                .as_deref()
+                .map(voxstrata_studio::Url::parse)
+            {
                 Some(Ok(mut url)) if matches!(url.scheme(), "http" | "https") => {
                     let token = voxstrata_studio::server_view::token_of(&url)
                         .or_else(|| std::env::var("VOXSTRATA_TOKEN").ok());
                     url.set_fragment(None);
                     (Some(url.to_string()), token)
                 }
-                _ => (geometry, None),
+                _ => (address, None),
             };
+            let (geometry, token) = with_token(geometry);
+            let (slide, slide_token) = with_token(slide);
             let app = app
                 .with_time(time)
                 .settle_within(wait)
-                .with_geometry(geometry.as_deref(), token);
+                .with_geometry(geometry.as_deref(), token)
+                .with_slide(slide.as_deref(), slide_token);
             let app = match pulse {
                 Some(pulse) => app.watched(pulse),
                 None => app,

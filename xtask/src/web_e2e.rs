@@ -470,6 +470,12 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         geometry(base, out, m),
         failed,
     );
+    check("a_slide_draws_under_a_store", slide(base, out), failed);
+    // a fresh browser for what follows: Chrome frees the wasm memory of the workers of a page
+    // left only late, and a tab whose pages were opened again and again (those above, about
+    // 18 wasm instances each) has none left to give the next ("WebAssembly.instantiate(): Out
+    // of memory")
+    let _ = axi(&["stop"]);
     check("a_mesh_is_made_in_its_worker", mesh(base, out), failed);
     if Path::new(VESSELS).exists() {
         check(
@@ -685,6 +691,89 @@ fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
     } else {
         Err(format!("{refused:?}"))
     }
+}
+
+/// Write the slide fixture `fixture` of voxstrata-io's tests at `dir` (by its example).
+fn write_slide(fixture: &str, dir: &Path) -> Result<(), String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args([
+            "run",
+            "-q",
+            "-p",
+            "voxstrata-io",
+            "--features",
+            "testing",
+            "--example",
+            "write_slide",
+            "--",
+            fixture,
+        ])
+        .arg(dir)
+        .output()
+        .map_err(|e| format!("write_slide: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "write_slide {fixture}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+
+/// a_slide_draws_under_a_store: a slide of the size of the slide fields' (marked where the
+/// field of the slide's geometry lies) opened under that geometry over HTTP (`?slide=` beside
+/// `?geometry=`), named as the slide of the geometry's frame: its tiles read (in the decode
+/// pool) and drawn in the render worker, none failing; once as Zarr v2 from a plain host, once
+/// as Zarr v3 in shards from a host which gzips what it sends whole (each shard's index read
+/// by a suffix range); nothing fails, the console has no error, WebGPU refuses nothing.
+fn slide(base: &str, out: &Path) -> Result<(), String> {
+    let name = "mouse_apap_281mg_m1_he.zarr";
+    write_slide("marked.zarr", &out.join(name))?;
+    std::fs::create_dir_all(out.join("v3")).map_err(|e| format!("{}: {e}", out.display()))?;
+    write_slide("marked-v3.zarr", &out.join("v3").join(name))?;
+    for (slide, shot) in [
+        (format!("{base}{name}"), "e2e-slide.png"),
+        (format!("{base}gzip/v3/{name}"), "e2e-slide-gzip.png"),
+    ] {
+        open(&format!(
+            "{base}?geometry={base}geometry-slide-field.zarr&slide={slide}"
+        ))?;
+        let s = wait_for(
+            "the slide is drawn under the geometry",
+            Duration::from_secs(120),
+            |s| {
+                settled(s)
+                    && s["geometry"].is_string()
+                    && s["slide"]["tiles"].as_u64().unwrap_or(0) > 0
+            },
+        )?;
+        let _ = axi(&["screenshot", &out.join(shot).to_string_lossy()]);
+        if s["worker"] != true
+            || s["slide"]["name"] != "mouse_apap_281mg_m1_he"
+            || s["slide"]["tiles_failed"] != 0
+            || s["failed"] != 0
+        {
+            return Err(format!(
+                "the slide {slide} should be drawn in the worker, no tile failing: {s}"
+            ));
+        }
+        // the browser logs each 404 as an error: a chunk not written (read as the fill value,
+        // the slide being sparse) and the look for the metadata of the other Zarr version are
+        // a slide's own; a tile which could not be read is counted above
+        let mut refused = webgpu_refusals()?;
+        refused.extend(gpu_errors()?);
+        refused.extend(
+            console_errors()?
+                .into_iter()
+                .filter(|e| !e.contains("status of 404")),
+        );
+        if !refused.is_empty() {
+            return Err(format!("{slide}: {refused:?}"));
+        }
+    }
+    Ok(())
 }
 
 /// The vessel store of the examples (3D, 553k tetrahedra), opened where it is present.
