@@ -4,7 +4,7 @@
 mod common;
 
 use glam::Vec3;
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid};
 use voxstrata_render::{
     Axis, Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, Scale, SliceLayer,
     View,
@@ -238,7 +238,7 @@ fn a_slice_draws_coarser_bricks_where_finer_ones_are_missing_and_says_which() {
         level: 0,
         brick: [0, 0, 0],
     };
-    assert!(renderer.upload_brick(&gpu, VOLUME, key, &brick(&grid, key, &f)));
+    assert!(renderer.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&grid, key, &f))));
     let camera = Camera::slice(Axis::Z, Vec3::new(50.0, 50.0, 2.5), 100.0);
     let s = scene(camera, slice(Axis::Z, 2.5, false));
     let drawn = renderer.render_view(&gpu, &s, 1, (100, 100));

@@ -68,7 +68,7 @@ pub fn assert_golden(gpu: &Gpu, name: &str, image: &image::RgbaImage, tolerance:
     }
 }
 
-use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey, CORE, VolumeGrid};
 use voxstrata_render::{Budgets, Renderer};
 
 /// The texels of brick `key` of `grid` (core plus apron, x fastest) of the voxel values `f`.
@@ -110,7 +110,12 @@ pub fn resident(
                     level,
                     brick: [x, y, z],
                 };
-                assert!(renderer.upload_brick(gpu, volume, key, &brick_of(&grid, key, f)));
+                assert!(renderer.upload_brick(
+                    gpu,
+                    volume,
+                    key,
+                    &Brick::new(brick_of(&grid, key, f))
+                ));
             }
         }
     }

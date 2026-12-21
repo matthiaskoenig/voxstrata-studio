@@ -200,8 +200,10 @@ fn main() -> Result<(), String> {
             break;
         }
         for (_, key) in &requests {
-            let texels = bricks.brick(*key).map_err(|e| e.to_string())?;
-            renderer.upload_brick(&gpu, VOLUME, *key, &texels);
+            let brick = voxstrata_render::volume::Brick::new(
+                bricks.brick(*key).map_err(|e| e.to_string())?,
+            );
+            renderer.upload_brick(&gpu, VOLUME, *key, &brick);
             loaded += 1;
         }
     }

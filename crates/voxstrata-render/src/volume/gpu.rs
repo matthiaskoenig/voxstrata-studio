@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
+use half::slice::HalfFloatSliceExt;
 
 use super::{BRICK, BrickKey, SlotAllocator, VolumeGrid};
 use crate::budgets::Ledger;
@@ -55,6 +56,17 @@ fn neck_cell(has_value: &[bool], t: usize) -> bool {
     })
 }
 
+thread_local! {
+    /// The guides of bricks built on this thread.
+    static GUIDES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The guides of bricks ([`BrickGuide`]) built on the calling thread so far: a host's tests see
+/// that the thread drawing its frames builds none.
+pub fn guides_built_here() -> u64 {
+    GUIDES.with(std::cell::Cell::get)
+}
+
 /// The guide of a brick through its missing values, by whether each of the brick's texels (x
 /// fastest) has a value: four bits for each block of `BLOCK`^3 texels (x fastest, the lowest
 /// of a word first).
@@ -65,6 +77,7 @@ fn neck_cell(has_value: &[bool], t: usize) -> bool {
 /// many of it (along any axis) has a value: a place in such a block is mixed from none.
 /// (Further out the distance may be less than the true one, never more.)
 fn brick_guide(has_value: &[bool]) -> Vec<u32> {
+    GUIDES.with(|g| g.set(g.get() + 1));
     let (n, blocks, block) = (BRICK as usize, BLOCKS, BLOCK as usize);
     // in blocks: how far each block is from one with a value, as far as `reach`
     let reach = (CLEAR_MAX as usize / block + 1).min(blocks);
@@ -139,6 +152,69 @@ fn brick_guide(has_value: &[bool]) -> Vec<u32> {
         words[b / 8] |= guide << (b % 8 * 4);
     }
     words
+}
+
+/// The guide of a brick for the rays through its missing values ([`brick_guide`]): made where
+/// the brick is made (a loader's thread, a worker), so that an upload only copies it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BrickGuide {
+    /// Every texel has a value: a place anywhere in the brick may be mixed from one.
+    Full,
+    /// No texel has a value: every block is as clear as the guide tells.
+    Empty,
+    /// Some texels have a value: the guide's words.
+    Words(Vec<u32>),
+}
+
+impl BrickGuide {
+    /// The guide of the brick of `texels` ([`BRICK`]^3, x fastest; NaN: no value).
+    pub fn of(texels: &[f32]) -> BrickGuide {
+        let missing = texels.iter().filter(|v| v.is_nan()).count();
+        if missing == 0 {
+            BrickGuide::Full
+        } else if missing == texels.len() {
+            BrickGuide::Empty
+        } else {
+            let has_value: Vec<bool> = texels.iter().map(|v| !v.is_nan()).collect();
+            BrickGuide::Words(brick_guide(&has_value))
+        }
+    }
+
+    /// Its words: the same in every block of a brick wholly with values or wholly without.
+    fn words(&self) -> std::borrow::Cow<'_, [u32]> {
+        let every = |guide: u32| std::borrow::Cow::Owned(vec![guide * 0x1111_1111; GUIDE_WORDS]);
+        match self {
+            BrickGuide::Full => every(GUIDE_VALUE),
+            BrickGuide::Empty => every(1 + CLEAR_MAX),
+            BrickGuide::Words(words) => std::borrow::Cow::Borrowed(words),
+        }
+    }
+}
+
+/// A brick as the atlas takes it: its texels ([`BRICK`]^3, x fastest, core plus apron; NaN: no
+/// value) and its guide, made together where the brick is made ([`Brick::new`]).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Brick {
+    /// The texels.
+    pub texels: Vec<f32>,
+    /// The guide of the rays through its missing values.
+    pub guide: BrickGuide,
+}
+
+impl Brick {
+    /// The brick of `texels`, its guide made here.
+    pub fn new(texels: Vec<f32>) -> Brick {
+        let guide = BrickGuide::of(&texels);
+        Brick { texels, guide }
+    }
+}
+
+impl From<Vec<f32>> for Brick {
+    fn from(texels: Vec<f32>) -> Brick {
+        Brick::new(texels)
+    }
 }
 
 #[repr(C)]
@@ -509,15 +585,16 @@ impl Volumes {
             .collect()
     }
 
-    /// Upload `texels` (BRICK^3, x fastest, core plus apron) as `key` of volume `id`.
+    /// Upload `brick` as `key` of volume `id`: its texels, and its guide as it was made.
     pub(crate) fn upload(
         &mut self,
         gpu: &Gpu,
         id: VolumeId,
         key: BrickKey,
-        texels: &[f32],
+        brick: &Brick,
         frame: u64,
     ) -> bool {
+        let texels = &brick.texels;
         assert_eq!(
             texels.len() as u64,
             BRICK_TEXELS,
@@ -537,10 +614,20 @@ impl Volumes {
             z: (slot / (nx * ny)) * BRICK,
         };
         let grid = self.volumes.get(&id).expect("the volume was added").grid;
-        let halves: Vec<half::f16> = texels
+        // the texels normalised, and their range in the same pass; then made half floats by
+        // the slice (the CPU's conversion where it has one)
+        let mut range = [f32::INFINITY, f32::NEG_INFINITY];
+        let normalised: Vec<f32> = texels
             .iter()
-            .map(|&v| half::f16::from_f32(grid.texel(v)))
+            .map(|&v| {
+                let t = grid.texel(v);
+                // (NaN, no value, is in neither)
+                range = [range[0].min(t), range[1].max(t)];
+                t
+            })
             .collect();
+        let mut halves = vec![half::f16::ZERO; normalised.len()];
+        halves.convert_from_f32_slice(&normalised);
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.atlas,
@@ -560,20 +647,20 @@ impl Volumes {
                 depth_or_array_layers: BRICK,
             },
         );
-        let has_value: Vec<bool> = halves.iter().map(|h| !h.is_nan()).collect();
+        // the guide as it was made with the brick (NaN stays NaN in a texel)
         gpu.queue.write_buffer(
             &self.guide,
             u64::from(slot) * GUIDE_BYTES,
-            bytemuck::cast_slice(&brick_guide(&has_value)),
+            bytemuck::cast_slice(&brick.guide.words()),
         );
-        // the brick's range as its texels hold it (stored half floats), as the rays read it
-        let range = halves
-            .iter()
-            .map(|h| h.to_f32())
-            .filter(|v| !v.is_nan())
-            .fold([f32::INFINITY, f32::NEG_INFINITY], |[lo, hi], v| {
-                [lo.min(v), hi.max(v)]
-            });
+        // the brick's range as its texels hold it (stored half floats), as the rays read it: a
+        // half float's rounding keeps the order, so the least and largest rounded are those of
+        // the least and largest
+        let range = if range[0] <= range[1] {
+            range.map(|v| half::f16::from_f32(v).to_f32())
+        } else {
+            range
+        };
         self.brick_ranges.insert((id, key), range);
         let v = self.volumes.get_mut(&id).expect("the volume was added");
         if key.time == v.page_time {
@@ -1218,6 +1305,23 @@ mod tests {
             y.clone()
                 .any(|j| x.clone().any(|i| has[i + n * (j + n * k)]))
         })
+    }
+
+    #[test]
+    fn a_brick_wholly_with_values_or_without_has_the_guide_of_its_texels_unbuilt() {
+        let n = (BRICK * BRICK * BRICK) as usize;
+        for (texels, has) in [(vec![1.0f32; n], true), (vec![f32::NAN; n], false)] {
+            let guide = BrickGuide::of(&texels);
+            assert!(!matches!(guide, BrickGuide::Words(_)), "not built");
+            assert_eq!(*guide.words(), brick_guide(&vec![has; n]));
+        }
+        let mut texels = vec![1.0f32; n];
+        texels[n / 2] = f32::NAN;
+        let has: Vec<bool> = texels.iter().map(|v| !v.is_nan()).collect();
+        assert_eq!(
+            BrickGuide::of(&texels),
+            BrickGuide::Words(brick_guide(&has))
+        );
     }
 
     #[test]

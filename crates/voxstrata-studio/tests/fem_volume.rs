@@ -568,6 +568,7 @@ fn the_bricks_of_a_mesh_are_made_off_the_window_thread_and_the_probe_says_resamp
     let dir = tempfile::tempdir().unwrap();
     let path = long(dir.path());
     let work = voxstrata_pipeline::mesh::mesh_work_here();
+    let guides = voxstrata_render::volume::guides_built_here();
     let mut h = window(Dataset::open(&path, Some("glucose")).unwrap());
     // panel 1 shows glucose too, its cutaway: what it draws is the mesh's own
     h.state_mut().show_variables(&["glucose", "glucose"]);
@@ -582,6 +583,11 @@ fn the_bricks_of_a_mesh_are_made_off_the_window_thread_and_the_probe_says_resamp
         voxstrata_pipeline::mesh::mesh_work_here(),
         work,
         "no brick resampled on the window's thread"
+    );
+    assert_eq!(
+        voxstrata_render::volume::guides_built_here(),
+        guides,
+        "no brick's guide built on the window's thread"
     );
     // the layers name what the panel selected draws
     use egui_kittest::kittest::Queryable;

@@ -4,7 +4,7 @@
 mod common;
 
 use glam::Vec3;
-use voxstrata_render::volume::{BRICK, BrickKey, VolumeGrid};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey, VolumeGrid};
 use voxstrata_render::{
     Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
     VolumeMode,
@@ -137,7 +137,7 @@ fn constant(r: &mut Renderer, gpu: &voxstrata_render::Gpu, value: f32, extent: [
         gpu,
         VOLUME,
         key,
-        &vec![value; (BRICK * BRICK * BRICK) as usize],
+        &Brick::new(vec![value; (BRICK * BRICK * BRICK) as usize]),
     );
 }
 

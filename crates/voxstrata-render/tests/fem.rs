@@ -5,7 +5,7 @@
 mod common;
 
 use glam::Vec3;
-use voxstrata_render::volume::{BRICK, BrickKey, VolumeGrid};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey, VolumeGrid};
 use voxstrata_render::{
     Axis, Budgets, Camera, Clip, Colormap, EdgeStyle, FemError, FemGeometry, FemLayer, FemValues,
     Layer, LayerKind, Projection, RenderScene, Renderer, Scale, Side, SliceLayer, View,
@@ -963,7 +963,12 @@ fn the_surfaces_count_against_the_atlas_budget() {
         brick: [0, 0, 0],
     };
     let ramp = |v: [u32; 3]| (v[0] as f32 + 0.5) / 32.0;
-    assert!(r.upload_brick(&gpu, 4, key, &common::brick_of(&grid, key, &ramp)));
+    assert!(r.upload_brick(
+        &gpu,
+        4,
+        key,
+        &Brick::new(common::brick_of(&grid, key, &ramp))
+    ));
     // 128 x 128 squares: 16641 positions and 32768 triangles, about three bricks
     let g = grid_mesh(128, 32.0, 0.0);
     r.add(&gpu, &g);
@@ -997,7 +1002,12 @@ fn the_surfaces_count_against_the_atlas_budget() {
     // (as after a lost device); then the slice draws as before
     let back = |r: &mut Renderer| {
         assert!(!r.is_resident(4, key));
-        assert!(r.upload_brick(&gpu, 4, key, &common::brick_of(&grid, key, &ramp)));
+        assert!(r.upload_brick(
+            &gpu,
+            4,
+            key,
+            &Brick::new(common::brick_of(&grid, key, &ramp))
+        ));
         let img = shot(&gpu, r, from_above(), vec![slice.clone()], 32);
         for px in [2u32, 15, 29] {
             let want = colour(Colormap::Viridis, (px as f32 + 0.5) / 32.0);
@@ -1162,7 +1172,12 @@ fn with_a_brick(gpu: &voxstrata_render::Gpu) -> (Renderer, BrickKey) {
         brick: [0, 0, 0],
     };
     let ramp = |v: [u32; 3]| (v[0] as f32 + 0.5) / 32.0;
-    assert!(r.upload_brick(gpu, 4, key, &common::brick_of(&grid, key, &ramp)));
+    assert!(r.upload_brick(
+        gpu,
+        4,
+        key,
+        &Brick::new(common::brick_of(&grid, key, &ramp))
+    ));
     (r, key)
 }
 
@@ -1200,7 +1215,12 @@ fn values_of_each_time_keep_the_bricks_resident() {
     if !r.is_resident(4, key) {
         let grid = VolumeGrid::new([32, 32, 1], 1, 1.0, Vec3::ZERO);
         let ramp = |v: [u32; 3]| (v[0] as f32 + 0.5) / 32.0;
-        assert!(r.upload_brick(&gpu, 4, key, &common::brick_of(&grid, key, &ramp)));
+        assert!(r.upload_brick(
+            &gpu,
+            4,
+            key,
+            &Brick::new(common::brick_of(&grid, key, &ramp))
+        ));
     }
     let (fem, atlas) = (r.fem_bytes(), r.atlas_bytes());
     // playback: the values of each time replace those of the last, as many of them

@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use futures_util::FutureExt;
 use futures_util::future::{LocalBoxFuture, Shared};
-use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array};
-use voxstrata_render::volume::BrickKey;
+use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
+use voxstrata_render::volume::{Brick, BrickGuide, BrickKey};
 use voxstrata_studio::bridge::{SourceDesc, SourceSpec, decode, encode};
 use voxstrata_studio::host::{Opened, open_spec, read_brick};
 use wasm_bindgen::JsCast;
@@ -24,7 +24,7 @@ pub fn pool_size(threads: f64) -> u32 {
     (threads as u32).saturating_sub(2).max(2)
 }
 
-type Answer = Rc<RefCell<Option<Result<Vec<f32>, String>>>>;
+type Answer = Rc<RefCell<Option<Result<Brick, String>>>>;
 
 /// A read waiting for its worker's answer.
 struct Waiting {
@@ -100,7 +100,20 @@ fn answered(data: &JsValue) {
         return;
     };
     let result = match field(data, "texels").dyn_into::<Float32Array>() {
-        Ok(texels) => Ok(texels.to_vec()),
+        Ok(texels) => {
+            // the guide as the decode worker made it
+            let guide = match field(data, "guide").dyn_into::<Uint32Array>() {
+                Ok(words) => BrickGuide::Words(words.to_vec()),
+                Err(_) if field(data, "guide").as_string().as_deref() == Some("empty") => {
+                    BrickGuide::Empty
+                }
+                Err(_) => BrickGuide::Full,
+            };
+            Ok(Brick {
+                texels: texels.to_vec(),
+                guide,
+            })
+        }
         Err(_) => Err(field(data, "error")
             .as_string()
             .unwrap_or_else(|| "a decode worker failed".to_owned())),
@@ -129,7 +142,7 @@ struct Read {
 }
 
 impl Future for Read {
-    type Output = Result<Vec<f32>, String>;
+    type Output = Result<Brick, String>;
 
     fn poll(
         self: Pin<&mut Self>,
@@ -152,10 +165,7 @@ impl Future for Read {
 }
 
 /// Read brick `key` of the source `desc` describes in the least busy worker.
-fn read(
-    desc: &SourceDesc,
-    key: BrickKey,
-) -> Pin<Box<dyn Future<Output = Result<Vec<f32>, String>>>> {
+fn read(desc: &SourceDesc, key: BrickKey) -> Pin<Box<dyn Future<Output = Result<Brick, String>>>> {
     let request = encode(&(desc.spec.clone(), key));
     let sent = POOL.with(|p| {
         let mut p = p.borrow_mut();
@@ -243,10 +253,23 @@ pub fn decode_message(data: JsValue) {
         let answer = Object::new();
         let _ = Reflect::set(&answer, &"id".into(), &id.into());
         let posted = match result {
-            Ok(texels) => {
-                let texels = Float32Array::from(&texels[..]);
+            Ok(brick) => {
+                // the texels and the guide made here, both transferred
+                let texels = Float32Array::from(&brick.texels[..]);
                 let _ = Reflect::set(&answer, &"texels".into(), &texels);
-                scope().post_message_with_transfer(&answer, &Array::of1(&texels.buffer()))
+                let transfer = Array::of1(&texels.buffer());
+                match &brick.guide {
+                    BrickGuide::Words(words) => {
+                        let words = Uint32Array::from(&words[..]);
+                        let _ = Reflect::set(&answer, &"guide".into(), &words);
+                        transfer.push(&words.buffer());
+                    }
+                    BrickGuide::Empty => {
+                        let _ = Reflect::set(&answer, &"guide".into(), &"empty".into());
+                    }
+                    BrickGuide::Full => {}
+                }
+                scope().post_message_with_transfer(&answer, &transfer)
             }
             Err(why) => {
                 let _ = Reflect::set(&answer, &"error".into(), &why.into());

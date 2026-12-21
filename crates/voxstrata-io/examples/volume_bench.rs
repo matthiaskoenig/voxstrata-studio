@@ -19,7 +19,7 @@ use std::sync::Arc;
 use voxstrata_data::volume::{BrickSource, Synthetic};
 use voxstrata_io::result5::ResultStore;
 use voxstrata_io::zarr3::FsStore;
-use voxstrata_render::volume::{BRICK, BrickKey};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey};
 use voxstrata_render::{
     Camera, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
     VolumeMode,
@@ -112,13 +112,18 @@ fn load(
     keys: &[(u64, BrickKey)],
 ) -> Duration {
     let start = Instant::now();
-    let bricks: Vec<(BrickKey, Vec<f32>)> = keys
+    let bricks: Vec<(BrickKey, Brick)> = keys
         .par_iter()
-        .map(|(_, key)| (*key, source.brick(*key).expect("the brick reads")))
+        .map(|(_, key)| {
+            (
+                *key,
+                Brick::new(source.brick(*key).expect("the brick reads")),
+            )
+        })
         .collect();
     let fetched = start.elapsed();
-    for (key, texels) in &bricks {
-        renderer.upload_brick(gpu, VOLUME, *key, texels);
+    for (key, brick) in &bricks {
+        renderer.upload_brick(gpu, VOLUME, *key, brick);
     }
     fetched
 }

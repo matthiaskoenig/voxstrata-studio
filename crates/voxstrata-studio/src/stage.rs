@@ -531,8 +531,8 @@ impl Stage {
                 let mut uploads = 0;
                 for (volume, key, result) in l.loader.poll() {
                     // a failure counts towards the brick's retries in the loader's scheduler
-                    if let Ok(texels) = result {
-                        l.renderer.upload_brick(&self.gpu, volume, key, &texels);
+                    if let Ok(brick) = result {
+                        l.renderer.upload_brick(&self.gpu, volume, key, &brick);
                         uploads += 1;
                     }
                 }

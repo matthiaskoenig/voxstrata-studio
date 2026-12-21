@@ -16,7 +16,7 @@ use crate::pick::{DepthProbe, PickFuture};
 use crate::slice::{Slices, plane_bricks};
 use crate::tubes::Tubes;
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
-use crate::volume::{BrickKey, VolumeGrid, VolumeLimits, VolumeRefused, select_bricks};
+use crate::volume::{Brick, BrickKey, VolumeGrid, VolumeLimits, VolumeRefused, select_bricks};
 use crate::{
     Budgets, FemGeometry, FemId, FemValues, Gpu, Hit, Layer, LayerId, LayerKind, MeshId,
     RenderScene, TriMesh, Tube, TubesId, View, ViewId, VolumeId,
@@ -385,10 +385,12 @@ impl Renderer {
         self.generation += 1;
     }
 
-    /// Upload brick `key` of volume `id`: [`crate::volume::BRICK`]^3 texels, x fastest, core
-    /// plus apron. Returns false when the atlas is full of bricks of the current frame.
-    pub fn upload_brick(&mut self, gpu: &Gpu, id: VolumeId, key: BrickKey, texels: &[f32]) -> bool {
-        let uploaded = self.volumes.upload(gpu, id, key, texels, self.frame);
+    /// Upload brick `key` of volume `id`: its [`crate::volume::BRICK`]^3 texels (x fastest, core
+    /// plus apron) and its guide, made with it where it was made ([`Brick::new`]: the upload
+    /// copies them, and builds nothing on the thread drawing the frames). Returns false when
+    /// the atlas is full of bricks of the current frame.
+    pub fn upload_brick(&mut self, gpu: &Gpu, id: VolumeId, key: BrickKey, brick: &Brick) -> bool {
+        let uploaded = self.volumes.upload(gpu, id, key, brick, self.frame);
         if uploaded {
             self.generation += 1;
         }

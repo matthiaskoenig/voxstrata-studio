@@ -4,7 +4,7 @@
 mod common;
 
 use glam::Vec3;
-use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey, CORE, VolumeGrid};
 use voxstrata_render::{
     Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
     VolumeMode,
@@ -106,7 +106,7 @@ fn a_fully_resident_ball_matches_its_golden_image() {
     let g = grid();
     for level in [1u8, 0] {
         for key in all_keys(&g, level) {
-            r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+            r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
         }
     }
     let img = pollster::block_on(r.capture(&gpu, &scene(), 1, (192, 192)));
@@ -137,7 +137,7 @@ fn missing_bricks_draw_from_coarser_levels_and_are_requested() {
     let coarsest: Vec<_> = all_keys(&g, 1).into_iter().map(|k| (VOLUME, k)).collect();
     assert_eq!(first[..coarsest.len()], coarsest[..], "{first:?}");
     for (_, key) in &coarsest {
-        r.upload_brick(&gpu, VOLUME, *key, &brick(&g, *key));
+        r.upload_brick(&gpu, VOLUME, *key, &Brick::new(brick(&g, *key)));
     }
     // the coarse level draws the ball; the rays ask for the level-0 bricks they crossed
     let img = pollster::block_on(r.capture(&gpu, &scene, 1, size));
@@ -149,7 +149,7 @@ fn missing_bricks_draw_from_coarser_levels_and_are_requested() {
         "{second:?}"
     );
     for (_, key) in &second {
-        r.upload_brick(&gpu, VOLUME, *key, &brick(&g, *key));
+        r.upload_brick(&gpu, VOLUME, *key, &Brick::new(brick(&g, *key)));
     }
     assert!(r.render_view(&gpu, &scene, 1, size).redrawn);
     r.collect_feedback(&gpu, true);
@@ -169,7 +169,7 @@ fn an_uploaded_brick_redraws_the_view() {
     assert!(r.render_view(&gpu, &scene, 1, (32, 32)).redrawn);
     assert!(!r.render_view(&gpu, &scene, 1, (32, 32)).redrawn);
     let key = all_keys(&g, 1)[0];
-    r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     assert!(r.render_view(&gpu, &scene, 1, (32, 32)).redrawn);
 }
 
@@ -181,7 +181,7 @@ fn a_new_time_asks_for_the_bricks_the_last_time_needed() {
     let size = (192, 192);
     let mut scene = scene();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     r.render_view(&gpu, &scene, 1, size);
     r.collect_feedback(&gpu, true);
@@ -229,7 +229,7 @@ fn converge(
         for (_, key) in requests {
             assert_eq!(key.time, 0);
             assert!(u32::from(key.level) < g.levels);
-            r.upload_brick(gpu, VOLUME, key, &source(key));
+            r.upload_brick(gpu, VOLUME, key, &Brick::new(source(key)));
         }
     }
     panic!("the requests never stopped");
@@ -289,7 +289,7 @@ fn an_interactive_view_draws_the_volume_at_a_lower_resolution() {
     let g = grid();
     for level in [1u8, 0] {
         for key in all_keys(&g, level) {
-            r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+            r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
         }
     }
     let full = pollster::block_on(r.capture(&gpu, &scene(), 1, (192, 192)));
@@ -320,7 +320,7 @@ fn resident_renderer(gpu: &voxstrata_render::Gpu) -> Renderer {
     let g = grid();
     for level in [1u8, 0] {
         for key in all_keys(&g, level) {
-            r.upload_brick(gpu, VOLUME, key, &brick(&g, key));
+            r.upload_brick(gpu, VOLUME, key, &Brick::new(brick(&g, key)));
         }
     }
     r
@@ -384,11 +384,21 @@ fn the_renderer_reports_what_is_resident_per_time() {
     let g = grid();
     assert_eq!((r.atlas_used(), r.resident_times(VOLUME)), (0, vec![]));
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
-        r.upload_brick(&gpu, VOLUME, BrickKey { time: 4, ..key }, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
+        r.upload_brick(
+            &gpu,
+            VOLUME,
+            BrickKey { time: 4, ..key },
+            &Brick::new(brick(&g, key)),
+        );
     }
     let fine = all_keys(&g, 0)[0];
-    r.upload_brick(&gpu, VOLUME, BrickKey { time: 4, ..fine }, &brick(&g, fine));
+    r.upload_brick(
+        &gpu,
+        VOLUME,
+        BrickKey { time: 4, ..fine },
+        &Brick::new(brick(&g, fine)),
+    );
     assert_eq!(r.atlas_used(), 3);
     assert_eq!(r.resident_times(VOLUME), vec![(0, 1), (4, 0)]);
 }
@@ -399,7 +409,7 @@ fn an_orthographic_view_asks_for_the_level_its_pixels_need() {
     let mut r = renderer(&gpu);
     let g = grid();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     // the whole grid (120 voxels) across 128 pixels from far away: a level-0 voxel is a pixel
     let mut s = scene();
@@ -439,7 +449,7 @@ fn the_feedback_of_every_view_drawn_in_a_frame_arrives() {
     let mut r = renderer(&gpu);
     let g = grid();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     let s = two_views();
     r.render_view(&gpu, &s, 1, (128, 128));
@@ -463,7 +473,7 @@ fn the_renderer_settles_once_the_feedback_covers_the_last_upload() {
     let s = two_views();
     assert!(r.settled(), "nothing drawn, nothing to wait for");
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     assert!(!r.settled(), "an upload is not drawn yet");
     let mut rounds = 0;
@@ -483,7 +493,7 @@ fn the_renderer_settles_once_the_feedback_covers_the_last_upload() {
             break;
         }
         for (_, key) in requests {
-            r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+            r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
         }
         rounds += 1;
         assert!(rounds < 40, "it converges");
@@ -500,7 +510,7 @@ fn misses_of_an_old_camera_do_not_outlive_it() {
     let mut r = renderer(&gpu);
     let g = grid();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     let mut s = scene();
     let mut second = s.views[0].clone();
@@ -540,7 +550,7 @@ fn a_constant_field_with_a_range_of_zero_width_is_drawn() {
     let g = grid();
     let constant = vec![0.5; (BRICK * BRICK * BRICK) as usize];
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &constant);
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(constant.clone()));
     }
     let draw = |r: &mut Renderer, range: [f32; 2]| {
         let s = with_layer(|v| {
@@ -568,7 +578,7 @@ fn the_skip_of_empty_bricks_takes_their_values_as_the_texels_hold_them() {
     let g = grid();
     let constant = vec![0.5; (BRICK * BRICK * BRICK) as usize];
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &constant);
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(constant.clone()));
     }
     let draw = |r: &mut Renderer, lo: f32| {
         let s = with_layer(|v| {
@@ -639,7 +649,7 @@ fn the_edge_of_missing_values_fades_in_without_steps() {
         level: 0,
         brick: [0, 0, 0],
     };
-    r.upload_brick(&gpu, VOLUME, key, &texels);
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(texels.clone()));
     for step in STEPS {
         let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
         layer.step = step;
@@ -712,7 +722,7 @@ fn a_wall_one_voxel_thick_between_missing_values_draws_in_full() {
         level: 0,
         brick: [0, 0, 0],
     };
-    r.upload_brick(&gpu, VOLUME, key, &texels);
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(texels.clone()));
     for step in STEPS {
         let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
         layer.step = step;
@@ -756,7 +766,7 @@ fn with_valid(
         level: 0,
         brick: [0, 0, 0],
     };
-    r.upload_brick(gpu, VOLUME, key, &texels);
+    r.upload_brick(gpu, VOLUME, key, &Brick::new(texels.clone()));
     r
 }
 
@@ -1175,8 +1185,13 @@ fn a_time_forgotten_is_asked_for_again_and_drawn_without_its_old_bricks() {
     let g = grid();
     let scene = scene();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
-        r.upload_brick(&gpu, VOLUME, BrickKey { time: 1, ..key }, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
+        r.upload_brick(
+            &gpu,
+            VOLUME,
+            BrickKey { time: 1, ..key },
+            &Brick::new(brick(&g, key)),
+        );
     }
     let size = (64, 64);
     let empty = centre(&pollster::block_on(
@@ -1265,7 +1280,7 @@ fn a_field_missing_outside_a_shape_is_drawn_to_its_edge() {
         level: 0,
         brick: [0, 0, 0],
     };
-    r.upload_brick(&gpu, VOLUME, key, &texels);
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(texels.clone()));
     let mut layer = slab_layer(Colormap::Viridis, 1.0, VolumeMode::Mip);
     layer.scale = Scale::Linear { lo: 0.0, hi: 1.0 };
     let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
@@ -1295,4 +1310,64 @@ fn a_field_missing_outside_a_shape_is_drawn_to_its_edge() {
         bleeds.len(),
         &bleeds[..bleeds.len().min(8)]
     );
+}
+
+/// The bricks of a burst, made as a loader makes them (their guides with them): of a field with
+/// holes (a guide to build for each), at keys of a grid of 4 x 4 x 4 bricks.
+fn burst() -> (VolumeGrid, Vec<(BrickKey, Brick)>) {
+    let n = 4 * CORE;
+    let grid = VolumeGrid::new([n, n, n], 1, 1.0, Vec3::ZERO);
+    let holes = |[x, y, z]: [u32; 3]| {
+        if (x / 3 + y / 5 + z / 7) % 4 == 0 {
+            f32::NAN
+        } else {
+            (x + y + z) as f32
+        }
+    };
+    let bricks = all_keys(&grid, 0)
+        .into_iter()
+        .map(|key| (key, Brick::new(common::brick_of(&grid, key, &holes))))
+        .collect();
+    (grid, bricks)
+}
+
+#[test]
+fn a_burst_of_64_uploads_costs_the_drawing_thread_no_more_than_its_texels() {
+    let gpu = common::gpu();
+    let (grid, bricks) = burst();
+    assert_eq!(bricks.len(), 64);
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 64 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    r.add_volume(&gpu, VOLUME, grid)
+        .expect("a grid the device holds");
+    // a warm-up: the first write allocates the queue's staging
+    let (key, first) = &bricks[0];
+    assert!(r.upload_brick(&gpu, VOLUME, *key, first));
+    let built = voxstrata_render::volume::guides_built_here();
+    let start = std::time::Instant::now();
+    for (key, brick) in &bricks[1..] {
+        assert!(r.upload_brick(&gpu, VOLUME, *key, brick));
+    }
+    let per_brick = start.elapsed().as_secs_f64() * 1000.0 / 63.0;
+    assert_eq!(
+        voxstrata_render::volume::guides_built_here(),
+        built,
+        "no guide built while uploading"
+    );
+    assert!(
+        bricks
+            .iter()
+            .all(|(_, b)| matches!(b.guide, voxstrata_render::volume::BrickGuide::Words(_))),
+        "every brick of the burst has a guide to build"
+    );
+    eprintln!("an upload costs the drawing thread {per_brick:.3} ms a brick");
+    // no more than before the guides were built at upload (release; a debug build converts the
+    // texels several times slower, and its uploads are untimed)
+    if !cfg!(debug_assertions) {
+        assert!(
+            per_brick <= 0.85,
+            "an upload costs the drawing thread {per_brick:.3} ms a brick, more than 0.85 ms"
+        );
+    }
 }

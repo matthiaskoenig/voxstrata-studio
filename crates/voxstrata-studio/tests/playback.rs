@@ -290,8 +290,9 @@ fn stepping_through_many_times_keeps_the_tables_bounded() {
                     level: level as u8,
                     brick: [i % bx, (i / bx) % by, i / (bx * by)],
                 };
-                let texels = field.brick(key).expect("the brick");
-                renderer.upload_brick(&gpu, 1, key, &texels);
+                let brick =
+                    voxstrata_render::volume::Brick::new(field.brick(key).expect("the brick"));
+                renderer.upload_brick(&gpu, 1, key, &brick);
             }
         }
         assert!(

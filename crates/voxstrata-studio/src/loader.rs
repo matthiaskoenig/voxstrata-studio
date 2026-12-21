@@ -4,7 +4,9 @@
 //! timeout and a failed one is asked for again later. Natively worker threads take
 //! [`Scheduler::next`]; in the browser the reads are fetches on the page's event loop, as many at
 //! once as the scheduler allows ([`IN_FLIGHT`]), each in a decode worker where the page has
-//! them ([`set_reader`]). Finished bricks wait for the next frame.
+//! them ([`set_reader`]). Each brick's guide ([`Brick`]) is made where it is read (a fetch
+//! thread, a decode worker, a mesh worker), so that the frame only copies it. Finished bricks
+//! wait for the next frame.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,7 +16,7 @@ use std::time::Duration;
 use voxstrata_data::DataError;
 use voxstrata_data::schedule::{Request, Scheduler, SourceId};
 use voxstrata_data::volume::BrickSource;
-use voxstrata_render::volume::{BRICK, BrickKey};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey};
 
 /// The reads in flight at once in the browser.
 #[cfg(target_arch = "wasm32")]
@@ -27,7 +29,7 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const BRICK_BYTES: usize = (BRICK * BRICK * BRICK) as usize * 4;
 
 /// A brick of a source that arrived, or why it did not.
-pub type Fetched = (SourceId, BrickKey, Result<Vec<f32>, String>);
+pub type Fetched = (SourceId, BrickKey, Result<Brick, String>);
 
 struct Shared {
     scheduler: Scheduler,
@@ -40,11 +42,11 @@ struct Shared {
 
 /// Reads brick `key` of the source `desc` describes elsewhere: in a decode worker.
 #[cfg(target_arch = "wasm32")]
-pub type ReadFn =
-    fn(
-        &crate::bridge::SourceDesc,
-        BrickKey,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<f32>, String>>>>;
+pub type ReadFn = fn(
+    &crate::bridge::SourceDesc,
+    BrickKey,
+)
+    -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Brick, String>>>>;
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
@@ -72,14 +74,14 @@ fn finish(
     shared: &(Mutex<Shared>, Condvar),
     source: SourceId,
     key: BrickKey,
-    result: Result<Vec<f32>, DataError>,
+    result: Result<Brick, DataError>,
 ) -> Fetched {
     let (lock, ready) = shared;
     let mut s = lock.lock().expect("the scheduler lock");
     let fetched = match result {
-        Ok(texels) => {
+        Ok(brick) => {
             s.scheduler.done(source, key, Ok(()));
-            (source, key, Ok(texels))
+            (source, key, Ok(brick))
         }
         Err(e) => {
             let message = e.to_string();
@@ -164,7 +166,8 @@ impl Loader {
                                 s = ready.wait_timeout(s, wait).expect("the scheduler lock").0;
                             }
                         };
-                        let result = source.brick(request.key);
+                        // its guide made here, with it
+                        let result = source.brick(request.key).map(Brick::new);
                         let fetched = finish(&shared, request.source, request.key, result);
                         if sender.send(fetched).is_err() {
                             return;
@@ -295,7 +298,7 @@ impl Loader {
                         (Some(read), Some(desc)) if desc.spec.decoded() => {
                             read(&desc, request.key).await.map_err(DataError::Metadata)
                         }
-                        _ => source.brick_async(request.key).await,
+                        _ => source.brick_made(request.key).await,
                     };
                     let _ = sender.send(finish(&shared, request.source, request.key, result));
                 });

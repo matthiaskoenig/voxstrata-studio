@@ -4,7 +4,7 @@
 mod common;
 
 use glam::Vec3;
-use voxstrata_render::volume::VolumeGrid;
+use voxstrata_render::volume::{Brick, VolumeGrid};
 use voxstrata_render::{
     Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Scale, View, VolumeLayer, VolumeMode,
 };
@@ -64,7 +64,12 @@ fn a_lost_device_comes_back_with_the_same_picture() {
     assert_eq!(again.len() as u32, bx * by * bz);
     for (volume, key) in again {
         assert_eq!(volume, VOLUME);
-        assert!(r.upload_brick(&gpu, volume, key, &common::brick_of(&grid(), key, &ball)));
+        assert!(r.upload_brick(
+            &gpu,
+            volume,
+            key,
+            &Brick::new(common::brick_of(&grid(), key, &ball))
+        ));
     }
     let after = pollster::block_on(r.capture(&gpu, &scene(), 1, (96, 96)));
     assert_eq!(before.dimensions(), after.dimensions());

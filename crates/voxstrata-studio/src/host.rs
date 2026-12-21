@@ -276,8 +276,8 @@ impl Host {
         self.renderer.collect_feedback(&self.gpu, false);
         for (volume, key, result) in self.loader.poll() {
             // a failure counts towards the brick's retries in the loader's scheduler
-            if let Ok(texels) = result {
-                self.renderer.upload_brick(&self.gpu, volume, key, &texels);
+            if let Ok(brick) = result {
+                self.renderer.upload_brick(&self.gpu, volume, key, &brick);
                 self.uploads += 1;
                 self.resident_changed = true;
             }
@@ -558,6 +558,17 @@ impl BrickSource for MeshDescribed {
         &self,
         key: BrickKey,
     ) -> voxstrata_data::BoxFuture<'_, Result<Vec<f32>, voxstrata_data::DataError>> {
+        Box::pin(async move { self.brick_made(key).await.map(|b| b.texels) })
+    }
+
+    /// The brick with its guide, both made in the mesh worker.
+    fn brick_made(
+        &self,
+        key: BrickKey,
+    ) -> voxstrata_data::BoxFuture<
+        '_,
+        Result<voxstrata_render::volume::Brick, voxstrata_data::DataError>,
+    > {
         let (ask, var, grid) = (self.ask, self.var.clone(), self.desc.grid);
         Box::pin(async move {
             crate::mesh_worker::ask_brick(ask, &var, grid, key)
@@ -595,9 +606,12 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, String> {
     }
 }
 
-/// Brick `key` of `source`, read and decoded.
-pub async fn read_brick(source: &Opened, key: BrickKey) -> Result<Vec<f32>, String> {
-    source.brick_async(key).await.map_err(|e| e.to_string())
+/// Brick `key` of `source`, read and decoded, its guide made with it (here: a decode worker).
+pub async fn read_brick(
+    source: &Opened,
+    key: BrickKey,
+) -> Result<voxstrata_render::volume::Brick, String> {
+    source.brick_made(key).await.map_err(|e| e.to_string())
 }
 
 /// Opens the sources a native host reads: the synthetic field, and stores over HTTP.

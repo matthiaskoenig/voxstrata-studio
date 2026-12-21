@@ -17,7 +17,7 @@ use voxstrata_doc::present::{MeshKept, NOT_WRITTEN, make_brick, mesh_grid, sampl
 #[cfg(not(target_arch = "wasm32"))]
 use voxstrata_pipeline::mesh::MeshInput;
 use voxstrata_pipeline::mesh::MeshMaker;
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid};
 
 use crate::mesh_worker::RemoteMesh;
 
@@ -219,12 +219,31 @@ impl BrickSource for MeshBricks {
 
     fn brick_async(&self, key: BrickKey) -> BoxFuture<'_, Result<Vec<f32>, DataError>> {
         Box::pin(async move {
+            match &self.resampler {
+                // its guide is made by the reader (a loader's thread)
+                #[cfg(not(target_arch = "wasm32"))]
+                Resampler::Here(volume) if key.time < self.written() => volume
+                    .brick(&self.key, &self.grid, key)
+                    .await
+                    .map_err(failed),
+                _ => self.brick_made(key).await.map(|b| b.texels),
+            }
+        })
+    }
+
+    /// The brick with its guide, both made where the mesh is held: on this thread (a loader's)
+    /// or in the mesh worker.
+    fn brick_made(&self, key: BrickKey) -> BoxFuture<'_, Result<Brick, DataError>> {
+        Box::pin(async move {
             if key.time >= self.written() {
                 return Err(DataError::NotWritten);
             }
             match &self.resampler {
                 #[cfg(not(target_arch = "wasm32"))]
-                Resampler::Here(volume) => volume.brick(&self.key, &self.grid, key).await,
+                Resampler::Here(volume) => volume
+                    .brick(&self.key, &self.grid, key)
+                    .await
+                    .map(Brick::new),
                 Resampler::Worker(remote) => remote.brick(&self.key, self.grid, key).await,
             }
             .map_err(failed)

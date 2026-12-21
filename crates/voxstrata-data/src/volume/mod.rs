@@ -8,7 +8,7 @@ mod synthetic;
 
 pub use synthetic::Synthetic;
 
-use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey, CORE, VolumeGrid};
 
 use crate::{BoxFuture, DataError};
 
@@ -62,6 +62,13 @@ pub trait BrickSource: Send + Sync {
     /// [`BrickSource::brick`].
     fn brick_async(&self, key: BrickKey) -> BoxFuture<'_, Result<Vec<f32>, DataError>> {
         Box::pin(std::future::ready(self.brick(key)))
+    }
+    /// Brick `key` as the atlas takes it, with its guide ([`Brick::new`]), without blocking:
+    /// made where the read runs (a loader's thread, a worker), never on the thread drawing the
+    /// frames. By default [`BrickSource::brick_async`]'s texels, their guide made here; a source
+    /// whose bricks are made elsewhere (a mesh worker) brings the guide made there.
+    fn brick_made(&self, key: BrickKey) -> BoxFuture<'_, Result<Brick, DataError>> {
+        Box::pin(async move { self.brick_async(key).await.map(Brick::new) })
     }
     /// The value at point `point` (um), in voxel `voxel` of `level`, at time index `time`: by
     /// default the voxel's ([`BrickSource::sample`]); a source whose bricks are resampled from

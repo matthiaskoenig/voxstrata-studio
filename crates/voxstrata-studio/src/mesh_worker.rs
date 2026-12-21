@@ -17,7 +17,7 @@ use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant};
 use voxstrata_io::result4::Result4Store;
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid};
 
 use crate::bridge::{decode, encode};
 use crate::mesh_bricks::MeshVolumes;
@@ -314,8 +314,9 @@ pub enum FromMesh {
     Refreshed(Result<(bool, MeshState), String>),
     /// Done.
     Done,
-    /// A brick of a volume resampled, or why it could not be.
-    Brick(Result<Vec<f32>, String>),
+    /// A brick of a volume resampled, with its guide made in the worker, or why it could not
+    /// be.
+    Brick(Result<Brick, String>),
     /// The value of a voxel of a volume (none where it has none), or why it could not be read.
     Sample(Result<Option<f64>, String>),
 }
@@ -447,12 +448,7 @@ impl RemoteMesh {
 
     /// Brick `key` of the volume on `grid` of the variable of key `var`, resampled in the
     /// worker.
-    pub async fn brick(
-        &self,
-        var: &str,
-        grid: VolumeGrid,
-        key: BrickKey,
-    ) -> Result<Vec<f32>, String> {
+    pub async fn brick(&self, var: &str, grid: VolumeGrid, key: BrickKey) -> Result<Brick, String> {
         ask_brick(self.ask, var, grid, key).await
     }
 
@@ -560,7 +556,7 @@ pub async fn ask_brick(
     var: &str,
     grid: VolumeGrid,
     key: BrickKey,
-) -> Result<Vec<f32>, String> {
+) -> Result<Brick, String> {
     let request = ToMesh::Brick {
         var: var.to_owned(),
         grid,
@@ -699,14 +695,15 @@ impl MeshServer {
         var: &str,
         grid: &VolumeGrid,
         key: BrickKey,
-    ) -> Result<Vec<f32>, String> {
+    ) -> Result<Brick, String> {
         let maker = self.maker().await;
-        let made = self.volumes.brick(&maker, var, grid, key).await;
+        let mut made = self.volumes.brick(&maker, var, grid, key).await;
         if made.is_err() && self.lost() {
             let maker = self.maker().await;
-            return self.volumes.brick(&maker, var, grid, key).await;
+            made = self.volumes.brick(&maker, var, grid, key).await;
         }
-        made
+        // its guide made here, in the worker: the window only copies it
+        made.map(Brick::new)
     }
 
     /// Answer `request` (any but [`ToMesh::Open`], which the worker answers by holding the

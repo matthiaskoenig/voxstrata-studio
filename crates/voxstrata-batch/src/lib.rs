@@ -23,7 +23,7 @@ use voxstrata_io::result5::ResultStore;
 use voxstrata_kernels::Kernels;
 use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
-use voxstrata_render::volume::{BrickKey, VolumeGrid, VolumeLimits};
+use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid, VolumeLimits};
 use voxstrata_render::{Gpu, MeshId, RenderScene, Renderer, Tube, VolumeId};
 
 pub use movie::{MovieOutput, movie, movie_of};
@@ -134,8 +134,8 @@ pub async fn flow_images(store: &ResultStore) -> FlowImages {
     FlowImages::of(&names, &store.tags(), |n| opened.get(n).cloned())
 }
 
-/// A brick read: its volume, key and texels.
-type Read = (VolumeId, BrickKey, Vec<f32>);
+/// A brick read: its volume, key, and texels with their guide.
+type Read = (VolumeId, BrickKey, Brick);
 
 /// A tile of a picture: the panel and where it is (x, y, width, height in pixels).
 pub type Tile = (usize, [u32; 4]);
@@ -516,7 +516,8 @@ impl Batch {
                             .map(|&(v, k)| {
                                 by_id[&v]
                                     .brick(k)
-                                    .map(|texels| (v, k, texels))
+                                    // its guide made here, on the reading thread
+                                    .map(|texels| (v, k, Brick::new(texels)))
                                     .map_err(|e| BatchError::Data(format!("brick {k:?}: {e}")))
                             })
                             .collect::<Result<Vec<_>, _>>()
@@ -532,8 +533,8 @@ impl Batch {
                 .collect()
         });
         for part in read {
-            for (v, k, texels) in part? {
-                self.renderer.upload_brick(&self.gpu, v, k, &texels);
+            for (v, k, brick) in part? {
+                self.renderer.upload_brick(&self.gpu, v, k, &brick);
             }
         }
         Ok(())
