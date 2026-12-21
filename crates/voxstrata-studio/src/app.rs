@@ -303,6 +303,9 @@ pub struct StudioApp {
     /// Why a screenshot or a benchmark gave up: the window did not settle in time.
     #[cfg(not(target_arch = "wasm32"))]
     gave_up: Option<String>,
+    /// The signs of life a watchdog looks at: [`StudioApp::watched`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pulse: Option<std::sync::Arc<crate::watchdog::Pulse>>,
     /// The 3D views turning: [`StudioApp::turn_for`].
     turning: Option<Turning>,
 }
@@ -316,18 +319,6 @@ pub const SETTLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(30
 /// and the process ends with it ([`gave_up_waiting`]).
 #[cfg(not(target_arch = "wasm32"))]
 static GAVE_UP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Whether a screenshot or a benchmark of this process saw its window settle.
-#[cfg(not(target_arch = "wasm32"))]
-static SETTLED_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether a screenshot or a benchmark of this process saw its window settle (and went on to
-/// take its picture, or to measure): `voxstrata-studio` gives up on a window not drawn at all
-/// (hidden, or on a locked screen) when none did in time.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn settled_once() -> bool {
-    SETTLED_ONCE.load(std::sync::atomic::Ordering::SeqCst)
-}
 
 /// Why a screenshot or a benchmark of this process gave up waiting for its window to settle,
 /// if one did: `voxstrata-studio` then ends with a failure.
@@ -470,6 +461,8 @@ impl StudioApp {
             settle_within: SETTLE_WITHIN,
             #[cfg(not(target_arch = "wasm32"))]
             gave_up: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pulse: None,
         }
     }
 
@@ -538,6 +531,16 @@ impl StudioApp {
         self
     }
 
+    /// Tell `pulse` that the window opened, and of every frame it draws: a watchdog
+    /// ([`crate::watchdog::watch`]) then ends a screenshot or a benchmark whose window is not
+    /// drawn, which the window itself cannot tell.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn watched(mut self, pulse: std::sync::Arc<crate::watchdog::Pulse>) -> StudioApp {
+        pulse.opened(std::time::Instant::now());
+        self.pulse = Some(pulse);
+        self
+    }
+
     /// Why a screenshot or a benchmark gave up (the window did not settle in time), if one did.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn gave_up(&self) -> Option<&str> {
@@ -576,7 +579,6 @@ impl StudioApp {
                 return;
             }
             if settled {
-                SETTLED_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
                 bench.first = Some(bench.started.elapsed().as_secs_f64());
                 bench.running = Some((now, Vec::new(), Vec::new()));
                 let s = self.st_mut();
@@ -664,7 +666,6 @@ impl StudioApp {
             return;
         }
         *requested = true;
-        SETTLED_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
         let (path, seconds) = (path.clone(), started.elapsed().as_secs_f64());
         let window = ctx.clone();
         ctx.request_screenshot(move |shot| {
@@ -3793,6 +3794,9 @@ impl eframe::App for StudioApp {
         self.keep_turning(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if let Some(pulse) = &self.pulse {
+                pulse.beat(std::time::Instant::now());
+            }
             self.take_screenshot(&ctx);
             self.run_bench(&ctx);
         }

@@ -38,6 +38,8 @@ pub mod token;
 pub mod totals;
 pub mod vessels;
 mod views;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod watchdog;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -45,7 +47,7 @@ mod web;
 pub use app::native_options;
 pub use app::{Marker, PanelChrome, StudioApp};
 #[cfg(not(target_arch = "wasm32"))]
-pub use app::{SETTLE_WITHIN, gave_up_waiting, settled_once};
+pub use app::{SETTLE_WITHIN, gave_up_waiting};
 pub use dataset::{Dataset, FieldOpener, Shown};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;
