@@ -813,8 +813,9 @@ fn click_at(h: &mut Harness<'static, StudioApp>, at: egui::Pos2) {
 /// The toasts of points not pinned.
 fn not_pinned(h: &Harness<'static, StudioApp>) -> Vec<String> {
     h.query_all_by(|n| {
-        n.value()
-            .is_some_and(|v| v.contains("not pinned") || v.contains("pinned point is off"))
+        n.value().is_some_and(|v| {
+            v.contains("not pinned") || v.contains("pinned point is off") || v.contains("is not on")
+        })
     })
     .filter_map(|n| n.value())
     .collect()
@@ -1061,4 +1062,72 @@ fn the_courses_read_on_after_a_failure_once_they_are_asked_to() {
         let want = 1.0 + 0.01 * 15.0 + 0.5 * t as f64;
         assert!((v.expect("a value") - want).abs() < 1e-9, "time {t}: {v:?}");
     }
+}
+
+#[test]
+fn clicks_on_the_top_face_of_a_real_mesh_at_the_home_view_each_pin_a_point() {
+    let path = Path::new(LOBULES);
+    if !path.exists() {
+        eprintln!("skipped: no store at {LOBULES}");
+        return;
+    }
+    let mut h = window(path, "tracer", [1280.0, 800.0]);
+    h.state_mut().set_all_3d();
+    // no cut: the top face of the lobules is a face of the mesh's box, whose vertices lie a
+    // float64's rounding above and below the box the window draws (in float32)
+    h.state_mut().document_mut().shared.clip = false;
+    settle(&mut h);
+    let centre = h
+        .get_by_role_and_label(Role::Canvas, "Panel 1: tracer")
+        .rect()
+        .center();
+    let pins = |h: &Harness<'static, StudioApp>| -> Vec<Vec<f64>> {
+        serde_json::from_value(
+            h.state().report()["pins"]
+                .as_array()
+                .map(|pins| pins.iter().map(|p| p["at"].clone()).collect())
+                .unwrap_or_default(),
+        )
+        .unwrap()
+    };
+    // clicks on the top face between its vessels, px from the panel's centre: each pins its
+    // point, which is then unpinned for the next
+    let around = [
+        [-30.0, -15.0],
+        [30.0, -13.0],
+        [-70.0, 22.0],
+        [20.0, 35.0],
+        [78.0, 30.0],
+        [-30.0, 45.0],
+        [82.0, -10.0],
+        [-45.0, 5.0],
+        [-12.0, -20.0],
+        [48.0, 12.0],
+        [-52.0, 38.0],
+        [5.0, 18.0],
+        [60.0, -22.0],
+        [-88.0, 8.0],
+        [36.0, 48.0],
+        [-10.0, 40.0],
+    ];
+    let mut refused = Vec::new();
+    for by in around {
+        click_at(&mut h, centre + egui::vec2(by[0], by[1]));
+        until(&mut h, "the click pins a point or says why not", |h| {
+            pins(h).len() == 1 || !not_pinned(h).is_empty()
+        });
+        match pins(&h).pop() {
+            Some(at) => {
+                assert!((at[2] - 150.0).abs() < 0.01, "on the top face: {at:?}");
+                h.get_by_label("Remove point 1").click();
+                until(&mut h, "the point is unpinned", |h| pins(h).is_empty());
+            }
+            None => {
+                refused.push((by, not_pinned(&h)));
+                // until the toast is gone
+                until(&mut h, "the toast goes", |h| not_pinned(h).is_empty());
+            }
+        }
+    }
+    assert!(refused.is_empty(), "clicks refused: {refused:?}");
 }

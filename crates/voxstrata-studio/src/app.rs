@@ -1543,11 +1543,15 @@ impl Studio {
             Arc::new(move || ctx.request_repaint()),
         );
         let (lo, hi) = self.store_bounds();
-        // the points stay (the probe reads no value where the new grid has none)
-        self.points.pins.set_grid(Some((
-            lo.to_array().map(f64::from),
-            hi.to_array().map(f64::from),
-        )));
+        // the points stay (the probe reads no value where the new grid has none). A mesh has
+        // no box to hold them in: its locator says where a point lies on it, and the box drawn
+        // around it (in float32) cuts through the vertices of its outer faces
+        self.points.pins.set_grid(
+            self.dataset
+                .mesh()
+                .is_none()
+                .then(|| (lo.to_array().map(f64::from), hi.to_array().map(f64::from))),
+        );
         self.views.clear();
         self.fit_views();
     }

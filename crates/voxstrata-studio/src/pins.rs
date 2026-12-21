@@ -55,12 +55,14 @@ pub struct Pin {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pins {
     pins: Vec<Pin>,
-    /// The grid's box points must lie in (its faces included), um.
+    /// The grid's box points must lie in (its faces included), um; none of a mesh, whose
+    /// points are placed by its locator.
     grid: Option<([f64; 3], [f64; 3])>,
 }
 
 impl Pins {
-    /// The box of the grid of the store shown (none: no store); the points stay.
+    /// The box of the grid of the store shown (none: no store, or a mesh, which has no grid);
+    /// the points stay.
     pub fn set_grid(&mut self, grid: Option<([f64; 3], [f64; 3])>) {
         self.grid = grid;
     }
