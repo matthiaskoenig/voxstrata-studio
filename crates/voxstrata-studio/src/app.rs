@@ -1947,6 +1947,15 @@ impl Studio {
         }
     }
 
+    /// Read again what could not be read: the bricks, the mesh's pieces and values, the
+    /// probe's values and the points' courses.
+    fn retry_failed(&mut self) {
+        self.stage.retry_failed();
+        self.presenter.retry_mesh();
+        self.points.probe.retry();
+        self.points.courses.retry();
+    }
+
     /// Ask for the bricks the views need, coarse first, the newest list replacing the last;
     /// while playing, the same bricks of the times ahead as far as the atlas holds them.
     fn request(&mut self, ctx: &egui::Context) {
@@ -2105,7 +2114,7 @@ impl Studio {
             Command::new("play.toggle", "Time", "Play or pause").shortcut("Space"),
             Command::new("time.first", "Time", "First time"),
             Command::new("time.last", "Time", "Last time"),
-            Command::new("data.retry", "Data", "Read the bricks that failed again"),
+            Command::new("data.retry", "Data", "Read the data that failed again"),
             Command::new("data.totals", "Data", "Read the totals again"),
             Command::new(
                 "data.refresh",
@@ -2184,7 +2193,7 @@ impl Studio {
             "play.toggle" => self.toggle_play(now),
             "time.first" => self.show_time(0, now),
             "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
-            "data.retry" => self.stage.retry_failed(),
+            "data.retry" => self.retry_failed(),
             "data.totals" => self.totals.retry(),
             "data.refresh" => self.refresh.ask(),
             "data.about" => self.about_open = !self.about_open,

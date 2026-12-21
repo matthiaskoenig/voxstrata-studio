@@ -300,6 +300,11 @@ impl Courses {
         ))
     }
 
+    /// Read again after a failure: the times not read are asked for again.
+    pub fn retry(&mut self) {
+        self.failure = None;
+    }
+
     /// Why the courses stopped, if a read failed.
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()

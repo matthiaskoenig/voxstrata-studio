@@ -338,6 +338,17 @@ struct Found {
     flow: Option<FlowAt>,
 }
 
+impl Found {
+    /// Whether a value of it could not be read.
+    fn failed(&self) -> bool {
+        self.values.iter().any(Result::is_err)
+            || self
+                .flow
+                .as_ref()
+                .is_some_and(|f| f.pressure.is_err() || f.velocity.is_err())
+    }
+}
+
 /// The probe of a window.
 #[derive(Default)]
 pub struct Probe {
@@ -347,12 +358,19 @@ pub struct Probe {
     running: Option<Key>,
     /// The last values read, and their key.
     last: Option<(Key, Found)>,
+    /// Whether the last values are read again (some could not be read, and the user asked).
+    again: bool,
 }
 
 impl Probe {
     /// A probe.
     pub fn new() -> Probe {
         Probe::default()
+    }
+
+    /// Read the point again where a value of it could not be read (the user asked).
+    pub fn retry(&mut self) {
+        self.again = self.last.as_ref().is_some_and(|(_, found)| found.failed());
     }
 
     /// Whether the value of the point asked for last has not arrived yet.
@@ -479,8 +497,9 @@ impl Probe {
     /// Want the read of `key`: whether to start it (none running, not read last).
     fn start(&mut self, key: Key) -> bool {
         self.wanted = Some(key);
-        if self.running.is_none() && self.last.as_ref().map(|l| l.0) != Some(key) {
+        if self.running.is_none() && (self.again || self.last.as_ref().map(|l| l.0) != Some(key)) {
             self.running = Some(key);
+            self.again = false;
             true
         } else {
             false
