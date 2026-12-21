@@ -189,6 +189,23 @@ pub fn format_count(n: u64) -> String {
     group(&n.to_string(), ',')
 }
 
+/// A point as Studio writes it wherever it shows one (the probe's readout, the pinned points'
+/// legend): each coordinate to a tenth of a um, without grouping (so that a coordinate of
+/// thousands still shows its tenths), a minus sign where negative, in um:
+/// `50278.9, \u{2212}49575.0, 9785.4 \u{00b5}m`.
+pub fn format_point(p: [f64; 3]) -> String {
+    let [x, y, z] = p.map(|c| {
+        let text = format!("{:.1}", c.abs());
+        // a coordinate that rounds to 0 is written without a sign
+        if c < 0.0 && !text.trim_start_matches(['0', '.']).is_empty() {
+            format!("{MINUS}{text}")
+        } else {
+            text
+        }
+    });
+    format!("{x}, {y}, {z} \u{00b5}m")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

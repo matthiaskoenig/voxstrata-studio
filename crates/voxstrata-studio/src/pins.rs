@@ -184,12 +184,9 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
                         false,
                     );
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{:.1}, {:.1}, {:.1} \u{00b5}m",
-                            pin.at[0], pin.at[1], pin.at[2]
-                        ))
-                        .monospace()
-                        .size(t.text.small),
+                        egui::RichText::new(voxstrata_doc::format::format_point(pin.at))
+                            .monospace()
+                            .size(t.text.small),
                     );
                     let button = ui
                         .add(

@@ -430,7 +430,6 @@ impl Studio {
                         row(ui, name, &shown(value, &units));
                     }
                     let resampled = self.presenter.draws_resampled(&self.doc, index);
-                    let [x, y, z] = position_um.map(|c| voxstrata_doc::format::format_number(c, 3));
                     let what = match level {
                         Some(level) => {
                             format!(" \u{00b7} {}", ProbeReading::level_text(*level, resampled))
@@ -439,9 +438,12 @@ impl Studio {
                         None => String::new(),
                     };
                     ui.label(
-                        RichText::new(format!("{x}, {y}, {z} \u{00b5}m{what}"))
-                            .size(t.text.small)
-                            .weak(),
+                        RichText::new(format!(
+                            "{}{what}",
+                            voxstrata_doc::format::format_point(*position_um)
+                        ))
+                        .size(t.text.small)
+                        .weak(),
                     );
                 }
                 if let Some(flow) = flow

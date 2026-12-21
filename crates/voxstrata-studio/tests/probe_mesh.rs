@@ -531,3 +531,39 @@ fn a_point_clearly_off_the_mesh_reads_off_the_mesh() {
         assert_eq!(reading, ProbeReading::OffTheMesh, "at z = {z}");
     }
 }
+
+#[test]
+fn the_readout_and_the_legend_write_a_point_alike() {
+    use voxstrata_doc::format::format_point;
+    assert_eq!(
+        format_point([50278.94, -49575.0, 9785.36]),
+        "50278.9, \u{2212}49575.0, 9785.4 \u{00b5}m"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    // cubes of 1 mm: coordinates of thousands of um
+    let path = dir.path().join("cubes.zarr");
+    Result4Builder::cubes([8, 6, 4], 1000.0, &[0.0, 60.0])
+        .field("glucose", |t, p| 1.0 + 1e-5 * p[0] + 0.5 * f64::from(t))
+        .write(&path);
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    settle(&mut h);
+    h.state_mut().pin_points(&[vec![3500.0, 2500.0, 1500.0]]);
+    settle(&mut h);
+    assert!(
+        h.query_by_label("3500.0, 2500.0, 1500.0 \u{00b5}m")
+            .is_some(),
+        "the legend's point"
+    );
+    let rect = h.state().panel_chrome(0).expect("the panel").panel;
+    h.hover_at(rect.center() + egui::vec2(13.0, 7.0));
+    until(&mut h, "the probe reads", |h| {
+        h.state().report()["probe"]["values"][0][1].is_number()
+    });
+    h.run_steps(2);
+    let at: Vec<f64> = serde_json::from_value(h.state().report()["probe"]["at"].clone()).unwrap();
+    let written = format_point([at[0], at[1], at[2]]);
+    assert!(
+        h.query_by_label(&written).is_some(),
+        "the readout writes the point as the legend does: {written}"
+    );
+}
