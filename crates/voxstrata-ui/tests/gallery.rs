@@ -247,3 +247,36 @@ fn every_widget_on_an_overlay_takes_its_palette_in_every_theme() {
         assert!(theme.is_dark(), "{kind:?}: an overlay is dark");
     }
 }
+
+#[test]
+fn a_timeline_in_a_narrow_window_keeps_within_it() {
+    // the time's width (its value, the last time when there is room) is the timeline's own:
+    // in a phone's width the row ends where the window does
+    for width in [320.0f32, 360.0, 480.0, 1280.0] {
+        let right = std::sync::Arc::new(std::sync::Mutex::new((0.0f32, 0.0f32)));
+        let seen = right.clone();
+        let mut h = Harness::builder()
+            .with_size([width, 60.0])
+            .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+            .build_ui(move |ui| {
+                let times = [0.0, 1.0, 2.0, 4.0];
+                let (mut current, mut playing, mut held, mut speed) = (1, false, false, 2.0);
+                let (row, _, places) = voxstrata_ui::widgets::Timeline {
+                    times: &times,
+                    current: &mut current,
+                    playing: &mut playing,
+                    held: &mut held,
+                    speed: &mut speed,
+                    resident: &[],
+                    coarse: &[],
+                    unit: "s",
+                }
+                .show_with_rail(ui);
+                *seen.lock().unwrap() = (row.rect.right(), places[1].width());
+            });
+        h.run();
+        let (row, rail) = *right.lock().unwrap();
+        assert!(row <= width + 0.5, "at {width}: the row ends at {row}");
+        assert!(rail >= 60.0, "at {width}: a rail of {rail}");
+    }
+}

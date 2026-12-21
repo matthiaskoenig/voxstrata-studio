@@ -48,6 +48,9 @@ pub struct Timeline<'a> {
 /// Playback's speeds, output times per second (voxstrata-viewer's).
 pub const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 5.0, 10.0];
 
+/// The least width of the rail, in points.
+const MIN_RAIL: f32 = 60.0;
+
 impl Timeline<'_> {
     /// Draw it across the available width.
     pub fn show(self, ui: &mut Ui) -> (Response, TimelineAction) {
@@ -150,8 +153,17 @@ impl Timeline<'_> {
                 p.muted,
                 weight::REGULAR,
             );
-            let label_width = 150.0f32.max(value.size().x + total.size().x + 8.0);
-            let track_width = (ui.available_width() - label_width - 12.0).max(60.0);
+            // in a narrow window the time takes only its width, then leaves the last time out,
+            // so that the rail keeps its least width within the window
+            let room = ui.available_width() - 12.0 - MIN_RAIL;
+            let whole = value.size().x + total.size().x + 8.0;
+            let show_total = whole <= room;
+            let label_width = if show_total {
+                150.0f32.max(whole).min(room)
+            } else {
+                value.size().x + 8.0
+            };
+            let track_width = (ui.available_width() - label_width - 12.0).max(MIN_RAIL);
 
             let (rect, mut track) =
                 ui.allocate_exact_size(vec2(track_width, 30.0), Sense::click_and_drag());
@@ -267,10 +279,13 @@ impl Timeline<'_> {
             let (rect, _) =
                 ui.allocate_exact_size(vec2(label_width, t.sizes.control), Sense::hover());
             let y = rect.center().y - value.size().y / 2.0;
-            let x = rect.right() - value.size().x - total.size().x;
+            let total_width = if show_total { total.size().x } else { 0.0 };
+            let x = rect.right() - value.size().x - total_width;
             ui.painter().galley(pos2(x, y), value.clone(), p.text);
-            ui.painter()
-                .galley(pos2(x + value.size().x, y), total, p.muted);
+            if show_total {
+                ui.painter()
+                    .galley(pos2(x + value.size().x, y), total, p.muted);
+            }
         });
         if ui.input(|i| i.key_pressed(egui::Key::Space)) && ui.memory(|m| m.focused().is_none()) {
             *self.playing = !*self.playing;
