@@ -1,22 +1,18 @@
 //! The window's probe, pinned points and time courses: picks under the pointer and at clicks,
 //! the readout of the probe (and with the pointer away, the perfusion at the point highlighted
 //! in the legend), the points' markers in every panel (hollow off the slice, faded in the part
-//! a clip cuts away), the points of a link, and the courses' pane.
+//! a clip cuts away), and the courses' pane. What they read is [`super::readable`]'s; the
+//! points of a link are pinned by [`super::link_pins`].
 
 use egui::{Pos2, Rect, Response, RichText, Stroke, Ui};
 use glam::Vec3;
-use voxstrata_data::mesh::MeshVarKind;
-use voxstrata_doc::present::PointsWant;
 use voxstrata_render::{Camera, Clip, Hit, LayerId};
-use voxstrata_ui::widgets::{ToastKind, icon_button};
+use voxstrata_ui::widgets::icon_button;
 use voxstrata_ui::{icons, text, theme_in, weight};
 
 use super::Studio;
-use crate::pins::{self, MARKER_RADIUS, MAX_PINS, PinRefused, Pins};
-use crate::probe::{
-    Aim, BrickFlow, FlowAt, MeshPoints, MeshProbeVar, NOT_READ, ProbeReading, ProbeValue, Readable,
-    value_text,
-};
+use crate::pins::{self, MARKER_RADIUS, PinRefused, Pins};
+use crate::probe::{Aim, FlowAt, NOT_READ, ProbeReading, ProbeValue, Readable, value_text};
 
 /// The vessel under the pointer: its tree's letter and its radius (um).
 #[derive(Clone, Debug, PartialEq)]
@@ -24,9 +20,6 @@ pub(super) struct VesselAt {
     pub(super) tree: String,
     pub(super) radius: f64,
 }
-
-/// The points of a link being located on the mesh: each with what the link wrote.
-type LinkPoints = Vec<(String, [f64; 3])>;
 
 /// The opacity of the marker of a point in the part a clip cuts away.
 const FADED: f32 = 0.35;
@@ -92,7 +85,7 @@ pub(super) struct Points {
     /// Whether the panel probed draws the trees.
     vessels_probed: bool,
     /// The points of a link being located on the mesh.
-    link: crate::reads::Reads<(LinkPoints, Result<Vec<bool>, String>)>,
+    pub(super) link: crate::reads::Reads<(super::link_pins::LinkPoints, Result<Vec<bool>, String>)>,
     /// Whether the courses' failure was told.
     failure_told: bool,
 }
@@ -138,72 +131,6 @@ pub(super) fn project(camera: &Camera, rect: Rect, p: [f64; 3]) -> Option<Pos2> 
 }
 
 impl Studio {
-    /// The variables the panels show, each once.
-    fn shown_variables(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for panel in &self.doc.panels {
-            if !out.contains(&panel.variable) {
-                out.push(panel.variable.clone());
-            }
-        }
-        out
-    }
-
-    /// What the probe and the courses read: the variables the panels show, each once, and the
-    /// store's perfusion. Of a mesh, read where the mesh is held (nothing in a page whose mesh
-    /// worker did not start).
-    pub(super) fn readable(&self) -> Readable {
-        let names = self.shown_variables();
-        if let Some(source) = self.dataset.mesh() {
-            let Some(reader) = crate::mesh::resampler(&self.dataset, self.mesh_jobs.as_ref())
-            else {
-                return Readable::Bricks {
-                    vars: Vec::new(),
-                    flow: BrickFlow::default(),
-                };
-            };
-            let vars = names
-                .iter()
-                .filter_map(|name| {
-                    let v = self.presenter.mesh_var(name)?;
-                    Some(MeshProbeVar {
-                        name: name.clone(),
-                        key: v.key(),
-                        units: v.units.clone(),
-                    })
-                })
-                .collect();
-            let flow = source
-                .variables()
-                .into_iter()
-                .find(|v| v.kind == MeshVarKind::Pressure)
-                .map(|v| MeshProbeVar {
-                    name: v.name.clone(),
-                    key: v.key(),
-                    units: v.units,
-                });
-            return Readable::Mesh(MeshPoints {
-                source,
-                vars,
-                reader,
-                flow,
-            });
-        }
-        let vars = names
-            .iter()
-            .filter_map(|n| Some((n.clone(), self.presenter.source(n)?.clone())))
-            .collect();
-        let images = self.presenter.flow_images();
-        let flow = BrickFlow {
-            pressure: images.pressure.clone(),
-            velocity: images
-                .velocity
-                .as_ref()
-                .map(|v| v.source.components().map(|c| c.clone())),
-        };
-        Readable::Bricks { vars, flow }
-    }
-
     /// The vessel of `hit`, where it is a pick of a tube of the trees.
     fn vessel_of(&self, hit: Option<&Hit>) -> Option<VesselAt> {
         let hit = hit.filter(|h| self.points.tube_layers.contains(&h.layer))?;
@@ -218,91 +145,13 @@ impl Studio {
         })
     }
 
-    /// Pin the points of a link (`?pins=`, each of 2 or 3 coordinates) after those pinned. A
-    /// point of the other dimension than the store's, one off the mesh (off the grid), and one
-    /// beyond the eighth are not pinned, each said.
-    pub(super) fn pin_link_points(&mut self, points: &[Vec<f64>]) {
-        let dim = if self.store_3d() { 3 } else { 2 };
-        let z = self.store_bounds().0.z;
-        let mut kept: LinkPoints = Vec::new();
-        for p in points {
-            let named = p
-                .iter()
-                .map(|c| c.to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            if p.len() != dim {
-                self.tell_link_point(
-                    &named,
-                    &format!("it has {} coordinates, and the store is {dim}D", p.len()),
-                );
-                continue;
-            }
-            let at = [p[0], p[1], if dim == 3 { p[2] } else { f64::from(z) }];
-            kept.push((named, at));
-        }
-        match self.readable() {
-            Readable::Mesh(mesh) => {
-                let want = PointsWant {
-                    points: kept.iter().map(|(_, at)| *at).collect(),
-                    ..PointsWant::default()
-                };
-                self.points.link.spawn(async move {
-                    let read = mesh.reader.read_points(&want).await;
-                    (kept, read.map(|r| r.on_mesh))
-                });
-            }
-            Readable::Bricks { .. } => {
-                let on = vec![true; kept.len()];
-                self.pin_located(kept, &on);
-            }
-        }
-    }
-
-    /// Pin the points of a link `points` located, each `on` the mesh or not.
-    fn pin_located(&mut self, points: LinkPoints, on: &[bool]) {
-        for ((named, at), &on) in points.into_iter().zip(on) {
-            let result = if on {
-                self.points.pins.add(at).map(|_| ())
-            } else {
-                Err(PinRefused::OffTheMesh)
-            };
-            let why = match result {
-                Ok(()) => continue,
-                Err(PinRefused::Ninth) => format!("at most {MAX_PINS} points are pinned"),
-                Err(PinRefused::OffTheMesh) => "it is off the mesh".to_owned(),
-                Err(_) => "it is off the grid".to_owned(),
-            };
-            self.tell_link_point(&named, &why);
-        }
-    }
-
-    /// Say that the point `named` of a link was not pinned, and `why`.
-    fn tell_link_point(&mut self, named: &str, why: &str) {
-        self.toasts.add(
-            &self.ctx,
-            ToastKind::Warning,
-            format!("The link's point {named} was not pinned: {why}."),
-            6.0,
-        );
-    }
-
     /// Take the picks and reads that arrived; start the click's pick once no double click
     /// followed; read the courses on.
     pub(super) fn update_points(&mut self, ctx: &egui::Context) {
         let readable = self.readable();
         self.points.readable = Some(readable.clone());
         let time = self.time as u32;
-        for (located, on) in self.points.link.take() {
-            match on {
-                Ok(on) => self.pin_located(located, &on),
-                Err(e) => {
-                    for (named, _) in located {
-                        self.tell_link_point(&named, &format!("it could not be located ({e})"));
-                    }
-                }
-            }
-        }
+        self.pin_link_points_located();
         if let Some(pending) = &mut self.points.hover
             && let Some(hit) = pending.pick.try_get()
         {

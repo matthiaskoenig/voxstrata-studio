@@ -37,7 +37,9 @@ use voxstrata_data::volume::BrickSource;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
+mod link_pins;
 mod points;
+mod readable;
 
 pub use points::Marker;
 mod report;
