@@ -19,6 +19,8 @@ struct Uniforms {
     scale: vec4<f32>,
     // the camera's forward direction (xyz)
     forward: vec4<f32>,
+    // x: the labels drawn, a bit each (a label past 31 always)
+    labels: vec4<u32>,
     // the colours by label (or the one colour first), linear
     colours: array<vec4<f32>, 32>,
 };
@@ -34,6 +36,11 @@ const DIFFUSE: f32 = 0.6;
 const NONE: vec3<f32> = vec3<f32>(0.25, 0.25, 0.25);
 // Where a point not drawn is put: past the near plane, so nothing of it is rasterised.
 const NOWHERE: vec4<f32> = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+// The step between the fronts of points at one place by label, in radii (past the depth
+// buffer's step at a distant view), for the first labels: the labels past them are drawn as the
+// last.
+const TIE: f32 = 0.02;
+const TIED: u32 = 8u;
 
 // The corners of the square, as two triangles.
 const CORNERS: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
@@ -55,6 +62,10 @@ struct Out {
     // the sphere's radius in world units
     @location(2) @interpolate(flat) radius: f32,
     @location(3) @interpolate(flat) colour: vec3<f32>,
+    // how far its front is put back from the eye, in radii: points at one place (the ends of
+    // several trees) are drawn in one order, the lowest label in front, never mixed pixel by
+    // pixel
+    @location(4) @interpolate(flat) back: f32,
 };
 
 fn is_nan(x: f32) -> bool {
@@ -107,7 +118,9 @@ fn vs_point(@builtin(vertex_index) vi: u32, p: Point) -> Out {
     out.corner = corner;
     out.centre = p.at;
     out.colour = colour(p.label, p.value);
-    if u.size.z > 0.5 && dot(u.clip.xyz, p.at) > u.clip.w {
+    out.back = TIE * f32(min(p.label, TIED));
+    let hidden = p.label < 32u && ((u.labels.x >> p.label) & 1u) == 0u;
+    if hidden || (u.size.z > 0.5 && dot(u.clip.xyz, p.at) > u.clip.w) {
         out.position = NOWHERE;
         out.radius = 0.0;
         return out;
@@ -137,16 +150,45 @@ struct Lit {
     @builtin(frag_depth) depth: f32,
 };
 
+// The part of the square the circle covers at this pixel, for its antialiased edge.
+fn covered(corner: vec2<f32>) -> f32 {
+    // a pixel's width in the square's units
+    let aa = max(1.0 / max(u.size.x, 0.5), 1e-3);
+    return 1.0 - smoothstep(1.0 - aa, 1.0 + aa, length(corner));
+}
+
+// A point see-through: all of it, writing no depth.
 @fragment
 fn fs_point(in: Out) -> Lit {
-    let d2 = dot(in.corner, in.corner);
-    // a pixel's width in the square's units, for the antialiased edge
-    let aa = max(1.0 / max(u.size.x, 0.5), 1e-3);
-    let d = sqrt(d2);
-    let coverage = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
+    let coverage = covered(in.corner);
     if coverage <= 0.0 {
         discard;
     }
+    return lit(in, coverage);
+}
+
+// An opaque point's inside, the pixels it covers whole: these alone write depth.
+@fragment
+fn fs_inside(in: Out) -> Lit {
+    if covered(in.corner) < 1.0 {
+        discard;
+    }
+    return lit(in, 1.0);
+}
+
+// An opaque point's antialiased edge, after its inside, writing no depth.
+@fragment
+fn fs_edge(in: Out) -> Lit {
+    let coverage = covered(in.corner);
+    if coverage <= 0.0 || coverage >= 1.0 {
+        discard;
+    }
+    return lit(in, coverage);
+}
+
+// The point lit as a sphere at this pixel, its depth the sphere's front there.
+fn lit(in: Out, coverage: f32) -> Lit {
+    let d2 = dot(in.corner, in.corner);
     // the sphere's normal towards the camera (z) and in the screen's plane (xy)
     let nz = sqrt(max(1.0 - min(d2, 1.0), 0.0));
     let light = AMBIENT + DIFFUSE * nz;
@@ -156,7 +198,7 @@ fn fs_point(in: Out) -> Lit {
     if u.eye.w > 0.5 {
         towards = normalize(u.eye.xyz - in.centre);
     }
-    let front = in.centre + towards * (in.radius * nz);
+    let front = in.centre + towards * (in.radius * (nz - in.back));
     let clip = u.view_proj * vec4<f32>(front, 1.0);
     let depth = clip.z / clip.w;
     if depth < 0.0 || depth > 1.0 {

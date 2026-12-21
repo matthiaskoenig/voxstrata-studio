@@ -257,11 +257,16 @@ impl Tubes {
             return;
         }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
-        let eye = match camera.projection {
-            Projection::Perspective { .. } => camera.eye.extend(1.0),
-            Projection::Orthographic { .. } => {
-                (camera.target - camera.eye).normalize_or_zero().extend(0.0)
+        let height = size.1.max(1) as f32;
+        // the eye and the size of a pixel: in the world, or per unit of distance from the eye
+        let (eye, per_px) = match camera.projection {
+            Projection::Perspective { fov_y, .. } => {
+                (camera.eye.extend(1.0), 2.0 * (0.5 * fov_y).tan() / height)
             }
+            Projection::Orthographic { height: h, .. } => (
+                (camera.target - camera.eye).normalize_or_zero().extend(0.0),
+                h / height,
+            ),
         };
         let (by_value, log, ends, row, colours) = match &layer.colour {
             TubeColour::Tree(colours) => (false, false, [0.0, 1.0], 0.0, colours.as_slice()),
@@ -287,7 +292,9 @@ impl Tubes {
             .map(|t| (t.b - t.a).length() + 2.0 * t.radius)
             .fold(0.0f32, f32::max)
             * 2.0
-            + 1.0;
+            + 1.0
+            // a piece drawn a pixel wide (`MIN_WIDTH_PX`)
+            + 4.0 * per_px;
         let (lo, hi) = layer.bounds;
         let uniforms = Uniforms {
             view_proj: camera.view_proj(aspect).to_cols_array(),
@@ -303,7 +310,7 @@ impl Tubes {
                 ends[0],
                 ends[1],
             ],
-            look2: [row, reach, 0.0, 0.0],
+            look2: [row, reach, per_px, 0.0],
             trees: [layer.visible_trees, 0, 0, 0],
             colours: tree_colours,
         };

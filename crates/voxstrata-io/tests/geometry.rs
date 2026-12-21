@@ -243,3 +243,70 @@ fn a_store_of_another_format_is_refused_naming_both() {
         "{why}"
     );
 }
+
+#[test]
+fn a_store_of_another_format_is_refused_naming_both_where_any_store_opens() {
+    let (_tmp, dir) = copy("geometry-cube-quad.zarr");
+    edit(&dir.join("zarr.json"), |root| {
+        root["attributes"]["voxstrata"]["format"] = "geometry/2".into();
+    });
+    let why = pollster::block_on(voxstrata_io::open_any(Arc::new(FsStore::new(&dir))))
+        .expect_err("another format")
+        .to_string();
+    assert_eq!(
+        why,
+        "the store is of the format geometry/2. Studio reads result/4 (meshes), result/5 \
+         (voxels) and geometry/1 (the geometry voxstrata import writes)."
+    );
+}
+
+/// A store that records the keys it was asked for.
+struct Recording {
+    inner: FsStore,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl Store for Recording {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: voxstrata_io::zarr3::ByteRange,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<Vec<u8>>, voxstrata_io::DataError>> {
+        self.asked.lock().unwrap().push(key.to_owned());
+        self.inner.get(key, range)
+    }
+}
+
+#[test]
+fn one_raster_is_read_without_the_rest_of_the_store() {
+    let dir = geometry_fixture("geometry-slide-field.zarr");
+    let store = Arc::new(Recording {
+        inner: FsStore::new(&dir),
+        asked: Default::default(),
+    });
+    let raster = pollster::block_on(GeometryStore::open_raster(store.clone(), "necrosis"))
+        .expect("the raster");
+    let asked = store.asked.lock().unwrap().clone();
+    assert!(
+        asked
+            .iter()
+            .all(|k| k == "zarr.json" || k.starts_with("rasters/necrosis/values/")),
+        "{asked:?}"
+    );
+    let whole = open(&dir).unwrap();
+    let all = whole.raster("necrosis").unwrap();
+    assert_eq!(raster.shape, all.shape);
+    assert_eq!(raster.origin_um, all.origin_um);
+    let same = raster
+        .values
+        .iter()
+        .zip(all.values.iter())
+        .all(|(a, b)| a == b || (a.is_nan() && b.is_nan()));
+    assert!(same);
+    // a raster it has not is said
+    let none = pollster::block_on(GeometryStore::open_raster(store, "glucose"));
+    assert_eq!(
+        none.err().map(|e| e.to_string()).as_deref(),
+        Some("The geometry store has no raster glucose.")
+    );
+}

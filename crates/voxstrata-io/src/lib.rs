@@ -72,6 +72,9 @@ pub fn contract_of(root: &serde_json::Value) -> Result<Contract, IoError> {
     match attributes.get("voxstrata") {
         Some(v) if v.get("contract").is_some() => Ok(Contract::Voxels),
         Some(v) if v["format"].as_str() == Some(GEOMETRY_VERSION) => Ok(Contract::Geometry),
+        Some(v) if let Some(format) = v["format"].as_str() => {
+            Err(refused(format!("the store is of the format {format}")))
+        }
         Some(_) => Err(refused("the store names no contract")),
         None if attributes.get("version").is_some() || attributes.get("slidesim").is_some() => {
             Ok(Contract::Mesh)

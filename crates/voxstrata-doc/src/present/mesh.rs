@@ -1204,6 +1204,7 @@ impl Presenter {
 
     /// The renderer refused surface `id`: `why` is what its panels say ([`fem_refusal`]).
     pub fn fem_refused(&mut self, id: FemId, why: String) {
+        self.geometry_fem_refused(id);
         if let Some(f) = self
             .mesh
             .as_mut()

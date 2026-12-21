@@ -405,3 +405,40 @@ fn a_tube_in_its_lumen_shows_its_cap_on_the_cut_face_over_the_lumens_grey() {
         "the red cap over the lumen: {cap:?}"
     );
 }
+
+/// Every column a tube thinner than a pixel crosses on the screen has a drawn pixel.
+fn solid(img: &image::RgbaImage, xs: std::ops::Range<u32>) -> Vec<u32> {
+    xs.filter(|&x| column(img, x) == 0).collect()
+}
+
+#[test]
+fn a_tube_thinner_than_a_pixel_is_drawn_solid_at_least_a_pixel_wide() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    // 64 um across 64 px: radius 0.05 um is a tenth of a pixel wide, slanted so pixel centres
+    // are missed along it
+    let piece = vec![Tube {
+        a: Vec3::new(-25.0, -7.3, 0.0),
+        b: Vec3::new(25.0, 9.1, 0.0),
+        radius: 0.05,
+        tree: 0,
+        value: 0.0,
+    }];
+    assert_eq!(r.add_tubes(&gpu, TUBES, &piece), 0);
+    let layers = vec![layer(1, LayerKind::Tubes(tubes(by_tree())))];
+    let img = capture(&gpu, &mut r, &scene(looking(Vec3::Z, 64.0), layers.clone()));
+    assert_eq!(solid(&img, 8..56), Vec::<u32>::new(), "orthographic: gaps");
+    // and no wider than about 2 px
+    assert!((8..56).all(|x| column(&img, x) <= 2));
+    // in perspective, 300 um away, 45 degrees across 64 px
+    let mut camera = looking(Vec3::Z, 64.0);
+    camera.eye = Vec3::new(0.0, 0.0, 300.0);
+    camera.projection = Projection::Perspective {
+        fov_y: 45f32.to_radians(),
+        near: 1.0,
+        far: 1000.0,
+    };
+    let img = capture(&gpu, &mut r, &scene(camera, layers));
+    assert_eq!(solid(&img, 27..37), Vec::<u32>::new(), "perspective: gaps");
+    assert!((27..37).all(|x| column(&img, x) <= 2));
+}

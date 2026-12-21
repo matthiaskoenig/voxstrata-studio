@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use common::settle;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
-use voxstrata_io::testing::{Result4Builder, geometry_fixture};
+use egui_kittest::kittest::{NodeT, Queryable};
+use voxstrata_doc::present::KeyMark;
+use voxstrata_io::testing::{Result4Builder, geometry_copy_with_raster, geometry_fixture};
 use voxstrata_render::{Layer, LayerKind, PointColour};
 use voxstrata_studio::{Dataset, StudioApp};
 
@@ -23,7 +24,11 @@ fn harness(dataset: impl FnOnce() -> Dataset + 'static) -> Harness<'static, Stud
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
         .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
-        .build_eframe(move |cc| StudioApp::new(cc, dataset()).expect("the window"))
+        .build_eframe(move |cc| {
+            let mut app = StudioApp::new(cc, dataset()).expect("the window");
+            app.keep_drawn();
+            app
+        })
 }
 
 fn of(path: PathBuf) -> Harness<'static, StudioApp> {
@@ -32,6 +37,18 @@ fn of(path: PathBuf) -> Harness<'static, StudioApp> {
 
 fn layers(h: &Harness<'static, StudioApp>) -> Vec<Layer> {
     h.state().layers_drawn(0)
+}
+
+/// The fills of the geometry's areas drawn among `layers`: see-through surfaces.
+fn fills(layers: &[Layer]) -> usize {
+    layers
+        .iter()
+        .filter(|l| l.visible && voxstrata_doc::present::is_area_fill_layer(l.id))
+        .inspect(|l| match &l.kind {
+            LayerKind::Fem(f) => assert!(f.opacity > 0.0 && f.opacity < 1.0, "{}", f.opacity),
+            other => panic!("a fill is a surface: {other:?}"),
+        })
+        .count()
 }
 
 fn snapshot(h: &mut Harness<'static, StudioApp>, name: &str) {
@@ -106,13 +123,21 @@ fn cube_trees_draw_as_tubes_and_lines() {
         _ => None,
     });
     assert_eq!(style, Some(voxstrata_render::TubeStyle::Lines));
-    // a tree switched off is drawn no more
+    // a tree switched off is drawn no more: its pieces and its terminals
     h.get_by_label("Show the tree A").click();
     settle(&mut h);
-    assert_eq!(
-        h.state().document().shared.trees,
-        Some(vec!["B".into(), "P".into(), "V".into()])
-    );
+    let drawn = layers(&h);
+    let trees = drawn.iter().find_map(|l| match &l.kind {
+        LayerKind::Tubes(t) => Some(t.visible_trees),
+        _ => None,
+    });
+    // the trees in the store's order: A, B, P, V
+    assert_eq!(trees, Some(0b1110));
+    let labels = drawn.iter().find_map(|l| match &l.kind {
+        LayerKind::Points(p) => Some(p.labels_shown),
+        _ => None,
+    });
+    assert_eq!(labels, Some(0b1110));
 }
 
 #[test]
@@ -146,6 +171,14 @@ fn terminals_draw_as_points_coloured_by_label() {
     assert_eq!(colours.len(), 4);
     // the key in the legend's corner
     assert!(h.query_all_by_label("trees.terminals").next().is_some());
+    // the terminals alone: the trees not drawn
+    h.get_by_role_and_label(Role::Tab, "Off").click();
+    settle(&mut h);
+    assert!(
+        !layers(&h)
+            .iter()
+            .any(|l| matches!(l.kind, LayerKind::Tubes(_)))
+    );
     let mut results = egui_kittest::SnapshotResults::new();
     snapshot_into(&mut h, &mut results, "studio_geometry_terminals");
     // the light theme draws them too
@@ -168,15 +201,17 @@ fn a_raster_draws_as_an_image_plane() {
     let slice = slice.expect("the raster's slice");
     assert_eq!(slice.axis, voxstrata_render::Axis::Z);
     assert_eq!(slice.level, 0);
-    // over it, the outlines of the areas in their tags' colours and the chains: no fill hides
-    // the raster
+    // over it, the areas filled see-through and outlined in their tags' colours, and the
+    // chains
     let geometry = |kind: fn(&LayerKind) -> bool| {
         drawn
             .iter()
-            .filter(|l| voxstrata_doc::present::is_geometry_layer(l.id) && kind(&l.kind))
+            .filter(|l| {
+                l.visible && voxstrata_doc::present::is_geometry_layer(l.id) && kind(&l.kind)
+            })
             .count()
     };
-    assert_eq!(geometry(|k| matches!(k, LayerKind::Fem(_))), 0);
+    assert_eq!(fills(&drawn), 2, "the fills of the two area tags");
     assert_eq!(
         geometry(|k| matches!(k, LayerKind::Lines(_))),
         2 + 6,
@@ -188,7 +223,33 @@ fn a_raster_draws_as_an_image_plane() {
             "{raster}"
         );
     }
-    snapshot(&mut h, "studio_geometry_slide");
+    // the legend keys the tags
+    let keys = h.state().geometry_keys(0);
+    assert!(
+        keys.iter()
+            .any(|k| k.entries.iter().any(|e| e.mark == KeyMark::Area))
+    );
+    assert!(
+        keys.iter()
+            .any(|k| k.entries.iter().any(|e| e.mark == KeyMark::Line))
+    );
+    let mut results = egui_kittest::SnapshotResults::new();
+    snapshot_into(&mut h, &mut results, "studio_geometry_slide");
+    // the fills have their own switch: the outlines stay
+    h.get_by_role_and_label(Role::ListItem, "geometry-slide-field.zarr \u{00b7} areas")
+        .click();
+    settle(&mut h);
+    let drawn = layers(&h);
+    assert_eq!(fills(&drawn), 0);
+    assert_eq!(
+        drawn
+            .iter()
+            .filter(|l| l.visible && matches!(l.kind, LayerKind::Lines(_)))
+            .count(),
+        8
+    );
+    snapshot_into(&mut h, &mut results, "studio_geometry_slide_outlines");
+    finish(results);
     // another raster, in place
     h.get_by_role_and_label(Role::ListItem, "zonation").click();
     settle(&mut h);
@@ -252,6 +313,7 @@ fn geometry_over_a_result_shares_its_frame() {
         2 + 6,
         "the outlines of the areas and the chains"
     );
+    assert_eq!(fills(&drawn), 2, "the areas filled over the result");
     // its rasters join the result's variables; its name the sources
     assert!(
         h.query_by_role_and_label(Role::ListItem, "cyp2e1")
@@ -369,4 +431,155 @@ fn the_slide_areas_are_triangulated_per_tag() {
     };
     let made = voxstrata_studio::geometry::Made::of("slide", store, None, &[]);
     assert!(made.triangles() > 800, "{}", made.triangles());
+}
+
+/// Whether pixel `p` of a panel's picture is its background `bg` (to a step of rounding).
+fn background(p: &image::Rgba<u8>, bg: &image::Rgba<u8>) -> bool {
+    p.0.iter().zip(bg.0).all(|(a, b)| a.abs_diff(b) <= 1)
+}
+
+/// The columns of `img` holding a pixel other than the background (its top left pixel's).
+fn columns_drawn(img: &image::RgbaImage) -> Vec<u32> {
+    let bg = *img.get_pixel(0, 0);
+    (0..img.width())
+        .filter(|&x| (0..img.height()).any(|y| !background(img.get_pixel(x, y), &bg)))
+        .collect()
+}
+
+#[test]
+fn a_geometry_added_again_draws_its_own_rasters_and_their_missing_values_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = result_on(dir.path(), SLIDE_NAME, SLIDE_UM);
+    // the slide's geometry again, its raster cyp2e1 of no value in its left half
+    let changed = dir.path().join("again").join("geometry-slide-half.zarr");
+    geometry_copy_with_raster(SLIDE, &changed, "cyp2e1", |col, _, v| {
+        if col < 144 { f64::NAN } else { v }
+    });
+    let mut h = of(result);
+    settle(&mut h);
+    h.state_mut()
+        .add_geometry(&geometry_fixture(SLIDE).display().to_string());
+    until(&mut h, "the geometry", |s| s.geometry_name().is_some());
+    h.get_by_role_and_label(Role::ListItem, "cyp2e1").click();
+    settle(&mut h);
+    // the raster alone: the geometry hidden
+    h.get_by_label("Show geometry").click();
+    settle(&mut h);
+    let before = h.state_mut().capture_panel(0).expect("the panel's picture");
+    let wide = columns_drawn(&before);
+    assert!(wide.len() > 100, "the raster drawn: {} columns", wide.len());
+    h.state_mut().add_geometry(&changed.display().to_string());
+    until(&mut h, "the geometry replaced", |s| {
+        s.geometry_name().as_deref() == Some("geometry-slide-half.zarr")
+    });
+    settle(&mut h);
+    // the panel shows the new geometry's raster of the same name, once in the sources
+    assert_eq!(h.state().document().panels[0].variable, "cyp2e1");
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::ListItem, "cyp2e1")
+            .count(),
+        1
+    );
+    assert!(
+        h.query_by_role_and_label(Role::ListItem, "geometry-slide-field.zarr")
+            .is_none(),
+        "the geometry replaced is gone from the sources"
+    );
+    let after = h.state_mut().capture_panel(0).expect("the panel's picture");
+    let half = columns_drawn(&after);
+    // half of it has no values: drawn as the background, in no colour
+    let (lo, hi) = (wide[0], wide[wide.len() - 1]);
+    let mid = (lo + hi) / 2;
+    let left = half.iter().filter(|&&x| x > lo + 2 && x < mid - 2).count();
+    let right = half.iter().filter(|&&x| x > mid + 2 && x < hi - 2).count();
+    assert!(
+        left == 0 && right > 0 || right == 0 && left > 0,
+        "one half missing: {left} columns left and {right} right drawn"
+    );
+}
+
+#[test]
+fn a_geometry_is_not_added_over_a_geometry_alone() {
+    let mut h = of(geometry_fixture(CUBE));
+    settle(&mut h);
+    let address = geometry_fixture(SLIDE).display().to_string();
+    h.state_mut().add_geometry(&address);
+    let said = format!(
+        "The geometry {address} could not be added: this window shows the geometry \
+         geometry-cube-quad.zarr alone, and a geometry is added over a result. Open the result, \
+         then add the geometry over it."
+    );
+    let start = Instant::now();
+    while h.query_by_label(&said).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(60), "the refusal");
+        h.step();
+    }
+    assert_eq!(
+        h.state().geometry_name().as_deref(),
+        Some("geometry-cube-quad.zarr")
+    );
+    // the sources' row says why it adds none
+    let row = h.get_by_role_and_label(Role::ListItem, "Add a geometry");
+    assert!(row.accesskit_node().is_disabled());
+}
+
+#[test]
+fn enter_adds_a_geometry_only_as_the_button_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = result_on(dir.path(), SLIDE_NAME, SLIDE_UM);
+    let mut h = of(result);
+    settle(&mut h);
+    let address = geometry_fixture(SLIDE).display().to_string();
+    // one being added: the button is off, and so is Enter
+    h.state_mut().add_geometry(&address);
+    h.get_by_role_and_label(Role::ListItem, "Add a geometry")
+        .click();
+    h.run_steps(2);
+    let field = h.get_by_role_and_label(Role::TextInput, "Add a geometry store");
+    field.focus();
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, "Add a geometry store")
+        .type_text(&address);
+    h.step();
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Add")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.key_press(egui::Key::Enter);
+    h.step();
+    // the address stays, to add once the first is in
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "Add a geometry store")
+            .is_some()
+    );
+    until(&mut h, "the first geometry", |s| {
+        s.geometry_name().is_some()
+    });
+    settle(&mut h);
+    assert!(
+        !h.get_by_role_and_label(Role::Button, "Add")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn a_geometry_alone_offers_no_controls_which_do_nothing() {
+    let mut h = of(geometry_fixture(CUBE));
+    settle(&mut h);
+    // no modes to draw values in, no variable to show or add, no time courses
+    for absent in ["Cutaway", "Iso", "Volume", "Fields", "Time courses"] {
+        assert!(h.query_by_label(absent).is_none(), "{absent}");
+    }
+    // the slice cuts the geometry with the clip on
+    let slider = h.get_by_role_and_label(Role::Slider, "Slice position");
+    assert!(slider.accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Switch, "Clip").click();
+    h.run_steps(2);
+    assert!(
+        !h.get_by_role_and_label(Role::Slider, "Slice position")
+            .accesskit_node()
+            .is_disabled()
+    );
 }

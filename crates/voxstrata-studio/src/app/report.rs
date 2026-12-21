@@ -97,24 +97,16 @@ impl StudioApp {
             .collect();
         // the geometry's layers each panel drew, by kind
         let geometry_drawn: Vec<serde_json::Value> = s
-            .layers_drawn
+            .geometry_drawn
             .iter()
-            .map(|layers| {
-                let mut kinds = std::collections::BTreeMap::<&str, u32>::new();
-                for l in layers
+            .map(|counts| {
+                let kinds: serde_json::Map<String, serde_json::Value> = super::GEOMETRY_KINDS
                     .iter()
-                    .filter(|l| voxstrata_doc::present::is_geometry_layer(l.id))
-                {
-                    let kind = match l.kind {
-                        voxstrata_render::LayerKind::Tubes(_) => "tubes",
-                        voxstrata_render::LayerKind::Points(_) => "points",
-                        voxstrata_render::LayerKind::Fem(_) => "areas",
-                        voxstrata_render::LayerKind::Lines(_) => "lines",
-                        _ => "other",
-                    };
-                    *kinds.entry(kind).or_default() += 1;
-                }
-                serde_json::json!(kinds)
+                    .zip(counts)
+                    .filter(|(_, n)| **n > 0)
+                    .map(|(k, n)| ((*k).to_owned(), (*n).into()))
+                    .collect();
+                serde_json::Value::Object(kinds)
             })
             .collect();
         serde_json::json!({

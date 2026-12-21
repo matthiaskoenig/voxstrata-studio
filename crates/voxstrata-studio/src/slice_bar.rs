@@ -18,6 +18,9 @@ pub struct ThreeD<'a> {
     pub side: &'a mut Side,
     /// Why a mode cannot be drawn (cutaway, iso, volume), by mode; none where it can.
     pub off: [Option<&'static str>; 3],
+    /// Whether the panels draw values, which the modes draw: a geometry alone has none (the
+    /// modes are not shown, and the slice only cuts it, with the clip on).
+    pub values: bool,
     /// Set to where the modes' tabs were drawn.
     pub tabs: &'a mut egui::Rect,
 }
@@ -56,23 +59,27 @@ pub fn show(
         let axes =
             segmented(ui, &mut axis, &["x", "y", "z"], Some(96.0)).on_hover_text("Slice axis");
         slice.axis = [Axis::X, Axis::Y, Axis::Z][axis];
+        // the position does nothing to a geometry alone while the clip is off
+        let mut position_off = None;
         if let Some(three_d) = three_d {
-            let mut mode = match three_d.mode {
-                Mode3d::Cutaway => 0,
-                Mode3d::Iso => 1,
-                Mode3d::Volume => 2,
-            };
-            let tabs = segmented_with(
-                ui,
-                &mut mode,
-                &["Cutaway", "Iso", "Volume"],
-                Some(204.0),
-                &three_d.off,
-            )
-            .on_hover_text("The 3D view's mode");
-            *three_d.tabs = tabs.rect;
-            if tabs.changed() {
-                *three_d.mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][mode];
+            if three_d.values {
+                let mut mode = match three_d.mode {
+                    Mode3d::Cutaway => 0,
+                    Mode3d::Iso => 1,
+                    Mode3d::Volume => 2,
+                };
+                let tabs = segmented_with(
+                    ui,
+                    &mut mode,
+                    &["Cutaway", "Iso", "Volume"],
+                    Some(204.0),
+                    &three_d.off,
+                )
+                .on_hover_text("The 3D view's mode");
+                *three_d.tabs = tabs.rect;
+                if tabs.changed() {
+                    *three_d.mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][mode];
+                }
             }
             ui.add_space(4.0);
             switch(ui, three_d.clip, "Clip").on_hover_text("Cut the 3D view by the slice's plane");
@@ -95,18 +102,27 @@ pub fn show(
                 };
             }
             ui.add_space(4.0);
+            if !three_d.values && !*three_d.clip {
+                position_off = Some("Turn the clip on: the slice cuts the geometry with it");
+            }
         }
         let a = slice.axis.index();
         let [lo, hi] = bounds[a];
         let middle = 0.5 * (lo + hi);
         let shown = slice.position_um[a].unwrap_or(middle).clamp(lo, hi);
         let mut value = shown as f32;
-        let mut response = ValueSlider::new("Slice position", &mut value, lo as f32..=hi as f32)
-            .unit("\u{00b5}m")
-            .decimals(1)
-            .fine_step(0.1)
-            .box_width(92.0)
-            .show(ui);
+        let slider = ui.add_enabled_ui(position_off.is_none(), |ui| {
+            ValueSlider::new("Slice position", &mut value, lo as f32..=hi as f32)
+                .unit("\u{00b5}m")
+                .decimals(1)
+                .fine_step(0.1)
+                .box_width(92.0)
+                .show(ui)
+        });
+        let mut response = slider.inner;
+        if let Some(why) = position_off {
+            response = response.on_disabled_hover_text(why);
+        }
         if response.changed() {
             slice.position_um[a] = Some(tenth(f64::from(value)).clamp(lo, hi));
         }

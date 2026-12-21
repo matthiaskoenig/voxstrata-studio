@@ -14,7 +14,8 @@ struct Uniforms {
     hi: vec4<f32>,
     // x: 1 by value, y: 1 log, z: the value of the first colour, w: of the last
     look: vec4<f32>,
-    // x: the colour map's row, y: the size of the proxy box's diagonal margin
+    // x: the colour map's row, y: the size of the proxy box's diagonal margin, z: the size of a
+    // pixel in the world (orthographic), or per unit of distance from the eye (perspective)
     look2: vec4<f32>,
     // x: the trees shown, a bit each
     trees: vec4<u32>,
@@ -28,6 +29,8 @@ struct Uniforms {
 
 const COLORMAP_ROWS: f32 = 5.0;
 const AMBIENT: f32 = 0.4;
+// The least width of a tube on the screen, px.
+const MIN_WIDTH_PX: f32 = 1.0;
 const DIFFUSE: f32 = 0.6;
 // Where a piece not drawn is put: past the near plane, so nothing of it is rasterised.
 const NOWHERE: vec4<f32> = vec4<f32>(0.0, 0.0, -2.0, 1.0);
@@ -84,8 +87,16 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
         return out;
     }
     let a = p.a_radius.xyz;
+    // a piece thinner than a pixel is drawn a pixel wide, or it would be dotted: it would miss
+    // the pixels' centres along it (in perspective at its far end, so all of it is solid)
+    var per_px = u.look2.z;
+    if u.eye.w > 0.5 {
+        per_px = per_px * max(distance(a, u.eye.xyz), distance(p.b, u.eye.xyz));
+    }
+    let radius = max(p.a_radius.w, MIN_WIDTH_PX * 0.5 * per_px);
+    out.a_radius = vec4<f32>(a, radius);
     // a margin so the box's faces never touch the capsule's silhouette
-    let r = p.a_radius.w * 1.02 + 1e-4;
+    let r = radius * 1.02 + 1e-4;
     let along = p.b - a;
     let len = length(along);
     var axis_u = vec3<f32>(1.0, 0.0, 0.0);

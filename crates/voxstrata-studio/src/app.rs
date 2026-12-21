@@ -246,9 +246,17 @@ struct Studio {
     geometry_field_open: bool,
     /// Whether the geometry is drawn.
     geometry_visible: bool,
-    /// The layers each panel drew last.
-    layers_drawn: Vec<Vec<voxstrata_render::Layer>>,
+    /// Whether the fills of the geometry's areas are drawn (their outlines are with the rest).
+    areas_visible: bool,
+    /// The geometry's layers each panel drew last, by kind ([`GEOMETRY_KINDS`]).
+    geometry_drawn: Vec<[u32; GEOMETRY_KINDS.len()]>,
+    /// The layers each panel drew last, where they are kept ([`StudioApp::keep_drawn`]; a
+    /// test's: the window keeps none otherwise).
+    kept_layers: Option<Vec<Vec<voxstrata_render::Layer>>>,
 }
+
+/// The kinds of the geometry's layers the window counts per panel (for its report).
+const GEOMETRY_KINDS: [&str; 5] = ["tubes", "points", "areas", "lines", "other"];
 
 /// A geometry added over the store, made off the window's thread, or why it is not.
 type GeometryAdded = Result<crate::geometry::Made, String>;
@@ -879,17 +887,17 @@ impl StudioApp {
         self.st().geometry.as_ref().map(|g| g.shown.name.clone())
     }
 
-    /// The layers panel `index` drew last.
+    /// The layers panel `index` drew last, where they are kept ([`Self::keep_drawn`]).
     pub fn layers_drawn(&self, index: usize) -> Vec<voxstrata_render::Layer> {
         self.st()
-            .layers_drawn
-            .get(index)
-            .cloned()
+            .kept_layers
+            .as_ref()
+            .and_then(|k| k.get(index).cloned())
             .unwrap_or_default()
     }
 
-    /// The keys of the geometry's points the legend of panel `index` shows.
-    pub fn geometry_keys(&self, index: usize) -> Vec<voxstrata_doc::present::PointsKey> {
+    /// The keys of the geometry's sets the legend of panel `index` shows.
+    pub fn geometry_keys(&self, index: usize) -> Vec<voxstrata_doc::present::SetKey> {
         let s = self.st();
         s.presenter.geometry_keys(&s.doc, index)
     }
@@ -905,10 +913,13 @@ impl StudioApp {
         self.st().flow_drawn
     }
 
-    /// Keep the lines and the arrows the panels draw, for [`Self::lines_drawn`] and
-    /// [`Self::arrows_drawn`] (a test's: the window keeps none of them otherwise).
+    /// Keep the layers, the lines and the arrows the panels draw, for [`Self::layers_drawn`],
+    /// [`Self::lines_drawn`] and [`Self::arrows_drawn`] (a test's: the window keeps none of
+    /// them otherwise).
     pub fn keep_drawn(&mut self) {
-        self.st_mut().drawn_flow.get_or_insert_default();
+        let s = self.st_mut();
+        s.drawn_flow.get_or_insert_default();
+        s.kept_layers.get_or_insert_default();
     }
 
     /// The layers of lines the panels drew in the last frame (pressure lines, flow lines, the
@@ -1322,7 +1333,9 @@ impl Studio {
             geometry_address: String::new(),
             geometry_field_open: false,
             geometry_visible: true,
-            layers_drawn: Vec::new(),
+            areas_visible: true,
+            geometry_drawn: Vec::new(),
+            kept_layers: None,
         };
         s.show_source();
         // a store still being written opens at its last time written: the run as it goes
@@ -1707,12 +1720,29 @@ impl Studio {
     }
 
     /// Draw the geometry `made`, in place of the one drawn: its pieces on the stage, its rasters
-    /// among the variables.
+    /// among the variables. Nothing of the one drawn stays: its pieces, its rasters' volumes
+    /// and their rows; a panel which showed a raster the new geometry has not shows the
+    /// store's field.
     fn show_geometry(&mut self, made: Arc<crate::geometry::Made>) {
         if let Some(old) = self.geometry.take() {
             old.forget(&mut self.stage, &mut self.presenter);
+            for r in &old.rasters {
+                self.rasters.remove(&r.name);
+                self.dataset.fields.retain(|f| f.name != r.name);
+                self.drop_var(&r.name);
+            }
+            let field = self.dataset.field.clone();
+            for panel in &mut self.doc.panels {
+                if old.rasters.iter().any(|r| r.name == panel.variable)
+                    && !made.rasters.iter().any(|r| r.name == panel.variable)
+                {
+                    panel.variable = field.clone();
+                }
+            }
         }
         made.apply(&mut self.stage, &mut self.presenter);
+        // the areas' triangles take their bytes from the atlas
+        self.presenter.set_atlas_slots(self.stage.atlas_slots());
         for r in &made.rasters {
             if let Some(open) = made.raster(&r.name) {
                 self.rasters.insert(r.name.clone(), open);
@@ -1726,11 +1756,38 @@ impl Studio {
         self.geometry = Some(made);
     }
 
+    /// Forget variable `name`: its volume on the stage and in the presenter, its tubes, lumen
+    /// and iso-surfaces. A panel which shows it opens it again.
+    fn drop_var(&mut self, name: &str) {
+        if let Some(id) = self.vars.remove(name) {
+            self.stage.remove_volume(id);
+            self.stage.remove_tubes(id);
+            self.lumen.remove(&id);
+        }
+        self.presenter.remove_source(name);
+        self.specs.remove(name);
+        self.unopened.retain(|n| n != name);
+        let (dropped, kept) = std::mem::take(&mut self.iso_meshes)
+            .into_iter()
+            .partition(|(w, _)| w.variable == name);
+        self.iso_meshes = kept;
+        for (_, mesh) in dropped {
+            self.stage.remove_mesh(mesh);
+        }
+    }
+
     /// Add the geometry store at `address` (a directory, or a URL) over the store shown: opened
-    /// and made off the window's thread; refused where it is in another slide's frame.
+    /// and made off the window's thread; refused where it is in another slide's frame, or where
+    /// the window shows a geometry alone (no store to lie over).
     fn add_geometry(&mut self, address: &str, token: Option<String>) {
         let address = address.trim().to_owned();
         if address.is_empty() {
+            return;
+        }
+        if let Some(alone) = &self.dataset.geometry {
+            let why = geometry_alone_refusal(&address, &alone.shown.name);
+            let ctx = self.ctx.clone();
+            self.toasts.add(&ctx, ToastKind::Error, why, 8.0);
             return;
         }
         let taken: Vec<String> = self
@@ -2260,6 +2317,9 @@ impl Studio {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         self.uploads = self.stage.receive();
+        // the atlas shrinks as FEM surfaces take its bytes (a geometry's areas, a mesh's): the
+        // presenter shares among the panels what it holds now
+        self.presenter.set_atlas_slots(self.stage.atlas_slots());
         self.uploads_total += u64::from(self.uploads);
         if let Some(why) = self.stage.worker_failed()
             && !self.worker_failure_told
@@ -2804,12 +2864,14 @@ impl Studio {
                 .any(|p| p.settings.view == PanelView::ThreeD);
             let mut mode = self.mode();
             let off = slice_bar::modes_off(&self.presenter, &self.doc);
+            let values = self.doc.panels.iter().any(|p| !p.variable.is_empty());
             let shared = &mut self.doc.shared;
             let three_d = any_3d.then_some(slice_bar::ThreeD {
                 mode: &mut mode,
                 clip: &mut shared.clip,
                 side: &mut shared.side,
                 off,
+                values,
                 tabs: &mut self.marks.modes,
             });
             slice_bar::show(ui, &mut shared.slice, bounds, three_d);
@@ -2862,8 +2924,13 @@ impl Studio {
         match self.left_tab {
             0 => {
                 section(ui, "Sources");
+                // a geometry's icon, alone or added over a result
                 ListRow::new(&self.dataset.name)
-                    .icon(icons::DATABASE)
+                    .icon(if self.dataset.geometry.is_some() {
+                        icons::POLYGON
+                    } else {
+                        icons::DATABASE
+                    })
                     .mono_tag(&self.dataset.contract)
                     .show(ui);
                 if self.has_record() {
@@ -2965,6 +3032,24 @@ impl Studio {
                     if row.clicked() {
                         self.geometry_visible = !self.geometry_visible;
                     }
+                    if g.has_areas() {
+                        let label = format!("{} \u{00b7} areas", g.shown.name);
+                        let on = self.geometry_visible && self.areas_visible;
+                        let row = ui
+                            .add_enabled_ui(self.geometry_visible, |ui| {
+                                ListRow::new(&label)
+                                    .indent(1)
+                                    .icon(if on { icons::EYE } else { icons::EYE_SLASH })
+                                    .state(if on { RowState::Normal } else { RowState::Off })
+                                    .show(ui)
+                                    .on_hover_text("Click to fill the areas or not")
+                                    .on_disabled_hover_text("The geometry is hidden")
+                            })
+                            .inner;
+                        if row.clicked() {
+                            self.areas_visible = !self.areas_visible;
+                        }
+                    }
                 }
                 ui.add_space(8.0);
                 section(ui, "Remote");
@@ -3013,6 +3098,20 @@ impl Studio {
     /// which opens the field to type it in).
     fn add_geometry_ui(&mut self, ui: &mut Ui) {
         let t = theme_in(ui);
+        // a geometry alone has no store to lie over
+        if self.dataset.geometry.is_some() {
+            ui.add_enabled_ui(false, |ui| {
+                ListRow::new("Add a geometry")
+                    .icon(icons::PLUS)
+                    .state(RowState::Off)
+                    .show(ui)
+                    .on_disabled_hover_text(
+                        "A geometry is added over a result: open the result to add this one \
+                         over it",
+                    )
+            });
+            return;
+        }
         if !self.geometry_field_open {
             let row = ListRow::new("Add a geometry")
                 .icon(icons::PLUS)
@@ -3045,7 +3144,10 @@ impl Studio {
             edit.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Add a geometry store")
             });
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            // Enter adds as the button does: not while one is being added
+            let enter = edit.lost_focus()
+                && ui.input(|i| i.key_pressed(Key::Enter))
+                && self.geometry_adding == 0;
             let escape = edit.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
             let add = ui.add_enabled(
                 self.geometry_adding == 0,
@@ -3313,10 +3415,19 @@ impl Studio {
         if !variable.is_empty() {
             field(ui, label, |ui| switch(ui, &mut self.volume_visible, hint));
         }
-        if self.geometry.is_some() {
+        if let Some(g) = &self.geometry {
+            let has_areas = g.has_areas();
             field(ui, "Geometry", |ui| {
                 switch(ui, &mut self.geometry_visible, "Show geometry")
             });
+            if has_areas {
+                field(ui, "Areas", |ui| {
+                    ui.add_enabled_ui(self.geometry_visible, |ui| {
+                        switch(ui, &mut self.areas_visible, "Fill the areas")
+                    })
+                    .inner
+                });
+            }
         }
     }
 
@@ -3337,7 +3448,12 @@ impl Studio {
         let store_3d = self.store_3d();
         let action = ui
             .horizontal(|ui| {
-                let action = crate::chips::show(ui, &mut self.doc, &images);
+                // a geometry of no rasters has no variable to show or add
+                let action = if images.is_empty() {
+                    crate::chips::ChipAction::None
+                } else {
+                    crate::chips::show(ui, &mut self.doc, &images)
+                };
                 if store_3d {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         for (icon, label, kind) in [
@@ -3661,15 +3777,33 @@ impl Studio {
             self.dataset.mesh().is_some(),
             self.volume_visible,
         );
+        let mut kinds = [0; GEOMETRY_KINDS.len()];
         for layer in &mut scene.layers {
             if voxstrata_doc::present::is_geometry_layer(layer.id) {
-                layer.visible = self.geometry_visible;
+                layer.visible = self.geometry_visible
+                    && (self.areas_visible
+                        || !voxstrata_doc::present::is_area_fill_layer(layer.id));
+                if layer.visible {
+                    kinds[match layer.kind {
+                        LayerKind::Tubes(_) => 0,
+                        LayerKind::Points(_) => 1,
+                        LayerKind::Fem(_) => 2,
+                        LayerKind::Lines(_) => 3,
+                        _ => 4,
+                    }] += 1;
+                }
             }
         }
-        if self.layers_drawn.len() <= index {
-            self.layers_drawn.resize(index + 1, Vec::new());
+        if self.geometry_drawn.len() <= index {
+            self.geometry_drawn.resize(index + 1, kinds);
         }
-        self.layers_drawn[index] = scene.layers.clone();
+        self.geometry_drawn[index] = kinds;
+        if let Some(kept) = &mut self.kept_layers {
+            if kept.len() <= index {
+                kept.resize(index + 1, Vec::new());
+            }
+            kept[index] = scene.layers.clone();
+        }
         self.wanted
             .extend(requests.into_iter().map(|r| (r.source, r.key)));
         self.notes.retain(|n| n.panel != index);
@@ -3883,7 +4017,12 @@ impl Studio {
             let iso_mode = three_d && panel_mode == Mode3d::Iso;
             let flow = self.presenter.flow_legend(index);
             let mesh_legend = self.presenter.mesh_legend(index).map(str::to_owned);
-            let keys = self.presenter.geometry_keys(&self.doc, index);
+            // the geometry's keys where it is drawn
+            let keys = if self.geometry_visible {
+                self.presenter.geometry_keys(&self.doc, index)
+            } else {
+                Vec::new()
+            };
             let values = !variable.is_empty();
             overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
                 if iso_mode {
@@ -4333,6 +4472,17 @@ impl StudioApp {
             self.tree_totals = s.has_totals();
             self.tree = layout(self.tree_totals);
         }
+        // a geometry of no rasters has no values to follow over time: no time courses
+        let courses = !s.dataset.fields.is_empty();
+        let pane =
+            self.tree.tiles.iter().find_map(|(id, t)| {
+                matches!(t, egui_tiles::Tile::Pane(Pane::Courses)).then_some(*id)
+            });
+        if let Some(pane) = pane
+            && self.tree.tiles.is_visible(pane) != courses
+        {
+            self.tree.tiles.set_visible(pane, courses);
+        }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(6))
             .show(ui, |ui| {
@@ -4597,6 +4747,16 @@ impl StudioApp {
         self.open_path = path;
         self.showing_server = false;
     }
+}
+
+/// Why the geometry at `address` is not added to a window which shows the geometry `shown`
+/// alone.
+fn geometry_alone_refusal(address: &str, shown: &str) -> String {
+    format!(
+        "The geometry {address} could not be added: this window shows the geometry {shown} \
+         alone, and a geometry is added over a result. Open the result, then add the geometry \
+         over it."
+    )
 }
 
 /// The geometry store at `address` (a directory, or a URL read with `token`), made to lie over

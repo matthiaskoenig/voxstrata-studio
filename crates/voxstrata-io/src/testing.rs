@@ -27,6 +27,47 @@ pub fn geometry_fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// A copy of the geometry/1 fixture `name` at `to` (a directory not there yet), its raster `raster`
+/// changed: each value given by `change` of its column, its row and the value it had. The
+/// listing holds as it was: only the raster's chunks are written again.
+pub fn geometry_copy_with_raster(
+    name: &str,
+    to: &Path,
+    raster: &str,
+    change: impl Fn(u64, u64, f64) -> f64,
+) {
+    copy_tree(&geometry_fixture(name), to);
+    let storage = Arc::new(FilesystemStore::new(to).expect("the store"));
+    let array = Array::open(storage, &format!("/rasters/{raster}/values")).expect("the raster");
+    let subset = array.subset_all();
+    let values: Vec<f64> = array
+        .retrieve_array_subset(&subset)
+        .expect("the raster's values");
+    let cols = array.shape()[1];
+    let changed: Vec<f64> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| change(i as u64 % cols, i as u64 / cols, v))
+        .collect();
+    array
+        .store_array_subset(&subset, &changed[..])
+        .expect("the raster's values written");
+}
+
+/// Copy the directory `from` to `to`, files and directories.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a directory");
+    for entry in std::fs::read_dir(from).expect("a directory") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a file type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("a copy");
+        }
+    }
+}
+
 /// A directory for the files a test holds until its process ends (a store which a worker's
 /// thread of the tests reads: no test can remove it when it is done): `name` with the
 /// process's id, in `voxstrata-tests` under the system's temporary directory, made empty. The

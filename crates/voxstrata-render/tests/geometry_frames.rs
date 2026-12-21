@@ -64,6 +64,7 @@ fn scene(camera: Camera, slice: bool, points: bool) -> RenderScene {
             kind: LayerKind::Points(PointsLayer {
                 points: POINTS,
                 radius_px: 4.5,
+                labels_shown: u32::MAX,
                 colour: PointColour::Label(vec![
                     [0.8, 0.1, 0.1, 1.0],
                     [0.1, 0.8, 0.1, 1.0],

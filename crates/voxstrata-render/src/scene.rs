@@ -119,6 +119,8 @@ pub struct PointsLayer {
     pub radius_px: f32,
     /// What colours them.
     pub colour: PointColour,
+    /// The labels whose points are drawn, a bit each (a label past 31 is always drawn).
+    pub labels_shown: u32,
     /// Their opacity, 0 to 1.
     pub opacity: f32,
     /// The cut; none draws them all.

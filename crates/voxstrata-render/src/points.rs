@@ -18,6 +18,7 @@ struct Uniforms {
     view: [f32; 4],
     scale: [f32; 4],
     forward: [f32; 4],
+    labels: [u32; 4],
     colours: [[f32; 4]; 32],
 }
 
@@ -38,10 +39,12 @@ struct PointSet {
     count: u32,
 }
 
-/// The point sets the host added and the pipelines drawing them, opaque (writing depth) and
-/// see-through (writing none).
+/// The point sets the host added and the pipelines drawing them: opaque, as their inside
+/// (writing depth) and then their antialiased edge (writing none, so that it never keeps out
+/// what is drawn after it behind it), or see-through (writing none).
 pub(crate) struct Points {
-    pipelines: [wgpu::RenderPipeline; 2],
+    /// The inside, the edge, see-through.
+    pipelines: [wgpu::RenderPipeline; 3],
     layout: wgpu::BindGroupLayout,
     colormaps: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -93,7 +96,7 @@ impl Points {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32],
         })];
-        let pipeline = |write: bool| {
+        let pipeline = |write: bool, entry: &str| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("points"),
                 layout: Some(&pipeline_layout),
@@ -114,7 +117,7 @@ impl Points {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs_point"),
+                    entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: crate::COLOR_FORMAT,
@@ -133,7 +136,11 @@ impl Points {
             ..Default::default()
         });
         Points {
-            pipelines: [pipeline(true), pipeline(false)],
+            pipelines: [
+                pipeline(true, "fs_inside"),
+                pipeline(false, "fs_edge"),
+                pipeline(false, "fs_point"),
+            ],
             layout,
             colormaps: crate::volume::gpu::colormap_texture(gpu),
             sampler,
@@ -234,6 +241,7 @@ impl Points {
             view: [2.0 / width, 2.0 / height, by, row],
             scale: [if log { 1.0 } else { 0.0 }, ends[0], ends[1], 0.0],
             forward: forward.extend(0.0).to_array(),
+            labels: [layer.labels_shown, 0, 0, 0],
             colours,
         };
         let buffer = gpu
@@ -261,9 +269,16 @@ impl Points {
                 },
             ],
         });
-        pass.set_pipeline(&self.pipelines[usize::from(Self::see_through(layer))]);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_vertex_buffer(0, instances.slice(..));
-        pass.draw(0..6, 0..*count);
+        let pipelines: &[wgpu::RenderPipeline] = if Self::see_through(layer) {
+            &self.pipelines[2..]
+        } else {
+            &self.pipelines[..2]
+        };
+        for pipeline in pipelines {
+            pass.set_pipeline(pipeline);
+            pass.draw(0..6, 0..*count);
+        }
     }
 }

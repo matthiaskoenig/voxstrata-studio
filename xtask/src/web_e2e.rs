@@ -666,10 +666,11 @@ fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
         Duration::from_secs(120),
         |s| s["geometry"].is_string() && settled(s) && s["uploads"].as_u64().unwrap_or(0) > 0,
     )?;
-    // the raster's bricks read again in the worker; 2 area tags' outlines and 6 chain tags
-    if drawn(&s, "lines") != 8 || s["failed"] != 0 {
+    // the raster's bricks read again in the worker (its raster alone); 2 area tags filled and
+    // outlined, and 6 chain tags
+    if drawn(&s, "lines") != 8 || drawn(&s, "areas") != 2 || s["failed"] != 0 {
         return Err(format!(
-            "the raster, the outlines and the chains should be drawn: {s}"
+            "the raster, the areas, their outlines and the chains should be drawn: {s}"
         ));
     }
     let _ = axi(&[

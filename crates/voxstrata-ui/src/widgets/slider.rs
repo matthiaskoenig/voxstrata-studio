@@ -153,8 +153,9 @@ impl<'a> ValueSlider<'a> {
             }
             let value = f64::from(*self.value);
             let name = self.name;
+            let enabled = ui.is_enabled();
             response.widget_info(|| {
-                let mut info = WidgetInfo::labeled(Role::Slider, true, name);
+                let mut info = WidgetInfo::labeled(Role::Slider, enabled, name);
                 info.value = Some(value);
                 info
             });

@@ -272,6 +272,24 @@ impl GeometryStore {
         GeometryStore::open_root(store, &root).await
     }
 
+    /// The raster `id` of the geometry/1 store `store` and nothing else of it: its root (the
+    /// attributes and the listing) and the raster's values. A worker which draws one raster of a
+    /// store the window opened reads this, not the whole store again; the window checked the
+    /// listing against the nodes.
+    pub async fn open_raster(store: Arc<dyn Store>, id: &str) -> Result<Raster, IoError> {
+        let root = metadata(store.as_ref(), "").await?;
+        GeometryAttrs::from_value(root["attributes"]["voxstrata"].clone()).map_err(|e| {
+            crate::refused(format!("the store is no {GEOMETRY_VERSION} store: {e}"))
+        })?;
+        let listing = Listing::of(&root)?;
+        if listing.node(&format!("rasters/{id}")).is_err() {
+            return Err(IoError::Contract(format!(
+                "The geometry store has no raster {id}."
+            )));
+        }
+        rasters::read(store.as_ref(), &listing, id).await
+    }
+
     /// Open the geometry/1 store `store` whose root group `root` (its `zarr.json`) was read.
     pub(crate) async fn open_root(
         store: Arc<dyn Store>,

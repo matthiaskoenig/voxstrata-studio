@@ -8,8 +8,8 @@ use glam::Vec3;
 use voxstrata_data::ImageInfo;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::present::{
-    AreasShown, ChainsShown, FIRST_GEOMETRY_FEM, FIRST_GEOMETRY_POINTS, GEOMETRY_TUBES,
-    GeometryShown, PointsShown, PolygonsShown, Presenter, VesselTrees,
+    AREA_OPACITY, AreasShown, ChainsShown, FIRST_GEOMETRY_FEM, FIRST_GEOMETRY_POINTS,
+    GEOMETRY_TUBES, GeometryShown, KeyMark, PointsShown, PolygonsShown, Presenter, VesselTrees,
 };
 use voxstrata_io::geometry::{GeometryStore, Polygons};
 use voxstrata_kernels::{AreaRings, triangulate};
@@ -151,6 +151,11 @@ impl Made {
         }
         let mut fems = Vec::new();
         let mut polygons = Vec::new();
+        // the fills lie a little off the plane z = 0, which a raster's slice or a result's
+        // surface under them takes, towards the 2D view's eye (which looks along +z, from
+        // below): drawn over it, never through it
+        let [lo, hi] = store.bounds_um();
+        let lift = -1e-3 * (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
         for set in store.polygons() {
             let mut areas = Vec::new();
             for (tag, name) in set.area_tags.iter().enumerate() {
@@ -164,11 +169,12 @@ impl Made {
                     })
                     .collect();
                 let id = FIRST_GEOMETRY_FEM + fems.len() as FemId;
-                fems.push((id, triangulate(&rings, 0.0), rings.len()));
+                fems.push((id, triangulate(&rings, lift as f32), rings.len()));
                 areas.push(AreasShown {
                     tag: name.clone(),
                     fem: id,
                     outline: rings_of(set, tag as u32),
+                    refused: false,
                 });
             }
             let chains = set
@@ -316,36 +322,98 @@ impl Made {
         .join(" \u{00b7} ")
     }
 
+    /// Whether it has areas to fill.
+    pub fn has_areas(&self) -> bool {
+        !self.fems.is_empty()
+    }
+
     /// The triangles of its areas.
     pub fn triangles(&self) -> usize {
         self.fems.iter().map(|(_, g, _)| g.triangles.len()).sum()
     }
 }
 
-/// The key of a point set in the legend: its name over a swatch and a name per label.
-pub fn key_ui(ui: &mut egui::Ui, key: &voxstrata_doc::present::PointsKey) {
+/// The widest a key of the legend is, points.
+const KEY_WIDTH: f32 = 300.0;
+
+/// The key of a set of the geometry in the legend: its name over a swatch and a name per label
+/// or tag, the swatch marking a point, an area (filled as drawn) or a chain; the entries in rows
+/// at most [`KEY_WIDTH`] wide.
+pub fn key_ui(ui: &mut egui::Ui, key: &voxstrata_doc::present::SetKey) {
+    const SWATCH: f32 = 8.0;
+    const INSIDE: f32 = 4.0;
+    const BETWEEN: f32 = 8.0;
     let t = voxstrata_ui::theme_in(ui);
+    let font = egui::FontId::proportional(t.text.small);
+    let widths: Vec<f32> = key
+        .entries
+        .iter()
+        .map(|e| {
+            let text = ui.fonts_mut(|f| {
+                f.layout_no_wrap(e.name.clone(), font.clone(), egui::Color32::WHITE)
+            });
+            SWATCH + INSIDE + text.size().x
+        })
+        .collect();
+    // the entries row by row, as many as fit
+    let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut width = 0.0;
+    for (i, w) in widths.iter().enumerate() {
+        match rows.last_mut() {
+            Some(row) if width + BETWEEN + w <= KEY_WIDTH => {
+                row.end = i + 1;
+                width += BETWEEN + w;
+            }
+            _ => {
+                rows.push(i..i + 1);
+                width = *w;
+            }
+        }
+    }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.label(egui::RichText::new(&key.name).weak().size(t.text.small));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
-            for e in &key.entries {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let size = egui::vec2(8.0, 8.0);
-                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    let [r, g, b] = e.colour;
-                    ui.painter().circle_filled(
-                        rect.center(),
-                        4.0,
-                        egui::Color32::from_rgb(r, g, b),
-                    );
-                    ui.label(egui::RichText::new(&e.name).size(t.text.small));
-                });
-            }
-        });
+        for row in rows {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = BETWEEN;
+                for e in &key.entries[row] {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = INSIDE;
+                        let size = egui::vec2(SWATCH, SWATCH);
+                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        swatch(ui.painter(), rect, e);
+                        ui.label(egui::RichText::new(&e.name).font(font.clone()));
+                    });
+                }
+            });
+        }
     });
+}
+
+/// The swatch of key entry `e` in `rect`: a dot, an area filled as drawn, or a line.
+fn swatch(painter: &egui::Painter, rect: egui::Rect, e: &voxstrata_doc::present::KeyEntry) {
+    let [r, g, b] = e.colour;
+    let colour = egui::Color32::from_rgb(r, g, b);
+    match e.mark {
+        KeyMark::Point => {
+            painter.circle_filled(rect.center(), 0.5 * rect.width(), colour);
+        }
+        KeyMark::Area => {
+            painter.rect_filled(rect, 1.0, colour.gamma_multiply(AREA_OPACITY));
+            painter.rect_stroke(
+                rect.shrink(0.5),
+                1.0,
+                egui::Stroke::new(1.0, colour),
+                egui::StrokeKind::Inside,
+            );
+        }
+        KeyMark::Line => {
+            painter.line_segment(
+                [rect.left_center(), rect.right_center()],
+                egui::Stroke::new(2.0, colour),
+            );
+        }
+    }
 }
 
 /// Why a geometry in the frame of `geometry` does not lie over a result in the frame of

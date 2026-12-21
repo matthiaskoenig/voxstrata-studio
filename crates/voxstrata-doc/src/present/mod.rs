@@ -26,8 +26,8 @@ mod voxels;
 
 pub use geometry::{
     AREA_OPACITY, AreasShown, ChainsShown, FIRST_GEOMETRY_FEM, FIRST_GEOMETRY_POINTS,
-    GEOMETRY_TUBES, GeometryShown, KeyEntry, POINT_RADIUS_PX, PointsKey, PointsShown,
-    PolygonsShown, is_geometry_layer,
+    GEOMETRY_TUBES, GeometryShown, KeyEntry, KeyMark, POINT_RADIUS_PX, PointsShown, PolygonsShown,
+    SetKey, is_area_fill_layer, is_geometry_layer,
 };
 pub use mesh::{
     FIRST_MESH_ISO, GeometryKey, MESH_TUBES, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant,
@@ -521,6 +521,16 @@ impl Presenter {
             forgotten: Vec::new(),
             look: Look::default(),
         }
+    }
+
+    /// Forget variable `name`: its source and its volume's id, which it returns (none: it was
+    /// not shown), and its iso-surfaces (the host removes their meshes).
+    pub fn remove_source(&mut self, name: &str) -> Option<VolumeId> {
+        self.sources.remove(name);
+        self.iso.retain(|(variable, ..), _| variable != name);
+        let id = self.ids.remove(name)?;
+        self.volumes_refused.remove(&id);
+        Some(id)
     }
 
     /// Show `source` as variable `name` in volume `id` of the renderer (a variable shown

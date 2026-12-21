@@ -625,21 +625,16 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, DataError> {
             })
         }
         SourceSpec::Raster { url, token, raster } => {
+            // the raster alone: the window opened the store and checked it
             let http = Arc::new(voxstrata_io::zarr3::HttpStore::new(url, token.clone()));
             let changed = |why: String| DataError::Metadata(format!("{url}: {why}"));
-            let store = match voxstrata_io::open_any(http).await {
-                Ok(voxstrata_io::Opened::Geometry(store)) => store,
-                // (it held a geometry when the window opened it)
-                Ok(_) => return Err(changed("it holds no geometry now".to_owned())),
-                Err(voxstrata_io::IoError::Data(e)) => return Err(e),
-                Err(voxstrata_io::IoError::Contract(why)) => return Err(changed(why)),
-            };
-            let bricks = store
-                .raster(raster)
-                .ok_or_else(|| changed(format!("it holds no raster {raster} now")))?
-                .bricks()
-                .map_err(changed)?;
-            Ok(bricks as Opened)
+            let raster =
+                match voxstrata_io::geometry::GeometryStore::open_raster(http, raster).await {
+                    Ok(raster) => raster,
+                    Err(voxstrata_io::IoError::Data(e)) => return Err(e),
+                    Err(voxstrata_io::IoError::Contract(why)) => return Err(changed(why)),
+                };
+            Ok(raster.bricks().map_err(changed)? as Opened)
         }
         // (never asked of a decode worker: the mesh worker makes it)
         SourceSpec::Mesh { var } => Err(DataError::Failed(format!(

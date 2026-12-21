@@ -45,12 +45,19 @@ pub fn is_geometry_layer(id: LayerId) -> bool {
     id > 0 && (id - 1) % LAYERS >= TUBES
 }
 
+/// Whether layer `id` is the fill of a geometry's areas (shown and hidden on its own).
+pub fn is_area_fill_layer(id: LayerId) -> bool {
+    id > 0 && (AREAS..OUTLINES).contains(&((id - 1) % LAYERS))
+}
+
 /// The radius of a point on the screen, points (logical pixels: as large on a high-density
 /// screen).
 pub const POINT_RADIUS_PX: f32 = 5.0;
-/// The opacity of the areas' fill where the panel shows only the geometry (over data the areas
-/// are their outlines).
+/// The opacity of the areas' fill where the panel shows only the geometry.
 pub const AREA_OPACITY: f32 = 0.35;
+/// The opacity of the areas' fill over a raster or a result: the values under them read
+/// through.
+const AREA_OVER_DATA: f32 = 0.15;
 /// The width of the chains, px, over a halo of that colour and width.
 const CHAIN_PX: f32 = 1.5;
 const CHAIN_HALO: ([f32; 4], f32) = ([0.0, 0.0, 0.0, 0.45], 3.5);
@@ -75,6 +82,8 @@ pub struct AreasShown {
     pub fem: FemId,
     /// Their rings, on z = 0.
     pub outline: Arc<[Segment]>,
+    /// Whether the renderer did not take their triangles (they are not filled).
+    pub refused: bool,
 }
 
 /// The chains of one tag of a polygon set.
@@ -114,21 +123,34 @@ pub struct GeometryShown {
     pub polygons: Vec<PolygonsShown>,
 }
 
-/// A key of the legend: a name and its colour (sRGB).
+/// What an entry of a key marks: a point, an area or a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyMark {
+    /// A point of a point set.
+    Point,
+    /// An area of a polygon set.
+    Area,
+    /// A chain of a polygon set.
+    Line,
+}
+
+/// An entry of a key of the legend: a name, its colour (sRGB) and what it marks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyEntry {
     /// What the colour stands for.
     pub name: String,
     /// The colour, sRGB.
     pub colour: [u8; 3],
+    /// What it marks.
+    pub mark: KeyMark,
 }
 
-/// The key of a geometry's point set: what the colours of its points stand for.
+/// A key of a geometry's set: what the colours of its points, areas and chains stand for.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PointsKey {
-    /// The point set's name.
+pub struct SetKey {
+    /// The set's name.
     pub name: String,
-    /// Its labels and their colours.
+    /// Its labels or tags and their colours.
     pub entries: Vec<KeyEntry>,
 }
 
@@ -192,44 +214,77 @@ impl Presenter {
         self.look.tags[at % self.look.tags.len()]
     }
 
-    /// The colours (sRGB) of the area tags and of the chain tags of polygon set `set`.
-    pub fn polygon_colours(&self, set: &PolygonsShown) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
-        let n = set.areas.len();
-        (
-            (0..n).map(|k| srgb(self.tag_colour(n, k, false))).collect(),
-            (0..set.chains.len())
-                .map(|k| srgb(self.tag_colour(n, k, true)))
-                .collect(),
-        )
+    /// The renderer refused the triangles `fem` of a geometry's areas: they are not filled,
+    /// and the panels say so. None of the geometry's: nothing changes.
+    pub(super) fn geometry_fem_refused(&mut self, fem: FemId) {
+        let Some(g) = &mut self.geometry else {
+            return;
+        };
+        for a in g.polygons.iter_mut().flat_map(|s| s.areas.iter_mut()) {
+            if a.fem == fem {
+                a.refused = true;
+            }
+        }
     }
 
-    /// What panel `panel` of `doc` keys of the geometry: the labels of its point sets, where it
-    /// draws them.
-    pub fn geometry_keys(&self, doc: &Document, panel: usize) -> Vec<PointsKey> {
+    /// What panel `panel` of `doc` keys of the geometry: the labels of the point sets it draws,
+    /// and the tags of the areas and the chains of its polygon sets, in the colours drawn.
+    pub fn geometry_keys(&self, doc: &Document, panel: usize) -> Vec<SetKey> {
         let (Some(g), Some(p)) = (&self.geometry, doc.panels.get(panel)) else {
             return Vec::new();
         };
         let alone = !self.ids.contains_key(&p.variable) && self.mesh_var(&p.variable).is_none();
-        if !self.draws_points(doc, p.settings.view, alone) {
-            return Vec::new();
-        }
-        g.points
-            .iter()
-            .filter(|s| !s.labels.is_empty())
-            .take(MAX_POINT_SETS)
-            .map(|s| PointsKey {
-                name: s.name.clone(),
-                entries: s
-                    .labels
+        let mut keys = Vec::new();
+        if self.draws_points(doc, p.settings.view, alone) {
+            keys.extend(
+                g.points
                     .iter()
-                    .zip(self.label_colours(&s.labels))
-                    .map(|(name, colour)| KeyEntry {
-                        name: name.clone(),
-                        colour,
-                    })
-                    .collect(),
-            })
-            .collect()
+                    .take(MAX_POINT_SETS)
+                    .filter(|s| !s.labels.is_empty())
+                    .map(|s| SetKey {
+                        name: s.name.clone(),
+                        entries: s
+                            .labels
+                            .iter()
+                            .zip(self.label_colours(&s.labels))
+                            .map(|(name, colour)| KeyEntry {
+                                name: name.clone(),
+                                colour,
+                                mark: KeyMark::Point,
+                            })
+                            .collect(),
+                    }),
+            );
+        }
+        // the tags drawn, within the layers there are
+        let (mut areas, mut chains) = (MAX_AREA_LAYERS, MAX_CHAIN_LAYERS);
+        for set in &g.polygons {
+            let n = set.areas.len();
+            let mut entries = Vec::new();
+            for (k, a) in set.areas.iter().enumerate().take(areas) {
+                entries.push(KeyEntry {
+                    name: a.tag.clone(),
+                    colour: srgb(self.tag_colour(n, k, false)),
+                    mark: KeyMark::Area,
+                });
+            }
+            for (k, c) in set.chains.iter().enumerate().take(chains) {
+                entries.push(KeyEntry {
+                    name: c.tag.clone(),
+                    colour: srgb(self.tag_colour(n, k, true)),
+                    mark: KeyMark::Line,
+                });
+            }
+            areas -= n.min(areas);
+            chains -= set.chains.len().min(chains);
+            if !entries.is_empty() {
+                keys.push(SetKey {
+                    name: set.name.clone(),
+                    entries,
+                });
+            }
+        }
+        keys
     }
 
     /// Whether a panel of view `view` draws the geometry's points and graphs: in 3D, in 2D where
@@ -347,6 +402,18 @@ impl Presenter {
                 }
             }
             for (k, set) in g.points.iter().take(MAX_POINT_SETS).enumerate() {
+                // the points of a tree switched off are hidden with it
+                let labels_shown = if tree_letters(&set.labels) {
+                    set.labels
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, l)| {
+                            *i < 32 && doc.shared.trees.as_ref().is_none_or(|s| s.contains(l))
+                        })
+                        .fold(0u32, |m, (i, _)| m | 1 << i)
+                } else {
+                    u32::MAX
+                };
                 let colour = if set.labels.is_empty() {
                     PointColour::One(self.look.tags[0])
                 } else {
@@ -363,23 +430,41 @@ impl Presenter {
                         points: set.id,
                         radius_px: POINT_RADIUS_PX * view.scale.max(1e-3),
                         colour,
+                        labels_shown,
                         opacity: doc.shared.vessel_opacity.clamp(0.0, 1.0),
                         clip,
                     }),
                 );
             }
+            if g.points.len() > MAX_POINT_SETS {
+                notes.push(say(format!(
+                    "{} point sets past the first {MAX_POINT_SETS} are not drawn: {}.",
+                    g.points.len() - MAX_POINT_SETS,
+                    listed(g.points[MAX_POINT_SETS..].iter().map(|p| p.name.as_str()))
+                )));
+            }
         }
         let mut areas = 0;
         let mut chains = 0;
+        let mut areas_left = Vec::new();
+        let mut chains_left = Vec::new();
         for set in &g.polygons {
             let n = set.areas.len();
             for (k, a) in set.areas.iter().enumerate() {
                 if areas == MAX_AREA_LAYERS {
-                    break;
+                    areas_left.push(a.tag.as_str());
+                    continue;
                 }
                 let colour = self.tag_colour(n, k, false);
-                // filled where nothing is under them, which they would hide
-                if alone {
+                // filled, see-through over what is under them (the app shows and hides the
+                // fills on their own)
+                if a.refused {
+                    notes.push(say(format!(
+                        "The areas tagged {} are not filled: this graphics device did not take \
+                         their triangles. Their outlines are drawn.",
+                        a.tag
+                    )));
+                } else {
                     push(
                         AREAS + areas as LayerId,
                         LayerKind::Fem(FemLayer {
@@ -391,7 +476,7 @@ impl Presenter {
                             tag_tint: false,
                             tag_colours: Vec::new(),
                             lit: false,
-                            opacity: AREA_OPACITY,
+                            opacity: if alone { AREA_OPACITY } else { AREA_OVER_DATA },
                             clip,
                             missing: colour,
                         }),
@@ -411,7 +496,8 @@ impl Presenter {
             }
             for (k, c) in set.chains.iter().enumerate() {
                 if chains == MAX_CHAIN_LAYERS {
-                    break;
+                    chains_left.push(c.tag.as_str());
+                    continue;
                 }
                 push(
                     CHAINS + chains as LayerId,
@@ -426,5 +512,30 @@ impl Presenter {
                 chains += 1;
             }
         }
+        if !areas_left.is_empty() {
+            notes.push(say(format!(
+                "{} area tags past the first {MAX_AREA_LAYERS} are not drawn: {}.",
+                areas_left.len(),
+                listed(areas_left.iter().copied())
+            )));
+        }
+        if !chains_left.is_empty() {
+            notes.push(say(format!(
+                "{} chain tags past the first {MAX_CHAIN_LAYERS} are not drawn: {}.",
+                chains_left.len(),
+                listed(chains_left.iter().copied())
+            )));
+        }
     }
+}
+
+/// `names` as a list a note says: the first few, and how many more.
+fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    const SAID: usize = 4;
+    let names: Vec<&str> = names.collect();
+    let mut text = names[..names.len().min(SAID)].join(", ");
+    if names.len() > SAID {
+        text.push_str(&format!(" and {} more", names.len() - SAID));
+    }
+    text
 }
