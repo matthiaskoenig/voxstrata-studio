@@ -13,8 +13,10 @@ use std::rc::Rc;
 use futures_util::FutureExt;
 use futures_util::future::{LocalBoxFuture, Shared};
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
-use voxstrata_render::volume::{Brick, BrickGuide, BrickKey};
-use voxstrata_studio::bridge::{SourceDesc, SourceSpec, decode, encode};
+use voxstrata_render::volume::{Brick, BrickKey};
+use voxstrata_studio::bridge::{
+    GuideSaid, SourceDesc, SourceSpec, decode, encode, guide_heard, guide_said,
+};
 use voxstrata_studio::host::{Opened, open_spec, read_brick};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -101,15 +103,10 @@ fn answered(data: &JsValue) {
     };
     let result = match field(data, "texels").dyn_into::<Float32Array>() {
         Ok(texels) => {
-            // the guide as the decode worker made it
-            let guide = match field(data, "guide").dyn_into::<Uint32Array>() {
-                Ok(words) => BrickGuide::Words(words.to_vec()),
-                Err(_) if field(data, "guide").as_string().as_deref() == Some("empty") => {
-                    BrickGuide::Empty
-                }
-                Err(_) => BrickGuide::Full,
-            };
-            Ok(Brick {
+            // the guide as the decode worker made it: its words, or its tag
+            let guide = field(data, "guide");
+            let words = guide.dyn_ref::<Uint32Array>().map(Uint32Array::to_vec);
+            guide_heard(guide.as_string().as_deref(), words).map(|guide| Brick {
                 texels: texels.to_vec(),
                 guide,
             })
@@ -258,16 +255,15 @@ pub fn decode_message(data: JsValue) {
                 let texels = Float32Array::from(&brick.texels[..]);
                 let _ = Reflect::set(&answer, &"texels".into(), &texels);
                 let transfer = Array::of1(&texels.buffer());
-                match &brick.guide {
-                    BrickGuide::Words(words) => {
-                        let words = Uint32Array::from(&words[..]);
+                match guide_said(&brick.guide) {
+                    GuideSaid::Words(words) => {
+                        let words = Uint32Array::from(words);
                         let _ = Reflect::set(&answer, &"guide".into(), &words);
                         transfer.push(&words.buffer());
                     }
-                    BrickGuide::Empty => {
-                        let _ = Reflect::set(&answer, &"guide".into(), &"empty".into());
+                    GuideSaid::Tag(tag) => {
+                        let _ = Reflect::set(&answer, &"guide".into(), &tag.into());
                     }
-                    BrickGuide::Full => {}
                 }
                 scope().post_message_with_transfer(&answer, &transfer)
             }

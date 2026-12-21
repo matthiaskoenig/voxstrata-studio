@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use voxstrata_render::volume::{BrickKey, VolumeGrid, VolumeRefused};
+use voxstrata_render::volume::{BrickGuide, BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
     FemGeometry, FemId, FemValues, Hit, LayerId, MeshId, RenderScene, TriMesh, Tube, ViewId,
     VolumeId,
@@ -311,4 +311,43 @@ pub fn encode<T: Serialize>(message: &T) -> Vec<u8> {
 /// The message in `bytes`.
 pub fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
     postcard::from_bytes(bytes).map_err(|e| format!("a message of the bridge: {e}"))
+}
+
+/// How a decode worker says a brick's guide beside its texels: its words (transferred as they
+/// are), or the tag of a guide without words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuideSaid<'a> {
+    /// A guide without words: [`GUIDE_FULL`] or [`GUIDE_EMPTY`].
+    Tag(&'static str),
+    /// The guide's words.
+    Words(&'a [u32]),
+}
+
+/// The tag of [`BrickGuide::Full`] beside a brick's texels.
+pub const GUIDE_FULL: &str = "full";
+
+/// The tag of [`BrickGuide::Empty`] beside a brick's texels.
+pub const GUIDE_EMPTY: &str = "empty";
+
+/// How `guide` is said beside its brick's texels ([`guide_heard`] reads it back).
+pub fn guide_said(guide: &BrickGuide) -> GuideSaid<'_> {
+    match guide {
+        BrickGuide::Full => GuideSaid::Tag(GUIDE_FULL),
+        BrickGuide::Empty => GuideSaid::Tag(GUIDE_EMPTY),
+        BrickGuide::Words(words) => GuideSaid::Words(words),
+    }
+}
+
+/// The guide said beside a brick's texels ([`guide_said`]): `words` where it came as words, else
+/// its `tag`. An answer without a guide, or with a tag not known, is an error: never a guess.
+pub fn guide_heard(tag: Option<&str>, words: Option<Vec<u32>>) -> Result<BrickGuide, String> {
+    match (words, tag) {
+        (Some(words), _) => Ok(BrickGuide::Words(words)),
+        (None, Some(GUIDE_FULL)) => Ok(BrickGuide::Full),
+        (None, Some(GUIDE_EMPTY)) => Ok(BrickGuide::Empty),
+        (None, Some(tag)) => Err(format!(
+            "a decode worker answered a brick with a guide not known ({tag})"
+        )),
+        (None, None) => Err("a decode worker answered a brick without the guide".to_owned()),
+    }
 }

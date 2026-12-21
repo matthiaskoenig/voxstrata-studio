@@ -231,3 +231,27 @@ fn a_message_cut_short_is_refused() {
     }));
     assert!(decode::<ToWorker>(&bytes[..bytes.len() / 2]).is_err());
 }
+
+#[test]
+fn a_brick_guide_is_said_beside_its_texels_and_an_answer_without_one_is_refused() {
+    use voxstrata_render::volume::BrickGuide;
+    use voxstrata_studio::bridge::{GuideSaid, guide_heard, guide_said};
+    for guide in [
+        BrickGuide::Full,
+        BrickGuide::Empty,
+        BrickGuide::Words(vec![1, 2, 3]),
+    ] {
+        let said = guide_said(&guide);
+        let heard = match said {
+            GuideSaid::Tag(tag) => guide_heard(Some(tag), None),
+            GuideSaid::Words(words) => guide_heard(None, Some(words.to_vec())),
+        };
+        assert_eq!(heard, Ok(guide));
+    }
+    // a decode worker that answers texels without a guide, or with one not known: an error,
+    // not a guess
+    let missing = guide_heard(None, None).unwrap_err();
+    assert!(missing.contains("without the guide"), "{missing}");
+    let unknown = guide_heard(Some("partial"), None).unwrap_err();
+    assert!(unknown.contains("partial"), "{unknown}");
+}
