@@ -47,6 +47,20 @@ pub const NAMES: &[&str] = &[
     "budget",
 ];
 
+/// Whether `name` is a name of the grammar: one of [`NAMES`], or a panel's setting
+/// (`p<number>.` and one of [`PANEL_NAMES`]), whatever its number.
+pub fn is_name(name: &str) -> bool {
+    let name = name.trim();
+    if NAMES.contains(&name) {
+        return true;
+    }
+    name.strip_prefix('p')
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(n, own)| {
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && PANEL_NAMES.contains(&own)
+        })
+}
+
 /// The names of a panel's own settings (after its `p<number>.`), in the order a query writes
 /// them.
 pub const PANEL_NAMES: &[&str] = &[

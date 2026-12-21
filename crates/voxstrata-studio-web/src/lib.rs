@@ -188,17 +188,16 @@ mod web {
             Opens::Server(url) | Opens::StoreOfServer(_, url) => server(&url),
             Opens::Store(url) => match Dataset::open_url(&url, token, None).await {
                 Ok(dataset) => Ok(Opening::Dataset(dataset)),
-                // never a page which does not start: the list of the store's host, which asks
-                // for its token where it has one, and the store from it, which says why not
-                Err(why) => {
-                    web_sys::console::warn_1(&format!("{url}: {why}").into());
-                    let mut root =
-                        voxstrata_studio::Url::parse(&url).map_err(|e| format!("{url}: {e}"))?;
-                    root.set_path("/");
-                    root.set_query(None);
-                    root.set_fragment(None);
-                    Ok(Opening::Server(root))
-                }
+                // a store of a server (its address of serve-1's shape): the server's list,
+                // which asks for its token where the tab has none, and the store from it,
+                // which says why not; of no server known, the store's error
+                Err(why) => match voxstrata_studio::server_view::server_of_store(&url) {
+                    Some(server) => {
+                        web_sys::console::warn_1(&format!("{url}: {why}").into());
+                        Ok(Opening::Server(server))
+                    }
+                    None => Err(why),
+                },
             },
             Opens::Synthetic => {
                 let edge = link

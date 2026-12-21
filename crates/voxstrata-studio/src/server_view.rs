@@ -84,6 +84,8 @@ pub struct ServerView {
     address_rect: Option<egui::Rect>,
     /// Where each store's name was drawn last, by its path (for a page's tests).
     store_rects: Vec<(String, egui::Rect)>,
+    /// How many times the server answered what it is.
+    answers: u64,
     /// The token the reader typed, until the server answers.
     typed: Option<String>,
     /// The token the reader typed and the server took, until the window keeps it.
@@ -124,6 +126,7 @@ impl ServerView {
             address: String::new(),
             address_rect: None,
             store_rects: Vec::new(),
+            answers: 0,
             typed: None,
             accepted: None,
             notes: Vec::new(),
@@ -166,10 +169,11 @@ impl ServerView {
         self.info.is_some()
     }
 
-    /// Whether the server answered with what it is, or that nothing there is one: its stores
-    /// are read with the token the window has (not while it asks for one).
-    pub fn answered(&self) -> bool {
-        self.info.is_some() || matches!(self.state, Connection::NoServer | Connection::Failed(_))
+    /// How many times the server answered what it is, with the token the window reads it with
+    /// (0: not yet; not while it asks for a token, is down or is no server). Each answer after a
+    /// Retry or a token typed counts again.
+    pub fn answers(&self) -> u64 {
+        self.answers
     }
 
     /// The token the reader typed, once the server took it (once).
@@ -235,6 +239,7 @@ impl ServerView {
             match answer {
                 Ok(info) => {
                     self.info = Some(info);
+                    self.answers += 1;
                     // the token typed is the server's
                     if let Some(token) = self.typed.take() {
                         self.accepted = Some(token);
@@ -325,15 +330,14 @@ impl ServerView {
                     }
                 }
             }
-            ServeMessage::Stores { mut stores } => {
-                stores.sort_by(|a, b| a.path.cmp(&b.path));
-                self.stores = stores;
-            }
             ServeMessage::Run(run) => self.upsert_run(run),
-            ServeMessage::Runs { runs } => self.runs = runs,
             ServeMessage::Info(info) => self.info = Some(info),
             ServeMessage::Error { message } => self.notes.push((ToastKind::Error, message)),
-            ServeMessage::RunRequest(_) => {}
+            // serve-1's events are a `store` per store and a `run` per run (the lists are the
+            // answers of `GET /api/stores` and `/api/runs`, never events)
+            ServeMessage::Stores { .. }
+            | ServeMessage::Runs { .. }
+            | ServeMessage::RunRequest(_) => {}
         }
     }
 
@@ -398,6 +402,11 @@ impl ServerView {
         match self.state.clone() {
             Connection::NoServer => {
                 ui.label(format!("Nothing at {} {NO_SERVER}.", self.label));
+                ui.add_space(6.0);
+                // (a server down a moment answers again)
+                if ui.button("Retry").clicked() {
+                    self.ask(ui.ctx());
+                }
                 ui.add_space(8.0);
                 if let Some(a) = self.address_form(ui) {
                     action = a;
@@ -475,7 +484,12 @@ impl ServerView {
                         }
                     });
                     ui.label(&store.format);
-                    ui.label(format!("{} of {}", store.written, store.times));
+                    if store.times == 0 {
+                        // a geometry: no output times
+                        ui.label(RichText::new("-").color(muted));
+                    } else {
+                        ui.label(format!("{} of {}", store.written, store.times));
+                    }
                     let (state, color) = match store.state {
                         StoreState::Running => ("running", p.text),
                         StoreState::Done => ("done", p.success),
@@ -581,6 +595,26 @@ pub fn is_store_url(url: &str) -> bool {
     path.ends_with(".zarr") || path.contains("/stores/")
 }
 
+/// The server a store's address `url` is under, as serve-1 serves its stores
+/// (`<server>g/<generation>/stores/<store>` or `<server>stores/<store>`), whatever path the
+/// server is under (a proxy's prefix); none where the address is not of that shape.
+pub fn server_of_store(url: &str) -> Option<Url> {
+    let mut server = Url::parse(url).ok()?;
+    let path = server.path().to_owned();
+    let parts: Vec<&str> = path.split('/').collect();
+    let generation = |p: &str| p.len() == 12 && p.bytes().all(|b| b.is_ascii_hexdigit());
+    // `stores` at `i`, a store's name after it
+    let stores = |i: usize| parts[i] == "stores" && parts.get(i + 1).is_some_and(|p| !p.is_empty());
+    let pinned = (2..parts.len())
+        .find(|&i| stores(i) && parts[i - 2] == "g" && generation(parts[i - 1]))
+        .map(|i| i - 2);
+    let at = pinned.or_else(|| (0..parts.len()).find(|&i| stores(i)))?;
+    server.set_path(&format!("{}/", parts[..at].join("/")));
+    server.set_query(None);
+    server.set_fragment(None);
+    Some(server)
+}
+
 /// The token in the fragment of `url` (`#token=...`), as the server prints its address.
 pub fn token_of(url: &Url) -> Option<String> {
     url.fragment()?
@@ -592,6 +626,38 @@ pub fn token_of(url: &Url) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::server_of_store;
+
+    #[test]
+    fn a_stores_server_is_the_path_before_its_stores() {
+        let server = |url: &str| server_of_store(url).map(|u| u.to_string());
+        assert_eq!(
+            server("http://h:8000/g/0123456789ab/stores/runs/a/result.zarr"),
+            Some("http://h:8000/".to_owned())
+        );
+        // a server under a proxy's prefix, or the dev host's /locked/served/
+        assert_eq!(
+            server("https://lab.org/tools/serve/g/0123456789ab/stores/runs/a/result.zarr?x=1#t"),
+            Some("https://lab.org/tools/serve/".to_owned())
+        );
+        assert_eq!(
+            server("http://127.0.0.1:9/locked/served/g/0123456789ab/stores/cube"),
+            Some("http://127.0.0.1:9/locked/served/".to_owned())
+        );
+        // the generation-free route; a store whose own path holds `stores`
+        assert_eq!(
+            server("http://h/p/stores/runs/stores/a/result.zarr"),
+            Some("http://h/p/".to_owned())
+        );
+        assert_eq!(
+            server("http://h/p/g/0123456789ab/stores/x/stores/a"),
+            Some("http://h/p/".to_owned())
+        );
+        // no server known
+        assert_eq!(server("http://h/data/a.zarr"), None);
+        assert_eq!(server("http://h/stores/"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -66,8 +66,13 @@ fn files_are_served_as_the_web_builds_hosts_serve_them() {
     // nothing outside the directory, nothing not there
     assert!(get("/../c.bin", "").0.starts_with("HTTP/1.1 404"));
     assert!(get("/d.bin", "").0.starts_with("HTTP/1.1 404"));
-    // under /locked/ only with the token
-    assert!(get("/locked/c.bin", "").0.starts_with("HTTP/1.1 401"));
+    // under /locked/ only with the token, its refusal naming the scheme as serve-1's does
+    let (head, _) = get("/locked/c.bin", "");
+    assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+    assert!(
+        head.contains("WWW-Authenticate: Bearer realm=\"voxstrata serve\""),
+        "{head}"
+    );
     assert!(
         get("/locked/c.bin", "Authorization: Bearer other\r\n")
             .0
@@ -93,7 +98,7 @@ fn a_static_stand_in_of_an_api_answers_its_paths() {
     std::fs::write(dir.path().join("api.json"), br#"{"type":"info"}"#).unwrap();
     std::fs::write(
         dir.path().join("api").join("events.events"),
-        b"data: {\"type\":\"stores\",\"stores\":[]}\n\n",
+        b"data: {\"type\":\"store\",\"path\":\"a\"}\n\n",
     )
     .unwrap();
     let host = voxstrata_devhost::serve(dir.path().to_path_buf(), 0).unwrap();
@@ -124,7 +129,7 @@ fn a_static_stand_in_of_an_api_answers_its_paths() {
     let text = String::from_utf8_lossy(&got);
     assert!(text.contains("Content-Type: text/event-stream"), "{text}");
     assert!(
-        text.contains("data: {\"type\":\"stores\",\"stores\":[]}\n\n"),
+        text.contains("data: {\"type\":\"store\",\"path\":\"a\"}\n\n"),
         "{text}"
     );
     // a path of neither: none

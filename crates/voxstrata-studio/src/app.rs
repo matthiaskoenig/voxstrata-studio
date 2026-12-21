@@ -5217,11 +5217,17 @@ impl StudioApp {
             let mut store = url.clone();
             store.set_fragment(None);
             if self.server.is_none() || token.is_some() {
-                // the token of a store given by its address is the one to read it with
-                let mut root = url.clone();
-                root.set_path("/");
-                root.set_fragment(None);
-                self.server = Some(crate::server_view::ServerView::new(ctx, root, token));
+                // the token of a store given by its address is the one to read it with; its
+                // server that whose stores it is under (else its host's root)
+                let server =
+                    crate::server_view::server_of_store(url.as_str()).unwrap_or_else(|| {
+                        let mut root = url.clone();
+                        root.set_path("/");
+                        root.set_query(None);
+                        root.set_fragment(None);
+                        root
+                    });
+                self.server = Some(crate::server_view::ServerView::new(ctx, server, token));
             }
             self.start_open(ctx, store.to_string(), None);
         } else {
@@ -5252,7 +5258,12 @@ impl StudioApp {
         let label = self.server.as_ref().map(|v| v.label().to_owned());
         let mut studio = Studio::new(&self.base, dataset, theme_kind, label);
         studio.refresh.set_every(self.refresh_every);
-        studio.from_server = self.server.as_ref().map(|v| v.base().to_string());
+        // (a server which answered as one: an address no server answers at names none)
+        studio.from_server = self
+            .server
+            .as_ref()
+            .filter(|v| v.connected())
+            .map(|v| v.base().to_string());
         let link = link.unwrap_or_else(|| link::PageLink::read(""));
         let token = self.link_token.clone();
         studio.take_link(&link, token, !self.reduced_motion);

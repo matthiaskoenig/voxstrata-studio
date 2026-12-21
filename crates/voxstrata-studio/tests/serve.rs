@@ -469,3 +469,40 @@ fn a_link_keeps_the_server_its_store_came_from_and_the_token_typed_for_it() {
     assert!(h.state().showing_server());
     assert_eq!(h.state().address(), format!("server={base}"));
 }
+
+#[test]
+fn a_links_store_waits_for_its_server_through_an_outage_and_retry() {
+    let root = tempfile::tempdir().unwrap();
+    builder().write(&root.path().join("runs/a/result.zarr"));
+    // the server is down: nothing listens at its address
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let base = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let store = format!("{base}g/{}/stores/runs/a/result.zarr", testing::GENERATION);
+    let link = format!("store={store}&server={base}&p1.view=3d");
+    let (kept, _keeps) = std::sync::mpsc::channel();
+    let mut h = link_harness(&base, link.clone(), None, kept);
+    settle(&mut h);
+    // not an answer: the store is not asked for, nothing is said of it, the address is the link
+    assert_eq!(h.state().store_name(), None);
+    assert_eq!(starting(&h, "The store could not be opened").count(), 0);
+    assert_eq!(h.state().address(), link);
+    // the server back, Retry: the link's store opens as the link holds it
+    let fake = FakeServe::start_on(port, vec![testing::store("runs/a", 3, 3)], None)
+        .expect("the port again")
+        .with_files(root.path());
+    h.get_by_role_and_label(Role::Button, "Retry").click();
+    until(&mut h, 30, "the link's store open", |a| {
+        a.store_name().is_some()
+    });
+    settle(&mut h);
+    assert_eq!(
+        h.state().document().panels[0].settings.view,
+        voxstrata_doc::ViewKind::ThreeD
+    );
+    assert_eq!(h.state().address(), link);
+    assert!(fake.file_requests() > 0);
+}

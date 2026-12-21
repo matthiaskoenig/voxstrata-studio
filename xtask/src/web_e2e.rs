@@ -487,7 +487,7 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         failed,
     );
     check(
-        "a_token_typed_for_a_servers_list_is_kept_for_a_reload_and_back_goes_to_the_list",
+        "a_token_typed_for_a_servers_list_is_kept_for_a_reload_back_goes_to_the_list_and_a_refused_store_shows_its_servers_list",
         a_token_typed_for_a_server(base, out),
         failed,
     );
@@ -975,8 +975,8 @@ fn store_from_the_form(base: &str) -> Result<(), String> {
     axi(&["type", &store])?;
     axi(&["press", "Enter"])?;
     wait_for("the store typed opens", Duration::from_secs(120), drawn)?;
-    // (the form's store is opened from the list of the server asked: the link names both)
-    let link = format!("?store={store}&server={base}");
+    // (the address asked answers as no server: the link names the store alone)
+    let link = format!("?store={store}");
     let search = address_once("the store's link", |q| q == link)?;
     let s = reload(drawn)?;
     let again = eval("() => location.search")?;
@@ -1065,11 +1065,14 @@ fn a_token_store_back_and_forth(base: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A server's list under the host's `/locked/` (a static stand-in of `voxstrata serve`'s API:
-/// its info and its events of one store, the cube's geometry) asks for its token; the token
+/// A server's list under the host's `/locked/served/` (a static stand-in of `voxstrata serve`'s
+/// API as serve-1 has it: its info, a `store` event of the cube's geometry, its files under
+/// `g/<generation>/stores/cube`, a 401 naming the bearer scheme) asks for its token; the token
 /// typed at its prompt opens the list, and the store from it. The page's address names the
 /// store and the server, never the token, which the tab keeps (`history.state`): a reload
-/// opens the store again, without asking, and Back goes to the server's list.
+/// opens the store again, without asking, and Back goes to the server's list. A link of the
+/// store alone, refused for want of the token, shows its server's list (under its sub-path),
+/// which asks for it, then the store.
 fn a_token_typed_for_a_server(base: &str, out: &Path) -> Result<(), String> {
     let served = out.join("served");
     std::fs::create_dir_all(served.join("api")).map_err(|e| e.to_string())?;
@@ -1080,16 +1083,23 @@ fn a_token_typed_for_a_server(base: &str, out: &Path) -> Result<(), String> {
         "api.json",
         r#"{"type":"info","format":"serve-1","voxstrata":"0.3.0","formats":["geometry/1"],"runs":false,"max_runs":0}"#,
     )?;
+    // as serve-1 sends them: a `store` event per store at the connection; a geometry store's
+    // entry of no output times, its files under `g/<generation>/stores/<store>`
     write(
         "api/events.events",
-        "data: {\"type\":\"stores\",\"stores\":[{\"path\":\"cube\",\"format\":\"geometry/1\",\"written\":1,\"times\":1,\"state\":\"done\",\"generation\":\"0\",\"href\":\"geometry-cube-quad.zarr\"}]}\n\n",
+        &format!(
+            "data: {{\"type\":\"store\",\"path\":\"cube\",\"format\":\"geometry/1\",\"written\":0,\"times\":0,\"state\":\"done\",\"generation\":\"{GENERATION}\",\"href\":\"g/{GENERATION}/stores/cube\"}}\n\n"
+        ),
     )?;
-    let cube = served.join("geometry-cube-quad.zarr");
+    let stores = served.join("g").join(GENERATION).join("stores");
+    std::fs::create_dir_all(&stores).map_err(|e| e.to_string())?;
+    let cube = stores.join("cube");
     let _ = std::fs::remove_file(&cube);
     #[cfg(unix)]
     std::os::unix::fs::symlink(Path::new(GEOMETRY).join("geometry-cube-quad.zarr"), &cube)
         .map_err(|e| format!("{}: {e}", cube.display()))?;
     let server = format!("{base}locked/served/");
+    let store = format!("{server}g/{GENERATION}/stores/cube");
     let drawn = |s: &Value| {
         s["geometry"].is_string()
             && settled(s)
@@ -1123,7 +1133,7 @@ fn a_token_typed_for_a_server(base: &str, out: &Path) -> Result<(), String> {
     let (x, y) = centre(rect(&s["server_stores"][0]["rect"]).ok_or("no store's name")?);
     point(x, y, true)?;
     let s = wait_for("the store from the list", Duration::from_secs(120), drawn)?;
-    let link = format!("?store={server}geometry-cube-quad.zarr&server={server}");
+    let link = format!("?store={store}&server={server}");
     let search = address_once("the link of the store and its server", |q| q == link)?;
     no_token()?;
     if s["places"]["back"].is_null() {
@@ -1146,8 +1156,25 @@ fn a_token_typed_for_a_server(base: &str, out: &Path) -> Result<(), String> {
         "screenshot",
         &out.join("e2e-server-list.png").to_string_lossy(),
     ]);
+    // a link of the store alone, in a tab of no token: the store refused, its server (under the
+    // host's /locked/served/, not the host's root) asks for the token, and the store opens
+    open(&format!("{base}?store={store}"))?;
+    wait_for(
+        "the store's server asks for its token",
+        Duration::from_secs(60),
+        |s| s["asks_token"] == true && settled(s),
+    )?;
+    std::thread::sleep(Duration::from_millis(DOUBLE_CLICK_MS + 200));
+    axi(&["type", voxstrata_devhost::LOCKED_TOKEN])?;
+    axi(&["press", "Enter"])?;
+    wait_for("the store after its token", Duration::from_secs(120), drawn)?;
+    address_once("the link of the store and its server", |q| q == link)?;
+    no_token()?;
     Ok(())
 }
+
+/// The generation of the stand-in server's stores (12 hex digits, as serve-1's).
+const GENERATION: &str = "0123456789ab";
 
 /// a_mesh_is_made_in_its_worker: the vessel store (where the examples are) opens, its cut made
 /// in the mesh worker and drawn; with the worker's device lost, the 3D view's pieces are made

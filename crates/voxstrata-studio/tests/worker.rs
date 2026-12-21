@@ -224,3 +224,31 @@ fn a_volume_the_worker_refuses_says_why_in_its_panels() {
     let notes = h.state().notes();
     assert!(notes.iter().any(|n| n == want), "{notes:?}");
 }
+
+#[test]
+fn a_new_budget_makes_the_workers_atlas_again_and_its_panel_draws_on() {
+    let link = InProcess::new();
+    let host = link.host();
+    let mut h = remote(link);
+    settle(&mut h);
+    let own = host.borrow().atlas_budget();
+    let own_slots = h.state().atlas_slots();
+    let before = host.borrow_mut().capture(0).expect("the worker's picture");
+    let uploads = host.borrow().uploads();
+    // a budget below the device's own: the worker's atlas made again, smaller, its bricks read
+    // again, the panel drawn as it was
+    h.state_mut().document_mut().shared.budget_mib = Some(16);
+    settle(&mut h);
+    assert_eq!(host.borrow().atlas_budget(), 16 << 20);
+    assert!(h.state().atlas_slots() < own_slots, "{own_slots}");
+    assert!(host.borrow().uploads() > uploads, "the bricks read again");
+    let after = host.borrow_mut().capture(0).expect("the worker's picture");
+    assert!(before == after, "the panel draws on as it did");
+    // the device's own again
+    h.state_mut().document_mut().shared.budget_mib = None;
+    settle(&mut h);
+    assert_eq!(host.borrow().atlas_budget(), own);
+    assert_eq!(h.state().atlas_slots(), own_slots);
+    let again = host.borrow_mut().capture(0).expect("the worker's picture");
+    assert!(before == again, "and on");
+}

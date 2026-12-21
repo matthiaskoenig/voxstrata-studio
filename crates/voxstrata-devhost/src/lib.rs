@@ -150,7 +150,8 @@ fn answer(mut stream: TcpStream, root: &Path, told: &Sender<String>) -> std::io:
         if asked.authorization.as_deref() != Some(bearer.as_str()) {
             return write!(
                 stream,
-                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"voxstrata serve\"\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
             );
         }
         asked.path = format!("/{rest}");

@@ -573,8 +573,9 @@ fn copy_link_of_a_store_on_this_machine_copies_the_link_which_opens_it_here() {
     steps(&mut h, 2);
     assert!(says(
         &h,
-        "The link of this view is copied. Its store is a directory on this machine, so it \
-         opens here with voxstrata-studio '<link>', not on the web."
+        "The link of this view is copied. Its store is a directory on this machine, so no web \
+         page can open it: paste it in quotes after voxstrata-studio in a terminal on this \
+         machine."
     ));
 }
 

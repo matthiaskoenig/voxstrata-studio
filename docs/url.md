@@ -40,7 +40,7 @@ the same names and value types as attributes.
 | Name | Value | Default |
 | --- | --- | --- |
 | `store` | The store: a URL, or a directory on this machine (natively). It is a result (result/4, result/5) or a geometry (geometry/1). The address of a server, rather than a store, lists that server's stores. A store URL's own query (a presigned URL's) is part of it, sent with each of its files, and is escaped in the link. | none |
-| `server` | A server (`voxstrata serve`) whose stores and runs the window lists. With `store`: the server whose list the store was opened from. The window shows its list (asking for its token where the tab has none), then the store, and Back goes to the list. | none |
+| `server` | A server (`voxstrata serve`) whose stores and runs the window lists. With `store`: the server whose list the store was opened from (an address which answered as no server is not named). The window shows its list (asking for its token where the tab has none), then the store, and Back goes to the list. | none |
 | `geometry` | A geometry store (geometry/1) drawn over the store, in its um frame. Without a store, the geometry alone is the store. | none |
 | `slide` | An OME-Zarr slide drawn under the store, in its slide frame. | none |
 | `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. A store still being written opens at its last written time, so its link holds `time=0` where the first is shown. | the first time (of a store still being written: its last written) |
@@ -130,19 +130,24 @@ or from `VOXSTRATA_TOKEN`.
 A token typed at a server's prompt is kept for the tab the same way, once the server takes it,
 and never goes in the address. A link of a store and its server (`store=…&server=…`) opens the
 server's list first. Where the tab has no token, the server asks for it, and the store opens
-once it is typed. A reload never fails: with no token it asks again. A store which cannot be
-opened by itself shows the list of its host, and says why.
+once it is typed. The store waits for the server to answer what it is: while the server is
+down, the list says so and offers Retry, and the store opens once the server answers again.
+The address keeps the link meanwhile. A reload never fails: with no token it asks again. A
+store of a server (its address `<server>g/<generation>/stores/<store>` or
+`<server>stores/<store>`, the server under any path) which cannot be opened by itself shows
+that server's list, which asks for its token or says why the store does not open. A store of
+no server known says why it does not open.
 
 ## The address
 
 The page rewrites its address with `history.replaceState`, so the history gains no entries,
 and its state (the token) is kept. The address is rewritten at most four times a second, and
 not while a pointer is down (a camera or slider drag writes once, at its end). It is also not
-rewritten while the link's own work is still under way: its store being opened from a server's
-list, its points being located, its geometry or slide being opened, or the values being read
+rewritten while the link's own work is still under way: its points being located, its geometry or slide being opened, or the values being read
 for a range the session fixes. Until the values arrive, the panel shows its default range, and
 neither the address nor "Copy link" holds anything but values. A read that fails lets the
-address go, with the default range.
+address go, with the default range. While a link's store waits for its server, the address is
+the link.
 
 ## The page's options
 
@@ -154,14 +159,19 @@ Two names belong to the page, not to the view. They are kept in its address besi
 ## Natively
 
 `voxstrata-studio '<link>'` opens a link (one "Copy link" gave, or only its query
-`'?store=…&p1.var=…'`). `voxstrata-studio <store> [<field>]` still opens a store by itself, and
-a store URL with a query of its own (a presigned URL) is a store, not a link: a link is the
-query, starting with `?`, or Studio's page with its query.
+`'?store=…&p1.var=…'`). A link is the query, starting with `?`; Studio's page; or the URL of
+any page (served elsewhere, by `cargo xtask web --serve`, without its last `/`) whose query
+holds Studio's names alone. `voxstrata-studio <store> [<field>]` still opens a store by itself,
+and a store URL with a query of its own (a presigned URL, its path that of a store) is a store,
+not a link, whatever the names of its query. An address whose query holds other names is a
+server's.
 
-A store in a directory of this machine has no web link: no page can read it. "Copy link" of
-it copies the query alone (`?store=/abs/path/run.zarr&…`), which
-`voxstrata-studio '<link>'` opens on this machine, and says so. A store at a URL copies the
-web page's link, as on the web.
+A store, a geometry or a slide in a directory of this machine has no web link: no page can
+read it. "Copy link" of such a view copies the query alone (`?store=/abs/path/run.zarr&…`), and
+says which of them is local and how to open it: "The link of this view is copied. Its geometry
+is a directory on this machine, so no web page can open it: paste it in quotes after
+voxstrata-studio in a terminal on this machine." A view of URLs alone copies the web page's
+link, as on the web.
 
 ## The session
 

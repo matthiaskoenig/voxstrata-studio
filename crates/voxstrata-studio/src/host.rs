@@ -185,6 +185,11 @@ impl Host {
         self.uploads
     }
 
+    /// The bytes of its renderer's atlas budget.
+    pub fn atlas_budget(&self) -> u64 {
+        self.renderer.budgets().gpu_atlas_bytes
+    }
+
     /// Take a message of the window's.
     pub fn handle(&mut self, message: ToWorker) {
         if self.lost.load(Ordering::Acquire) {

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use voxstrata_doc::query::{MAX_PANELS, pairs_of, query_of};
+use voxstrata_doc::query::{MAX_PANELS, is_name, pairs_of, query_of};
 use voxstrata_doc::{Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var};
 use voxstrata_ui::ThemeKind;
 use voxstrata_ui::widgets::ToastKind;
@@ -27,9 +27,39 @@ const WRITE_EVERY: f64 = 0.25;
 /// synthetic field's edge, where the link opens no store).
 pub const PAGE_OPTIONS: &[&str] = &["render", "synthetic"];
 
-/// What Copy link says of a link whose store is a directory on this machine.
-const COPIED_HERE: &str = "The link of this view is copied. Its store is a directory on this \
-                           machine, so it opens here with voxstrata-studio '<link>', not on the web.";
+/// What of the link `d` names a directory of this machine: `store`, `geometry`, `slide`.
+fn local_parts(d: &Document) -> Vec<&'static str> {
+    let store = match &d.source {
+        Some(Source::Store { url, .. }) => Some(url),
+        _ => None,
+    };
+    [
+        ("store", store),
+        ("geometry", d.geometry.as_ref()),
+        ("slide", d.slide.as_ref()),
+    ]
+    .into_iter()
+    .filter(|(_, a)| a.is_some_and(|a| !is_http(a)))
+    .map(|(part, _)| part)
+    .collect()
+}
+
+/// What Copy link says of a link of which `parts` ([`local_parts`]) are directories of this
+/// machine.
+fn copied_said(parts: &[&str]) -> String {
+    let its: Vec<String> = parts.iter().map(|p| format!("its {p}")).collect();
+    let (named, is) = match its.as_slice() {
+        [] => return "The link of this view is copied.".to_owned(),
+        [one] => (one.clone(), "is a directory"),
+        [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "are directories"),
+    };
+    let mut named = named;
+    named.replace_range(..1, "I");
+    format!(
+        "The link of this view is copied. {named} {is} on this machine, so no web page can open \
+         it: paste it in quotes after voxstrata-studio in a terminal on this machine."
+    )
+}
 
 /// What a link opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,11 +171,29 @@ impl PageLink {
     }
 }
 
-/// Whether the text `text` given to `voxstrata-studio` is a link of Studio (its query, `?…`, or
-/// the page's with its query), not the address of a store (whose own query, as a presigned
-/// URL's, stays part of it).
+/// Whether the text `text` given to `voxstrata-studio` is a link of Studio, not the address of a
+/// store or a server: its query (`?…`), Studio's page, or any page's URL whose query is of
+/// Studio's names alone (a page served elsewhere, a page's address without its last `/`). A
+/// store's address keeps its own query (a presigned URL's), whatever its names.
 pub fn is_link(text: &str) -> bool {
-    text.starts_with('?') || text.starts_with(STUDIO_PAGE)
+    if text.starts_with('?') || text.starts_with(STUDIO_PAGE) {
+        return true;
+    }
+    if !is_http(text) {
+        return false;
+    }
+    let text = text.split('#').next().unwrap_or(text);
+    let Some((path, query)) = text.split_once('?') else {
+        return false;
+    };
+    if crate::server_view::is_store_url(path) {
+        return false;
+    }
+    let pairs = pairs_of(query);
+    !pairs.is_empty()
+        && pairs
+            .iter()
+            .all(|(k, _)| is_name(k) || PAGE_OPTIONS.contains(&k.trim()))
 }
 
 /// What is given the query of the window's link on each change (the page's address).
@@ -161,8 +209,11 @@ pub(super) struct LinkStore {
     store: String,
     /// The link, whose view it shows.
     pub(super) link: PageLink,
-    /// Whether it was asked for with the token the window has.
-    tried: bool,
+    /// The server's answer it was last asked for after ([`ServerView::answers`]); none: not
+    /// yet.
+    ///
+    /// [`ServerView::answers`]: crate::server_view::ServerView::answers
+    tried: Option<u64>,
 }
 
 /// The address the window wrote last: the query of its link, and when.
@@ -293,7 +344,7 @@ impl StudioApp {
                     self.link_store = Some(LinkStore {
                         store,
                         link,
-                        tried: false,
+                        tried: None,
                     });
                 }
             }
@@ -353,15 +404,7 @@ impl StudioApp {
 
     /// Whether the window's link names a directory of this machine.
     fn link_is_local(&self) -> bool {
-        let d = self.link_document();
-        let store = match &d.source {
-            Some(Source::Store { url, .. }) => Some(url),
-            _ => None,
-        };
-        [store, d.geometry.as_ref(), d.slide.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|a| !is_http(a))
+        !local_parts(&self.link_document()).is_empty()
     }
 
     /// Open `dataset` in place of the store shown, as a server's list does, showing the view of
@@ -405,10 +448,16 @@ impl StudioApp {
         self.st().stage.atlas_slots()
     }
 
-    /// The document of the window's link: the store's, or the server's whose stores it lists.
+    /// The document of the window's link: the store's; the link's whose store waits for its
+    /// server; or the server's whose stores it lists.
     fn link_document(&self) -> Document {
         match &self.studio {
             Some(s) if !self.showing_server => s.link_document(),
+            None if let Some(waiting) = &self.link_store => {
+                let mut d = waiting.link.view.clone();
+                d.shared.theme = self.theme_choice;
+                d
+            }
             _ => {
                 let mut d = Document::new(self.server.as_ref().map(|v| Source::Server {
                     url: v.base().to_string(),
@@ -444,27 +493,29 @@ impl StudioApp {
     }
 
     /// Keep a token the reader typed once the server took it (for the tab: a reload reads with
-    /// it); open the link's store from the server's list once the server answered, again where
-    /// it failed before a token was typed.
+    /// it); open the link's store from the server's list once the server answered what it is
+    /// (not while it asks for its token, is down or is no server), and again on each answer
+    /// after (a Retry, a token typed) where it did not open.
     pub(super) fn follow_link_store(&mut self, ctx: &egui::Context) {
         if let Some(token) = self.server.as_mut().and_then(|v| v.take_accepted_token()) {
             self.link_token = Some(token.clone());
             if let Some(keep) = &mut self.on_token {
                 keep(&token);
             }
-            if let Some(waiting) = &mut self.link_store {
-                waiting.tried = false;
-            }
         }
-        let answered = self
+        let answers = self
             .server
             .as_ref()
-            .is_some_and(crate::server_view::ServerView::answered);
-        if !answered || self.opening.is_some() {
+            .map_or(0, crate::server_view::ServerView::answers);
+        if answers == 0 || self.opening.is_some() {
             return;
         }
-        if let Some(waiting) = self.link_store.as_mut().filter(|w| !w.tried) {
-            waiting.tried = true;
+        if let Some(waiting) = self
+            .link_store
+            .as_mut()
+            .filter(|w| w.tried != Some(answers))
+        {
+            waiting.tried = Some(answers);
             let store = waiting.store.clone();
             self.start_open(ctx, store, None);
         }
@@ -474,10 +525,7 @@ impl StudioApp {
     /// is under way (its store, points, geometry and slide opened, its session's ranges read),
     /// nor while a pointer drags, nor more often than [`WRITE_EVERY`].
     pub(super) fn follow_address(&mut self, ctx: &egui::Context) {
-        if self.opening.is_some()
-            || (self.studio.is_none() && self.link_store.is_some())
-            || self.studio.as_ref().is_some_and(Studio::link_pending)
-        {
+        if self.opening.is_some() || self.studio.as_ref().is_some_and(Studio::link_pending) {
             return;
         }
         let query = self.link_query();
@@ -506,12 +554,8 @@ impl StudioApp {
     /// Copy the window's link, and say so.
     pub(super) fn copy_link(&mut self, ctx: &egui::Context) {
         ctx.copy_text(self.link());
-        let said = if self.link_is_local() {
-            COPIED_HERE
-        } else {
-            "The link of this view is copied."
-        };
-        self.note(ctx, ToastKind::Success, said.to_owned());
+        let said = copied_said(&local_parts(&self.link_document()));
+        self.note(ctx, ToastKind::Success, said);
     }
 }
 
@@ -751,14 +795,69 @@ mod tests {
     }
 
     #[test]
-    fn a_link_is_told_from_a_store_whose_address_holds_a_query() {
+    fn a_link_is_told_from_a_store_or_a_server_whose_address_holds_a_query() {
         assert!(is_link("?store=/d/a.zarr&p1.var=g"));
         assert!(is_link(&format!("{STUDIO_PAGE}?store=http://h/a.zarr")));
-        // a presigned store: its query is its own
+        // the page without its last `/`, a page served elsewhere, a page of the dev host
+        assert!(is_link(&format!(
+            "{}?store=http://h/a.zarr&time=2",
+            STUDIO_PAGE.trim_end_matches('/')
+        )));
+        assert!(is_link(
+            "https://lab.example.org/tools/studio/index.html?store=http://h/a.zarr&p12.map=magma#token=t"
+        ));
+        assert!(is_link(
+            "http://127.0.0.1:8080/?server=http://h:8000/&theme=light"
+        ));
+        assert!(is_link(
+            "http://127.0.0.1:8080/?store=http://h/a.zarr&render=main"
+        ));
+        // a value not known: still a link, said as it opens
+        assert!(is_link("http://127.0.0.1:8080/?p1.mode=wavy"));
+        // a presigned store: its query is its own, even of Studio's names
         assert!(!is_link(
             "https://bucket.s3/a.zarr?X-Amz-Signature=abc&X-Amz-Expires=60"
         ));
+        assert!(!is_link("https://bucket.s3/a.zarr?time=2"));
+        assert!(!is_link(
+            "http://h:8000/g/0123456789ab/stores/runs/a/result.zarr?sig=x"
+        ));
+        // a server, a store, a directory
+        assert!(!is_link("http://h:8000/"));
+        assert!(!is_link("http://h:8000/#token=abc"));
+        assert!(!is_link("http://h:8000/?zoom=3&store=x"));
+        assert!(!is_link("http://h/a.zarr"));
         assert!(!is_link("/d/a.zarr"));
+    }
+
+    #[test]
+    fn copy_link_names_what_of_the_link_is_on_this_machine() {
+        let said = |q: &str| copied_said(&local_parts(&PageLink::read(q).view));
+        let how = "on this machine, so no web page can open it: paste it in quotes after \
+                   voxstrata-studio in a terminal on this machine.";
+        assert_eq!(
+            said("store=/d/run/result.zarr"),
+            format!("The link of this view is copied. Its store is a directory {how}")
+        );
+        assert_eq!(
+            said("store=http://h/a.zarr&geometry=/d/g.geometry.zarr"),
+            format!("The link of this view is copied. Its geometry is a directory {how}")
+        );
+        assert_eq!(
+            said("store=http://h/a.zarr&slide=/d/he.ome.zarr"),
+            format!("The link of this view is copied. Its slide is a directory {how}")
+        );
+        assert_eq!(
+            said("store=/d/a.zarr&geometry=/d/g.zarr&slide=/d/s.zarr"),
+            format!(
+                "The link of this view is copied. Its store, its geometry and its slide are \
+                 directories {how}"
+            )
+        );
+        assert_eq!(
+            said("store=http://h/a.zarr&slide=http://h/s.zarr"),
+            "The link of this view is copied."
+        );
     }
 
     #[test]
