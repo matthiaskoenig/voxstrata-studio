@@ -376,6 +376,55 @@ fn vessel_tubes_of_a_result4_store_draw() {
         h.get_by_label("By lumen").accesskit_node().is_disabled(),
         "nothing in the lumen to colour by"
     );
+    h.get_by_label("By lumen").hover();
+    settle(&mut h);
+    assert!(
+        has_text(
+            &h,
+            "This store keeps no concentrations in the vessels: they are coloured by tree"
+        ),
+        "why not by lumen"
+    );
+}
+
+/// Why the switch `label` of the first panel is off, as its hover tells.
+fn says_why_off(h: &mut Harness<'static, StudioApp>, label: &str, why: &str) {
+    let switch = h.get_by_role_and_label(Role::Switch, label);
+    assert!(switch.accesskit_node().is_disabled(), "{label} is off");
+    switch.hover();
+    settle(h);
+    assert!(has_text(h, why), "{label} says why it is off: {why:?}");
+}
+
+#[test]
+fn a_mesh_in_3d_says_where_it_draws_its_arrows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    says_why_off(
+        &mut h,
+        "Flow arrows",
+        "A mesh draws its arrows on the 2D slice",
+    );
+}
+
+#[test]
+fn a_still_fluid_on_a_mesh_says_it_draws_no_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("still.zarr");
+    Result4Builder::cubes([N; 3], H, &[0.0])
+        .field("glucose", |_, _| 1.0)
+        .flow(pressure, |_| [0.0; 3])
+        .write(&path);
+    let mut h = opened(&path);
+    settle(&mut h);
+    says_why_off(
+        &mut h,
+        "Flow arrows",
+        "The fluid velocity is zero throughout the mesh: no flow is drawn.",
+    );
 }
 
 #[test]
