@@ -4330,6 +4330,7 @@ dependencies = [
 name = "voxstrata-doc"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "glam",
  "jsonschema",
  "pollster 0.4.0",

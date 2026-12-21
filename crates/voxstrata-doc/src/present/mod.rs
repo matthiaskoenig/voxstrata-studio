@@ -1139,11 +1139,12 @@ fn orbit(doc: &Document, grid: &VolumeGrid) -> Camera {
 /// direction.
 fn orbit_box(doc: &Document, lo: Vec3, hi: Vec3) -> Camera {
     match doc.shared.camera {
+        // the document's angles are in degrees
         Some(c) => Camera::orbit(
             Vec3::from(c.target.map(|v| v as f32)),
             c.distance as f32,
-            c.yaw as f32,
-            c.pitch as f32,
+            (c.yaw as f32).to_radians(),
+            (c.pitch as f32).to_radians(),
         ),
         None => Camera::orbit((lo + hi) * 0.5, (hi - lo).length() * 1.6, 0.7, 0.45),
     }

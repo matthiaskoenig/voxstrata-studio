@@ -1,5 +1,5 @@
 //! The document `view/1`: what a window shows of a store, panel by panel, and what the panels
-//! share. Its defaults are the voxstrata-viewer's.
+//! share.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,16 @@ pub struct Document {
     pub view: ViewFormat,
     /// Where the data comes from (none: not chosen yet).
     pub source: Option<Source>,
+    /// A geometry store drawn over the store, by its address (`voxstrata import`'s); without a
+    /// source, the geometry shown alone.
+    #[serde(default)]
+    pub geometry: Option<String>,
+    /// An OME-Zarr slide drawn under the store, by its address.
+    #[serde(default)]
+    pub slide: Option<String>,
+    /// A run in the browser: its scene and its workers.
+    #[serde(default)]
+    pub run: BrowserRun,
     /// The panels in their order, at least one.
     pub panels: Vec<Panel>,
     /// What the panels share.
@@ -33,16 +43,27 @@ pub struct Document {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
-    /// A result store, by the URL of its `result.zarr` (`?result=`).
+    /// A store (result/4, result/5 or geometry/1), by its address: a URL, or a directory on this
+    /// machine (`store=`).
     Store {
         /// Its address.
         url: String,
     },
-    /// A `voxstrata serve` server, by its root, or one of its stores (`?store=`).
+    /// A `voxstrata serve` server, whose stores and runs are listed, by its root (`server=`).
     Server {
         /// Its address.
         url: String,
     },
+}
+
+/// A run in the browser (its lobule and HCC demos): the scene run and the workers it runs on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BrowserRun {
+    /// The scene, by its name (`lobule2d`); none: no run.
+    pub scene: Option<String>,
+    /// The workers of its pool; none: as many as the machine offers.
+    pub workers: Option<u32>,
 }
 
 /// One panel: a variable and how it is drawn.
@@ -299,7 +320,7 @@ pub struct SliceState {
 
 /// How the 2D panels frame their slice: the point at their centre and the zoom, shared by the
 /// panels; none fits the slice to each panel. A framing of another axis than the slice's is
-/// not used (a new axis opens fitted).
+/// not used (a new axis opens fitted), nor written in a link.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct View2d {
@@ -320,6 +341,8 @@ pub enum Theme {
     Light,
     /// Dark.
     Dark,
+    /// Dark of a high contrast.
+    Contrast,
 }
 
 /// What the panels share.
@@ -332,7 +355,7 @@ pub struct Shared {
     pub camera: Option<CameraState>,
     /// The slice.
     pub slice: SliceState,
-    /// How the 2D panels frame the slice (not in the URL: a reload fits it).
+    /// How the 2D panels frame the slice.
     pub view2d: Option<View2d>,
     /// The pinned points in um, at most 8: each of 3 coordinates, or 2 of a 2D store's (a
     /// window drops those of the other dimension than its store's, and those off its mesh).
@@ -362,7 +385,7 @@ pub struct Shared {
     pub autoplay: bool,
 }
 
-/// The atlas the viewer takes without `?budget=`, in MiB.
+/// The atlas taken without a budget given, in MiB.
 pub const DEFAULT_BUDGET_MIB: u32 = 256;
 
 /// The most pinned points.
@@ -411,6 +434,9 @@ impl Document {
         Document {
             view: ViewFormat::V1,
             source,
+            geometry: None,
+            slide: None,
+            run: BrowserRun::default(),
             panels: vec![Panel {
                 variable: String::new(),
                 settings: PanelSettings::default(),
@@ -422,21 +448,26 @@ impl Document {
     /// Name the panels' variables by the store's images: a field before a cell value of the
     /// same name (`cells:S`, the image `cells.S`) and both before a property (`flow:pressure`,
     /// `property:S`); a name the store has not leaves its panel out, and without a panel left
-    /// the first image is shown.
-    pub fn resolve_vars(&mut self, images: &[ImageInfo]) {
+    /// the first image is shown. The names left out, in their order.
+    pub fn resolve_vars(&mut self, images: &[ImageInfo]) -> Vec<String> {
         let resolve = |var: &str| resolve_var(var, images);
         let given = std::mem::take(&mut self.panels);
         let first = given
             .first()
             .map(|p| p.settings.clone())
             .unwrap_or_default();
+        let mut left_out = Vec::new();
         let panels: Vec<Panel> = given
             .into_iter()
-            .filter_map(|p| {
-                Some(Panel {
-                    variable: resolve(&p.variable)?,
+            .filter_map(|p| match resolve(&p.variable) {
+                Some(variable) => Some(Panel {
+                    variable,
                     settings: p.settings,
-                })
+                }),
+                None => {
+                    left_out.push(p.variable);
+                    None
+                }
             })
             .collect();
         self.panels = panels;
@@ -446,6 +477,7 @@ impl Document {
                 settings: first,
             });
         }
+        left_out
     }
 }
 
@@ -479,4 +511,20 @@ pub fn resolve_var(var: &str, images: &[ImageInfo]) -> Option<String> {
         .or_else(|| find(&format!("cells.{var}"), &[ImageKind::CellState]))
         .or_else(|| find(var, &[ImageKind::Property]))
         .or_else(|| find(var, &timed))
+}
+
+/// The output time of `times` (in order) nearest `t`: the earlier of two as near, the first or
+/// the last outside them; none without times.
+pub fn nearest_time(times: &[f64], t: f64) -> Option<usize> {
+    let after = times.partition_point(|&v| v < t);
+    match (after.checked_sub(1), times.get(after)) {
+        (None, None) => None,
+        (Some(before), None) => Some(before),
+        (None, Some(_)) => Some(after),
+        (Some(before), Some(&next)) => Some(if t - times[before] <= next - t {
+            before
+        } else {
+            after
+        }),
+    }
 }

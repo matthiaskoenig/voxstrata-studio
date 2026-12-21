@@ -24,6 +24,11 @@ pub struct ViewState {
     spin: Vec2,
     /// Whether the camera moved this frame (the volume is drawn at half resolution meanwhile).
     pub moving: bool,
+    /// Whether the camera is where the user (or a link) put it, not where it was fitted: a
+    /// link holds it then.
+    touched: bool,
+    /// The camera of a link, taken once the view is fitted (its home stays the fitted one).
+    restored: Option<voxstrata_doc::CameraState>,
     /// The texture egui shows and the target's view it was registered from.
     pub texture: Option<(TextureId, wgpu::TextureView)>,
     /// The view's rect in the last frame.
@@ -47,6 +52,8 @@ impl ViewState {
             fitted: None,
             spin: Vec2::ZERO,
             moving: false,
+            touched: false,
+            restored: None,
             texture: None,
             rect: Rect::NOTHING,
         }
@@ -68,16 +75,48 @@ impl ViewState {
         self.home = other.home;
         self.fitted = other.fitted;
         self.moving = other.moving;
+        self.touched = other.touched;
+        self.restored = other.restored;
     }
 
-    /// The camera as the document keeps it: the target in um, the angles in degrees.
+    /// The camera as the document keeps it: the target in um, the angles in degrees (the yaw
+    /// within (-180, 180]).
     pub fn state(&self) -> voxstrata_doc::CameraState {
+        let mut yaw = f64::from(self.yaw.to_degrees()).rem_euclid(360.0);
+        if yaw > 180.0 {
+            yaw -= 360.0;
+        }
         voxstrata_doc::CameraState {
             target: self.target.to_array().map(f64::from),
-            yaw: f64::from(self.yaw.to_degrees()),
+            yaw,
             pitch: f64::from(self.pitch.to_degrees()),
             distance: f64::from(self.distance),
         }
+    }
+
+    /// Take the camera `state` (a link's): at once where the view is fitted, else once it is.
+    pub fn restore(&mut self, state: voxstrata_doc::CameraState) {
+        self.restored = Some(state);
+        if self.fitted.is_some() {
+            self.take_restored();
+        }
+    }
+
+    fn take_restored(&mut self) {
+        if let Some(c) = self.restored.take() {
+            self.target = Vec3::from(c.target.map(|v| v as f32));
+            self.distance = (c.distance as f32).max(1e-3);
+            self.yaw = (c.yaw as f32).to_radians();
+            self.pitch = (c.pitch as f32).to_radians().clamp(-1.54, 1.54);
+            self.spin = Vec2::ZERO;
+            self.touched = true;
+        }
+    }
+
+    /// Whether the camera is where the user or a link put it (else it is the fitted one, which
+    /// a link leaves out).
+    pub fn touched(&self) -> bool {
+        self.touched
     }
 
     /// Screen points per world unit at the target, for a view `height` points tall.
@@ -93,10 +132,12 @@ impl ViewState {
     /// Back to where it started.
     pub fn reset(&mut self) {
         (self.target, self.distance, self.yaw, self.pitch) = self.home;
+        self.restored = None;
         if let Some(aspect) = self.fitted {
             self.fit(aspect);
         }
         self.spin = Vec2::ZERO;
+        self.touched = false;
     }
 
     /// Move to the distance at which the box fills [`FIT`] of a view of `aspect` (width / height)
@@ -138,6 +179,7 @@ impl ViewState {
         self.distance = far;
         self.home.1 = far;
         self.fitted = Some(aspect);
+        self.take_restored();
     }
 
     /// Whether the view still needs fitting to its first size.
@@ -201,6 +243,8 @@ impl ViewState {
         if response.double_clicked() {
             self.reset();
             moved = true;
+        } else if moved {
+            self.touched = true;
         }
         self.moving = moved;
     }

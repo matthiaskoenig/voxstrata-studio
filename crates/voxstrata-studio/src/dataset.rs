@@ -65,6 +65,9 @@ pub struct Dataset {
     pub spec: Option<SourceSpec>,
     /// The geometry store and what is made of it, where the store is one.
     pub geometry: Option<Arc<crate::geometry::Made>>,
+    /// Where the store was opened from, as a link names it: its URL, or its directory on this
+    /// machine (none: made here, as the synthetic field).
+    pub address: Option<String>,
 }
 
 impl Dataset {
@@ -89,6 +92,7 @@ impl Dataset {
             remote_mesh: None,
             spec: None,
             geometry: None,
+            address: None,
         }
     }
 
@@ -133,6 +137,7 @@ impl Dataset {
             remote_mesh: None,
             spec: None,
             geometry: Some(Arc::new(made)),
+            address: None,
         })
     }
 
@@ -196,6 +201,7 @@ impl Dataset {
             remote_mesh: None,
             spec: None,
             geometry: None,
+            address: None,
         })
     }
 
@@ -269,6 +275,12 @@ impl Dataset {
         self
     }
 
+    /// The dataset, opened from `address` (as a link names it).
+    pub fn at(mut self, address: &str) -> Dataset {
+        self.address = Some(address.to_owned());
+        self
+    }
+
     /// The dataset, which `spec` opens again elsewhere.
     pub fn with_spec(mut self, spec: SourceSpec) -> Dataset {
         self.spec = Some(spec);
@@ -288,6 +300,7 @@ impl Dataset {
             mesh_store: None,
             remote_mesh: None,
             geometry: None,
+            address: None,
             spec: Some(SourceSpec::Synthetic {
                 edge,
                 levels,
@@ -311,11 +324,14 @@ impl Dataset {
                 || path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
-        match opened {
+        let opened = match opened {
             voxstrata_io::Opened::Voxels(store) => Dataset::of_result(name, store, field, None),
             voxstrata_io::Opened::Mesh(store) => Dataset::of_mesh(name, store, field),
             voxstrata_io::Opened::Geometry(store) => Dataset::of_geometry(name, store, field, None),
-        }
+        }?;
+        // a link names the directory whatever the working directory it is opened from
+        let address = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        Ok(opened.at(&address.display().to_string()))
     }
 
     /// Field `field` (or the first) of the result store at `url` (as `voxstrata serve` serves
@@ -323,6 +339,18 @@ impl Dataset {
     /// window's thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn open_url(
+        url: &str,
+        token: Option<String>,
+        field: Option<String>,
+    ) -> Result<Dataset, String> {
+        Dataset::open_http(url, token, field)
+            .await
+            .map(|d| d.at(url))
+    }
+
+    /// [`Dataset::open_url`], its address not named.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn open_http(
         url: &str,
         token: Option<String>,
         field: Option<String>,

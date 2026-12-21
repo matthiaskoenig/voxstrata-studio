@@ -1,17 +1,78 @@
-//! A document as the voxstrata-viewer's URL holds it (its `docs/index.md`, "URL parameters"):
-//! `result`, `store`, `vars`, `time`, `pins`, `slice`, `view`, `mode`, `cam`, `clip`, `side`,
-//! `iso`, `budget`, `theme`, `trees`, `vop`, `wtrees`, `aop`, `plines`, `arrows`, `edges`,
-//! `tags`, `flines`, `vectors`, `vstyle`, `vcolour` and `autoplay`.
+//! Studio's URL grammar: a [`Document`] as the query of a link, and as the attributes of the
+//! embedded element (`docs/url.md`).
 //!
-//! A panel's parameter (`view`, `mode`, `edges`, `tags`, `plines`, `arrows`, `flines`,
-//! `vectors`, `vstyle`, `vcolour`) is one value for every panel, or one per panel joined by `;`,
-//! an empty entry for the default. A value which is not known is shown as the default and said
-//! in a [`Note`], in the viewer's words.
+//! Each name holds one kind of value. What every panel shares has a plain name (`time=960`,
+//! `cam=...`); a panel's own settings are under its number, from 1 (`p1.var=S&p2.var=P`). What is
+//! the default is left out, so a store alone is `store=<address>`. A name or a value Studio does
+//! not know is said in a [`Note`] and left out, the default shown instead; an empty value is the
+//! default, said nothing of. The token of a server never goes into a query: it stays in the
+//! fragment of a link (`#token=...`).
+
+use std::collections::BTreeMap;
 
 use crate::document::{
-    Axis, CameraState, DEFAULT_BUDGET_MIB, Document, Iso, MAX_PINS, Mode3d, Note, Panel,
-    PanelSettings, Side, Source, Theme, VectorOverlay, VesselColour, VesselStyle, ViewKind,
+    Axis, CameraState, Colormap, DEFAULT_BUDGET_MIB, Document, Iso, MAX_PINS, Mode3d, Note, Panel,
+    PanelSettings, RangeMode, Shared, Side, Source, Theme, VectorOverlay, VesselColour,
+    VesselStyle, View2d, ViewKind,
 };
+
+/// The most panels a link holds (`p1.` to `p16.`).
+pub const MAX_PANELS: usize = 16;
+
+/// The names of what the panels share, in the order a query writes them.
+pub const NAMES: &[&str] = &[
+    "store",
+    "server",
+    "geometry",
+    "slide",
+    "scene",
+    "workers",
+    "time",
+    "pins",
+    "slice",
+    "frame",
+    "cam",
+    "clip",
+    "side",
+    "tissue.opacity",
+    "vessels.trees",
+    "vessels.opacity",
+    "vessels.whole",
+    "loop",
+    "speed",
+    "autoplay",
+    "theme",
+    "budget",
+];
+
+/// The names of a panel's own settings (after its `p<number>.`), in the order a query writes
+/// them.
+pub const PANEL_NAMES: &[&str] = &[
+    "var",
+    "view",
+    "mode",
+    "map",
+    "range",
+    "scale",
+    "iso",
+    "edges",
+    "tags",
+    "vectors",
+    "lines.pressure",
+    "lines.flow",
+    "arrows",
+    "arrows.opacity",
+    "vessels",
+    "vessels.colour",
+];
+
+/// The most workers a link asks for.
+const MAX_WORKERS: u32 = 256;
+
+/// How far a point of a link (`pins=`, each coordinate written to a tenth of a um) may lie
+/// from where it was pinned, um: half a tenth along each axis (0.05 x sqrt 3 = 0.0866),
+/// rounded up. A point pinned on a mesh's surface is read within it when the link is opened.
+pub const LINK_POINT_REACH: f64 = 0.087;
 
 /// The value of a hex digit.
 fn hex(b: u8) -> Option<u8> {
@@ -41,7 +102,8 @@ fn decode(text: &str) -> String {
 }
 
 /// `text` escaped for a query value: what would end or change it (`&`, `#`, `%`, `+`, `=`,
-/// spaces, controls and non-ASCII) as `%XX`; the separators of the grammar stay as they are.
+/// spaces, controls and non-ASCII) as `%XX`; the separators of the grammar and of an address
+/// stay as they are, so that the address reads.
 fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for b in text.bytes() {
@@ -55,16 +117,22 @@ fn encode(text: &str) -> String {
     out
 }
 
-/// How far a point of a link (`?pins=`, each coordinate written to a tenth of a um) may lie
-/// from where it was pinned, um: half a tenth along each axis (0.05 x sqrt 3 = 0.0866),
-/// rounded up. A point pinned on a mesh's surface is read within it when the link is opened.
-pub const LINK_POINT_REACH: f64 = 0.087;
-
-/// `v` to 0.1, as the viewer writes positions and the camera.
+/// `v` to 0.1, as positions and the camera are written.
 fn tenth(v: f64) -> String {
     let r = (v * 10.0).round() / 10.0;
     // -0 is written 0
     format!("{}", if r == 0.0 { 0.0 } else { r })
+}
+
+/// `v` (above 0) to four significant digits, as the zoom of the 2D framing is written.
+fn four_digits(v: f64) -> String {
+    let decimals = (3 - v.abs().log10().floor() as i32).max(0) as usize;
+    let text = format!("{v:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
+    }
 }
 
 /// A finite number of `text`.
@@ -77,7 +145,7 @@ fn numbers(text: &str) -> Option<Vec<f64>> {
     text.split(',').map(number).collect()
 }
 
-/// A switch: `1` on, `0` or empty off.
+/// A switch: `1` on, `0` off.
 fn switch(text: &str) -> Option<bool> {
     match text {
         "1" => Some(true),
@@ -86,494 +154,594 @@ fn switch(text: &str) -> Option<bool> {
     }
 }
 
-fn switch_text(on: bool) -> String {
-    if on { "1" } else { "0" }.to_owned()
+fn switch_text(on: bool) -> &'static str {
+    if on { "1" } else { "0" }
 }
 
-/// What a switch of another value says.
-fn switch_note(what: &str, text: &str) -> String {
-    format!("{what} {text} are neither 1 nor 0: they are off.")
-}
-
-/// An opacity, a share from 0 to 1.
-fn opacity(text: &str) -> Option<f32> {
+/// An opacity: a share from 0 to 1.
+fn share(text: &str) -> Option<f32> {
     number(text)
         .filter(|v| (0.0..=1.0).contains(v))
         .map(|v| v as f32)
 }
 
 /// An opacity to 0.01.
-fn opacity_text(v: f32) -> String {
+fn share_text(v: f32) -> String {
     format!("{}", (f64::from(v) * 100.0).round() / 100.0)
 }
 
-/// The values per panel of a panel's parameter `text` for `n` panels: `None` is the default.
-/// What `read` does not take is said by `note_of`; entries beyond the panels are said too.
-fn per_panel<T: Clone>(
-    text: Option<&str>,
-    n: usize,
-    what: &str,
-    read: impl Fn(&str) -> Option<T>,
-    note_of: impl Fn(&str) -> String,
-    notes: &mut Vec<Note>,
-) -> Vec<Option<T>> {
-    let Some(text) = text.filter(|t| !t.is_empty()) else {
-        return vec![None; n];
-    };
-    let mut read_one = |part: &str| {
-        let part = part.trim();
-        if part.is_empty() {
-            return None;
-        }
-        let value = read(part);
-        if value.is_none() {
-            notes.push(Note::new(note_of(part)));
-        }
-        value
-    };
-    if !text.contains(';') {
-        let value = read_one(text);
-        return vec![value; n];
+/// The names of a list (`a,b`), `none` for none.
+fn names(text: &str) -> Vec<String> {
+    if text == "none" {
+        return Vec::new();
     }
-    let parts: Vec<&str> = text.split(';').collect();
-    let mut values: Vec<Option<T>> = parts.iter().take(n).map(|p| read_one(p)).collect();
-    values.resize(n, None);
-    if parts.len() > n && parts[n..].iter().any(|p| !p.trim().is_empty()) {
-        notes.push(Note::new(format!(
-            "{what} are of {} panels, not {n}: the others are left out.",
-            parts.len()
-        )));
-    }
-    values
+    text.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
-/// A panel's parameter as the URL holds it: one value while every panel has it (none while that
-/// is the default), else the panels' in their order.
-fn write_per_panel(values: Vec<String>, default: &str) -> Option<String> {
-    let first = values.first()?.clone();
-    if values.iter().all(|v| *v == first) {
-        return (first != default).then_some(first);
-    }
-    Some(values.join(";"))
-}
-
-/// The tags of a panel's entry: `none` for none.
-fn tags(text: &str) -> Option<Option<Vec<String>>> {
-    Some(Some(if text == "none" {
-        Vec::new()
+fn names_text(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".to_owned()
     } else {
-        text.split(',')
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned)
-            .collect()
-    }))
-}
-
-fn tags_text(tags: &Option<Vec<String>>) -> String {
-    match tags {
-        None => String::new(),
-        Some(t) if t.is_empty() => "none".to_owned(),
-        Some(t) => t.join(","),
+        names.join(",")
     }
 }
 
-fn vectors(text: &str) -> Option<VectorOverlay> {
-    match text {
-        "off" => Some(VectorOverlay::Off),
-        "velocity" => Some(VectorOverlay::Velocity),
-        _ => text
-            .strip_prefix("flux.")
-            .filter(|f| !f.is_empty())
-            .map(|f| VectorOverlay::Flux(f.to_owned())),
-    }
+/// The word of `value` among `words` (each with its value).
+fn word<T: Copy>(value: &str, words: &[(&str, T)]) -> Option<T> {
+    words.iter().find(|(w, _)| *w == value).map(|&(_, v)| v)
 }
 
-fn vectors_text(v: &VectorOverlay) -> String {
-    match v {
-        VectorOverlay::Off => "off".to_owned(),
-        VectorOverlay::Velocity => "velocity".to_owned(),
-        VectorOverlay::Flux(f) => format!("flux.{f}"),
-    }
+/// The word of `value` among `words`.
+fn word_of<T: PartialEq + Copy>(value: T, words: &[(&'static str, T)]) -> &'static str {
+    words
+        .iter()
+        .find(|(_, v)| *v == value)
+        .map_or("", |&(w, _)| w)
 }
 
-fn view_text(v: ViewKind) -> &'static str {
-    match v {
-        ViewKind::TwoD => "2d",
-        ViewKind::ThreeD => "3d",
-    }
+const VIEWS: &[(&str, ViewKind)] = &[("2d", ViewKind::TwoD), ("3d", ViewKind::ThreeD)];
+const MODES: &[(&str, Mode3d)] = &[
+    ("cutaway", Mode3d::Cutaway),
+    ("iso", Mode3d::Iso),
+    ("volume", Mode3d::Volume),
+];
+const MAPS: &[(&str, Colormap)] = &[
+    ("viridis", Colormap::Viridis),
+    ("cividis", Colormap::Cividis),
+    ("magma", Colormap::Magma),
+    ("diverging", Colormap::Diverging),
+    ("grey", Colormap::Grey),
+];
+const SCALES: &[(&str, bool)] = &[("linear", false), ("log", true)];
+const STYLES: &[(&str, VesselStyle)] = &[
+    ("tubes", VesselStyle::Tubes),
+    ("lines", VesselStyle::Lines),
+    ("off", VesselStyle::Off),
+];
+const COLOURS: &[(&str, VesselColour)] =
+    &[("lumen", VesselColour::Lumen), ("tree", VesselColour::Tree)];
+const SIDES: &[(&str, Side)] = &[("below", Side::Low), ("above", Side::High)];
+const THEMES: &[(&str, Theme)] = &[
+    ("light", Theme::Light),
+    ("dark", Theme::Dark),
+    ("contrast", Theme::Contrast),
+];
+const AXES: &[(&str, Axis)] = &[("x", Axis::X), ("y", Axis::Y), ("z", Axis::Z)];
+
+/// What the link `name=value` says where its value is not `expected`, the default (`instead`)
+/// taken.
+fn not(name: &str, value: &str, expected: &str, instead: &str) -> Note {
+    Note::new(format!(
+        "The link's {name}={value} is not {expected}, so {instead}."
+    ))
 }
 
-fn mode_text(m: Mode3d) -> &'static str {
-    match m {
-        Mode3d::Cutaway => "cutaway",
-        Mode3d::Iso => "iso",
-        Mode3d::Volume => "volume",
-    }
-}
-
-fn style_text(s: VesselStyle) -> &'static str {
-    match s {
-        VesselStyle::Tubes => "tubes",
-        VesselStyle::Lines => "lines",
-        VesselStyle::Off => "off",
-    }
-}
-
-fn colour_text(c: VesselColour) -> &'static str {
-    match c {
-        VesselColour::Lumen => "lumen",
-        VesselColour::Tree => "tree",
-    }
-}
-
-fn axis_text(a: Axis) -> &'static str {
-    match a {
-        Axis::X => "x",
-        Axis::Y => "y",
-        Axis::Z => "z",
-    }
-}
-
-fn iso_text(iso: &[Iso; 3]) -> String {
-    iso.iter()
-        .map(|i| match i {
-            Iso::Auto => String::new(),
-            Iso::Off => "off".to_owned(),
-            Iso::At(v) => format!("{v}"),
-        })
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// The iso levels of `text`, three per panel (`,`), the panels' joined by `;`.
-fn iso_levels(text: &str, n: usize, notes: &mut Vec<Note>) -> Vec<[Iso; 3]> {
-    let mut out = vec![[Iso::Auto; 3]; n];
-    let panels: Vec<&str> = text.split(';').collect();
-    for (p, part) in panels.iter().take(n).enumerate() {
-        let entries: Vec<&str> = part.split(',').collect();
-        for (k, entry) in entries.iter().take(3).enumerate() {
-            let t = entry.trim();
-            if t.is_empty() {
-                continue;
+/// The value of a panel's `name` read into `panel`; what it says where it is not one.
+fn read_panel(name: &str, full: &str, value: &str, panel: &mut Panel) -> Result<(), Vec<Note>> {
+    let s = &mut panel.settings;
+    let bad = |expected: &str, instead: &str| Err(vec![not(full, value, expected, instead)]);
+    match name {
+        "var" => panel.variable = value.to_owned(),
+        "view" => match word(value, VIEWS) {
+            Some(v) => s.view = v,
+            None => return bad("2d or 3d", "the 2D slice is shown"),
+        },
+        "mode" => match word(value, MODES) {
+            Some(v) => s.mode = v,
+            None => return bad("cutaway, iso or volume", "the cutaway is shown"),
+        },
+        "map" => match word(value, MAPS) {
+            Some(v) => s.colormap = v,
+            None => {
+                return bad(
+                    "viridis, cividis, magma, diverging or grey",
+                    "viridis is shown",
+                );
             }
-            out[p][k] = if t == "off" {
-                Iso::Off
-            } else if let Some(v) = number(t) {
-                Iso::At(v as f32)
-            } else {
+        },
+        "range" => {
+            s.range = match value {
+                "all" => RangeMode::AllTimes,
+                "time" => RangeMode::ThisTime,
+                _ => match numbers(value).filter(|v| v.len() == 2) {
+                    Some(v) => RangeMode::Fixed { lo: v[0], hi: v[1] },
+                    None => {
+                        return bad(
+                            "all, time or two numbers lo,hi",
+                            "the range of all times is shown",
+                        );
+                    }
+                },
+            }
+        }
+        "scale" => match word(value, SCALES) {
+            Some(v) => s.log = v,
+            None => return bad("linear or log", "the scale is linear"),
+        },
+        "iso" => {
+            let mut notes = Vec::new();
+            let entries: Vec<&str> = value.split(',').collect();
+            for (slot, entry) in entries.iter().take(3).enumerate() {
+                let t = entry.trim();
+                s.iso[slot] = match t {
+                    "" => Iso::Auto,
+                    "off" => Iso::Off,
+                    _ => match t.parse::<f32>().ok().filter(|v| v.is_finite()) {
+                        Some(v) => Iso::At(v),
+                        None => {
+                            notes.push(Note::new(format!(
+                                "The link's {full}={value} holds {t}, which is not a number, off \
+                                 or empty, so that level is the default."
+                            )));
+                            Iso::Auto
+                        }
+                    },
+                };
+            }
+            if entries.len() > 3 {
                 notes.push(Note::new(format!(
-                    "The iso level {t} is not a number: the default level is shown."
+                    "The link's {full}={value} holds {} levels and a panel has 3, so the others \
+                     are left out.",
+                    entries.len()
                 )));
-                Iso::Auto
-            };
+            }
+            if !notes.is_empty() {
+                return Err(notes);
+            }
         }
-        if entries.len() > 3 {
-            notes.push(Note::new(format!(
-                "A panel has 3 iso levels, not {}: the others are left out.",
-                entries.len()
-            )));
+        "edges" => match switch(value) {
+            Some(v) => s.edges = Some(v),
+            None => return bad("1 or 0", "the store's own edges are shown"),
+        },
+        "tags" => s.tags = Some(names(value)),
+        "vectors" => {
+            s.vectors = match value {
+                "off" => VectorOverlay::Off,
+                "velocity" => VectorOverlay::Velocity,
+                _ => match value.strip_prefix("flux:").filter(|f| !f.is_empty()) {
+                    Some(field) => VectorOverlay::Flux(field.to_owned()),
+                    None => {
+                        return bad("velocity, flux:<field> or off", "no vectors are drawn");
+                    }
+                },
+            }
+        }
+        "lines.pressure" => match switch(value) {
+            Some(v) => s.pressure_lines = v,
+            None => return bad("1 or 0", "the pressure lines are off"),
+        },
+        "lines.flow" => match switch(value) {
+            Some(v) => s.flow_lines = v,
+            None => return bad("1 or 0", "the flow lines are off"),
+        },
+        "arrows" => match switch(value) {
+            Some(v) => s.arrows = v,
+            None => return bad("1 or 0", "the flow arrows are off"),
+        },
+        "arrows.opacity" => match share(value) {
+            Some(v) => s.arrows_opacity = v,
+            None => return bad("a share from 0 to 1", "the arrows are opaque"),
+        },
+        "vessels" => match word(value, STYLES) {
+            Some(v) => s.vessel_style = v,
+            None => return bad("tubes, lines or off", "the vessels are drawn as tubes"),
+        },
+        "vessels.colour" => match word(value, COLOURS) {
+            Some(v) => s.vessel_colour = v,
+            None => return bad("lumen or tree", "the lumen colours the vessels"),
+        },
+        _ => {
+            return Err(vec![Note::new(format!(
+                "The link's {full} is not a setting Studio knows, so it is left out."
+            ))]);
         }
     }
-    if panels.len() > n {
-        notes.push(Note::new(format!(
-            "The iso levels are of {} panels, not {n}: the others are left out.",
-            panels.len()
-        )));
-    }
-    out
+    Ok(())
 }
 
-/// The pinned points of `text` (`x,y,z;x,y,z`, or `x,y;x,y` of a 2D store), the first
+/// The pinned points of `value` (`x,y,z;x,y,z`, or `x,y;x,y` of a 2D store), the first
 /// [`MAX_PINS`] of two or three coordinates: which dimension the store has, the window that
 /// opens it says.
-fn pins(text: &str, notes: &mut Vec<Note>) -> Vec<Vec<f64>> {
-    let points: Vec<Vec<f64>> = text
-        .split(';')
-        .filter_map(|p| numbers(p.trim()))
-        .filter(|p| p.len() == 2 || p.len() == 3)
-        .collect();
-    if points.len() > MAX_PINS {
-        notes.push(Note::new(format!(
-            "At most {MAX_PINS} points: {} dropped.",
-            points.len() - MAX_PINS
-        )));
+fn pins(value: &str, notes: &mut Vec<Note>) -> Vec<Vec<f64>> {
+    let mut points = Vec::new();
+    for p in value.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        match numbers(p).filter(|c| c.len() == 2 || c.len() == 3) {
+            Some(c) => points.push(c),
+            None => notes.push(Note::new(format!(
+                "The link's point {p} is not x,y or x,y,z in um, so it is left out."
+            ))),
+        }
     }
-    points.into_iter().take(MAX_PINS).collect()
+    if points.len() > MAX_PINS {
+        let over = points.len() - MAX_PINS;
+        notes.push(Note::new(format!(
+            "The link pins {} points and Studio pins at most {MAX_PINS}, so the last {over} {} \
+             left out.",
+            points.len(),
+            if over == 1 { "is" } else { "are" }
+        )));
+        points.truncate(MAX_PINS);
+    }
+    points
+}
+
+/// The value of what the panels share, `name`, read into `d`; what it says where it is not one.
+/// The 2D framing waits in `frame` for the slice's axis.
+fn read_shared(
+    name: &str,
+    value: &str,
+    d: &mut Document,
+    frame: &mut Option<([f64; 2], f64)>,
+    notes: &mut Vec<Note>,
+) {
+    let bad = |expected: &str, instead: &str| Some(not(name, value, expected, instead));
+    let mut said = None;
+    let s: &mut Shared = &mut d.shared;
+    match name {
+        "store" => {
+            d.source = Some(Source::Store {
+                url: value.to_owned(),
+            })
+        }
+        "server" => {
+            d.source = Some(Source::Server {
+                url: value.to_owned(),
+            })
+        }
+        "geometry" => d.geometry = Some(value.to_owned()),
+        "slide" => d.slide = Some(value.to_owned()),
+        "scene" => d.run.scene = Some(value.to_owned()),
+        "workers" => match value
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=MAX_WORKERS).contains(n))
+        {
+            Some(n) => d.run.workers = Some(n),
+            None => {
+                said = bad(
+                    &format!("a whole number of workers from 1 to {MAX_WORKERS}"),
+                    "as many as the machine offers are used",
+                )
+            }
+        },
+        "time" => match number(value) {
+            Some(t) => s.time = Some(t),
+            None => said = bad("a number of seconds", "the store opens at its own time"),
+        },
+        "pins" => s.pins = pins(value, notes),
+        "slice" => {
+            let (axis, at) = value.split_once(':').unwrap_or((value, ""));
+            let at = (!at.is_empty()).then(|| number(at));
+            match (word(axis, AXES), at) {
+                (Some(axis), None) => {
+                    s.slice.axis = axis;
+                    s.slice.position_um[axis.index()] = None;
+                }
+                (Some(axis), Some(Some(v))) => {
+                    s.slice.axis = axis;
+                    s.slice.position_um[axis.index()] = Some(v);
+                }
+                _ => {
+                    said = bad(
+                        "x, y or z, with :<position in um> after it or not",
+                        "the slice across z through the middle is shown",
+                    )
+                }
+            }
+        }
+        "frame" => match numbers(value).filter(|v| v.len() == 3 && v[2] > 0.0) {
+            Some(v) => *frame = Some(([v[0], v[1]], v[2])),
+            None => {
+                said = bad(
+                    "three numbers x,y,zoom with the zoom (um per point) above 0",
+                    "the slice is fitted to the panels",
+                )
+            }
+        },
+        "cam" => match numbers(value).filter(|v| v.len() == 6 && v[5] > 0.0) {
+            Some(v) => {
+                s.camera = Some(CameraState {
+                    target: [v[0], v[1], v[2]],
+                    yaw: v[3],
+                    pitch: v[4],
+                    distance: v[5],
+                })
+            }
+            None => {
+                said = bad(
+                    "six numbers tx,ty,tz,yaw,pitch,distance with the distance above 0",
+                    "the camera is fitted to the store",
+                )
+            }
+        },
+        "clip" => match switch(value) {
+            Some(v) => s.clip = v,
+            None => said = bad("1 or 0", "the clip is on"),
+        },
+        "side" => match word(value, SIDES) {
+            Some(v) => s.side = v,
+            None => said = bad("below or above", "the side below is kept"),
+        },
+        "tissue.opacity" => match share(value) {
+            Some(v) => s.tissue_opacity = v,
+            None => said = bad("a share from 0 to 1", "the tissue is opaque"),
+        },
+        "vessels.trees" => s.trees = Some(names(value)),
+        "vessels.opacity" => match share(value) {
+            Some(v) => s.vessel_opacity = v,
+            None => said = bad("a share from 0 to 1", "the vessels are opaque"),
+        },
+        "vessels.whole" => match switch(value) {
+            Some(v) => s.whole_trees = v,
+            None => said = bad("1 or 0", "the trees are cut by the store's box"),
+        },
+        "loop" => match switch(value) {
+            Some(v) => s.loop_ = v,
+            None => said = bad("1 or 0", "playback loops"),
+        },
+        "speed" => match number(value).filter(|v| *v > 0.0) {
+            Some(v) => s.speed = v as f32,
+            None => {
+                said = bad(
+                    "a number of times a second above 0",
+                    "playback shows 2 times a second",
+                )
+            }
+        },
+        "autoplay" => match switch(value) {
+            Some(v) => s.autoplay = v,
+            None => said = bad("1 or 0", "playback waits for Play"),
+        },
+        "theme" => match word(value, THEMES) {
+            Some(v) => s.theme = Some(v),
+            None => said = bad("light, dark or contrast", "the system's theme is shown"),
+        },
+        "budget" => match value.parse::<u32>().ok().filter(|v| *v > 0) {
+            Some(v) => s.budget_mib = v,
+            None => {
+                said = bad(
+                    "a whole number of MiB above 0",
+                    &format!("{DEFAULT_BUDGET_MIB} MiB are used"),
+                )
+            }
+        },
+        "token" => notes.push(Note::new(
+            "The link holds a token in its query, where every server it goes to sees it, so it \
+             is left out. Give the token after # instead: #token=...",
+        )),
+        _ => notes.push(Note::new(format!(
+            "The link's {name} is not a setting Studio knows, so it is left out."
+        ))),
+    }
+    notes.extend(said);
+}
+
+/// The number of the panel of a name `p<number>.<name>`, and its name.
+fn panel_name(name: &str) -> Option<(usize, &str)> {
+    let rest = name.strip_prefix('p')?;
+    let (number, name) = rest.split_once('.')?;
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = number.parse::<usize>().ok().filter(|n| *n >= 1)?;
+    Some((number, name))
+}
+
+/// The names and values of the query `query` (with or without its `?`), decoded, in its order.
+pub fn pairs_of(query: &str) -> Vec<(String, String)> {
+    let query = query.strip_prefix('?').unwrap_or(query);
+    query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
+/// The query of the names and values `pairs`, escaped (without its `?`): [`pairs_of`] reads it
+/// back.
+pub fn query_of<K: AsRef<str>, V: AsRef<str>>(pairs: impl IntoIterator<Item = (K, V)>) -> String {
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", encode(k.as_ref()), encode(v.as_ref())))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 impl Document {
     /// The document of the query `query` (with or without its `?`), and what it could not take.
     pub fn from_query(query: &str) -> (Document, Vec<Note>) {
-        let query = query.strip_prefix('?').unwrap_or(query);
-        let mut params: Vec<(String, String)> = Vec::new();
-        for pair in query.split('&').filter(|p| !p.is_empty()) {
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            let (k, v) = (decode(k), decode(v));
-            params.retain(|(key, _)| *key != k);
-            params.push((k, v));
-        }
-        let get = |key: &str| {
-            params
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.as_str())
-        };
+        Document::from_pairs(pairs_of(query))
+    }
+
+    /// The document of the names and values `pairs`, in their order (as the query holds them,
+    /// decoded; or as an element's attributes), and what it could not take. A name given twice
+    /// takes its last value.
+    pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> (Document, Vec<Note>) {
+        let mut d = Document::new(None);
         let mut notes = Vec::new();
-        let source = get("result")
-            .filter(|u| !u.is_empty())
-            .map(|url| Source::Store {
-                url: url.to_owned(),
-            })
-            .or_else(|| {
-                get("store")
-                    .filter(|u| !u.is_empty())
-                    .map(|url| Source::Server {
-                        url: url.to_owned(),
-                    })
-            });
-        let mut d = Document::new(source);
-        let vars: Vec<String> = get("vars")
-            .map(|v| {
-                v.split(',')
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !vars.is_empty() {
-            d.panels = vars
-                .into_iter()
-                .map(|variable| Panel {
-                    variable,
+        let mut panels: BTreeMap<usize, Panel> = BTreeMap::new();
+        let mut past: Vec<usize> = Vec::new();
+        let mut frame = None;
+        for (name, value) in pairs {
+            let (name, value) = (name.as_ref().trim(), value.as_ref());
+            if let Some((number, own)) = panel_name(name) {
+                if number > MAX_PANELS {
+                    if !past.contains(&number) {
+                        past.push(number);
+                        notes.push(Note::new(format!(
+                            "The link's panel {number} is past the {MAX_PANELS} panels Studio \
+                             shows, so it is left out."
+                        )));
+                    }
+                    continue;
+                }
+                if !PANEL_NAMES.contains(&own) {
+                    notes.push(Note::new(format!(
+                        "The link's {name} is not a setting Studio knows, so it is left out."
+                    )));
+                    continue;
+                }
+                let panel = panels.entry(number).or_insert_with(|| Panel {
+                    variable: String::new(),
                     settings: PanelSettings::default(),
-                })
-                .collect();
-        }
-        let n = d.panels.len();
-        let n_ = &mut notes;
-        macro_rules! panel_param {
-            ($key:literal, $what:expr, $read:expr, $note:expr, $field:ident) => {
-                let values = per_panel(get($key), n, $what, $read, $note, n_);
-                for (panel, value) in d.panels.iter_mut().zip(values) {
-                    if let Some(v) = value {
-                        panel.settings.$field = v;
-                    }
+                });
+                if value.is_empty() && own != "var" {
+                    continue;
                 }
-            };
-        }
-        panel_param!(
-            "view",
-            "The view",
-            |t| match t {
-                "2d" => Some(ViewKind::TwoD),
-                "3d" => Some(ViewKind::ThreeD),
-                _ => None,
-            },
-            |t| format!("The view {t} is not known: the 2D slice is shown."),
-            view
-        );
-        panel_param!(
-            "mode",
-            "The 3D mode",
-            |t| match t {
-                "cutaway" => Some(Mode3d::Cutaway),
-                "iso" => Some(Mode3d::Iso),
-                "volume" => Some(Mode3d::Volume),
-                _ => None,
-            },
-            |t| format!("The 3D mode {t} is not known: the cutaway is shown."),
-            mode
-        );
-        panel_param!(
-            "edges",
-            "The edges",
-            |t| switch(t).map(Some),
-            |t| switch_note("The edges", t),
-            edges
-        );
-        panel_param!(
-            "tags",
-            "The tags outlined",
-            tags,
-            |t| format!("The tags outlined {t} are not known."),
-            tags
-        );
-        panel_param!(
-            "plines",
-            "The pressure lines",
-            switch,
-            |t| switch_note("The pressure lines", t),
-            pressure_lines
-        );
-        panel_param!(
-            "arrows",
-            "The flow arrows",
-            switch,
-            |t| switch_note("The flow arrows", t),
-            arrows
-        );
-        panel_param!(
-            "flines",
-            "The flow lines",
-            switch,
-            |t| switch_note("The flow lines", t),
-            flow_lines
-        );
-        panel_param!(
-            "vectors",
-            "A panel's vectors",
-            vectors,
-            |t| format!(
-                "A panel's vectors {t} is none of velocity, flux.<field>, off: none is shown."
-            ),
-            vectors
-        );
-        panel_param!(
-            "vstyle",
-            "A panel's vessel style",
-            |t| match t {
-                "tubes" => Some(VesselStyle::Tubes),
-                "lines" => Some(VesselStyle::Lines),
-                "off" => Some(VesselStyle::Off),
-                _ => None,
-            },
-            |t| format!("A panel's vessel style {t} is none of tubes, lines, off: tubes is shown."),
-            vessel_style
-        );
-        panel_param!(
-            "vcolour",
-            "A panel's vessel colour",
-            |t| match t {
-                "lumen" => Some(VesselColour::Lumen),
-                "tree" => Some(VesselColour::Tree),
-                _ => None,
-            },
-            |t| format!("A panel's vessel colour {t} is none of lumen, tree: lumen is shown."),
-            vessel_colour
-        );
-        if let Some(text) = get("iso").filter(|t| !t.is_empty()) {
-            for (panel, iso) in d.panels.iter_mut().zip(iso_levels(text, n, &mut notes)) {
-                panel.settings.iso = iso;
-            }
-        }
-        let s = &mut d.shared;
-        s.time = get("time").and_then(number);
-        if let Some(text) = get("pins").filter(|t| !t.is_empty()) {
-            s.pins = pins(text, &mut notes);
-        }
-        if let Some((axis, at)) = get("slice").map(|t| t.split_once(':').unwrap_or((t, ""))) {
-            let axis = match axis.trim() {
-                "x" => Some(Axis::X),
-                "y" => Some(Axis::Y),
-                "z" => Some(Axis::Z),
-                _ => None,
-            };
-            if let Some(axis) = axis {
-                s.slice.axis = axis;
-                s.slice.position_um[axis.index()] = number(at);
-            }
-        }
-        match get("clip").unwrap_or("") {
-            "" | "on" => s.clip = true,
-            "off" => s.clip = false,
-            t => notes.push(Note::new(format!(
-                "The clip {t} is neither on nor off: the clip is on."
-            ))),
-        }
-        match get("side").unwrap_or("") {
-            "" | "below" => s.side = Side::Low,
-            "above" => s.side = Side::High,
-            t => notes.push(Note::new(format!(
-                "The side {t} is neither below nor above: the side below is kept."
-            ))),
-        }
-        if let Some(t) = get("cam").filter(|t| !t.is_empty()) {
-            match numbers(t).filter(|v| v.len() == 6 && v[5] > 0.0) {
-                Some(v) => {
-                    s.camera = Some(CameraState {
-                        target: [v[0], v[1], v[2]],
-                        yaw: v[3],
-                        pitch: v[4],
-                        distance: v[5],
-                    })
+                if let Err(said) = read_panel(own, name, value, panel) {
+                    notes.extend(said);
                 }
-                None => notes.push(Note::new(format!(
-                    "The camera {t} is not one: the default view is shown."
-                ))),
+                continue;
             }
-        }
-        if let Some(t) = get("budget").filter(|t| !t.is_empty()) {
-            match number(t).filter(|v| *v > 0.0) {
-                Some(v) => s.budget_mib = v.ceil() as u32,
-                None => notes.push(Note::new(format!(
-                    "The budget {t} is not a number of MiB above 0: {DEFAULT_BUDGET_MIB} MiB are \
-                     used."
-                ))),
-            }
-        }
-        s.theme = match get("theme") {
-            Some("light") => Some(Theme::Light),
-            Some("dark") => Some(Theme::Dark),
-            _ => None,
-        };
-        s.trees = match get("trees").unwrap_or("") {
-            "" => None,
-            "none" => Some(Vec::new()),
-            t => Some(
-                t.split(',')
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            ),
-        };
-        if let Some(t) = get("vop").filter(|t| !t.is_empty()) {
-            match opacity(t) {
-                Some(v) => s.vessel_opacity = v,
-                None => notes.push(Note::new(format!(
-                    "The vessels' opacity {t} is not a share from 0 to 1: they are opaque."
-                ))),
-            }
-        }
-        match get("wtrees").unwrap_or("") {
-            "" | "0" => s.whole_trees = false,
-            "1" => s.whole_trees = true,
-            t => notes.push(Note::new(format!(
-                "The whole trees {t} is neither 1 nor 0: the trees are cut by the mesh's box."
-            ))),
-        }
-        s.autoplay = get("autoplay") == Some("1");
-        if let Some(t) = get("aop").filter(|t| !t.is_empty()) {
-            match opacity(t) {
-                Some(v) => {
-                    for p in &mut d.panels {
-                        p.settings.arrows_opacity = v;
-                    }
+            if value.is_empty() && name != "token" {
+                if !NAMES.contains(&name) {
+                    notes.push(Note::new(format!(
+                        "The link's {name} is not a setting Studio knows, so it is left out."
+                    )));
                 }
-                None => notes.push(Note::new(format!(
-                    "The arrows' opacity {t} is not a share from 0 to 1: they are opaque."
-                ))),
+                continue;
             }
+            read_shared(name, value, &mut d, &mut frame, &mut notes);
+        }
+        if !panels.is_empty() {
+            d.panels = panels.into_values().collect();
+        }
+        if let Some((centre_um, um_per_point)) = frame {
+            d.shared.view2d = Some(View2d {
+                axis: d.shared.slice.axis,
+                centre_um,
+                um_per_point,
+            });
         }
         (d, notes)
     }
 
-    /// The query of the document, as the viewer writes its URL: without what is the default
-    /// (empty for a default document).
+    /// The query of the document: each setting away from its default, in the order of [`NAMES`]
+    /// and, after the sources, each panel's in that of [`PANEL_NAMES`] (empty for a default
+    /// document).
     pub fn to_query(&self) -> String {
-        let mut out: Vec<(&str, String)> = Vec::new();
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut put = |name: &str, value: String| out.push((name.to_owned(), value));
         match &self.source {
-            Some(Source::Store { url }) => out.push(("result", url.clone())),
-            Some(Source::Server { url }) => out.push(("store", url.clone())),
+            Some(Source::Store { url }) => put("store", url.clone()),
+            Some(Source::Server { url }) => put("server", url.clone()),
             None => {}
         }
-        let vars: Vec<&str> = self.panels.iter().map(|p| p.variable.as_str()).collect();
-        if vars.iter().any(|v| !v.is_empty()) {
-            out.push(("vars", vars.join(",")));
+        if let Some(g) = &self.geometry {
+            put("geometry", g.clone());
+        }
+        if let Some(s) = &self.slide {
+            put("slide", s.clone());
+        }
+        if let Some(scene) = &self.run.scene {
+            put("scene", scene.clone());
+        }
+        if let Some(n) = self.run.workers {
+            put("workers", n.to_string());
+        }
+        let many = self.panels.len() > 1;
+        let default = PanelSettings::default();
+        for (i, panel) in self.panels.iter().enumerate() {
+            let mut put = |name: &str, value: String| put(&format!("p{}.{name}", i + 1), value);
+            let s = &panel.settings;
+            if many || !panel.variable.is_empty() {
+                put("var", panel.variable.clone());
+            }
+            if s.view != default.view {
+                put("view", word_of(s.view, VIEWS).to_owned());
+            }
+            if s.mode != default.mode {
+                put("mode", word_of(s.mode, MODES).to_owned());
+            }
+            if s.colormap != default.colormap {
+                put("map", word_of(s.colormap, MAPS).to_owned());
+            }
+            match s.range {
+                RangeMode::AllTimes => {}
+                RangeMode::ThisTime => put("range", "time".to_owned()),
+                RangeMode::Fixed { lo, hi } => put("range", format!("{lo},{hi}")),
+            }
+            if s.log {
+                put("scale", "log".to_owned());
+            }
+            if s.iso != default.iso {
+                let levels: Vec<String> = s
+                    .iso
+                    .iter()
+                    .map(|i| match i {
+                        Iso::Auto => String::new(),
+                        Iso::Off => "off".to_owned(),
+                        Iso::At(v) => format!("{v}"),
+                    })
+                    .collect();
+                put("iso", levels.join(","));
+            }
+            if let Some(on) = s.edges {
+                put("edges", switch_text(on).to_owned());
+            }
+            if let Some(tags) = &s.tags {
+                put("tags", names_text(tags));
+            }
+            match &s.vectors {
+                VectorOverlay::Off => {}
+                VectorOverlay::Velocity => put("vectors", "velocity".to_owned()),
+                VectorOverlay::Flux(field) => put("vectors", format!("flux:{field}")),
+            }
+            if s.pressure_lines {
+                put("lines.pressure", "1".to_owned());
+            }
+            if s.flow_lines {
+                put("lines.flow", "1".to_owned());
+            }
+            if s.arrows {
+                put("arrows", "1".to_owned());
+            }
+            if s.arrows_opacity != default.arrows_opacity {
+                put("arrows.opacity", share_text(s.arrows_opacity));
+            }
+            if s.vessel_style != default.vessel_style {
+                put("vessels", word_of(s.vessel_style, STYLES).to_owned());
+            }
+            if s.vessel_colour != default.vessel_colour {
+                put(
+                    "vessels.colour",
+                    word_of(s.vessel_colour, COLOURS).to_owned(),
+                );
+            }
         }
         let s = &self.shared;
+        let d = Shared::default();
         if let Some(t) = s.time {
-            out.push(("time", format!("{t}")));
+            put("time", format!("{t}"));
         }
         if !s.pins.is_empty() {
             let pins: Vec<String> = s
@@ -581,29 +749,24 @@ impl Document {
                 .iter()
                 .map(|p| p.iter().map(|v| tenth(*v)).collect::<Vec<_>>().join(","))
                 .collect();
-            out.push(("pins", pins.join(";")));
+            put("pins", pins.join(";"));
         }
-        let at = s.slice.position_um[s.slice.axis.index()];
-        if s.slice.axis != Axis::Z || at.is_some() {
-            let axis = axis_text(s.slice.axis);
-            out.push((
-                "slice",
-                at.map_or_else(|| axis.to_owned(), |v| format!("{axis}:{}", tenth(v))),
-            ));
+        let axis = word_of(s.slice.axis, AXES);
+        match s.slice.position_um[s.slice.axis.index()] {
+            Some(at) => put("slice", format!("{axis}:{}", tenth(at))),
+            None if s.slice.axis != Axis::Z => put("slice", axis.to_owned()),
+            None => {}
         }
-        let panel = |f: &dyn Fn(&PanelSettings) -> String| -> Vec<String> {
-            self.panels.iter().map(|p| f(&p.settings)).collect()
-        };
-        let mut per_panel = |key: &'static str, values: Vec<String>, default: &str| {
-            if let Some(v) = write_per_panel(values, default) {
-                out.push((key, v));
-            }
-        };
-        per_panel("view", panel(&|p| view_text(p.view).to_owned()), "2d");
-        per_panel("mode", panel(&|p| mode_text(p.mode).to_owned()), "cutaway");
-        let isos = panel(&|p| iso_text(&p.iso));
-        if isos.iter().any(|i| i != ",,") {
-            out.push(("iso", isos.join(";")));
+        if let Some(v) = s.view2d.filter(|v| v.axis == s.slice.axis) {
+            put(
+                "frame",
+                format!(
+                    "{},{},{}",
+                    tenth(v.centre_um[0]),
+                    tenth(v.centre_um[1]),
+                    four_digits(v.um_per_point)
+                ),
+            );
         }
         if let Some(c) = &s.camera {
             let v = [
@@ -614,80 +777,43 @@ impl Document {
                 c.pitch,
                 c.distance,
             ];
-            out.push((
+            put(
                 "cam",
                 v.iter().map(|v| tenth(*v)).collect::<Vec<_>>().join(","),
-            ));
+            );
         }
-        if !s.clip {
-            out.push(("clip", "off".to_owned()));
+        if s.clip != d.clip {
+            put("clip", switch_text(s.clip).to_owned());
         }
-        if s.side == Side::High {
-            out.push(("side", "above".to_owned()));
+        if s.side != d.side {
+            put("side", word_of(s.side, SIDES).to_owned());
         }
-        if s.budget_mib != DEFAULT_BUDGET_MIB {
-            out.push(("budget", s.budget_mib.to_string()));
-        }
-        if let Some(theme) = s.theme {
-            out.push((
-                "theme",
-                match theme {
-                    Theme::Light => "light",
-                    Theme::Dark => "dark",
-                }
-                .to_owned(),
-            ));
+        if s.tissue_opacity != d.tissue_opacity {
+            put("tissue.opacity", share_text(s.tissue_opacity));
         }
         if let Some(trees) = &s.trees {
-            out.push((
-                "trees",
-                if trees.is_empty() {
-                    "none".to_owned()
-                } else {
-                    trees.join(",")
-                },
-            ));
+            put("vessels.trees", names_text(trees));
         }
-        if s.vessel_opacity != 1.0 {
-            out.push(("vop", opacity_text(s.vessel_opacity)));
+        if s.vessel_opacity != d.vessel_opacity {
+            put("vessels.opacity", share_text(s.vessel_opacity));
         }
-        if s.whole_trees {
-            out.push(("wtrees", "1".to_owned()));
+        if s.whole_trees != d.whole_trees {
+            put("vessels.whole", switch_text(s.whole_trees).to_owned());
         }
-        let aop = self
-            .panels
-            .first()
-            .map_or(1.0, |p| p.settings.arrows_opacity);
-        if aop != 1.0 {
-            out.push(("aop", opacity_text(aop)));
+        if s.loop_ != d.loop_ {
+            put("loop", switch_text(s.loop_).to_owned());
         }
-        let mut per_panel = |key: &'static str, values: Vec<String>, default: &str| {
-            if let Some(v) = write_per_panel(values, default) {
-                out.push((key, v));
-            }
-        };
-        per_panel("plines", panel(&|p| switch_text(p.pressure_lines)), "0");
-        per_panel("arrows", panel(&|p| switch_text(p.arrows)), "0");
-        per_panel(
-            "edges",
-            panel(&|p| p.edges.map_or(String::new(), switch_text)),
-            "",
-        );
-        per_panel("tags", panel(&|p| tags_text(&p.tags)), "");
-        per_panel("flines", panel(&|p| switch_text(p.flow_lines)), "0");
-        per_panel("vectors", panel(&|p| vectors_text(&p.vectors)), "off");
-        per_panel(
-            "vstyle",
-            panel(&|p| style_text(p.vessel_style).to_owned()),
-            "tubes",
-        );
-        per_panel(
-            "vcolour",
-            panel(&|p| colour_text(p.vessel_colour).to_owned()),
-            "lumen",
-        );
-        if s.autoplay {
-            out.push(("autoplay", "1".to_owned()));
+        if s.speed != d.speed {
+            put("speed", format!("{}", s.speed));
+        }
+        if s.autoplay != d.autoplay {
+            put("autoplay", switch_text(s.autoplay).to_owned());
+        }
+        if let Some(theme) = s.theme {
+            put("theme", word_of(theme, THEMES).to_owned());
+        }
+        if s.budget_mib != d.budget_mib {
+            put("budget", s.budget_mib.to_string());
         }
         out.iter()
             .map(|(k, v)| format!("{k}={}", encode(v)))

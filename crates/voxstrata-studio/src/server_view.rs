@@ -80,6 +80,8 @@ pub struct ServerView {
     form: NewRunForm,
     /// The address typed to open instead.
     address: String,
+    /// Where the field to type it in was drawn last (none: not drawn).
+    address_rect: Option<egui::Rect>,
     notes: Vec<(ToastKind, String)>,
     /// The stores written further since asked.
     grown: Vec<String>,
@@ -114,6 +116,7 @@ impl ServerView {
             token: TokenPrompt::default(),
             form: NewRunForm::default(),
             address: String::new(),
+            address_rect: None,
             notes: Vec::new(),
             grown: Vec::new(),
             opening: None,
@@ -135,6 +138,12 @@ impl ServerView {
     /// The server's root.
     pub fn base(&self) -> &Url {
         self.client.base()
+    }
+
+    /// Where the field to type another address in was drawn last, in points (none: not
+    /// drawn), for a page's tests.
+    pub fn address_rect(&self) -> Option<egui::Rect> {
+        self.address_rect
     }
 
     /// The server in words.
@@ -505,6 +514,7 @@ impl ServerView {
                     .desired_width(360.0),
             );
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Address"));
+            self.address_rect = Some(r.rect);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Open").clicked() || enter) && !self.address.trim().is_empty() {
                 action = Some(ServerAction::Address(self.address.trim().to_owned()));

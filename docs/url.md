@@ -1,0 +1,134 @@
+# Studio's link
+
+A link of Studio holds the whole view: the store, the variables of its panels and how each is
+drawn, the time, the pinned points, the slice, the camera, the overlays and the theme. The page
+writes it into its address as the view changes, so a reload shows the same view and the address
+can be shared as it is. "Copy link" (beside Settings in the title bar, and in the command
+palette) copies it, on the web as natively.
+
+```
+https://…/voxstrata-studio/?store=http://host:8000/stores/lobule.zarr&p1.var=oxygen&p2.var=lactate&p2.view=3d&p2.mode=volume&time=2&pins=12.5,30,40;100,60,50&slice=y:40&cam=100,60,22.5,30,20,400
+```
+
+The link is read by one parser (`voxstrata_doc::query`, `Document::from_query` and
+`Document::from_pairs`), and written by one (`Document::to_query`). The Studio element takes
+the same names and value types as attributes.
+
+## The rules
+
+- Each name has one type of value. A switch is `1` or `0`; a list is separated by `,`; points
+  are separated by `;`.
+- A value at its default is left out, and so is a name whose value is empty.
+- The names of a panel's settings start with its number: `p1.var=S&p2.var=P`. Panels are
+  numbered from 1, and up to 16 are read. Gaps in the numbers close up, and an empty
+  `pN.var=` keeps a panel of the store's first variable.
+- A name given twice takes its last value.
+- Names and values are escaped as a URL's query is (`%XX`, a space as `+` or `%20`). The
+  characters `- _ . ~ : / , ; ! $ ' ( ) * @ ?` are written as they are, so addresses read
+  cleanly.
+- What Studio does not know is said in the window and left out of the address it writes. An
+  unknown name is dropped. An unknown value is shown as the default, and the message names the
+  value that was expected.
+- A token never goes in the query (see [The token](#the-token)).
+
+## The view
+
+| Name | Value | Default |
+| --- | --- | --- |
+| `store` | The store: a URL, or a directory on this machine (natively). It is a result (result/4, result/5) or a geometry (geometry/1). The address of a server, rather than a store, lists that server's stores. | none |
+| `server` | A server (`voxstrata serve`) whose stores and runs the window lists. | none |
+| `geometry` | A geometry store (geometry/1) drawn over the store, in its um frame. Without a store, the geometry alone is the store. | none |
+| `slide` | An OME-Zarr slide drawn under the store, in its slide frame. | none |
+| `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. | the first time |
+| `pins` | The pinned points, `x,y` or `x,y,z` in um, separated by `;`. At most 8 are kept. | none |
+| `slice` | The slice: `axis` or `axis:position` (um), where the axis is `x`, `y` or `z`. | `z`, at the middle |
+| `frame` | How the 2D panels frame the slice: `cx,cy,um_per_point`. | fitted |
+| `cam` | The 3D camera: `tx,ty,tz,yaw,pitch,distance`, with the target in um, the angles in degrees and the distance > 0. It is written only once the camera has been moved, and a link's camera is kept for the store it comes with. | fitted |
+| `clip` | Whether the 3D cutaway is clipped by the slice: `1` or `0`. | `1` |
+| `side` | The side of the slice that is cut away: `below` or `above`. | `below` |
+| `tissue.opacity` | The tissue's opacity, from 0 to 1. | `1` |
+| `vessels.trees` | The vessel trees shown, by name (`none`: none). | all |
+| `vessels.opacity` | The vessels' opacity, from 0 to 1. | `1` |
+| `vessels.whole` | Whether the trees are drawn whole, rather than cut by the store's box: `1` or `0`. | `0` |
+| `loop` | Whether playback loops: `1` or `0`. | `1` |
+| `speed` | Output times per second while playing (> 0). | `2` |
+| `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |
+| `theme` | `light`, `dark` or `contrast`. | the system's |
+| `budget` | The GPU atlas of the bricks, in MiB (> 0). | `256` |
+| `scene` | For a run in the browser: its scene. | none |
+| `workers` | For a run in the browser: its workers, 1 to 256. | the machine's |
+
+## A panel
+
+Each name follows the panel's `pN.`.
+
+| Name | Value | Default |
+| --- | --- | --- |
+| `var` | The variable, by its name or a prefix of it. | the store's first |
+| `view` | `2d` or `3d`. | `2d` |
+| `mode` | The 3D mode: `cutaway`, `iso` or `volume`. | `cutaway` |
+| `map` | The colormap: `viridis`, `cividis`, `magma`, `diverging` or `grey`. | `viridis` |
+| `range` | The colour range: `all` (over all times), `time` (this time) or `lo,hi`. | `all` |
+| `scale` | `linear` or `log`. | `linear` |
+| `iso` | Up to 3 iso levels, each a number, `off`, or empty for one of the store's own: `iso=,0.5,off`. | the store's own |
+| `edges` | Whether the edges are drawn: `1` or `0`. | the store's own |
+| `tags` | The tags shown, by name (`none`: none). | all |
+| `vectors` | `velocity`, `flux:<field>` or `off`. | `off` |
+| `lines.pressure` | The pressure lines: `1` or `0`. | `0` |
+| `lines.flow` | The flow lines: `1` or `0`. | `0` |
+| `arrows` | The flow arrows: `1` or `0`. | `0` |
+| `arrows.opacity` | The arrows' opacity, from 0 to 1. | `1` |
+| `vessels` | How the vessels are drawn: `tubes`, `lines` or `off`. | `tubes` |
+| `vessels.colour` | What colours the vessels: `lumen` or `tree`. | `lumen` |
+
+A variable the store does not have is said, and its panel is left out. A 3D geometry with no
+raster opens in 3D, unclipped; its link does not repeat that.
+
+## What is said
+
+The window says what a link held that it could not take, for a few seconds, in words such as
+these:
+
+- The link's p1.mode=wavy is not cutaway, iso or volume, so the cutaway is shown.
+- The link's colour is not a setting Studio knows, so it is left out.
+- The link's p2.var=nope is not a variable of this store, so its panel is left out.
+- The link pins 9 points and Studio pins at most 8, so the last 1 is left out.
+- The link's panel 17 is past the 16 panels Studio shows, so it is left out.
+
+## The token
+
+A store behind `voxstrata serve` is read with a token. The token goes only in the link's
+fragment, which is never sent to a server: `…?store=http://host:8000/stores/a.zarr#token=…`.
+The page takes the token out of its address as it starts, and keeps it for the tab in its
+entry of the history (`history.state.token`). A reload, Back or Forward reads the store with
+it again. The token never appears in the query, the address bar, "Copy link" or a shared link.
+A token in the query is said and left out. Natively, the token comes from the link's fragment
+or from `VOXSTRATA_TOKEN`.
+
+## The address
+
+The page rewrites its address with `history.replaceState`, so the history gains no entries,
+and its state (the token) is kept. The address is rewritten at most four times a second, and
+not while a pointer is down (a camera or slider drag writes once, at its end). It is also not
+rewritten while the link's own work is still under way: its points being located, its geometry
+or slide being opened.
+
+## The page's options
+
+Two names belong to the page, not to the view. They are kept in its address beside the link:
+
+- `render=main` draws the panels on the page's thread, not in a render worker.
+- `synthetic=<edge>` sets the synthetic field's edge, where the link opens no store.
+
+## Natively
+
+`voxstrata-studio '<link>'` opens a link (one "Copy link" gave, or only its query
+`'?store=…&p1.var=…'`). `voxstrata-studio <store> [<field>]` still opens a store by itself.
+
+## The session
+
+Some choices go with the reader from one store to the next (opened from a server's list): the
+looping, the speed, the edges, and each variable's colormap, range mode and scale. A fixed
+range starts again from the new store's values. A value the new store's link gives wins. A
+panel's settings start from the defaults when its variable is added again. A camera is kept
+only for the store it came with: another store opens fitted.

@@ -38,8 +38,10 @@ use voxstrata_data::volume::BrickSource;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
+mod link;
 mod link_pins;
 mod points;
+pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE};
 mod readable;
 
 pub use points::Marker;
@@ -204,9 +206,12 @@ struct Studio {
     drawn_flow: Option<DrawnFlow>,
     palette: CommandPalette,
     toasts: Toasts,
+    /// The theme shown (the document's choice, else the system's).
     theme_kind: ThemeKind,
-    /// The theme to set at the next frame.
-    theme_due: bool,
+    /// The time shown when playback last rested: a link holds it while playing.
+    rest: usize,
+    /// Whether playback starts by itself once the store has two times (a link's `autoplay`).
+    autoplay_due: bool,
     /// Whether the bricks that failed for good were told: once until none has failed, not once
     /// per brick.
     failure_told: bool,
@@ -232,21 +237,20 @@ struct Studio {
     back_label: Option<String>,
     /// Whether Back was clicked.
     back_asked: bool,
+    /// Whether Copy link was clicked.
+    copy_asked: bool,
     /// The geometry drawn: the store's own (a geometry store), or one added over it.
     geometry: Option<Arc<crate::geometry::Made>>,
     /// The rasters of the geometries shown, by their variables' names.
     rasters: std::collections::HashMap<String, crate::geometry::RasterOpen>,
-    /// The geometries being added over the store, sent once made.
+    /// The geometries being added over the store (each by its address), sent once made.
     geometry_added: (mpsc::Sender<GeometryAdded>, mpsc::Receiver<GeometryAdded>),
     /// How many are being added.
     geometry_adding: usize,
     /// The slide under the store, once accepted in its frame.
     slide: Option<crate::slide::Shown>,
-    /// The slides being opened, sent once open.
-    slide_added: (
-        mpsc::Sender<crate::slide::Added>,
-        mpsc::Receiver<crate::slide::Added>,
-    ),
+    /// The slides being opened (each by its address), sent once open.
+    slide_added: (mpsc::Sender<SlideAdded>, mpsc::Receiver<SlideAdded>),
     /// How many are being opened.
     slide_adding: usize,
     /// Whether the slide's tiles that failed for good were said.
@@ -255,6 +259,10 @@ struct Studio {
     geometry_address: String,
     /// Whether the field to type it in is open.
     geometry_field_open: bool,
+    /// The address typed to add a slide.
+    slide_address: String,
+    /// Whether the field to type it in is open.
+    slide_field_open: bool,
     /// Whether the geometry is drawn.
     geometry_visible: bool,
     /// Whether the fills of the geometry's areas are drawn, as asked (their outlines are with
@@ -272,8 +280,13 @@ struct Studio {
 /// The kinds of the geometry's layers the window counts per panel (for its report).
 const GEOMETRY_KINDS: [&str; 5] = ["tubes", "points", "areas", "lines", "other"];
 
-/// A geometry added over the store, made off the window's thread, or why it is not.
-type GeometryAdded = Result<crate::geometry::Made, String>;
+/// A geometry added over the store by its address, made off the window's thread, or why it is
+/// not.
+type GeometryAdded = (String, Result<crate::geometry::Made, String>);
+
+/// A slide added under the store by its address, opened off the window's thread, or why it is
+/// not.
+type SlideAdded = (String, crate::slide::Added);
 
 impl Drop for Studio {
     fn drop(&mut self) {
@@ -340,7 +353,24 @@ pub struct StudioApp {
     open_path: Option<String>,
     /// The messages while no store is open.
     toasts: Toasts,
+    /// The theme shown.
     theme_kind: ThemeKind,
+    /// The theme chosen (none: the system's), while no store is open.
+    theme_choice: Option<voxstrata_doc::Theme>,
+    /// What goes with the user from a store to the next.
+    session: crate::session::Session,
+    /// The address the window wrote last (the query of its link) and when.
+    address: link::Address,
+    /// Where the address goes on each change (the page's: its `history.replaceState`).
+    on_address: Option<link::AddressWriter>,
+    /// The page the window's link opens (Copy link): the page's own on the web.
+    link_base: String,
+    /// The token the stores of a link are read with (the tab's: in memory only).
+    link_token: Option<String>,
+    /// Whether the reader asked the system for reduced motion: no playback by itself.
+    reduced_motion: bool,
+    /// Whether Copy link was clicked.
+    copy_asked: bool,
     /// How often a store being written is read again (tests: sooner).
     refresh_every: std::time::Duration,
     /// Save a picture of the window once it settled, then close (native).
@@ -504,6 +534,14 @@ impl StudioApp {
             open_path: None,
             toasts: Toasts::default(),
             theme_kind: ThemeKind::GraphiteDark,
+            theme_choice: None,
+            session: Default::default(),
+            address: Default::default(),
+            on_address: None,
+            link_base: STUDIO_PAGE.to_owned(),
+            link_token: None,
+            reduced_motion: false,
+            copy_asked: false,
             refresh_every: crate::refresh::EVERY,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
@@ -887,15 +925,6 @@ impl StudioApp {
         self.st_mut().add_geometry(address, None);
     }
 
-    /// The window, the geometry store at `address` (read with `token`) added over its store
-    /// ([`StudioApp::add_geometry`]; none: the window as it is).
-    pub fn with_geometry(mut self, address: Option<&str>, token: Option<String>) -> StudioApp {
-        if let (Some(address), Some(s)) = (address, self.studio.as_mut()) {
-            s.add_geometry(address, token);
-        }
-        self
-    }
-
     /// The name of the geometry drawn (none: none).
     pub fn geometry_name(&self) -> Option<String> {
         self.st().geometry.as_ref().map(|g| g.shown.name.clone())
@@ -905,15 +934,6 @@ impl StudioApp {
     /// opened off the window's thread, refused where it is not of the store's slide frame.
     pub fn add_slide(&mut self, address: &str) {
         self.st_mut().add_slide(address, None);
-    }
-
-    /// The window, the slide at `address` (read with `token`) under its store
-    /// ([`StudioApp::add_slide`]; none: the window as it is).
-    pub fn with_slide(mut self, address: Option<&str>, token: Option<String>) -> StudioApp {
-        if let (Some(address), Some(s)) = (address, self.studio.as_mut()) {
-            s.add_slide(address, token);
-        }
-        self
     }
 
     /// The name of the slide under the store (none: none).
@@ -1031,10 +1051,9 @@ impl StudioApp {
 
     /// Show the light theme from the next frame.
     pub fn set_light(&mut self) {
-        self.theme_kind = ThemeKind::GraphiteLight;
+        self.theme_choice = Some(voxstrata_doc::Theme::Light);
         if let Some(s) = &mut self.studio {
-            s.theme_kind = ThemeKind::GraphiteLight;
-            s.theme_due = true;
+            s.doc.shared.theme = Some(voxstrata_doc::Theme::Light);
         }
     }
 
@@ -1076,14 +1095,6 @@ impl StudioApp {
     /// The time shown (index).
     pub fn time(&self) -> usize {
         self.st().time
-    }
-
-    /// Show time `index` (clamped to the last).
-    pub fn with_time(mut self, index: usize) -> StudioApp {
-        if let Some(s) = &mut self.studio {
-            s.time = index.min(s.times.len().saturating_sub(1));
-        }
-        self
     }
 
     /// How the 3D views draw the volume.
@@ -1385,7 +1396,8 @@ impl Studio {
             palette: CommandPalette::default(),
             toasts: Toasts::default(),
             theme_kind,
-            theme_due: theme_kind != ThemeKind::GraphiteDark,
+            rest: 0,
+            autoplay_due: false,
             failure_told: false,
             uploads_total: 0,
             stats: VecDeque::new(),
@@ -1399,6 +1411,7 @@ impl Studio {
             refresh: Default::default(),
             back_label,
             back_asked: false,
+            copy_asked: false,
             geometry: None,
             rasters: std::collections::HashMap::new(),
             geometry_added: mpsc::channel(),
@@ -1409,12 +1422,19 @@ impl Studio {
             tiles_failure_told: false,
             geometry_address: String::new(),
             geometry_field_open: false,
+            slide_address: String::new(),
+            slide_field_open: false,
             geometry_visible: true,
             areas_choice: None,
             geometry_drawn: Vec::new(),
             kept_layers: None,
             kept_cameras: Vec::new(),
         };
+        s.doc.source = s
+            .dataset
+            .address
+            .clone()
+            .map(|url| voxstrata_doc::Source::Store { url });
         s.show_source();
         // a store still being written opens at its last time written: the run as it goes
         if let Some(store) = &s.dataset.store
@@ -1731,16 +1751,7 @@ impl Studio {
                 settings: PanelSettings::default(),
             });
         }
-        // a 3D geometry of no raster shows its trees and points in 3D, whole: no data is cut
-        if let Some(g) = &self.dataset.geometry
-            && g.shown.three_d
-            && g.rasters.is_empty()
-        {
-            for panel in &mut self.doc.panels {
-                panel.settings.view = PanelView::ThreeD;
-            }
-            self.doc.shared.clip = false;
-        }
+        self.alone_in_3d();
         // a panel of no variable yet shows the dataset's field
         for panel in &mut self.doc.panels {
             if panel.variable.is_empty() {
@@ -1799,6 +1810,26 @@ impl Studio {
         );
         self.views.clear();
         self.fit_views();
+    }
+
+    /// Whether the store is a 3D geometry of no raster, shown in 3D and whole by default.
+    pub(super) fn alone_3d(&self) -> bool {
+        self.dataset
+            .geometry
+            .as_ref()
+            .is_some_and(|g| g.shown.three_d && g.rasters.is_empty())
+    }
+
+    /// A 3D geometry of no raster shows its trees and points in 3D, whole: no data is cut. (A
+    /// link gives these only where they differ from the defaults: a geometry's link in 2D,
+    /// clipped, holds neither.)
+    fn alone_in_3d(&mut self) {
+        if self.alone_3d() {
+            for panel in &mut self.doc.panels {
+                panel.settings.view = PanelView::ThreeD;
+            }
+            self.doc.shared.clip = false;
+        }
     }
 
     /// Draw the geometry `made`, in place of the one drawn: its pieces on the stage, its rasters
@@ -1863,7 +1894,7 @@ impl Studio {
     /// and made off the window's thread; refused where it is in another slide's frame, or where
     /// the window shows a geometry alone (no store to lie over).
     fn add_geometry(&mut self, address: &str, token: Option<String>) {
-        let address = address.trim().to_owned();
+        let address = link::address_of(address.trim());
         if address.is_empty() {
             return;
         }
@@ -1886,7 +1917,8 @@ impl Studio {
         let wake = self.ctx.clone();
         self.geometry_adding += 1;
         let work = async move {
-            let _ = sender.send(open_geometry(address, token, taken, slide).await);
+            let made = open_geometry(address.clone(), token, taken, slide).await;
+            let _ = sender.send((address, made));
             wake.request_repaint();
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -1898,7 +1930,7 @@ impl Studio {
     /// Open the slide at `address` (a directory, or a URL read with `token`, else with the
     /// store's) off the window's thread, to lie under the store once accepted in its frame.
     fn add_slide(&mut self, address: &str, token: Option<String>) {
-        let address = address.trim().to_owned();
+        let address = link::address_of(address.trim());
         if address.is_empty() {
             return;
         }
@@ -1907,7 +1939,8 @@ impl Studio {
         let wake = self.ctx.clone();
         self.slide_adding += 1;
         let work = async move {
-            let _ = sender.send(crate::slide::open(address, token).await);
+            let opened = crate::slide::open(address.clone(), token).await;
+            let _ = sender.send((address, opened));
             wake.request_repaint();
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -1927,7 +1960,12 @@ impl Studio {
 
     /// Show the slide `opened` under the store where it is of the store's frame (the data then
     /// drawn see-through over it, at first); else say why not.
-    fn show_opened_slide(&mut self, ctx: &egui::Context, opened: crate::slide::Opened) {
+    fn show_opened_slide(
+        &mut self,
+        ctx: &egui::Context,
+        address: String,
+        opened: crate::slide::Opened,
+    ) {
         let frame = self.slide_frame();
         let note = match crate::slide::accept(frame.as_ref(), &opened.slide) {
             Ok(note) => note,
@@ -1951,6 +1989,7 @@ impl Studio {
             };
         self.tiles_failure_told = false;
         self.slide = Some(crate::slide::Shown::new(opened, note, generation));
+        self.doc.slide = Some(address);
     }
 
     /// Let go of the slide where the worker does not show it, saying why.
@@ -1966,6 +2005,7 @@ impl Studio {
             }
             if let Some(slide) = self.slide.take() {
                 self.stage.remove_slide(id);
+                self.doc.slide = None;
                 let why = crate::slide::refused(&slide.slide.name, &slide.spec.url, &why);
                 self.toasts.add(ctx, ToastKind::Error, why, 8.0);
             }
@@ -2510,19 +2550,22 @@ impl Studio {
                 }
             }
         }
-        while let Ok(added) = self.geometry_added.1.try_recv() {
+        while let Ok((address, added)) = self.geometry_added.1.try_recv() {
             self.geometry_adding = self.geometry_adding.saturating_sub(1);
             match added {
-                Ok(made) => self.show_geometry(Arc::new(made)),
+                Ok(made) => {
+                    self.show_geometry(Arc::new(made));
+                    self.doc.geometry = Some(address);
+                }
                 Err(why) => self.toasts.add(ctx, ToastKind::Error, why, 8.0),
             }
         }
         // a slide opened while a geometry is being added waits for its frame
         if self.geometry_adding == 0 {
-            while let Ok(added) = self.slide_added.1.try_recv() {
+            while let Ok((address, added)) = self.slide_added.1.try_recv() {
                 self.slide_adding = self.slide_adding.saturating_sub(1);
                 match added {
-                    Ok(opened) => self.show_opened_slide(ctx, opened),
+                    Ok(opened) => self.show_opened_slide(ctx, address, opened),
                     Err(why) => self.toasts.add(ctx, ToastKind::Error, why, 8.0),
                 }
             }
@@ -2710,6 +2753,9 @@ impl Studio {
         let now = ctx.input(|i| i.time);
         self.playback.count = self.times.len() as u32;
         self.playback.time = self.time as u32;
+        // the document holds looping and the speed: a link's, the session's, the timeline's
+        self.playback.looping = self.doc.shared.loop_;
+        self.playback.speed = self.doc.shared.speed;
         let shown: Vec<(VolumeId, BrickKey)> = self
             .shown_volumes()
             .into_iter()
@@ -2738,6 +2784,7 @@ impl Studio {
     fn commands(&self) -> Vec<Command> {
         let mut out = vec![
             Command::new("view.reset", "View", "Reset cameras").shortcut("Home"),
+            Command::new("link.copy", "View", "Copy link of this view"),
             Command::new("play.toggle", "Time", "Play or pause").shortcut("Space"),
             Command::new("time.first", "Time", "First time"),
             Command::new("time.last", "Time", "Last time"),
@@ -2818,6 +2865,7 @@ impl Studio {
                 self.doc.shared.view2d = None;
             }
             "play.toggle" => self.toggle_play(now),
+            "link.copy" => self.copy_asked = true,
             "time.first" => self.show_time(0, now),
             "time.last" => self.show_time(self.times.len().saturating_sub(1), now),
             "data.retry" => self.retry_failed(),
@@ -2860,6 +2908,7 @@ impl Studio {
                         .find(|k| format!("{k:?}") == name)
                     {
                         self.theme_kind = kind;
+                        self.doc.shared.theme = Some(link::theme_of(kind));
                         set_theme(ctx, kind);
                     }
                 } else if let Some(name) = id.strip_prefix("field.") {
@@ -2993,6 +3042,10 @@ impl Studio {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let gear = icon_button(ui, icons::GEAR_SIX, "Settings", None);
+                let copy = icon_button(ui, icons::LINK, "Copy link", None);
+                if copy.clicked() {
+                    self.copy_asked = true;
+                }
                 egui::Popup::menu(&gear).show(|ui| {
                     ui.set_min_width(260.0);
                     section(ui, "Theme");
@@ -3003,6 +3056,7 @@ impl Studio {
                     let labels: Vec<&str> = ThemeKind::ALL.iter().map(|k| k.label()).collect();
                     if segmented(ui, &mut index, &labels, None).changed() {
                         self.theme_kind = ThemeKind::ALL[index];
+                        self.doc.shared.theme = Some(link::theme_of(self.theme_kind));
                         set_theme(ui.ctx(), self.theme_kind);
                     }
                 });
@@ -3122,7 +3176,7 @@ impl Studio {
             current: &mut self.time,
             playing: &mut self.playback.playing,
             held: &mut self.playback.hold,
-            speed: &mut self.playback.speed,
+            speed: &mut self.doc.shared.speed,
             resident: &resident,
             coarse: &coarse,
             unit: &unit,
@@ -3141,7 +3195,10 @@ impl Studio {
                 self.playback.playing = !self.playback.playing;
                 self.toggle_play(now);
             }
-            TimelineAction::Seek | TimelineAction::Speed => self.show_time(self.time, now),
+            TimelineAction::Seek | TimelineAction::Speed => {
+                self.playback.speed = self.doc.shared.speed;
+                self.show_time(self.time, now);
+            }
             TimelineAction::None => {}
         }
     }
@@ -3195,6 +3252,7 @@ impl Studio {
                     self.field_rows(ui, &of_added);
                 }
                 self.add_geometry_ui(ui);
+                self.add_slide_ui(ui);
                 ui.add_space(8.0);
                 section(ui, "Layers");
                 let has_values = self
@@ -3329,7 +3387,6 @@ impl Studio {
     /// The sources' Add: a geometry store over the store shown, by its directory or URL (a row
     /// which opens the field to type it in).
     fn add_geometry_ui(&mut self, ui: &mut Ui) {
-        let t = theme_in(ui);
         // a geometry alone has no store to lie over
         if self.dataset.geometry.is_some() {
             ui.add_enabled_ui(false, |ui| {
@@ -3358,44 +3415,63 @@ impl Studio {
             }
             return;
         }
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            let button_width = 48.0;
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.geometry_address)
-                    .hint_text(if cfg!(target_arch = "wasm32") {
-                        "http://…/geometry.zarr"
-                    } else {
-                        "geometry.zarr or http://…"
-                    })
-                    .font(egui::TextStyle::Small)
-                    .desired_width(
-                        ui.available_width() - button_width - ui.spacing().item_spacing.x,
-                    ),
-            );
-            edit.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Add a geometry store")
-            });
-            // Enter adds as the button does: not while one is being added
-            let enter = edit.lost_focus()
-                && ui.input(|i| i.key_pressed(Key::Enter))
-                && self.geometry_adding == 0;
-            let escape = edit.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
-            let add = ui.add_enabled(
-                self.geometry_adding == 0,
-                egui::Button::new(RichText::new("Add").size(t.text.small))
-                    .min_size(vec2(button_width, 0.0)),
-            );
-            if (add.clicked() || enter) && !self.geometry_address.trim().is_empty() {
-                let address = std::mem::take(&mut self.geometry_address);
+        let added = address_field(
+            ui,
+            &mut self.geometry_address,
+            if cfg!(target_arch = "wasm32") {
+                "http://…/geometry.zarr"
+            } else {
+                "geometry.zarr or http://…"
+            },
+            "Add a geometry store",
+            self.geometry_adding == 0,
+        );
+        match added {
+            Some(Some(address)) => {
                 self.add_geometry(&address, None);
                 self.geometry_field_open = false;
-            } else if escape {
-                self.geometry_address.clear();
-                self.geometry_field_open = false;
             }
-        });
-        ui.add_space(2.0);
+            Some(None) => self.geometry_field_open = false,
+            None => {}
+        }
+    }
+
+    /// The sources' Add of a slide: an OME-Zarr slide under the store shown, in its slide frame,
+    /// by its directory or URL (a row which opens the field to type it in). A slide not of the
+    /// store's frame is refused once opened, saying why.
+    fn add_slide_ui(&mut self, ui: &mut Ui) {
+        if !self.slide_field_open {
+            let row = ListRow::new("Add a slide")
+                .icon(icons::PLUS)
+                .state(RowState::Off)
+                .show(ui)
+                .on_hover_text(
+                    "Draw an OME-Zarr slide under this store, in its slide frame, aligned to it",
+                );
+            if row.clicked() {
+                self.slide_field_open = true;
+            }
+            return;
+        }
+        let added = address_field(
+            ui,
+            &mut self.slide_address,
+            if cfg!(target_arch = "wasm32") {
+                "http://…/slide.ome.zarr"
+            } else {
+                "slide.ome.zarr or http://…"
+            },
+            "Add a slide",
+            self.slide_adding == 0,
+        );
+        match added {
+            Some(Some(address)) => {
+                self.add_slide(&address, None);
+                self.slide_field_open = false;
+            }
+            Some(None) => self.slide_field_open = false,
+            None => {}
+        }
     }
 
     fn inspector(&mut self, ui: &mut Ui) {
@@ -3937,7 +4013,9 @@ impl Studio {
                     other.follow(this);
                 }
             }
-            self.doc.shared.camera = Some(self.views[index].state());
+            // a link holds the camera where the user (or a link) put it, not a fitted one
+            let view = &self.views[index];
+            self.doc.shared.camera = view.touched().then(|| view.state());
         } else if let Some(fitted) = self.presenter.view2d(&self.doc, &port) {
             panel2d::interact(ui, &response, &mut self.doc.shared, fitted);
             let framing = self.presenter.view2d(&self.doc, &port).unwrap_or(fitted);
@@ -4555,6 +4633,52 @@ impl Studio {
     }
 }
 
+/// The field to type the address of a store to add in, `label` its name, and its Add button
+/// (`enabled`: not while one is being added): the address added (on Add or Enter), none where
+/// Escape closed it, nothing yet otherwise.
+fn address_field(
+    ui: &mut Ui,
+    address: &mut String,
+    hint: &str,
+    label: &str,
+    enabled: bool,
+) -> Option<Option<String>> {
+    let t = theme_in(ui);
+    ui.add_space(2.0);
+    let done = ui
+        .horizontal(|ui| {
+            let button_width = 48.0;
+            let edit = ui.add(
+                egui::TextEdit::singleline(address)
+                    .hint_text(hint)
+                    .font(egui::TextStyle::Small)
+                    .desired_width(
+                        ui.available_width() - button_width - ui.spacing().item_spacing.x,
+                    ),
+            );
+            edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+            // Enter adds as the button does: not while one is being added
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && enabled;
+            let escape = edit.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            let add = ui.add_enabled(
+                enabled,
+                egui::Button::new(RichText::new("Add").size(t.text.small))
+                    .min_size(vec2(button_width, 0.0)),
+            );
+            if (add.clicked() || enter) && !address.trim().is_empty() {
+                Some(Some(std::mem::take(address)))
+            } else if escape {
+                address.clear();
+                Some(None)
+            } else {
+                None
+            }
+        })
+        .inner;
+    ui.add_space(2.0);
+    done
+}
+
 fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str) {
     let t = theme_in(ui);
     let p = t.palette;
@@ -4689,6 +4813,7 @@ impl eframe::App for StudioApp {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.follow_theme(&ctx);
         self.follow_server(&ctx);
         if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
             self.server_ui(ui);
@@ -4699,6 +4824,10 @@ impl eframe::App for StudioApp {
             view.dialogs(&ctx);
         }
         self.keep_turning(&ctx);
+        if std::mem::take(&mut self.copy_asked) {
+            self.copy_link(&ctx);
+        }
+        self.follow_address(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(pulse) = &self.pulse {
@@ -4720,10 +4849,6 @@ impl StudioApp {
         let t = theme(&ctx);
         let p = t.palette;
         s.view_bg = p.view;
-        if s.theme_due {
-            s.theme_due = false;
-            set_theme(&ctx, s.theme_kind);
-        }
         s.tubes_drawn = 0;
         s.flow_drawn = [0; 2];
         if let Some(kept) = &mut s.drawn_flow {
@@ -4732,6 +4857,7 @@ impl StudioApp {
         s.receive(&ctx);
         s.follow_store(&ctx);
         s.modes_allowed();
+        s.follow_link(&ctx);
         s.play(&ctx);
         s.shortcuts(&ctx);
         s.update_points(&ctx);
@@ -4906,9 +5032,11 @@ impl StudioApp {
             ctx.request_repaint();
         }
         s.busy = busy;
-        self.theme_kind = s.theme_kind;
         if std::mem::take(&mut s.back_asked) {
             self.showing_server = true;
+        }
+        if std::mem::take(&mut s.copy_asked) {
+            self.copy_asked = true;
         }
     }
 
@@ -4967,7 +5095,7 @@ impl StudioApp {
                 Ok(Ok(dataset)) => {
                     let path = path.clone();
                     self.opening = None;
-                    self.open_dataset(dataset, path);
+                    self.open_dataset(dataset, path, None);
                 }
                 Ok(Err(e)) => {
                     self.opening = None;
@@ -5065,17 +5193,29 @@ impl StudioApp {
         }
     }
 
-    /// Show the store `dataset` opened (`path` on the server).
-    fn open_dataset(&mut self, dataset: Dataset, path: Option<String>) {
+    /// Show the store `dataset` opened (`path` on the server), as its link `link` holds it
+    /// (none: its first variable). The session's choices go to it; the camera only where its
+    /// link gives one.
+    fn open_dataset(&mut self, dataset: Dataset, path: Option<String>, link: Option<Document>) {
         let theme_kind = self
             .studio
             .as_ref()
             .map_or(self.theme_kind, |s| s.theme_kind);
+        if let Some(old) = &self.studio {
+            self.session.keep(&old.doc, old.dataset.mesh().is_some());
+            self.theme_choice = old.doc.shared.theme;
+        }
         // the last store's GPU memory goes before the next takes its own
         self.studio = None;
         let label = self.server.as_ref().map(|v| v.label().to_owned());
         let mut studio = Studio::new(&self.base, dataset, theme_kind, label);
         studio.refresh.set_every(self.refresh_every);
+        let mut doc = link.unwrap_or_else(|| Document::new(None));
+        doc.shared.theme = self.theme_choice;
+        let token = self.link_token.clone();
+        studio.take_link(doc, token, !self.reduced_motion);
+        let mesh = studio.dataset.mesh().is_some();
+        self.session.give(&mut studio.doc, mesh);
         self.tree_totals = studio.has_totals();
         self.tree = layout(self.tree_totals);
         self.studio = Some(studio);
@@ -5101,7 +5241,7 @@ async fn open_geometry(
     token: Option<String>,
     taken: Vec<String>,
     slide: Option<contracts::Slide>,
-) -> GeometryAdded {
+) -> Result<crate::geometry::Made, String> {
     let failed = |why: &str| {
         format!(
             "The geometry {address} could not be added: {}.",

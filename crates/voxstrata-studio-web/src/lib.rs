@@ -1,13 +1,13 @@
 //! The web entry of Voxstrata Studio: wasm on WebGPU, reading result stores from
 //! `voxstrata serve` (or any server that answers `Range` requests).
 //!
-//! The page's URL says what to open: `?store=<url of the store>&field=<name>&time=<index>`, the
-//! token of `voxstrata serve` in the fragment (`#token=<token>`, never sent to a server). A
-//! `store` that is the address of the server itself (`?store=http://host:port/`) lists its stores
-//! and runs. `geometry=<url of a geometry store>` draws that geometry (`voxstrata import`'s) over
-//! the store, in its um frame, or alone without a store; `slide=<url of an OME-Zarr slide>` the
-//! slide under it, in its slide frame. Without a store or a geometry it shows the synthetic
-//! field.
+//! The page's URL is the view (`docs/url.md`): `?store=<url of the store>&p1.var=<name>&time=<s>`
+//! and the rest of Studio's link, the token of `voxstrata serve` in the fragment
+//! (`#token=<token>`, never sent to a server, kept for the tab in `history.state`). A `store` that
+//! is the address of the server itself (`?store=http://host:port/`, or `?server=`) lists its
+//! stores and runs; a `geometry` without a store shows that geometry alone; without either it
+//! shows the synthetic field (`synthetic=<edge>`). The page rewrites its address as the view
+//! changes (`history.replaceState`, the token kept), so that a reload shows the same view.
 //!
 //! The panels are drawn in a render worker ([`worker`]) into canvases under egui's, and the
 //! bricks are decoded in a pool of decode workers ([`pool`]); where the browser cannot draw in a
@@ -41,7 +41,7 @@ mod web {
 
     use voxstrata_render::Gpu;
     use voxstrata_studio::stage::Link;
-    use voxstrata_studio::{Dataset, StudioApp};
+    use voxstrata_studio::{Dataset, Opens, PageLink, StudioApp};
     use wasm_bindgen::prelude::*;
 
     use crate::bridge::{Ticks, WorkerLink, has_offscreen_canvas};
@@ -177,29 +177,55 @@ mod web {
         Server(voxstrata_studio::Url),
     }
 
-    async fn opening(
-        params: &web_sys::UrlSearchParams,
-        token: Option<String>,
-    ) -> Result<Opening, String> {
-        // a geometry store alone (`?geometry=` without a store)
-        let store = params.get("store").or_else(|| params.get("geometry"));
-        match store {
-            Some(url) if !voxstrata_studio::server_view::is_store_url(&url) => {
-                voxstrata_studio::Url::parse(&url)
-                    .map(Opening::Server)
-                    .map_err(|e| format!("{url}: {e}"))
-            }
-            Some(url) => Dataset::open_url(&url, token, params.get("field"))
+    async fn opening(link: &PageLink, token: Option<String>) -> Result<Opening, String> {
+        match link.opens() {
+            Opens::Server(url) => voxstrata_studio::Url::parse(&url)
+                .map(Opening::Server)
+                .map_err(|e| format!("{url}: {e}")),
+            Opens::Store(url) => Dataset::open_url(&url, token, None)
                 .await
                 .map(Opening::Dataset),
-            None => {
-                let edge = params
-                    .get("synthetic")
+            Opens::Synthetic => {
+                let edge = link
+                    .option("synthetic")
                     .and_then(|e| e.parse().ok())
                     .unwrap_or(256);
                 Ok(Opening::Dataset(Dataset::synthetic(edge, 3, 16)))
             }
         }
+    }
+
+    /// Rewrite the page's address to the query `query` (the view's, then the page's options),
+    /// in place of this entry of the tab's history: its state (the tab's token) kept.
+    fn write_address(query: &str) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let (Ok(history), Ok(path)) = (window.history(), window.location().pathname()) else {
+            return;
+        };
+        let state = history
+            .state()
+            .ok()
+            .filter(|s| s.is_object())
+            .unwrap_or_else(|| js_sys::Object::new().into());
+        let url = if query.is_empty() {
+            path
+        } else {
+            format!("{path}?{query}")
+        };
+        if let Err(why) = history.replace_state_with_url(&state, "", Some(&url)) {
+            web_sys::console::warn_1(&why);
+        }
+    }
+
+    /// Whether the reader asked the system for reduced motion.
+    fn reduced_motion(window: &web_sys::Window) -> bool {
+        window
+            .match_media("(prefers-reduced-motion: reduce)")
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.matches())
     }
 
     /// Measure the reader in this browser: every brick of `level` at time index `time` of field
@@ -252,18 +278,12 @@ mod web {
         let window = web_sys::window().ok_or("no window")?;
         crate::leaving::on_the_page(&window)?;
         let location = window.location();
-        let params = web_sys::UrlSearchParams::new_with_str(&location.search()?)?;
         let token = page_token(&window)?;
-        let time: usize = params.get("time").and_then(|t| t.parse().ok()).unwrap_or(0);
-        let geometry = params.get("geometry");
-        let slide = params.get("slide");
-        let params_store = params.get("store").map(|_| ());
-        let token_geometry = token.clone();
-        let token_slide = token.clone();
+        let page = PageLink::read(&location.search()?);
         // a mesh store is read in the mesh worker, its pieces made there
         let base = base_url(&window);
         crate::mesh::start(&module, &format!("{base}/mesh-worker.js"));
-        let opened = match opening(&params, token.clone()).await {
+        let opened = match opening(&page, token.clone()).await {
             Ok(d) => d,
             Err(e) => {
                 show_error(&format!("The store could not be opened: {e}"));
@@ -277,7 +297,10 @@ mod web {
             .dyn_into::<web_sys::HtmlCanvasElement>()?;
         // the panels drawn in a render worker, or here where it cannot draw
         let size = pool::pool_size(threads(&window));
-        let on_main = params.get("render").as_deref() == Some("main");
+        let on_main = page.option("render") == Some("main");
+        let reduced = reduced_motion(&window);
+        // a link of the view opens this page
+        let link_base = format!("{}{}", location.origin()?, location.pathname()?);
         let link = if on_main || !has_offscreen_canvas() {
             None
         } else {
@@ -311,6 +334,7 @@ mod web {
                 canvas,
                 options,
                 Box::new(move |cc| {
+                    let view_token = token.clone();
                     let app = match link {
                         Some(link) => {
                             link.attach(&cc.egui_ctx, cc.embedded_views().container().ok());
@@ -331,13 +355,16 @@ mod web {
                         }
                         .with_render_note(crate::ON_THE_MAIN_THREAD),
                     };
-                    // a geometry over the store (`?store=…&geometry=…`), read with its token
-                    let over = params_store.and(geometry.as_deref());
-                    // a slide under it (`&slide=…`), read with its token
+                    // the view of the link, its geometry and slide read with the tab's token; the
+                    // address rewritten as the view changes, the page's options kept
+                    let PageLink { view, notes, .. } = page.clone();
                     Ok(Box::new(
-                        app.with_time(time)
-                            .with_geometry(over, token_geometry)
-                            .with_slide(slide.as_deref(), token_slide),
+                        app.with_reduced_motion(reduced)
+                            .with_view(view, notes, view_token)
+                            .with_link_base(&link_base)
+                            .with_address_writer(Box::new(move |query| {
+                                write_address(&page.page_query(query))
+                            })),
                     ))
                 }),
             )

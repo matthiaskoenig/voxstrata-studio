@@ -20,6 +20,17 @@ impl Dataset {
         token: Option<String>,
         field: Option<String>,
     ) -> Result<Dataset, String> {
+        Dataset::open_http(url, token, field)
+            .await
+            .map(|d| d.at(url))
+    }
+
+    /// [`Dataset::open_url`], its address not named.
+    async fn open_http(
+        url: &str,
+        token: Option<String>,
+        field: Option<String>,
+    ) -> Result<Dataset, String> {
         let http: Arc<dyn voxstrata_io::zarr3::Store> =
             Arc::new(HttpStore::new(url, token.clone()));
         let root = voxstrata_io::zarr3::metadata(http.as_ref(), "")

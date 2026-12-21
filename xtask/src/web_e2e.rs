@@ -477,8 +477,13 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         failed,
     );
     check(
-        "a_token_store_opens_again_after_back_and_forward",
+        "a_token_store_opens_again_after_a_reload_and_back_and_forward",
         a_token_store_back_and_forth(base),
+        failed,
+    );
+    check(
+        "a_store_opened_from_the_form_is_in_the_url_and_a_reload_shows_it",
+        store_from_the_form(base),
         failed,
     );
     check("a_mesh_is_made_in_its_worker", mesh(base, out), failed);
@@ -640,7 +645,7 @@ const GEOMETRY: &str = concat!(
 );
 
 /// a_geometry_store_opens_and_draws: the cube's geometry opened alone over HTTP
-/// (`?geometry=`), its trees drawn as tubes and its terminals as points in the render worker,
+/// (`?store=`), its trees drawn as tubes and its terminals as points in the render worker,
 /// orbited at 1440p (its frames measured); the slide's geometry alone, its first raster drawn
 /// as an image plane under its areas' outlines and its chains; nothing fails, the console has
 /// no error.
@@ -653,7 +658,7 @@ fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
         std::os::unix::fs::symlink(&at, &link).map_err(|e| format!("{}: {e}", link.display()))?;
     }
     let drawn = |s: &Value, kind: &str| s["geometry_drawn"][0][kind].as_u64().unwrap_or(0);
-    open(&format!("{base}?geometry={base}geometry-cube-quad.zarr"))?;
+    open(&format!("{base}?store={base}geometry-cube-quad.zarr"))?;
     let s = wait_for(
         "the cube's geometry is drawn",
         Duration::from_secs(120),
@@ -671,7 +676,7 @@ fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
     let (px, ms) = orbited_frames()?;
     m.geometry_px = px;
     m.geometry_ms = ms;
-    open(&format!("{base}?geometry={base}geometry-slide-field.zarr"))?;
+    open(&format!("{base}?store={base}geometry-slide-field.zarr"))?;
     let s = wait_for(
         "the slide's geometry is drawn",
         Duration::from_secs(120),
@@ -728,8 +733,8 @@ fn write_slide(fixture: &str, dir: &Path) -> Result<(), String> {
 }
 
 /// a_slide_draws_under_a_store: a slide of the size of the slide fields' (marked where the
-/// field of the slide's geometry lies) opened under that geometry over HTTP (`?slide=` beside
-/// `?geometry=`), named as the slide of the geometry's frame: its tiles read (in the decode
+/// field of the slide's geometry lies) opened under that geometry over HTTP (`slide=` beside
+/// the geometry's `?store=`), named as the slide of the geometry's frame: its tiles read (in the decode
 /// pool) and drawn in the render worker, none failing; once as Zarr v2 from a plain host, once
 /// as Zarr v3 in shards from a host which gzips what it sends whole (each shard's index read
 /// by a suffix range); nothing fails, the console has no error, WebGPU refuses nothing.
@@ -743,7 +748,7 @@ fn slide(base: &str, out: &Path) -> Result<(), String> {
         (format!("{base}gzip/v3/{name}"), "e2e-slide-gzip.png"),
     ] {
         open(&format!(
-            "{base}?geometry={base}geometry-slide-field.zarr&slide={slide}"
+            "{base}?store={base}geometry-slide-field.zarr&slide={slide}"
         ))?;
         let s = wait_for(
             "the slide is drawn under the geometry",
@@ -881,41 +886,138 @@ fn back_on(search: &str, ok: impl Fn(&Value) -> bool) -> Result<Value, String> {
 /// (else the cached pages' wasm memories leave the tab's next pages none, after about four);
 /// back to it, it is loaded again and draws.
 fn back_and_forth(base: &str) -> Result<(), String> {
-    open(&format!("{base}?left=1"))?;
+    open(&format!("{base}?theme=light"))?;
     wait_for("the page draws", Duration::from_secs(60), settled)?;
     mark_the_page()?;
-    open(&format!("{base}?left=2"))?;
+    open(&format!("{base}?theme=dark"))?;
     wait_for("the next page draws", Duration::from_secs(60), settled)?;
     axi(&["back"])?;
-    back_on("?left=1", settled)?;
+    back_on("?theme=light", settled)?;
+    Ok(())
+}
+
+/// The page's address once the window wrote `ok` of it (`location.search`, with its `?`).
+fn address_once(what: &str, ok: impl Fn(&str) -> bool) -> Result<String, String> {
+    let start = Instant::now();
+    loop {
+        let search = eval("() => location.search")?;
+        let search = search.as_str().unwrap_or_default();
+        if ok(search) {
+            return Ok(search.to_owned());
+        }
+        if start.elapsed() > Duration::from_secs(60) {
+            return Err(format!("{what}: the address is {search}"));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Load the page again, as the browser's Reload does; once it draws again (`ok` of its stats)
+/// its stats.
+fn reload(ok: impl Fn(&Value) -> bool) -> Result<Value, String> {
+    eval("() => { setTimeout(() => location.reload(), 0); return 1 }")?;
+    // (the page loaded before is gone once its navigation is a reload)
+    let start = Instant::now();
+    loop {
+        let back = eval(
+            "() => { try { return { type: performance.getEntriesByType('navigation')[0].type, stats: JSON.parse(window.studio.stats()) } } catch (e) { return null } }",
+        )?;
+        if back["type"] == "reload" && ok(&back["stats"]) {
+            return Ok(back["stats"].clone());
+        }
+        if start.elapsed() > Duration::from_secs(120) {
+            return Err(format!("the page did not draw again: {back}"));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// a_store_opened_from_the_form_is_in_the_url_and_a_reload_shows_it: an address where no
+/// server answers (`?server=` of the page's host) shows the form to open another; the cube's
+/// geometry typed in it opens, the page's address becomes its link (`?store=`), and a reload
+/// shows the same store.
+fn store_from_the_form(base: &str) -> Result<(), String> {
+    let store = format!("{base}geometry-cube-quad.zarr");
+    let drawn = |s: &Value| {
+        s["geometry"].is_string()
+            && settled(s)
+            && s["geometry_drawn"][0]["points"].as_u64().unwrap_or(0) > 0
+    };
+    open(&format!("{base}?server={base}"))?;
+    let s = wait_for("the form shows", Duration::from_secs(60), |s| {
+        s["address_field"].is_array() && settled(s)
+    })?;
+    let (x, y) = centre(rect(&s["address_field"]).ok_or("no field")?);
+    point(x, y, true)?;
+    std::thread::sleep(Duration::from_millis(DOUBLE_CLICK_MS + 200));
+    axi(&["type", &store])?;
+    axi(&["press", "Enter"])?;
+    wait_for("the store typed opens", Duration::from_secs(120), drawn)?;
+    let link = format!("?store={store}");
+    let search = address_once("the store's link", |q| q == link)?;
+    let s = reload(drawn)?;
+    let again = eval("() => location.search")?;
+    if again != search.as_str() || !s["store"].is_string() {
+        return Err(format!(
+            "the reload should show the store again at {search}: {again}, {s}"
+        ));
+    }
     Ok(())
 }
 
 /// A store read with a token (`#token=`, here a geometry under the host's `/locked/`) opens
-/// again when the page is loaded again on the way Back, and Forward and Back again: the token
-/// stays with the page's entry of the tab's history, not in the address bar.
+/// again when the page is reloaded after the view changed (its address rewritten), and when it
+/// is loaded again on the way Back, and Forward and Back again: the token stays with the page's
+/// entry of the tab's history, never in the address bar.
 fn a_token_store_back_and_forth(base: &str) -> Result<(), String> {
     let drawn = |s: &Value| {
         s["geometry"].is_string()
             && settled(s)
             && s["geometry_drawn"][0]["points"].as_u64().unwrap_or(0) > 0
     };
-    let search = format!("?geometry={base}locked/geometry-cube-quad.zarr");
+    let link = format!("?store={base}locked/geometry-cube-quad.zarr");
     open(&format!(
-        "{base}{search}#token={}",
+        "{base}{link}#token={}",
         voxstrata_devhost::LOCKED_TOKEN
     ))?;
-    wait_for(
+    let s = wait_for(
         "the locked geometry is drawn",
         Duration::from_secs(120),
         drawn,
     )?;
-    let url = eval("() => location.href")?;
-    if url.as_str().is_some_and(|u| u.contains("token")) {
-        return Err(format!("the token should leave the address bar: {url}"));
+    let no_token = || -> Result<(), String> {
+        let url = eval("() => location.href")?;
+        if url.as_str().is_some_and(|u| u.contains("token")) {
+            return Err(format!("the token should leave the address bar: {url}"));
+        }
+        Ok(())
+    };
+    no_token()?;
+    // the view changed (a drag turns the camera): the address is rewritten with it
+    let panel = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+    let (x, y) = centre(panel);
+    let yaw = |s: &Value| s["cameras"][0]["yaw"].as_f64();
+    let turned = after_gesture(&drag_js(x, y, 0.25 * (panel[2] - panel[0])))?;
+    let search = address_once("the turned view's link", |q| {
+        q.starts_with(&link) && q.contains("&cam=")
+    })?;
+    no_token()?;
+    // reloaded: read with the tab's token, as the link holds it
+    let again = reload(drawn)?;
+    no_token()?;
+    if eval("() => location.search")? != search.as_str() {
+        return Err(format!("the reload should keep the address {search}"));
+    }
+    match (yaw(&turned), yaw(&again)) {
+        (Some(a), Some(b)) if (a - b).abs() < 0.2 => {}
+        (a, b) => {
+            return Err(format!(
+                "the reload should show the camera turned: yaw {a:?}, then {b:?}"
+            ));
+        }
     }
     mark_the_page()?;
-    open(&format!("{base}?away=1"))?;
+    open(&format!("{base}?theme=light"))?;
     wait_for("the other page draws", Duration::from_secs(60), settled)?;
     axi(&["back"])?;
     back_on(&search, drawn)?;
@@ -924,7 +1026,7 @@ fn a_token_store_back_and_forth(base: &str) -> Result<(), String> {
     // (the driver has Back only)
     eval("() => { setTimeout(() => history.forward(), 0); return 1 }")?;
     let start = Instant::now();
-    while eval("() => location.search")? != "?away=1" {
+    while eval("() => location.search")? != "?theme=light" {
         if start.elapsed() > Duration::from_secs(60) {
             return Err("Forward did not go to the other page".into());
         }

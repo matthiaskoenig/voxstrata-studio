@@ -1,11 +1,10 @@
-//! `voxstrata-studio [<store> [<field>]]`: open a result store, or the synthetic field with
-//! `--synthetic <edge>` (the default without a store); `--screenshot <png>` saves the window once
+//! `voxstrata-studio [<store> [<field>] | <link>]`: open a store, a link's view (`docs/url.md`:
+//! a link Copy link gave, or its query `?store=...&p1.var=...`), or the synthetic field with
+//! `--synthetic <edge>` (the default without either); `--screenshot <png>` saves the window once
 //! every brick arrived and closes it, or fails when the window did not open, or did not settle,
 //! within `--wait`. A store may be an address (`http://host:port/...`): of a store
 //! `voxstrata serve` serves, or of the server itself, whose stores and runs the window lists;
-//! its token comes from the address (`#token=...`) or `VOXSTRATA_TOKEN`. `--geometry <store>`
-//! draws a geometry store (`voxstrata import`'s) over the store, in its um frame; `--slide
-//! <store>` an OME-Zarr slide under it, in its slide frame.
+//! its token comes from the address (`#token=...`) or `VOXSTRATA_TOKEN`.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
@@ -16,9 +15,6 @@ fn main() -> eframe::Result {
     let mut bench: Option<f64> = None;
     let mut wait = voxstrata_studio::SETTLE_WITHIN;
     let mut size: Option<[f32; 2]> = None;
-    let mut time: usize = 0;
-    let mut geometry: Option<String> = None;
-    let mut slide: Option<String> = None;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -28,24 +24,6 @@ fn main() -> eframe::Result {
                     eprintln!("--synthetic needs an edge length in voxels");
                     std::process::exit(2)
                 });
-            }
-            "--time" => {
-                time = it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
-                    eprintln!("--time needs the index of an output time");
-                    std::process::exit(2)
-                });
-            }
-            "--geometry" => {
-                geometry = Some(it.next().cloned().unwrap_or_else(|| {
-                    eprintln!("--geometry needs a geometry store: a directory or an address");
-                    std::process::exit(2)
-                }));
-            }
-            "--slide" => {
-                slide = Some(it.next().cloned().unwrap_or_else(|| {
-                    eprintln!("--slide needs an OME-Zarr slide: a directory or an address");
-                    std::process::exit(2)
-                }));
             }
             "--screenshot" => {
                 screenshot = it.next().map(Into::into);
@@ -78,12 +56,11 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "voxstrata-studio [<store> [<field>]] [--geometry <store>] [--slide <store>] [--synthetic <edge>] [--time <index>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
+                    "voxstrata-studio [<store> [<field>] | <link>] [--synthetic <edge>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
                      <store>: a directory, or the address of a store or of a server (voxstrata serve);\n\
                      \x20 a server's token: #token=<token> in its address, or VOXSTRATA_TOKEN\n\
-                     --geometry: a geometry store (voxstrata import) drawn over the store, in its\n\
-                     \x20 um frame\n\
-                     --slide: an OME-Zarr slide drawn under the store, in its slide frame\n\
+                     <link>: a view's link (Copy link), or its query: '?store=<store>&p1.var=<field>'\n\
+                     \x20 with the geometry, the slide, the time, the pins and the camera (docs/url.md)\n\
                      --screenshot: save the window once every brick arrived, then close\n\
                      --bench: after the first picture, turn the 3D views while playing for <s> seconds;\n\
                      \x20 print the first picture's time, the frame times and the playback rate as JSON\n\
@@ -128,6 +105,10 @@ fn main() -> eframe::Result {
         },
         Box::new(move |cc| {
             let app = match positional.first() {
+                // a link: what follows its `?` is the view
+                Some(link) if link.contains('?') => {
+                    voxstrata_studio::StudioApp::open_link(cc, link)
+                }
                 Some(address)
                     if address.starts_with("http://") || address.starts_with("https://") =>
                 {
@@ -144,26 +125,7 @@ fn main() -> eframe::Result {
                 ),
             };
             let app = app.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
-            // the geometry's and the slide's tokens: in their addresses, or the store's
-            let with_token = |address: Option<String>| match address
-                .as_deref()
-                .map(voxstrata_studio::Url::parse)
-            {
-                Some(Ok(mut url)) if matches!(url.scheme(), "http" | "https") => {
-                    let token = voxstrata_studio::server_view::token_of(&url)
-                        .or_else(|| std::env::var("VOXSTRATA_TOKEN").ok());
-                    url.set_fragment(None);
-                    (Some(url.to_string()), token)
-                }
-                _ => (address, None),
-            };
-            let (geometry, token) = with_token(geometry);
-            let (slide, slide_token) = with_token(slide);
-            let app = app
-                .with_time(time)
-                .settle_within(wait)
-                .with_geometry(geometry.as_deref(), token)
-                .with_slide(slide.as_deref(), slide_token);
+            let app = app.settle_within(wait);
             let app = match pulse {
                 Some(pulse) => app.watched(pulse),
                 None => app,

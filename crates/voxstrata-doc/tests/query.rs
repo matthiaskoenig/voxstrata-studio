@@ -1,0 +1,456 @@
+//! Studio's URL grammar (`docs/url.md`): the whole view in the query, a panel's settings under
+//! its number, defaults left out, what is not known said and left out, and every document the
+//! grammar holds read back as it was written.
+
+use voxstrata_doc::query::{MAX_PANELS, NAMES, PANEL_NAMES};
+use voxstrata_doc::{
+    Axis, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Panel, PanelSettings, RangeMode,
+    Side, Source, Theme, VectorOverlay, VesselColour, VesselStyle, View2d, ViewKind, nearest_time,
+};
+
+fn notes_of(query: &str) -> (Document, Vec<String>) {
+    let (d, notes) = Document::from_query(query);
+    (d, notes.into_iter().map(|n| n.text).collect())
+}
+
+/// A document of most settings away from their defaults.
+fn document() -> Document {
+    let mut d = Document::new(Some(Source::Store {
+        url: "http://127.0.0.1:8787/stores/bile-200um/result.zarr".into(),
+    }));
+    d.geometry = Some("http://127.0.0.1:8787/g/geometry.zarr".into());
+    d.slide = Some("http://127.0.0.1:8787/s/slide.ome.zarr".into());
+    d.panels = vec![
+        Panel {
+            variable: "ged".into(),
+            settings: PanelSettings {
+                view: ViewKind::ThreeD,
+                mode: Mode3d::Iso,
+                iso: [Iso::At(1.5), Iso::Off, Iso::Auto],
+                colormap: Colormap::Magma,
+                log: true,
+                tags: Some(vec!["wall".into(), "outer".into()]),
+                vectors: VectorOverlay::Flux("ged".into()),
+                pressure_lines: true,
+                vessel_style: VesselStyle::Lines,
+                ..PanelSettings::default()
+            },
+        },
+        Panel {
+            variable: "cells.ged".into(),
+            settings: PanelSettings {
+                range: RangeMode::Fixed { lo: 0.5, hi: 2.0 },
+                edges: Some(false),
+                tags: Some(Vec::new()),
+                vessel_colour: VesselColour::Tree,
+                arrows: true,
+                arrows_opacity: 0.4,
+                flow_lines: true,
+                ..PanelSettings::default()
+            },
+        },
+    ];
+    let s = &mut d.shared;
+    s.time = Some(960.0);
+    s.camera = Some(CameraState {
+        target: [100.0, 0.0, 150.5],
+        yaw: -150.0,
+        pitch: 30.0,
+        distance: 1300.0,
+    });
+    s.slice.axis = Axis::X;
+    s.slice.position_um = [Some(-20.5), None, None];
+    s.pins = vec![vec![30120.5, 20200.0, 10.0], vec![30400.0, 20300.2, 0.0]];
+    s.clip = false;
+    s.side = Side::High;
+    s.vessel_opacity = 0.5;
+    s.trees = Some(vec!["A".into(), "V".into()]);
+    s.whole_trees = true;
+    s.budget_mib = 512;
+    s.autoplay = true;
+    s.theme = Some(Theme::Light);
+    d
+}
+
+#[test]
+fn the_query_reads_cleanly() {
+    let d = document();
+    assert_eq!(
+        d.to_query(),
+        "store=http://127.0.0.1:8787/stores/bile-200um/result.zarr\
+         &geometry=http://127.0.0.1:8787/g/geometry.zarr\
+         &slide=http://127.0.0.1:8787/s/slide.ome.zarr\
+         &p1.var=ged&p1.view=3d&p1.mode=iso&p1.map=magma&p1.scale=log&p1.iso=1.5,off,\
+         &p1.tags=wall,outer&p1.vectors=flux:ged&p1.lines.pressure=1&p1.vessels=lines\
+         &p2.var=cells.ged&p2.range=0.5,2&p2.edges=0&p2.tags=none&p2.lines.flow=1\
+         &p2.arrows=1&p2.arrows.opacity=0.4&p2.vessels.colour=tree\
+         &time=960&pins=30120.5,20200,10;30400,20300.2,0&slice=x:-20.5\
+         &cam=100,0,150.5,-150,30,1300&clip=0&side=above\
+         &vessels.trees=A,V&vessels.opacity=0.5&vessels.whole=1\
+         &autoplay=1&theme=light&budget=512"
+    );
+    let (back, notes) = Document::from_query(&d.to_query());
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back, d);
+}
+
+#[test]
+fn defaults_are_left_out() {
+    assert_eq!(Document::new(None).to_query(), "");
+    let store = Document::new(Some(Source::Store {
+        url: "/data/run/result.zarr".into(),
+    }));
+    assert_eq!(store.to_query(), "store=/data/run/result.zarr");
+    let server = Document::new(Some(Source::Server {
+        url: "http://127.0.0.1:8787/".into(),
+    }));
+    assert_eq!(server.to_query(), "server=http://127.0.0.1:8787/");
+    // one panel of the store's first variable is the default: two panels name both
+    let mut two = Document::new(None);
+    two.panels.push(Panel {
+        variable: String::new(),
+        settings: PanelSettings::default(),
+    });
+    assert_eq!(two.to_query(), "p1.var=&p2.var=");
+    assert_eq!(Document::from_query(&two.to_query()).0, two);
+    // the browser run's scene and workers
+    let mut run = Document::new(None);
+    run.run.scene = Some("lobule2d".into());
+    run.run.workers = Some(4);
+    assert_eq!(run.to_query(), "scene=lobule2d&workers=4");
+}
+
+#[test]
+fn panels_are_addressed_by_their_number() {
+    let (d, notes) = notes_of("p2.var=P&p1.var=S&p1.view=3d&p2.mode=volume");
+    assert!(notes.is_empty(), "{notes:?}");
+    let vars: Vec<&str> = d.panels.iter().map(|p| p.variable.as_str()).collect();
+    assert_eq!(vars, ["S", "P"]);
+    assert_eq!(d.panels[0].settings.view, ViewKind::ThreeD);
+    assert_eq!(d.panels[1].settings.view, ViewKind::TwoD);
+    assert_eq!(d.panels[1].settings.mode, Mode3d::Volume);
+    // a number left out closes up: panels 1 and 3 are the first two
+    let (d, notes) = notes_of("p1.var=S&p3.var=P");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(d.panels.len(), 2);
+    assert_eq!(d.to_query(), "p1.var=S&p2.var=P");
+    // a panel of no variable named shows the store's first
+    let (d, _) = notes_of("p1.map=grey");
+    assert_eq!(d.panels.len(), 1);
+    assert_eq!(d.panels[0].variable, "");
+    assert_eq!(d.panels[0].settings.colormap, Colormap::Grey);
+    // more panels than Studio lays out are said
+    let (d, notes) = notes_of(&format!("p1.var=S&p{}.var=P", MAX_PANELS + 1));
+    assert_eq!(d.panels.len(), 1);
+    assert_eq!(
+        notes,
+        [format!(
+            "The link's panel {} is past the {MAX_PANELS} panels Studio shows, so it is left \
+             out.",
+            MAX_PANELS + 1
+        )]
+    );
+}
+
+#[test]
+fn values_not_known_are_said_and_shown_as_the_default() {
+    let (d, notes) = notes_of(
+        "p1.mode=wavy&p1.iso=1,x,3&p1.map=rainbow&budget=abc&clip=maybe&cam=1,2&p1.range=7",
+    );
+    assert_eq!(d.panels[0].settings.mode, Mode3d::Cutaway);
+    assert_eq!(
+        d.panels[0].settings.iso,
+        [Iso::At(1.0), Iso::Auto, Iso::At(3.0)]
+    );
+    assert_eq!(d.panels[0].settings.colormap, Colormap::Viridis);
+    assert_eq!(d.panels[0].settings.range, RangeMode::AllTimes);
+    assert_eq!(d.shared.budget_mib, 256);
+    assert!(d.shared.clip);
+    assert_eq!(d.shared.camera, None);
+    assert_eq!(
+        notes,
+        [
+            "The link's p1.mode=wavy is not cutaway, iso or volume, so the cutaway is shown.",
+            "The link's p1.iso=1,x,3 holds x, which is not a number, off or empty, so that \
+             level is the default.",
+            "The link's p1.map=rainbow is not viridis, cividis, magma, diverging or grey, so \
+             viridis is shown.",
+            "The link's budget=abc is not a whole number of MiB above 0, so 256 MiB are used.",
+            "The link's clip=maybe is not 1 or 0, so the clip is on.",
+            "The link's cam=1,2 is not six numbers tx,ty,tz,yaw,pitch,distance with the \
+             distance above 0, so the camera is fitted to the store.",
+            "The link's p1.range=7 is not all, time or two numbers lo,hi, so the range of all \
+             times is shown.",
+        ]
+    );
+    // what is not known is left out of the query written again
+    assert_eq!(d.to_query(), "p1.iso=1,,3");
+}
+
+#[test]
+fn names_not_known_are_said_and_left_out() {
+    let (d, notes) = notes_of("store=/a/result.zarr&zoom=2&p1.colour=red&vars=S");
+    assert_eq!(d.to_query(), "store=/a/result.zarr");
+    assert_eq!(
+        notes,
+        [
+            "The link's zoom is not a setting Studio knows, so it is left out.",
+            "The link's p1.colour is not a setting Studio knows, so it is left out.",
+            "The link's vars is not a setting Studio knows, so it is left out.",
+        ]
+    );
+    // every name the grammar knows reads without a note
+    for name in NAMES {
+        assert!(!name.is_empty());
+    }
+    for name in PANEL_NAMES {
+        let (_, notes) = notes_of(&format!("p1.{name}="));
+        assert!(notes.is_empty(), "p1.{name}: {notes:?}");
+    }
+}
+
+#[test]
+fn a_token_in_the_query_is_said_and_never_written() {
+    let (d, notes) = notes_of("store=http://h/s/result.zarr&token=secret");
+    assert_eq!(d.to_query(), "store=http://h/s/result.zarr");
+    assert_eq!(
+        notes,
+        [
+            "The link holds a token in its query, where every server it goes to sees it, so it is \
+          left out. Give the token after # instead: #token=..."
+        ]
+    );
+    assert!(!d.to_query().contains("secret"));
+}
+
+#[test]
+fn addresses_are_escaped_and_read_back() {
+    let mut d = Document::new(Some(Source::Store {
+        url: "http://h/a b/x&y#z/result.zarr?v=1+2".into(),
+    }));
+    d.panels[0].variable = "S+T".into();
+    let q = d.to_query();
+    assert_eq!(
+        q,
+        "store=http://h/a%20b/x%26y%23z/result.zarr?v%3D1%2B2&p1.var=S%2BT"
+    );
+    assert_eq!(Document::from_query(&q).0, d);
+    // a query with its "?" and a value with "+" for a space, as a browser writes a form's
+    assert_eq!(
+        Document::from_query("?p1.var=a+b").0.panels[0].variable,
+        "a b"
+    );
+}
+
+#[test]
+fn the_pairs_of_an_element_read_as_the_query_does() {
+    let d = document();
+    let pairs: Vec<(String, String)> = d
+        .to_query()
+        .split('&')
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap();
+            (k.to_owned(), v.replace("%20", " "))
+        })
+        .collect();
+    let (back, notes) = Document::from_pairs(pairs);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back, d);
+}
+
+#[test]
+fn more_than_eight_pins_are_dropped_with_a_note() {
+    let pins: Vec<String> = (0..9).map(|i| format!("{i},1,2")).collect();
+    let (d, notes) = notes_of(&format!("pins={}", pins.join(";")));
+    assert_eq!(d.shared.pins.len(), MAX_PINS);
+    assert_eq!(d.shared.pins[7], [7.0, 1.0, 2.0]);
+    assert_eq!(
+        notes,
+        ["The link pins 9 points and Studio pins at most 8, so the last 1 is left out."]
+    );
+    // points of 2 and 3 coordinates are kept: the window drops those of the other dimension
+    // than its store's
+    let (d, notes) = notes_of("pins=1,2;3,4,5;6");
+    assert_eq!(d.shared.pins, vec![vec![1.0, 2.0], vec![3.0, 4.0, 5.0]]);
+    assert_eq!(
+        notes,
+        ["The link's point 6 is not x,y or x,y,z in um, so it is left out."]
+    );
+}
+
+#[test]
+fn the_time_of_a_link_is_the_nearest_output_time() {
+    let times = [0.0, 10.0, 20.0, 40.0];
+    assert_eq!(nearest_time(&times, 12.0), Some(1));
+    assert_eq!(nearest_time(&times, 17.0), Some(2));
+    // the earlier of two as near
+    assert_eq!(nearest_time(&times, 15.0), Some(1));
+    assert_eq!(nearest_time(&times, 30.0), Some(2));
+    // outside: the first or the last
+    assert_eq!(nearest_time(&times, -5.0), Some(0));
+    assert_eq!(nearest_time(&times, 1e9), Some(3));
+    assert_eq!(nearest_time(&[], 3.0), None);
+}
+
+/// A random number generator's document: every setting the grammar holds, in the steps it
+/// writes them (positions and the camera to 0.1 um, opacities to 0.01, the 2D framing's zoom to
+/// four digits).
+fn random_document(rng: &mut fastrand::Rng) -> Document {
+    let word = |rng: &mut fastrand::Rng| -> String {
+        let chars = "abcxyzABC019._-:/ &#%+=?é;,";
+        (0..rng.usize(1..8))
+            .map(|_| {
+                chars
+                    .chars()
+                    .nth(rng.usize(..chars.chars().count()))
+                    .unwrap()
+            })
+            .collect()
+    };
+    // names in lists hold neither the list's separator nor the word of an empty list
+    let name = |rng: &mut fastrand::Rng| -> String {
+        let chars = "abcxyzABC019._-";
+        (0..rng.usize(1..6))
+            .map(|_| chars.chars().nth(rng.usize(..chars.len())).unwrap())
+            .collect::<String>()
+            .replace("none", "nane")
+    };
+    let tenth = |rng: &mut fastrand::Rng| f64::from(rng.i32(-200_000..200_000)) / 10.0;
+    let share = |rng: &mut fastrand::Rng| rng.u32(0..=100) as f32 / 100.0;
+    let number = |rng: &mut fastrand::Rng| -> f64 {
+        format!("{}e{}", rng.i64(-99_999..99_999), rng.i32(-8..8))
+            .parse()
+            .unwrap()
+    };
+    let level = |rng: &mut fastrand::Rng| match rng.u8(0..3) {
+        0 => Iso::Auto,
+        1 => Iso::Off,
+        _ => Iso::At(rng.f32() * 1000.0 - 500.0),
+    };
+    let names = |rng: &mut fastrand::Rng| -> Option<Vec<String>> {
+        match rng.u8(0..3) {
+            0 => None,
+            1 => Some(Vec::new()),
+            _ => Some((0..rng.usize(1..4)).map(|_| name(rng)).collect()),
+        }
+    };
+    let maybe = |rng: &mut fastrand::Rng| rng.bool().then(|| word(rng));
+    let source = match rng.u8(0..3) {
+        0 => None,
+        1 => Some(Source::Store { url: word(rng) }),
+        _ => Some(Source::Server { url: word(rng) }),
+    };
+    let mut d = Document::new(source);
+    d.geometry = maybe(rng);
+    d.slide = maybe(rng);
+    d.run.scene = rng.bool().then(|| name(rng));
+    d.run.workers = rng.bool().then(|| rng.u32(1..=64));
+    let n = rng.usize(1..=MAX_PANELS);
+    d.panels = (0..n)
+        .map(|_| Panel {
+            variable: if rng.u8(0..4) == 0 {
+                String::new()
+            } else {
+                word(rng)
+            },
+            settings: PanelSettings {
+                colormap: [
+                    Colormap::Viridis,
+                    Colormap::Cividis,
+                    Colormap::Magma,
+                    Colormap::Diverging,
+                    Colormap::Grey,
+                ][rng.usize(..5)],
+                range: match rng.u8(0..3) {
+                    0 => RangeMode::AllTimes,
+                    1 => RangeMode::ThisTime,
+                    _ => RangeMode::Fixed {
+                        lo: number(rng),
+                        hi: number(rng),
+                    },
+                },
+                log: rng.bool(),
+                view: if rng.bool() {
+                    ViewKind::TwoD
+                } else {
+                    ViewKind::ThreeD
+                },
+                mode: [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][rng.usize(..3)],
+                iso: [level(rng), level(rng), level(rng)],
+                edges: [None, Some(true), Some(false)][rng.usize(..3)],
+                tags: names(rng),
+                vectors: match rng.u8(0..3) {
+                    0 => VectorOverlay::Off,
+                    1 => VectorOverlay::Velocity,
+                    _ => VectorOverlay::Flux(name(rng)),
+                },
+                pressure_lines: rng.bool(),
+                arrows: rng.bool(),
+                flow_lines: rng.bool(),
+                arrows_opacity: share(rng),
+                vessel_style: [VesselStyle::Tubes, VesselStyle::Lines, VesselStyle::Off]
+                    [rng.usize(..3)],
+                vessel_colour: if rng.bool() {
+                    VesselColour::Lumen
+                } else {
+                    VesselColour::Tree
+                },
+            },
+        })
+        .collect();
+    let s = &mut d.shared;
+    s.time = rng.bool().then(|| number(rng));
+    s.camera = rng.bool().then(|| CameraState {
+        target: [tenth(rng), tenth(rng), tenth(rng)],
+        yaw: f64::from(rng.i32(-1799..=1800)) / 10.0,
+        pitch: f64::from(rng.i32(-890..=890)) / 10.0,
+        distance: f64::from(rng.u32(1..2_000_000)) / 10.0,
+    });
+    s.slice.axis = [Axis::X, Axis::Y, Axis::Z][rng.usize(..3)];
+    s.slice.position_um[s.slice.axis.index()] = rng.bool().then(|| tenth(rng));
+    s.view2d = rng.bool().then(|| View2d {
+        axis: s.slice.axis,
+        centre_um: [tenth(rng), tenth(rng)],
+        um_per_point: format!("{}e{}", rng.u32(1000..10_000), rng.i32(-9..2))
+            .parse()
+            .unwrap(),
+    });
+    s.pins = (0..rng.usize(0..=MAX_PINS))
+        .map(|_| {
+            (0..if rng.bool() { 2 } else { 3 })
+                .map(|_| tenth(rng))
+                .collect()
+        })
+        .collect();
+    s.clip = rng.bool();
+    s.side = if rng.bool() { Side::Low } else { Side::High };
+    s.tissue_opacity = share(rng);
+    s.vessel_opacity = share(rng);
+    s.trees = names(rng);
+    s.whole_trees = rng.bool();
+    s.loop_ = rng.bool();
+    s.speed = [0.5, 1.0, 2.0, 5.0, 10.0, 0.25][rng.usize(..6)];
+    s.budget_mib = rng.u32(1..4096);
+    s.theme = [
+        None,
+        Some(Theme::Light),
+        Some(Theme::Dark),
+        Some(Theme::Contrast),
+    ][rng.usize(..4)];
+    s.autoplay = rng.bool();
+    d
+}
+
+#[test]
+fn every_document_of_the_grammar_round_trips_through_the_query() {
+    let mut rng = fastrand::Rng::with_seed(0x5eed_1d0c);
+    for case in 0..4000 {
+        let d = random_document(&mut rng);
+        let query = d.to_query();
+        let (back, notes) = Document::from_query(&query);
+        assert!(notes.is_empty(), "case {case}: {query}: {notes:?}");
+        assert_eq!(back, d, "case {case}: {query}");
+        // written again, the same query
+        assert_eq!(back.to_query(), query, "case {case}");
+    }
+}

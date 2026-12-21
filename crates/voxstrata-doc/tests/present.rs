@@ -236,6 +236,25 @@ fn the_3d_view_opens_on_the_cutaway_clipped_by_the_slice() {
 }
 
 #[test]
+fn the_documents_camera_turns_by_its_degrees() {
+    let (mut p, mut doc) = presenter([40, 30, 20]);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    // a quarter turn about z, level: the eye on +y of the target
+    doc.shared.camera = Some(voxstrata_doc::CameraState {
+        target: [10.0, 20.0, 5.0],
+        yaw: 90.0,
+        pitch: 0.0,
+        distance: 100.0,
+    });
+    let (scene, _, _) = p.frame(&doc, &[port()]);
+    let camera = scene.views[0].camera;
+    assert!(
+        (camera.eye - Vec3::new(10.0, 120.0, 5.0)).length() < 1e-3,
+        "{camera:?}"
+    );
+}
+
+#[test]
 fn the_volume_mode_is_clipped_by_the_same_plane() {
     use voxstrata_render::{Clip, Side};
     let (mut p, mut doc) = presenter([40, 30, 20]);

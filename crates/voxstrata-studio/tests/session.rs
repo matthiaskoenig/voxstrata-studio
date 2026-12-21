@@ -1,0 +1,389 @@
+//! The whole view in a link, and the session across stores: a link alone opens the view it
+//! holds; what it holds that Studio does not know is said and left out of the address; the
+//! address follows the view, and Copy link copies it; the choices of a store go with the user
+//! to the next, the camera only where the next store's link gives one.
+
+mod common;
+
+use common::settle;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use voxstrata_doc::{Axis, Colormap, Document, Mode3d, RangeMode, ViewKind};
+use voxstrata_io::testing::Result5Builder;
+use voxstrata_studio::{Dataset, StudioApp};
+
+/// A store of `fields` fields and a property (40 x 24 x 9 voxels of 5 um, from 10, 20, 30 um) at
+/// the times `times`,
+/// its values grown by `k`, the first `written` times written (all: none).
+fn store_at(
+    fields: usize,
+    times: &[f64],
+    k: u32,
+    written: Option<u32>,
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lobule.zarr");
+    builder(fields, times, k, written).write(&path);
+    (dir, path)
+}
+
+fn builder(fields: usize, times: &[f64], k: u32, written: Option<u32>) -> Result5Builder {
+    let names = ["glucose", "oxygen", "lactate"];
+    let mut builder = Result5Builder::new([40, 24, 9], 5.0, times);
+    for (i, name) in names.iter().take(fields).enumerate() {
+        builder = builder.field(name, "mM", move |t, z, y, x| {
+            ((i as u32 + k) * 7 + t + x + y + z) as f32 / 10.0
+        });
+    }
+    builder = builder.property("pressure", "Pa", |z, y, x| (x + y + z) as f32);
+    match written {
+        Some(n) => builder.written(n),
+        None => builder,
+    }
+}
+
+const TIMES: [f64; 4] = [0.0, 1.0, 2.0, 4.0];
+
+/// The window of the link `link`, as `voxstrata-studio <link>` opens it.
+fn window_of(link: &str, reduced_motion: bool) -> Harness<'static, StudioApp> {
+    let link = link.to_owned();
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| {
+            StudioApp::open_link(cc, &link)
+                .expect("the window")
+                .with_reduced_motion(reduced_motion)
+        })
+}
+
+fn variables(h: &Harness<'static, StudioApp>) -> Vec<String> {
+    h.state()
+        .document()
+        .panels
+        .iter()
+        .map(|p| p.variable.clone())
+        .collect()
+}
+
+/// Whether the window shows a message (or any text) `text`.
+fn says(h: &Harness<'static, StudioApp>, text: &str) -> bool {
+    h.query_all_by(|n| n.label().is_some_and(|l| l == text) || n.value().is_some_and(|v| v == text))
+        .next()
+        .is_some()
+}
+
+/// Step the window `n` times, a little apart (playback's beat is the window's clock).
+fn steps(h: &mut Harness<'static, StudioApp>, n: usize) {
+    for _ in 0..n {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+#[test]
+fn the_view_restores_from_the_url_alone() {
+    let (_dir, path) = store_at(3, &TIMES, 0, None);
+    let store = path.display().to_string();
+    let link = format!(
+        "?store={store}&p1.var=oxygen&p2.var=lactate&p2.view=3d&p2.mode=volume\
+         &pins=12.5,30,40;100,60,50&slice=y:40&cam=100,60,22.5,30,20,400&time=2.4"
+    );
+    let mut h = window_of(&link, false);
+    settle(&mut h);
+    assert_eq!(variables(&h), ["oxygen", "lactate"]);
+    let d = h.state().document().clone();
+    assert_eq!(d.panels[0].settings.view, ViewKind::TwoD);
+    assert_eq!(d.panels[1].settings.view, ViewKind::ThreeD);
+    assert_eq!(d.panels[1].settings.mode, Mode3d::Volume);
+    assert_eq!(d.shared.slice.axis, Axis::Y);
+    assert_eq!(d.shared.slice.position_um[1], Some(40.0));
+    // the output time nearest 2.4 s
+    assert_eq!(h.state().time(), 2);
+    // the camera of the link, in the 3D panel
+    let cam = d.shared.camera.expect("the link's camera");
+    assert_eq!(cam.target, [100.0, 60.0, 22.5]);
+    assert!(close(cam.yaw, 30.0) && close(cam.pitch, 20.0) && close(cam.distance, 400.0));
+    let eye = h.state().camera(1).eye;
+    let (yaw, pitch) = (30f32.to_radians(), 20f32.to_radians());
+    let expected = glam::Vec3::new(100.0, 60.0, 22.5)
+        + glam::Vec3::new(
+            pitch.cos() * yaw.cos(),
+            pitch.cos() * yaw.sin(),
+            pitch.sin(),
+        ) * 400.0;
+    assert!((eye - expected).length() < 0.05, "{eye} {expected}");
+    // the pins of the link, pinned
+    assert_eq!(
+        h.state().pinned(),
+        [[12.5, 30.0, 40.0], [100.0, 60.0, 50.0]]
+    );
+    // the address holds the view as the window shows it: the output time, not 2.4 s
+    assert_eq!(
+        h.state().address(),
+        format!(
+            "store={store}&p1.var=oxygen&p2.var=lactate&p2.view=3d&p2.mode=volume&time=2\
+             &pins=12.5,30,40;100,60,50&slice=y:40&cam=100,60,22.5,30,20,400"
+        )
+    );
+    // Copy link copies the page's link of it, never a token
+    h.get_by_role_and_label(Role::Button, "Copy link").click();
+    h.step();
+    let copied = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        });
+    assert_eq!(
+        copied,
+        Some(format!(
+            "{}?{}",
+            voxstrata_studio::STUDIO_PAGE,
+            h.state().address()
+        ))
+    );
+    // copied as the frame of the click ends, said in the next
+    steps(&mut h, 2);
+    assert!(says(&h, "The link of this view is copied."));
+}
+
+#[test]
+fn url_values_not_known_are_said_and_rewritten() {
+    let (_dir, path) = store_at(3, &TIMES, 0, None);
+    let store = path.display().to_string();
+    let link = format!(
+        "store={store}&p1.var=oxygen&p1.mode=wavy&zoom=3&p2.var=nope&p1.map=magma&time=soon"
+    );
+    let mut h = window_of(&link, false);
+    // said as the window opens (each for a few seconds)
+    steps(&mut h, 2);
+    for said in [
+        "The link's p1.mode=wavy is not cutaway, iso or volume, so the cutaway is shown.",
+        "The link's zoom is not a setting Studio knows, so it is left out.",
+        "The link's p2.var=nope is not a variable of this store, so its panel is left out.",
+        "The link's time=soon is not a number of seconds, so the store opens at its own time.",
+    ] {
+        assert!(says(&h, said), "{said}");
+    }
+    settle(&mut h);
+    assert_eq!(variables(&h), ["oxygen"]);
+    assert_eq!(
+        h.state().address(),
+        format!("store={store}&p1.var=oxygen&p1.map=magma")
+    );
+}
+
+#[test]
+fn a_moved_clip_keeps_the_view_in_the_address() {
+    let (_dir, path) = store_at(1, &TIMES, 0, None);
+    let store = path.display().to_string();
+    let cam = "100,60,22.5,30,20,400";
+    let mut h = window_of(&format!("store={store}&p1.view=3d&cam={cam}"), false);
+    settle(&mut h);
+    let eye = h.state().camera(0).eye;
+    assert_eq!(
+        h.state().address(),
+        format!("store={store}&p1.view=3d&cam={cam}")
+    );
+    // the clip moved and turned to the other side, as the slice bar does
+    {
+        let shared = &mut h.state_mut().document_mut().shared;
+        shared.slice.position_um[2] = Some(20.0);
+        shared.side = voxstrata_doc::Side::High;
+    }
+    settle(&mut h);
+    // and the window resized
+    h.set_size(egui::vec2(960.0, 640.0));
+    settle(&mut h);
+    assert_eq!(h.state().camera(0).eye, eye, "the camera stays");
+    assert_eq!(
+        h.state().address(),
+        format!("store={store}&p1.view=3d&slice=z:20&cam={cam}&side=above")
+    );
+}
+
+#[test]
+fn time_of_the_url_is_the_nearest_and_follows_the_view() {
+    let (_dir, path) = store_at(1, &TIMES, 0, None);
+    let store = path.display().to_string();
+    for (asked, index, written) in [
+        ("3", 2, "&time=2"),
+        ("-1", 0, ""),
+        ("99", 3, "&time=4"),
+        ("0.6", 1, "&time=1"),
+    ] {
+        let mut h = window_of(&format!("store={store}&time={asked}"), false);
+        settle(&mut h);
+        assert_eq!(h.state().time(), index, "time={asked}");
+        assert_eq!(h.state().address(), format!("store={store}{written}"));
+    }
+    // a move is followed, playback is not until it pauses
+    let mut h = window_of(&format!("store={store}&time=1"), false);
+    settle(&mut h);
+    h.state_mut().set_time(3);
+    settle(&mut h);
+    assert_eq!(h.state().address(), format!("store={store}&time=4"));
+    h.state_mut().set_playing(true);
+    let start = std::time::Instant::now();
+    while h.state().time() == 3 || h.state().time() == 0 {
+        steps(&mut h, 1);
+        assert!(start.elapsed().as_secs() < 60, "playback did not step");
+    }
+    assert_eq!(h.state().address(), format!("store={store}&time=4"));
+    h.state_mut().set_playing(false);
+    settle(&mut h);
+    let shown = TIMES[h.state().time()];
+    assert_eq!(h.state().address(), format!("store={store}&time={shown}"));
+}
+
+#[test]
+fn autoplay_starts_once_two_times_exist_but_not_with_reduced_motion() {
+    let (_dir, path) = store_at(1, &TIMES, 0, None);
+    let store = path.display().to_string();
+    let mut h = window_of(&format!("store={store}&autoplay=1"), false);
+    steps(&mut h, 8);
+    assert!(h.state().playing(), "autoplay plays");
+    assert!(h.state().document().shared.loop_, "looping");
+    // the reader asked the system for reduced motion: no playback by itself
+    let mut h = window_of(&format!("store={store}&autoplay=1"), true);
+    steps(&mut h, 8);
+    settle(&mut h);
+    assert!(!h.state().playing());
+    assert_eq!(h.state().address(), format!("store={store}&autoplay=1"));
+    // a run with one time written waits for the second
+    let (_dir, growing) = store_at(1, &TIMES, 0, Some(1));
+    let mut h = window_of(&format!("store={}&autoplay=1", growing.display()), false);
+    steps(&mut h, 8);
+    settle(&mut h);
+    assert!(!h.state().playing(), "one time: nothing to play");
+    builder(1, &TIMES, 0, Some(2)).write(&growing);
+    h.state_mut().refresh();
+    let start = std::time::Instant::now();
+    while !h.state().playing() {
+        steps(&mut h, 1);
+        assert!(start.elapsed().as_secs() < 60, "autoplay did not start");
+    }
+}
+
+#[test]
+fn the_session_keeps_its_choices_for_another_store() {
+    let (_a, a) = store_at(3, &TIMES, 0, None);
+    let (_b, b) = store_at(2, &[0.0, 5.0], 3, None);
+    let mut h = window_of(
+        &format!("store={}&p1.var=glucose&p2.var=oxygen", a.display()),
+        false,
+    );
+    settle(&mut h);
+    {
+        let d = h.state_mut().document_mut();
+        d.shared.loop_ = false;
+        d.shared.speed = 5.0;
+        let p = &mut d.panels[0].settings;
+        p.colormap = Colormap::Magma;
+        p.range = RangeMode::ThisTime;
+        p.log = true;
+        p.edges = Some(true);
+        let q = &mut d.panels[1].settings;
+        q.colormap = Colormap::Grey;
+        q.range = RangeMode::Fixed { lo: 0.1, hi: 0.2 };
+    }
+    settle(&mut h);
+    // another store, of the same variables
+    let dataset = Dataset::open(&b, None).expect("store b");
+    let (link, _) = Document::from_query("p1.var=glucose&p2.var=oxygen");
+    h.state_mut().open_store(dataset, Some(link));
+    settle(&mut h);
+    let d = h.state().document().clone();
+    assert_eq!(variables(&h), ["glucose", "oxygen"]);
+    assert!(!d.shared.loop_);
+    assert_eq!(d.shared.speed, 5.0);
+    let p = &d.panels[0].settings;
+    assert_eq!(
+        (p.colormap, p.range, p.log, p.edges),
+        (Colormap::Magma, RangeMode::ThisTime, true, Some(true))
+    );
+    let q = &d.panels[1].settings;
+    assert_eq!(q.colormap, Colormap::Grey);
+    // a fixed range starts again from this store's values
+    match q.range {
+        RangeMode::Fixed { lo, hi } => {
+            assert!(lo.is_finite() && hi.is_finite() && hi > lo, "{lo} {hi}");
+            assert!((lo, hi) != (0.1, 0.2), "the other store's ends");
+        }
+        other => panic!("a fixed range: {other:?}"),
+    }
+    // a variable added again starts from the defaults
+    h.get_by_role_and_label(Role::Button, "Remove oxygen")
+        .click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Add a variable")
+        .click();
+    settle(&mut h);
+    h.get_by_label("Add oxygen").click();
+    settle(&mut h);
+    let q = &h.state().document().panels[1].settings;
+    assert_eq!(
+        (q.colormap, q.range, q.log),
+        (Colormap::Viridis, RangeMode::AllTimes, false)
+    );
+    // and so it goes on to the next store
+    let dataset = Dataset::open(&a, None).expect("store a");
+    let (link, _) = Document::from_query("p1.var=glucose&p2.var=oxygen");
+    h.state_mut().open_store(dataset, Some(link));
+    settle(&mut h);
+    let q = &h.state().document().panels[1].settings;
+    assert_eq!(q.colormap, Colormap::Viridis);
+}
+
+#[test]
+fn another_store_forgets_the_camera_unless_given_with_it() {
+    let (_a, a) = store_at(1, &TIMES, 0, None);
+    let (_b, b) = store_at(1, &TIMES, 2, None);
+    let cam = "100,60,22.5,30,20,400";
+    let mut h = window_of(
+        &format!("store={}&p1.view=3d&cam={cam}", a.display()),
+        false,
+    );
+    settle(&mut h);
+    assert!(h.state().document().shared.camera.is_some());
+    // another store, its panel in 3D: fitted to it, no camera in the address
+    let (link, _) = Document::from_query("p1.view=3d");
+    h.state_mut()
+        .open_store(Dataset::open(&b, None).expect("store b"), Some(link));
+    settle(&mut h);
+    assert_eq!(h.state().document().shared.camera, None);
+    let fitted = h.state().camera(0).eye;
+    let given = glam::Vec3::new(100.0, 60.0, 22.5);
+    assert!((fitted - given).length() > 1.0, "{fitted}");
+    assert_eq!(
+        h.state().address(),
+        format!("store={}&p1.view=3d", b.display())
+    );
+    // a store whose link gives a camera keeps it
+    let (link, _) = Document::from_query(&format!("p1.view=3d&cam={cam}"));
+    h.state_mut()
+        .open_store(Dataset::open(&a, None).expect("store a"), Some(link));
+    settle(&mut h);
+    let camera = h
+        .state()
+        .document()
+        .shared
+        .camera
+        .expect("the camera given");
+    assert_eq!(camera.target, [100.0, 60.0, 22.5]);
+    assert!(close(camera.distance, 400.0));
+    assert_eq!(
+        h.state().address(),
+        format!("store={}&p1.view=3d&cam={cam}", a.display())
+    );
+}

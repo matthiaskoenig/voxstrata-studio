@@ -160,11 +160,15 @@ pub fn show(ui: &mut Ui, doc: &mut Document, images: &[ImageInfo]) -> ChipAction
                 });
                 if item.clicked() {
                     let at = place_of(doc, images, &image.name);
+                    // drawn as the first panel is, its colours the variable's own: a variable
+                    // added again starts from the defaults
                     let settings = doc
                         .panels
                         .first()
                         .map(|p| PanelSettings {
+                            colormap: Default::default(),
                             range: Default::default(),
+                            log: false,
                             iso: Default::default(),
                             ..p.settings.clone()
                         })

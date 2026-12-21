@@ -29,6 +29,7 @@ pub mod probe;
 pub mod reads;
 pub mod refresh;
 pub mod server_view;
+pub mod session;
 pub mod settings_popover;
 pub mod slice_bar;
 pub mod slide;
@@ -49,7 +50,7 @@ mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
-pub use app::{Marker, PanelChrome, StudioApp};
+pub use app::{Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE, StudioApp};
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
 pub use dataset::{Dataset, FieldOpener, Shown, StoreInfo, VesselsOf};

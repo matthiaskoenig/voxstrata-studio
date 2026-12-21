@@ -8,7 +8,25 @@ impl StudioApp {
     /// pinned points with their time courses.
     pub fn report(&self) -> serde_json::Value {
         let Some(s) = self.studio.as_ref() else {
-            return serde_json::json!({ "store": null, "settled": self.settled() });
+            // the field to open another address in, in the page's CSS pixels
+            let zoom = self.base.ctx.zoom_factor();
+            let field = self
+                .server
+                .as_ref()
+                .and_then(|v| v.address_rect())
+                .map(|r| {
+                    [
+                        r.min.x * zoom,
+                        r.min.y * zoom,
+                        r.max.x * zoom,
+                        r.max.y * zoom,
+                    ]
+                });
+            return serde_json::json!({
+                "store": null,
+                "settled": self.settled(),
+                "address_field": field,
+            });
         };
         let probe = match &s.points.reading {
             Some((
