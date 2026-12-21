@@ -1127,8 +1127,10 @@ fn clicks_on_the_top_face_of_a_real_mesh_at_the_home_view_each_pin_a_point() {
         });
         match pins(&h).pop() {
             Some(at) => {
-                // on the face, or just inside it within the depth's precision at this distance
-                // (a pick's error here is about 0.26 um)
+                // on the face, or just off it within the depth's precision at this distance:
+                // the worst of these picks is 0.021 um on llvmpipe and 0.012 um on the Intel
+                // UHD 770, so 0.05 um holds with room to spare and still tells the top face
+                // from any wall or vessel (micrometres away)
                 assert!((at[2] - 150.0).abs() < 0.05, "on the top face: {at:?}");
                 h.get_by_label("Remove point 1").click();
                 until(&mut h, "the point is unpinned", |h| pins(h).is_empty());
