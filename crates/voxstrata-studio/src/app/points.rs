@@ -91,8 +91,9 @@ pub(super) struct Points {
         Result<Vec<bool>, voxstrata_data::DataError>,
     )>,
     /// The points clicked on a mesh being placed on it: where each lies in or on the mesh
-    /// (none: off it), or why that could not be read.
-    placing: crate::reads::Reads<Result<Option<[f64; 3]>, voxstrata_data::DataError>>,
+    /// (none: off it), or why that could not be read; back in the order of the clicks, which
+    /// numbers the points.
+    placing: crate::reads::InOrder<Result<Option<[f64; 3]>, voxstrata_data::DataError>>,
     /// Whether the courses' failure was told.
     failure_told: bool,
 }
