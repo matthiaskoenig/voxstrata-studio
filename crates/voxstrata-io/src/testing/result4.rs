@@ -41,6 +41,8 @@ pub struct Result4Builder {
     vessels: Option<VesselSpec>,
     properties: Vec<(String, String, Location, Vec<f64>)>,
     totals: Vec<TotalSpec>,
+    /// The attributes of the group `run`.
+    run: Option<Value>,
 }
 
 /// The signed volume of tetrahedron `c` of `v`, six times over.
@@ -152,6 +154,7 @@ impl Result4Builder {
             vessels: None,
             properties: Vec::new(),
             totals: Vec::new(),
+            run: None,
         }
     }
 
@@ -309,6 +312,12 @@ impl Result4Builder {
         self
     }
 
+    /// The information of the run: the attributes of the group `run`, as they are.
+    pub fn run(mut self, attributes: Value) -> Self {
+        self.run = Some(attributes);
+        self
+    }
+
     /// Only the first `n` output times written (a run still going).
     pub fn written(mut self, n: u32) -> Self {
         self.written = Some(n);
@@ -358,7 +367,7 @@ impl Result4Builder {
             vessels: self.vessels.is_some(),
             properties: !self.properties.is_empty(),
             totals: !self.totals.is_empty(),
-            run: false,
+            run: self.run.is_some(),
         };
         meta.check().expect("the builder writes valid attributes");
         write_json(
@@ -487,6 +496,9 @@ impl Result4Builder {
                 let path = format!("totals/{}", total.name);
                 whole(s, dir, &path, &[t], "float64", attributes, &total.values);
             }
+        }
+        if let Some(run) = &self.run {
+            write_json(dir, "run", &group(run.clone()));
         }
     }
 

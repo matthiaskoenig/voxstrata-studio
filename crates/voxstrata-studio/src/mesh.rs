@@ -231,6 +231,9 @@ fn failed_by(want: &MeshWant, panic: &(dyn std::any::Any + Send)) -> String {
         MeshWant::Geometry(_) => "the cut",
         MeshWant::Values { .. } | MeshWant::OnGeometry { .. } => "the values",
         MeshWant::Iso { .. } => "the iso-surface",
+        MeshWant::PressureLines { .. } => "the pressure lines",
+        MeshWant::Arrows { .. } => "the flow arrows",
+        MeshWant::FlowLines { .. } => "the flow lines",
     };
     format!("Studio could not make {what}: {why}.")
 }
@@ -471,12 +474,14 @@ pub fn making(jobs: &MeshJobs) -> Option<String> {
 
 /// Show or hide (`visible`) the layers of `scene` of the store's data, as the Volume (Mesh)
 /// switch does: a volume's, or everything of a `mesh` (its surfaces, the outlines of its tags
-/// and its iso-surfaces).
+/// and its iso-surfaces), not the lines and arrows of its perfusion.
 pub fn show_data(scene: &mut voxstrata_render::RenderScene, mesh: bool, visible: bool) {
     use voxstrata_render::LayerKind;
     for layer in &mut scene.layers {
+        // the perfusion's lines are drawn over the data, not of it
         let of_the_data = match layer.kind {
             LayerKind::Volume(_) | LayerKind::Cutaway(_) => true,
+            LayerKind::Lines(_) if voxstrata_doc::present::is_flow_layer(layer.id) => false,
             LayerKind::Fem(_) | LayerKind::Lines(_) | LayerKind::Mesh(_) => mesh,
             _ => false,
         };

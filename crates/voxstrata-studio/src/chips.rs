@@ -149,7 +149,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document, images: &[ImageInfo]) -> ChipAction
         add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Add a variable"));
         Popup::menu(&add).show(|ui| {
             for image in &others {
-                let item = ui.selectable_label(false, &image.name);
+                let mut item = ui.selectable_label(false, &image.name);
+                // what it is, where the store says
+                if !image.description.is_empty() {
+                    item = item.on_hover_text(&image.description);
+                }
                 let label = format!("Add {}", image.name);
                 item.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, false, &label)

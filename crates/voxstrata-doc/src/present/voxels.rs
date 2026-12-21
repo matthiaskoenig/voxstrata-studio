@@ -6,19 +6,19 @@ use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_pipeline::iso::iso_lod;
 use voxstrata_pipeline::range::resolve;
 use voxstrata_render::{
-    BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MAX_TREES,
-    MeshLayer, SliceLayer, TubeColour, TubeStyle, TubesLayer, VolumeLayer, plane_bricks,
+    BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MeshLayer,
+    SliceLayer, VolumeLayer, plane_bricks,
 };
 
 use super::{
-    HELD_IN_PART, IsoDrawn, LUMEN_GREY, NOT_WRITTEN, PanelNote, Presenter, ViewPort, drawn_from,
-    flat_axis, grid_refused, iso_values, legend_colour, level_for, no_iso_note, not_held, orbit,
-    pixels_per_unit, position, range_stats, raw_range, render_axis, sentence, slice_axis,
-    time_text, tree_colours, uniform_note,
+    HELD_IN_PART, IsoDrawn, LUMEN_GREY, NOT_WRITTEN, PanelNote, Presenter, TUBES, TubesShown,
+    ViewPort, drawn_from, flat_axis, grid_refused, iso_values, legend_colour, level_for,
+    no_iso_note, not_held, orbit, pixels_per_unit, position, range_stats, raw_range, render_axis,
+    sentence, slice_axis, time_text, tubes_layer, tubes_not_drawn, uniform_note,
 };
 use crate::flow::Plane;
 use crate::format::format_count;
-use crate::{Document, Iso, Mode3d, Side, VesselColour, VesselStyle, ViewKind};
+use crate::{Document, Iso, Mode3d, Side, ViewKind};
 
 impl Presenter {
     /// Panel `view` of a voxel store: its layers from `first_layer` on, the bricks they need
@@ -251,6 +251,7 @@ impl Presenter {
                     px_per_um: 1.0,
                     three_d: true,
                     cut: settings.mode == Mode3d::Cutaway && clip.is_some(),
+                    keep: clip.is_some().then_some(doc.shared.side),
                     time,
                 };
                 let (flow, said) = self.flow.panel(view.panel, settings, &plane, &self.look);
@@ -261,53 +262,21 @@ impl Presenter {
                     kind,
                 }));
             }
-            if let Some(trees) = &self.vessels
-                && settings.vessel_style != VesselStyle::Off
-            {
-                let shown = |i: usize, t: &String| {
-                    doc.shared.trees.as_ref().is_none_or(|s| s.contains(t))
-                        && i < usize::from(MAX_TREES)
+            if let Some(trees) = &self.vessels {
+                let bounds = grid.bounds();
+                let shown = TubesShown {
+                    id: volume,
+                    scale,
+                    clip,
+                    bounds,
                 };
-                let visible_trees = trees
-                    .trees
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, t)| shown(*i, t))
-                    .fold(0u32, |m, (i, _)| m | 1 << i);
-                let colours = tree_colours(&trees.trees);
-                layers.push(Layer {
-                    id: first_layer + 2,
-                    visible: true,
-                    kind: LayerKind::Tubes(TubesLayer {
-                        tubes: volume,
-                        style: match settings.vessel_style {
-                            VesselStyle::Lines => TubeStyle::Lines,
-                            _ => TubeStyle::Tubes,
-                        },
-                        colour: match settings.vessel_colour {
-                            VesselColour::Tree => TubeColour::Tree(colours),
-                            VesselColour::Lumen => TubeColour::Value {
-                                scale,
-                                colormap: settings.colormap.into(),
-                                trees: colours,
-                            },
-                        },
-                        opacity: doc.shared.vessel_opacity.clamp(0.0, 1.0),
-                        visible_trees,
-                        clip,
-                        bounds: if doc.shared.whole_trees {
-                            (Vec3::splat(-f32::MAX), Vec3::splat(f32::MAX))
-                        } else {
-                            grid.bounds()
-                        },
-                    }),
-                });
-                if trees.not_drawn > 0 {
-                    notes.push(say(format!(
-                        "{} vessel pieces of trees past the {}nd are not drawn.",
-                        format_count(u64::from(trees.not_drawn)),
-                        MAX_TREES
-                    )));
+                if let Some(kind) = tubes_layer(doc, settings, trees, &shown) {
+                    layers.push(Layer {
+                        id: first_layer + TUBES,
+                        visible: true,
+                        kind,
+                    });
+                    notes.extend(tubes_not_drawn(trees).map(say));
                 }
             }
             if let Some(colour) = self.look.bounds {
@@ -424,6 +393,7 @@ impl Presenter {
                         px_per_um: (1.0 / framing.um_per_point.max(1e-12)) as f32,
                         three_d: false,
                         cut: false,
+                        keep: None,
                         time,
                     };
                     let (flow, said) = self.flow.panel(view.panel, settings, &plane, &self.look);

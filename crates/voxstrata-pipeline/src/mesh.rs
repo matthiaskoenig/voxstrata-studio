@@ -34,13 +34,13 @@ thread_local! {
 }
 
 /// Count a piece of work on a mesh on this thread.
-fn worked() {
+pub(crate) fn worked() {
     WORK.with(|w| w.set(w.get() + 1));
 }
 
 /// The pieces of work on a mesh (its copy for the kernels, surfaces, cuts, iso-surfaces, means,
-/// interpolations and resampled bricks) done on the calling thread so far: a host's tests see that its window's
-/// thread does none.
+/// interpolations, resampled bricks, contours, arrows and flow lines) done on the calling thread
+/// so far: a host's tests see that its window's thread does none.
 pub fn mesh_work_here() -> u64 {
     WORK.with(std::cell::Cell::get)
 }
@@ -131,6 +131,18 @@ impl MeshShape {
                 }
             })
             .collect()
+    }
+
+    /// The contour lines at `levels` of `values` (one per position, as [`MeshShape::nodal`]
+    /// gives them) on its triangles: the pressure lines on a cut or a surface of triangles.
+    pub fn contours(&self, values: &[f32], levels: &[f32]) -> Result<Vec<Segment>, MeshError> {
+        worked();
+        contours_on(
+            &self.geometry.positions,
+            &self.geometry.triangles,
+            values,
+            levels,
+        )
     }
 }
 

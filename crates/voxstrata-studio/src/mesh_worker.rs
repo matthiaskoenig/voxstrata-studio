@@ -15,6 +15,7 @@ use voxstrata_data::mesh::{FemMesh, MeshSource, MeshSummary, MeshVar};
 use voxstrata_data::{BoxFuture, DataError};
 use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant, PointsRead, PointsWant};
 use voxstrata_io::result4::Result4Store;
+use voxstrata_io::result5::Totals;
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
 use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid};
@@ -80,6 +81,12 @@ pub enum ToMesh {
     /// Read what the store holds at points ([`voxstrata_doc::present::read_points`]): the
     /// probe's point, the pinned points' courses.
     Points(PointsWant),
+    /// Tell the store's vessel trees.
+    Vessels,
+    /// Read the store's totals as written so far.
+    Totals,
+    /// Read the information of the store's run.
+    Run,
 }
 
 impl ToMesh {
@@ -400,6 +407,13 @@ pub enum FromMesh {
     Brick(Result<Brick, DataError>),
     /// What the store holds at points, or why it could not be read.
     Points(Result<PointsRead, String>),
+    /// The store's vessel trees (none: it has none).
+    Vessels(Option<VesselPieces>),
+    /// The store's totals (none: it has none), or why they could not be read.
+    Totals(Result<Option<Totals>, String>),
+    /// The information of the store's run as JSON text (none: it has none), or why it could
+    /// not be read.
+    Run(Result<Option<String>, String>),
 }
 
 impl FromMesh {
@@ -412,6 +426,9 @@ impl FromMesh {
             FromMesh::Done => "done",
             FromMesh::Brick(_) => "a brick",
             FromMesh::Points(_) => "values at points",
+            FromMesh::Vessels(_) => "the vessel trees",
+            FromMesh::Totals(_) => "the totals",
+            FromMesh::Run(_) => "the record of the run",
         }
     }
 }
@@ -440,6 +457,41 @@ pub struct MeshState {
     pub variables: Vec<MeshVar>,
     /// The extents of each variable, by key.
     pub extents: Vec<(String, Extents)>,
+    /// The largest speed of the perfusion's velocity, um/s (none: no perfusion).
+    pub peak_speed: Option<f64>,
+    /// Whether the store has totals.
+    pub totals: bool,
+    /// Whether the store keeps the information of its run.
+    pub run: bool,
+}
+
+/// The vessel trees of a store, as the window draws and probes them: the pieces of
+/// [`voxstrata_io::result5::Vessels`] without their flow.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VesselPieces {
+    /// The end of each piece towards its tree's root in um.
+    pub start: Vec<[f32; 3]>,
+    /// The other end of each piece in um.
+    pub end: Vec<[f32; 3]>,
+    /// The radius of each piece in um.
+    pub radius: Vec<f32>,
+    /// The tree of each piece: an index into `trees`.
+    pub tree: Vec<u16>,
+    /// The letters of the trees.
+    pub trees: Vec<String>,
+}
+
+impl VesselPieces {
+    /// The pieces of `v`.
+    pub fn of(v: &voxstrata_io::result5::Vessels) -> VesselPieces {
+        VesselPieces {
+            start: v.start.clone(),
+            end: v.end.clone(),
+            radius: v.radius.clone(),
+            tree: v.tree.clone(),
+            trees: v.trees.clone(),
+        }
+    }
 }
 
 impl MeshState {
@@ -456,6 +508,19 @@ impl MeshState {
                 .map(|v| (v.key(), extents_of(source, &v.key())))
                 .collect(),
             variables,
+            peak_speed: source.peak_speed(),
+            totals: false,
+            run: false,
+        }
+    }
+
+    /// What the window knows of the result/4 store `store`.
+    pub fn of_store(store: &Result4Store) -> MeshState {
+        let meta = store.meta();
+        MeshState {
+            totals: meta.totals,
+            run: meta.run,
+            ..MeshState::of(store)
         }
     }
 }
@@ -470,15 +535,20 @@ fn extents_of(source: &dyn MeshSource, key: &str) -> Extents {
     }
 }
 
-/// The key of the variable `want` reads; none for a geometry.
+/// The key of the variable `want` reads; none for a geometry and the velocity's arrows and
+/// lines.
 fn var_of(want: &MeshWant) -> Option<&str> {
     match want {
-        MeshWant::Geometry(_) => None,
+        MeshWant::Geometry(_) | MeshWant::Arrows { .. } | MeshWant::FlowLines { .. } => None,
         MeshWant::Values { var, .. }
         | MeshWant::OnGeometry { var, .. }
         | MeshWant::Iso { var, .. } => Some(var),
+        MeshWant::PressureLines { .. } => Some(PRESSURE),
     }
 }
+
+/// The key of the perfusion's pressure ([`MeshVar::key`] of a [`MeshVarKind::Pressure`]).
+const PRESSURE: &str = "flow/pressure";
 
 /// A mesh store the mesh worker holds: what the window knows of it, kept up to date by the
 /// worker's answers. It holds no mesh ([`MeshSource::summary`] says what is known of it) and
@@ -486,6 +556,8 @@ fn var_of(want: &MeshWant) -> Option<&str> {
 pub struct RemoteMesh {
     state: RwLock<MeshState>,
     ask: AskFn,
+    /// The store's vessel trees, told once it opened.
+    vessels: Option<VesselPieces>,
 }
 
 impl RemoteMesh {
@@ -495,13 +567,69 @@ impl RemoteMesh {
             url: url.to_owned(),
             token,
         };
-        match decode::<FromMesh>(&ask(encode(&open)).await?)? {
-            FromMesh::Opened(state) => Ok(RemoteMesh {
-                state: RwLock::new(state?),
-                ask,
-            }),
+        let state = match decode::<FromMesh>(&ask(encode(&open)).await?)? {
+            FromMesh::Opened(state) => state?,
+            other => {
+                return Err(format!(
+                    "the mesh worker answered {} to the opening",
+                    other.what()
+                ));
+            }
+        };
+        let vessels = match decode::<FromMesh>(&ask(encode(&ToMesh::Vessels)).await?)? {
+            FromMesh::Vessels(vessels) => vessels,
+            other => {
+                return Err(format!(
+                    "the mesh worker answered {} to the vessel trees",
+                    other.what()
+                ));
+            }
+        };
+        Ok(RemoteMesh {
+            state: RwLock::new(state),
+            ask,
+            vessels,
+        })
+    }
+
+    /// The store's vessel trees (none: it has none).
+    pub fn vessels(&self) -> Option<&VesselPieces> {
+        self.vessels.as_ref()
+    }
+
+    /// Whether the store has totals.
+    pub fn has_totals(&self) -> bool {
+        self.state().totals
+    }
+
+    /// Whether the store keeps the information of its run.
+    pub fn has_run(&self) -> bool {
+        self.state().run
+    }
+
+    /// The store's totals as written so far, read in the worker (none: it has none).
+    pub async fn totals(&self) -> Result<Option<Totals>, String> {
+        let answer = (self.ask)(encode(&ToMesh::Totals)).await?;
+        match decode::<FromMesh>(&answer)? {
+            FromMesh::Totals(totals) => totals,
             other => Err(format!(
-                "the mesh worker answered {} to the opening",
+                "the mesh worker answered {} to the totals",
+                other.what()
+            )),
+        }
+    }
+
+    /// The information of the store's run, read in the worker (none: it has none).
+    pub async fn run(&self) -> Result<Option<serde_json::Value>, String> {
+        let answer = (self.ask)(encode(&ToMesh::Run)).await?;
+        match decode::<FromMesh>(&answer)? {
+            FromMesh::Run(Ok(Some(text))) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|e| format!("the record of the run is not JSON ({e})")),
+            FromMesh::Run(Ok(None)) => Ok(None),
+            FromMesh::Run(Err(why)) => Err(why),
+            other => Err(format!(
+                "the mesh worker answered {} to the record of the run",
                 other.what()
             )),
         }
@@ -541,9 +669,12 @@ impl RemoteMesh {
                 .find(|v| v.key() == key)
                 .map_or_else(|| key.to_owned(), |v| v.name)
         });
-        match name {
-            Some(name) => voxstrata_doc::said::values_unread(&name, &e),
-            None => voxstrata_doc::said::unread("The mesh", &e),
+        match (name, want) {
+            (Some(name), _) => voxstrata_doc::said::values_unread(&name, &e),
+            (None, MeshWant::Arrows { .. } | MeshWant::FlowLines { .. }) => {
+                voxstrata_doc::said::unread("The perfusion", &e)
+            }
+            (None, _) => voxstrata_doc::said::unread("The mesh", &e),
         }
     }
 
@@ -625,6 +756,10 @@ impl MeshSource for RemoteMesh {
 
     fn cell_of_value(&self) -> Arc<[u32]> {
         Arc::from([])
+    }
+
+    fn peak_speed(&self) -> Option<f64> {
+        self.state().peak_speed
     }
 
     fn refresh(&self) -> BoxFuture<'_, Result<bool, DataError>> {
@@ -753,7 +888,7 @@ impl MeshServer {
 
     /// What the window knows of the store.
     pub fn state(&self) -> MeshState {
-        MeshState::of(self.store.as_ref())
+        MeshState::of_store(self.store.as_ref())
     }
 
     /// Whether the device of the kernels was lost (its callbacks delivered first).
@@ -826,6 +961,17 @@ impl MeshServer {
             ToMesh::Brick { var, grid, key } => FromMesh::Brick(self.brick(&var, &grid, key).await),
             // read on the CPU: no device to lose
             ToMesh::Points(want) => FromMesh::Points(self.volumes.read_points(&want).await),
+            ToMesh::Vessels => FromMesh::Vessels(self.store.vessels().map(VesselPieces::of)),
+            ToMesh::Totals => {
+                FromMesh::Totals(self.store.totals().await.map_err(|e| e.to_string()))
+            }
+            ToMesh::Run => FromMesh::Run(
+                self.store
+                    .run()
+                    .await
+                    .map(|run| run.map(|v| v.to_string()))
+                    .map_err(|e| e.to_string()),
+            ),
             ToMesh::LoseDevice => {
                 if let Some(gpu) = &self.kernels.lock().expect("the kernels").gpu {
                     gpu.device.destroy();

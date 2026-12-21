@@ -6,7 +6,7 @@ use egui::{Color32, RichText, Ui, vec2};
 use voxstrata_doc::present::tree_colour;
 use voxstrata_doc::{PanelSettings, Shared, VesselColour, VesselStyle};
 use voxstrata_ui::theme_in;
-use voxstrata_ui::widgets::{ValueSlider, field, section, segmented, switch};
+use voxstrata_ui::widgets::{ValueSlider, field, section, segmented, segmented_with, switch};
 
 /// The shared controls of the trees `trees` (their letters, in the store's order).
 pub fn show(ui: &mut Ui, shared: &mut Shared, trees: &[String]) {
@@ -61,8 +61,13 @@ pub fn show(ui: &mut Ui, shared: &mut Shared, trees: &[String]) {
     .on_hover_text("The whole trees, not cut by the grid's box");
 }
 
-/// How the panel of `settings` draws the trees.
-pub fn panel(ui: &mut Ui, settings: &mut PanelSettings) {
+/// Why a store's trees are not coloured by their lumen: it keeps no concentrations in it.
+pub const NO_LUMEN: &str =
+    "This store keeps no concentrations in the vessels: they are coloured by tree";
+
+/// How the panel of `settings` draws the trees; `lumen`: whether the store keeps the
+/// concentrations in their lumen (else they are coloured by tree).
+pub fn panel(ui: &mut Ui, settings: &mut PanelSettings, lumen: bool) {
     field(ui, "Draw", |ui| {
         let mut style = match settings.vessel_style {
             VesselStyle::Tubes => 0,
@@ -77,10 +82,11 @@ pub fn panel(ui: &mut Ui, settings: &mut PanelSettings) {
         r
     });
     field(ui, "Colour", |ui| {
-        let mut colour = usize::from(settings.vessel_colour == VesselColour::Tree);
+        let mut colour = usize::from(!lumen || settings.vessel_colour == VesselColour::Tree);
+        let off = [(!lumen).then_some(NO_LUMEN), None];
         let r = ui
             .add_enabled_ui(settings.vessel_style != VesselStyle::Off, |ui| {
-                segmented(ui, &mut colour, &["By lumen", "By tree"], None)
+                segmented_with(ui, &mut colour, &["By lumen", "By tree"], None, &off)
             })
             .inner;
         if r.changed() {

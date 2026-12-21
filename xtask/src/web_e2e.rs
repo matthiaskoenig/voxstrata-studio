@@ -217,6 +217,9 @@ struct Measured {
     /// 95th percentile, ms.
     orbit_px: [f64; 2],
     orbit_ms: [f64; 2],
+    /// The vessel store's 3D cutaway with its vessel trees, flow lines and pressure lines,
+    /// orbited at 1440p: its frames' median and 95th percentile, ms.
+    perfusion_ms: [f64; 2],
 }
 
 fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
@@ -289,6 +292,16 @@ pub fn web_e2e() -> ExitCode {
             m.orbit_ms[0],
             1000.0 / m.orbit_ms[0],
             m.orbit_ms[1]
+        );
+    }
+    if m.perfusion_ms[0] > 0.0 {
+        println!(
+            "the vessel trees, flow lines and pressure lines of a mesh orbited (worker, {:.0} x {:.0} px): frames {:.1} ms median ({:.0} fps), {:.1} ms p95",
+            m.orbit_px[0],
+            m.orbit_px[1],
+            m.perfusion_ms[0],
+            1000.0 / m.perfusion_ms[0],
+            m.perfusion_ms[1]
         );
     }
     if failed.is_empty() {
@@ -466,8 +479,63 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             mesh_probe(out),
             failed,
         );
+        check(
+            "the_perfusion_and_the_vessels_of_a_mesh_are_drawn",
+            mesh_flow(base, out, m),
+            failed,
+        );
     }
     Ok(())
+}
+
+/// the_perfusion_and_the_vessels_of_a_mesh_are_drawn: the vessel store opened again, its
+/// pressure lines, arrows and flow lines drawn on the 2D cut, made in the mesh worker; in 3D,
+/// its vessel trees and its flow lines; nothing fails, the console has no errors.
+fn mesh_flow(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
+    open(&format!("{base}?store={base}vessels.zarr"))?;
+    wait_for("the mesh's cut is drawn", Duration::from_secs(120), |s| {
+        s["store"].is_string() && settled(s) && s["surfaces"].as_u64().unwrap_or(0) > 0
+    })?;
+    eval("() => { window.studio.show_flow(); return 1 }")?;
+    let drawn = |s: &Value, k: usize| s["flow_drawn"][k].as_u64().unwrap_or(0);
+    let s = wait_for(
+        "the perfusion is drawn on the cut",
+        Duration::from_secs(180),
+        |s| settled(s) && drawn(s, 0) > 0 && drawn(s, 1) > 0,
+    )?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-flow.png").to_string_lossy(),
+    ]);
+    if s["mesh_failed"] != 0 {
+        return Err(format!("a piece of the perfusion failed: {s}"));
+    }
+    let three_d = eval(
+        "() => { const s = JSON.parse(window.studio.stats()); const [x0, y0, x1, y1] = s.places.view_toggles[0]; return [x1 - (x1 - x0) / 4, (y0 + y1) / 2] }",
+    )?;
+    point(
+        three_d[0].as_f64().unwrap_or(0.0),
+        three_d[1].as_f64().unwrap_or(0.0),
+        true,
+    )?;
+    let s = wait_for(
+        "the vessel trees and the flow lines are drawn in 3D",
+        Duration::from_secs(180),
+        |s| settled(s) && s["tubes_drawn"].as_u64().unwrap_or(0) > 0 && drawn(s, 0) > 0,
+    )?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-vessels.png").to_string_lossy(),
+    ]);
+    (_, m.perfusion_ms) = orbited_frames()?;
+    let mut refused = webgpu_refusals()?;
+    refused.extend(gpu_errors()?);
+    refused.extend(console_errors()?);
+    if refused.is_empty() && s["failed"] == 0 && s["mesh_failed"] == 0 {
+        Ok(())
+    } else {
+        Err(format!("{refused:?} {s}"))
+    }
 }
 
 /// the_volume_of_a_mesh_is_drawn_from_bricks_its_worker_makes: the vessel store opened again
@@ -727,13 +795,23 @@ fn mesh_volume_restart(out: &Path) -> Result<(), String> {
 /// store (after [`mesh_volume`]) turned for 4 s as after a drag released: its frames' times
 /// (measured, not checked against a bound).
 fn mesh_volume_orbit(m: &mut Measured) -> Result<(), String> {
+    let (px, ms) = orbited_frames()?;
+    m.orbit_px = px;
+    m.orbit_ms = ms;
+    Ok(())
+}
+
+/// The frames of the views turned for 4 s at 2560 x 1440, as after a drag released: the
+/// canvas (px), and the frames' median and 95th percentile over the last 3.5 s, ms (the
+/// window put back as it was).
+fn orbited_frames() -> Result<([f64; 2], [f64; 2]), String> {
     let was = eval("() => [window.outerWidth, window.outerHeight]")?;
     axi(&["resize", "2560", "1440"])?;
     wait_for("the view rests", Duration::from_secs(120), settled)?;
     let px = eval(
         "() => [window.innerWidth * devicePixelRatio, window.innerHeight * devicePixelRatio]",
     )?;
-    // the views turned as after a drag released, for 4 s
+    let px = [px[0].as_f64().unwrap_or(0.0), px[1].as_f64().unwrap_or(0.0)];
     eval("() => { window.studio.turn_views(4); return 1 }")?;
     std::thread::sleep(Duration::from_millis(4300));
     let s = stats()?;
@@ -758,9 +836,7 @@ fn mesh_volume_orbit(m: &mut Measured) -> Result<(), String> {
         return Err(format!("too few frames while orbiting: {ms:?}"));
     }
     let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
-    m.orbit_px = [px[0].as_f64().unwrap_or(0.0), px[1].as_f64().unwrap_or(0.0)];
-    m.orbit_ms = [at(0.5), at(0.95)];
-    Ok(())
+    Ok((px, [at(0.5), at(0.95)]))
 }
 
 /// A drag by the primary button from (x, y), `dx` to the right, as a user's hand gives it: a

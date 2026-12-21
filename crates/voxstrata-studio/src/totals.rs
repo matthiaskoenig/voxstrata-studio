@@ -5,13 +5,12 @@
 //! output times are written; a read which fails is told until one succeeds (Retry, or the next
 //! times written).
 
-use std::sync::Arc;
-
 use egui::{Color32, Key, RichText, Stroke, Ui};
 use voxstrata_doc::format::{NBSP, display_units, format_number};
-use voxstrata_io::result5::{ResultStore, TotalGroup, TotalSeries, Totals};
+use voxstrata_io::result5::{TotalGroup, TotalSeries, Totals};
 use voxstrata_ui::theme_in;
 
+use crate::dataset::StoreInfo;
 use crate::reads::Reads;
 
 /// The most totals plotted at once.
@@ -277,8 +276,8 @@ pub struct TotalsView {
 impl TotalsView {
     /// Take the reads that came back; read the totals of `store` again where more output times
     /// were written, it is another store, or Retry asked.
-    pub fn poll(&mut self, store: Option<&Arc<ResultStore>>) {
-        let id = store.map_or(0, |s| Arc::as_ptr(s) as usize);
+    pub fn poll(&mut self, store: Option<&StoreInfo>) {
+        let id = store.map_or(0, StoreInfo::id);
         if id != self.store {
             *self = TotalsView {
                 store: id,
@@ -304,11 +303,8 @@ impl TotalsView {
         let written = store.written();
         if self.reads.in_flight() == 0 && self.asked != Some(written) {
             self.asked = Some(written);
-            let store = store.clone();
-            self.reads.spawn(async move {
-                let read = store.totals().await.map_err(|e| e.to_string());
-                (id, read)
-            });
+            let read = store.totals();
+            self.reads.spawn(async move { (id, read.await) });
         }
     }
 

@@ -94,6 +94,14 @@ mod web {
             }
         }
 
+        /// Draw the perfusion on every panel: its pressure lines, arrows and flow lines (for the
+        /// page's tests).
+        pub fn show_flow(&self) {
+            if let Some(mut app) = self.runner.app_mut::<StudioApp>() {
+                app.show_flow();
+            }
+        }
+
         /// Hang the mesh worker, as a fault which never reaches the page would, and take it for
         /// stopped when a message waits `deadline_ms` for its answer (for the page's tests): the
         /// page starts it again, gives it the store and asks again.

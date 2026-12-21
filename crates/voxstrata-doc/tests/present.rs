@@ -505,6 +505,7 @@ fn vessel_trees_are_drawn_in_3d_as_the_panel_and_the_shared_settings_say() {
     p.set_vessels(Some(VesselTrees {
         trees: vec!["A".into(), "P".into(), "V".into()],
         not_drawn: 0,
+        lumen: true,
     }));
     doc.panels[0].settings.view = voxstrata_doc::ViewKind::TwoD;
     assert_eq!(tubes(&mut p, &doc).0, None);
@@ -552,6 +553,7 @@ fn vessel_trees_are_drawn_in_3d_as_the_panel_and_the_shared_settings_say() {
     p.set_vessels(Some(VesselTrees {
         trees: (0..40).map(|i| format!("T{i}")).collect(),
         not_drawn: 12,
+        lumen: true,
     }));
     let notes = tubes(&mut p, &doc).1;
     assert!(

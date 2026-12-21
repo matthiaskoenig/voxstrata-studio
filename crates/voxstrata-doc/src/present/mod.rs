@@ -15,7 +15,7 @@ use voxstrata_render::{
     VolumeMode,
 };
 
-use crate::format::{distinct_digits, format_quantity, format_time, time_unit};
+use crate::format::{distinct_digits, format_count, format_quantity, format_time, time_unit};
 use crate::{Axis, Document, Iso, Mode3d, RangeMode, View2d, ViewKind};
 use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
@@ -24,15 +24,16 @@ mod mesh_volume;
 mod voxels;
 
 pub use mesh::{
-    FIRST_MESH_ISO, GeometryKey, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant, fem_refusal,
-    make, mesh_images,
+    FIRST_MESH_ISO, GeometryKey, MESH_TUBES, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant,
+    fem_refusal, make, mesh_images,
 };
 pub use mesh_volume::{PointsRead, PointsWant, grid_refused, make_brick, mesh_grid, read_points};
 
 use crate::flow::Flow;
 pub use crate::flow::{
-    ARROWS_IN_2D, FlowData, FlowImages, FlowLegend, FlowWant, NO_PRESSURE, NO_VELOCITY, PlaneKey,
-    SPEED_FROM, STILL, SpeedLegend, TagImages, VectorField, read_flow,
+    ARROWS_IN_2D, FlowData, FlowImages, FlowLegend, FlowOffer, FlowWant, MESH_ARROWS_IN_2D,
+    NO_PRESSURE, NO_VELOCITY, Over, PlaneKey, SPEED_FROM, STILL, STILL_MESH, SpeedLegend,
+    TagImages, VectorField, read_flow,
 };
 
 /// The open sources of a document by variable name.
@@ -218,6 +219,8 @@ pub struct PanelCaps {
     pub pressure: bool,
     /// The vessel trees.
     pub vessels: bool,
+    /// The concentrations in the vessels' lumen (to colour the trees by).
+    pub lumen: bool,
     /// The values of the panel's variable (for a range entered).
     pub range: [f64; 2],
     /// Whether the panel draws a mesh (its edges are the cells', not the voxels').
@@ -246,6 +249,9 @@ pub struct VesselTrees {
     pub trees: Vec<String>,
     /// The pieces not drawn.
     pub not_drawn: u32,
+    /// Whether the store keeps the concentrations in the lumen (a voxel store; a mesh store
+    /// keeps none: its trees are coloured by tree).
+    pub lumen: bool,
 }
 
 /// The colour of tree `letter` (sRGB), the `index`th of its store: the viewer's arterial red,
@@ -290,6 +296,76 @@ fn tree_colours(trees: &[String]) -> Vec<[f32; 4]> {
             [linear(r), linear(g), linear(b), 1.0]
         })
         .collect()
+}
+
+/// The layer of a panel's vessel trees, by its offset from the panel's first.
+const TUBES: LayerId = 2;
+
+/// The tubes a panel draws: the renderer's id of their set, the scale of the lumen's values,
+/// the clip and the box they are cut to (unless whole).
+struct TubesShown {
+    id: voxstrata_render::TubesId,
+    scale: Scale,
+    clip: Option<voxstrata_render::Clip>,
+    bounds: (glam::Vec3, glam::Vec3),
+}
+
+/// The layer of the vessel trees `trees` a panel of `settings` draws in `doc` (none: off):
+/// tubes or lines, by tree or by the lumen's values (by tree where the store keeps none).
+fn tubes_layer(
+    doc: &Document,
+    settings: &crate::PanelSettings,
+    trees: &VesselTrees,
+    shown: &TubesShown,
+) -> Option<voxstrata_render::LayerKind> {
+    use voxstrata_render::{LayerKind, TubeColour, TubeStyle, TubesLayer};
+    if settings.vessel_style == crate::VesselStyle::Off {
+        return None;
+    }
+    let visible = |i: usize, t: &String| {
+        doc.shared.trees.as_ref().is_none_or(|s| s.contains(t)) && i < usize::from(MAX_TREES)
+    };
+    let visible_trees = trees
+        .trees
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| visible(*i, t))
+        .fold(0u32, |m, (i, _)| m | 1 << i);
+    let colours = tree_colours(&trees.trees);
+    Some(LayerKind::Tubes(TubesLayer {
+        tubes: shown.id,
+        style: match settings.vessel_style {
+            crate::VesselStyle::Lines => TubeStyle::Lines,
+            _ => TubeStyle::Tubes,
+        },
+        colour: match settings.vessel_colour {
+            crate::VesselColour::Lumen if trees.lumen => TubeColour::Value {
+                scale: shown.scale,
+                colormap: settings.colormap.into(),
+                trees: colours,
+            },
+            _ => TubeColour::Tree(colours),
+        },
+        opacity: doc.shared.vessel_opacity.clamp(0.0, 1.0),
+        visible_trees,
+        clip: shown.clip,
+        bounds: if doc.shared.whole_trees {
+            (glam::Vec3::splat(-f32::MAX), glam::Vec3::splat(f32::MAX))
+        } else {
+            shown.bounds
+        },
+    }))
+}
+
+/// What a panel drawing `trees` says of the pieces of trees past [`MAX_TREES`].
+fn tubes_not_drawn(trees: &VesselTrees) -> Option<String> {
+    (trees.not_drawn > 0).then(|| {
+        format!(
+            "{} vessel pieces of trees past the {}nd are not drawn.",
+            format_count(u64::from(trees.not_drawn)),
+            MAX_TREES
+        )
+    })
 }
 
 /// An iso-surface a panel draws: of its variable at the time shown, from the bricks of `lod`, at
@@ -392,6 +468,13 @@ pub struct Presenter {
 /// The layer ids of a panel: its first is `panel * LAYERS + 1`.
 const LAYERS: LayerId = 64;
 
+/// Whether layer `id` is one of a panel's perfusion: its pressure lines, its flow lines or its
+/// arrows (drawn over the data, shown with it hidden).
+pub fn is_flow_layer(id: LayerId) -> bool {
+    use crate::flow::{ARROWS_LAYER, LINES_LAYER, PRESSURE_LAYER};
+    id > 0 && [PRESSURE_LAYER, LINES_LAYER, ARROWS_LAYER].contains(&((id - 1) % LAYERS))
+}
+
 impl Presenter {
     /// A presenter of `sources` (the variables of `doc` are looked up by name each frame).
     pub fn new(_doc: &Document, sources: Sources) -> Presenter {
@@ -456,6 +539,38 @@ impl Presenter {
         self.flow.set_data(want, data);
     }
 
+    /// What the store's flow offers a panel: its pressure lines, its arrows and flow lines,
+    /// the vector fields to draw in their place; of a voxel store's images or a mesh's
+    /// perfusion.
+    pub fn flow_offer(&self) -> FlowOffer {
+        match &self.mesh {
+            Some(m) => {
+                let of = mesh::mesh_flow_of(m.source.as_ref(), &crate::PanelSettings::default());
+                let mut overlays = vec![(crate::VectorOverlay::Off, "Off".to_owned())];
+                if of.velocity.is_some() {
+                    overlays.push((crate::VectorOverlay::Velocity, "Fluid velocity".to_owned()));
+                }
+                FlowOffer {
+                    pressure: of.pressure.is_some(),
+                    velocity: of.velocity.is_some(),
+                    still: of.velocity.as_ref().is_some_and(|(peak, _)| *peak == 0.0),
+                    overlays,
+                    over: Over::Mesh,
+                }
+            }
+            None => {
+                let images = &self.flow.images;
+                FlowOffer {
+                    pressure: images.pressure.is_some(),
+                    velocity: images.velocity.is_some(),
+                    still: images.still(),
+                    overlays: images.overlays(),
+                    over: Over::Grid,
+                }
+            }
+        }
+    }
+
     /// The legend of panel `panel`'s flow in the last frame.
     pub fn flow_legend(&self, panel: usize) -> Option<FlowLegend> {
         self.flow
@@ -477,14 +592,14 @@ impl Presenter {
             None => source.is_none_or(|s| s.grid().dims[2] <= 1),
         };
         let range = self.values_of(doc, panel).map_or([0.0, 1.0], |(_, r)| r);
-        let images = &self.flow.images;
+        let offer = self.flow_offer();
         let mut reasons = Vec::new();
-        if images.velocity.is_none() {
+        if !offer.velocity {
             reasons.push((Setting::Flow, NO_VELOCITY));
-        } else if images.still() {
-            reasons.push((Setting::Flow, STILL));
+        } else if offer.still {
+            reasons.push((Setting::Flow, offer.over.still()));
         }
-        if images.pressure.is_none() {
+        if !offer.pressure {
             reasons.push((Setting::Pressure, NO_PRESSURE));
         }
         let three_d = doc
@@ -492,7 +607,11 @@ impl Presenter {
             .get(panel)
             .is_some_and(|p| p.settings.view == ViewKind::ThreeD);
         if three_d {
-            reasons.push((Setting::Arrows, ARROWS_IN_2D));
+            let why = match offer.over {
+                Over::Grid => ARROWS_IN_2D,
+                Over::Mesh => MESH_ARROWS_IN_2D,
+            };
+            reasons.push((Setting::Arrows, why));
         }
         if self.vessels.is_none() {
             reasons.push((Setting::Vessels, "This result has no vessel trees."));
@@ -516,9 +635,10 @@ impl Presenter {
             three_d: !flat,
             iso: !flat,
             volume: !flat,
-            flow: images.velocity.is_some() && !images.still(),
-            pressure: images.pressure.is_some(),
+            flow: offer.velocity && !offer.still,
+            pressure: offer.pressure,
             vessels: self.vessels.is_some() && !flat,
+            lumen: self.vessels.as_ref().is_some_and(|v| v.lumen),
             range,
             mesh: mesh.is_some(),
             reasons,

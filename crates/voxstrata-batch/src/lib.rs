@@ -194,13 +194,30 @@ fn same_iso(a: &IsoWant, b: &IsoWant) -> bool {
         == (&b.variable, b.time, b.lod, b.value.to_bits())
 }
 
+/// The pieces of the vessel trees `v` as tubes (their values not known yet).
+pub fn tubes_of(v: &voxstrata_io::result5::Vessels) -> Vec<Tube> {
+    (0..v.radius.len())
+        .map(|i| Tube {
+            a: glam::Vec3::from(v.start[i]),
+            b: glam::Vec3::from(v.end[i]),
+            radius: v.radius[i],
+            tree: v.tree[i],
+            value: f32::NAN,
+        })
+        .collect()
+}
+
 impl Batch {
     /// The document's data, from the store it names.
     pub async fn open(gpu: &Gpu, doc: &Document) -> Result<Batch, BatchError> {
         let store = match open_store(doc).await? {
             Opened::Voxels(store) => store,
             Opened::Mesh(store) => {
+                let vessels = store.vessels().map(|v| (tubes_of(v), v.trees.clone()));
                 let mut batch = Batch::with_mesh(gpu, doc, store, None)?;
+                if let Some((tubes, trees)) = vessels {
+                    batch.set_mesh_tubes(&tubes, trees);
+                }
                 batch.set_look(theme_look());
                 return Ok(batch);
             }
@@ -282,15 +299,7 @@ impl Batch {
         }
         // the vessels, as tubes of each volume (their values: the volume's lumen)
         if let Some(v) = store.as_ref().and_then(|s| s.vessels()) {
-            let tubes: Vec<Tube> = (0..v.radius.len())
-                .map(|i| Tube {
-                    a: glam::Vec3::from(v.start[i]),
-                    b: glam::Vec3::from(v.end[i]),
-                    radius: v.radius[i],
-                    tree: v.tree[i],
-                    value: f32::NAN,
-                })
-                .collect();
+            let tubes = tubes_of(v);
             let mut not_drawn = 0;
             for &id in ids.values() {
                 not_drawn = renderer.add_tubes(gpu, id, &tubes);
@@ -298,6 +307,7 @@ impl Batch {
             presenter.set_vessels(Some(VesselTrees {
                 trees: v.trees.clone(),
                 not_drawn,
+                lumen: true,
             }));
         }
         Ok(Batch {
@@ -369,6 +379,19 @@ impl Batch {
             mesh_kept: voxstrata_doc::present::MeshKept::new(),
             clears: Vec::new(),
         })
+    }
+
+    /// The vessel trees `trees` of the mesh store shown, their pieces `tubes` (a mesh store keeps
+    /// no concentrations in their lumen: they are coloured by tree).
+    pub fn set_mesh_tubes(&mut self, tubes: &[Tube], trees: Vec<String>) {
+        let not_drawn =
+            self.renderer
+                .add_tubes(&self.gpu, voxstrata_doc::present::MESH_TUBES, tubes);
+        self.presenter.set_vessels(Some(VesselTrees {
+            trees,
+            not_drawn,
+            lumen: false,
+        }));
     }
 
     /// Start from the pieces of the mesh another presenter made (Studio's window's): what it

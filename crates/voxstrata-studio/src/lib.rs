@@ -48,7 +48,7 @@ pub use app::native_options;
 pub use app::{Marker, PanelChrome, StudioApp};
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
-pub use dataset::{Dataset, FieldOpener, Shown};
+pub use dataset::{Dataset, FieldOpener, Shown, StoreInfo, VesselsOf};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;
 #[cfg(target_arch = "wasm32")]

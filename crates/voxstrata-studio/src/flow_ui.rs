@@ -4,24 +4,24 @@
 
 use egui::{RichText, Ui};
 use voxstrata_doc::PanelSettings;
-use voxstrata_doc::present::{FlowImages, PanelCaps, Setting};
+use voxstrata_doc::present::{FlowOffer, PanelCaps, Setting};
 use voxstrata_render::Colormap;
 use voxstrata_ui::theme_in;
 use voxstrata_ui::widgets::Colorbar;
 use voxstrata_ui::widgets::{ValueSlider, field, section, switch};
 
 /// The section of the panel of `settings` (`n` its number where there are several, for the
-/// controls' names), the store's flow `images`, what the panel can draw `caps`. Nothing for a
-/// store without flow images; whether it showed the section.
+/// controls' names), what the store's flow `offer`s, what the panel can draw `caps`. Nothing
+/// for a store without flow; whether it showed the section.
 pub fn show(
     ui: &mut Ui,
     settings: &mut PanelSettings,
-    images: &FlowImages,
+    offer: &FlowOffer,
     caps: &PanelCaps,
     n: Option<usize>,
 ) -> bool {
-    let has_velocity = images.velocity.is_some();
-    if images.pressure.is_none() && !has_velocity && images.fluxes.is_empty() {
+    let has_velocity = offer.velocity;
+    if !offer.any() {
         return false;
     }
     let named = |name: &str| match n {
@@ -29,12 +29,12 @@ pub fn show(
         None => name.to_owned(),
     };
     section(ui, "Lines");
-    let vectors = images.vectors(&settings.vectors).map(|v| v.label.clone());
+    let vectors = offer.label(&settings.vectors).map(str::to_owned);
     let flow_off = vectors
         .as_ref()
         .map(|label| format!("The vectors chosen ({label}) are drawn in its place"))
         .or_else(|| caps.reason(Setting::Flow).map(str::to_owned));
-    if images.pressure.is_some() {
+    if offer.pressure {
         field(ui, "Pressure", |ui| {
             switch(ui, &mut settings.pressure_lines, &named("Pressure lines"))
         });
@@ -74,7 +74,7 @@ pub fn show(
             r.on_disabled_hover_text(why);
         }
     }
-    let overlays = images.overlays();
+    let overlays = &offer.overlays;
     if overlays.len() > 1 {
         let current = overlays
             .iter()
@@ -85,7 +85,7 @@ pub fn show(
                 .selected_text(current.as_str())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for (overlay, label) in &overlays {
+                    for (overlay, label) in overlays {
                         ui.selectable_value(&mut settings.vectors, overlay.clone(), label);
                     }
                 })
@@ -102,8 +102,8 @@ pub fn show(
 }
 
 /// The legend of a panel's flow: the pressure lines' step, the speeds' colour bar (magma from
-/// its red) with what it says on hover.
-pub fn legend(ui: &mut Ui, legend: &voxstrata_doc::present::FlowLegend) {
+/// its red) with what it says on hover, at least `width` wide (the field's bar's, below it).
+pub fn legend(ui: &mut Ui, legend: &voxstrata_doc::present::FlowLegend, width: f32) {
     let t = theme_in(ui);
     if let Some(pressure) = &legend.pressure {
         ui.label(
@@ -125,7 +125,7 @@ pub fn legend(ui: &mut Ui, legend: &voxstrata_doc::present::FlowLegend) {
             sample: &sample,
             range: speed.scale.ends(),
             label: &label,
-            width: 150.0,
+            width,
         }
         .show(ui)
         .on_hover_text(speed.notes.join("\n"));

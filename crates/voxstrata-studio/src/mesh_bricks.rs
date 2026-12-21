@@ -8,7 +8,9 @@
 //! ([`Resampler::Worker`]), which sends it to the render worker, holding no frame of the page.
 //! A brick made is kept in the atlas as any brick is: it is made again only once evicted.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 
 use voxstrata_data::mesh::{Locator, MeshSource, MeshVar};
 use voxstrata_data::volume::BrickSource;
@@ -24,12 +26,11 @@ use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid};
 use crate::mesh_worker::RemoteMesh;
 
 /// The volumes of a mesh where the mesh is held (the mesh worker's, or this side's): the
-/// locator of its cells (made once, by the first brick or value that needs it, off the
-/// window's thread) and the values kept for its pieces. The one place a brick is resampled and
+/// values kept for its pieces and the locator of its cells (made once, by the first brick,
+/// value or piece of the perfusion that needs it, off the window's thread). The one place a brick is resampled and
 /// a value read, wherever the mesh is held.
 pub struct MeshVolumes {
     source: Arc<dyn MeshSource>,
-    locator: OnceLock<Locator>,
     kept: Arc<MeshKept>,
 }
 
@@ -37,11 +38,7 @@ impl MeshVolumes {
     /// The volumes of the mesh of `source`, with the values kept in `kept` (shared with its
     /// surfaces': a variable read for one is not read again for the other).
     pub fn new(source: Arc<dyn MeshSource>, kept: Arc<MeshKept>) -> MeshVolumes {
-        MeshVolumes {
-            source,
-            locator: OnceLock::new(),
-            kept,
-        }
+        MeshVolumes { source, kept }
     }
 
     /// The values kept for the mesh's pieces.
@@ -49,9 +46,9 @@ impl MeshVolumes {
         self.kept.clone()
     }
 
+    /// The locator of the mesh's cells, shared with its pieces ([`MeshKept::locator`]).
     fn locator(&self) -> &Locator {
-        self.locator
-            .get_or_init(|| Locator::new(&self.source.mesh()))
+        self.kept.locator(self.source.as_ref())
     }
 
     /// Brick `key` of the volume on `grid` of the variable of key `var`, resampled by `maker`

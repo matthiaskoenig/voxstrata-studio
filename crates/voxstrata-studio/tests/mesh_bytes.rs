@@ -63,7 +63,7 @@ fn ask(request: Vec<u8>) -> Answered {
             match made {
                 MeshMade::Values { values: v, .. } => values = v.len(),
                 MeshMade::Geometry(shape) => positions = shape.geometry.positions.len(),
-                MeshMade::Iso(_) => {}
+                MeshMade::Iso(_) | MeshMade::Lines(_) | MeshMade::Arrows(_) => {}
             }
         }
         CROSSED.lock().unwrap().push(Crossed {

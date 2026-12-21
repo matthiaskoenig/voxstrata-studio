@@ -1,0 +1,519 @@
+//! The perfusion, the vessel trees, the properties, the totals and the record of the run of a
+//! result/4 store in the window: the pressure lines on the mesh's slice and its cut face, the
+//! arrows of the cells' velocity, the flow lines through the cells, the trees' tubes with the
+//! probe's vessel rows, the totals in mol and About this run; natively and where a mesh worker
+//! holds the store.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use common::settle;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+use voxstrata_data::mesh::Location;
+use voxstrata_doc::{Mode3d, Side, ViewKind};
+use voxstrata_io::result4::Result4Store;
+use voxstrata_io::testing::{Result4Builder, TotalSpec, VesselSpec};
+use voxstrata_io::zarr3::FsStore;
+use voxstrata_studio::bridge::{decode, encode};
+use voxstrata_studio::mesh_worker::{Answered, FromMesh, MeshServer, RemoteMesh, ToMesh};
+use voxstrata_studio::{Dataset, StudioApp};
+
+/// The edge of the cubes, um, and their number along each axis: a box of 40 um.
+const H: f64 = 10.0;
+const N: u32 = 4;
+
+/// The velocity of cell `cell` of the cubes: along x in the cubes left of x = 20 um, along y
+/// right of it (um/s).
+fn velocity(cell: usize) -> [f64; 3] {
+    let cube = cell as u32 / 6;
+    if cube % N < 2 {
+        [5.0, 0.0, 0.0]
+    } else {
+        [0.0, 5.0, 0.0]
+    }
+}
+
+/// The pressure falling along x, Pa.
+fn pressure(p: [f64; 3]) -> f64 {
+    1000.0 - 10.0 * p[0]
+}
+
+/// A store of 4^3 cubes of 10 um in `dir`: the field `glucose`, the perfusion, an arterial and a
+/// venous piece across the box, a property of the cells, the totals of glucose and the record
+/// of its run.
+fn store(dir: &Path) -> PathBuf {
+    let path = dir.join("perfused.zarr");
+    let amount = |values: [f64; 2]| TotalSpec {
+        name: "glucose.amount".to_owned(),
+        long_name: None,
+        units: "mM*um^3".to_owned(),
+        values: values.to_vec(),
+    };
+    Result4Builder::cubes([N; 3], H, &[0.0, 60.0])
+        .field("glucose", |t, p| 1.0 + p[0] / 40.0 + f64::from(t))
+        .flow(pressure, velocity)
+        .vessels(VesselSpec {
+            start: vec![[5.0, 15.0, 30.0], [5.0, 30.0, 30.0]],
+            end: vec![[35.0, 15.0, 30.0], [35.0, 30.0, 30.0]],
+            radius: vec![3.0, 2.0],
+            tree: vec![0, 1],
+            flow: vec![f64::NAN; 2],
+            trees: vec!["A".into(), "V".into()],
+            lumen: Vec::new(),
+        })
+        .property(
+            "mesh.volume",
+            "um^3",
+            Location::Cell,
+            vec![H * H * H / 6.0; (N * N * N * 6) as usize],
+        )
+        .totals(vec![
+            amount([1000.0, 1500.0]),
+            TotalSpec {
+                name: "glucose.inflow.portal".to_owned(),
+                long_name: None,
+                units: "mM*um^3/s".to_owned(),
+                values: vec![f64::NAN, 8.0],
+            },
+        ])
+        .run(json!({
+            "study_file": "perfused.study.json",
+            "study": {"version": "study/1", "scene": "perfused.scene.json"},
+            "scene": {"version": "scene/1", "dimension": 3},
+            "voxstrata": {"version": "0.3.0", "commit": "8f0ee8b8a1b2"},
+            "sbmlsim_core": "0.80.0",
+            "petsc_options": ["-ksp_type", "gmres"],
+            "solver": {"linear_rtol": 0.0001},
+            "processes": 16,
+            "threads": {"count": 1, "source": "cli"},
+            "partition": {
+                "partitioner": "ptscotch",
+                "imbalance": {"owned_vertices": 1.11, "halo": 2.62}
+            },
+            "phases": {"setup": 62.5, "transport": 271.0, "output": 18.5},
+            "started": "2026-12-12T12:08:31Z",
+            "finished": "2026-12-12T12:14:37Z"
+        }))
+        .write(&path);
+    path
+}
+
+fn window(dataset: Dataset) -> Harness<'static, StudioApp> {
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"))
+}
+
+fn opened(path: &Path) -> Harness<'static, StudioApp> {
+    window(Dataset::open(path, Some("glucose")).expect("the store"))
+}
+
+fn has_text(h: &Harness<'static, StudioApp>, text: &str) -> bool {
+    h.query_all_by(|n| n.label().is_some_and(|l| l == text) || n.value().is_some_and(|v| v == text))
+        .next()
+        .is_some()
+}
+
+/// The cut face of the 3D cutaway at the slice (z = 20 um), its low side kept.
+fn cutaway(h: &mut Harness<'static, StudioApp>) {
+    h.state_mut().set_all_3d();
+    let doc = h.state_mut().document_mut();
+    doc.panels[0].settings.mode = Mode3d::Cutaway;
+    doc.shared.clip = true;
+    doc.shared.side = Side::Low;
+    settle(h);
+}
+
+#[test]
+fn results_with_a_perfusion_offer_pressure_without_a_time_course() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    // the Lines offer the pressure lines and the flow
+    for switch in ["Pressure lines", "Flow arrows", "Flow lines"] {
+        h.get_by_role_and_label(Role::Switch, switch);
+    }
+    // the pressure is a variable the same at every time
+    h.get_by_role_and_label(Role::Button, "Add a variable")
+        .click();
+    settle(&mut h);
+    h.get_by_label("Add pressure").click();
+    settle(&mut h);
+    assert!(has_text(&h, "property · Pa · the same at every time"));
+    h.state_mut().set_time(1);
+    settle(&mut h);
+    assert_eq!(
+        h.state().panel_times(),
+        vec![1, 0],
+        "the field at its time, the pressure at its one"
+    );
+    assert!(
+        !h.state().notes().iter().any(|n| n.contains("Not written")),
+        "the pressure is drawn at every time: {:?}",
+        h.state().notes()
+    );
+}
+
+#[test]
+fn pressure_lines_draw_on_the_mesh_slice_and_the_cut_face() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    assert!(h.state().lines_drawn().is_empty(), "none asked for");
+    h.get_by_role_and_label(Role::Switch, "Pressure lines")
+        .click();
+    settle(&mut h);
+    let step = |h: &Harness<'static, StudioApp>| {
+        let legend = h.state().flow_legend(0).expect("the flow's legend");
+        legend.pressure.expect("the pressure lines' step")
+    };
+    assert_eq!(step(&h), "Pressure lines every 50\u{a0}Pa");
+    // each line at its level: x = 5, 10, ... um, on the slice at z = 20 um
+    let on_levels = |h: &Harness<'static, StudioApp>| {
+        let lines = h.state().lines_drawn();
+        let segments: Vec<_> = lines.iter().flat_map(|l| l.segments.iter()).collect();
+        assert!(segments.len() >= 7 * 4, "the lines: {}", segments.len());
+        for s in &segments {
+            assert!((s.a.x - s.b.x).abs() < 1e-3, "a line across x: {s:?}");
+            let level = f64::from(s.a.x) / 5.0;
+            assert!((level - level.round()).abs() < 1e-3, "at a level: {s:?}");
+            assert!(
+                (s.a.z - 20.0).abs() < 1e-3 && (s.b.z - 20.0).abs() < 1e-3,
+                "on the plane: {s:?}"
+            );
+        }
+    };
+    on_levels(&h);
+    // on the cut face of the cutaway
+    cutaway(&mut h);
+    on_levels(&h);
+    assert_eq!(step(&h), "Pressure lines every 50\u{a0}Pa");
+    // none without a cut face
+    h.state_mut().document_mut().shared.clip = false;
+    settle(&mut h);
+    assert!(h.state().lines_drawn().is_empty(), "no cut face, no lines");
+}
+
+/// The arrows the panels drew last, each with where it stands and where it points.
+fn arrows(h: &Harness<'static, StudioApp>) -> Vec<voxstrata_render::Arrow> {
+    h.state().arrows_drawn()
+}
+
+#[test]
+fn flow_arrows_follow_the_cell_velocity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Switch, "Flow arrows").click();
+    settle(&mut h);
+    let drawn = arrows(&h);
+    assert!(drawn.len() >= 4, "the arrows: {}", drawn.len());
+    for a in &drawn {
+        assert!((a.at.z - 20.0).abs() < 1e-3, "on the slice: {a:?}");
+        assert!((a.speed - 5.0).abs() < 1e-3, "the cell's speed: {a:?}");
+        let along = if a.at.x < 15.0 {
+            glam::Vec3::X
+        } else if a.at.x > 25.0 {
+            glam::Vec3::Y
+        } else {
+            continue;
+        };
+        assert!(a.dir.dot(along) > 0.999, "along its cell's velocity: {a:?}");
+        assert!(a.length > 0.0 && a.length <= 8.0 + 1e-3, "{a:?}");
+    }
+    assert!(drawn.iter().any(|a| a.at.x < 15.0) && drawn.iter().any(|a| a.at.x > 25.0));
+    let legend = h.state().flow_legend(0).expect("the flow's legend");
+    let speed = legend.speed.expect("the speeds' colour bar");
+    assert_eq!(speed.title, "Flow arrows");
+    assert_eq!(speed.units, "um/s");
+    // none in 3D: a mesh draws its arrows on the 2D slice
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    assert!(arrows(&h).is_empty());
+}
+
+#[test]
+fn flow_lines_run_through_the_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Switch, "Flow lines").click();
+    settle(&mut h);
+    let segments: Vec<_> = h
+        .state()
+        .lines_drawn()
+        .iter()
+        .flat_map(|l| l.segments.to_vec())
+        .collect();
+    assert!(segments.len() > 50, "the lines: {}", segments.len());
+    for s in &segments {
+        // in the slice's plane, inside the box, along the cell's velocity
+        assert!((s.a.z - 20.0).abs() < 1e-3 && (s.b.z - 20.0).abs() < 1e-3);
+        for p in [s.a, s.b] {
+            assert!(
+                p.min_element() >= -1e-3 && p.max_element() <= 40.0 + 1e-3,
+                "{s:?}"
+            );
+        }
+        assert!((s.value - 5.0).abs() < 1e-3, "valued by the speed: {s:?}");
+        let d = (s.b - s.a).normalize();
+        if s.a.x.max(s.b.x) < 19.0 {
+            assert!(d.dot(glam::Vec3::X).abs() > 0.999, "along x: {s:?}");
+        } else if s.a.x.min(s.b.x) > 21.0 {
+            assert!(d.dot(glam::Vec3::Y).abs() > 0.999, "along y: {s:?}");
+        }
+    }
+    // in 3D, traced through the cells from the slice
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    assert!(!h.state().lines_drawn().is_empty(), "the lines in 3D");
+}
+
+/// Where world point `p` (um) lies on panel `index` of `h`.
+fn on_panel(h: &Harness<'static, StudioApp>, index: usize, p: [f32; 3]) -> egui::Pos2 {
+    let rect = h.state().panel_chrome(index).expect("the panel").panel;
+    let camera = h.state().camera(index);
+    let clip = camera.view_proj(rect.width() / rect.height()) * glam::Vec3::from(p).extend(1.0);
+    let ndc = clip.truncate() / clip.w;
+    egui::pos2(
+        rect.min.x + (ndc.x + 1.0) * 0.5 * rect.width(),
+        rect.min.y + (1.0 - ndc.y) * 0.5 * rect.height(),
+    )
+}
+
+/// With the pointer at `at`, the vessel the probe reads once it reads `want` (none: no vessel
+/// rows; false: no vessel here).
+fn probed_vessel(h: &mut Harness<'static, StudioApp>, at: egui::Pos2, want: serde_json::Value) {
+    h.hover_at(at);
+    let start = Instant::now();
+    loop {
+        h.step();
+        let probe = h.state().report()["probe"].clone();
+        if probe["vessel"] == want {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "not {want}: {probe}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn vessel_tubes_of_a_result4_store_draw() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    // the trees are drawn in 3D only
+    assert!(h.query_by_label("Show the tree A").is_none());
+    assert_eq!(h.state().tubes_drawn(), 0);
+    h.state_mut().set_all_3d();
+    // the whole mesh, uncut: the trees above the slice drawn too
+    h.state_mut().document_mut().shared.clip = false;
+    settle(&mut h);
+    h.get_by_label("Show the tree A");
+    h.get_by_label("Show the tree V");
+    assert!(h.state().tubes_drawn() > 0, "the tubes");
+    // the mesh hidden: the tubes are what the pointer finds, and the probe names them
+    h.get_by_label("Show mesh").click();
+    settle(&mut h);
+    let at = on_panel(&h, 0, [20.0, 15.0, 30.0]);
+    probed_vessel(&mut h, at, json!({ "tree": "A", "radius": 3.0 }));
+    assert!(h.query_by_label("Vessel").is_some());
+    assert!(h.query_by_label("radius").is_some(), "the vessel's rows");
+    let at = on_panel(&h, 0, [20.0, 30.0, 30.0]);
+    probed_vessel(&mut h, at, json!({ "tree": "V", "radius": 2.0 }));
+    // the tree hidden: the pointer on its tube finds no vessel there
+    h.get_by_label("Show the tree V").click();
+    settle(&mut h);
+    assert_eq!(
+        h.state().document().shared.trees,
+        Some(vec!["A".to_owned()]),
+        "the tree A shown alone"
+    );
+    let at = on_panel(&h, 0, [20.0, 30.0, 30.0]);
+    h.hover_at(at);
+    settle(&mut h);
+    assert_ne!(
+        h.state().report()["probe"]["vessel"],
+        json!({ "tree": "V", "radius": 2.0 }),
+        "no tube of the tree V"
+    );
+    assert_eq!(h.state().tubes_drawn(), 1);
+    h.state_mut().document_mut().panels[0].settings.vessel_style = voxstrata_doc::VesselStyle::Off;
+    settle(&mut h);
+    assert_eq!(h.state().tubes_drawn(), 0, "no tubes once off");
+    // by lumen: a result/4 store keeps no concentrations in the lumen, so it is not offered
+    h.state_mut().document_mut().panels[0].settings.vessel_style =
+        voxstrata_doc::VesselStyle::Tubes;
+    settle(&mut h);
+    assert!(
+        h.get_by_label("By lumen").accesskit_node().is_disabled(),
+        "nothing in the lumen to colour by"
+    );
+}
+
+#[test]
+fn totals_of_a_result4_store_plot_in_mol() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    assert_eq!(
+        h.state().totals_shown(),
+        vec![('A', "glucose amount".to_owned())]
+    );
+    h.get_by_label("A glucose amount: 1.00\u{a0}fmol");
+    h.state_mut().set_time(1);
+    settle(&mut h);
+    h.get_by_label("A glucose amount: 1.50\u{a0}fmol");
+    // the others to choose, by their group
+    h.get_by_role_and_label(Role::Button, "Choose").click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::CheckBox, "glucose in through portal")
+        .click();
+    settle(&mut h);
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert_eq!(h.state().totals_lanes(), 2, "a lane for the rates");
+    h.get_by_label("B glucose in through portal: 8.00\u{a0}amol/s");
+}
+
+#[test]
+fn about_this_run_of_a_result4_store_lists_its_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    settle(&mut h);
+    for text in [
+        "Simulation",
+        "perfused.study.json",
+        "perfused.scene.json",
+        "Run",
+        "2026-12-12 12:08:31 UTC",
+        "6 min 06 s",
+        "16",
+        "ptscotch",
+        "Runtimes",
+        "transport",
+        "Engine",
+        "0.3.0",
+        "8f0ee8b8a1b2",
+        "0.80.0",
+        "Solver",
+        "-ksp_type gmres",
+        "Settings",
+    ] {
+        assert!(has_text(&h, text), "the record shows {text:?}");
+    }
+    // a section the record lacks
+    assert!(has_text(&h, "Not recorded."), "the mesher is not recorded");
+}
+
+#[test]
+fn a_result4_property_tells_its_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Add a variable")
+        .click();
+    settle(&mut h);
+    let add = h.get_by_label("Add mesh.volume");
+    // the variable menu says what it is on hover
+    add.hover();
+    settle(&mut h);
+    assert!(has_text(&h, "What mesh.volume is."), "its description");
+    h.get_by_label("Add mesh.volume").click();
+    settle(&mut h);
+    assert!(has_text(&h, "property · µm³ · the same at every time"));
+}
+
+/// A message to the worker and where its answer goes.
+type Call = (Vec<u8>, Sender<Result<Vec<u8>, String>>);
+
+/// The worker's inbox.
+static WORKER: OnceLock<Mutex<Sender<Call>>> = OnceLock::new();
+
+/// The window's link to the worker.
+fn ask(request: Vec<u8>) -> Answered {
+    let (reply, answer) = channel();
+    if let Some(worker) = WORKER.get() {
+        let _ = worker.lock().unwrap().send((request, reply));
+    }
+    Box::pin(async move { answer.recv().map_err(|_| "no mesh worker".to_owned())? })
+}
+
+/// A worker on a thread of its own holding the store at `path` once the window opens it.
+fn start_worker(path: PathBuf) {
+    let (inbox, calls) = channel::<Call>();
+    assert!(WORKER.set(Mutex::new(inbox)).is_ok(), "one worker");
+    std::thread::spawn(move || {
+        let mut server: Option<MeshServer> = None;
+        for (bytes, reply) in calls {
+            let answer = match decode::<ToMesh>(&bytes).unwrap() {
+                ToMesh::Open { .. } => {
+                    let store =
+                        pollster::block_on(Result4Store::open(Arc::new(FsStore::new(&path))))
+                            .unwrap();
+                    let held = pollster::block_on(MeshServer::new(Arc::new(store), None));
+                    let state = held.state();
+                    server = Some(held);
+                    FromMesh::Opened(Ok(state))
+                }
+                request => pollster::block_on(server.as_ref().unwrap().answer(request)),
+            };
+            let _ = reply.send(Ok(encode(&answer)));
+        }
+    });
+}
+
+#[test]
+fn a_mesh_worker_makes_the_perfusion_and_tells_the_trees_the_totals_and_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    start_worker(store(dir.path()));
+    let work = voxstrata_pipeline::mesh::mesh_work_here();
+    let remote = pollster::block_on(RemoteMesh::open("perfused.zarr", None, ask)).unwrap();
+    let dataset =
+        Dataset::of_remote_mesh("perfused".to_owned(), Arc::new(remote), Some("glucose")).unwrap();
+    let mut h = window(dataset);
+    settle(&mut h);
+    {
+        let settings = &mut h.state_mut().document_mut().panels[0].settings;
+        settings.pressure_lines = true;
+        settings.arrows = true;
+        settings.flow_lines = true;
+    }
+    settle(&mut h);
+    assert!(
+        !h.state().lines_drawn().is_empty(),
+        "the pressure and flow lines"
+    );
+    assert!(!arrows(&h).is_empty(), "the arrows");
+    h.get_by_label("A glucose amount: 1.00\u{a0}fmol");
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    settle(&mut h);
+    assert!(has_text(&h, "perfused.study.json"), "the record");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    let doc = h.state_mut().document_mut();
+    doc.panels[0].settings.view = ViewKind::ThreeD;
+    settle(&mut h);
+    assert!(h.state().tubes_drawn() > 0, "the tubes");
+    assert_eq!(
+        voxstrata_pipeline::mesh::mesh_work_here(),
+        work,
+        "no work on the mesh on the window's thread"
+    );
+}

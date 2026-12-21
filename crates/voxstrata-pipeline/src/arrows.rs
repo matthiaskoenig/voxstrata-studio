@@ -48,6 +48,31 @@ pub fn spacing(px_per_um: f32, base: f64, min_px: f32) -> f64 {
     s
 }
 
+/// What a vector field holds at a point: nothing (off the field), no value, or its vector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sample {
+    /// Off the field: past its grid, off its mesh.
+    Off,
+    /// On the field, without a value there.
+    Missing,
+    /// Its vector there.
+    At(Vec3),
+}
+
+/// The plane an arrows' grid lies on: its axes (unit vectors in the plane), the extent of the
+/// field along each, and its point at 0 along both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArrowPlane {
+    /// The axes in the plane.
+    pub axes: [Vec3; 2],
+    /// The extent of the field along the first axis (um).
+    pub u: [f32; 2],
+    /// The extent of the field along the second axis (um).
+    pub v: [f32; 2],
+    /// The point of the plane at 0 along both axes.
+    pub origin: Vec3,
+}
+
 /// The arrows of `field` on its slice at the spacing [`spacing`] gives (`spacing_um` the finest),
 /// `vmax` the reference speed.
 pub fn grid(
@@ -58,9 +83,6 @@ pub fn grid(
     min_px: f32,
 ) -> Vec<Arrow> {
     let s = spacing(px_per_um, spacing_um, min_px);
-    if vmax.is_nan() || vmax <= 0.0 {
-        return Vec::new();
-    }
     let plane = &field.x;
     let [eu, ev] = plane.axes();
     let [su, sv] = plane.steps();
@@ -69,17 +91,51 @@ pub fn grid(
     let last = plane.point(f64::from(plane.width) - 0.5, f64::from(plane.height) - 0.5);
     let (u0, u1) = (eu.dot(first), eu.dot(last));
     let (v0, v1) = (ev.dot(first), ev.dot(last));
-    let on_plane = first - eu * u0 - ev * v0;
+    let on = ArrowPlane {
+        axes: [eu, ev],
+        u: [u0, u1],
+        v: [v0, v1],
+        origin: first - eu * u0 - ev * v0,
+    };
+    let sample = |p: Vec3| match field.x.voxel_at(p) {
+        None => Sample::Off,
+        Some((i, j)) => {
+            let v = field.vector(i, j);
+            if v.is_finite() {
+                Sample::At(v)
+            } else {
+                Sample::Missing
+            }
+        }
+    };
+    grid_on(sample, &on, vmax, s, 0.25 * su.min(sv) as f32)
+}
+
+/// The arrows of the field `sample` reads on `plane`, `s` um apart from its point at 0 (see the
+/// module), `vmax` the reference speed; an arrow's reach towards the border of the field is
+/// sought in steps of `step` um.
+pub fn grid_on(
+    mut sample: impl FnMut(Vec3) -> Sample,
+    plane: &ArrowPlane,
+    vmax: f32,
+    s: f64,
+    step: f32,
+) -> Vec<Arrow> {
+    if vmax.is_nan() || vmax <= 0.0 || s.is_nan() || s <= 0.0 {
+        return Vec::new();
+    }
     let speed0 = vmax / 100.0;
     let a = 0.8 * s as f32 / (1.0 + vmax / speed0).ln();
-    let step = 0.25 * su.min(sv) as f32;
+    let [eu, ev] = plane.axes;
+    let [u0, u1] = plane.u.map(f64::from);
+    let [v0, v1] = plane.v.map(f64::from);
     let mut out = Vec::new();
-    let mut j = (f64::from(v0) / s).ceil() as i64;
-    while (j as f64) * s <= f64::from(v1) {
-        let mut i = (f64::from(u0) / s).ceil() as i64;
-        while (i as f64) * s <= f64::from(u1) {
-            let at = on_plane + eu * (i as f64 * s) as f32 + ev * (j as f64 * s) as f32;
-            if let Some(arrow) = arrow_at(field, at, [eu, ev], speed0, vmax, a, step) {
+    let mut j = (v0 / s).ceil() as i64;
+    while (j as f64) * s <= v1 {
+        let mut i = (u0 / s).ceil() as i64;
+        while (i as f64) * s <= u1 {
+            let at = plane.origin + eu * (i as f64 * s) as f32 + ev * (j as f64 * s) as f32;
+            if let Some(arrow) = arrow_at(&mut sample, at, [eu, ev], speed0, vmax, a, step) {
                 out.push(arrow);
             }
             i += 1;
@@ -91,7 +147,7 @@ pub fn grid(
 
 /// The arrow at `at` (see [`grid`]).
 fn arrow_at(
-    field: &SliceValues3,
+    sample: &mut impl FnMut(Vec3) -> Sample,
     at: Vec3,
     [eu, ev]: [Vec3; 2],
     speed0: f32,
@@ -99,11 +155,9 @@ fn arrow_at(
     a: f32,
     step: f32,
 ) -> Option<Arrow> {
-    let (i, j) = field.x.voxel_at(at)?;
-    let v = field.vector(i, j);
-    if !v.is_finite() {
+    let Sample::At(v) = sample(at) else {
         return None;
-    }
+    };
     let speed = v.length();
     let in_plane = eu * v.dot(eu) + ev * v.dot(ev);
     let along = in_plane.length();
@@ -112,32 +166,27 @@ fn arrow_at(
     }
     let dir = in_plane / along;
     let mut length = a * (1.0 + along.min(vmax) / speed0).ln();
+    // a point on the field's border (an arrow from it would leave the field, or run along it)
+    let e = 1e-3 * step;
+    if [eu * e, -eu * e, ev * e, -ev * e]
+        .iter()
+        .any(|&d| sample(at + d) == Sample::Off)
+    {
+        return None;
+    }
     // at most twice the distance to the border, either way
-    let reach = |sign: f32| {
+    let mut reach = |sign: f32| {
         let mut d = 0.0;
         while d < 0.5 * length {
             let next = d + step;
             let p = at + dir * (sign * next.min(0.5 * length));
-            let inside = field
-                .x
-                .voxel_at(p)
-                .is_some_and(|(i, j)| field.vector(i, j).is_finite());
-            if !inside {
+            if !matches!(sample(p), Sample::At(_)) {
                 return d;
             }
             d = next;
         }
         0.5 * length
     };
-    // a point on the grid's border (an arrow from it would leave the grid, or run along it)
-    let edge = |p: Vec3| field.x.voxel_at(p).is_none();
-    let e = 1e-3 * step;
-    if [eu * e, -eu * e, ev * e, -ev * e]
-        .iter()
-        .any(|&d| edge(at + d))
-    {
-        return None;
-    }
     length = length.min(2.0 * reach(1.0).min(reach(-1.0)));
     (length > 0.0).then_some(Arrow {
         at,

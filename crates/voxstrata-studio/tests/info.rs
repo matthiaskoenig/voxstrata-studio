@@ -15,7 +15,7 @@ use voxstrata_io::result5::ResultStore;
 use voxstrata_io::testing::{Result5Builder, TotalSpec};
 use voxstrata_io::zarr3::FsStore;
 use voxstrata_studio::totals::TotalsView;
-use voxstrata_studio::{Dataset, StudioApp};
+use voxstrata_studio::{Dataset, StoreInfo, StudioApp};
 
 const TIMES: [f64; 5] = [0.0, 0.5, 1.0, 1.5, 2.0];
 
@@ -209,7 +209,7 @@ fn totals_grow_with_a_growing_run() {
     let mut ui = Harness::new_ui(|_| {});
     let read = |view: &mut TotalsView, store: &Arc<ResultStore>, ui: &mut Harness| {
         for _ in 0..2000 {
-            view.poll(Some(store));
+            view.poll(Some(&StoreInfo::Voxels(store.clone())));
             if !view.busy() {
                 break;
             }

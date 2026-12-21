@@ -810,6 +810,18 @@ fn click_at(h: &mut Harness<'static, StudioApp>, at: egui::Pos2) {
     h.step();
 }
 
+/// Where world point `p` (um) lies on the first panel of `h`.
+fn on_panel(h: &Harness<'static, StudioApp>, p: [f32; 3]) -> egui::Pos2 {
+    let rect = h.state().panel_chrome(0).expect("the panel").panel;
+    let camera = h.state().camera(0);
+    let clip = camera.view_proj(rect.width() / rect.height()) * glam::Vec3::from(p).extend(1.0);
+    let ndc = clip.truncate() / clip.w;
+    egui::pos2(
+        rect.min.x + (ndc.x + 1.0) * 0.5 * rect.width(),
+        rect.min.y + (1.0 - ndc.y) * 0.5 * rect.height(),
+    )
+}
+
 /// The toasts of points not pinned.
 fn not_pinned(h: &Harness<'static, StudioApp>) -> Vec<String> {
     h.query_all_by(|n| {
@@ -1076,10 +1088,6 @@ fn clicks_on_the_top_face_of_a_real_mesh_at_the_home_view_each_pin_a_point() {
     // float64's rounding above and below the box the window draws (in float32)
     h.state_mut().document_mut().shared.clip = false;
     settle(&mut h);
-    let centre = h
-        .get_by_role_and_label(Role::Canvas, "Panel 1: tracer")
-        .rect()
-        .center();
     let pins = |h: &Harness<'static, StudioApp>| -> Vec<Vec<f64>> {
         serde_json::from_value(
             h.state().report()["pins"]
@@ -1089,35 +1097,39 @@ fn clicks_on_the_top_face_of_a_real_mesh_at_the_home_view_each_pin_a_point() {
         )
         .unwrap()
     };
-    // clicks on the top face between its vessels, px from the panel's centre: each pins its
-    // point, which is then unpinned for the next
-    let around = [
-        [-30.0, -15.0],
-        [30.0, -13.0],
-        [-70.0, 22.0],
-        [20.0, 35.0],
-        [78.0, 30.0],
-        [-30.0, 45.0],
-        [82.0, -10.0],
-        [-45.0, 5.0],
-        [-12.0, -20.0],
-        [48.0, 12.0],
-        [-52.0, 38.0],
-        [5.0, 18.0],
-        [60.0, -22.0],
-        [-88.0, 8.0],
-        [36.0, 48.0],
-        [-10.0, 40.0],
+    // clicks on points of the top face between its vessels, wherever the panel shows them (it
+    // is shorter beside the store's totals): each pins its point, which is then unpinned for
+    // the next
+    let around: [[f32; 2]; 16] = [
+        [74.1, -128.2],
+        [-105.7, 124.1],
+        [485.2, 10.6],
+        [318.1, 391.2],
+        [121.0, 557.1],
+        [516.7, 284.6],
+        [-245.9, 347.6],
+        [290.5, -24.1],
+        [-34.2, -99.5],
+        [64.7, 357.6],
+        [534.4, 174.0],
+        [239.3, 243.0],
+        [-301.1, 176.2],
+        [443.9, -156.8],
+        [360.3, 507.4],
+        [432.6, 320.9],
     ];
     let mut refused = Vec::new();
     for by in around {
-        click_at(&mut h, centre + egui::vec2(by[0], by[1]));
+        let at = on_panel(&h, [by[0], by[1], 150.0]);
+        click_at(&mut h, at);
         until(&mut h, "the click pins a point or says why not", |h| {
             pins(h).len() == 1 || !not_pinned(h).is_empty()
         });
         match pins(&h).pop() {
             Some(at) => {
-                assert!((at[2] - 150.0).abs() < 0.01, "on the top face: {at:?}");
+                // on the face, or just inside it within the depth's precision at this distance
+                // (a pick's error here is about 0.26 um)
+                assert!((at[2] - 150.0).abs() < 0.05, "on the top face: {at:?}");
                 h.get_by_label("Remove point 1").click();
                 until(&mut h, "the point is unpinned", |h| pins(h).is_empty());
             }

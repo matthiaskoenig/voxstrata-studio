@@ -145,7 +145,7 @@ impl Studio {
     /// The vessel of `hit`, where it is a pick of a tube of the trees.
     fn vessel_of(&self, hit: Option<&Hit>) -> Option<VesselAt> {
         let hit = hit.filter(|h| self.points.tube_layers.contains(&h.layer))?;
-        let vessels = self.dataset.store.as_ref()?.vessels()?;
+        let vessels = self.dataset.vessels()?;
         let piece = hit.item as usize;
         Some(VesselAt {
             tree: vessels
@@ -604,10 +604,11 @@ impl Studio {
         let dark = t.is_dark();
         let unit = voxstrata_doc::format::time_unit(&self.times);
         let shown = self.times.get(self.time).copied().unwrap_or(0.0) / unit.seconds;
-        let legend_width = 210.0;
         let avail = ui.available_size();
+        // the legend narrower where the pane is (beside the totals), the plot as wide as it can
+        let legend_width = (avail.x - PLOT_MIN - 8.0).clamp(LEGEND_MIN, LEGEND_WIDTH);
         ui.horizontal_top(|ui| {
-            let plot_width = (avail.x - legend_width - 8.0).max(120.0);
+            let plot_width = (avail.x - legend_width - 8.0).max(PLOT_MIN);
             ui.vertical(|ui| {
                 ui.set_width(plot_width);
                 let lanes = points.lanes.len().max(1);
@@ -696,6 +697,15 @@ impl Studio {
         });
     }
 }
+
+/// The width of the legend of the pinned points, where the pane has room for it.
+const LEGEND_WIDTH: f32 = 210.0;
+
+/// The narrowest legend of the pinned points (where each says where it is in part).
+const LEGEND_MIN: f32 = 120.0;
+
+/// The narrowest plot of the time courses.
+const PLOT_MIN: f32 = 140.0;
 
 /// A row of the readout: the name, weak, and the value.
 fn row(ui: &mut Ui, name: &str, value: &str) {

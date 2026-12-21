@@ -157,6 +157,8 @@ pub struct MeshVar {
     pub units: String,
     /// What it is.
     pub kind: MeshVarKind,
+    /// What it is, in a sentence, as the store describes it (empty: none said).
+    pub description: String,
 }
 
 impl MeshVar {
@@ -218,4 +220,19 @@ pub trait MeshSource: Send + Sync {
     fn velocity(&self) -> Option<Arc<[[f64; 3]]>> {
         None
     }
+    /// The largest speed of the steady perfusion's velocity in um/s ([`peak_speed`]), where the
+    /// store has a perfusion; by default of [`MeshSource::velocity`] (a source whose mesh is held
+    /// elsewhere says what the holder found).
+    fn peak_speed(&self) -> Option<f64> {
+        self.velocity().map(|v| peak_speed(&v))
+    }
+}
+
+/// The largest speed of `velocity` (one vector per cell, um/s); 0 without one finite.
+pub fn peak_speed(velocity: &[[f64; 3]]) -> f64 {
+    velocity
+        .iter()
+        .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
+        .filter(|s| s.is_finite())
+        .fold(0.0, f64::max)
 }

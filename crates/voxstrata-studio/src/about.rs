@@ -1,26 +1,110 @@
-//! About this run: the record a voxel run keeps of itself in its store (`provenance` of the
-//! result/5 attributes), section by section as voxstrata-viewer's run record shows it: the input
-//! files, the run, its runtimes, the engine, the voxels, the composition of the tissue, the
-//! machine and the settings as run. Each section is read on its own: a damaged one says so while
-//! the others show; one the record lacks is not recorded. A store without a record has none.
+//! About this run: the record a run keeps of itself in its store, section by section. A voxel
+//! run's (`provenance` of the result/5 attributes): the input files, the run, its runtimes, the
+//! engine, the voxels, the composition of the tissue, the machine and the settings as run. A run
+//! on a mesh's (the attributes of the group `run` of result/4): the study, the run and how its
+//! mesh was split, its runtimes, the engine, the solver, the mesher and the study as run. Each
+//! section is read on its own: a damaged one says so while the others show; one the record
+//! lacks is not recorded. A store without a record has none.
 
 use std::collections::BTreeMap;
 
 use contracts::{
-    CompositionRecord, DeviceChoice, EngineRecord, InfrastructureRecord, InputFile, Precision,
-    RunRecord, RuntimesRecord, SimulationRecord, VoxelDevice, VoxelsRecord,
+    BuildInfo, CompositionRecord, DeviceChoice, EngineRecord, InfrastructureRecord, InputFile,
+    MeshSummary, PartitionSummary, Precision, RunRecord, RuntimesRecord, SimulationRecord,
+    SolverSummary, ThreadsSource, ThreadsSummary, VoxelDevice, VoxelsRecord,
 };
 use egui::{RichText, Ui};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use voxstrata_doc::format::{NBSP, format_count, format_number};
 use voxstrata_ui::{text, theme, theme_in, weight};
+
+use crate::dataset::StoreInfo;
+use crate::reads::Reads;
 
 /// The title of the dialog and of the button which opens it.
 pub const TITLE: &str = "About this run";
 
 /// What a section the record lacks says.
 pub const NOT_RECORDED: &str = "Not recorded.";
+
+/// The record of a store's run as the window reads it while its dialog is open: once it
+/// opens, again as more output times are written (the run records its phases and its end).
+#[derive(Default)]
+pub struct RecordView {
+    reads: Reads<(usize, Result<Option<Record>, String>)>,
+    /// The store read ([`StoreInfo::id`]).
+    store: usize,
+    /// The output times written when it was last read.
+    asked: Option<u32>,
+    record: Option<Record>,
+    error: Option<String>,
+}
+
+impl RecordView {
+    /// Take the reads that came back; read the record of `store` where the dialog is `open`
+    /// and it was not read since it opened, or more output times were written.
+    pub fn poll(&mut self, store: Option<&StoreInfo>, open: bool) {
+        let id = store.map_or(0, StoreInfo::id);
+        if id != self.store || !open {
+            *self = RecordView {
+                store: id,
+                ..RecordView::default()
+            };
+        }
+        for (from, read) in self.reads.take() {
+            if from != self.store {
+                continue;
+            }
+            match read {
+                Ok(record) => {
+                    self.error = None;
+                    self.record = record;
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        let Some(store) = store.filter(|s| open && s.has_record()) else {
+            return;
+        };
+        // a voxel store keeps its record with it, as it last read it
+        if let StoreInfo::Voxels(s) = store {
+            self.record = s.provenance_json().map(Record::Voxels);
+            return;
+        }
+        let written = store.written();
+        if self.reads.in_flight() == 0 && self.asked != Some(written) {
+            self.asked = Some(written);
+            let read = store.record();
+            self.reads.spawn(async move { (id, read.await) });
+        }
+    }
+
+    /// The record as last read.
+    pub fn record(&self) -> Option<&Record> {
+        self.record.as_ref()
+    }
+
+    /// Why the last read failed (until one succeeds).
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Whether a read is out.
+    pub fn busy(&self) -> bool {
+        self.reads.in_flight() > 0
+    }
+}
+
+/// The record of a run, as its store keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Record {
+    /// A voxel run's (`provenance` of result/5).
+    Voxels(Value),
+    /// A run on a mesh's (the attributes of the group `run` of result/4).
+    Mesh(Value),
+}
 
 /// `bytes` in binary units to 3 digits (`2.00 GiB`).
 pub fn format_bytes(bytes: u64) -> String {
@@ -166,12 +250,14 @@ fn um3(v: f64) -> String {
 
 /// The phases of a run in the order they run, then the others by name (not the total).
 fn phases(p: &BTreeMap<String, f64>) -> Vec<(&str, f64)> {
-    const ORDER: [&str; 7] = [
+    const ORDER: [&str; 9] = [
         "setup",
         "perfusion",
+        "pressure",
         "bile",
         "transport",
         "cells",
+        "exchange",
         "observation",
         "output",
     ];
@@ -237,11 +323,22 @@ fn part<T: DeserializeOwned>(
     title: &str,
     body: impl FnOnce(&mut Ui, T),
 ) {
+    section(ui, record.get(key), title, body);
+}
+
+/// A section: its title, then its body from `value` read as `T`; not recorded where there is
+/// none, damaged where it reads as no `T`.
+fn section<T: DeserializeOwned>(
+    ui: &mut Ui,
+    value: Option<&Value>,
+    title: &str,
+    body: impl FnOnce(&mut Ui, T),
+) {
     let t = theme_in(ui);
     ui.add_space(10.0);
     ui.label(text(title, weight::SEMIBOLD).size(t.text.body));
     ui.add_space(2.0);
-    match record.get(key) {
+    match value {
         None | Some(Value::Null) => {
             ui.label(RichText::new(NOT_RECORDED).color(t.palette.muted));
         }
@@ -331,13 +428,10 @@ fn run(ui: &mut Ui, r: RunRecord) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &line));
 }
 
-fn runtimes(ui: &mut Ui, r: Option<RuntimesRecord>) {
+/// The wall time of each phase of a run, as a bar beside it to the longest's.
+fn phase_bars(ui: &mut Ui, phases_s: &BTreeMap<String, f64>) {
     let t = theme_in(ui);
-    let Some(r) = r else {
-        ui.label(RichText::new("Not recorded: the run has not ended.").color(t.palette.muted));
-        return;
-    };
-    let shown = phases(&r.phases);
+    let shown = phases(phases_s);
     let longest = shown.iter().fold(0.0_f64, |m, &(_, v)| m.max(v));
     egui::Grid::new("about-phases")
         .num_columns(3)
@@ -360,6 +454,15 @@ fn runtimes(ui: &mut Ui, r: Option<RuntimesRecord>) {
                 ui.end_row();
             }
         });
+}
+
+fn runtimes(ui: &mut Ui, r: Option<RuntimesRecord>) {
+    let t = theme_in(ui);
+    let Some(r) = r else {
+        ui.label(RichText::new("Not recorded: the run has not ended.").color(t.palette.muted));
+        return;
+    };
+    phase_bars(ui, &r.phases);
     if !r.batches.is_empty() {
         ui.add_space(6.0);
         let rows: Vec<Vec<String>> = r
@@ -556,10 +659,193 @@ fn settings(ui: &mut Ui, s: Value) {
         RichText::new("The study as the run loaded it, its defaults filled in.")
             .color(t.palette.muted),
     );
+    json_block(ui, &s);
+}
+
+/// The files a run on a mesh was started with.
+#[derive(Deserialize)]
+struct MeshInputs {
+    study_file: String,
+    study: Value,
+}
+
+fn mesh_inputs(ui: &mut Ui, i: MeshInputs) {
+    let mut rows = vec![("Study", i.study_file)];
+    let named = |key: &str| i.study.get(key).and_then(Value::as_str).map(str::to_owned);
+    if let Some(scene) = named("scene") {
+        rows.push(("Scene", scene));
+    }
+    if let Some(model) = i
+        .study
+        .get("cells")
+        .and_then(|c| c.get("model"))
+        .and_then(Value::as_str)
+    {
+        rows.push(("Cell model", model.to_owned()));
+    }
+    facts(ui, "mesh-inputs", &rows);
+}
+
+/// When a run on a mesh ran and how it was split.
+#[derive(Deserialize)]
+struct MeshRun {
+    started: String,
+    #[serde(default)]
+    finished: Option<String>,
+    processes: usize,
+    threads: ThreadsSummary,
+    partition: PartitionSummary,
+}
+
+fn mesh_run(ui: &mut Ui, r: MeshRun) {
+    let wall = r
+        .finished
+        .as_deref()
+        .and_then(|end| Some(rfc3339_seconds(end)? - rfc3339_seconds(&r.started)?));
+    let from = match r.threads.source {
+        ThreadsSource::Cli => "as the command line set",
+        ThreadsSource::Env => "as VOXSTRATA_THREADS set",
+        ThreadsSource::Default => "the CPUs it could use",
+    };
+    let imbalance = r.partition.imbalance;
+    let mut balance = Vec::new();
+    if let Some(v) = imbalance.owned_vertices {
+        balance.push(format!("{} of the vertices", format_number(v, 3)));
+    }
+    if let Some(v) = imbalance.halo {
+        balance.push(format!("{} of the halo", format_number(v, 3)));
+    }
+    facts(
+        ui,
+        "mesh-run",
+        &[
+            ("Started", format_utc(&r.started)),
+            (
+                "Finished",
+                r.finished
+                    .as_deref()
+                    .map_or_else(|| "not yet".to_owned(), format_utc),
+            ),
+            ("Wall time", wall.map(format_duration).unwrap_or_default()),
+            ("Processes", r.processes.to_string()),
+            ("Threads", format!("{}, {from}", r.threads.count)),
+            ("Partitioner", r.partition.partitioner),
+            (
+                "Imbalance",
+                if balance.is_empty() {
+                    "not measured".to_owned()
+                } else {
+                    balance.join(", ")
+                },
+            ),
+        ],
+    );
+}
+
+/// The wall time of the phases of a run on a mesh.
+#[derive(Deserialize)]
+struct MeshRuntimes {
+    phases: BTreeMap<String, f64>,
+    #[serde(default)]
+    finished: Option<String>,
+}
+
+fn mesh_runtimes(ui: &mut Ui, r: MeshRuntimes) {
+    if r.finished.is_none() {
+        let t = theme_in(ui);
+        ui.label(RichText::new("So far: the run has not finished.").color(t.palette.muted));
+    }
+    phase_bars(ui, &r.phases);
+}
+
+/// The build which ran a run on a mesh.
+#[derive(Deserialize)]
+struct MeshEngine {
+    voxstrata: BuildInfo,
+    sbmlsim_core: String,
+}
+
+fn mesh_engine(ui: &mut Ui, e: MeshEngine) {
+    facts(
+        ui,
+        "mesh-engine",
+        &[
+            ("Version", e.voxstrata.version),
+            ("Commit", e.voxstrata.commit),
+            ("sbmlsim-core", e.sbmlsim_core),
+        ],
+    );
+}
+
+/// The solver settings of a run on a mesh.
+#[derive(Deserialize)]
+struct MeshSolver {
+    solver: SolverSummary,
+    #[serde(default)]
+    petsc_options: Vec<String>,
+}
+
+fn mesh_solver(ui: &mut Ui, s: MeshSolver) {
+    facts(
+        ui,
+        "mesh-solver",
+        &[("Linear tolerance", format!("{:e}", s.solver.linear_rtol))],
+    );
+    ui.add_space(4.0);
+    let t = theme_in(ui);
+    if s.petsc_options.is_empty() {
+        ui.label(RichText::new("No PETSc options.").color(t.palette.muted));
+        return;
+    }
+    let line = shell_line(&s.petsc_options);
+    let response =
+        ui.add(egui::Label::new(RichText::new(&line).monospace().size(t.text.small)).wrap());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &line));
+}
+
+fn mesh_mesher(ui: &mut Ui, m: MeshSummary) {
+    let made = match m.mesher {
+        contracts::MesherUsed::Mmg => "Mmg's level-set mode",
+        contracts::MesherUsed::VoxstrataStuffing => "voxstrata's isosurface stuffing",
+        contracts::MesherUsed::VoxstrataDelaunay => "voxstrata's Delaunay refinement",
+        contracts::MesherUsed::External => "outside the run",
+    };
+    facts(ui, "mesh-mesher", &[("Made by", made.to_owned())]);
+}
+
+/// The sections of the record `record` of a run on a mesh.
+fn mesh_record(ui: &mut Ui, record: &Value) {
+    section(ui, Some(record), "Simulation", mesh_inputs);
+    ui.columns(2, |columns| {
+        let [left, right] = columns else {
+            return;
+        };
+        section(left, Some(record), "Run", mesh_run);
+        section(left, Some(record), "Runtimes", mesh_runtimes);
+        section(right, Some(record), "Engine", mesh_engine);
+        section(right, Some(record), "Solver", mesh_solver);
+        part(right, record, "mesh", "Mesh", mesh_mesher);
+    });
+    let study = serde_json::json!({
+        "study": record.get("study"),
+        "scene": record.get("scene"),
+    });
+    section(ui, Some(&study), "Settings", mesh_settings);
+}
+
+fn mesh_settings(ui: &mut Ui, s: Value) {
+    let t = theme_in(ui);
+    ui.label(RichText::new("The study and its scene as run.").color(t.palette.muted));
+    json_block(ui, &s);
+}
+
+/// `value` as JSON, folded away under a header.
+fn json_block(ui: &mut Ui, value: &Value) {
+    let t = theme_in(ui);
     egui::CollapsingHeader::new("The settings (JSON)")
         .id_salt("about-settings")
         .show(ui, |ui| {
-            let json = serde_json::to_string_pretty(&s).unwrap_or_default();
+            let json = serde_json::to_string_pretty(value).unwrap_or_default();
             ui.add(
                 egui::Label::new(RichText::new(json).monospace().size(t.text.small))
                     .selectable(true),
@@ -569,7 +855,7 @@ fn settings(ui: &mut Ui, s: Value) {
 
 /// The record `record` of the store `store` in a dialog while `open`; Escape, a click beside it
 /// or its close button close it.
-pub fn show(ctx: &egui::Context, open: &mut bool, store: &str, record: &Value) {
+pub fn show(ctx: &egui::Context, open: &mut bool, store: &str, record: &Record) {
     if !*open {
         return;
     }
@@ -600,32 +886,38 @@ pub fn show(ctx: &egui::Context, open: &mut bool, store: &str, record: &Value) {
                 .max_height(height)
                 .min_scrolled_height(height)
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    part(ui, record, "simulation", "Simulation", simulation);
-                    ui.columns(2, |columns| {
-                        let [left, right] = columns else {
-                            return;
-                        };
-                        part(left, record, "run", "Run", run);
-                        part(left, record, "runtimes", "Runtimes", runtimes);
-                        part(left, record, "engine", "Engine", engine);
-                        part(right, record, "voxels", "Voxels", voxels);
-                        part(right, record, "composition", "Composition", composition);
-                        part(
-                            right,
-                            record,
-                            "infrastructure",
-                            "Infrastructure",
-                            infrastructure,
-                        );
-                    });
-                    part(ui, record, "settings", "Settings", settings);
+                .show(ui, |ui| match record {
+                    Record::Voxels(record) => voxel_record(ui, record),
+                    Record::Mesh(record) => mesh_record(ui, record),
                 });
             close
         });
     if response.inner || response.should_close() {
         *open = false;
     }
+}
+
+/// The sections of the record `record` of a voxel run.
+fn voxel_record(ui: &mut Ui, record: &Value) {
+    part(ui, record, "simulation", "Simulation", simulation);
+    ui.columns(2, |columns| {
+        let [left, right] = columns else {
+            return;
+        };
+        part(left, record, "run", "Run", run);
+        part(left, record, "runtimes", "Runtimes", runtimes);
+        part(left, record, "engine", "Engine", engine);
+        part(right, record, "voxels", "Voxels", voxels);
+        part(right, record, "composition", "Composition", composition);
+        part(
+            right,
+            record,
+            "infrastructure",
+            "Infrastructure",
+            infrastructure,
+        );
+    });
+    part(ui, record, "settings", "Settings", settings);
 }
 
 #[cfg(test)]

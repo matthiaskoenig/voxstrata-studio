@@ -3,13 +3,16 @@
 
 use std::sync::{Arc, mpsc};
 
+use voxstrata_data::BoxFuture;
 use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::{BrickSource, Synthetic};
 use voxstrata_data::{ImageInfo, ImageKind};
 use voxstrata_io::result4::Result4Store;
-use voxstrata_io::result5::ResultStore;
+use voxstrata_io::result5::{ResultStore, Totals};
 
+use crate::about::Record;
 use crate::bridge::SourceSpec;
+use crate::mesh_worker::RemoteMesh;
 
 /// Opens another field of the same store and sends the dataset once its metadata was read (on a
 /// thread natively, a task in the browser).
@@ -146,6 +149,36 @@ impl Dataset {
             Shown::Mesh(source) => Some(source.clone()),
             Shown::Bricks(_) => None,
         }
+    }
+
+    /// The store whose totals and record of its run are read: the voxel store, or the mesh
+    /// store held here or in the mesh worker (none: a synthetic field).
+    pub fn info(&self) -> Option<StoreInfo> {
+        if let Some(store) = &self.store {
+            return Some(StoreInfo::Voxels(store.clone()));
+        }
+        if let Some(store) = &self.mesh_store {
+            return Some(StoreInfo::Mesh(store.clone()));
+        }
+        self.remote_mesh.clone().map(StoreInfo::Remote)
+    }
+
+    /// The store's vessel trees (none: it has none).
+    pub fn vessels(&self) -> Option<VesselsOf<'_>> {
+        if let Some(v) = self.store.as_ref().and_then(|s| s.vessels()) {
+            return Some(VesselsOf::of(v));
+        }
+        if let Some(v) = self.mesh_store.as_ref().and_then(|s| s.vessels()) {
+            return Some(VesselsOf::of(v));
+        }
+        let v = self.remote_mesh.as_ref()?.vessels()?;
+        Some(VesselsOf {
+            start: &v.start,
+            end: &v.end,
+            radius: &v.radius,
+            tree: &v.tree,
+            trees: &v.trees,
+        })
     }
 
     /// The output times, in the unit of [`Dataset::time_unit`].
@@ -301,4 +334,126 @@ pub(crate) fn chosen(field: Option<&str>, fields: &[ImageInfo]) -> Result<String
         .map(str::to_owned)
         .or_else(|| fields.first().map(|f| f.name.clone()))
         .ok_or_else(|| "the store has no fields".to_owned())
+}
+
+/// The vessel trees of a store, as the window draws and probes them.
+#[derive(Clone, Copy, Debug)]
+pub struct VesselsOf<'a> {
+    /// The end of each piece towards its tree's root in um.
+    pub start: &'a [[f32; 3]],
+    /// The other end of each piece in um.
+    pub end: &'a [[f32; 3]],
+    /// The radius of each piece in um.
+    pub radius: &'a [f32],
+    /// The tree of each piece: an index into `trees`.
+    pub tree: &'a [u16],
+    /// The letters of the trees.
+    pub trees: &'a [String],
+}
+
+impl<'a> VesselsOf<'a> {
+    /// The trees of `v`.
+    pub fn of(v: &'a voxstrata_io::result5::Vessels) -> VesselsOf<'a> {
+        VesselsOf {
+            start: &v.start,
+            end: &v.end,
+            radius: &v.radius,
+            tree: &v.tree,
+            trees: &v.trees,
+        }
+    }
+
+    /// The pieces as tubes (their values not known yet).
+    pub fn tubes(&self) -> Vec<voxstrata_render::Tube> {
+        (0..self.radius.len())
+            .map(|i| voxstrata_render::Tube {
+                a: glam::Vec3::from(self.start[i]),
+                b: glam::Vec3::from(self.end[i]),
+                radius: self.radius[i],
+                tree: self.tree[i],
+                value: f32::NAN,
+            })
+            .collect()
+    }
+}
+
+/// The store of a dataset as its totals and the record of its run are read: a voxel store, a
+/// mesh store held here, or one the mesh worker holds.
+#[derive(Clone)]
+pub enum StoreInfo {
+    /// A voxel store (result/5).
+    Voxels(Arc<ResultStore>),
+    /// A mesh store held here (result/4).
+    Mesh(Arc<Result4Store>),
+    /// A mesh store the mesh worker holds.
+    Remote(Arc<RemoteMesh>),
+}
+
+impl StoreInfo {
+    /// Which store it is: another store, another number.
+    pub fn id(&self) -> usize {
+        match self {
+            StoreInfo::Voxels(s) => Arc::as_ptr(s) as *const u8 as usize,
+            StoreInfo::Mesh(s) => Arc::as_ptr(s) as *const u8 as usize,
+            StoreInfo::Remote(s) => Arc::as_ptr(s) as *const u8 as usize,
+        }
+    }
+
+    /// Whether the store has totals.
+    pub fn has_totals(&self) -> bool {
+        match self {
+            StoreInfo::Voxels(s) => s.has_totals(),
+            StoreInfo::Mesh(s) => s.meta().totals,
+            StoreInfo::Remote(s) => s.has_totals(),
+        }
+    }
+
+    /// The output times written so far.
+    pub fn written(&self) -> u32 {
+        match self {
+            StoreInfo::Voxels(s) => s.written(),
+            StoreInfo::Mesh(s) => MeshSource::written(s.as_ref()),
+            StoreInfo::Remote(s) => MeshSource::written(s.as_ref()),
+        }
+    }
+
+    /// The totals as written so far (none: the store has none), or why they could not be read.
+    pub fn totals(&self) -> BoxFuture<'static, Result<Option<Totals>, String>> {
+        match self.clone() {
+            StoreInfo::Voxels(s) => {
+                Box::pin(async move { s.totals().await.map_err(|e| e.to_string()) })
+            }
+            StoreInfo::Mesh(s) => {
+                Box::pin(async move { s.totals().await.map_err(|e| e.to_string()) })
+            }
+            StoreInfo::Remote(s) => Box::pin(async move { s.totals().await }),
+        }
+    }
+
+    /// Whether the store keeps the record of its run.
+    pub fn has_record(&self) -> bool {
+        match self {
+            StoreInfo::Voxels(s) => s.provenance_json().is_some(),
+            StoreInfo::Mesh(s) => s.meta().run,
+            StoreInfo::Remote(s) => s.has_run(),
+        }
+    }
+
+    /// The record of the run (none: the store keeps none), or why it could not be read.
+    pub fn record(&self) -> BoxFuture<'static, Result<Option<Record>, String>> {
+        match self.clone() {
+            StoreInfo::Voxels(s) => Box::pin(std::future::ready(Ok(s
+                .provenance_json()
+                .map(Record::Voxels)))),
+            StoreInfo::Mesh(s) => Box::pin(async move {
+                s.run()
+                    .await
+                    .map(|r| r.map(Record::Mesh))
+                    .map_err(|e| e.to_string())
+            }),
+            StoreInfo::Remote(s) => {
+                Box::pin(async move { s.run().await.map(|r| r.map(Record::Mesh)) })
+            }
+        }
+    }
 }

@@ -7,7 +7,7 @@ use std::sync::{Arc, mpsc};
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
 use voxstrata_doc::present::{
-    IsoDrawn, IsoWant, PanelNote, Presenter, Sources, VesselTrees, ViewPort, VolumeLook,
+    IsoDrawn, IsoWant, MESH_TUBES, PanelNote, Presenter, Sources, VesselTrees, ViewPort, VolumeLook,
 };
 use voxstrata_doc::{
     Document, Iso, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView,
@@ -15,7 +15,7 @@ use voxstrata_doc::{
 use voxstrata_kernels::Kernels;
 use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
-use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Scale, Tube, VolumeId, VolumeMode};
+use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Scale, VolumeId, VolumeMode};
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, OVERLAY_INSET, RowState, Timeline,
     TimelineAction, ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay,
@@ -190,6 +190,11 @@ struct Studio {
     flow: crate::flow::FlowHost,
     /// The segments of lines and the arrows the panels drew in the last frame.
     flow_drawn: [usize; 2],
+    /// The lines and the arrows themselves (for tests).
+    drawn_flow: (
+        Vec<voxstrata_render::LinesLayer>,
+        Vec<voxstrata_render::Arrow>,
+    ),
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
@@ -212,6 +217,8 @@ struct Studio {
     totals: crate::totals::TotalsView,
     /// Whether About this run is open.
     about_open: bool,
+    /// The record of the run About this run shows.
+    record: crate::about::RecordView,
     /// The reads of a store still being written.
     refresh: crate::refresh::StoreRefresh,
     /// The server the store came from, to go back to (its name).
@@ -837,6 +844,22 @@ impl StudioApp {
         self.st().flow_drawn
     }
 
+    /// The layers of lines the panels drew in the last frame (pressure lines, flow lines, the
+    /// outlines of tags).
+    pub fn lines_drawn(&self) -> Vec<voxstrata_render::LinesLayer> {
+        self.st().drawn_flow.0.clone()
+    }
+
+    /// The flow arrows the panels drew in the last frame.
+    pub fn arrows_drawn(&self) -> Vec<voxstrata_render::Arrow> {
+        self.st().drawn_flow.1.clone()
+    }
+
+    /// The legend of panel `panel`'s flow in the last frame.
+    pub fn flow_legend(&self, panel: usize) -> Option<voxstrata_doc::present::FlowLegend> {
+        self.st().presenter.flow_legend(panel)
+    }
+
     /// The lumen concentrations the tubes of the first panel's variable show.
     pub fn tube_values(&self) -> Option<Vec<f32>> {
         let id = self
@@ -986,6 +1009,20 @@ impl StudioApp {
         }
     }
 
+    /// Draw the perfusion on every panel: its pressure lines, its arrows and its flow lines
+    /// (for a page's tests, which reach no switch).
+    pub fn show_flow(&mut self) {
+        let Some(s) = self.studio.as_mut() else {
+            return;
+        };
+        for panel in &mut s.doc.panels {
+            panel.settings.pressure_lines = true;
+            panel.settings.arrows = true;
+            panel.settings.flow_lines = true;
+        }
+        s.ctx.request_repaint();
+    }
+
     /// The views turned this frame while [`StudioApp::turn_for`] lasts.
     fn keep_turning(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
@@ -1103,6 +1140,7 @@ impl Studio {
             && self.lumen_reads.in_flight() == 0
             && !self.flow.busy()
             && !self.totals.busy()
+            && !self.record.busy()
             && !self.refresh.busy()
             && self.mesh_jobs.as_ref().is_none_or(|j| !j.busy())
             && self.presenter.mesh_settled()
@@ -1179,6 +1217,7 @@ impl Studio {
             tubes_drawn: 0,
             flow: Default::default(),
             flow_drawn: [0; 2],
+            drawn_flow: Default::default(),
             next_mesh: 1,
             triangle_limit,
             palette: CommandPalette::default(),
@@ -1194,6 +1233,7 @@ impl Studio {
             busy: false,
             totals: Default::default(),
             about_open: false,
+            record: crate::about::RecordView::default(),
             refresh: Default::default(),
             back_label,
             back_asked: false,
@@ -1459,15 +1499,12 @@ impl Studio {
     }
 
     fn has_totals(&self) -> bool {
-        self.dataset.store.as_ref().is_some_and(|s| s.has_totals())
+        self.dataset.info().is_some_and(|s| s.has_totals())
     }
 
     /// Whether the store keeps the record of its run.
     fn has_record(&self) -> bool {
-        self.dataset
-            .store
-            .as_ref()
-            .is_some_and(|s| s.provenance_json().is_some())
+        self.dataset.info().is_some_and(|s| s.has_record())
     }
 
     /// The run's totals over time.
@@ -1534,6 +1571,7 @@ impl Studio {
             let spec = self.dataset.spec.clone();
             self.add_var(&field, source, spec);
         }
+        self.add_mesh_tubes();
         let ctx = self.ctx.clone();
         self.mesh_jobs = crate::mesh::show(
             &self.dataset,
@@ -1585,19 +1623,31 @@ impl Studio {
         let Some(v) = self.dataset.store.as_ref().and_then(|s| s.vessels()) else {
             return;
         };
-        let tubes: Vec<Tube> = (0..v.radius.len())
-            .map(|i| Tube {
-                a: glam::Vec3::from(v.start[i]),
-                b: glam::Vec3::from(v.end[i]),
-                radius: v.radius[i],
-                tree: v.tree[i],
-                value: f32::NAN,
-            })
-            .collect();
-        let not_drawn = self.stage.add_tubes(id, &tubes);
+        let v = crate::dataset::VesselsOf::of(v);
+        let not_drawn = self.stage.add_tubes(id, &v.tubes());
         self.presenter.set_vessels(Some(VesselTrees {
-            trees: v.trees.clone(),
+            trees: v.trees.to_vec(),
             not_drawn,
+            lumen: true,
+        }));
+    }
+
+    /// The vessel trees of a mesh store as its tubes ([`MESH_TUBES`]), coloured by tree: a
+    /// mesh store keeps no concentrations in their lumen.
+    fn add_mesh_tubes(&mut self) {
+        self.stage.remove_tubes(MESH_TUBES);
+        if self.dataset.mesh().is_none() {
+            return;
+        }
+        let Some(v) = self.dataset.vessels() else {
+            return;
+        };
+        let (tubes, trees) = (v.tubes(), v.trees.to_vec());
+        let not_drawn = self.stage.add_tubes(MESH_TUBES, &tubes);
+        self.presenter.set_vessels(Some(VesselTrees {
+            trees,
+            not_drawn,
+            lumen: false,
         }));
     }
 
@@ -2902,7 +2952,7 @@ impl Studio {
             .on_hover_text("The opacity of the boundary over the iso-surfaces");
             ui.add_space(8.0);
         }
-        if let Some(trees) = self.presenter.vessels().map(|v| v.trees.clone())
+        if let Some((trees, lumen)) = self.presenter.vessels().map(|v| (v.trees.clone(), v.lumen))
             && self
                 .doc
                 .panels
@@ -2911,14 +2961,14 @@ impl Studio {
             && self.store_3d()
         {
             crate::vessels::show(ui, &mut self.doc.shared, &trees);
-            crate::vessels::panel(ui, &mut self.doc.panels[i].settings);
+            crate::vessels::panel(ui, &mut self.doc.panels[i].settings, lumen);
             ui.add_space(8.0);
         }
         if i < self.doc.panels.len() {
             let caps = self.presenter.caps(&self.doc, i);
             let n = (self.doc.panels.len() > 1).then_some(i + 1);
-            let images = self.presenter.flow_images().clone();
-            if crate::flow_ui::show(ui, &mut self.doc.panels[i].settings, &images, &caps, n) {
+            let offer = self.presenter.flow_offer();
+            if crate::flow_ui::show(ui, &mut self.doc.panels[i].settings, &offer, &caps, n) {
                 ui.add_space(8.0);
             }
         }
@@ -3219,8 +3269,14 @@ impl Studio {
         }
         for layer in &scene.layers {
             match &layer.kind {
-                LayerKind::Lines(l) => self.flow_drawn[0] += l.segments.len(),
-                LayerKind::Glyphs(g) => self.flow_drawn[1] += g.arrows.len(),
+                LayerKind::Lines(l) => {
+                    self.flow_drawn[0] += l.segments.len();
+                    self.drawn_flow.0.push(l.clone());
+                }
+                LayerKind::Glyphs(g) => {
+                    self.flow_drawn[1] += g.arrows.len();
+                    self.drawn_flow.1.extend(g.arrows.iter().copied());
+                }
                 _ => {}
             }
         }
@@ -3466,18 +3522,19 @@ impl Studio {
                 if let Some(legend) = &mesh_legend {
                     ui.label(RichText::new(legend).weak().size(t.text.small));
                 }
-                // the flow's legend above the field's colour bar
+                // the flow's legend above the field's colour bar, the bars as wide as the wider
                 ui.vertical(|ui| {
-                    if let Some(legend) = &flow {
-                        crate::flow_ui::legend(ui, legend);
-                    }
-                    Colorbar {
+                    let mut bar = Colorbar {
                         sample: &sample,
                         range,
                         label: &label,
                         width: 150.0,
+                    };
+                    if let Some(legend) = &flow {
+                        crate::flow_ui::legend(ui, legend, bar.drawn_width(ui));
+                        bar.width = bar.width.max(ui.min_rect().width());
                     }
-                    .show(ui);
+                    bar.show(ui);
                 });
             });
         }
@@ -3823,6 +3880,7 @@ impl StudioApp {
         }
         s.tubes_drawn = 0;
         s.flow_drawn = [0; 2];
+        s.drawn_flow = Default::default();
         s.receive(&ctx);
         s.follow_store(&ctx);
         s.modes_allowed();
@@ -3881,7 +3939,9 @@ impl StudioApp {
                     egui::ScrollArea::vertical().show(ui, |ui| s.inspector(ui));
                 });
         }
-        s.totals.poll(s.dataset.store.as_ref());
+        let info = s.dataset.info();
+        s.totals.poll(info.as_ref());
+        s.record.poll(info.as_ref(), s.about_open);
         if s.has_totals() != self.tree_totals {
             self.tree_totals = s.has_totals();
             self.tree = layout(self.tree_totals);
@@ -3904,10 +3964,18 @@ impl StudioApp {
         }
         s.request(&ctx);
         s.stage.end_frame();
-        if s.about_open
-            && let Some(record) = s.dataset.store.as_ref().and_then(|st| st.provenance_json())
-        {
-            crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, &record);
+        if s.about_open {
+            if let Some(why) = s.record.error() {
+                s.toasts.add(
+                    &ctx,
+                    ToastKind::Error,
+                    format!("Studio could not read the record of the run: {why}."),
+                    6.0,
+                );
+                s.about_open = false;
+            } else if let Some(record) = s.record.record() {
+                crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, record);
+            }
         }
         s.toasts.show(&ctx);
 
@@ -3945,6 +4013,7 @@ impl StudioApp {
             || s.lumen_reads.in_flight() > 0
             || s.flow.busy()
             || s.totals.busy()
+            || s.record.busy()
             || s.refresh.busy()
             || s.mesh_jobs
                 .as_ref()

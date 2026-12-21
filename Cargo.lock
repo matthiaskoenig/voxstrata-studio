@@ -4329,6 +4329,7 @@ dependencies = [
  "pollster 0.4.0",
  "rayon",
  "ruzstd",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

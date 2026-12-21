@@ -66,6 +66,8 @@ pub struct Result4Store {
     values: Values,
     cell_of_value: Arc<[u32]>,
     flow: Option<Flow4>,
+    /// The largest speed of the flow, made once.
+    peak_speed: Option<f64>,
     vessels: Option<Vessels>,
     properties: Vec<PropertyInfo>,
     /// Held by a refresh: one at a time, so `written` and the extents never go back.
@@ -123,6 +125,38 @@ fn total_group(name: &str) -> TotalGroup {
     } else {
         TotalGroup::Amounts
     }
+}
+
+/// What the total `name` of a result/4 store is called (the names of `docs/contracts.md`,
+/// result/4 `totals`, which the store does not name): `glucose amount`, `glucose in through
+/// portal`, `ATP in the cells`; a name of no known form is called by itself.
+pub fn total_label(name: &str) -> String {
+    if let Some(rest) = name.strip_prefix("cells.")
+        && let Some(species) = rest.strip_suffix(".amount")
+    {
+        return format!("{species} in the cells");
+    }
+    if let Some((field, tag)) = name.split_once(".inflow.") {
+        return format!("{field} in through {tag}");
+    }
+    const TERMS: [(&str, &str); 9] = [
+        (".amount", "amount"),
+        (".storage_rate", "rate of change"),
+        (".source", "source"),
+        (".exchange", "exchange with the cells"),
+        (".positivity", "positivity correction"),
+        (".advection_defect", "advection defect"),
+        (".residual", "balance residual"),
+        (".from_cells", "from the cells"),
+        (".inflow", "inflow"),
+    ];
+    TERMS
+        .iter()
+        .find_map(|(suffix, what)| {
+            let field = name.strip_suffix(suffix)?;
+            (!field.is_empty()).then(|| format!("{field} {what}"))
+        })
+        .unwrap_or_else(|| name.to_owned())
 }
 
 /// The text of attribute `key` of the array metadata `meta` (empty without it).
@@ -229,11 +263,13 @@ impl Result4Store {
                 name: f.id.clone(),
                 units: f.units.clone(),
                 kind: MeshVarKind::Field,
+                description: String::new(),
             })
             .chain(meta.cell_values.iter().map(|name| MeshVar {
                 name: name.clone(),
                 units: String::new(),
                 kind: MeshVarKind::CellValue,
+                description: String::new(),
             }))
             .collect();
         let timed: Vec<String> = variables.iter().map(MeshVar::key).collect();
@@ -302,6 +338,7 @@ impl Result4Store {
                 name: "pressure".to_owned(),
                 units: "Pa".to_owned(),
                 kind: MeshVarKind::Pressure,
+                description: String::new(),
             });
             values.set_fixed_extent("flow/pressure", &flow.pressure);
         }
@@ -311,6 +348,7 @@ impl Result4Store {
             kind: MeshVarKind::Property {
                 location: p.location,
             },
+            description: p.description.clone(),
         }));
         Ok(Result4Store {
             cell_of_value: cell_of_value(&mesh, &elements.values),
@@ -320,6 +358,9 @@ impl Result4Store {
             mesh,
             variables,
             values,
+            peak_speed: flow
+                .as_ref()
+                .map(|f| voxstrata_data::mesh::peak_speed(&f.velocity)),
             flow,
             vessels,
             properties,
@@ -377,7 +418,12 @@ impl Result4Store {
             let (values, meta) = read?;
             series.push(TotalSeries {
                 group: total_group(&name),
-                long_name: meta["attributes"]["long_name"].as_str().map(str::to_owned),
+                // a result/4 total has no long name: it is called as its name says
+                long_name: Some(
+                    meta["attributes"]["long_name"]
+                        .as_str()
+                        .map_or_else(|| total_label(&name), str::to_owned),
+                ),
                 units: text(&meta, "units"),
                 description: text(&meta, "description"),
                 values,
@@ -459,6 +505,10 @@ impl MeshSource for Result4Store {
 
     fn velocity(&self) -> Option<Arc<[[f64; 3]]>> {
         self.flow.as_ref().map(|f| f.velocity.clone())
+    }
+
+    fn peak_speed(&self) -> Option<f64> {
+        self.peak_speed
     }
 
     fn summary(&self) -> MeshSummary {

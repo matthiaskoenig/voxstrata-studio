@@ -203,10 +203,25 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
                         Pins::colour(pin.number, dark),
                         false,
                     );
-                    ui.label(
-                        egui::RichText::new(voxstrata_doc::format::format_point(pin.at))
-                            .monospace()
-                            .size(t.text.small),
+                    // where it is, cut short where the legend is narrow: the button beside it
+                    let spacing = ui.spacing().item_spacing.x;
+                    let width = (ui.available_width() - 18.0 - spacing).max(0.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 18.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(width);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(voxstrata_doc::format::format_point(
+                                        pin.at,
+                                    ))
+                                    .monospace()
+                                    .size(t.text.small),
+                                )
+                                .truncate(),
+                            );
+                        },
                     );
                     let button = ui
                         .add(

@@ -111,6 +111,9 @@ impl StudioApp {
             "mesh_worker": s.dataset.remote_mesh.is_some(),
             "failed": s.stage.failed().len(),
             "mesh_failed": s.presenter.mesh_failures(),
+            // the segments of lines and the arrows drawn, the panels drawing vessel trees
+            "flow_drawn": s.flow_drawn,
+            "tubes_drawn": s.tubes_drawn,
             "probe": probe,
             "pins": pins,
             "courses": courses,

@@ -80,13 +80,59 @@ pub struct Colorbar<'a> {
 }
 
 impl Colorbar<'_> {
-    /// Draw it (inside an overlay).
+    /// The galleys of its range and its label (none: a bare bar).
+    fn labels(&self, ui: &Ui) -> Option<[std::sync::Arc<egui::Galley>; 3]> {
+        if self.label.is_empty() {
+            return None;
+        }
+        let t = theme_in(ui);
+        let p = t.palette;
+        let font = FontId::monospace(t.text.caption);
+        let lo = galley(
+            ui,
+            &format_value(self.range[0]),
+            font.clone(),
+            p.overlay_text,
+            weight::REGULAR,
+        );
+        let hi = galley(
+            ui,
+            &format_value(self.range[1]),
+            font,
+            p.overlay_text,
+            weight::REGULAR,
+        );
+        let mid = galley(
+            ui,
+            self.label,
+            FontId::proportional(t.text.caption),
+            p.overlay_muted,
+            weight::REGULAR,
+        );
+        Some([lo, mid, hi])
+    }
+
+    /// How wide it is drawn: as wide as asked, or as its range and its label need side by
+    /// side, the label centred clear of the ends, where they need more.
+    pub fn drawn_width(&self, ui: &Ui) -> f32 {
+        self.labels(ui).map_or(self.width, |[lo, mid, hi]| {
+            let side = lo.size().x.max(hi.size().x) + LABEL_GAP;
+            self.width.max(mid.size().x + 2.0 * side)
+        })
+    }
+
+    /// Draw it (inside an overlay), [`Colorbar::drawn_width`] wide.
     pub fn show(&self, ui: &mut Ui) -> Response {
         let t = theme_in(ui);
         let p = t.palette;
-        let labels = !self.label.is_empty();
-        let height = if labels { 8.0 + 4.0 + 12.0 } else { 8.0 };
-        let (rect, response) = ui.allocate_exact_size(vec2(self.width, height), Sense::hover());
+        let width = self.drawn_width(ui);
+        let labels = self.labels(ui);
+        let height = if labels.is_some() {
+            8.0 + 4.0 + 12.0
+        } else {
+            8.0
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 8.0));
         paint_ramp(ui, bar, 3, self.sample);
         ui.painter().rect_stroke(
@@ -95,30 +141,8 @@ impl Colorbar<'_> {
             Stroke::new(1.0, with_alpha(Color32::WHITE, 0.1)),
             StrokeKind::Inside,
         );
-        if labels {
+        if let Some([lo, mid, hi]) = labels {
             let y = bar.bottom() + 3.0;
-            let font = FontId::monospace(t.text.caption);
-            let lo = galley(
-                ui,
-                &format_value(self.range[0]),
-                font.clone(),
-                p.overlay_text,
-                weight::REGULAR,
-            );
-            let hi = galley(
-                ui,
-                &format_value(self.range[1]),
-                font,
-                p.overlay_text,
-                weight::REGULAR,
-            );
-            let mid = galley(
-                ui,
-                self.label,
-                FontId::proportional(t.text.caption),
-                p.overlay_muted,
-                weight::REGULAR,
-            );
             let painter = ui.painter();
             painter.galley(pos2(rect.left(), y), lo, p.overlay_text);
             painter.galley(pos2(rect.right() - hi.size().x, y), hi, p.overlay_text);
@@ -131,6 +155,9 @@ impl Colorbar<'_> {
         response
     }
 }
+
+/// The least space between a colour bar's label and the values at its ends.
+const LABEL_GAP: f32 = 8.0;
 
 /// A value for a scale: few digits, no trailing zeros.
 pub fn format_value(v: f32) -> String {

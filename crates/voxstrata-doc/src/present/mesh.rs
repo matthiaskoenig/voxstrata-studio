@@ -14,20 +14,25 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::Vec3;
-use voxstrata_data::mesh::{MeshSource, MeshVar, MeshVarKind};
+use voxstrata_data::mesh::{Locator, MeshSource, MeshVar, MeshVarKind};
 use voxstrata_data::{DataError, ImageInfo, ImageKind};
 use voxstrata_pipeline::mesh::{IsoShape, MeshMaker, MeshShape, drawn_values};
+use voxstrata_pipeline::mesh_flow::CellVelocity;
 use voxstrata_pipeline::range::{RangeStats, resolve};
 use voxstrata_render::{
-    BoxLayer, Camera, Clip, EdgeStyle, FemError, FemId, FemLayer, Layer, LayerId, LayerKind,
+    Arrow, BoxLayer, Camera, Clip, EdgeStyle, FemError, FemId, FemLayer, Layer, LayerId, LayerKind,
     LineColour, LinesLayer, MeshId, MeshLayer, Scale, Segment, TriMesh,
 };
 
 use super::{
-    NO_MESH_VOLUMES, NOT_WRITTEN, PanelNote, Presenter, ViewPort, iso_values, legend_colour,
-    nearest_time, no_iso_note, time_said, uniform_note,
+    NO_MESH_VOLUMES, NOT_WRITTEN, PanelNote, Presenter, TUBES, TubesShown, ViewPort, iso_values,
+    legend_colour, nearest_time, no_iso_note, time_said, tubes_layer, tubes_not_drawn,
+    uniform_note,
 };
-use crate::flow::{OUTLINE_HALO_PX, OUTLINE_PX};
+use crate::flow::{
+    FlowLegend, FlowOf, OUTLINE_HALO_PX, OUTLINE_PX, Over, Plane, arrows_layer, lines_layer, plan,
+    pressure_layer,
+};
 use crate::format::format_quantity;
 use crate::{Axis, Document, Iso, Mode3d, RangeMode, Side, ViewKind};
 
@@ -54,6 +59,13 @@ const ISO_KEPT: usize = 6;
 /// The first id of the meshes of the iso-surfaces of meshes, apart from those a host numbers
 /// itself (the iso-surfaces of voxels).
 pub const FIRST_MESH_ISO: MeshId = 1 << 40;
+
+/// The renderer's id of the tubes of the vessel trees of a mesh store, apart from those of the
+/// volumes of a voxel store (their volumes' ids).
+pub const MESH_TUBES: voxstrata_render::TubesId = 1 << 41;
+
+/// The pieces of the perfusion kept made besides those drawn.
+const FLOW_KEPT: usize = 8;
 
 /// What a mesh panel draws its values on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,6 +120,35 @@ pub enum MeshWant {
         /// The level, the bits of an `f32`.
         level: u32,
     },
+    /// The pressure lines on `geometry`: the contours of the perfusion's pressure at the levels
+    /// of its range ([`voxstrata_pipeline::contours::pressure_levels`]).
+    PressureLines {
+        /// The geometry.
+        geometry: GeometryKey,
+    },
+    /// The arrows of the cells' velocity on the plane across `axis` at `at` (the bits of an
+    /// `f32`, um), `spacing` um apart (the bits of an `f64`).
+    Arrows {
+        /// The plane's normal.
+        axis: voxstrata_render::Axis,
+        /// Its position, the bits of an `f32`.
+        at: u32,
+        /// The arrows' spacing, the bits of an `f64`.
+        spacing: u64,
+    },
+    /// The flow lines through the cells from the seeds of the plane across `axis` at `at` (the
+    /// bits of an `f32`, um); `in_plane`: traced in the plane (the 2D view); `keep`: the side of
+    /// the plane a 3D view's clip keeps, the lines beyond it not drawn.
+    FlowLines {
+        /// The plane's normal.
+        axis: voxstrata_render::Axis,
+        /// Its position, the bits of an `f32`.
+        at: u32,
+        /// Traced in the plane.
+        in_plane: bool,
+        /// The side the clip keeps (none: no clip).
+        keep: Option<Side>,
+    },
 }
 
 /// What a host keeps of the pieces it made of a mesh, for the wants which name them: the
@@ -118,6 +159,8 @@ pub enum MeshWant {
 #[derive(Default)]
 pub struct MeshKept {
     kept: std::sync::Mutex<Kept>,
+    /// The locator of the mesh's cells, made once by the first piece that needs it.
+    locator: std::sync::OnceLock<Locator>,
 }
 
 /// The pieces of a [`MeshKept`], each list the most recently used last.
@@ -215,6 +258,12 @@ impl MeshKept {
         keep_last(&mut kept.means, VALUES_KEPT, |a, b| a.0.0 == b.0.0);
     }
 
+    /// The locator of the cells of the mesh of `source`: made here the first time (it copies the
+    /// mesh), off the window's thread as every piece is.
+    pub fn locator(&self, source: &dyn MeshSource) -> &Locator {
+        self.locator.get_or_init(|| Locator::new(&source.mesh()))
+    }
+
     /// How many geometries, values and means are kept (for tests).
     pub fn counts(&self) -> [usize; 3] {
         let kept = self.lock();
@@ -237,6 +286,10 @@ pub enum MeshMade {
     },
     /// An iso-surface.
     Iso(IsoShape),
+    /// Lines: pressure lines (of no value) or flow lines (each segment valued by its speed).
+    Lines(Arc<[Segment]>),
+    /// Flow arrows.
+    Arrows(Arc<[Arrow]>),
 }
 
 /// What the host does on its renderer for the mesh panels, in order.
@@ -327,7 +380,7 @@ fn image_of(var: &MeshVar) -> ImageInfo {
             var.name.clone(),
             ImageKind::Property,
             var.name.clone(),
-            String::new(),
+            var.description.clone(),
         ),
     };
     ImageInfo {
@@ -383,7 +436,87 @@ pub async fn make(
                 .map(MeshMade::Iso)
                 .map_err(|e| failed("iso-surface", e))
         }
+        MeshWant::PressureLines { geometry } => {
+            let Some(var) = pressure_of(source) else {
+                return Err(crate::flow::NO_PRESSURE.to_owned());
+            };
+            let key = var.key();
+            let (values, _) = values_of(source, kept, &key, 0)
+                .await
+                .map_err(|e| unread(source, &key, &e))?;
+            let Some([lo, hi]) = source.extent(&key, None) else {
+                return Ok(MeshMade::Lines(Arc::from([])));
+            };
+            let (_, levels) = voxstrata_pipeline::contours::pressure_levels(lo, hi);
+            let levels: Vec<f32> = levels.iter().map(|&l| l as f32).collect();
+            let shape = shape_of(maker, kept, *geometry).await?;
+            let lines = shape
+                .contours(&shape.nodal(&values), &levels)
+                .map_err(|e| failed("pressure lines", e))?;
+            Ok(MeshMade::Lines(
+                lines
+                    .into_iter()
+                    .map(|[a, b]| crate::flow::segment(a, b))
+                    .collect(),
+            ))
+        }
+        MeshWant::Arrows { axis, at, spacing } => {
+            let (velocity, peak) = velocity_of(source)?;
+            let field = CellVelocity::new(kept.locator(source), &velocity);
+            let summary = source.summary();
+            let arrows = voxstrata_pipeline::mesh_flow::mesh_arrows(
+                &field,
+                summary.bounds,
+                *axis,
+                f32::from_bits(*at),
+                f64::from_bits(*spacing),
+                peak,
+                summary.edge,
+            );
+            Ok(MeshMade::Arrows(arrows.into()))
+        }
+        MeshWant::FlowLines {
+            axis,
+            at,
+            in_plane,
+            keep,
+        } => {
+            let (velocity, _) = velocity_of(source)?;
+            let field = CellVelocity::new(kept.locator(source), &velocity);
+            let summary = source.summary();
+            let lines = voxstrata_pipeline::mesh_flow::mesh_lines(
+                &field,
+                summary.bounds,
+                *axis,
+                f32::from_bits(*at),
+                summary.edge,
+                *in_plane,
+            );
+            let lines = crate::flow::kept(lines, *axis, f32::from_bits(*at), *keep);
+            Ok(MeshMade::Lines(lines.into()))
+        }
     }
+}
+
+/// The perfusion's pressure among the variables of `source`.
+fn pressure_of(source: &dyn MeshSource) -> Option<MeshVar> {
+    source
+        .variables()
+        .into_iter()
+        .find(|v| v.kind == MeshVarKind::Pressure)
+}
+
+/// The velocity of each cell, um/s.
+type Velocity = Arc<[[f64; 3]]>;
+
+/// The velocity of the cells of `source` and its largest speed, or what a panel says where it
+/// has none.
+fn velocity_of(source: &dyn MeshSource) -> Result<(Velocity, f32), String> {
+    let velocity = source
+        .velocity()
+        .ok_or_else(|| crate::flow::NO_VELOCITY.to_owned())?;
+    let peak = source.peak_speed().unwrap_or(0.0) as f32;
+    Ok((velocity, peak))
 }
 
 /// What a panel says of the values of the variable of key `var` of `source` that `e` kept from
@@ -537,6 +670,7 @@ pub struct MeshPieces {
     values: Vec<MadeValues>,
     on_shapes: Vec<MadeOnShape>,
     isos: Vec<SharedIso>,
+    flow: Vec<(MeshWant, MeshMade)>,
 }
 
 /// The mesh a presenter shows and what was made of it.
@@ -557,6 +691,9 @@ pub(super) struct MeshShown {
     /// last.
     on_shapes: Vec<MadeOnShape>,
     isos: HashMap<(String, u32, u32), IsoMade>,
+    /// The pieces of the perfusion made (pressure lines, arrows, flow lines), the most recent
+    /// last, with the frame each was last drawn in.
+    flow: Vec<(MeshWant, MeshMade, u64)>,
     /// Why a want could not be made, and how often it was tried.
     failed: HashMap<MeshWant, (String, u32)>,
     /// The jobs to take, and the wants taken and not made yet.
@@ -599,6 +736,7 @@ impl MeshShown {
             values: Vec::new(),
             on_shapes: Vec::new(),
             isos: HashMap::new(),
+            flow: Vec::new(),
             failed: HashMap::new(),
             wants: Vec::new(),
             asked: HashSet::new(),
@@ -656,6 +794,14 @@ impl MeshShown {
             .iter()
             .find(|((v, t), _, _)| v == var && *t == time)
             .map(|(_, values, per_cell)| (values.clone(), *per_cell))
+    }
+
+    /// The piece of the perfusion `want` names, if made (drawn in this frame).
+    fn flow_made(&mut self, want: &MeshWant) -> Option<MeshMade> {
+        let frame = self.frame;
+        let (_, made, used) = self.flow.iter_mut().find(|(w, _, _)| w == want)?;
+        *used = frame;
+        Some(made.clone())
     }
 
     /// The surface of `geometry` and `var` on the renderer, added (with `shape`) where it is not.
@@ -855,6 +1001,25 @@ impl MeshShown {
             *n <= VALUES_KEPT && shapes.contains(g)
         });
         self.on_shapes.reverse();
+        // the pieces of the perfusion: those drawn last, and the last few made
+        let mut idle: Vec<(u64, usize)> = self
+            .flow
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, _, used))| *used != frame)
+            .map(|(i, (_, _, used))| (*used, i))
+            .collect();
+        idle.sort_unstable();
+        let gone: HashSet<usize> = idle
+            .iter()
+            .take(idle.len().saturating_sub(FLOW_KEPT))
+            .map(|(_, i)| *i)
+            .collect();
+        let mut i = 0;
+        self.flow.retain(|_| {
+            i += 1;
+            !gone.contains(&(i - 1))
+        });
         // the iso-surfaces
         let mut idle: Vec<(u64, (String, u32, u32))> = self
             .isos
@@ -999,6 +1164,15 @@ impl Presenter {
                 m.on_shapes.retain(|(k, _)| *k != key);
                 m.on_shapes.push((key, values));
             }
+            (
+                MeshWant::PressureLines { .. }
+                | MeshWant::Arrows { .. }
+                | MeshWant::FlowLines { .. },
+                made @ (MeshMade::Lines(_) | MeshMade::Arrows(_)),
+            ) => {
+                m.flow.retain(|(w, _, _)| w != want);
+                m.flow.push((want.clone(), made, m.frame));
+            }
             (MeshWant::Iso { var, time, level }, MeshMade::Iso(iso)) => {
                 let mesh = (iso.mesh.triangles() > 0).then(|| {
                     let id = m.next_mesh;
@@ -1080,6 +1254,11 @@ impl Presenter {
                     (k.clone(), mesh, i.complete, i.span)
                 })
                 .collect(),
+            flow: m
+                .flow
+                .iter()
+                .map(|(w, made, _)| (w.clone(), made.clone()))
+                .collect(),
         }
     }
 
@@ -1092,6 +1271,9 @@ impl Presenter {
         m.shapes.extend(pieces.shapes);
         m.values.extend(pieces.values);
         m.on_shapes.extend(pieces.on_shapes);
+        let frame = m.frame;
+        m.flow
+            .extend(pieces.flow.into_iter().map(|(w, made)| (w, made, frame)));
         for (key, mesh, complete, span) in pieces.isos {
             let mesh = mesh.map(|mesh| {
                 let id = m.next_mesh;
@@ -1497,6 +1679,63 @@ impl Presenter {
                 )));
             }
         }
+        // the perfusion: its pressure lines on the slice or the cut face, its arrows on the
+        // slice, its flow lines from the slice's plane
+        let clip = (three_d && doc.shared.clip).then(|| {
+            Clip::across(
+                render_axis,
+                at,
+                match doc.shared.side {
+                    Side::Low => voxstrata_render::Side::Below,
+                    Side::High => voxstrata_render::Side::Above,
+                },
+            )
+        });
+        let plane = Plane {
+            axis: render_axis,
+            position: at,
+            ideal: 0,
+            px_per_um: if three_d {
+                1.0
+            } else {
+                (1.0 / framing.um_per_point.max(1e-12)) as f32
+            },
+            three_d,
+            cut: three_d && settings.mode == Mode3d::Cutaway && clip.is_some(),
+            keep: clip.is_some().then_some(doc.shared.side),
+            time,
+        };
+        let m = self.mesh.as_mut().expect("a mesh");
+        let flow = flow_layers(
+            m,
+            &mut self.flow.legends,
+            view.panel,
+            settings,
+            &plane,
+            notes,
+        );
+        layers.extend(flow.into_iter().map(|(offset, kind)| Layer {
+            id: first_layer + offset,
+            visible: true,
+            kind,
+        }));
+        // the vessel trees, in 3D
+        if three_d && let Some(trees) = &self.vessels {
+            let shown = TubesShown {
+                id: MESH_TUBES,
+                scale,
+                clip,
+                bounds: (lo, hi),
+            };
+            if let Some(kind) = tubes_layer(doc, settings, trees, &shown) {
+                layers.push(Layer {
+                    id: first_layer + TUBES,
+                    visible: true,
+                    kind,
+                });
+                notes.extend(tubes_not_drawn(trees).map(say));
+            }
+        }
         camera
     }
 
@@ -1637,6 +1876,117 @@ fn iso_layers(
             &time_said(p.times, p.time),
         )));
     }
+}
+
+/// What the perfusion of the mesh of `source` is, as a panel of `settings` draws it: the
+/// pressure's range and units, the largest speed of the cells' velocity (um/s), the velocity
+/// in the place of the bar's flow where the panel chose it.
+pub(super) fn mesh_flow_of(source: &dyn MeshSource, settings: &crate::PanelSettings) -> FlowOf {
+    let pressure =
+        pressure_of(source).and_then(|v| Some((source.extent(&v.key(), None)?, v.units)));
+    let velocity = source
+        .peak_speed()
+        .map(|peak| (peak as f32, VELOCITY_UNITS.to_owned()));
+    let chosen = match (&settings.vectors, &velocity) {
+        (crate::VectorOverlay::Velocity, Some((peak, units))) => {
+            Some(("Fluid velocity".to_owned(), units.clone(), *peak))
+        }
+        _ => None,
+    };
+    FlowOf {
+        pressure,
+        velocity,
+        chosen,
+        over: Over::Mesh,
+    }
+}
+
+/// The units of the velocity of a result/4 store.
+const VELOCITY_UNITS: &str = "um/s";
+
+/// The layers of the perfusion of panel `panel` of `settings` on `plane` (each with its offset
+/// from the panel's first layer), from the pieces made of `m`: the pressure lines on the
+/// geometry the panel draws on the plane (the 2D cut, the surface of a mesh of triangles, the
+/// cut face of the cutaway), the arrows and the flow lines; its legend into `legends`, what it
+/// says into `notes`.
+fn flow_layers(
+    m: &mut MeshShown,
+    legends: &mut HashMap<usize, FlowLegend>,
+    panel: usize,
+    settings: &crate::PanelSettings,
+    plane: &Plane,
+    notes: &mut Vec<PanelNote>,
+) -> Vec<(u64, LayerKind)> {
+    let of = mesh_flow_of(m.source.as_ref(), settings);
+    let plan = plan(settings, plane, &of);
+    legends.insert(panel, plan.legend.clone());
+    notes.extend(plan.notes.iter().map(|text| PanelNote {
+        panel,
+        text: text.clone(),
+    }));
+    let mut layers = Vec::new();
+    let at = plane.position.to_bits();
+    let mut wanted = Vec::new();
+    if plan.pressure.is_some()
+        && let Some(&geometry) = m.last.get(&(panel, u8::from(plane.three_d)))
+    {
+        wanted.push(MeshWant::PressureLines { geometry });
+    }
+    if let Some(speed) = &plan.speed {
+        if speed.arrows {
+            wanted.push(MeshWant::Arrows {
+                axis: plane.axis,
+                at,
+                spacing: speed.spacing.to_bits(),
+            });
+        }
+        if speed.lines {
+            wanted.push(MeshWant::FlowLines {
+                axis: plane.axis,
+                at,
+                in_plane: !plane.three_d,
+                keep: plane.keep,
+            });
+        }
+    }
+    for want in wanted {
+        let Some(made) = m.flow_made(&want) else {
+            if let Some(why) = m.why(&want)
+                && !notes.iter().any(|n| n.panel == panel && n.text == *why)
+            {
+                notes.push(PanelNote {
+                    panel,
+                    text: why.clone(),
+                });
+            }
+            let kind = std::mem::discriminant(&want);
+            m.ask(want, |w| std::mem::discriminant(w) == kind);
+            continue;
+        };
+        let speed = plan.speed.as_ref();
+        match (&want, made, speed) {
+            (MeshWant::PressureLines { .. }, MeshMade::Lines(lines), _) => {
+                layers.push(pressure_layer(lines));
+            }
+            (MeshWant::Arrows { .. }, MeshMade::Arrows(arrows), Some(speed)) => {
+                let shown: Arc<[Arrow]> = if speed.cutoff > 0.0 {
+                    arrows
+                        .iter()
+                        .filter(|a| a.speed >= speed.cutoff)
+                        .copied()
+                        .collect()
+                } else {
+                    arrows
+                };
+                layers.push(arrows_layer(shown, speed, plane.axis));
+            }
+            (MeshWant::FlowLines { .. }, MeshMade::Lines(lines), Some(speed)) => {
+                layers.push(lines_layer(lines, speed));
+            }
+            _ => {}
+        }
+    }
+    layers
 }
 
 /// The slice's axis on a mesh: z on a mesh of triangles, else the document's.

@@ -110,7 +110,7 @@ pub fn settings(ui: &mut Ui, panel: usize, doc: &mut Document, caps: &PanelCaps)
         r
     });
     if caps.vessels && s.view == ViewKind::ThreeD {
-        crate::vessels::panel(ui, &mut s);
+        crate::vessels::panel(ui, &mut s, caps.lumen);
     }
     let changed = s != settings;
     if changed {

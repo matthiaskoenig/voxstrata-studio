@@ -127,11 +127,17 @@ fn recording(dir: &Path) -> Arc<Recording> {
     })
 }
 
+/// A variable as the builder writes it: a property described as "What `name` is.".
 fn var(name: &str, units: &str, kind: MeshVarKind) -> MeshVar {
+    let description = match kind {
+        MeshVarKind::Property { .. } => format!("What {name} is."),
+        _ => String::new(),
+    };
     MeshVar {
         name: name.to_owned(),
         units: units.to_owned(),
         kind,
+        description,
     }
 }
 
@@ -238,6 +244,23 @@ fn a_result4_store_reads_its_mesh_tags_and_variables() {
     );
     assert_eq!(totals.series[1].units, "mM*um^3/s");
     assert_eq!(totals.series[1].values, [1.0, 2.0, 3.0, 4.0]);
+    // a result/4 total has no long name: it is called as its name says
+    let named: Vec<&str> = totals
+        .series
+        .iter()
+        .map(|s| s.long_name.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "glucose amount",
+            "glucose in through wall",
+            "glucose balance residual",
+            "glucose rate of change",
+            "glucose from the cells",
+            "ged in the cells",
+        ]
+    );
     assert!(pollster::block_on(store.run()).unwrap().is_none());
 
     // 2D: triangles, z 0, edges as facets, a velocity in the plane, no cell values
