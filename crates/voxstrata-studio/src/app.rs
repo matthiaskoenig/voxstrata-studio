@@ -3941,7 +3941,13 @@ impl StudioApp {
         }
         let info = s.dataset.info();
         s.totals.poll(info.as_ref());
-        s.record.poll(info.as_ref(), s.about_open);
+        let now = ctx.input(|i| i.time);
+        s.record.poll(info.as_ref(), s.about_open, now);
+        if s.about_open
+            && let Some(due) = s.record.next_read_in(now)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(due));
+        }
         if s.has_totals() != self.tree_totals {
             self.tree_totals = s.has_totals();
             self.tree = layout(self.tree_totals);
@@ -3965,16 +3971,21 @@ impl StudioApp {
         s.request(&ctx);
         s.stage.end_frame();
         if s.about_open {
-            if let Some(why) = s.record.error() {
-                s.toasts.add(
-                    &ctx,
-                    ToastKind::Error,
-                    format!("Studio could not read the record of the run: {why}."),
-                    6.0,
-                );
-                s.about_open = false;
-            } else if let Some(record) = s.record.record() {
-                crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, record);
+            match (s.record.record(), s.record.error()) {
+                // the record shown stays, the read which failed said in it
+                (Some(record), failed) => {
+                    crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, record, failed)
+                }
+                (None, Some(why)) => {
+                    s.toasts.add(
+                        &ctx,
+                        ToastKind::Error,
+                        format!("Studio could not read the record of the run: {why}."),
+                        6.0,
+                    );
+                    s.about_open = false;
+                }
+                (None, None) => {}
             }
         }
         s.toasts.show(&ctx);

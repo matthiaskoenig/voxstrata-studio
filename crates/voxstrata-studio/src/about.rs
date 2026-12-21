@@ -30,22 +30,28 @@ pub const TITLE: &str = "About this run";
 pub const NOT_RECORDED: &str = "Not recorded.";
 
 /// The record of a store's run as the window reads it while its dialog is open: once it
-/// opens, again as more output times are written (the run records its phases and its end).
+/// opens, again as more output times are written, and every [`REREAD_S`] while the run has not
+/// finished (it records its end after its last output). A read which fails keeps the record
+/// read last.
 #[derive(Default)]
 pub struct RecordView {
     reads: Reads<(usize, Result<Option<Record>, String>)>,
     /// The store read ([`StoreInfo::id`]).
     store: usize,
-    /// The output times written when it was last read.
-    asked: Option<u32>,
+    /// The output times written when it was last read, and when (the window's clock, s).
+    asked: Option<(u32, f64)>,
     record: Option<Record>,
     error: Option<String>,
 }
 
+/// How often the record of a run which has not finished is read again while it is shown, s.
+pub const REREAD_S: f64 = 1.0;
+
 impl RecordView {
     /// Take the reads that came back; read the record of `store` where the dialog is `open`
-    /// and it was not read since it opened, or more output times were written.
-    pub fn poll(&mut self, store: Option<&StoreInfo>, open: bool) {
+    /// and it was not read since it opened, more output times were written, or the run has not
+    /// finished and it was read [`REREAD_S`] ago (`now`: the window's clock, s).
+    pub fn poll(&mut self, store: Option<&StoreInfo>, open: bool, now: f64) {
         let id = store.map_or(0, StoreInfo::id);
         if id != self.store || !open {
             *self = RecordView {
@@ -74,11 +80,30 @@ impl RecordView {
             return;
         }
         let written = store.written();
-        if self.reads.in_flight() == 0 && self.asked != Some(written) {
-            self.asked = Some(written);
+        let due = match self.asked {
+            None => true,
+            Some((w, at)) => w != written || (self.running() && now - at >= REREAD_S),
+        };
+        if self.reads.in_flight() == 0 && due {
+            self.asked = Some((written, now));
             let read = store.record();
             self.reads.spawn(async move { (id, read.await) });
         }
+    }
+
+    /// Whether the record shown is of a run on a mesh which has not finished.
+    fn running(&self) -> bool {
+        match &self.record {
+            Some(Record::Mesh(r)) => r.get("finished").is_none_or(Value::is_null),
+            _ => self.error.is_some(),
+        }
+    }
+
+    /// In how many seconds from `now` the record is read again by the clock (none: not by the
+    /// clock).
+    pub fn next_read_in(&self, now: f64) -> Option<f64> {
+        let (_, at) = self.asked?;
+        self.running().then(|| (at + REREAD_S - now).max(0.0))
     }
 
     /// The record as last read.
@@ -243,6 +268,37 @@ fn shell_line(words: &[String]) -> String {
         .join(" ")
 }
 
+/// The wall time of a run started at `started`: to its end `ended`, or so far (to now) while
+/// it runs; empty where the times do not read.
+fn wall_time(started: &str, ended: Option<&str>) -> String {
+    let Some(start) = rfc3339_seconds(started) else {
+        return String::new();
+    };
+    match ended {
+        Some(end) => {
+            rfc3339_seconds(end).map_or_else(String::new, |end| format_duration(end - start))
+        }
+        None => {
+            let now = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
+                .map_or(start, |d| d.as_secs_f64());
+            format!("{} so far", format_duration((now - start).max(0.0)))
+        }
+    }
+}
+
+/// A tolerance as shown: a plain decimal to 3 significant digits where it is one of a
+/// millionth or more (`0.0001`), else as Studio writes other numbers.
+fn tolerance(v: f64) -> String {
+    if (1e-6..1.0).contains(&v) {
+        let decimals = (2 - v.log10().floor() as i32).max(0) as usize;
+        let text = format!("{v:.decimals$}");
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        format_number(v, 3)
+    }
+}
+
 /// A volume in um^3 as shown.
 fn um3(v: f64) -> String {
     format!("{}{NBSP}µm³", format_number(v, 3))
@@ -384,10 +440,6 @@ fn simulation(ui: &mut Ui, s: SimulationRecord) {
 }
 
 fn run(ui: &mut Ui, r: RunRecord) {
-    let wall = r
-        .ended_utc
-        .as_deref()
-        .and_then(|end| Some(rfc3339_seconds(end)? - rfc3339_seconds(&r.started_utc)?));
     let precision_text = if r.precision_used == r.precision_requested {
         precision(r.precision_used).to_owned()
     } else {
@@ -408,7 +460,10 @@ fn run(ui: &mut Ui, r: RunRecord) {
                     .as_deref()
                     .map_or_else(|| "not yet".to_owned(), format_utc),
             ),
-            ("Wall time", wall.map(format_duration).unwrap_or_default()),
+            (
+                "Wall time",
+                wall_time(&r.started_utc, r.ended_utc.as_deref()),
+            ),
             ("Threads", r.threads.to_string()),
             ("Processes", r.ranks.to_string()),
             ("Device", device_text(r.device_used, r.device_requested)),
@@ -698,10 +753,6 @@ struct MeshRun {
 }
 
 fn mesh_run(ui: &mut Ui, r: MeshRun) {
-    let wall = r
-        .finished
-        .as_deref()
-        .and_then(|end| Some(rfc3339_seconds(end)? - rfc3339_seconds(&r.started)?));
     let from = match r.threads.source {
         ThreadsSource::Cli => "as the command line set",
         ThreadsSource::Env => "as VOXSTRATA_THREADS set",
@@ -726,7 +777,7 @@ fn mesh_run(ui: &mut Ui, r: MeshRun) {
                     .as_deref()
                     .map_or_else(|| "not yet".to_owned(), format_utc),
             ),
-            ("Wall time", wall.map(format_duration).unwrap_or_default()),
+            ("Wall time", wall_time(&r.started, r.finished.as_deref())),
             ("Processes", r.processes.to_string()),
             ("Threads", format!("{}, {from}", r.threads.count)),
             ("Partitioner", r.partition.partitioner),
@@ -789,7 +840,7 @@ fn mesh_solver(ui: &mut Ui, s: MeshSolver) {
     facts(
         ui,
         "mesh-solver",
-        &[("Linear tolerance", format!("{:e}", s.solver.linear_rtol))],
+        &[("Linear tolerance", tolerance(s.solver.linear_rtol))],
     );
     ui.add_space(4.0);
     let t = theme_in(ui);
@@ -854,8 +905,15 @@ fn json_block(ui: &mut Ui, value: &Value) {
 }
 
 /// The record `record` of the store `store` in a dialog while `open`; Escape, a click beside it
-/// or its close button close it.
-pub fn show(ctx: &egui::Context, open: &mut bool, store: &str, record: &Record) {
+/// or its close button close it. `failed`: why the record could not be read again (it shows
+/// the record as last read).
+pub fn show(
+    ctx: &egui::Context,
+    open: &mut bool,
+    store: &str,
+    record: &Record,
+    failed: Option<&str>,
+) {
     if !*open {
         return;
     }
@@ -882,6 +940,18 @@ pub fn show(ctx: &egui::Context, open: &mut bool, store: &str, record: &Record) 
                     .clicked();
                 });
             });
+            if let Some(why) = failed {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Studio could not read the record again ({why}): it shows the \
+                             record as last read."
+                        ))
+                        .color(t.palette.warning),
+                    )
+                    .wrap(),
+                );
+            }
             egui::ScrollArea::vertical()
                 .max_height(height)
                 .min_scrolled_height(height)

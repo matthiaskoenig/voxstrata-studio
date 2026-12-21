@@ -412,6 +412,7 @@ fn about_this_run_of_a_result4_store_lists_its_record() {
         "8f0ee8b8a1b2",
         "0.80.0",
         "Solver",
+        "0.0001",
         "-ksp_type gmres",
         "Settings",
     ] {
@@ -419,6 +420,104 @@ fn about_this_run_of_a_result4_store_lists_its_record() {
     }
     // a section the record lacks
     assert!(has_text(&h, "Not recorded."), "the mesher is not recorded");
+}
+
+/// Whether a text of `h` contains `part`.
+fn has_text_with(h: &Harness<'static, StudioApp>, part: &str) -> bool {
+    h.query_all_by(|n| {
+        n.label().is_some_and(|l| l.contains(part)) || n.value().is_some_and(|v| v.contains(part))
+    })
+    .next()
+    .is_some()
+}
+
+/// Change the record of the run of the store at `path` on disk, as the engine writes it.
+fn rewrite_run(path: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+    let file = path.join("run").join("zarr.json");
+    let mut group: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    change(&mut group["attributes"]);
+    std::fs::write(&file, serde_json::to_string(&group).unwrap()).unwrap();
+}
+
+/// Step `h` until `done` holds, at most a minute.
+fn until(
+    h: &mut Harness<'static, StudioApp>,
+    what: &str,
+    done: impl Fn(&Harness<'static, StudioApp>) -> bool,
+) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn about_this_run_follows_a_run_still_being_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = store(dir.path());
+    rewrite_run(&path, |run| {
+        run.as_object_mut().unwrap().remove("finished");
+    });
+    let mut h = opened(&path);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    // (a run not finished is read again while shown: the window does not rest)
+    until(&mut h, "the record shows", |h| has_text(h, "not yet"));
+    assert!(has_text(&h, "So far: the run has not finished."));
+    // the wall time so far, from its start to now, said to be so
+    assert!(has_text_with(&h, "so far"), "the wall time so far");
+    // the run finishes after its last output: the dialog shows it without being opened again
+    rewrite_run(&path, |run| {
+        run["finished"] = json!("2026-12-12T12:14:37Z");
+    });
+    until(&mut h, "the end of the run shows", |h| {
+        has_text(h, "6 min 06 s")
+    });
+    assert!(has_text(&h, "2026-12-12 12:14:37 UTC"));
+    assert!(!has_text(&h, "So far: the run has not finished."));
+}
+
+#[test]
+fn a_record_read_again_in_vain_stays_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = store(dir.path());
+    rewrite_run(&path, |run| {
+        run.as_object_mut().unwrap().remove("finished");
+    });
+    let mut h = opened(&path);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    until(&mut h, "the record shows", |h| has_text(h, "perfused.study.json"));
+    // the engine's write races the read: the record shown stays, the failure is said in it
+    std::fs::write(path.join("run").join("zarr.json"), "{").unwrap();
+    until(&mut h, "the failed read is said", |h| {
+        has_text_with(h, "Studio could not read the record again")
+    });
+    assert!(has_text(&h, "perfused.study.json"), "the record stays");
+    assert!(
+        !has_text_with(&h, "Studio could not read the record of the run"),
+        "no toast"
+    );
+}
+
+#[test]
+fn a_record_which_cannot_be_read_is_said_in_a_toast() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = store(dir.path());
+    std::fs::write(path.join("run").join("zarr.json"), "{").unwrap();
+    let mut h = opened(&path);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    until(&mut h, "the toast", |h| {
+        has_text_with(h, "Studio could not read the record of the run:")
+    });
+    assert!(!has_text(&h, "perfused.study.json"), "no dialog");
 }
 
 #[test]
