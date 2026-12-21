@@ -389,6 +389,17 @@ pub enum StoreInfo {
     Remote(Arc<RemoteMesh>),
 }
 
+/// The totals of a mesh's run, each without a long name called as its name says.
+fn named(totals: Option<Totals>) -> Option<Totals> {
+    totals.map(|mut t| {
+        for s in &mut t.series {
+            s.long_name
+                .get_or_insert_with(|| crate::totals::mesh_total_name(&s.name));
+        }
+        t
+    })
+}
+
 impl StoreInfo {
     /// Which store it is: another store, another number.
     pub fn id(&self) -> usize {
@@ -424,9 +435,9 @@ impl StoreInfo {
                 Box::pin(async move { s.totals().await.map_err(|e| e.to_string()) })
             }
             StoreInfo::Mesh(s) => {
-                Box::pin(async move { s.totals().await.map_err(|e| e.to_string()) })
+                Box::pin(async move { s.totals().await.map(named).map_err(|e| e.to_string()) })
             }
-            StoreInfo::Remote(s) => Box::pin(async move { s.totals().await }),
+            StoreInfo::Remote(s) => Box::pin(async move { s.totals().await.map(named) }),
         }
     }
 

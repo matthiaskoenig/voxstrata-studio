@@ -44,7 +44,7 @@ pub struct TotalSeries {
     /// Its name (`ged.amount.blood`).
     pub name: String,
     /// What it is in plain English (`ged in the blood`); `None` in a store written before the
-    /// engine named them.
+    /// engine named them, and in a result/4 store, which does not name them.
     pub long_name: Option<String>,
     /// Its units.
     pub units: String,

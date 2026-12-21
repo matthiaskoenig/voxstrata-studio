@@ -244,23 +244,8 @@ fn a_result4_store_reads_its_mesh_tags_and_variables() {
     );
     assert_eq!(totals.series[1].units, "mM*um^3/s");
     assert_eq!(totals.series[1].values, [1.0, 2.0, 3.0, 4.0]);
-    // a result/4 total has no long name: it is called as its name says
-    let named: Vec<&str> = totals
-        .series
-        .iter()
-        .map(|s| s.long_name.as_deref().unwrap())
-        .collect();
-    assert_eq!(
-        named,
-        [
-            "glucose amount",
-            "glucose in through wall",
-            "glucose balance residual",
-            "glucose rate of change",
-            "glucose from the cells",
-            "ged in the cells",
-        ]
-    );
+    // a result/4 total has no long name: the reader says none, the window names it
+    assert!(totals.series.iter().all(|s| s.long_name.is_none()));
     assert!(pollster::block_on(store.run()).unwrap().is_none());
 
     // 2D: triangles, z 0, edges as facets, a velocity in the plane, no cell values

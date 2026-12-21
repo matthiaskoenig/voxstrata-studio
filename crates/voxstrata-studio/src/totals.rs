@@ -247,6 +247,38 @@ pub fn first_shown(totals: &Totals) -> Vec<usize> {
     }
 }
 
+/// What the total `name` of a result/4 store is called, which the store does not name (the
+/// names of `docs/contracts.md`, result/4 `totals`): `glucose amount`, `glucose in through
+/// portal`, `ATP in the cells`; a name of no known form is called by itself.
+pub fn mesh_total_name(name: &str) -> String {
+    if let Some(rest) = name.strip_prefix("cells.")
+        && let Some(species) = rest.strip_suffix(".amount")
+    {
+        return format!("{species} in the cells");
+    }
+    if let Some((field, tag)) = name.split_once(".inflow.") {
+        return format!("{field} in through {tag}");
+    }
+    const TERMS: [(&str, &str); 9] = [
+        (".amount", "amount"),
+        (".storage_rate", "rate of change"),
+        (".source", "source"),
+        (".exchange", "exchange with the cells"),
+        (".positivity", "positivity correction"),
+        (".advection_defect", "advection defect"),
+        (".residual", "balance residual"),
+        (".from_cells", "from the cells"),
+        (".inflow", "inflow"),
+    ];
+    TERMS
+        .iter()
+        .find_map(|(suffix, what)| {
+            let field = name.strip_suffix(suffix)?;
+            (!field.is_empty()).then(|| format!("{field} {what}"))
+        })
+        .unwrap_or_else(|| name.to_owned())
+}
+
 /// What a total is called: its long name, else (an old store) its name.
 fn label(s: &TotalSeries) -> &str {
     s.long_name.as_deref().unwrap_or(&s.name)
@@ -785,6 +817,34 @@ fn error_sentence(why: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_result4_total_is_called_as_its_name_says() {
+        let named = [
+            "glucose.amount",
+            "glucose.inflow.wall",
+            "glucose.residual",
+            "glucose.storage_rate",
+            "glucose.from_cells",
+            "cells.ged.amount",
+            "glucose.exchange",
+            "odd",
+        ]
+        .map(super::mesh_total_name);
+        assert_eq!(
+            named,
+            [
+                "glucose amount",
+                "glucose in through wall",
+                "glucose balance residual",
+                "glucose rate of change",
+                "glucose from the cells",
+                "ged in the cells",
+                "glucose exchange with the cells",
+                "odd",
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]
