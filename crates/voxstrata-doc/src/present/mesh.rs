@@ -1970,7 +1970,7 @@ fn flow_layers(
             (MeshWant::Arrows { .. }, MeshMade::Arrows(arrows), Some(speed)) => {
                 let shown = m.shown_flow.arrows(panel, &arrows.arrows, speed.cutoff);
                 layers.push(arrows_layer(shown, speed, plane.axis));
-                crate::flow::say_full(legends.get_mut(&panel), speed.spacing, arrows.full);
+                crate::flow::say_full(legends.get_mut(&panel), arrows.full);
             }
             (MeshWant::FlowLines { .. }, MeshMade::Lines(lines), Some(speed)) => {
                 let shown = m.shown_flow.lines(panel, &lines, speed.cutoff);

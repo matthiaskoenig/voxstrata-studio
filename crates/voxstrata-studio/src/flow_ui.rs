@@ -101,15 +101,19 @@ pub fn show(
     true
 }
 
-/// The legend of a panel's flow: the pressure lines' step, the speeds' colour bar (magma from
-/// its red) with what it says on hover, at least `width` wide (the field's bar's, below it).
+/// The legend of a panel's flow: the pressure lines' step and the arrows' scale as captions,
+/// the speeds' colour bar (magma from its red) with what it says on hover, at least `width` wide
+/// (the field's bar's, below it); the captions break only where their text does.
 pub fn legend(ui: &mut Ui, legend: &voxstrata_doc::present::FlowLegend, width: f32) {
     let t = theme_in(ui);
-    if let Some(pressure) = &legend.pressure {
-        ui.label(
-            RichText::new(pressure)
-                .size(t.text.caption)
-                .color(t.palette.muted),
+    for caption in [&legend.pressure, &legend.arrows].into_iter().flatten() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(caption)
+                    .size(t.text.caption)
+                    .color(t.palette.muted),
+            )
+            .extend(),
         );
     }
     if let Some(speed) = &legend.speed {

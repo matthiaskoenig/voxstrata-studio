@@ -74,13 +74,24 @@ fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
     settle(&mut h);
     let [_, arrows] = h.state().flow_drawn();
     assert!(arrows > 0, "the flow arrows");
-    // the arrows' scale: full length from the speed 95 % of them do not exceed
+    // the arrows' scale, said on the panel by the speeds' bar: full length from the speed 95 %
+    // of the slice's arrows do not exceed, the faster capped there
     let legend = h.state().flow_legend(0).expect("the flow's legend");
+    let caption = legend.arrows.expect("the arrows' scale");
+    assert!(
+        caption.starts_with("Arrows full length from ")
+            && caption.ends_with(
+                "\u{a0}µm/s\n(95\u{a0}% of the slice's are slower);\nfaster ones are capped"
+            ),
+        "{caption}"
+    );
+    assert!(h.query_by_label(&caption).is_some(), "shown: {caption}");
     let notes = legend.speed.expect("the speeds' colour bar").notes;
     assert!(
         notes.iter().any(|n| n.starts_with("Arrows one every ")
-            && n.contains(", full from ")
-            && n.ends_with("µm/s, the speed 95\u{a0}% of them do not exceed")),
+            && n.ends_with(
+                " on the slice; their length grows with the log of the speed in its plane"
+            )),
         "{notes:?}"
     );
     assert!(

@@ -287,13 +287,18 @@ fn flow_arrows_follow_the_cell_velocity() {
     assert!(drawn.iter().any(|a| (a.length - 8.0).abs() < 1e-3));
     assert!(
         speed.notes.contains(
-            &"Arrows one every 10\u{a0}µm on the slice: their length log of the speed in its \
-              plane, full from 5.00\u{a0}µm/s, the speed 95\u{a0}% of them do not exceed"
+            &"Arrows one every 10\u{a0}µm on the slice; their length grows with the log of the \
+              speed in its plane"
                 .to_owned()
         ),
         "{:?}",
         speed.notes
     );
+    // the scale said on the panel, by the speeds' bar
+    let caption = "Arrows full length from 5.00\u{a0}µm/s\n(95\u{a0}% of the slice's are slower);\nfaster ones \
+         are capped";
+    assert_eq!(legend.arrows.as_deref(), Some(caption));
+    assert!(has_text(&h, caption), "shown");
     // none in 3D: a mesh draws its arrows on the 2D slice
     h.state_mut().set_all_3d();
     settle(&mut h);
