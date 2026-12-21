@@ -355,3 +355,38 @@ fn a_message_capped_says_what_happened_and_what_to_do() {
          to start it again"
     );
 }
+
+#[test]
+fn a_cap_set_for_a_test_fails_a_message_past_it() {
+    use voxstrata_studio::mesh_worker::{ANSWER_CAP, Capped, Unanswered};
+    let piece = encode(&ToMesh::Refresh);
+    // the deadline past the worker's pulse, and a cap of 3 s rather than ANSWER_CAP deadlines
+    let mut book = Unanswered::new(2000.0);
+    assert_eq!(book.cap_ms(), ANSWER_CAP * 2000.0);
+    book.set_cap(Some(3000.0));
+    assert_eq!(book.cap_ms(), 3000.0);
+    let id = book.send(piece.clone(), 0.0);
+    book.alive(2900.0);
+    assert_eq!(book.capped(2900.0), Capped::default());
+    assert_eq!(
+        book.capped(3100.0),
+        Capped {
+            again: vec![(id, piece)],
+            failed: vec![],
+        }
+    );
+    assert_eq!(
+        book.capped(6200.0),
+        Capped {
+            again: vec![],
+            failed: vec![id],
+        }
+    );
+    assert!(
+        book.capped_why()
+            .contains("did not answer in 3 s, asked twice")
+    );
+    // and back to ANSWER_CAP deadlines
+    book.set_cap(None);
+    assert_eq!(book.cap_ms(), ANSWER_CAP * 2000.0);
+}

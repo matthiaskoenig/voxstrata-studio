@@ -108,11 +108,12 @@ mod web {
             crate::mesh::stop();
         }
 
-        /// Keep the mesh worker busy for `busy_ms` before it answers, and take it for stopped
-        /// when a message waits `deadline_ms` (for the page's tests): busy but alive, it is not
-        /// started again.
-        pub fn slow_mesh_worker(&self, deadline_ms: f64, busy_ms: f64) {
-            crate::mesh::slow(deadline_ms, busy_ms);
+        /// Keep the mesh worker busy for `busy_ms` before it answers, take it for stopped when
+        /// a message waits `deadline_ms` without its saying it is alive, and wait `cap_ms` at
+        /// most for an answer (0: the page's own cap) (for the page's tests): busy but alive,
+        /// it is not started again.
+        pub fn slow_mesh_worker(&self, deadline_ms: f64, cap_ms: f64, busy_ms: f64) {
+            crate::mesh::slow(deadline_ms, cap_ms, busy_ms);
         }
 
         /// Lose the mesh worker's device (for the page's tests): it makes the next pieces on a

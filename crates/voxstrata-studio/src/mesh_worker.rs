@@ -148,6 +148,8 @@ pub struct Unanswered {
     sent: std::collections::BTreeMap<u32, Sent>,
     next: u32,
     deadline_ms: f64,
+    /// The cap set for a test, ms (none: [`ANSWER_CAP`] deadlines).
+    cap_ms: Option<f64>,
     /// When the worker last said it was alive (or was started), ms.
     life: f64,
     /// Since when the render worker has waited for the worker's answers over its port, ms
@@ -169,6 +171,7 @@ impl Unanswered {
             sent: std::collections::BTreeMap::new(),
             next: 1,
             deadline_ms,
+            cap_ms: None,
             life: f64::NEG_INFINITY,
             port: None,
         }
@@ -243,9 +246,17 @@ impl Unanswered {
         capped
     }
 
-    /// How long a message is waited for at most since it was last sent, ms ([`ANSWER_CAP`]).
+    /// How long a message is waited for at most since it was last sent, ms: [`ANSWER_CAP`]
+    /// deadlines, or the cap set ([`Unanswered::set_cap`]).
     pub fn cap_ms(&self) -> f64 {
-        ANSWER_CAP * self.deadline_ms
+        self.cap_ms.unwrap_or(ANSWER_CAP * self.deadline_ms)
+    }
+
+    /// Wait `cap_ms` at most for an answer since a message was last sent, rather than
+    /// [`ANSWER_CAP`] deadlines (for the page's tests: a cap reached in seconds); none:
+    /// [`ANSWER_CAP`] deadlines again.
+    pub fn set_cap(&mut self, cap_ms: Option<f64>) {
+        self.cap_ms = cap_ms;
     }
 
     /// Why a message past the cap failed ([`Unanswered::capped`]): what happened, and what to

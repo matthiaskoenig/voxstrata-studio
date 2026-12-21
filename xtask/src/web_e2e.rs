@@ -844,7 +844,7 @@ fn mesh_busy() -> Result<(), String> {
     let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
     let restarts = s["mesh_restarts"].as_u64().unwrap_or(0);
     let (target, n) = middle_time(&s, 0)?;
-    eval("() => { window.studio.slow_mesh_worker(3000, 9000); return 1 }")?;
+    eval("() => { window.studio.slow_mesh_worker(3000, 0, 9000); return 1 }")?;
     let (x, y) = rail_at(&s, target, n)?;
     point(x, y, true)?;
     let s = wait_for("the time is drawn", Duration::from_secs(120), |s| {
@@ -861,18 +861,18 @@ fn mesh_busy() -> Result<(), String> {
 }
 
 /// a_mesh_worker_alive_but_never_answering_is_asked_again_then_fails: the mesh worker says it
-/// is alive but answers nothing for longer than twice the cap on a message (ten deadlines); the
-/// page asks it again once, then the time's pieces fail and the panel says why, and the worker
-/// is not started again.
+/// is alive but answers nothing for longer than twice the cap on a message (a cap of 3 s set
+/// for the test, the page's being ten deadlines); the page asks it again once, then the time's
+/// pieces fail and the console says why and what to do, and the worker is not started again.
 fn mesh_capped(out: &Path) -> Result<(), String> {
     let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
     let restarts = s["mesh_restarts"].as_u64().unwrap_or(0);
     let (target, n) = middle_time(&s, 2)?;
-    // a deadline of 2 s (the worker says it is alive every second, so it is waited for): the
-    // cap is 20 s; busy for 45 s, past the cap twice
-    let busy = Duration::from_secs(45);
+    // a deadline of 2 s (the worker says it is alive every second, so it is waited for) and a
+    // cap of 3 s; busy for 10 s, past the cap twice (the page looks every second)
+    let busy = Duration::from_secs(10);
     let start = std::time::Instant::now();
-    eval("() => { window.studio.slow_mesh_worker(2000, 45000); return 1 }")?;
+    eval("() => { window.studio.slow_mesh_worker(2000, 3000, 10000); return 1 }")?;
     let (x, y) = rail_at(&s, target, n)?;
     point(x, y, true)?;
     let s = wait_for("the time's pieces fail", Duration::from_secs(60), |s| {
@@ -882,9 +882,9 @@ fn mesh_capped(out: &Path) -> Result<(), String> {
         "screenshot",
         &out.join("e2e-mesh-capped.png").to_string_lossy(),
     ]);
-    let said = console_errors()?
-        .into_iter()
-        .any(|e| e.contains("did not answer in 20 s, asked twice"));
+    let said = console_errors()?.into_iter().any(|e| {
+        e.contains("did not answer in 3 s, asked twice; reload the page to start it again")
+    });
     if s["mesh_restarts"].as_u64().unwrap_or(0) != restarts {
         return Err(format!("started again ({restarts} before): {s}"));
     }
@@ -893,7 +893,7 @@ fn mesh_capped(out: &Path) -> Result<(), String> {
     }
     // the worker answers again once it is no longer busy: the deadline back to its own
     std::thread::sleep((busy + Duration::from_millis(500)).saturating_sub(start.elapsed()));
-    eval("() => { window.studio.slow_mesh_worker(60000, 0); return 1 }")?;
+    eval("() => { window.studio.slow_mesh_worker(60000, 0, 0); return 1 }")?;
     Ok(())
 }
 

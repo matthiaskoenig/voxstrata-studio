@@ -440,16 +440,18 @@ pub fn stop() {
     stopped("stopped for the page's tests");
 }
 
-/// Keep the running worker busy (alive) for `busy_ms` before it answers, and take it for stopped
-/// when a message waits `deadline_ms` (for the page's tests): a worker busy but alive is not
-/// started again.
-pub fn slow(deadline_ms: f64, busy_ms: f64) {
+/// Keep the running worker busy (alive) for `busy_ms` before it answers, take it for stopped
+/// when a message waits `deadline_ms` without its saying it is alive, and wait `cap_ms` at most
+/// for an answer (0: [`ANSWER_CAP`](voxstrata_studio::mesh_worker::ANSWER_CAP) deadlines) (for
+/// the page's tests): a worker busy but alive is not started again.
+pub fn slow(deadline_ms: f64, cap_ms: f64, busy_ms: f64) {
     LINK.with(|l| {
         let mut l = l.borrow_mut();
         let Some(link) = l.as_mut() else {
             return;
         };
         link.book.set_deadline(deadline_ms);
+        link.book.set_cap((cap_ms > 0.0).then_some(cap_ms));
         if let Some(running) = &link.worker {
             let message = Object::new();
             let _ = Reflect::set(&message, &"slow".into(), &busy_ms.into());
