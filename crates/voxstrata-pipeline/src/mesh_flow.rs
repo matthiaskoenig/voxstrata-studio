@@ -13,9 +13,9 @@ use std::cell::Cell;
 
 use glam::Vec3;
 use voxstrata_data::mesh::Locator;
-use voxstrata_render::{Arrow, Axis, Segment};
+use voxstrata_render::{Axis, Segment};
 
-use crate::arrows::{ArrowPlane, FLOW_SEEDS, FLOW_STEPS, Sample, grid_on};
+use crate::arrows::{ArrowPlane, Arrows, FLOW_SEEDS, FLOW_STEPS, Sample, grid_on};
 
 /// The velocity of the cells of a mesh at points: the velocity of the cell each lies in,
 /// looked for first in the cell of the last point (a line or an arrow's reach moves within a
@@ -78,17 +78,16 @@ impl<'a> CellVelocity<'a> {
 }
 
 /// The arrows of `field` on the plane across `axis` at `at` (um) over the box `bounds` of its
-/// mesh, `s` um apart, `vmax` the reference speed; their reach sought in steps of a quarter of
-/// `edge` (the median edge of the cells, um), at most 64 steps across `s`.
+/// mesh, `s` um apart; their reach sought in steps of a quarter of `edge` (the median edge of
+/// the cells, um), at most 64 steps across `s`.
 pub fn mesh_arrows(
     field: &CellVelocity<'_>,
     bounds: [[f64; 3]; 2],
     axis: Axis,
     at: f32,
     s: f64,
-    vmax: f32,
     edge: f64,
-) -> Vec<Arrow> {
+) -> Arrows {
     let [u, v] = axis.in_plane();
     let unit = |k: usize| {
         let mut e = Vec3::ZERO;
@@ -105,7 +104,7 @@ pub fn mesh_arrows(
     };
     crate::mesh::worked();
     let step = (0.25 * edge).max(s / 64.0) as f32;
-    grid_on(|p| field.sample(p), &plane, vmax, s, step)
+    grid_on(|p| field.sample(p), &plane, s, step)
 }
 
 /// The seeds of the flow lines of the plane across `axis` at `at` of the box `bounds`: `n` x `n`
@@ -285,10 +284,10 @@ mod tests {
         let (locator, velocity) = square();
         let field = CellVelocity::new(&locator, &velocity);
         let bounds = [[0.0; 3], [10.0, 10.0, 0.0]];
-        let arrows = mesh_arrows(&field, bounds, Axis::Z, 0.0, 2.5, 2.0, 10.0);
+        let arrows = mesh_arrows(&field, bounds, Axis::Z, 0.0, 2.5, 10.0).arrows;
         // the inner points of the grid off the diagonal (on it, the cell which owns it)
         assert!(arrows.len() >= 6, "{}", arrows.len());
-        for a in &arrows {
+        for a in arrows.iter() {
             let along = if a.at.x > a.at.y { Vec3::X } else { Vec3::Y };
             if (a.at.x - a.at.y).abs() > 1e-3 {
                 assert!(a.dir.dot(along) > 0.999, "{a:?}");

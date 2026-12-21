@@ -20,7 +20,7 @@ use voxstrata_pipeline::mesh::{IsoShape, MeshMaker, MeshShape, drawn_values};
 use voxstrata_pipeline::mesh_flow::CellVelocity;
 use voxstrata_pipeline::range::{RangeStats, resolve};
 use voxstrata_render::{
-    Arrow, BoxLayer, Camera, Clip, EdgeStyle, FemError, FemId, FemLayer, Layer, LayerId, LayerKind,
+    BoxLayer, Camera, Clip, EdgeStyle, FemError, FemId, FemLayer, Layer, LayerId, LayerKind,
     LineColour, LinesLayer, MeshId, MeshLayer, Scale, Segment, TriMesh,
 };
 
@@ -288,8 +288,8 @@ pub enum MeshMade {
     Iso(IsoShape),
     /// Lines: pressure lines (of no value) or flow lines (each segment valued by its speed).
     Lines(Arc<[Segment]>),
-    /// Flow arrows.
-    Arrows(Arc<[Arrow]>),
+    /// Flow arrows, and the speed of a full length one.
+    Arrows(voxstrata_pipeline::arrows::Arrows),
 }
 
 /// What the host does on its renderer for the mesh panels, in order.
@@ -461,7 +461,7 @@ pub async fn make(
             ))
         }
         MeshWant::Arrows { axis, at, spacing } => {
-            let (velocity, peak) = velocity_of(source)?;
+            let velocity = velocity_of(source)?;
             let field = CellVelocity::new(kept.locator(source), &velocity);
             let summary = source.summary();
             let arrows = voxstrata_pipeline::mesh_flow::mesh_arrows(
@@ -470,10 +470,9 @@ pub async fn make(
                 *axis,
                 f32::from_bits(*at),
                 f64::from_bits(*spacing),
-                peak,
                 summary.edge,
             );
-            Ok(MeshMade::Arrows(arrows.into()))
+            Ok(MeshMade::Arrows(arrows))
         }
         MeshWant::FlowLines {
             axis,
@@ -481,7 +480,7 @@ pub async fn make(
             in_plane,
             keep,
         } => {
-            let (velocity, _) = velocity_of(source)?;
+            let velocity = velocity_of(source)?;
             let field = CellVelocity::new(kept.locator(source), &velocity);
             let summary = source.summary();
             let lines = voxstrata_pipeline::mesh_flow::mesh_lines(
@@ -509,14 +508,11 @@ fn pressure_of(source: &dyn MeshSource) -> Option<MeshVar> {
 /// The velocity of each cell, um/s.
 type Velocity = Arc<[[f64; 3]]>;
 
-/// The velocity of the cells of `source` and its largest speed, or what a panel says where it
-/// has none.
-fn velocity_of(source: &dyn MeshSource) -> Result<(Velocity, f32), String> {
-    let velocity = source
+/// The velocity of the cells of `source`, or what a panel says where it has none.
+fn velocity_of(source: &dyn MeshSource) -> Result<Velocity, String> {
+    source
         .velocity()
-        .ok_or_else(|| crate::flow::NO_VELOCITY.to_owned())?;
-    let peak = source.peak_speed().unwrap_or(0.0) as f32;
-    Ok((velocity, peak))
+        .ok_or_else(|| crate::flow::NO_VELOCITY.to_owned())
 }
 
 /// What a panel says of the values of the variable of key `var` of `source` that `e` kept from
@@ -1972,8 +1968,9 @@ fn flow_layers(
                 layers.push(pressure_layer(lines));
             }
             (MeshWant::Arrows { .. }, MeshMade::Arrows(arrows), Some(speed)) => {
-                let shown = m.shown_flow.arrows(panel, &arrows, speed.cutoff);
+                let shown = m.shown_flow.arrows(panel, &arrows.arrows, speed.cutoff);
                 layers.push(arrows_layer(shown, speed, plane.axis));
+                crate::flow::say_full(legends.get_mut(&panel), speed.spacing, arrows.full);
             }
             (MeshWant::FlowLines { .. }, MeshMade::Lines(lines), Some(speed)) => {
                 let shown = m.shown_flow.lines(panel, &lines, speed.cutoff);

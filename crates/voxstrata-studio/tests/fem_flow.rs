@@ -283,6 +283,17 @@ fn flow_arrows_follow_the_cell_velocity() {
     let speed = legend.speed.expect("the speeds' colour bar");
     assert_eq!(speed.title, "Flow arrows");
     assert_eq!(speed.units, "um/s");
+    // all as fast: full length (0.8 of the spacing of 10 um) where nothing shortens them
+    assert!(drawn.iter().any(|a| (a.length - 8.0).abs() < 1e-3));
+    assert!(
+        speed.notes.contains(
+            &"Arrows one every 10\u{a0}µm on the slice: their length log of the speed in its \
+              plane, full from 5.00\u{a0}µm/s, the speed 95\u{a0}% of them do not exceed"
+                .to_owned()
+        ),
+        "{:?}",
+        speed.notes
+    );
     // none in 3D: a mesh draws its arrows on the 2D slice
     h.state_mut().set_all_3d();
     settle(&mut h);

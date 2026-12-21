@@ -74,6 +74,15 @@ fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
     settle(&mut h);
     let [_, arrows] = h.state().flow_drawn();
     assert!(arrows > 0, "the flow arrows");
+    // the arrows' scale: full length from the speed 95 % of them do not exceed
+    let legend = h.state().flow_legend(0).expect("the flow's legend");
+    let notes = legend.speed.expect("the speeds' colour bar").notes;
+    assert!(
+        notes.iter().any(|n| n.starts_with("Arrows one every ")
+            && n.contains(", full from ")
+            && n.ends_with("µm/s, the speed 95\u{a0}% of them do not exceed")),
+        "{notes:?}"
+    );
     assert!(
         !h.get_by_label("Arrows opacity")
             .accesskit_node()

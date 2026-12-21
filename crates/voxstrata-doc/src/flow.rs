@@ -335,7 +335,7 @@ pub(crate) struct Flow {
     asked: HashSet<FlowWant>,
     wants: Vec<FlowWant>,
     contours: HashMap<PlaneKey, Arc<[Segment]>>,
-    arrows: HashMap<(PlaneKey, u64), Arc<[Arrow]>>,
+    arrows: HashMap<(PlaneKey, u64), arrows::Arrows>,
     /// The flow lines and the arrows each panel showed last.
     shown: ShownFlow,
     /// The outlines of the boundary tags on a plane, by bit, for the bits shown.
@@ -463,22 +463,16 @@ impl Flow {
         if speed.arrows
             && let Some(FlowData::Vectors(values)) = self.get(FlowWant::Vectors(k.clone()))
         {
-            let shown = self
+            let made = self
                 .arrows
                 .entry((k.clone(), speed.spacing.to_bits()))
                 .or_insert_with(|| {
-                    arrows::grid(
-                        &values,
-                        speed.peak,
-                        ARROW_SPACING_UM,
-                        plane.px_per_um,
-                        ARROW_MIN_PX,
-                    )
-                    .into()
+                    arrows::grid(&values, ARROW_SPACING_UM, plane.px_per_um, ARROW_MIN_PX)
                 })
                 .clone();
-            let shown = self.shown.arrows(panel, &shown, speed.cutoff);
+            let shown = self.shown.arrows(panel, &made.arrows, speed.cutoff);
             layers.push(arrows_layer(shown, speed, plane.axis));
+            say_full(self.legends.get_mut(&panel), speed.spacing, made.full);
         }
         if speed.lines {
             let want = FlowWant::Lines {
@@ -594,8 +588,6 @@ pub(crate) struct SpeedPlan {
     pub arrows: bool,
     /// The flow lines.
     pub lines: bool,
-    /// The largest speed (the arrows' reference).
-    pub peak: f32,
     /// The colours of the speeds.
     pub scale: Scale,
     /// The speed below which nothing is drawn.
@@ -645,7 +637,7 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
             Some(_) => {}
         }
     }
-    let (arrows_on, lines_on, peak, range, cutoff, title, units, opacity) = match &of.chosen {
+    let (arrows_on, lines_on, range, cutoff, title, units, opacity) = match &of.chosen {
         Some((label, units, peak)) => {
             let peak = *peak;
             if peak == 0.0 {
@@ -660,7 +652,6 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
             (
                 !plane.three_d,
                 plane.three_d,
-                peak,
                 [floor, peak],
                 floor,
                 label.clone(),
@@ -690,7 +681,6 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
                     (
                         arrows_on,
                         settings.flow_lines,
-                        *peak,
                         [peak * 1e-3, *peak],
                         0.0,
                         title.to_owned(),
@@ -708,10 +698,7 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
     let spacing = arrows::spacing(plane.px_per_um, ARROW_SPACING_UM, ARROW_MIN_PX);
     let mut notes = vec!["Colour log of the speed".to_owned()];
     if arrows_on {
-        notes.push(format!(
-            "Arrows one every {} on the slice: their length log of the speed in its plane",
-            format_quantity(spacing, "um", 2)
-        ));
+        notes.push(arrows_note(spacing, None));
     }
     out.legend.speed = Some(SpeedLegend {
         title,
@@ -722,7 +709,6 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
     out.speed = Some(SpeedPlan {
         arrows: arrows_on,
         lines: lines_on,
-        peak,
         scale,
         cutoff,
         opacity,
@@ -793,6 +779,38 @@ fn filtered<T: Copy>(
         },
     );
     shown
+}
+
+/// What the legend says of the arrows `spacing` um apart: their length, full from the speed
+/// `full` (in the legend's `units`) where they are made.
+fn arrows_note(spacing: f64, full: Option<(f32, &str)>) -> String {
+    let every = format!(
+        "Arrows one every {} on the slice: their length log of the speed in its plane",
+        format_quantity(spacing, "um", 2)
+    );
+    match full {
+        Some((full, units)) => format!(
+            "{every}, full from {}, the speed {:.0}\u{a0}% of them do not exceed",
+            format_quantity(f64::from(full), units, 3),
+            100.0 * arrows::FULL_PERCENTILE
+        ),
+        None => every,
+    }
+}
+
+/// Say in `legend` the speed `full` from which its arrows, `spacing` um apart, are full length.
+pub(crate) fn say_full(legend: Option<&mut FlowLegend>, spacing: f64, full: f32) {
+    let Some(speed) = legend.and_then(|l| l.speed.as_mut()) else {
+        return;
+    };
+    let note = arrows_note(spacing, Some((full, &speed.units)));
+    if let Some(said) = speed
+        .notes
+        .iter_mut()
+        .find(|n| n.starts_with("Arrows one every "))
+    {
+        *said = note;
+    }
 }
 
 /// A segment of a line of no value (not NaN: a scene compares equal to the last).

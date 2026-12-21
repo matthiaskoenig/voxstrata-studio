@@ -6,7 +6,9 @@
 //! arrow is the velocity's projection on its plane: its direction and its length those of the
 //! components in the plane, its colour that of the whole speed. Its length is
 //! `a ln(1 + |v| / v0)`: `v0` a hundredth of the reference speed `vmax`, `a` such that an arrow of
-//! `vmax` is 0.8 of the spacing (a faster one as long as `vmax`'s). An arrow stays inside the
+//! `vmax` is 0.8 of the spacing (a faster one as long as `vmax`'s). The reference is the speed
+//! in the plane as fast as [`FULL_PERCENTILE`] of the arrows of the slice (the nearest rank): a
+//! few fast ones (at a vessel's mouth) do not shrink the others to dots. An arrow stays inside the
 //! tissue: at most twice as long as the distance from its point to the border (the grid's, or a
 //! voxel without a value) along it, forwards or backwards; a point on the grid's border has none,
 //! nor has one of speed 0 or without a value. A point on a voxel's face takes the voxel above it,
@@ -22,6 +24,20 @@ use voxstrata_render::{Axis, Segment};
 use crate::slice::SliceValues3;
 pub use crate::slice::VectorSource;
 pub use voxstrata_render::Arrow;
+
+/// The share of the arrows of a slice at most as fast as the speed of a full length arrow.
+pub const FULL_PERCENTILE: f32 = 0.95;
+
+/// The arrows of a slice, and the speed in its plane from which an arrow is full length (0:
+/// no arrow).
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Arrows {
+    /// The arrows.
+    pub arrows: std::sync::Arc<[Arrow]>,
+    /// The speed of a full length arrow, in the units of the field.
+    pub full: f32,
+}
 
 /// The spacing of the arrows' grid at its finest (um).
 pub const ARROW_SPACING_UM: f64 = 10.0;
@@ -73,15 +89,8 @@ pub struct ArrowPlane {
     pub origin: Vec3,
 }
 
-/// The arrows of `field` on its slice at the spacing [`spacing`] gives (`spacing_um` the finest),
-/// `vmax` the reference speed.
-pub fn grid(
-    field: &SliceValues3,
-    vmax: f32,
-    spacing_um: f64,
-    px_per_um: f32,
-    min_px: f32,
-) -> Vec<Arrow> {
+/// The arrows of `field` on its slice at the spacing [`spacing`] gives (`spacing_um` the finest).
+pub fn grid(field: &SliceValues3, spacing_um: f64, px_per_um: f32, min_px: f32) -> Arrows {
     let s = spacing(px_per_um, spacing_um, min_px);
     let plane = &field.x;
     let [eu, ev] = plane.axes();
@@ -108,53 +117,76 @@ pub fn grid(
             }
         }
     };
-    grid_on(sample, &on, vmax, s, 0.25 * su.min(sv) as f32)
+    grid_on(sample, &on, s, 0.25 * su.min(sv) as f32)
 }
 
 /// The arrows of the field `sample` reads on `plane`, `s` um apart from its point at 0 (see the
-/// module), `vmax` the reference speed; an arrow's reach towards the border of the field is
-/// sought in steps of `step` um.
+/// module); an arrow's reach towards the border of the field is sought in steps of `step` um.
 pub fn grid_on(
     mut sample: impl FnMut(Vec3) -> Sample,
     plane: &ArrowPlane,
-    vmax: f32,
     s: f64,
     step: f32,
-) -> Vec<Arrow> {
-    if vmax.is_nan() || vmax <= 0.0 || s.is_nan() || s <= 0.0 {
-        return Vec::new();
+) -> Arrows {
+    if s.is_nan() || s <= 0.0 {
+        return Arrows::default();
     }
-    let speed0 = vmax / 100.0;
-    let a = 0.8 * s as f32 / (1.0 + vmax / speed0).ln();
     let [eu, ev] = plane.axes;
     let [u0, u1] = plane.u.map(f64::from);
     let [v0, v1] = plane.v.map(f64::from);
-    let mut out = Vec::new();
+    // the points of the grid which have an arrow, before their lengths
+    let mut points = Vec::new();
     let mut j = (v0 / s).ceil() as i64;
     while (j as f64) * s <= v1 {
         let mut i = (u0 / s).ceil() as i64;
         while (i as f64) * s <= u1 {
             let at = plane.origin + eu * (i as f64 * s) as f32 + ev * (j as f64 * s) as f32;
-            if let Some(arrow) = arrow_at(&mut sample, at, [eu, ev], speed0, vmax, a, step) {
-                out.push(arrow);
+            if let Some(point) = point_at(&mut sample, at, [eu, ev], step) {
+                points.push(point);
             }
             i += 1;
         }
         j += 1;
     }
-    out
+    // full length from the speed in the plane as fast as most of them
+    let mut along: Vec<f32> = points.iter().map(|p| p.along).collect();
+    along.sort_by(f32::total_cmp);
+    let n = along.len();
+    if n == 0 {
+        return Arrows::default();
+    }
+    let full = along[((FULL_PERCENTILE * n as f32).ceil() as usize).clamp(1, n) - 1];
+    let speed0 = full / 100.0;
+    let a = 0.8 * s as f32 / (1.0 + full / speed0).ln();
+    let arrows: Vec<Arrow> = points
+        .into_iter()
+        .filter_map(|p| {
+            let length = a * (1.0 + p.along.min(full) / speed0).ln();
+            arrow_of(&mut sample, p, length, step)
+        })
+        .collect();
+    Arrows {
+        arrows: arrows.into(),
+        full,
+    }
 }
 
-/// The arrow at `at` (see [`grid`]).
-fn arrow_at(
+/// A point of the grid with an arrow: where, its direction, its speed in the plane and its
+/// whole speed.
+struct Point {
+    at: Vec3,
+    dir: Vec3,
+    along: f32,
+    speed: f32,
+}
+
+/// The point at `at` if it has an arrow (see [`grid`]).
+fn point_at(
     sample: &mut impl FnMut(Vec3) -> Sample,
     at: Vec3,
     [eu, ev]: [Vec3; 2],
-    speed0: f32,
-    vmax: f32,
-    a: f32,
     step: f32,
-) -> Option<Arrow> {
+) -> Option<Point> {
     let Sample::At(v) = sample(at) else {
         return None;
     };
@@ -164,8 +196,6 @@ fn arrow_at(
     if (speed.is_nan() || speed <= 0.0) || (along.is_nan() || along <= 0.0) {
         return None;
     }
-    let dir = in_plane / along;
-    let mut length = a * (1.0 + along.min(vmax) / speed0).ln();
     // a point on the field's border (an arrow from it would leave the field, or run along it)
     let e = 1e-3 * step;
     if [eu * e, -eu * e, ev * e, -ev * e]
@@ -174,7 +204,23 @@ fn arrow_at(
     {
         return None;
     }
-    // at most twice the distance to the border, either way
+    Some(Point {
+        at,
+        dir: in_plane / along,
+        along,
+        speed,
+    })
+}
+
+/// The arrow of `point`, `length` long where it stays inside the field: at most twice the
+/// distance to the border, either way.
+fn arrow_of(
+    sample: &mut impl FnMut(Vec3) -> Sample,
+    point: Point,
+    length: f32,
+    step: f32,
+) -> Option<Arrow> {
+    let Point { at, dir, speed, .. } = point;
     let mut reach = |sign: f32| {
         let mut d = 0.0;
         while d < 0.5 * length {
@@ -187,7 +233,7 @@ fn arrow_at(
         }
         0.5 * length
     };
-    length = length.min(2.0 * reach(1.0).min(reach(-1.0)));
+    let length = length.min(2.0 * reach(1.0).min(reach(-1.0)));
     (length > 0.0).then_some(Arrow {
         at,
         dir,
