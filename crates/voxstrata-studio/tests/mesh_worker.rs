@@ -340,3 +340,18 @@ fn a_message_a_worker_alive_never_answers_is_sent_again_then_fails() {
     assert!(book.answered(other));
     assert_eq!(book.capped(t + 5.0 * cap), Capped::default());
 }
+
+#[test]
+fn a_message_capped_says_what_happened_and_what_to_do() {
+    use voxstrata_studio::mesh_worker::Unanswered;
+    assert_eq!(
+        Unanswered::new(2000.0).capped_why(),
+        "the mesh worker is running but did not answer in 20 s, asked twice; reload the page \
+         to start it again"
+    );
+    assert_eq!(
+        Unanswered::default().capped_why(),
+        "the mesh worker is running but did not answer in 10 min, asked twice; reload the page \
+         to start it again"
+    );
+}

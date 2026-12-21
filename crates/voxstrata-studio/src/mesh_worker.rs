@@ -248,6 +248,21 @@ impl Unanswered {
         ANSWER_CAP * self.deadline_ms
     }
 
+    /// Why a message past the cap failed ([`Unanswered::capped`]): what happened, and what to
+    /// do.
+    pub fn capped_why(&self) -> String {
+        let cap_ms = self.cap_ms();
+        let waited = if cap_ms >= 60_000.0 {
+            format!("{:.0} min", cap_ms / 60_000.0)
+        } else {
+            format!("{:.0} s", cap_ms / 1000.0)
+        };
+        format!(
+            "the mesh worker is running but did not answer in {waited}, asked twice; reload the \
+             page to start it again"
+        )
+    }
+
     /// Whether messages wait for an answer.
     pub fn waiting(&self) -> bool {
         !self.sent.is_empty()

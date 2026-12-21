@@ -232,10 +232,10 @@ fn stopped(why: &str) {
 /// ([`ANSWER_CAP`](voxstrata_studio::mesh_worker::ANSWER_CAP) deadlines): sent again to it,
 /// and where sent again already, failed with why.
 fn capped() {
-    let (failed, cap_ms) = LINK.with(|l| {
+    let (failed, why) = LINK.with(|l| {
         let mut l = l.borrow_mut();
         let Some(link) = l.as_mut() else {
-            return (Vec::new(), 0.0);
+            return (Vec::new(), String::new());
         };
         let capped = link.book.capped(js_sys::Date::now());
         let mut failed: Vec<u32> = capped.failed;
@@ -257,18 +257,12 @@ fn capped() {
             .into_iter()
             .filter_map(|id| link.waiting.remove(&id))
             .collect();
-        (failed, link.book.cap_ms())
+        (failed, link.book.capped_why())
     });
     if failed.is_empty() {
         return;
     }
-    let waited = if cap_ms >= 60_000.0 {
-        format!("{:.0} min", cap_ms / 60_000.0)
-    } else {
-        format!("{:.0} s", cap_ms / 1000.0)
-    };
-    let why = format!("the mesh worker is running but did not answer in {waited}, asked twice");
-    web_sys::console::error_1(&format!("The mesh worker failed: {why}").into());
+    web_sys::console::error_1(&format!("The mesh worker failed: {why}.").into());
     for w in failed {
         *w.answer.borrow_mut() = Some(Err(why.clone()));
         if let Some(waker) = w.waker {
