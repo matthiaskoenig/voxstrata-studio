@@ -280,3 +280,63 @@ fn a_timeline_in_a_narrow_window_keeps_within_it() {
         assert!(rail >= 60.0, "at {width}: a rail of {rail}");
     }
 }
+
+#[test]
+fn a_narrow_timeline_s_time_takes_its_width_and_the_rail_the_rest() {
+    // in a phone's width the time is as wide as its text (no empty gap before it), the rail
+    // takes what is left; in a wide window the time keeps a steady width
+    let times = [0.0, 1.0, 2.0, 4.0];
+    for (width, theme) in [
+        (360.0f32, ThemeKind::GraphiteDark),
+        (390.0, ThemeKind::GraphiteLight),
+        (1280.0, ThemeKind::GraphiteDark),
+    ] {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new((0.0f32, 0.0f32, 0.0f32)));
+        let into = seen.clone();
+        let mut h = Harness::builder()
+            .with_size([width, 60.0])
+            .with_context_setup(move |ctx| install(ctx, theme))
+            .build_ui(move |ui| {
+                let (mut current, mut playing, mut held, mut speed) = (1, false, false, 2.0);
+                let (row, _, places) = voxstrata_ui::widgets::Timeline {
+                    times: &times,
+                    current: &mut current,
+                    playing: &mut playing,
+                    held: &mut held,
+                    speed: &mut speed,
+                    resident: &[],
+                    coarse: &[],
+                    unit: "s",
+                }
+                .show_with_rail(ui);
+                // the time's text, monospace
+                let font = egui::FontId::monospace(voxstrata_ui::theme_in(ui).text.body);
+                let text = ui.fonts_mut(|f| {
+                    f.layout_no_wrap("1.0 s / 4 s".into(), font, egui::Color32::WHITE)
+                        .size()
+                        .x
+                });
+                *into.lock().unwrap() = (
+                    row.rect.right() - places[1].right(),
+                    text,
+                    places[1].width(),
+                );
+            });
+        h.run();
+        let (beside, text, rail) = *seen.lock().unwrap();
+        // the rail, a gap of 12, the time and its 8 of padding
+        let gap = beside - 12.0 - 8.0 - text;
+        if width < 600.0 {
+            assert!(
+                gap <= 4.0,
+                "at {width}: an empty gap of {gap} before the time"
+            );
+        } else {
+            assert!(
+                beside >= 150.0,
+                "at {width}: the time's steady width, {beside}"
+            );
+        }
+        assert!(rail >= 60.0, "at {width}: a rail of {rail}");
+    }
+}

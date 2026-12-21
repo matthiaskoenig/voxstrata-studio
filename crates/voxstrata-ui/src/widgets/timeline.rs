@@ -50,6 +50,10 @@ pub const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 5.0, 10.0];
 
 /// The least width of the rail, in points.
 const MIN_RAIL: f32 = 60.0;
+/// The width the time keeps while the rail beside it is at least [`STEADY_RAIL`] long, points.
+const STEADY_TIME: f32 = 150.0;
+/// The least rail beside which the time keeps its steady width, points.
+const STEADY_RAIL: f32 = 240.0;
 
 impl Timeline<'_> {
     /// Draw it across the available width.
@@ -153,15 +157,19 @@ impl Timeline<'_> {
                 p.muted,
                 weight::REGULAR,
             );
-            // in a narrow window the time takes only its width, then leaves the last time out,
-            // so that the rail keeps its least width within the window
+            // the time keeps a steady width while the rail beside it stays long; in a narrow
+            // window it takes only its text's width (the rail the rest), then leaves the last
+            // time out, so that the rail keeps its least width within the window
             let room = ui.available_width() - 12.0 - MIN_RAIL;
             let whole = value.size().x + total.size().x + 8.0;
             let show_total = whole <= room;
-            let label_width = if show_total {
-                150.0f32.max(whole).min(room)
-            } else {
+            let steady = STEADY_TIME.max(whole);
+            let label_width = if !show_total {
                 value.size().x + 8.0
+            } else if ui.available_width() - 12.0 - steady >= STEADY_RAIL {
+                steady
+            } else {
+                whole
             };
             let track_width = (ui.available_width() - label_width - 12.0).max(MIN_RAIL);
 
