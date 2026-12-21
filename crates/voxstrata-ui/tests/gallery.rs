@@ -137,6 +137,45 @@ fn a_row_too_narrow_for_its_label_ends_it_in_an_ellipsis_and_gives_it_whole_on_h
 }
 
 #[test]
+fn a_row_too_narrow_keeps_its_kind_whole_and_shortens_its_label() {
+    let name = "geometry-slide-field.zarr";
+    let whole = format!("{name} \u{00b7} areas");
+    let mut h = Harness::builder()
+        .with_size([150.0, 40.0])
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+        .build_ui(move |ui| {
+            voxstrata_ui::widgets::ListRow::new(name)
+                .kind("areas")
+                .show(ui);
+        });
+    h.run();
+    // the texts drawn: the label shortened, the kind whole after it, within the row
+    let texts: Vec<(String, bool, egui::Rect)> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some((
+                t.galley.text().to_owned(),
+                t.galley.elided,
+                t.visual_bounding_rect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let [(label, shortened, _), (kind, whole_kind, at)] = &texts[..] else {
+        panic!("{texts:?}");
+    };
+    assert_eq!((label.as_str(), *shortened), (name, true));
+    assert_eq!((kind.as_str(), *whole_kind), (" \u{00b7} areas", false));
+    assert!(at.right() <= 150.0, "{at:?}");
+    // the row says both whole, and so does its tooltip
+    h.get_by_label(&whole).hover();
+    h.run();
+    assert_eq!(h.query_all_by_label(&whole).count(), 2);
+}
+
+#[test]
 fn a_field_on_an_overlay_is_dark_in_every_theme() {
     // overlays sit on the views, dark in every theme: a field on one is dark, its text light
     for kind in [ThemeKind::GraphiteDark, ThemeKind::GraphiteLight] {

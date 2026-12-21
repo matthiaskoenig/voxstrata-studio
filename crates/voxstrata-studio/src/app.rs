@@ -246,8 +246,9 @@ struct Studio {
     geometry_field_open: bool,
     /// Whether the geometry is drawn.
     geometry_visible: bool,
-    /// Whether the fills of the geometry's areas are drawn (their outlines are with the rest).
-    areas_visible: bool,
+    /// Whether the fills of the geometry's areas are drawn, as asked (their outlines are with
+    /// the rest); none: by default, where nothing is drawn under them ([`Studio::areas_filled`]).
+    areas_choice: Option<bool>,
     /// The geometry's layers each panel drew last, by kind ([`GEOMETRY_KINDS`]).
     geometry_drawn: Vec<[u32; GEOMETRY_KINDS.len()]>,
     /// The layers each panel drew last, where they are kept ([`StudioApp::keep_drawn`]; a
@@ -902,6 +903,12 @@ impl StudioApp {
         s.presenter.geometry_keys(&s.doc, index)
     }
 
+    /// The opacity panel `index` fills the geometry's areas at, as its legend shows them; none
+    /// where they are outlines alone (or not drawn).
+    pub fn areas_fill(&self, index: usize) -> Option<f32> {
+        self.st().areas_fill(index)
+    }
+
     /// The panels which drew vessel trees in the last frame.
     pub fn tubes_drawn(&self) -> usize {
         self.st().tubes_drawn
@@ -1333,7 +1340,7 @@ impl Studio {
             geometry_address: String::new(),
             geometry_field_open: false,
             geometry_visible: true,
-            areas_visible: true,
+            areas_choice: None,
             geometry_drawn: Vec::new(),
             kept_layers: None,
         };
@@ -1429,6 +1436,10 @@ fn nice_length(target: f32) -> f32 {
 
 /// The gap between a panel's overlays, its scale bar and its slice, points.
 const CHROME_GAP: f32 = 4.0;
+
+/// The narrowest the geometry's legend keys are drawn beside a colour bar, points: in a
+/// narrower panel they are drawn over it.
+const KEY_MIN_WIDTH: f32 = 200.0;
 
 /// The height of a panel's scale bar, its label above its line, points.
 const SCALE_BAR_HEIGHT: f32 = 20.0;
@@ -1754,6 +1765,7 @@ impl Studio {
             self.unopened.retain(|n| *n != r.name);
         }
         self.geometry = Some(made);
+        self.areas_choice = None;
     }
 
     /// Forget variable `name`: its volume on the stage and in the presenter, its tubes, lumen
@@ -1999,6 +2011,30 @@ impl Studio {
         } else {
             "volume"
         }
+    }
+
+    /// Whether panel `index` draws data (a raster or a result) under the geometry.
+    fn data_under(&self, index: usize) -> bool {
+        self.volume_visible
+            && self
+                .doc
+                .panels
+                .get(index)
+                .is_some_and(|p| !p.variable.is_empty())
+    }
+
+    /// Whether panel `index` fills the geometry's areas: as asked, else where nothing is drawn
+    /// under them (over data they are outlines alone, its colours read true).
+    fn areas_filled(&self, index: usize) -> bool {
+        self.areas_choice.unwrap_or(!self.data_under(index))
+    }
+
+    /// The opacity panel `index` fills the geometry's areas at; none where it does not.
+    fn areas_fill(&self, index: usize) -> Option<f32> {
+        let drawn = self.geometry.as_ref().is_some_and(|g| g.has_areas())
+            && self.geometry_visible
+            && self.areas_filled(index);
+        drawn.then(|| voxstrata_doc::present::area_opacity(self.data_under(index)))
     }
 
     /// What panel `index` draws of the store's data: its volume (of voxels, or a mesh's in the
@@ -2871,10 +2907,9 @@ impl Studio {
                 clip: &mut shared.clip,
                 side: &mut shared.side,
                 off,
-                values,
                 tabs: &mut self.marks.modes,
             });
-            slice_bar::show(ui, &mut shared.slice, bounds, three_d);
+            slice_bar::show(ui, &mut shared.slice, bounds, values, three_d);
             if mode != self.mode() {
                 self.set_mode(mode);
             }
@@ -2972,16 +3007,17 @@ impl Studio {
                     .panels
                     .get(self.selected)
                     .is_some_and(|p| !p.variable.is_empty());
-                let volume_label = format!(
-                    "{} \u{00b7} {}",
-                    self.doc
-                        .panels
-                        .get(self.selected)
-                        .map_or("", |p| p.variable.as_str()),
-                    self.drawn_noun(self.selected)
-                );
+                // each layer's row names it and, kept whole where the name is shortened,
+                // its kind
+                let variable = self
+                    .doc
+                    .panels
+                    .get(self.selected)
+                    .map_or(String::new(), |p| p.variable.clone());
+                let noun = self.drawn_noun(self.selected);
                 if has_values {
-                    let row = ListRow::new(&volume_label)
+                    let row = ListRow::new(&variable)
+                        .kind(noun)
                         .icon(if self.volume_visible {
                             icons::EYE
                         } else {
@@ -2998,7 +3034,8 @@ impl Studio {
                         self.volume_visible = !self.volume_visible;
                     }
                 }
-                let row = ListRow::new("bounds \u{00b7} box")
+                let row = ListRow::new("bounds")
+                    .kind("box")
                     .icon(if self.bounds_visible {
                         icons::EYE
                     } else {
@@ -3015,8 +3052,8 @@ impl Studio {
                     self.bounds_visible = !self.bounds_visible;
                 }
                 if let Some(g) = &self.geometry {
-                    let label = format!("{} \u{00b7} geometry", g.shown.name);
-                    let row = ListRow::new(&label)
+                    let row = ListRow::new(&g.shown.name)
+                        .kind("geometry")
                         .icon(if self.geometry_visible {
                             icons::EYE
                         } else {
@@ -3033,11 +3070,11 @@ impl Studio {
                         self.geometry_visible = !self.geometry_visible;
                     }
                     if g.has_areas() {
-                        let label = format!("{} \u{00b7} areas", g.shown.name);
-                        let on = self.geometry_visible && self.areas_visible;
+                        let on = self.geometry_visible && self.areas_filled(self.selected);
                         let row = ui
                             .add_enabled_ui(self.geometry_visible, |ui| {
-                                ListRow::new(&label)
+                                ListRow::new(&g.shown.name)
+                                    .kind("areas")
                                     .indent(1)
                                     .icon(if on { icons::EYE } else { icons::EYE_SLASH })
                                     .state(if on { RowState::Normal } else { RowState::Off })
@@ -3047,7 +3084,7 @@ impl Studio {
                             })
                             .inner;
                         if row.clicked() {
-                            self.areas_visible = !self.areas_visible;
+                            self.areas_choice = Some(!self.areas_filled(self.selected));
                         }
                     }
                 }
@@ -3421,12 +3458,16 @@ impl Studio {
                 switch(ui, &mut self.geometry_visible, "Show geometry")
             });
             if has_areas {
-                field(ui, "Areas", |ui| {
+                let mut filled = self.areas_filled(self.selected);
+                let changed = field(ui, "Areas", |ui| {
                     ui.add_enabled_ui(self.geometry_visible, |ui| {
-                        switch(ui, &mut self.areas_visible, "Fill the areas")
+                        switch(ui, &mut filled, "Fill the areas")
                     })
                     .inner
                 });
+                if changed.changed() {
+                    self.areas_choice = Some(filled);
+                }
             }
         }
     }
@@ -3780,9 +3821,14 @@ impl Studio {
         let mut kinds = [0; GEOMETRY_KINDS.len()];
         for layer in &mut scene.layers {
             if voxstrata_doc::present::is_geometry_layer(layer.id) {
-                layer.visible = self.geometry_visible
-                    && (self.areas_visible
-                        || !voxstrata_doc::present::is_area_fill_layer(layer.id));
+                if voxstrata_doc::present::is_area_fill_layer(layer.id) {
+                    layer.visible = self.geometry_visible && self.areas_filled(index);
+                    if let LayerKind::Fem(fill) = &mut layer.kind {
+                        fill.opacity = voxstrata_doc::present::area_opacity(self.data_under(index));
+                    }
+                } else {
+                    layer.visible = self.geometry_visible;
+                }
                 if layer.visible {
                     kinds[match layer.kind {
                         LayerKind::Tubes(_) => 0,
@@ -3850,14 +3896,33 @@ impl Studio {
             (true, Mode3d::Iso) => Aim::Surfaces,
             (true, _) => Aim::Solid,
         };
-        let among = (aim == Aim::Surfaces).then(|| {
-            scene
-                .layers
-                .iter()
-                .filter(|l| matches!(l.kind, LayerKind::Mesh(_)))
-                .map(|l| l.id)
-                .collect::<Vec<_>>()
-        });
+        // the probe reads the data: the iso-surfaces in iso mode, else every layer but the
+        // geometry's (its areas, lines and points lie over the data and are never hit)
+        let geometry = scene
+            .layers
+            .iter()
+            .any(|l| voxstrata_doc::present::is_geometry_layer(l.id));
+        let among = if aim == Aim::Surfaces {
+            Some(
+                scene
+                    .layers
+                    .iter()
+                    .filter(|l| matches!(l.kind, LayerKind::Mesh(_)))
+                    .map(|l| l.id)
+                    .collect::<Vec<_>>(),
+            )
+        } else if geometry {
+            Some(
+                scene
+                    .layers
+                    .iter()
+                    .filter(|l| !voxstrata_doc::present::is_geometry_layer(l.id))
+                    .map(|l| l.id)
+                    .collect(),
+            )
+        } else {
+            None
+        };
         let plane = if three_d {
             None
         } else {
@@ -4023,6 +4088,9 @@ impl Studio {
             } else {
                 Vec::new()
             };
+            let fill = self.areas_fill(index);
+            // the overlay's room: the panel's width but its insets, margins and stroke
+            let room = (rect.width() - 2.0 * OVERLAY_INSET - 18.0).max(0.0);
             let values = !variable.is_empty();
             overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
                 if iso_mode {
@@ -4031,26 +4099,49 @@ impl Studio {
                 if let Some(legend) = &mesh_legend {
                     ui.label(RichText::new(legend).weak().size(t.text.small));
                 }
-                for key in &keys {
-                    crate::geometry::key_ui(ui, key);
-                }
-                if !values {
-                    return;
-                }
                 // the flow's legend above the field's colour bar, the bars as wide as the wider
-                ui.vertical(|ui| {
-                    let mut bar = Colorbar {
-                        sample: &sample,
-                        range,
-                        label: &label,
-                        width: 150.0,
-                    };
-                    if let Some(legend) = &flow {
-                        crate::flow_ui::legend(ui, legend, bar.drawn_width(ui));
-                        bar.width = bar.width.max(ui.min_rect().width());
+                let bar = || Colorbar {
+                    sample: &sample,
+                    range,
+                    label: &label,
+                    width: 150.0,
+                };
+                let bars = |ui: &mut Ui| {
+                    ui.vertical(|ui| {
+                        let mut bar = bar();
+                        if let Some(legend) = &flow {
+                            crate::flow_ui::legend(ui, legend, bar.drawn_width(ui));
+                            bar.width = bar.width.max(ui.min_rect().width());
+                        }
+                        bar.show(ui);
+                    });
+                };
+                // the geometry's keys beside the bars where the panel has room for both, else
+                // over them; their rows wrap within it
+                let beside = room - bar().drawn_width(ui) - ui.spacing().item_spacing.x;
+                let side_by_side = !values || beside >= KEY_MIN_WIDTH;
+                let key_width = if values && side_by_side { beside } else { room }
+                    .min(crate::geometry::KEY_WIDTH);
+                let keys_ui = |ui: &mut Ui| {
+                    if !keys.is_empty() {
+                        ui.vertical(|ui| {
+                            for key in &keys {
+                                crate::geometry::key_ui(ui, key, fill, key_width);
+                            }
+                        });
                     }
-                    bar.show(ui);
-                });
+                };
+                if side_by_side {
+                    keys_ui(ui);
+                    if values {
+                        bars(ui);
+                    }
+                } else {
+                    ui.vertical(|ui| {
+                        keys_ui(ui);
+                        bars(ui);
+                    });
+                }
             });
         }
         // the notes come and go (with the time, the budget): below the title and the controls,

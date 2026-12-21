@@ -1388,6 +1388,7 @@ impl Presenter {
             opacity,
             clip,
             missing: [0.0; 4],
+            on_surface: false,
         };
         let axis = mesh_slice_axis(doc, three_d_mesh);
         let extent = [f64::from(lo[axis.index()]), f64::from(hi[axis.index()])];

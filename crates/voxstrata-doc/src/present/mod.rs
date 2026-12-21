@@ -25,9 +25,9 @@ mod mesh_volume;
 mod voxels;
 
 pub use geometry::{
-    AREA_OPACITY, AreasShown, ChainsShown, FIRST_GEOMETRY_FEM, FIRST_GEOMETRY_POINTS,
-    GEOMETRY_TUBES, GeometryShown, KeyEntry, KeyMark, POINT_RADIUS_PX, PointsShown, PolygonsShown,
-    SetKey, is_area_fill_layer, is_geometry_layer,
+    AREA_OPACITY, AREA_OVER_DATA, AreasShown, ChainsShown, FIRST_GEOMETRY_FEM,
+    FIRST_GEOMETRY_POINTS, GEOMETRY_TUBES, GeometryShown, KeyEntry, KeyMark, POINT_RADIUS_PX,
+    PointsShown, PolygonsShown, SetKey, area_opacity, is_area_fill_layer, is_geometry_layer,
 };
 pub use mesh::{
     FIRST_MESH_ISO, GeometryKey, MESH_TUBES, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant,

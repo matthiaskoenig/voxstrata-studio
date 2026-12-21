@@ -8,8 +8,8 @@ use glam::Vec3;
 use voxstrata_data::ImageInfo;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::present::{
-    AREA_OPACITY, AreasShown, ChainsShown, FIRST_GEOMETRY_FEM, FIRST_GEOMETRY_POINTS,
-    GEOMETRY_TUBES, GeometryShown, KeyMark, PointsShown, PolygonsShown, Presenter, VesselTrees,
+    AreasShown, ChainsShown, FIRST_GEOMETRY_FEM, FIRST_GEOMETRY_POINTS, GEOMETRY_TUBES,
+    GeometryShown, KeyMark, PointsShown, PolygonsShown, Presenter, VesselTrees,
 };
 use voxstrata_io::geometry::{GeometryStore, Polygons};
 use voxstrata_kernels::{AreaRings, triangulate};
@@ -151,11 +151,6 @@ impl Made {
         }
         let mut fems = Vec::new();
         let mut polygons = Vec::new();
-        // the fills lie a little off the plane z = 0, which a raster's slice or a result's
-        // surface under them takes, towards the 2D view's eye (which looks along +z, from
-        // below): drawn over it, never through it
-        let [lo, hi] = store.bounds_um();
-        let lift = -1e-3 * (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
         for set in store.polygons() {
             let mut areas = Vec::new();
             for (tag, name) in set.area_tags.iter().enumerate() {
@@ -169,7 +164,7 @@ impl Made {
                     })
                     .collect();
                 let id = FIRST_GEOMETRY_FEM + fems.len() as FemId;
-                fems.push((id, triangulate(&rings, lift as f32), rings.len()));
+                fems.push((id, triangulate(&rings, 0.0), rings.len()));
                 areas.push(AreasShown {
                     tag: name.clone(),
                     fem: id,
@@ -333,13 +328,19 @@ impl Made {
     }
 }
 
-/// The widest a key of the legend is, points.
-const KEY_WIDTH: f32 = 300.0;
+/// The widest a key of the legend is, points (in a narrower panel, the panel's width).
+pub const KEY_WIDTH: f32 = 300.0;
 
 /// The key of a set of the geometry in the legend: its name over a swatch and a name per label
-/// or tag, the swatch marking a point, an area (filled as drawn) or a chain; the entries in rows
-/// at most [`KEY_WIDTH`] wide.
-pub fn key_ui(ui: &mut egui::Ui, key: &voxstrata_doc::present::SetKey) {
+/// or tag, the swatch marking a point, an area as drawn (filled at the opacity `fill`, or
+/// outlined alone) or a chain; the entries in rows at most `width` wide (a name wider than that
+/// alone ends in an ellipsis).
+pub fn key_ui(
+    ui: &mut egui::Ui,
+    key: &voxstrata_doc::present::SetKey,
+    fill: Option<f32>,
+    width: f32,
+) {
     const SWATCH: f32 = 8.0;
     const INSIDE: f32 = 4.0;
     const BETWEEN: f32 = 8.0;
@@ -357,32 +358,47 @@ pub fn key_ui(ui: &mut egui::Ui, key: &voxstrata_doc::present::SetKey) {
         .collect();
     // the entries row by row, as many as fit
     let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut width = 0.0;
+    let mut used = 0.0;
     for (i, w) in widths.iter().enumerate() {
         match rows.last_mut() {
-            Some(row) if width + BETWEEN + w <= KEY_WIDTH => {
+            Some(row) if used + BETWEEN + w <= width => {
                 row.end = i + 1;
-                width += BETWEEN + w;
+                used += BETWEEN + w;
             }
             _ => {
                 rows.push(i..i + 1);
-                width = *w;
+                used = *w;
             }
         }
     }
     ui.vertical(|ui| {
+        ui.set_max_width(width);
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(egui::RichText::new(&key.name).weak().size(t.text.small));
+        ui.add(
+            egui::Label::new(egui::RichText::new(&key.name).weak().size(t.text.small)).truncate(),
+        );
         for row in rows {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = BETWEEN;
-                for e in &key.entries[row] {
+                for (e, &w) in key.entries[row.clone()].iter().zip(&widths[row]) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = INSIDE;
                         let size = egui::vec2(SWATCH, SWATCH);
                         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                        swatch(ui.painter(), rect, e);
-                        ui.label(egui::RichText::new(&e.name).font(font.clone()));
+                        swatch(ui.painter(), rect, e, fill);
+                        let name = egui::RichText::new(&e.name).font(font.clone());
+                        if w <= width {
+                            ui.label(name);
+                        } else {
+                            // a name wider than the key alone: shortened to its width
+                            let size =
+                                egui::vec2(width - SWATCH - INSIDE, SWATCH).max(egui::Vec2::ZERO);
+                            ui.allocate_ui_with_layout(
+                                size,
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| ui.add(egui::Label::new(name).truncate()),
+                            );
+                        }
                     });
                 }
             });
@@ -390,8 +406,14 @@ pub fn key_ui(ui: &mut egui::Ui, key: &voxstrata_doc::present::SetKey) {
     });
 }
 
-/// The swatch of key entry `e` in `rect`: a dot, an area filled as drawn, or a line.
-fn swatch(painter: &egui::Painter, rect: egui::Rect, e: &voxstrata_doc::present::KeyEntry) {
+/// The swatch of key entry `e` in `rect`: a dot, an area as drawn (filled at the opacity `fill`,
+/// or outlined alone), or a line.
+fn swatch(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    e: &voxstrata_doc::present::KeyEntry,
+    fill: Option<f32>,
+) {
     let [r, g, b] = e.colour;
     let colour = egui::Color32::from_rgb(r, g, b);
     match e.mark {
@@ -399,7 +421,9 @@ fn swatch(painter: &egui::Painter, rect: egui::Rect, e: &voxstrata_doc::present:
             painter.circle_filled(rect.center(), 0.5 * rect.width(), colour);
         }
         KeyMark::Area => {
-            painter.rect_filled(rect, 1.0, colour.gamma_multiply(AREA_OPACITY));
+            if let Some(opacity) = fill {
+                painter.rect_filled(rect, 1.0, colour.gamma_multiply(opacity));
+            }
             painter.rect_stroke(
                 rect.shrink(0.5),
                 1.0,

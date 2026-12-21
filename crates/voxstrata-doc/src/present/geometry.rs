@@ -55,9 +55,18 @@ pub fn is_area_fill_layer(id: LayerId) -> bool {
 pub const POINT_RADIUS_PX: f32 = 5.0;
 /// The opacity of the areas' fill where the panel shows only the geometry.
 pub const AREA_OPACITY: f32 = 0.35;
-/// The opacity of the areas' fill over a raster or a result: the values under them read
-/// through.
-const AREA_OVER_DATA: f32 = 0.15;
+/// The opacity of the areas' fill over a raster or a result, where it is asked for (over data
+/// the areas are outlines alone by default): the values under them read through.
+pub const AREA_OVER_DATA: f32 = 0.15;
+
+/// The opacity of the areas' fill, `over_data` (a raster or a result drawn under it) or not.
+pub fn area_opacity(over_data: bool) -> f32 {
+    if over_data {
+        AREA_OVER_DATA
+    } else {
+        AREA_OPACITY
+    }
+}
 /// The width of the chains, px, over a halo of that colour and width.
 const CHAIN_PX: f32 = 1.5;
 const CHAIN_HALO: ([f32; 4], f32) = ([0.0, 0.0, 0.0, 0.45], 3.5);
@@ -456,8 +465,8 @@ impl Presenter {
                     continue;
                 }
                 let colour = self.tag_colour(n, k, false);
-                // filled, see-through over what is under them (the app shows and hides the
-                // fills on their own)
+                // filled, see-through, where nothing is under them: over data, outlines alone
+                // until the fills are asked for (the app shows and hides them on their own)
                 if a.refused {
                     notes.push(say(format!(
                         "The areas tagged {} are not filled: this graphics device did not take \
@@ -476,9 +485,10 @@ impl Presenter {
                             tag_tint: false,
                             tag_colours: Vec::new(),
                             lit: false,
-                            opacity: if alone { AREA_OPACITY } else { AREA_OVER_DATA },
+                            opacity: area_opacity(!alone),
                             clip,
                             missing: colour,
+                            on_surface: true,
                         }),
                     );
                 }
@@ -511,6 +521,12 @@ impl Presenter {
                 );
                 chains += 1;
             }
+        }
+        // the fills over data are drawn where asked for alone
+        for fill in layers.iter_mut().filter(|l| {
+            l.id >= first_layer && l.id < first_layer + LAYERS && is_area_fill_layer(l.id)
+        }) {
+            fill.visible = alone;
         }
         if !areas_left.is_empty() {
             notes.push(say(format!(

@@ -107,6 +107,7 @@ fn fem() -> FemLayer {
         opacity: 1.0,
         clip: None,
         missing: GREY,
+        on_surface: false,
     }
 }
 
@@ -1229,4 +1230,52 @@ fn values_of_each_time_keep_the_bricks_resident() {
         assert_eq!((r.fem_bytes(), r.atlas_bytes()), (fem, atlas));
         assert!(r.is_resident(4, key), "time {t} drops no brick");
     }
+}
+
+#[test]
+fn a_surface_on_another_is_drawn_in_front_of_it_where_it_lies() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    // the surface under, a hair nearer the eye than the areas on it (float error of its plane)
+    let under = grid_mesh(4, 32.0, 0.002);
+    r.add(&gpu, &under);
+    r.set(&gpu, FemValues::Nodal(&nodal(&under, |_, _| 0.0)));
+    // the areas on it: no values, in their red, see-through
+    const AREAS: u64 = 6;
+    let areas = grid_mesh(7, 32.0, 0.0);
+    r.add_fem(&gpu, AREAS, &areas).unwrap();
+    r.set_fem_values(
+        &gpu,
+        AREAS,
+        FemValues::Nodal(&vec![f32::NAN; areas.positions.len()]),
+    )
+    .unwrap();
+    let fill = |on_surface| FemLayer {
+        fem: AREAS,
+        missing: [1.0, 0.0, 0.0, 1.0],
+        opacity: 0.5,
+        on_surface,
+        ..fem()
+    };
+    let layers = |on_surface| {
+        vec![
+            layer(fem()),
+            Layer {
+                id: 3,
+                visible: true,
+                kind: LayerKind::Fem(fill(on_surface)),
+            },
+        ]
+    };
+    let bare = colour(Colormap::Viridis, 0.0);
+    let (px, py) = pixel(16.3, 16.3, 64);
+    let img = shot(&gpu, &mut r, from_above(), layers(true), 64);
+    assert!(
+        rgb(&img, px, py)[0] > bare[0] + 40,
+        "the areas over the surface: {:?}",
+        rgb(&img, px, py)
+    );
+    // (not lying on it, they are behind it)
+    let img = shot(&gpu, &mut r, from_above(), layers(false), 64);
+    assert!(close(rgb(&img, px, py), bare, 2), "{:?}", rgb(&img, px, py));
 }

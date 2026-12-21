@@ -201,8 +201,7 @@ fn a_raster_draws_as_an_image_plane() {
     let slice = slice.expect("the raster's slice");
     assert_eq!(slice.axis, voxstrata_render::Axis::Z);
     assert_eq!(slice.level, 0);
-    // over it, the areas filled see-through and outlined in their tags' colours, and the
-    // chains
+    // over it, the areas outlined in their tags' colours (filled on asking), and the chains
     let geometry = |kind: fn(&LayerKind) -> bool| {
         drawn
             .iter()
@@ -211,7 +210,7 @@ fn a_raster_draws_as_an_image_plane() {
             })
             .count()
     };
-    assert_eq!(fills(&drawn), 2, "the fills of the two area tags");
+    assert_eq!(fills(&drawn), 0, "over the raster, no fills by default");
     assert_eq!(
         geometry(|k| matches!(k, LayerKind::Lines(_))),
         2 + 6,
@@ -240,7 +239,7 @@ fn a_raster_draws_as_an_image_plane() {
         .click();
     settle(&mut h);
     let drawn = layers(&h);
-    assert_eq!(fills(&drawn), 0);
+    assert_eq!(fills(&drawn), 2, "the fills of the two area tags");
     assert_eq!(
         drawn
             .iter()
@@ -248,7 +247,7 @@ fn a_raster_draws_as_an_image_plane() {
             .count(),
         8
     );
-    snapshot_into(&mut h, &mut results, "studio_geometry_slide_outlines");
+    snapshot_into(&mut h, &mut results, "studio_geometry_slide_filled");
     finish(results);
     // another raster, in place
     h.get_by_role_and_label(Role::ListItem, "zonation").click();
@@ -313,7 +312,7 @@ fn geometry_over_a_result_shares_its_frame() {
         2 + 6,
         "the outlines of the areas and the chains"
     );
-    assert_eq!(fills(&drawn), 2, "the areas filled over the result");
+    assert_eq!(fills(&drawn), 0, "the areas outlined alone over the result");
     // its rasters join the result's variables; its name the sources
     assert!(
         h.query_by_role_and_label(Role::ListItem, "cyp2e1")
@@ -575,6 +574,12 @@ fn a_geometry_alone_offers_no_controls_which_do_nothing() {
     // the slice cuts the geometry with the clip on
     let slider = h.get_by_role_and_label(Role::Slider, "Slice position");
     assert!(slider.accesskit_node().is_disabled());
+    slider.hover();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label_contains("Turn the clip on").is_some(),
+        "the hover says why"
+    );
     h.get_by_role_and_label(Role::Switch, "Clip").click();
     h.run_steps(2);
     assert!(
@@ -582,4 +587,248 @@ fn a_geometry_alone_offers_no_controls_which_do_nothing() {
             .accesskit_node()
             .is_disabled()
     );
+    // in 2D it is drawn whole: the position moves nothing, and says why
+    h.state_mut().document_mut().panels[0].settings.view = voxstrata_doc::ViewKind::TwoD;
+    settle(&mut h);
+    assert!(h.query_by_role_and_label(Role::Switch, "Clip").is_none());
+    let slider = h.get_by_role_and_label(Role::Slider, "Slice position");
+    assert!(slider.accesskit_node().is_disabled());
+    slider.hover();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label_contains("drawn whole in 2D").is_some(),
+        "the hover says why"
+    );
+}
+
+/// Fill the areas of the geometry `h` shows, whatever they were.
+fn fill_areas(h: &mut Harness<'static, StudioApp>, name: &str) {
+    if fills(&layers(h)) == 0 {
+        h.get_by_role_and_label(Role::ListItem, &format!("{name} \u{00b7} areas"))
+            .click();
+        settle(h);
+    }
+    assert!(fills(&layers(h)) > 0, "the areas filled");
+}
+
+/// Panel 0's picture as it is drawn now.
+fn picture(h: &mut Harness<'static, StudioApp>) -> image::RgbaImage {
+    h.event(egui::Event::PointerGone);
+    settle(h);
+    h.state_mut().capture_panel(0).expect("the panel's picture")
+}
+
+fn differ(a: &image::Rgba<u8>, b: &image::Rgba<u8>) -> bool {
+    a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 2)
+}
+
+/// A point of panel 0 inside an area over the data, filled: the middle of the widest run of
+/// pixels which filling the areas changes, with their neighbours.
+fn inside_an_area(h: &mut Harness<'static, StudioApp>, name: &str) -> egui::Pos2 {
+    assert_eq!(fills(&layers(h)), 0, "outlined alone over the data");
+    let without = picture(h);
+    fill_areas(h, name);
+    let with = picture(h);
+    let (w, hgt) = without.dimensions();
+    let changed = |x: u32, y: u32| differ(without.get_pixel(x, y), with.get_pixel(x, y));
+    let mut best = None;
+    let mut widest = 0;
+    for y in 3..hgt - 3 {
+        for x in 3..w - 3 {
+            let mut r = 0;
+            while x + r < w - 3 && (0..=3).all(|d| changed(x + r, y - d) && changed(x + r, y + d)) {
+                r += 1;
+            }
+            if r > widest {
+                widest = r;
+                best = Some((x + r / 2, y));
+            }
+        }
+    }
+    let (x, y) = best.expect("an area filled");
+    assert!(widest >= 4, "an area's run of {widest} px");
+    let rect = h.state().panel_chrome(0).expect("the panel").panel;
+    let ppp = h.ctx.pixels_per_point();
+    rect.min + egui::vec2(x as f32, y as f32) / ppp
+}
+
+#[test]
+fn the_probe_under_an_area_of_a_wide_store_reads_the_raster() {
+    // the slide's geometry, its bounds 5000 um wide (the fills once lifted off the raster by
+    // a thousandth of them, which the probe hit)
+    let dir = tempfile::tempdir().unwrap();
+    let wide = dir.path().join("geometry-slide-wide.zarr");
+    geometry_copy_with_raster(SLIDE, &wide, "cyp2e1", |_, _, v| v);
+    let root = wide.join("zarr.json");
+    let mut attrs: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&root).unwrap()).unwrap();
+    let bounds = &mut attrs["attributes"]["voxstrata"]["bounds_um"];
+    bounds[1][0] = (bounds[0][0].as_f64().unwrap() + 5000.0).into();
+    std::fs::write(&root, attrs.to_string()).unwrap();
+    let mut h = of(wide);
+    settle(&mut h);
+    let at = inside_an_area(&mut h, "geometry-slide-wide.zarr");
+    h.hover_at(at);
+    let start = Instant::now();
+    while !h.state().report()["probe"]["values"][0][1].is_number() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the probe reads the raster under the area: {}",
+            h.state().report()["probe"]
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let probe = &h.state().report()["probe"];
+    assert_eq!(probe["at"][2].as_f64(), Some(0.0), "{probe}");
+}
+
+#[test]
+fn the_probe_and_a_pin_over_the_result_under_an_area_lie_on_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = result_on(dir.path(), SLIDE_NAME, SLIDE_UM);
+    let mut h = of(result);
+    settle(&mut h);
+    h.state_mut()
+        .add_geometry(&geometry_fixture(SLIDE).display().to_string());
+    until(&mut h, "the geometry", |s| s.geometry_name().is_some());
+    settle(&mut h);
+    let at = inside_an_area(&mut h, "geometry-slide-field.zarr");
+    // the probe there reads the result on its plane
+    h.hover_at(at);
+    let start = Instant::now();
+    while !h.state().report()["probe"]["values"][0][1].is_number() {
+        assert!(start.elapsed() < Duration::from_secs(60), "the probe");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let probe = &h.state().report()["probe"];
+    assert_eq!(probe["at"][2].as_f64(), Some(0.0), "{probe}");
+    // and so does a pin clicked there
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    let start = Instant::now();
+    while h.state().report()["pins"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+    {
+        assert!(start.elapsed() < Duration::from_secs(60), "the pin");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pin = &h.state().report()["pins"][0];
+    assert_eq!(pin["at"][2].as_f64(), Some(0.0), "{pin}");
+}
+
+/// Whether `p` is off the colour map of panel 0 by more than its interpolation.
+fn off_the_map(h: &Harness<'static, StudioApp>) -> impl Fn(&image::Rgba<u8>) -> bool {
+    let map: voxstrata_render::Colormap = h.state().document().panels[0].settings.colormap.into();
+    let colours: Vec<[u8; 3]> = (0..=1020)
+        .map(|k| {
+            map.sample(k as f32 / 1020.0)
+                .map(|c| (c * 255.0).round() as u8)
+        })
+        .collect();
+    move |p| {
+        !colours
+            .iter()
+            .any(|c| c.iter().zip(p.0).all(|(a, b)| a.abs_diff(b) <= 4))
+    }
+}
+
+#[test]
+fn over_data_the_areas_are_outlined_and_the_data_keeps_its_colours() {
+    let check = |mut h: Harness<'static, StudioApp>, name: &str, what: &str| {
+        settle(&mut h);
+        // by default the areas over the data are outlines alone, and so says the legend's key
+        assert_eq!(fills(&layers(&h)), 0, "{what}: no fills by default");
+        assert_eq!(h.state().areas_fill(0), None, "{what}");
+        let outlined = picture(&mut h);
+        // filled on asking, see-through
+        fill_areas(&mut h, name);
+        assert_eq!(
+            h.state().areas_fill(0),
+            Some(voxstrata_doc::present::AREA_OVER_DATA),
+            "{what}"
+        );
+        let filled = picture(&mut h);
+        // the pixels under the areas (with their outlines'): by default in the colour map's
+        // colours but for the outlines', filled off them
+        let off = off_the_map(&h);
+        let under: Vec<_> = outlined
+            .pixels()
+            .zip(filled.pixels())
+            .filter(|(a, b)| differ(a, b))
+            .collect();
+        let kept = under.iter().filter(|(a, _)| !off(a)).count();
+        let tinted = under.iter().filter(|(_, b)| off(b)).count();
+        assert!(
+            under.len() > 1000,
+            "{what}: {} pixels under the areas",
+            under.len()
+        );
+        assert!(
+            kept * 10 >= 9 * under.len(),
+            "{what}: {kept} of {} pixels under the areas in the colour map's colours",
+            under.len()
+        );
+        assert!(
+            tinted * 2 >= under.len(),
+            "{what}: filled, {tinted} of {} tinted",
+            under.len()
+        );
+    };
+    check(
+        of(geometry_fixture(SLIDE)),
+        "geometry-slide-field.zarr",
+        "over its raster",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let result = result_on(dir.path(), SLIDE_NAME, SLIDE_UM);
+    let mut h = of(result);
+    settle(&mut h);
+    h.state_mut()
+        .add_geometry(&geometry_fixture(SLIDE).display().to_string());
+    until(&mut h, "the geometry", |s| s.geometry_name().is_some());
+    // (the result's own edges off the colour map not drawn)
+    h.state_mut().document_mut().panels[0].settings.edges = Some(false);
+    check(h, "geometry-slide-field.zarr", "over the result");
+}
+
+#[test]
+fn the_legend_key_wraps_within_each_of_two_panels() {
+    let mut h = of(geometry_fixture(SLIDE));
+    h.state_mut().show_variables(&["cyp2e1", "necrosis"]);
+    settle(&mut h);
+    let names: Vec<String> = h
+        .state()
+        .geometry_keys(0)
+        .iter()
+        .flat_map(|k| k.entries.iter().map(|e| e.name.clone()))
+        .collect();
+    assert!(names.iter().any(|n| n == "necrotic"), "{names:?}");
+    snapshot(&mut h, "studio_geometry_slide_two_panels");
+    for panel in 0..2 {
+        let rect = h.state().panel_chrome(panel).expect("the panel").panel;
+        for name in &names {
+            // each entry of the panel's key, whole, within the panel
+            let within = h
+                .query_all_by_label(name)
+                .map(|n| n.rect())
+                .filter(|r| rect.intersects(*r))
+                .collect::<Vec<_>>();
+            assert_eq!(within.len(), 1, "panel {panel} {rect:?}: {name} {within:?}");
+            assert!(
+                rect.contains_rect(within[0]),
+                "panel {panel}: {name} {within:?} in {rect:?}"
+            );
+        }
+    }
 }

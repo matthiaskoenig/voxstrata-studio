@@ -33,6 +33,7 @@ const FLAG_LIT: u32 = 4;
 const FLAG_LOG: u32 = 8;
 const FLAG_TINT: u32 = 16;
 const FLAG_PER_CELL: u32 = 32;
+const FLAG_ON_SURFACE: u32 = 64;
 
 /// Why a FEM surface or its values were refused. The renderer is as before the call.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -621,7 +622,8 @@ impl Fems {
             | bit(layer.lit, FLAG_LIT)
             | bit(layer.scale.is_log(), FLAG_LOG)
             | bit(layer.tag_tint, FLAG_TINT)
-            | bit(per_cell, FLAG_PER_CELL);
+            | bit(per_cell, FLAG_PER_CELL)
+            | bit(layer.on_surface, FLAG_ON_SURFACE);
         let [lo, hi] = layer.scale.ends();
         let uniforms = Uniforms {
             view_proj: view_proj.to_cols_array(),

@@ -164,7 +164,7 @@ fn fs_point(in: Out) -> Lit {
     if coverage <= 0.0 {
         discard;
     }
-    return lit(in, coverage);
+    return lit(in, coverage, false);
 }
 
 // An opaque point's inside, the pixels it covers whole: these alone write depth.
@@ -173,21 +173,25 @@ fn fs_inside(in: Out) -> Lit {
     if covered(in.corner) < 1.0 {
         discard;
     }
-    return lit(in, 1.0);
+    return lit(in, 1.0, false);
 }
 
-// An opaque point's antialiased edge, after its inside, writing no depth.
+// An opaque point's antialiased edge, once everything opaque is drawn: first its depth alone,
+// then its colour where it is the nearest rim (`Part::Rims`). A rim's depth is its sphere's
+// silhouette's, so that of two points at one place the rims of the one in front are nearer
+// all around it.
 @fragment
 fn fs_edge(in: Out) -> Lit {
     let coverage = covered(in.corner);
     if coverage <= 0.0 || coverage >= 1.0 {
         discard;
     }
-    return lit(in, coverage);
+    return lit(in, coverage, true);
 }
 
-// The point lit as a sphere at this pixel, its depth the sphere's front there.
-fn lit(in: Out, coverage: f32) -> Lit {
+// The point lit as a sphere at this pixel, its depth the sphere's front there (on its `rim`,
+// its silhouette's).
+fn lit(in: Out, coverage: f32, rim: bool) -> Lit {
     let d2 = dot(in.corner, in.corner);
     // the sphere's normal towards the camera (z) and in the screen's plane (xy)
     let nz = sqrt(max(1.0 - min(d2, 1.0), 0.0));
@@ -198,7 +202,8 @@ fn lit(in: Out, coverage: f32) -> Lit {
     if u.eye.w > 0.5 {
         towards = normalize(u.eye.xyz - in.centre);
     }
-    let front = in.centre + towards * (in.radius * (nz - in.back));
+    let bulge = select(nz, 0.0, rim);
+    let front = in.centre + towards * (in.radius * (bulge - in.back));
     let clip = u.view_proj * vec4<f32>(front, 1.0);
     let depth = clip.z / clip.w;
     if depth < 0.0 || depth > 1.0 {

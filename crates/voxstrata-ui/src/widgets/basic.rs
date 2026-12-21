@@ -44,6 +44,7 @@ pub enum RowState {
 #[derive(Debug, Clone)]
 pub struct ListRow<'a> {
     label: &'a str,
+    kind: Option<&'a str>,
     icon: Option<&'a str>,
     dot: Option<Color32>,
     tag: Option<&'a str>,
@@ -57,6 +58,7 @@ impl<'a> ListRow<'a> {
     pub fn new(label: &'a str) -> ListRow<'a> {
         ListRow {
             label,
+            kind: None,
             icon: None,
             dot: None,
             tag: None,
@@ -64,6 +66,12 @@ impl<'a> ListRow<'a> {
             indent: 0,
             state: RowState::Normal,
         }
+    }
+    /// What the label names, after it (`label · kind`): always shown whole, the label shortened
+    /// where the row is too narrow for both.
+    pub fn kind(mut self, kind: &'a str) -> Self {
+        self.kind = Some(kind);
+        self
     }
     /// A leading icon.
     pub fn icon(mut self, icon: &'a str) -> Self {
@@ -104,12 +112,16 @@ impl<'a> ListRow<'a> {
         let height = t.sizes.control;
         let (rect, mut response) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        let whole = match self.kind {
+            Some(kind) => format!("{} \u{00b7} {kind}", self.label),
+            None => self.label.to_owned(),
+        };
         response.widget_info(|| {
             WidgetInfo::selected(
                 Role::ListItem,
                 ui.is_enabled(),
                 matches!(self.state, RowState::Selected | RowState::Active),
-                self.label,
+                &whole,
             )
         });
         // a screen reader hears the tag (units, a kind) after the label
@@ -181,6 +193,17 @@ impl<'a> ListRow<'a> {
             painter.galley(pos2(right, cy - g.size().y / 2.0), g, p.muted);
             right -= 8.0;
         }
+        // the kind whole after the label: the label gives way to it
+        let kind = self.kind.map(|kind| {
+            galley(
+                ui,
+                &format!(" \u{00b7} {kind}"),
+                FontId::proportional(t.text.body),
+                text_color,
+                weight::REGULAR,
+            )
+        });
+        let kind_width = kind.as_ref().map_or(0.0, |k| k.size().x);
         // a label longer than the row ends in an ellipsis, and the row's tooltip gives it whole
         let g = galley_within(
             ui,
@@ -188,13 +211,18 @@ impl<'a> ListRow<'a> {
             FontId::proportional(t.text.body),
             text_color,
             weight::REGULAR,
-            right - x,
+            (right - x - kind_width).max(0.0),
         );
         let elided = g.elided;
+        let end = x + g.size().x;
         ui.painter()
             .galley(pos2(x, cy - g.size().y / 2.0), g, text_color);
+        if let Some(k) = kind {
+            ui.painter()
+                .galley(pos2(end, cy - k.size().y / 2.0), k, text_color);
+        }
         if elided {
-            response = response.on_hover_text(self.label);
+            response = response.on_hover_text(whole);
         }
         response
     }

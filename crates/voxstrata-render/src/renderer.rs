@@ -13,7 +13,7 @@ use crate::fem::{FemError, Fems};
 use crate::glyphs::Glyphs;
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
-use crate::points::Points;
+use crate::points::{Part, Points};
 use crate::slice::{Slices, plane_bricks};
 use crate::tubes::Tubes;
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
@@ -1216,9 +1216,17 @@ fn draw(
                 tubes.draw(gpu, &mut pass, t, camera, drawn.size)
             }
             LayerKind::Points(p) if !Points::see_through(p) => {
-                points.draw(gpu, &mut pass, p, camera, drawn.size)
+                points.draw(gpu, &mut pass, p, Part::Inside, camera, drawn.size)
             }
             _ => {}
+        }
+    }
+    // the opaque points' antialiased rims over all that is opaque
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Points(p) = &layer.kind
+            && !Points::see_through(p)
+        {
+            points.draw(gpu, &mut pass, p, Part::Rims, camera, drawn.size);
         }
     }
     if let Some(buffer) = &vertex_buffer {
@@ -1254,7 +1262,7 @@ fn draw(
                 tubes.draw(gpu, &mut pass, t, camera, drawn.size)
             }
             LayerKind::Points(p) if Points::see_through(p) => {
-                points.draw(gpu, &mut pass, p, camera, drawn.size)
+                points.draw(gpu, &mut pass, p, Part::Whole, camera, drawn.size)
             }
             _ => {}
         }

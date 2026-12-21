@@ -120,6 +120,7 @@ fn main() -> Result<(), String> {
             opacity: 1.0,
             clip: None,
             missing: [0.0; 4],
+            on_surface: false,
         }),
     };
     let scene = |yaw: f32| RenderScene {

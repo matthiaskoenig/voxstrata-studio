@@ -18,9 +18,6 @@ pub struct ThreeD<'a> {
     pub side: &'a mut Side,
     /// Why a mode cannot be drawn (cutaway, iso, volume), by mode; none where it can.
     pub off: [Option<&'static str>; 3],
-    /// Whether the panels draw values, which the modes draw: a geometry alone has none (the
-    /// modes are not shown, and the slice only cuts it, with the clip on).
-    pub values: bool,
     /// Set to where the modes' tabs were drawn.
     pub tabs: &'a mut egui::Rect,
 }
@@ -42,13 +39,29 @@ fn tenth(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
+/// Why the slice's position moves nothing: the panels draw no `values` (a geometry alone), and
+/// none cuts it in 3D with the clip on (`three_d_clip`: none where no panel is in 3D).
+pub fn position_off(values: bool, three_d_clip: Option<bool>) -> Option<&'static str> {
+    match (values, three_d_clip) {
+        (true, _) | (false, Some(true)) => None,
+        (false, Some(false)) => Some("Turn the clip on: the slice cuts the geometry with it"),
+        (false, None) => Some(
+            "The geometry is drawn whole in 2D: show it in 3D with the clip on for the slice \
+             to cut it",
+        ),
+    }
+}
+
 /// Show the slice bar for `slice`, whose positions lie within `bounds` per axis (um): an axis
 /// without a position shows its middle; with `three_d`, the 3D view's controls beside the axis.
-/// Returns the response of the position slider, changed when the axis or the position changed.
+/// Where the panels draw no `values` (a geometry alone) the modes are not shown, and the
+/// position only moves the cut of a 3D view with the clip on ([`position_off`]). Returns the
+/// response of the position slider, changed when the axis or the position changed.
 pub fn show(
     ui: &mut Ui,
     slice: &mut SliceState,
     bounds: [[f64; 2]; 3],
+    values: bool,
     three_d: Option<ThreeD<'_>>,
 ) -> Response {
     let t = theme_in(ui);
@@ -60,9 +73,9 @@ pub fn show(
             segmented(ui, &mut axis, &["x", "y", "z"], Some(96.0)).on_hover_text("Slice axis");
         slice.axis = [Axis::X, Axis::Y, Axis::Z][axis];
         // the position does nothing to a geometry alone while the clip is off
-        let mut position_off = None;
+        let position_off = position_off(values, three_d.as_ref().map(|d| *d.clip));
         if let Some(three_d) = three_d {
-            if three_d.values {
+            if values {
                 let mut mode = match three_d.mode {
                     Mode3d::Cutaway => 0,
                     Mode3d::Iso => 1,
@@ -102,9 +115,6 @@ pub fn show(
                 };
             }
             ui.add_space(4.0);
-            if !three_d.values && !*three_d.clip {
-                position_off = Some("Turn the clip on: the slice cuts the geometry with it");
-            }
         }
         let a = slice.axis.index();
         let [lo, hi] = bounds[a];

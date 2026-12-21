@@ -196,6 +196,33 @@ fn points_at_one_place_are_drawn_one_in_front_never_mixed() {
 }
 
 #[test]
+fn a_point_just_behind_another_leaves_no_ring_around_it() {
+    // the ends of two trees a hundredth of a pixel apart, the one behind drawn last
+    for order in [[0u32, 1], [1, 0]] {
+        let points: Vec<Point> = order
+            .iter()
+            .map(|&label| Point {
+                at: Vec3::new(0.5 + 0.01 * label as f32, 0.5, 0.0),
+                label,
+                value: 0.0,
+            })
+            .collect();
+        let mut one = layer(PointColour::Label(vec![RED, GREEN]));
+        one.radius_px = 8.0;
+        let img = picture(&points, one, from_above());
+        let green: Vec<_> = img
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p.0[1] > 8)
+            .map(|(x, y, p)| (x, y, p.0))
+            .collect();
+        assert!(
+            green.is_empty(),
+            "{order:?}: the one behind shows at {green:?}"
+        );
+    }
+}
+
+#[test]
 fn a_clip_keeps_the_points_on_its_side() {
     let img = picture(
         &three(),

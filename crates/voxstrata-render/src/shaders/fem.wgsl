@@ -51,6 +51,10 @@ const FLAG_LIT: u32 = 4u;
 const FLAG_LOG: u32 = 8u;
 const FLAG_TINT: u32 = 16u;
 const FLAG_PER_CELL: u32 = 32u;
+const FLAG_ON_SURFACE: u32 = 64u;
+// How far a surface on another is drawn in front of it, of the clip's w: less than lines on a
+// surface (glyphs.wgsl), which are drawn over it
+const ON_SURFACE: f32 = 1e-5;
 
 // bit k: side k (opposite corner k) is one of the geometry's edges; WALL: the triangle is a wall
 // inside the mesh. The vertex stage adds bit 3 + k where the other side of side k is not drawn.
@@ -140,6 +144,9 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
     var out: VertexOut;
     let here = p[k];
     out.position = u.view_proj * vec4<f32>(here, 1.0);
+    if (u.flags.x & FLAG_ON_SURFACE) != 0u {
+        out.position.z = out.position.z - ON_SURFACE * out.position.w;
+    }
     out.world = here;
     out.bary = vec3<f32>(f32(k == 0u), f32(k == 1u), f32(k == 2u));
     out.clip = dot(u.clip.xyz, here) - u.clip.w;

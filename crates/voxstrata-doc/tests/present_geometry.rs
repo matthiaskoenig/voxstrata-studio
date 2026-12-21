@@ -90,7 +90,10 @@ fn the_areas_are_filled_see_through_on_their_own_layers() {
         let LayerKind::Fem(fem) = &f.kind else {
             panic!("a fill is a surface: {:?}", f.kind);
         };
-        assert!(fem.opacity > 0.0 && fem.opacity < 1.0, "{}", fem.opacity);
+        // alone (nothing under them) filled by default, drawn in front of what they lie on
+        assert!(f.visible);
+        assert_eq!(fem.opacity, voxstrata_doc::present::AREA_OPACITY);
+        assert!(fem.on_surface);
     }
     // the outlines and the chains are no fills
     let lines = scene

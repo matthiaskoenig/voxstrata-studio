@@ -39,12 +39,23 @@ struct PointSet {
     count: u32,
 }
 
-/// The point sets the host added and the pipelines drawing them: opaque, as their inside
-/// (writing depth) and then their antialiased edge (writing none, so that it never keeps out
-/// what is drawn after it behind it), or see-through (writing none).
+/// The part of a layer of points a pass draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// An opaque layer's insides, the pixels each point covers whole, writing depth.
+    Inside,
+    /// An opaque layer's antialiased rims, once everything opaque is drawn (so they blend over
+    /// what lies behind them, whenever it was drawn): their depth first, then the colour of
+    /// the nearest rim at each pixel alone (a point behind another at one place leaves no ring).
+    Rims,
+    /// A see-through layer, whole, writing no depth.
+    Whole,
+}
+
+/// The point sets the host added and the pipelines drawing them ([`Part`]).
 pub(crate) struct Points {
-    /// The inside, the edge, see-through.
-    pipelines: [wgpu::RenderPipeline; 3],
+    /// The insides, the rims' depth, the rims' colour, see-through.
+    pipelines: [wgpu::RenderPipeline; 4],
     layout: wgpu::BindGroupLayout,
     colormaps: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -96,7 +107,7 @@ impl Points {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32],
         })];
-        let pipeline = |write: bool, entry: &str| {
+        let pipeline = |write: bool, entry: &str, colour: wgpu::ColorWrites| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("points"),
                 layout: Some(&pipeline_layout),
@@ -122,7 +133,7 @@ impl Points {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: crate::COLOR_FORMAT,
                         blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: colour,
                     })],
                 }),
                 multiview_mask: None,
@@ -137,9 +148,10 @@ impl Points {
         });
         Points {
             pipelines: [
-                pipeline(true, "fs_inside"),
-                pipeline(false, "fs_edge"),
-                pipeline(false, "fs_point"),
+                pipeline(true, "fs_inside", wgpu::ColorWrites::ALL),
+                pipeline(true, "fs_edge", wgpu::ColorWrites::empty()),
+                pipeline(false, "fs_edge", wgpu::ColorWrites::ALL),
+                pipeline(false, "fs_point", wgpu::ColorWrites::ALL),
             ],
             layout,
             colormaps: crate::volume::gpu::colormap_texture(gpu),
@@ -185,12 +197,13 @@ impl Points {
         layer.opacity < 1.0
     }
 
-    /// Record `layer` into `pass` (opaque or see-through by its opacity).
+    /// Record `part` of `layer` into `pass`.
     pub(crate) fn draw(
         &self,
         gpu: &Gpu,
         pass: &mut wgpu::RenderPass<'_>,
         layer: &PointsLayer,
+        part: Part,
         camera: &Camera,
         size: (u32, u32),
     ) {
@@ -271,10 +284,10 @@ impl Points {
         });
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_vertex_buffer(0, instances.slice(..));
-        let pipelines: &[wgpu::RenderPipeline] = if Self::see_through(layer) {
-            &self.pipelines[2..]
-        } else {
-            &self.pipelines[..2]
+        let pipelines: &[wgpu::RenderPipeline] = match part {
+            Part::Inside => &self.pipelines[..1],
+            Part::Rims => &self.pipelines[1..3],
+            Part::Whole => &self.pipelines[3..],
         };
         for pipeline in pipelines {
             pass.set_pipeline(pipeline);

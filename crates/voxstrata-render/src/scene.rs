@@ -419,6 +419,10 @@ pub struct FemLayer {
     pub clip: Option<Clip>,
     /// The colour of a missing value (linear RGBA, not premultiplied; alpha 0 draws nothing).
     pub missing: [f32; 4],
+    /// Whether it lies on a surface drawn under it (a geometry's areas on a raster's plane or a
+    /// result's surface): drawn just in front of it, as lines on a surface are, never through
+    /// it; nothing moves it.
+    pub on_surface: bool,
 }
 
 /// An axis of the grid: a slice's normal.
