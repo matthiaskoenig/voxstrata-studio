@@ -278,37 +278,22 @@ fn iso_levels(text: &str, n: usize, notes: &mut Vec<Note>) -> Vec<[Iso; 3]> {
     out
 }
 
-/// The pinned points of `text` (`x,y,z;x,y,z`), the first [`MAX_PINS`] of three coordinates.
-fn pins(text: &str, notes: &mut Vec<Note>) -> Vec<[f64; 3]> {
+/// The pinned points of `text` (`x,y,z;x,y,z`, or `x,y;x,y` of a 2D store), the first
+/// [`MAX_PINS`] of two or three coordinates: which dimension the store has, the window that
+/// opens it says.
+fn pins(text: &str, notes: &mut Vec<Note>) -> Vec<Vec<f64>> {
     let points: Vec<Vec<f64>> = text
         .split(';')
         .filter_map(|p| numbers(p.trim()))
         .filter(|p| p.len() == 2 || p.len() == 3)
         .collect();
-    let (on, other): (Vec<Vec<f64>>, Vec<Vec<f64>>) =
-        points.into_iter().partition(|p| p.len() == 3);
-    if !other.is_empty() {
-        let named: Vec<String> = other
-            .iter()
-            .map(|p| p.iter().map(|v| tenth(*v)).collect::<Vec<_>>().join(","))
-            .collect();
-        let result = format!("the result is 3D: {}.", named.join("; "));
-        notes.push(Note::new(if other.len() == 1 {
-            format!("A 2D point dropped, {result}")
-        } else {
-            format!("{} 2D points dropped, {result}", other.len())
-        }));
-    }
-    if on.len() > MAX_PINS {
+    if points.len() > MAX_PINS {
         notes.push(Note::new(format!(
             "At most {MAX_PINS} points: {} dropped.",
-            on.len() - MAX_PINS
+            points.len() - MAX_PINS
         )));
     }
-    on.into_iter()
-        .take(MAX_PINS)
-        .map(|p| [p[0], p[1], p[2]])
-        .collect()
+    points.into_iter().take(MAX_PINS).collect()
 }
 
 impl Document {

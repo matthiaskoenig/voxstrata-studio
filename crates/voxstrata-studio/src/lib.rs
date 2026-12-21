@@ -43,7 +43,7 @@ mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
-pub use app::{PanelChrome, StudioApp};
+pub use app::{Marker, PanelChrome, StudioApp};
 pub use dataset::{Dataset, FieldOpener, Shown};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;

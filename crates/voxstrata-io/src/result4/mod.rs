@@ -457,6 +457,10 @@ impl MeshSource for Result4Store {
         self.mesh.clone()
     }
 
+    fn velocity(&self) -> Option<Arc<[[f64; 3]]>> {
+        self.flow.as_ref().map(|f| f.velocity.clone())
+    }
+
     fn summary(&self) -> MeshSummary {
         self.summary.clone()
     }

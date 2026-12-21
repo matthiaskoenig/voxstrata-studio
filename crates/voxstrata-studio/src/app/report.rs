@@ -17,6 +17,7 @@ impl StudioApp {
                     per_panel,
                     level,
                     position_um,
+                    flow,
                 },
             )) => serde_json::json!({
                 "panel": panel,
@@ -24,6 +25,17 @@ impl StudioApp {
                 "level": level,
                 "resampled": s.presenter.draws_resampled(&s.doc, *panel),
                 "at": position_um,
+                "flow": flow.as_ref().map(|f| serde_json::json!({
+                    "pressure": f.pressure,
+                    "speed": f.speed(),
+                })),
+                "at_pin": s.points.at_pin,
+                // none: no vessel rows; false: no vessel there
+                "vessel": match &s.points.vessel {
+                    None => serde_json::Value::Null,
+                    Some(None) => serde_json::Value::Bool(false),
+                    Some(Some(v)) => serde_json::json!({ "tree": v.tree, "radius": v.radius }),
+                },
             }),
             Some((_, other)) => serde_json::json!({ "text": other.text() }),
             None => serde_json::Value::Null,

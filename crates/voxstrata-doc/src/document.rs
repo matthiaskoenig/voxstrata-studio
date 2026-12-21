@@ -334,8 +334,9 @@ pub struct Shared {
     pub slice: SliceState,
     /// How the 2D panels frame the slice (not in the URL: a reload fits it).
     pub view2d: Option<View2d>,
-    /// The pinned points in um, at most 8.
-    pub pins: Vec<[f64; 3]>,
+    /// The pinned points in um, at most 8: each of 3 coordinates, or 2 of a 2D store's (a
+    /// window drops those of the other dimension than its store's, and those off its mesh).
+    pub pins: Vec<Vec<f64>>,
     /// The cut by the slice's plane in the 3D view.
     pub clip: bool,
     /// The part the cut keeps.

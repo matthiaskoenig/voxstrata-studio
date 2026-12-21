@@ -212,4 +212,10 @@ pub trait MeshSource: Send + Sync {
     fn cell_of_value(&self) -> Arc<[u32]>;
     /// Read what the store says it has written again (true when there are more times).
     fn refresh(&self) -> BoxFuture<'_, Result<bool, DataError>>;
+    /// The steady perfusion's mean velocity over each cell in um/s (z 0 in 2D), where the
+    /// store has a perfusion and the source holds it; none by default (a source whose mesh is
+    /// held elsewhere reads the velocity there).
+    fn velocity(&self) -> Option<Arc<[[f64; 3]]>> {
+        None
+    }
 }

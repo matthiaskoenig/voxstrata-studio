@@ -1,6 +1,7 @@
 //! The time courses of the pinned points: a lane per variable, in it a line per point, read from
-//! the store a brick per time and distinct brick of the points (none kept); of a mesh, the store's
-//! value at each point, as the probe reads it. [`AT_ONCE`] times are
+//! the store a brick per time and distinct brick of the points (none kept); of a mesh, the
+//! store's value at each point as the probe reads it, all the points and variables of a time in
+//! one read (a chunk per variable and time, which the store keeps). [`AT_ONCE`] times are
 //! read at once for all lanes together, those nearest the time shown first, so that every lane
 //! fills around it before any lane's far times; a time counts once every lane has it. All points
 //! are read at one level: the finest whose reads fit [`COURSE_READS`], else the coarsest, and no
@@ -9,13 +10,12 @@
 //! time not written.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
-
-use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
 
+use voxstrata_doc::present::PointsWant;
+
 use crate::pins::{Pin, Pins};
-use crate::probe::voxel_at;
+use crate::probe::{Readable, voxel_at};
 use crate::reads::Reads;
 
 /// The budget of brick reads of a course load (voxstrata-viewer's `COURSE_READS`).
@@ -30,7 +30,7 @@ pub struct CourseLine {
     /// The point's number.
     pub pin: u8,
     /// Per output time its value; none where there is none, or not read yet.
-    pub values: Vec<Option<f32>>,
+    pub values: Vec<Option<f64>>,
 }
 
 /// The lane of a variable.
@@ -54,10 +54,10 @@ fn pin_key(p: &Pin) -> PinKey {
 }
 
 /// A point's values so far: per variable per time; and per time whether it was read.
-type PinValues = (Vec<Vec<Option<f32>>>, Vec<bool>);
+type PinValues = (Vec<Vec<Option<f64>>>, Vec<bool>);
 
 /// The values of the points read at a time: per point, per variable.
-type TimeRead = (u64, u32, Result<Vec<(PinKey, Vec<Option<f32>>)>, String>);
+type TimeRead = (u64, u32, Result<Vec<(PinKey, Vec<Option<f64>>)>, String>);
 
 /// The time courses of a window.
 #[derive(Default)]
@@ -65,8 +65,8 @@ pub struct Courses {
     reads: Reads<TimeRead>,
     /// Bumped when the store or the level changes: reads of an older one are dropped.
     generation: u64,
-    /// The sources' identities the courses are of.
-    sources: Vec<usize>,
+    /// The identities of the variables the courses are of ([`Readable::identity`]).
+    sources: Vec<String>,
     level: Option<u8>,
     /// Whether a source is resampled from a mesh: its values are the mesh's at the points, of no
     /// level.
@@ -103,42 +103,41 @@ fn course_level(grids: &[VolumeGrid], points: &[[f64; 3]], written: u32) -> u8 {
 }
 
 impl Courses {
-    /// The lanes of the points `pins` over the variables `sources`, the time shown being
-    /// `shown`; reads the next times.
-    pub fn poll(
-        &mut self,
-        pins: &Pins,
-        sources: &[(String, Arc<dyn BrickSource>)],
-        shown: u32,
-    ) -> Vec<Lane> {
-        let identities: Vec<usize> = sources
-            .iter()
-            .map(|(_, s)| Arc::as_ptr(s).cast::<()>() as usize)
-            .collect();
-        let written = sources.iter().map(|(_, s)| s.written()).min().unwrap_or(0);
-        let times = sources
-            .first()
-            .map(|(_, s)| s.time_values())
-            .unwrap_or_default();
-        let grids: Vec<VolumeGrid> = sources.iter().map(|(_, s)| s.grid()).collect();
+    /// The lanes of the points `pins` over the variables of `what` (their bricks, or a mesh's:
+    /// [`Readable`]), the time shown being `shown`; reads the next times.
+    pub fn poll(&mut self, pins: &Pins, what: impl Into<Readable>, shown: u32) -> Vec<Lane> {
+        let what = what.into();
+        let identities = what.identity();
+        let written = what.written();
+        let times = what.time_values();
         let points: Vec<[f64; 3]> = pins.iter().map(|p| p.at).collect();
-        // no finer than a level the store holds at every time written (a store may write its
-        // finest level at some times only): one line without gaps, of one level
-        let held = sources
-            .iter()
-            .flat_map(|(_, s)| (0..written).map(|t| s.finest_level(t)))
-            .max()
-            .unwrap_or(0);
-        let level = course_level(&grids, &points, written).max(held);
+        // of a grid: no finer than a level the store holds at every time written (a store may
+        // write its finest level at some times only): one line without gaps, of one level
+        let level = match &what {
+            Readable::Bricks { vars, .. } => {
+                let grids: Vec<VolumeGrid> = vars.iter().map(|(_, s)| s.grid()).collect();
+                let held = vars
+                    .iter()
+                    .flat_map(|(_, s)| (0..written).map(|t| s.finest_level(t)))
+                    .max()
+                    .unwrap_or(0);
+                course_level(&grids, &points, written).max(held)
+            }
+            Readable::Mesh(_) => 0,
+        };
         if identities != self.sources || Some(level) != self.level {
             self.generation += 1;
             self.sources = identities;
             self.level = Some(level);
-            self.resampled = sources.iter().any(|(_, s)| s.resampled());
+            self.resampled = match &what {
+                Readable::Bricks { vars, .. } => vars.iter().any(|(_, s)| s.resampled()),
+                Readable::Mesh(_) => true,
+            };
             self.values.clear();
             self.in_flight.clear();
             self.failure = None;
         }
+        let names = what.names();
         // the points pinned, each with its values so far
         let count = times.len().max(written as usize);
         let keys: Vec<PinKey> = pins.iter().map(pin_key).collect();
@@ -146,7 +145,7 @@ impl Courses {
         for key in &keys {
             self.values
                 .entry(*key)
-                .or_insert_with(|| (vec![vec![None; count]; sources.len()], vec![false; count]));
+                .or_insert_with(|| (vec![vec![None; count]; names.len()], vec![false; count]));
         }
         for (generation, time, result) in self.reads.take() {
             if generation != self.generation {
@@ -173,14 +172,14 @@ impl Courses {
         }
         self.written = written;
         if self.failure.is_none() {
-            self.read_next(sources, shown, level, written);
+            self.read_next(&what, shown, level, written);
         }
-        sources
+        names
             .iter()
             .enumerate()
-            .map(|(v, (name, source))| Lane {
+            .map(|(v, name)| Lane {
                 variable: name.clone(),
-                units: source.units(),
+                units: what.units(name),
                 times: times.clone(),
                 lines: pins
                     .iter()
@@ -194,13 +193,7 @@ impl Courses {
     }
 
     /// Start reading the times nearest `shown` some point lacks, up to [`AT_ONCE`] at once.
-    fn read_next(
-        &mut self,
-        sources: &[(String, Arc<dyn BrickSource>)],
-        shown: u32,
-        level: u8,
-        written: u32,
-    ) {
+    fn read_next(&mut self, what: &Readable, shown: u32, level: u8, written: u32) {
         let mut order: Vec<u32> = (0..written).collect();
         order.sort_by_key(|&t| (t.abs_diff(shown), t));
         for time in order {
@@ -221,9 +214,9 @@ impl Courses {
             }
             self.in_flight.insert(time);
             let generation = self.generation;
-            let sources: Vec<(String, Arc<dyn BrickSource>)> = sources.to_vec();
+            let what = what.clone();
             self.reads.spawn(async move {
-                let result = read_time(&sources, &lacking, time, level).await;
+                let result = read_time(&what, &lacking, time, level).await;
                 (generation, time, result)
             });
         }
@@ -273,17 +266,43 @@ impl Courses {
     }
 }
 
-/// The values of `points` at `time` of each variable of `sources` at `level`: a brick read per
-/// distinct brick of the points; of a source resampled from a mesh, the store's value at each
-/// point ([`BrickSource::sample_at`], a store chunk), as the probe reads it.
+/// The values of `points` at `time` of each variable of `what`. Of bricks at `level`: a brick
+/// read per distinct brick of the points; of a source resampled from a mesh, the store's value
+/// at each point ([`voxstrata_data::volume::BrickSource::sample_at`]), as the probe reads it. Of a mesh: all the points
+/// and variables in one read where the mesh is held, each variable's values of the time read
+/// once (a chunk, which the store keeps), each point located once.
 async fn read_time(
-    sources: &[(String, Arc<dyn BrickSource>)],
+    what: &Readable,
     points: &[(PinKey, [f64; 3])],
     time: u32,
     level: u8,
-) -> Result<Vec<(PinKey, Vec<Option<f32>>)>, String> {
-    let mut out: Vec<(PinKey, Vec<Option<f32>>)> =
+) -> Result<Vec<(PinKey, Vec<Option<f64>>)>, String> {
+    let mut out: Vec<(PinKey, Vec<Option<f64>>)> =
         points.iter().map(|(k, _)| (*k, Vec::new())).collect();
+    let sources = match what {
+        Readable::Mesh(mesh) => {
+            let want = PointsWant {
+                vars: mesh.vars.iter().map(|v| v.key.clone()).collect(),
+                time,
+                points: points.iter().map(|(_, p)| *p).collect(),
+                velocity: false,
+                // as the probe reads them: a point clicked on the surface
+                slack: crate::probe::PICK_SLACK,
+            };
+            let read = mesh
+                .reader
+                .read_points(&want)
+                .await
+                .map_err(|e| format!("The time courses could not be read: {e}"))?;
+            for per_point in read.values {
+                for (slot, v) in out.iter_mut().zip(per_point) {
+                    slot.1.push(v);
+                }
+            }
+            return Ok(out);
+        }
+        Readable::Bricks { vars, .. } => vars,
+    };
     for (name, source) in sources {
         let grid = source.grid();
         let voxels: Vec<Option<[u32; 3]>> = points
@@ -301,7 +320,7 @@ async fn read_time(
                         .map_err(|e| format!("The time course of {name} could not be read: {e}"))?,
                     None => None,
                 };
-                slot.1.push(value);
+                slot.1.push(value.map(f64::from));
             }
             continue;
         }
@@ -323,7 +342,7 @@ async fn read_time(
                 let texels = read.get(&v.map(|c| c / CORE))?;
                 let [i, j, k] = v.map(|c| c % CORE + 1);
                 let x = texels[(i + BRICK * (j + BRICK * k)) as usize];
-                (!x.is_nan()).then_some(x)
+                (!x.is_nan()).then_some(f64::from(x))
             });
             slot.1.push(value);
         }

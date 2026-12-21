@@ -38,6 +38,8 @@ use voxstrata_data::volume::BrickSource;
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
 mod points;
+
+pub use points::Marker;
 mod report;
 
 /// The iso-surfaces kept uploaded beyond those the panels draw (the last levels and times, for
@@ -824,6 +826,13 @@ impl StudioApp {
         self.st().presenter.look.volume
     }
 
+    /// Pin the points of a link (`?pins=`: each of 2 or 3 coordinates) after those pinned: a
+    /// point of the other dimension than the store's, one off the mesh (or the grid), and one
+    /// beyond the eighth are not pinned, each said.
+    pub fn pin_points(&mut self, points: &[Vec<f64>]) {
+        self.st_mut().pin_link_points(points);
+    }
+
     /// The document the window shows.
     pub fn document(&self) -> &Document {
         &self.st().doc
@@ -1159,6 +1168,18 @@ fn set_shares(tiles: &mut Tiles<Pane>, container: TileId, shares: &[(TileId, f32
     }
 }
 
+/// The clip of a layer of `kind`, where it is cut.
+fn layer_clip(kind: &LayerKind) -> Option<voxstrata_render::Clip> {
+    match kind {
+        LayerKind::Volume(l) => l.clip,
+        LayerKind::Cutaway(l) => l.clip,
+        LayerKind::Mesh(l) => l.clip,
+        LayerKind::Tubes(l) => l.clip,
+        LayerKind::Fem(l) => l.clip,
+        _ => None,
+    }
+}
+
 pub(crate) fn color(c: [f32; 3]) -> Color32 {
     let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     Color32::from_rgb(r, g, b)
@@ -1218,6 +1239,8 @@ pub struct PanelChrome {
     pub view_toggle: Option<egui::Rect>,
     /// The overlays over the picture, which come and go: the notes and the probe's readout.
     pub floating: Vec<(&'static str, egui::Rect)>,
+    /// The markers of the pinned points drawn.
+    pub markers: Vec<points::Marker>,
 }
 
 /// The bands of a panel its overlays and scale bar take, from the overlays as they were drawn
@@ -3045,6 +3068,7 @@ impl Studio {
                     scale_bar: None,
                     view_toggle: None,
                     floating: Vec::new(),
+                    markers: Vec::new(),
                 },
             );
         }
@@ -3209,11 +3233,28 @@ impl Studio {
                 .slice_bar(&self.doc)
                 .map(|bar| (bar.axis.index(), bar.position))
         };
-        let markers = scene
-            .views
-            .iter()
-            .find(|v| v.id == id)
-            .map(|v| self.draw_markers(ui, index, rect, &v.camera, plane))
+        // the clip of the panel's layers (one for all of them)
+        let view = scene.views.iter().find(|v| v.id == id);
+        let clip = view.and_then(|v| {
+            scene
+                .layers
+                .iter()
+                .filter(|l| l.visible && v.layers.contains(&l.id))
+                .find_map(|l| layer_clip(&l.kind))
+        });
+        if index == 0 {
+            self.points.tube_layers.clear();
+        }
+        self.points.tube_layers.extend(
+            scene
+                .layers
+                .iter()
+                .filter(|l| matches!(l.kind, LayerKind::Tubes(_)))
+                .filter(|l| view.is_some_and(|v| v.layers.contains(&l.id)))
+                .map(|l| l.id),
+        );
+        let markers = view
+            .map(|v| self.draw_markers(ui, index, rect, &v.camera, plane, clip))
             .unwrap_or_default();
         self.point_input(ui, index, &response, aim, among, drawn.redrawn, &markers);
         let focused = response.has_focus();
@@ -3454,6 +3495,7 @@ impl Studio {
             scale_bar: drawn_bar,
             view_toggle,
             floating,
+            markers,
         };
     }
 

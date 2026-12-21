@@ -1,18 +1,29 @@
 //! The probe: the value of each panel's variable at the point under the pointer, at the time
-//! shown, as stored (float32) at the finest level written then, which it names (`level 0`), and
-//! says over a panel drawing a mesh's volume that what it draws is resampled (`resampled`; the
-//! value read is the store's at the point, in the cell holding it); "no value" where the store
-//! holds none (a lumen), "Off the grid" beside the grid, and in the iso mode, where only a
-//! surface gives a point, "Point at a surface". A value is always of the time shown: a new time
-//! empties it until its own arrives, while a move keeps the last value until the next.
+//! shown, and below them the steady perfusion there (its pressure and speed) where the store
+//! has one.
+//!
+//! Of a voxel store the values are as stored (float32) at the finest level written then, which
+//! it names (`level 0`); "no value" where the store holds none (a lumen), "Off the grid" beside
+//! the grid. Of a mesh ([`MeshPoints`]) the point is located in the cell holding it, where the
+//! mesh is held (here, or in the mesh worker): a field's value is interpolated by the point's
+//! barycentric weights in it, a cell value's is the cell's, flat, both in float64; "Off the
+//! mesh" where no cell holds it. Over a panel drawing a mesh's volume the readout says that what
+//! the panel draws is resampled (the value read is still the store's at the point). In the iso
+//! mode, where only a surface gives a point, "Point at a surface".
+//!
+//! A value is always of the time shown: a new time empties it until its own arrives, while a
+//! move keeps the last value until the next.
 
 use std::sync::Arc;
 
+use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::format::format_quantity;
+use voxstrata_doc::present::PointsWant;
 use voxstrata_render::Hit;
 use voxstrata_render::volume::VolumeGrid;
 
+use crate::mesh_bricks::Resampler;
 use crate::reads::Reads;
 
 /// What the panel under the pointer picks.
@@ -26,20 +37,197 @@ pub enum Aim {
     Solid,
 }
 
+/// The images of a voxel store's perfusion: its pressure and its velocity's components.
+#[derive(Clone, Default)]
+pub struct BrickFlow {
+    /// The pressure.
+    pub pressure: Option<Arc<dyn BrickSource>>,
+    /// The velocity along x, y and z.
+    pub velocity: Option<[Arc<dyn BrickSource>; 3]>,
+}
+
+/// A variable of a mesh as the probe reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeshProbeVar {
+    /// Its name, as the panels name it.
+    pub name: String,
+    /// Its key in the store ([`voxstrata_data::mesh::MeshVar::key`]).
+    pub key: String,
+    /// Its units.
+    pub units: String,
+}
+
+/// The variables of a mesh, read at points where the mesh is held.
+#[derive(Clone)]
+pub struct MeshPoints {
+    /// The mesh store (its times).
+    pub source: Arc<dyn MeshSource>,
+    /// The variables the panels show, each once.
+    pub vars: Vec<MeshProbeVar>,
+    /// Where the mesh is held: there each point is located and its values read.
+    pub reader: Resampler,
+    /// The units of the perfusion's pressure, where the store has a perfusion.
+    pub flow: Option<String>,
+}
+
+/// How far off a mesh a picked point may lie and still be read, in the barycentric weights of
+/// the cell beside it: the float32 of a pick puts a point on the mesh's surface a little off it.
+pub const PICK_SLACK: f64 = 0.1;
+
+/// The key of the perfusion's pressure in a mesh store.
+pub const PRESSURE_KEY: &str = "flow/pressure";
+
+/// What the probe and the time courses read at points.
+#[derive(Clone)]
+pub enum Readable {
+    /// A brick source per variable (a voxel store's fields, a mesh's volume), and the
+    /// perfusion's images where the store has them.
+    Bricks {
+        /// Per variable its name and bricks.
+        vars: Vec<(String, Arc<dyn BrickSource>)>,
+        /// The perfusion.
+        flow: BrickFlow,
+    },
+    /// A mesh's variables.
+    Mesh(MeshPoints),
+}
+
+impl From<&[(String, Arc<dyn BrickSource>)]> for Readable {
+    fn from(vars: &[(String, Arc<dyn BrickSource>)]) -> Readable {
+        Readable::Bricks {
+            vars: vars.to_vec(),
+            flow: BrickFlow::default(),
+        }
+    }
+}
+
+impl From<&Vec<(String, Arc<dyn BrickSource>)>> for Readable {
+    fn from(vars: &Vec<(String, Arc<dyn BrickSource>)>) -> Readable {
+        Readable::from(vars.as_slice())
+    }
+}
+
+impl From<&Readable> for Readable {
+    fn from(r: &Readable) -> Readable {
+        r.clone()
+    }
+}
+
+impl Readable {
+    /// The names of the variables, in order.
+    pub fn names(&self) -> Vec<String> {
+        match self {
+            Readable::Bricks { vars, .. } => vars.iter().map(|(n, _)| n.clone()).collect(),
+            Readable::Mesh(m) => m.vars.iter().map(|v| v.name.clone()).collect(),
+        }
+    }
+
+    /// The units of variable `name`.
+    pub fn units(&self, name: &str) -> String {
+        match self {
+            Readable::Bricks { vars, .. } => vars
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, s)| s.units())
+                .unwrap_or_default(),
+            Readable::Mesh(m) => m
+                .vars
+                .iter()
+                .find(|v| v.name == name)
+                .map(|v| v.units.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether the store has a perfusion the probe reads.
+    pub fn has_flow(&self) -> bool {
+        match self {
+            Readable::Bricks { flow, .. } => flow.pressure.is_some() || flow.velocity.is_some(),
+            Readable::Mesh(m) => m.flow.is_some(),
+        }
+    }
+
+    /// Whether points are read off a mesh (none: off a grid).
+    pub fn is_mesh(&self) -> bool {
+        matches!(self, Readable::Mesh(_))
+    }
+
+    /// What tells one store's variables from another's: a new one reads its points again.
+    pub fn identity(&self) -> Vec<String> {
+        match self {
+            Readable::Bricks { vars, .. } => vars
+                .iter()
+                .map(|(n, s)| format!("{n}@{:p}", Arc::as_ptr(s).cast::<()>()))
+                .collect(),
+            Readable::Mesh(m) => m
+                .vars
+                .iter()
+                .map(|v| format!("{}@{:p}", v.key, Arc::as_ptr(&m.source).cast::<()>()))
+                .collect(),
+        }
+    }
+
+    /// The output times (s, or the source's unit).
+    pub fn time_values(&self) -> Vec<f64> {
+        match self {
+            Readable::Bricks { vars, .. } => vars
+                .first()
+                .map(|(_, s)| s.time_values())
+                .unwrap_or_default(),
+            Readable::Mesh(m) => m.source.times(),
+        }
+    }
+
+    /// The number of leading output times written of every variable.
+    pub fn written(&self) -> u32 {
+        match self {
+            Readable::Bricks { vars, .. } => {
+                vars.iter().map(|(_, s)| s.written()).min().unwrap_or(0)
+            }
+            Readable::Mesh(m) => m.source.written(),
+        }
+    }
+}
+
+/// The steady perfusion at a point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlowAt {
+    /// The pressure (none: no value there).
+    pub pressure: Option<f64>,
+    /// Its units.
+    pub pressure_units: String,
+    /// The fluid velocity (none: no value there).
+    pub velocity: Option<[f64; 3]>,
+    /// Its units.
+    pub velocity_units: String,
+}
+
+impl FlowAt {
+    /// The speed: the velocity's length.
+    pub fn speed(&self) -> Option<f64> {
+        self.velocity
+            .map(|v| v.iter().map(|c| c * c).sum::<f64>().sqrt())
+    }
+}
+
 /// What the probe says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProbeReading {
     /// The values of the panels' variables at the point.
     Value {
         /// Per panel its variable and the value (none: no value there, or not read yet).
-        per_panel: Vec<(String, Option<f32>)>,
-        /// The level read.
-        level: u8,
+        per_panel: Vec<(String, Option<f64>)>,
+        /// The level read; none of a mesh, whose values are read at the point itself.
+        level: Option<u8>,
         /// The point, um.
         position_um: [f64; 3],
+        /// The steady perfusion there, where the store has one (none: not read yet).
+        flow: Option<FlowAt>,
     },
     /// The point is beside the grid.
     OffTheGrid,
+    /// No cell of the mesh holds the point.
+    OffTheMesh,
     /// The iso mode found no surface under the pointer.
     PointAtASurface,
 }
@@ -50,6 +238,7 @@ impl ProbeReading {
         match self {
             ProbeReading::Value { .. } => None,
             ProbeReading::OffTheGrid => Some("Off the grid"),
+            ProbeReading::OffTheMesh => Some("Off the mesh"),
             ProbeReading::PointAtASurface => Some("Point at a surface"),
         }
     }
@@ -67,11 +256,8 @@ impl ProbeReading {
 }
 
 /// A value as the probe shows it: `1.50 mM`, or `no value`.
-pub fn value_text(value: Option<f32>, units: &str) -> String {
-    value.map_or_else(
-        || "no value".to_owned(),
-        |v| format_quantity(f64::from(v), units, 3),
-    )
+pub fn value_text(value: Option<f64>, units: &str) -> String {
+    value.map_or_else(|| "no value".to_owned(), |v| format_quantity(v, units, 3))
 }
 
 /// The voxel of `grid`'s level `level` holding `p`, none beyond the grid's box (its faces are
@@ -92,19 +278,41 @@ pub fn voxel_at(grid: &VolumeGrid, level: u32, p: [f64; 3]) -> Option<[u32; 3]> 
     })
 }
 
-/// The voxel, time and level of a read, and the point's bits where a source reads the point
-/// itself ([`BrickSource::resampled`]: its values are at points, not voxels).
-type Key = ([u32; 3], u32, u8, Option<[u64; 3]>);
+/// A read's key: of a grid the voxel, time and level, and the point's bits where a source reads
+/// the point itself ([`BrickSource::resampled`]: its values are at points, not voxels); of a
+/// mesh the time and the point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key {
+    Voxel([u32; 3], u32, u8, Option<[u64; 3]>),
+    Point(u32, [u64; 3]),
+}
+
+impl Key {
+    fn time(self) -> u32 {
+        match self {
+            Key::Voxel(_, t, _, _) | Key::Point(t, _) => t,
+        }
+    }
+}
+
+/// What a read found: per variable its value, whether the point is on the mesh (always of a
+/// grid), the perfusion there.
+#[derive(Clone, Debug, Default)]
+struct Found {
+    values: Vec<Option<f64>>,
+    on_mesh: bool,
+    flow: Option<FlowAt>,
+}
 
 /// The probe of a window.
 #[derive(Default)]
 pub struct Probe {
-    reads: Reads<(Key, Vec<Option<f32>>)>,
+    reads: Reads<(Key, Found)>,
     /// The read wanted last and the one running.
     wanted: Option<Key>,
     running: Option<Key>,
     /// The last values read, and their key.
-    last: Option<(Key, Vec<Option<f32>>)>,
+    last: Option<(Key, Found)>,
 }
 
 impl Probe {
@@ -118,29 +326,45 @@ impl Probe {
         self.wanted.is_some() && self.last.as_ref().map(|l| l.0) != self.wanted
     }
 
-    /// The reading at `hit` (of a panel picking as `aim`) of the variables `sources` at output
-    /// time `time`: none where the panel picks nothing and says nothing.
+    /// The reading at `hit` (of a panel picking as `aim`) of `what` (the variables' bricks, or a
+    /// mesh's: [`Readable`]) at output time `time`: none where the panel picks nothing and says
+    /// nothing.
     pub fn at(
         &mut self,
         hit: Option<Hit>,
         aim: Aim,
-        sources: &[(String, Arc<dyn BrickSource>)],
+        what: impl Into<Readable>,
         time: u32,
     ) -> Option<ProbeReading> {
+        let what = what.into();
         self.collect();
         let Some(hit) = hit else {
             self.wanted = None;
             return match aim {
+                Aim::Plane if what.is_mesh() => Some(ProbeReading::OffTheMesh),
                 Aim::Plane => Some(ProbeReading::OffTheGrid),
                 Aim::Surfaces => Some(ProbeReading::PointAtASurface),
                 Aim::Solid => None,
             };
         };
-        let (_, first) = sources.first()?;
-        let grid = first.grid();
         let position_um = hit.position.to_array().map(f64::from);
+        match &what {
+            Readable::Bricks { vars, flow } => self.at_bricks(vars, flow, position_um, time),
+            Readable::Mesh(mesh) => self.at_mesh(mesh, position_um, time),
+        }
+    }
+
+    fn at_bricks(
+        &mut self,
+        vars: &[(String, Arc<dyn BrickSource>)],
+        flow: &BrickFlow,
+        position_um: [f64; 3],
+        time: u32,
+    ) -> Option<ProbeReading> {
+        let (_, first) = vars.first()?;
+        let grid = first.grid();
         // the finest level written at this time (a store may hold level 0 at some times only)
-        let level = sources
+        let level = vars
             .iter()
             .map(|(_, s)| s.finest_level(time))
             .max()
@@ -149,39 +373,108 @@ impl Probe {
             self.wanted = None;
             return Some(ProbeReading::OffTheGrid);
         };
-        let point = sources
+        let point = vars
             .iter()
             .any(|(_, s)| s.resampled())
             .then(|| position_um.map(f64::to_bits));
-        let key = (voxel, time, level, point);
-        self.wanted = Some(key);
-        if self.running.is_none() && self.last.as_ref().map(|l| l.0) != Some(key) {
-            self.running = Some(key);
-            let sources: Vec<Arc<dyn BrickSource>> =
-                sources.iter().map(|(_, s)| s.clone()).collect();
+        let key = Key::Voxel(voxel, time, level, point);
+        if self.start(key) {
+            let sources: Vec<Arc<dyn BrickSource>> = vars.iter().map(|(_, s)| s.clone()).collect();
+            let flow = flow.clone();
             self.reads.spawn(async move {
                 let mut values = Vec::with_capacity(sources.len());
                 for source in &sources {
                     let read = source.sample_at(time, level, voxel, position_um).await;
-                    values.push(read.ok().flatten());
+                    values.push(read.ok().flatten().map(f64::from));
                 }
-                (key, values)
+                let flow = read_brick_flow(&flow, time, position_um).await;
+                (
+                    key,
+                    Found {
+                        values,
+                        on_mesh: true,
+                        flow,
+                    },
+                )
             });
         }
-        // the last values while they are of the time shown
-        let values: Vec<Option<f32>> = match &self.last {
-            Some(((_, t, _, _), values)) if *t == time => values.clone(),
-            _ => vec![None; sources.len()],
-        };
-        Some(ProbeReading::Value {
-            per_panel: sources
-                .iter()
-                .zip(values)
-                .map(|((name, _), v)| (name.clone(), v))
+        Some(self.reading(
+            vars.iter().map(|(n, _)| n.clone()).collect(),
+            Some(level),
+            position_um,
+        ))
+    }
+
+    fn at_mesh(
+        &mut self,
+        mesh: &MeshPoints,
+        position_um: [f64; 3],
+        time: u32,
+    ) -> Option<ProbeReading> {
+        if mesh.vars.is_empty() && mesh.flow.is_none() {
+            self.wanted = None;
+            return None;
+        }
+        let key = Key::Point(time, position_um.map(f64::to_bits));
+        if self.start(key) {
+            let mesh = mesh.clone();
+            self.reads.spawn(async move {
+                let found = read_mesh(&mesh, time, position_um).await;
+                (key, found)
+            });
+        }
+        // off the mesh, as the last read of this time found (until the next arrives)
+        if let Some((k, found)) = &self.last
+            && k.time() == time
+            && !found.on_mesh
+        {
+            return Some(ProbeReading::OffTheMesh);
+        }
+        Some(self.reading(
+            mesh.vars.iter().map(|v| v.name.clone()).collect(),
+            None,
+            position_um,
+        ))
+    }
+
+    /// Want the read of `key`: whether to start it (none running, not read last).
+    fn start(&mut self, key: Key) -> bool {
+        self.wanted = Some(key);
+        if self.running.is_none() && self.last.as_ref().map(|l| l.0) != Some(key) {
+            self.running = Some(key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The reading of the variables `names` with the last values while they are of the time
+    /// wanted.
+    fn reading(
+        &self,
+        names: Vec<String>,
+        level: Option<u8>,
+        position_um: [f64; 3],
+    ) -> ProbeReading {
+        let time = self.wanted.map(Key::time);
+        let found = self
+            .last
+            .as_ref()
+            .filter(|(k, _)| Some(k.time()) == time)
+            .map(|(_, f)| f);
+        ProbeReading::Value {
+            per_panel: names
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let v = found.and_then(|f| f.values.get(i).copied().flatten());
+                    (name, v)
+                })
                 .collect(),
             level,
             position_um,
-        })
+            flow: found.and_then(|f| f.flow.clone()),
+        }
     }
 
     /// The pointer is off the panels: nothing is wanted, and the read running ends unseen.
@@ -192,16 +485,102 @@ impl Probe {
 
     /// Take the reads that ended.
     fn collect(&mut self) {
-        for (key, values) in self.reads.take() {
+        for (key, found) in self.reads.take() {
             if self.running == Some(key) {
                 self.running = None;
             }
-            self.last = Some((key, values));
+            self.last = Some((key, found));
         }
     }
 
     /// Whether reads are running (the window draws again when they end).
     pub fn busy(&self) -> bool {
         self.running.is_some()
+    }
+}
+
+/// The time index of `source` at time `time`: a steady image has one.
+fn time_of(source: &dyn BrickSource, time: u32) -> u32 {
+    time.min(source.times().saturating_sub(1))
+}
+
+/// The value of `source` at point `p` at time `time`, at the finest level written then.
+async fn read_brick_at(source: &dyn BrickSource, time: u32, p: [f64; 3]) -> Option<f64> {
+    let time = time_of(source, time);
+    let level = source.finest_level(time);
+    let voxel = voxel_at(&source.grid(), u32::from(level), p)?;
+    let read = source.sample_at(time, level, voxel, p).await;
+    read.ok().flatten().map(f64::from)
+}
+
+/// The perfusion of a voxel store at `p` at time `time` (none: the store has none).
+async fn read_brick_flow(flow: &BrickFlow, time: u32, p: [f64; 3]) -> Option<FlowAt> {
+    if flow.pressure.is_none() && flow.velocity.is_none() {
+        return None;
+    }
+    let pressure = match &flow.pressure {
+        Some(s) => read_brick_at(s.as_ref(), time, p).await,
+        None => None,
+    };
+    let mut velocity = None;
+    if let Some(components) = &flow.velocity {
+        let mut v = [0.0; 3];
+        let mut all = true;
+        for (slot, source) in v.iter_mut().zip(components) {
+            match read_brick_at(source.as_ref(), time, p).await {
+                Some(c) => *slot = c,
+                None => all = false,
+            }
+        }
+        velocity = all.then_some(v);
+    }
+    Some(FlowAt {
+        pressure,
+        pressure_units: flow
+            .pressure
+            .as_ref()
+            .map(|s| s.units())
+            .unwrap_or_default(),
+        velocity,
+        velocity_units: flow
+            .velocity
+            .as_ref()
+            .map(|c| c[0].units())
+            .unwrap_or_default(),
+    })
+}
+
+/// What `mesh` holds at `p` at time `time`: its variables' values, and the perfusion where the
+/// store has one; a read that failed reads as no value.
+async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
+    let mut keys: Vec<String> = mesh.vars.iter().map(|v| v.key.clone()).collect();
+    if mesh.flow.is_some() {
+        keys.push(PRESSURE_KEY.to_owned());
+    }
+    let want = PointsWant {
+        vars: keys,
+        time,
+        points: vec![p],
+        velocity: mesh.flow.is_some(),
+        slack: PICK_SLACK,
+    };
+    let Ok(read) = mesh.reader.read_points(&want).await else {
+        return Found {
+            values: vec![None; mesh.vars.len()],
+            on_mesh: true,
+            flow: None,
+        };
+    };
+    let mut values: Vec<Option<f64>> = read.values.iter().map(|v| v[0]).collect();
+    let flow = mesh.flow.as_ref().map(|units| FlowAt {
+        pressure: values.pop().flatten(),
+        pressure_units: units.clone(),
+        velocity: read.velocity.first().copied().flatten(),
+        velocity_units: "um/s".to_owned(),
+    });
+    Found {
+        values,
+        on_mesh: read.on_mesh[0],
+        flow,
     }
 }

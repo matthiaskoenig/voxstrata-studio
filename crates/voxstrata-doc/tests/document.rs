@@ -48,7 +48,7 @@ fn document() -> Document {
     });
     s.slice.axis = Axis::X;
     s.slice.position_um = [Some(-20.5), None, None];
-    s.pins = vec![[30120.5, 20200.0, 10.0], [30400.0, 20300.2, 0.0]];
+    s.pins = vec![vec![30120.5, 20200.0, 10.0], vec![30400.0, 20300.2, 0.0]];
     s.clip = false;
     s.side = Side::High;
     s.vessel_opacity = 0.5;
@@ -168,9 +168,11 @@ fn more_than_eight_pins_are_dropped_with_a_note() {
     assert_eq!(d.shared.pins.len(), 8);
     assert_eq!(d.shared.pins[7], [7.0, 1.0, 2.0]);
     assert_eq!(notes, ["At most 8 points: 1 dropped."]);
+    // points of 2 and 3 coordinates are kept: the window drops those of the other dimension
+    // than its store's
     let (d, notes) = notes_of("pins=1,2;3,4,5");
-    assert_eq!(d.shared.pins, vec![[3.0, 4.0, 5.0]]);
-    assert_eq!(notes, ["A 2D point dropped, the result is 3D: 1,2."]);
+    assert_eq!(d.shared.pins, vec![vec![1.0, 2.0], vec![3.0, 4.0, 5.0]]);
+    assert!(notes.is_empty(), "{notes:?}");
 }
 
 #[test]

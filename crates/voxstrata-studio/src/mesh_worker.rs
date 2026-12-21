@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use voxstrata_data::mesh::{FemMesh, MeshSource, MeshSummary, MeshVar};
 use voxstrata_data::{BoxFuture, DataError};
-use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant};
+use voxstrata_doc::present::{MeshKept, MeshMade, MeshWant, PointsRead, PointsWant};
 use voxstrata_io::result4::Result4Store;
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::Gpu;
@@ -77,16 +77,9 @@ pub enum ToMesh {
         /// The brick.
         key: BrickKey,
     },
-    /// Read the value the store holds at a point of a variable
-    /// ([`voxstrata_doc::present::sample_point`]).
-    Sample {
-        /// The variable's key.
-        var: String,
-        /// The time index.
-        time: u32,
-        /// The point, um.
-        point: [f64; 3],
-    },
+    /// Read what the store holds at points ([`voxstrata_doc::present::read_points`]): the
+    /// probe's point, the pinned points' courses.
+    Points(PointsWant),
 }
 
 impl ToMesh {
@@ -317,8 +310,8 @@ pub enum FromMesh {
     /// A brick of a volume resampled, with its guide made in the worker, or why it could not
     /// be.
     Brick(Result<Brick, String>),
-    /// The value of a voxel of a volume (none where it has none), or why it could not be read.
-    Sample(Result<Option<f64>, String>),
+    /// What the store holds at points, or why it could not be read.
+    Points(Result<PointsRead, String>),
 }
 
 impl FromMesh {
@@ -330,7 +323,7 @@ impl FromMesh {
             FromMesh::Refreshed(_) => "a refresh",
             FromMesh::Done => "done",
             FromMesh::Brick(_) => "a brick",
-            FromMesh::Sample(_) => "a value",
+            FromMesh::Points(_) => "values at points",
         }
     }
 }
@@ -452,23 +445,13 @@ impl RemoteMesh {
         ask_brick(self.ask, var, grid, key).await
     }
 
-    /// The value the store holds at point `point` (um) of the variable of key `var` at time
-    /// index `time`, read in the worker.
-    pub async fn sample(
-        &self,
-        var: &str,
-        time: u32,
-        point: [f64; 3],
-    ) -> Result<Option<f64>, String> {
-        let ask = ToMesh::Sample {
-            var: var.to_owned(),
-            time,
-            point,
-        };
+    /// What the store holds at the points of `want`, read in the worker.
+    pub async fn read_points(&self, want: &PointsWant) -> Result<PointsRead, String> {
+        let ask = ToMesh::Points(want.clone());
         match decode::<FromMesh>(&(self.ask)(encode(&ask)).await?)? {
-            FromMesh::Sample(read) => read,
+            FromMesh::Points(read) => read,
             other => Err(format!(
-                "the mesh worker answered {} to a value",
+                "the mesh worker answered {} to values at points",
                 other.what()
             )),
         }
@@ -726,9 +709,7 @@ impl MeshServer {
             ),
             ToMesh::Brick { var, grid, key } => FromMesh::Brick(self.brick(&var, &grid, key).await),
             // read on the CPU: no device to lose
-            ToMesh::Sample { var, time, point } => {
-                FromMesh::Sample(self.volumes.sample(&var, time, point).await)
-            }
+            ToMesh::Points(want) => FromMesh::Points(self.volumes.read_points(&want).await),
             ToMesh::LoseDevice => {
                 if let Some(gpu) = &self.kernels.lock().expect("the kernels").gpu {
                     gpu.device.destroy();

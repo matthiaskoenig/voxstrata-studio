@@ -1,16 +1,48 @@
 //! The window's probe, pinned points and time courses: picks under the pointer and at clicks,
-//! the readout of the probe, the points' markers in every panel, and the courses' pane.
+//! the readout of the probe (and with the pointer away, the perfusion at the point highlighted
+//! in the legend), the points' markers in every panel (hollow off the slice, faded in the part
+//! a clip cuts away), the points of a link, and the courses' pane.
 
 use egui::{Pos2, Rect, Response, RichText, Stroke, Ui};
 use glam::Vec3;
-use voxstrata_data::volume::BrickSource;
-use voxstrata_render::{Camera, Hit, LayerId};
-use voxstrata_ui::widgets::icon_button;
+use voxstrata_data::mesh::MeshVarKind;
+use voxstrata_doc::present::PointsWant;
+use voxstrata_render::{Camera, Clip, Hit, LayerId};
+use voxstrata_ui::widgets::{ToastKind, icon_button};
 use voxstrata_ui::{icons, text, theme_in, weight};
 
 use super::Studio;
-use crate::pins::{self, MARKER_RADIUS, PinRefused, Pins};
-use crate::probe::{Aim, ProbeReading, value_text};
+use crate::pins::{self, MARKER_RADIUS, MAX_PINS, PinRefused, Pins};
+use crate::probe::{
+    Aim, BrickFlow, FlowAt, MeshPoints, MeshProbeVar, ProbeReading, Readable, value_text,
+};
+
+/// The vessel under the pointer: its tree's letter and its radius (um).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct VesselAt {
+    pub(super) tree: String,
+    pub(super) radius: f64,
+}
+
+/// The points of a link being located on the mesh: each with what the link wrote.
+type LinkPoints = Vec<(String, [f64; 3])>;
+
+/// The opacity of the marker of a point in the part a clip cuts away.
+const FADED: f32 = 0.35;
+
+/// A marker drawn on a panel: its point's number, where, and whether it is hollow (off the
+/// slice shown) or faded (in the part a clip cuts away).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    /// The point's number.
+    pub number: u8,
+    /// Where it is drawn.
+    pub at: Pos2,
+    /// Off the slice shown.
+    pub hollow: bool,
+    /// In the part a clip cuts away.
+    pub faded: bool,
+}
 
 /// A pick of a panel on its way: the panel, what it picks and the pick.
 pub(super) struct PendingPick {
@@ -46,6 +78,20 @@ pub(super) struct Points {
     click_pick: Option<PendingPick>,
     /// The point hovered or focused in the legend.
     pub(super) highlighted: Option<u8>,
+    /// The point the probe reads the perfusion of while the pointer is away (the one
+    /// highlighted in the legend).
+    pub(super) at_pin: Option<u8>,
+    /// The vessel under the pointer, where the panel probed draws the trees (none there: no
+    /// vessel rows).
+    pub(super) vessel: Option<Option<VesselAt>>,
+    /// What the probe and the courses read, as of this frame ([`Studio::readable`]).
+    readable: Option<Readable>,
+    /// The layers of the trees' tubes in the scene: a pick on one is of a vessel.
+    pub(super) tube_layers: Vec<LayerId>,
+    /// Whether the panel probed draws the trees.
+    vessels_probed: bool,
+    /// The points of a link being located on the mesh.
+    link: crate::reads::Reads<(LinkPoints, Result<Vec<bool>, String>)>,
     /// Whether the courses' failure was told.
     failure_told: bool,
 }
@@ -66,7 +112,8 @@ impl Points {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.hover.is_some()
+        self.link.in_flight() > 0
+            || self.hover.is_some()
             || self.click.is_some()
             || self.click_pick.is_some()
             || self.probe.busy()
@@ -90,40 +137,209 @@ pub(super) fn project(camera: &Camera, rect: Rect, p: [f64; 3]) -> Option<Pos2> 
 }
 
 impl Studio {
-    /// The variables the panels show and their sources, each once.
-    pub(super) fn probe_sources(&self) -> Vec<(String, std::sync::Arc<dyn BrickSource>)> {
-        let mut out: Vec<(String, std::sync::Arc<dyn BrickSource>)> = Vec::new();
+    /// The variables the panels show, each once.
+    fn shown_variables(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
         for panel in &self.doc.panels {
-            if out.iter().any(|(n, _)| *n == panel.variable) {
-                continue;
-            }
-            if let Some(source) = self.presenter.source(&panel.variable) {
-                out.push((panel.variable.clone(), source.clone()));
+            if !out.contains(&panel.variable) {
+                out.push(panel.variable.clone());
             }
         }
         out
     }
 
+    /// What the probe and the courses read: the variables the panels show, each once, and the
+    /// store's perfusion. Of a mesh, read where the mesh is held (nothing in a page whose mesh
+    /// worker did not start).
+    pub(super) fn readable(&self) -> Readable {
+        let names = self.shown_variables();
+        if let Some(source) = self.dataset.mesh() {
+            let Some(reader) = crate::mesh::resampler(&self.dataset, self.mesh_jobs.as_ref())
+            else {
+                return Readable::Bricks {
+                    vars: Vec::new(),
+                    flow: BrickFlow::default(),
+                };
+            };
+            let vars = names
+                .iter()
+                .filter_map(|name| {
+                    let v = self.presenter.mesh_var(name)?;
+                    Some(MeshProbeVar {
+                        name: name.clone(),
+                        key: v.key(),
+                        units: v.units.clone(),
+                    })
+                })
+                .collect();
+            let flow = source
+                .variables()
+                .into_iter()
+                .find(|v| v.kind == MeshVarKind::Pressure)
+                .map(|v| v.units);
+            return Readable::Mesh(MeshPoints {
+                source,
+                vars,
+                reader,
+                flow,
+            });
+        }
+        let vars = names
+            .iter()
+            .filter_map(|n| Some((n.clone(), self.presenter.source(n)?.clone())))
+            .collect();
+        let images = self.presenter.flow_images();
+        let flow = BrickFlow {
+            pressure: images.pressure.clone(),
+            velocity: images
+                .velocity
+                .as_ref()
+                .map(|v| v.source.components().map(|c| c.clone())),
+        };
+        Readable::Bricks { vars, flow }
+    }
+
+    /// The vessel of `hit`, where it is a pick of a tube of the trees.
+    fn vessel_of(&self, hit: Option<&Hit>) -> Option<VesselAt> {
+        let hit = hit.filter(|h| self.points.tube_layers.contains(&h.layer))?;
+        let vessels = self.dataset.store.as_ref()?.vessels()?;
+        let piece = hit.item as usize;
+        Some(VesselAt {
+            tree: vessels
+                .trees
+                .get(usize::from(*vessels.tree.get(piece)?))?
+                .clone(),
+            radius: f64::from(*vessels.radius.get(piece)?),
+        })
+    }
+
+    /// Pin the points of a link (`?pins=`, each of 2 or 3 coordinates) after those pinned. A
+    /// point of the other dimension than the store's, one off the mesh (off the grid), and one
+    /// beyond the eighth are not pinned, each said.
+    pub(super) fn pin_link_points(&mut self, points: &[Vec<f64>]) {
+        let dim = if self.store_3d() { 3 } else { 2 };
+        let z = self.store_bounds().0.z;
+        let mut kept: LinkPoints = Vec::new();
+        for p in points {
+            let named = p
+                .iter()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if p.len() != dim {
+                self.tell_link_point(
+                    &named,
+                    &format!("it has {} coordinates, and the store is {dim}D", p.len()),
+                );
+                continue;
+            }
+            let at = [p[0], p[1], if dim == 3 { p[2] } else { f64::from(z) }];
+            kept.push((named, at));
+        }
+        match self.readable() {
+            Readable::Mesh(mesh) => {
+                let want = PointsWant {
+                    points: kept.iter().map(|(_, at)| *at).collect(),
+                    ..PointsWant::default()
+                };
+                self.points.link.spawn(async move {
+                    let read = mesh.reader.read_points(&want).await;
+                    (kept, read.map(|r| r.on_mesh))
+                });
+            }
+            Readable::Bricks { .. } => {
+                let on = vec![true; kept.len()];
+                self.pin_located(kept, &on);
+            }
+        }
+    }
+
+    /// Pin the points of a link `points` located, each `on` the mesh or not.
+    fn pin_located(&mut self, points: LinkPoints, on: &[bool]) {
+        for ((named, at), &on) in points.into_iter().zip(on) {
+            let result = if on {
+                self.points.pins.add(at).map(|_| ())
+            } else {
+                Err(PinRefused::OffTheMesh)
+            };
+            let why = match result {
+                Ok(()) => continue,
+                Err(PinRefused::Ninth) => format!("at most {MAX_PINS} points are pinned"),
+                Err(PinRefused::OffTheMesh) => "it is off the mesh".to_owned(),
+                Err(_) => "it is off the grid".to_owned(),
+            };
+            self.tell_link_point(&named, &why);
+        }
+    }
+
+    /// Say that the point `named` of a link was not pinned, and `why`.
+    fn tell_link_point(&mut self, named: &str, why: &str) {
+        self.toasts.add(
+            &self.ctx,
+            ToastKind::Warning,
+            format!("The link's point {named} was not pinned: {why}."),
+            6.0,
+        );
+    }
+
     /// Take the picks and reads that arrived; start the click's pick once no double click
     /// followed; read the courses on.
     pub(super) fn update_points(&mut self, ctx: &egui::Context) {
-        let sources = self.probe_sources();
+        let readable = self.readable();
+        self.points.readable = Some(readable.clone());
         let time = self.time as u32;
-        let points = &mut self.points;
-        if let Some(pending) = &mut points.hover
+        for (located, on) in self.points.link.take() {
+            match on {
+                Ok(on) => self.pin_located(located, &on),
+                Err(e) => {
+                    for (named, _) in located {
+                        self.tell_link_point(&named, &format!("it could not be located ({e})"));
+                    }
+                }
+            }
+        }
+        if let Some(pending) = &mut self.points.hover
             && let Some(hit) = pending.pick.try_get()
         {
-            points.probe_hit = Some((pending.panel, pending.aim, hit));
-            points.hover = None;
+            let (panel, aim) = (pending.panel, pending.aim);
+            self.points.hover = None;
+            self.points.vessel = self
+                .points
+                .vessels_probed
+                .then(|| self.vessel_of(hit.as_ref()));
+            self.points.probe_hit = Some((panel, aim, hit));
         }
+        let points = &mut self.points;
+        // with the pointer away, the perfusion at the point highlighted in the legend
+        let at_pin = match points.probe_hit {
+            None if readable.has_flow() => points
+                .highlighted
+                .and_then(|n| points.pins.iter().find(|p| p.number == n))
+                .copied(),
+            _ => None,
+        };
+        points.at_pin = at_pin.map(|p| p.number);
         // the probe's reading, again each frame: a value that arrived, a new time
-        points.reading = match points.probe_hit {
-            Some((panel, aim, hit)) => points
+        points.reading = match (points.probe_hit, at_pin) {
+            (Some((panel, aim, hit)), _) => points
                 .probe
-                .at(hit, aim, &sources, time)
+                .at(hit, aim, &readable, time)
                 .map(|r| (panel, r)),
-            None => {
+            (None, Some(pin)) => {
+                let hit = Hit {
+                    layer: 0,
+                    position: Vec3::from(pin.at.map(|c| c as f32)),
+                    item: 0,
+                };
+                points.vessel = None;
+                points
+                    .probe
+                    .at(Some(hit), Aim::Solid, &readable, time)
+                    .map(|r| (0, r))
+            }
+            (None, None) => {
                 points.probe.leave();
+                points.vessel = None;
                 None
             }
         };
@@ -155,6 +371,7 @@ impl Studio {
                     .add(hit.position.to_array().map(f64::from))
                     .map(|_| ()),
                 None if aim == Aim::Surfaces => Err(PinRefused::NoSurface),
+                None if readable.is_mesh() => Err(PinRefused::OffTheMesh),
                 None => Err(PinRefused::OffTheGrid),
             };
             if let Err(why) = result {
@@ -167,7 +384,7 @@ impl Studio {
             }
         }
         let points = &mut self.points;
-        points.lanes = points.courses.poll(&points.pins, &sources, time);
+        points.lanes = points.courses.poll(&points.pins, &readable, time);
         match points.courses.failure() {
             Some(why) if !points.failure_told => {
                 points.failure_told = true;
@@ -192,7 +409,7 @@ impl Studio {
         aim: Aim,
         among: Option<Vec<LayerId>>,
         redrawn: bool,
-        markers: &[(u8, Pos2)],
+        markers: &[Marker],
     ) {
         let rect = response.rect;
         let pixel = |pos: Pos2| {
@@ -208,6 +425,8 @@ impl Studio {
                 let moved = points.last_hover != Some((index, px));
                 if (moved || redrawn) && points.hover.is_none() {
                     points.last_hover = Some((index, px));
+                    // a 3D panel drawing the trees probes their vessels too
+                    points.vessels_probed = aim != Aim::Plane && self.presenter.vessels().is_some();
                     let pick = self.stage.pick(id, px, among.as_deref());
                     self.points.hover = Some(PendingPick {
                         panel: index,
@@ -234,11 +453,11 @@ impl Studio {
             && let Some(pos) = response.interact_pointer_pos()
         {
             // a click on a marker removes its point
-            if let Some(&(number, _)) = markers
+            if let Some(marker) = markers
                 .iter()
-                .find(|(_, at)| at.distance(pos) <= MARKER_RADIUS + 1.0)
+                .find(|m| m.at.distance(pos) <= MARKER_RADIUS + 1.0)
             {
-                points.pins.remove(number);
+                points.pins.remove(marker.number);
                 points.click = None;
                 return;
             }
@@ -255,8 +474,8 @@ impl Studio {
     }
 
     /// The points' markers on panel `index` (its picture `rect` of a view of `camera`): hollow
-    /// where off the slice `plane` (axis, position) shows; the probed point where another panel
-    /// probes. Their numbers and places.
+    /// where off the slice `plane` (axis, position) shows, faded where in the part the panel's
+    /// `clip` cuts away; the probed point where another panel probes. The markers drawn.
     pub(super) fn draw_markers(
         &self,
         ui: &Ui,
@@ -264,7 +483,8 @@ impl Studio {
         rect: Rect,
         camera: &Camera,
         plane: Option<(usize, f64)>,
-    ) -> Vec<(u8, Pos2)> {
+        clip: Option<Clip>,
+    ) -> Vec<Marker> {
         let t = theme_in(ui);
         let dark = t.is_dark();
         let painter = ui.painter_at(rect);
@@ -279,15 +499,30 @@ impl Studio {
             }
             let hollow =
                 plane.is_some_and(|(axis, position)| (pin.at[axis] - position).abs() > half);
+            let faded = clip.is_some_and(|c| !c.keeps(Vec3::from(pin.at.map(|x| x as f32))));
             let colour = Pins::colour(pin.number, dark);
+            // a point the clip cuts away shows through what is drawn, faded
+            let painter = if faded {
+                let mut p = painter.clone();
+                p.multiply_opacity(FADED);
+                p
+            } else {
+                painter.clone()
+            };
             if self.points.highlighted == Some(pin.number) {
                 painter.circle_stroke(at, MARKER_RADIUS + 3.0, Stroke::new(2.0, t.palette.text));
             }
             pins::marker(&painter, at, pin.number, colour, hollow);
-            out.push((pin.number, at));
+            out.push(Marker {
+                number: pin.number,
+                at,
+                hollow,
+                faded,
+            });
         }
         if let Some((panel, ProbeReading::Value { position_um, .. })) = &self.points.reading
             && *panel != index
+            && self.points.at_pin.is_none()
             && let Some(at) = project(camera, rect, *position_um)
         {
             painter.circle_stroke(at, 5.0, Stroke::new(1.5, t.palette.text));
@@ -308,7 +543,10 @@ impl Studio {
             .is_some_and(|(panel, _)| *panel == index)
     }
 
-    /// The probe's readout over panel `index`, where it probes.
+    /// The probe's readout over panel `index`, where it probes: a row per variable, where the
+    /// point is (and the level read, or that the panel draws a mesh resampled); below them the
+    /// perfusion there (with the pointer away, at the point highlighted in the legend, said so)
+    /// and in a 3D panel drawing the trees the vessel under the pointer.
     pub(super) fn probe_readout(&self, ui: &mut Ui, index: usize) {
         let Some((panel, reading)) = &self.points.reading else {
             return;
@@ -317,43 +555,72 @@ impl Studio {
             return;
         }
         let t = theme_in(ui);
+        let at_pin = self.points.at_pin;
         match reading {
             ProbeReading::Value {
                 per_panel,
                 level,
                 position_um,
+                flow,
             } => {
-                let resampled = self.presenter.draws_resampled(&self.doc, index);
                 let loading = self.points.probe.loading();
-                for (name, value) in per_panel {
-                    let units = self
-                        .presenter
-                        .source(name)
-                        .map(|s| s.units())
-                        .unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(name).weak());
-                        let shown = if loading && value.is_none() {
-                            "\u{2026}".to_owned()
-                        } else {
-                            value_text(*value, &units)
-                        };
-                        ui.label(RichText::new(shown).monospace().strong());
-                    });
+                let shown = |value: Option<f64>, units: &str| {
+                    if loading && value.is_none() {
+                        "\u{2026}".to_owned()
+                    } else {
+                        value_text(value, units)
+                    }
+                };
+                let readable = self.points.readable.as_ref();
+                if at_pin.is_none() {
+                    for (name, value) in per_panel {
+                        let units = readable.map(|r| r.units(name)).unwrap_or_default();
+                        row(ui, name, &shown(*value, &units));
+                    }
+                    let resampled = self.presenter.draws_resampled(&self.doc, index);
+                    let [x, y, z] = position_um.map(|c| voxstrata_doc::format::format_number(c, 3));
+                    let what = match level {
+                        Some(level) => {
+                            format!(" \u{00b7} {}", ProbeReading::level_text(*level, resampled))
+                        }
+                        None if resampled => " \u{00b7} resampled".to_owned(),
+                        None => String::new(),
+                    };
+                    ui.label(
+                        RichText::new(format!("{x}, {y}, {z} \u{00b5}m{what}"))
+                            .size(t.text.small)
+                            .weak(),
+                    );
                 }
-                let [x, y, z] = position_um.map(|c| voxstrata_doc::format::format_number(c, 3));
-                ui.label(
-                    RichText::new(format!(
-                        "{x}, {y}, {z} \u{00b5}m \u{00b7} {}",
-                        ProbeReading::level_text(*level, resampled)
-                    ))
-                    .size(t.text.small)
-                    .weak(),
-                );
+                if let Some(flow) = flow
+                    .clone()
+                    .or_else(|| readable.is_some_and(Readable::has_flow).then(empty_flow))
+                {
+                    flow_rows(ui, &flow, at_pin, &shown);
+                }
             }
             other => {
                 if let Some(said) = other.text() {
                     ui.label(RichText::new(said).weak());
+                }
+            }
+        }
+        if let Some(vessel) = &self.points.vessel
+            && at_pin.is_none()
+        {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Vessel").size(t.text.small).strong());
+            match vessel {
+                Some(v) => {
+                    row(ui, "tree", &v.tree);
+                    row(
+                        ui,
+                        "radius",
+                        &voxstrata_doc::format::format_quantity(v.radius, "um", 3),
+                    );
+                }
+                None => {
+                    ui.label(RichText::new("No vessel here").weak());
                 }
             }
         }
@@ -461,7 +728,7 @@ impl Studio {
                                 for (k, v) in line.values.iter().enumerate() {
                                     match (v, lane.times.get(k)) {
                                         (Some(v), Some(&t)) => {
-                                            run.push([t / unit.seconds, f64::from(*v)]);
+                                            run.push([t / unit.seconds, *v]);
                                         }
                                         _ => runs.push(std::mem::take(&mut run)),
                                     }
@@ -497,6 +764,48 @@ impl Studio {
             });
         });
     }
+}
+
+/// A row of the readout: the name, weak, and the value.
+fn row(ui: &mut Ui, name: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(name).weak());
+        ui.label(RichText::new(value).monospace().strong());
+    });
+}
+
+/// The perfusion before its values arrived.
+fn empty_flow() -> FlowAt {
+    FlowAt {
+        pressure: None,
+        pressure_units: String::new(),
+        velocity: None,
+        velocity_units: String::new(),
+    }
+}
+
+/// The perfusion's rows: its heading (`at point n` with the pointer away), the pressure and the
+/// speed.
+fn flow_rows(
+    ui: &mut Ui,
+    flow: &FlowAt,
+    at_pin: Option<u8>,
+    shown: &dyn Fn(Option<f64>, &str) -> String,
+) {
+    let t = theme_in(ui);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Perfusion").size(t.text.small).strong());
+        if let Some(n) = at_pin {
+            ui.label(
+                RichText::new(format!("at point {n}"))
+                    .size(t.text.small)
+                    .weak(),
+            );
+        }
+    });
+    row(ui, "pressure", &shown(flow.pressure, &flow.pressure_units));
+    row(ui, "speed", &shown(flow.speed(), &flow.velocity_units));
 }
 
 /// A label of a plot's axis: 3 significant digits without trailing zeros (0, 0.5, 1.25e−3).

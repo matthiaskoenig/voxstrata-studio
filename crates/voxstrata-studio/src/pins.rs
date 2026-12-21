@@ -161,7 +161,7 @@ pub fn marker(painter: &Painter, centre: Pos2, number: u8, colour: Color32, holl
 
 /// The legend of the points: each with its number and where it is, and a button which removes
 /// it (focused by Tab; Delete or Enter removes the point and the focus goes to the next); the
-/// point hovered or focused, if any.
+/// point whose entry is hovered or whose button is focused, if any.
 pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
     let t = theme_in(ui);
     let dark = t.is_dark();
@@ -171,9 +171,9 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
     let mut highlighted = None;
     let entries: Vec<Pin> = pins.iter().copied().collect();
     for (i, pin) in entries.iter().enumerate() {
-        let response = ui
+        let (response, row_hovered) = ui
             .push_id(("pin", pin.number), |ui| {
-                ui.horizontal(|ui| {
+                let row = ui.horizontal(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                     marker(
@@ -203,8 +203,9 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, &label)
                     });
                     button
-                })
-                .inner
+                });
+                let hovered = row.response.contains_pointer();
+                (row.inner, hovered)
             })
             .inner;
         if focus_next == Some(pin.number) {
@@ -215,7 +216,7 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
         if response.clicked() || delete {
             removed = Some((i, pin.number, response.has_focus()));
         }
-        if response.hovered() || response.has_focus() {
+        if row_hovered || response.hovered() || response.has_focus() {
             highlighted = Some(pin.number);
         }
     }

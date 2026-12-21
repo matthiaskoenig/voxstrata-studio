@@ -84,12 +84,14 @@ fn the_probe_reads_the_stored_value_and_its_level() {
             per_panel,
             level,
             position_um,
+            flow,
         } => {
             assert_eq!(
                 per_panel,
-                vec![("glucose".to_owned(), Some(code(1, 3, 5, 2)))]
+                vec![("glucose".to_owned(), Some(f64::from(code(1, 3, 5, 2))))]
             );
-            assert_eq!(level, 0);
+            assert_eq!(level, Some(0));
+            assert_eq!(flow, None, "the store has no perfusion");
             assert_eq!(position_um, at.to_array().map(f64::from));
         }
         other => panic!("{other:?}"),
@@ -130,7 +132,7 @@ fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
         ProbeReading::Value {
             per_panel, level, ..
         } => {
-            assert_eq!(level, 1);
+            assert_eq!(level, Some(1));
             assert_eq!(
                 per_panel,
                 vec![("glucose".to_owned(), Some(2.5 + 450.0 + 25_000.0 + 0.5))]
@@ -142,10 +144,10 @@ fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
         ProbeReading::Value {
             per_panel, level, ..
         } => {
-            assert_eq!(level, 0);
+            assert_eq!(level, Some(0));
             assert_eq!(
                 per_panel,
-                vec![("glucose".to_owned(), Some(code(2, 3, 5, 2)))]
+                vec![("glucose".to_owned(), Some(f64::from(code(2, 3, 5, 2))))]
             );
         }
         other => panic!("{other:?}"),
@@ -371,7 +373,7 @@ fn a_pins_course_loads_progressively_and_names_its_level() {
     let lanes = poll_until(&mut courses, &pins, &sources, shown, |l| loaded(l) == 6);
     assert_eq!(
         lanes[0].lines[0].values,
-        (0..6).map(|t| Some(t as f32)).collect::<Vec<_>>()
+        (0..6).map(|t| Some(f64::from(t))).collect::<Vec<_>>()
     );
     assert_eq!(courses.status(), None);
     assert_eq!(courses.level_text().as_deref(), Some("Values from level 0"));
@@ -475,7 +477,7 @@ fn a_course_over_times_without_level_0_reads_a_level_held_at_every_time() {
     assert_eq!(
         lanes[0].lines[0].values,
         (0..4)
-            .map(|t| Some(2.5 + 450.0 + 25_000.0 + 0.5 * t as f32))
+            .map(|t| Some(2.5 + 450.0 + 25_000.0 + 0.5 * f64::from(t)))
             .collect::<Vec<_>>()
     );
 }

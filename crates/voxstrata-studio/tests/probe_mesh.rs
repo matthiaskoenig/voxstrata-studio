@@ -1,0 +1,422 @@
+//! The probe, the pinned points and their time courses on a mesh: the point located in the cell
+//! holding it, a field's value read by the point's barycentric weights and a cell value's flat,
+//! in float64; "Off the mesh" beside it; a click pins a point whose course reads the mesh; the
+//! points of a link off the mesh or of the other dimension dropped, each said; the perfusion at
+//! the point highlighted while the pointer is away; a point the clip cuts away faded.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::settle;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use voxstrata_data::mesh::MeshSource;
+use voxstrata_io::result4::Result4Store;
+use voxstrata_io::testing::{Result4Builder, Result5Builder};
+use voxstrata_io::zarr3::FsStore;
+use voxstrata_render::Hit;
+use voxstrata_studio::mesh_bricks::{MeshVolume, Resampler};
+use voxstrata_studio::probe::{Aim, MeshPoints, MeshProbeVar, Probe, ProbeReading, Readable};
+use voxstrata_studio::{Dataset, StudioApp};
+
+/// A field of the vertices whose linear interpolation differs from it inside a cell, offset by
+/// a value float32 does not hold.
+fn curved(t: u32, p: [f64; 3]) -> f64 {
+    p[0] * p[1] + 0.1 + f64::from(t)
+}
+
+fn open(path: &Path) -> Arc<Result4Store> {
+    Arc::new(pollster::block_on(Result4Store::open(Arc::new(FsStore::new(path)))).unwrap())
+}
+
+/// The variable of key `key` of `store`, read here as the window reads it natively.
+fn readable(store: &Arc<Result4Store>, key: &str) -> Readable {
+    let source: Arc<dyn MeshSource> = store.clone();
+    let var = source
+        .variables()
+        .into_iter()
+        .find(|v| v.key() == key)
+        .expect("the variable");
+    Readable::Mesh(MeshPoints {
+        source: source.clone(),
+        vars: vec![MeshProbeVar {
+            name: var.name.clone(),
+            key: var.key(),
+            units: var.units.clone(),
+        }],
+        reader: Resampler::Here(MeshVolume::new(source)),
+        flow: None,
+    })
+}
+
+/// The probe's reading of `what` at `p` at time `time` once its value arrived.
+fn probed(probe: &mut Probe, what: &Readable, p: [f64; 3], time: u32) -> ProbeReading {
+    let hit = Some(Hit {
+        layer: 1,
+        position: glam::Vec3::from(p.map(|c| c as f32)),
+        item: 0,
+    });
+    let start = Instant::now();
+    loop {
+        let reading = probe.at(hit, Aim::Solid, what, time);
+        if !probe.loading() {
+            return reading.expect("a reading");
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the probe never read"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The value of the probe's only variable.
+fn value(reading: &ProbeReading) -> Option<f64> {
+    match reading {
+        ProbeReading::Value { per_panel, .. } => per_panel[0].1,
+        other => panic!("a value, not {other:?}"),
+    }
+}
+
+#[test]
+fn the_probe_reads_the_p1_value_by_its_weights() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("squares.zarr");
+    // the triangles of square (0, 0): (0,0) (1,0) (1,1) and (0,0) (1,1) (0,1), of 1 um
+    Result4Builder::squares([4, 3], 1.0, &[0.0, 60.0])
+        .field("curved", curved)
+        .write(&path);
+    let store = open(&path);
+    let what = readable(&store, "fields/curved");
+    let mut probe = Probe::new();
+    for time in [0, 1] {
+        // in the second triangle, by weights 0.375, 0.25 and 0.375 of its corners (a point
+        // the pick's float32 holds)
+        let p = [0.25, 0.625, 0.0];
+        let at = |q: [f64; 3]| curved(time, q);
+        let want =
+            0.375 * at([0.0, 0.0, 0.0]) + 0.25 * at([1.0, 1.0, 0.0]) + 0.375 * at([0.0, 1.0, 0.0]);
+        let read = value(&probed(&mut probe, &what, p, time)).expect("a value");
+        // float64, not the field at the point: the P1 value
+        assert!(
+            (read - want).abs() < 1e-12,
+            "at time {time}: read {read}, by the weights {want}"
+        );
+        assert!(
+            (read - curved(time, p)).abs() > 0.05,
+            "not the field itself"
+        );
+        assert_ne!(read, f64::from(want as f32), "float64, not float32");
+        // in the first triangle, by weights 0.25, 0.5 and 0.25
+        let p = [0.75, 0.25, 0.0];
+        let want =
+            0.25 * at([0.0, 0.0, 0.0]) + 0.5 * at([1.0, 0.0, 0.0]) + 0.25 * at([1.0, 1.0, 0.0]);
+        let read = value(&probed(&mut probe, &what, p, time)).expect("a value");
+        assert!(
+            (read - want).abs() < 1e-12,
+            "at time {time}: read {read}, by the weights {want}"
+        );
+    }
+}
+
+#[test]
+fn a_cell_value_reads_flat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cubes.zarr");
+    // one element per cube of 1 um, each holding cells; the value of element c is c / 3 + 0.1
+    Result4Builder::cubes([4, 2, 2], 1.0, &[0.0])
+        .cell_elements((0..16).collect())
+        .cell_value("ATP", |_, c| c as f64 / 3.0 + 0.1)
+        .write(&path);
+    let store = open(&path);
+    let what = readable(&store, "cells/ATP");
+    let mut probe = Probe::new();
+    // cube (2, 1, 0), element 2 + 4 * 1 = 6: the same value anywhere in it, in float64
+    let want = 6.0 / 3.0 + 0.1;
+    for p in [[2.1, 1.1, 0.1], [2.9, 1.5, 0.8], [2.5, 1.9, 0.3]] {
+        let read = value(&probed(&mut probe, &what, p, 0)).expect("a value");
+        assert_eq!(read, want, "at {p:?}");
+    }
+    // beside the mesh: off it
+    assert_eq!(
+        probed(&mut probe, &what, [9.0, 1.0, 1.0], 0),
+        ProbeReading::OffTheMesh
+    );
+}
+
+/// A window of `size` on the store at `path`, showing `field`.
+fn window(path: &Path, field: &str, size: [f32; 2]) -> Harness<'static, StudioApp> {
+    let path = path.to_owned();
+    let field = field.to_owned();
+    Harness::builder()
+        .with_size(size)
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| {
+            let dataset = Dataset::open(&path, Some(&field)).expect("the store opens");
+            StudioApp::new(cc, dataset).expect("the window")
+        })
+}
+
+/// Step `h` until `done` holds, at most a minute.
+fn until(
+    h: &mut Harness<'static, StudioApp>,
+    what: &str,
+    done: impl Fn(&Harness<'static, StudioApp>) -> bool,
+) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "{what}: {}",
+            h.state().report()
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A 2D store of 8 x 6 squares of 10 um: the field `curved`.
+fn squares(dir: &Path) -> PathBuf {
+    let path = dir.join("squares.zarr");
+    Result4Builder::squares([8, 6], 10.0, &[0.0, 60.0])
+        .field("curved", curved)
+        .write(&path);
+    path
+}
+
+#[test]
+fn the_probe_on_a_mesh_reads_it_and_says_off_the_mesh_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = squares(dir.path());
+    let mut h = window(&path, "curved", [1280.0, 800.0]);
+    settle(&mut h);
+    let rect = h.state().panel_chrome(0).expect("the panel").panel;
+    // on the mesh: the store's value at the point, no level
+    h.hover_at(rect.center());
+    until(&mut h, "the probe reads the mesh", |h| {
+        h.state().report()["probe"]["values"][0][1].is_number()
+    });
+    let probe = h.state().report()["probe"].clone();
+    let at: Vec<f64> = serde_json::from_value(probe["at"].clone()).unwrap();
+    let read = probe["values"][0][1].as_f64().unwrap();
+    let want = curved(0, [at[0], at[1], at[2]]);
+    // the P1 value of a field of products differs from it by at most a quarter of a cell's
+    // area (25 um^2 of a square of 10 um)
+    assert!((read - want).abs() <= 25.0, "read {read}, the field {want}");
+    assert!(probe["level"].is_null(), "{probe}");
+    assert!(h.query_by_label_contains("Off the grid").is_none());
+    // beside the mesh, on the panel: off the mesh, not the grid
+    h.hover_at(rect.left_top() + egui::vec2(4.0, rect.height() * 0.5));
+    until(&mut h, "the probe says off the mesh", |h| {
+        h.query_by_label("Off the mesh").is_some()
+    });
+    assert_eq!(h.state().report()["probe"]["text"], "Off the mesh");
+    assert!(h.query_by_label_contains("Off the grid").is_none());
+}
+
+/// A 3D store of 8 x 6 x 4 cubes of 10 um at three times: the field `glucose`, linear (its P1
+/// value is the field's), and a perfusion: the pressure falling along x, the velocity (3, 4, 0).
+fn cubes(dir: &Path) -> PathBuf {
+    let path = dir.join("cubes.zarr");
+    Result4Builder::cubes([8, 6, 4], 10.0, &[0.0, 60.0, 120.0])
+        .field("glucose", |t, p| 1.0 + 0.01 * p[0] + 0.5 * f64::from(t))
+        .flow(|p| 1000.0 - 2.0 * p[0], |_| [3.0, 4.0, 0.0])
+        .write(&path);
+    path
+}
+
+#[test]
+fn a_click_pins_a_3d_point_and_its_course_appears() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cubes(dir.path());
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let rect = h.state().panel_chrome(0).expect("the panel").panel;
+    h.hover_at(rect.center());
+    until(&mut h, "the probe reads the mesh's surface", |h| {
+        h.state().report()["probe"]["values"][0][1].is_number()
+    });
+    h.get_by_role_and_label(Role::Canvas, "Panel 1: glucose")
+        .click();
+    until(&mut h, "a point is pinned", |h| {
+        h.query_by_label("Remove point 1").is_some()
+    });
+    settle(&mut h);
+    let report = h.state().report();
+    let at: Vec<f64> = serde_json::from_value(report["pins"][0]["at"].clone()).unwrap();
+    let course = &report["courses"][0]["lines"][0]["values"];
+    let values: Vec<Option<f64>> = serde_json::from_value(course.clone()).unwrap();
+    assert_eq!(values.len(), 3, "{course}");
+    for (t, v) in values.iter().enumerate() {
+        let want = 1.0 + 0.01 * at[0] + 0.5 * t as f64;
+        let v = v.unwrap_or_else(|| panic!("a value at time {t}: {course}"));
+        assert!((v - want).abs() < 1e-9, "time {t}: {v}, the field {want}");
+    }
+    assert!(
+        h.query_by_label("Values from the mesh").is_some(),
+        "the courses say what they read"
+    );
+}
+
+/// Whether a toast says `text` now.
+fn told(h: &Harness<'static, StudioApp>, text: &str) -> bool {
+    h.query_all_by(|n| n.value().is_some_and(|v| v == text))
+        .next()
+        .is_some()
+}
+
+/// The points `pins` of a link pinned in `h`: the points pinned once all were located.
+fn pinned_from_link(
+    h: &mut Harness<'static, StudioApp>,
+    pins: &[Vec<f64>],
+    n: usize,
+) -> serde_json::Value {
+    h.state_mut().pin_points(pins);
+    until(h, "the link's points located", |h| {
+        h.state().report()["pins"].as_array().map(Vec::len) == Some(n)
+    });
+    // the toasts of the points dropped are up
+    h.run_steps(2);
+    h.state().report()["pins"].clone()
+}
+
+#[test]
+fn points_of_the_url_off_the_mesh_are_dropped_with_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    // 3D: a point of 2 coordinates and one beside the mesh dropped, the one on it pinned
+    let path = cubes(dir.path());
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    settle(&mut h);
+    let link = [
+        vec![15.0, 25.0],
+        vec![35.0, 25.0, 15.0],
+        vec![500.0, 25.0, 15.0],
+    ];
+    let pins = pinned_from_link(&mut h, &link, 1);
+    assert_eq!(pins[0]["at"], serde_json::json!([35.0, 25.0, 15.0]));
+    assert!(told(
+        &h,
+        "The link's point 15, 25 was not pinned: it has 2 coordinates, and the store is 3D."
+    ));
+    assert!(told(
+        &h,
+        "The link's point 500, 25, 15 was not pinned: it is off the mesh."
+    ));
+    // 2D: a point of 3 coordinates dropped, one of 2 pinned on the mesh's plane
+    let path = squares(dir.path());
+    let mut h = window(&path, "curved", [1280.0, 800.0]);
+    settle(&mut h);
+    let link = [vec![15.0, 25.0, 1.0], vec![15.0, 25.0], vec![15.0, 75.0]];
+    let pins = pinned_from_link(&mut h, &link, 1);
+    assert_eq!(pins[0]["at"], serde_json::json!([15.0, 25.0, 0.0]));
+    assert!(told(
+        &h,
+        "The link's point 15, 25, 1 was not pinned: it has 3 coordinates, and the store is 2D."
+    ));
+    assert!(told(
+        &h,
+        "The link's point 15, 75 was not pinned: it is off the mesh."
+    ));
+}
+
+/// With the pointer over the legend's entry of point 1 (`entry`: its coordinates), the
+/// perfusion the probe reads there.
+fn perfusion_at_point_1(h: &mut Harness<'static, StudioApp>, entry: &str) -> serde_json::Value {
+    let entry = h.get_by_label(entry).rect();
+    h.hover_at(entry.center());
+    until(h, "the perfusion at point 1", |h| {
+        h.state().report()["probe"]["flow"]["pressure"].is_number()
+    });
+    assert!(
+        h.query_by_label("at point 1").is_some(),
+        "the readout says where"
+    );
+    assert!(h.query_by_label("Perfusion").is_some());
+    h.state().report()["probe"].clone()
+}
+
+#[test]
+fn the_probe_shows_the_perfusion_at_a_pinned_point_when_the_pointer_is_away() {
+    let dir = tempfile::tempdir().unwrap();
+    // a mesh: the pressure at the point by its weights, the speed of its cell
+    let path = cubes(dir.path());
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    settle(&mut h);
+    h.state_mut().pin_points(&[vec![35.0, 25.0, 15.0]]);
+    settle(&mut h);
+    let probe = perfusion_at_point_1(&mut h, "35.0, 25.0, 15.0 \u{00b5}m");
+    assert_eq!(probe["at_pin"], 1, "{probe}");
+    let pressure = probe["flow"]["pressure"].as_f64().unwrap();
+    assert!((pressure - (1000.0 - 2.0 * 35.0)).abs() < 1e-9, "{probe}");
+    assert_eq!(probe["flow"]["speed"].as_f64(), Some(5.0), "{probe}");
+    // a voxel store: the pressure and the velocity's images at the point's voxel
+    let path = dir.path().join("voxels.zarr");
+    Result5Builder::new([12, 10, 6], 5.0, &[0.0, 1.0])
+        .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0)
+        .field("pressure", "Pa", |_, _, _, x| 1000.0 - 20.0 * x as f32)
+        .field("velocity_x", "um/s", |_, _, _, _| 6.0)
+        .field("velocity_y", "um/s", |_, _, _, _| 8.0)
+        .field("velocity_z", "um/s", |_, _, _, _| 0.0)
+        .write(&path);
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    settle(&mut h);
+    // in voxel (3, 2, 1) (the grid starts at 10, 20, 30 um)
+    h.state_mut().pin_points(&[vec![27.5, 32.5, 37.5]]);
+    settle(&mut h);
+    let probe = perfusion_at_point_1(&mut h, "27.5, 32.5, 37.5 \u{00b5}m");
+    assert_eq!(probe["flow"]["pressure"].as_f64(), Some(940.0), "{probe}");
+    assert_eq!(probe["flow"]["speed"].as_f64(), Some(10.0), "{probe}");
+    // the pointer on a panel: the probe reads there again
+    let rect = h.state().panel_chrome(0).expect("the panel").panel;
+    h.hover_at(rect.center());
+    until(&mut h, "the probe reads under the pointer", |h| {
+        h.state().report()["probe"]["at_pin"].is_null()
+            && h.state().report()["probe"]["values"][0][1].is_number()
+    });
+    assert!(h.query_by_label("at point 1").is_none());
+}
+
+#[test]
+fn a_pin_in_the_clipped_part_is_faded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cubes(dir.path());
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    h.state_mut().show_variables(&["glucose", "glucose"]);
+    h.state_mut().set_all_3d();
+    // the 3D views cut by the slice's plane across z at 20 um
+    {
+        let doc = h.state_mut().document_mut();
+        doc.shared.clip = true;
+        doc.shared.slice.axis = voxstrata_doc::Axis::Z;
+        doc.shared.slice.position_um = [None, None, Some(20.0)];
+    }
+    settle(&mut h);
+    // a point either side of the plane
+    h.state_mut()
+        .pin_points(&[vec![35.0, 25.0, 5.0], vec![45.0, 25.0, 35.0]]);
+    settle(&mut h);
+    let markers = h.state().panel_chrome(0).expect("the panel").markers;
+    assert_eq!(markers.len(), 2, "{markers:?}");
+    let faded: Vec<u8> = markers
+        .iter()
+        .filter(|m| m.faded)
+        .map(|m| m.number)
+        .collect();
+    assert_eq!(faded.len(), 1, "one point is cut away: {markers:?}");
+    // the kept one is drawn whole, the other faded, also on the other panel
+    let other = h.state().panel_chrome(1).expect("panel 2").markers;
+    assert_eq!(
+        other
+            .iter()
+            .filter(|m| m.faded)
+            .map(|m| m.number)
+            .collect::<Vec<_>>(),
+        faded
+    );
+}

@@ -13,7 +13,9 @@ use std::sync::{Arc, OnceLock};
 use voxstrata_data::mesh::{Locator, MeshSource, MeshVar};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_data::{BoxFuture, DataError};
-use voxstrata_doc::present::{MeshKept, NOT_WRITTEN, make_brick, mesh_grid, sample_point};
+use voxstrata_doc::present::{
+    MeshKept, NOT_WRITTEN, PointsRead, PointsWant, make_brick, mesh_grid, read_points,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use voxstrata_pipeline::mesh::MeshInput;
 use voxstrata_pipeline::mesh::MeshMaker;
@@ -66,10 +68,10 @@ impl MeshVolumes {
         make_brick(maker, buckets, source, &self.kept, var, grid, key).await
     }
 
-    /// The value at point `p` (um) of the variable of key `var` at time index `time`, as the
-    /// store holds it ([`voxstrata_doc::present::sample_point`]): the CPU's, no device's.
-    pub async fn sample(&self, var: &str, time: u32, p: [f64; 3]) -> Result<Option<f64>, String> {
-        sample_point(self.locator(), self.source.as_ref(), var, time, p).await
+    /// What the store holds at the points of `want` ([`voxstrata_doc::present::read_points`]):
+    /// the CPU's, no device's.
+    pub async fn read_points(&self, want: &PointsWant) -> Result<PointsRead, String> {
+        read_points(self.locator(), self.source.as_ref(), want).await
     }
 }
 
@@ -113,14 +115,27 @@ impl MeshVolume {
     }
 }
 
-/// Where the bricks of a mesh's volume are made.
+/// Where the mesh is held: where the bricks of its volume are made and its values at points
+/// read.
 #[derive(Clone)]
 pub enum Resampler {
-    /// Here: on the thread reading them (a brick-fetch thread of the loader's).
+    /// Here: on the thread reading them (a brick-fetch thread of the loader's, a read's).
     #[cfg(not(target_arch = "wasm32"))]
     Here(Arc<MeshVolume>),
     /// In the mesh worker holding the store.
     Worker(Arc<RemoteMesh>),
+}
+
+impl Resampler {
+    /// What the store holds at the points of `want`, read where the mesh is held
+    /// ([`voxstrata_doc::present::read_points`]).
+    pub async fn read_points(&self, want: &PointsWant) -> Result<PointsRead, String> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Resampler::Here(volume) => volume.volumes.read_points(want).await,
+            Resampler::Worker(remote) => remote.read_points(want).await,
+        }
+    }
 }
 
 /// A variable of a mesh of tetrahedra as the bricks of its volume.
@@ -264,7 +279,7 @@ impl BrickSource for MeshBricks {
     }
 
     /// The value the store holds at the point itself, not the voxel's resampled one
-    /// ([`MeshVolumes::sample`]).
+    /// ([`MeshVolumes::read_points`]).
     fn sample_at(
         &self,
         time: u32,
@@ -276,12 +291,15 @@ impl BrickSource for MeshBricks {
             if time >= self.written() {
                 return Err(DataError::NotWritten);
             }
-            let read = match &self.resampler {
-                #[cfg(not(target_arch = "wasm32"))]
-                Resampler::Here(volume) => volume.volumes.sample(&self.key, time, point).await,
-                Resampler::Worker(remote) => remote.sample(&self.key, time, point).await,
+            let want = PointsWant {
+                vars: vec![self.key.clone()],
+                time,
+                points: vec![point],
+                velocity: false,
+                slack: 0.0,
             };
-            read.map(|v| v.map(|v| v as f32)).map_err(failed)
+            let read = self.resampler.read_points(&want).await.map_err(failed)?;
+            Ok(read.values[0][0].map(|v| v as f32))
         })
     }
 }

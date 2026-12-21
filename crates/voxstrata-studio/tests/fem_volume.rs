@@ -243,7 +243,7 @@ fn the_probe_reads_the_store_at_the_point_it_names() {
                 let ProbeReading::Value { per_panel, .. } = probed(&mut probe, &sources, p) else {
                     panic!("a value");
                 };
-                let read = f64::from(per_panel[0].1.expect("a value"));
+                let read = per_panel[0].1.expect("a value");
                 assert!(
                     (read - want).abs() <= 1e-6 * want.abs().max(1.0),
                     "{key} at {p:?} read {who}: {read}, the store {want}"
@@ -299,8 +299,8 @@ fn a_pins_course_is_the_probe_at_its_point_at_every_time() {
                 else {
                     panic!("a value");
                 };
-                let probed = f64::from(per_panel[0].1.expect("a value"));
-                let course = f64::from(value.expect("a value"));
+                let probed = per_panel[0].1.expect("a value");
+                let course = value.expect("a value");
                 assert!(
                     (course - probed).abs() <= 1e-6 * probed.abs().max(1.0),
                     "{key} at time {time} read {who}: the course {course}, the probe {probed}"
@@ -611,8 +611,10 @@ fn the_bricks_of_a_mesh_are_made_off_the_window_thread_and_the_probe_says_resamp
     assert_eq!(probe["resampled"], true, "{probe}");
     let value = probe["values"][0][1].as_f64();
     assert_eq!(value, Some(1.0), "{probe}");
+    // read at the point of the mesh, of no level
+    assert!(probe["level"].is_null(), "{probe}");
     assert!(
-        h.query_by_label_contains("level 0 \u{00b7} resampled")
+        h.query_by_label_contains("\u{00b5}m \u{00b7} resampled")
             .is_some(),
         "the readout says so"
     );
