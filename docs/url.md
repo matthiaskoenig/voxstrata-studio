@@ -190,21 +190,25 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   full page's, and `element.js`, to this. "Copy link" in the element copies the link of
   Studio's own page, beside `element.js`.
 - **The focus is the page's.** An element starting (or starting anew) leaves the page's focus
-  where it is; the reader gives it the focus by a click in it.
+  where it is; the reader gives it the focus by a click in it or a Tab, also while it starts.
 - **The wheel** over an element scrolls the page. It zooms Studio's view with Ctrl held (Cmd on
   a Mac), by a pinch, or once the reader clicked the element, until the focus leaves it; the
   wheel alone over it says so: "Hold Ctrl and scroll to zoom, or click the figure first."
+  The page's own wheel listeners see a wheel over the element in their capture phase only:
+  the element stops it on its way in when it is the page's (the browser still scrolls the
+  page), and Studio stops it when it zooms, so it never bubbles out of the element.
 - **The token** of a locked store is the element's `token` property, set by the page's script
   (also before `element.js` defines the element: the element takes it as it is defined). It is
   never an attribute (a page's markup is read by anyone who reads the page; a `token` attribute
   is said and left out), never in an event, never in a link copied and never in the console. A
   token typed at a server's prompt in the element is kept in its `token`.
 - **Its size:** the element is a block as wide as its container; where the page fits it to its
-  content (a float, an inline block, a centred flex row), it is 640 px wide, and a flex row
-  narrower than that narrows it (a float or an inline block in a narrower column needs a
-  width of its own there). Its height is the page's CSS, else 16 by 10 of its width and at least
-  480 px, what Studio's bars and a panel take. Its canvas follows the element's own size.
-  Hidden (`hidden`, a closed `<details>`, `display: none`), it draws nothing until it is shown.
+  content (a float, an inline block, a centred flex row), it is 640 px wide, at most the
+  window's width less 64 px (so it fits a phone's column), and a flex row narrower than that
+  narrows it. In a fitted wrapper in a column narrower than the window less 64 px, give it a
+  width of its own. Its height is the page's CSS, else 16 by 10 of its width and at least
+  480 px, what Studio's bars and a panel take. Its canvas follows the element's own size. Hidden (`hidden`, a closed
+  `<details>`, `display: none`), it draws nothing until it is shown.
 - **Its theme:** the page's `color-scheme` where the element is (light or dark; the system's
   where the page offers both, or says none), unless its `theme` attribute names one. It follows
   the scheme as the page changes it on any element the element is in, by a stylesheet in the
@@ -214,10 +218,10 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   its own too: its GPU atlas (the device's own budget, on the web at most 512 MiB, or its
   `budget` attribute), its slides' tiles and its host cache of chunks read (up to 1 GiB on the
   web), so several elements on a page take several times the memory; a page of many elements
-  gives each a smaller `budget`. Taken out of its
-  page, or in a page left for the back/forward cache, an element lets its workers and its
-  device go; put back, or shown again, it starts anew and shows the view it showed last. Its
-  wasm instance is kept for the next element, which starts in it as in a new one.
+  gives each a smaller `budget`. Taken out of its page, or in a page left for the
+  back/forward cache, an element lets its workers and its device go; put back, or shown again,
+  it starts anew and shows the view it showed last. Its wasm instance is kept for the next
+  element, which starts in it as in a new one.
 
 ## Natively
 

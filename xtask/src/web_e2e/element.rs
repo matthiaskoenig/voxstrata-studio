@@ -2,16 +2,17 @@
 //! the web app), as a docs page holds it: its attributes are the link's (the same view as the
 //! full page's of that query), and the page's own leave the view as it is; it fires `change`
 //! with the query and the document (the page's address never touched); its canvas is as wide
-//! as the element, in a column or fitted to its content, and it waits while hidden; it follows
-//! the page's colour scheme and the system's; two elements of different stores draw side by
-//! side, one failing leaves the others, and one failing starts once its attributes are
-//! corrected; taken out it lets its workers and its device go, put back it shows its view
-//! again, and its instance used again shows only the next element's store; in a page left for
-//! the back/forward cache likewise; a token is its property's (set before the element is
-//! defined too, or typed at a server's prompt in it), never seen, never in a link copied; the
-//! page's focus stays where it is as an element starts; the wheel scrolls the page and zooms
-//! with Ctrl or once the reader clicked the element. Every check fails on a console error but
-//! the ones it brings about.
+//! as the element, in a column or fitted to its content (on a phone too, never wider than the
+//! window), and it waits while hidden; it follows the page's colour scheme and the system's;
+//! two elements of different stores draw side by side, one failing leaves the others, and one
+//! failing starts once its attributes are corrected; taken out it lets its workers and its
+//! device go, put back it shows its view again, and its instance used again shows only the next
+//! element's store; in a page left for the back/forward cache likewise; a token is its
+//! property's (set before the element is defined too, or typed at a server's prompt in it),
+//! never seen, never in a link copied; the page's focus stays where it is as an element starts,
+//! and the reader's (a Tab or a click into it) stays in it; the wheel scrolls the page and zooms
+//! with Ctrl or once the reader clicked the element, and what it says is in the theme's colours.
+//! Every check fails on a console error but the ones it brings about.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -22,7 +23,8 @@ use super::{DOUBLE_CLICK_MS, axi, check, console_errors, eval, open, rect};
 
 /// The page the elements are put in: a column of a docs page's width, with what the checks
 /// read: each worker the page starts (and whether it was terminated), each device destroyed,
-/// each event of an element (heard on the way down: they do not bubble).
+/// each event of an element (heard on the way down: they do not bubble); `e2e.hold` makes the
+/// adapters asked for late.
 const PAGE: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -49,6 +51,16 @@ const PAGE: &str = r#"<!DOCTYPE html>
       constructor(...args) { super(...args); this.terminated = false; e2e.workers.push(this); }
       terminate() { this.terminated = true; super.terminate(); }
     };
+    // an adapter asked for while `e2e.hold` is set comes that many ms late (a slow start)
+    if (window.GPU) {
+      const ask = GPU.prototype.requestAdapter;
+      GPU.prototype.requestAdapter = function (...args) {
+        const hold = e2e.hold;
+        const adapter = ask.apply(this, args);
+        const late = (a) => new Promise((ok) => setTimeout(() => ok(a), hold));
+        return hold ? adapter.then(late) : adapter;
+      };
+    }
     if (window.GPUDevice) {
       const destroy = GPUDevice.prototype.destroy;
       GPUDevice.prototype.destroy = function () { e2e.destroyed += 1; return destroy.call(this); };
@@ -922,23 +934,78 @@ fn fitted(page: &str, out: &Path) -> Result<(), String> {
         "screenshot",
         &out.join("e2e-element-fitted.png").to_string_lossy(),
     ]);
+    // a phone: the element fitted in an inline block fits the window, no page scrolls sideways
+    axi(&["emulate", "--viewport", "360x780x2,mobile,touch"])?;
+    let phone = (|| {
+        open(page)?;
+        put(
+            r#"<span style="display: inline-block"><voxstrata-studio id="d"></voxstrata-studio></span>"#,
+        )?;
+        wait_on(
+            "d",
+            "on a phone, the element draws",
+            Duration::from_secs(120),
+            drawn,
+        )?;
+        let b = boxes("d")?;
+        let fits = eval(
+            "() => { const d = document.documentElement; \
+             return [innerWidth, d.scrollWidth, d.clientWidth] }",
+        )?;
+        let (window, page_width) = (
+            fits[0].as_f64().unwrap_or(0.0),
+            fits[1].as_f64().unwrap_or(f64::MAX),
+        );
+        let w = b["host"][2].as_f64().unwrap_or(0.0);
+        if window != 360.0
+            || page_width > window
+            || w < 200.0
+            || w > window - 16.0
+            || b["canvas"] != b["host"]
+        {
+            return Err(format!(
+                "on a phone the fitted element should fit the window, the page never wider: \
+                 window, page, client {fits}; {b}"
+            ));
+        }
+        let _ = axi(&[
+            "screenshot",
+            &out.join("e2e-element-fitted-phone.png").to_string_lossy(),
+        ]);
+        Ok(())
+    })();
+    let back = axi(&["emulate", "--viewport", "1280x900x1"]);
+    phone?;
+    back?;
     Ok(())
 }
 
 /// a_hidden_element_draws_nothing_until_it_is_shown: an element in a closed `<details>` and
-/// one in a block of `display: none` start (no panic, no device error) and run no frames while
-/// hidden; shown, each draws, its canvas as the element.
+/// one in a block of `display: none` start (their windows run: no panic, no device error) and
+/// run no frames while hidden; shown, each draws, its canvas as the element.
 fn hidden(page: &str) -> Result<(), String> {
     open(page)?;
     put(
         r#"<details id="more"><summary>The synthetic field</summary><voxstrata-studio id="a"></voxstrata-studio></details><div id="away" style="display: none"><voxstrata-studio id="b"></voxstrata-studio></div>"#,
     )?;
-    std::thread::sleep(Duration::from_secs(8));
-    // the frames the two windows ran (none started yet: none)
+    // both windows run (their stats are there): hidden, they started
+    for id in ["a", "b"] {
+        wait_on(
+            id,
+            "the hidden element starts",
+            Duration::from_secs(120),
+            |s| s.is_object(),
+        )?;
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    // the frames the two windows ran
     let frames = || -> Result<u64, String> {
         let mut n = 0;
         for id in ["a", "b"] {
-            n += stats_of(id)?["frames"].as_u64().unwrap_or(0);
+            let s = stats_of(id)?;
+            n += s["frames"]
+                .as_u64()
+                .ok_or_else(|| format!("the hidden element {id} should run: {s}"))?;
         }
         Ok(n)
     };
@@ -953,7 +1020,7 @@ fn hidden(page: &str) -> Result<(), String> {
     }
     for id in ["a", "b"] {
         let s = stats_of(id)?;
-        if s.is_object() && s["gpu_errors"].as_array().is_some_and(|e| !e.is_empty()) {
+        if !s["gpu_errors"].as_array().is_some_and(|e| e.is_empty()) {
             return Err(format!("the hidden element {id}: {s}"));
         }
     }
@@ -1190,7 +1257,8 @@ fn never_shown(secret: &str) -> Result<(), String> {
 
 /// the_pages_focus_stays_where_it_is_as_an_element_starts: the page's search field has the
 /// focus as an element starts, and as it starts anew (another store): it keeps it. The reader
-/// clicks the element: the focus is in it, and stays there as it starts anew.
+/// tabs into the element as it starts anew, or clicks it: the focus is in it, and stays there
+/// as it starts anew.
 fn focus(base: &str, page: &str) -> Result<(), String> {
     open(page)?;
     put(r#"<input id="search" aria-label="Search the docs">"#)?;
@@ -1220,7 +1288,40 @@ fn focus(base: &str, page: &str) -> Result<(), String> {
             focused()?
         ));
     }
+    // the reader tabs into the element as it starts anew (another token; its adapter late, so
+    // that the Tab comes while it starts): the focus is theirs, in the element
+    eval("() => { document.getElementById('search').focus(); e2e.hold = 3000; return 1 }")?;
+    let tab = (|| {
+        eval("() => { document.getElementById('a').token = 'tabbed'; return 1 }")?;
+        axi(&["press", "Tab"])?;
+        // (still starting as the Tab came: its window not there yet)
+        stats_of("a")
+    })();
+    eval("() => { e2e.hold = 0; return 1 }")?;
+    if !tab?.is_null() {
+        return Err("the Tab should come while the element starts".into());
+    }
+    if focused()? != "a" {
+        return Err(format!(
+            "tabbed into, the element should have the focus: {}",
+            focused()?
+        ));
+    }
+    wait_on(
+        "a",
+        "tabbed into, started anew",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    std::thread::sleep(Duration::from_millis(500));
+    if focused()? != "a" {
+        return Err(format!(
+            "tabbed into as it starts anew, the element should keep the focus: {}",
+            focused()?
+        ));
+    }
     // the reader clicks the element (its status bar)
+    eval("() => { document.getElementById('search').focus(); return 1 }")?;
     let b = boxes("a")?;
     click_in("a", 40.0, b["host"][3].as_f64().unwrap_or(0.0) - 8.0)?;
     std::thread::sleep(Duration::from_millis(500));
@@ -1246,6 +1347,39 @@ fn focus(base: &str, page: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// How the hint of the element `a` looks: whether its colours are those the theme gives
+/// (`--hint-text`, `--hint-back` and `--hint-line`, from voxstrata-ui's tokens), and the
+/// contrast of its text over its background (laid over white and over black, the worse).
+const HINT_LOOK: &str = r#"() => {
+  const e = document.getElementById("a");
+  const frame = e.shadowRoot.querySelector(".frame");
+  const h = e.shadowRoot.querySelector(".hint");
+  const probe = document.createElement("div");
+  e.shadowRoot.append(probe);
+  const as = (v, p) => { probe.style[p] = v; return getComputedStyle(probe)[p] };
+  const css = getComputedStyle(h);
+  const tokens = [["--hint-text", "color"], ["--hint-back", "backgroundColor"],
+    ["--hint-line", "borderTopColor"]].every(([v, p]) =>
+      frame.style.getPropertyValue(v) !== "" &&
+      as(frame.style.getPropertyValue(v), p) === css[p]);
+  probe.remove();
+  const rgba = (c) => {
+    const n = c.match(/[\d.]+/g).map(Number);
+    return [n[0], n[1], n[2], n[3] ?? 1];
+  };
+  const lum = ([r, g, b]) => {
+    const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const over = ([r, g, b, a], [R, G, B]) =>
+    [r * a + R * (1 - a), g * a + G * (1 - a), b * a + B * (1 - a)];
+  const text = rgba(css.color), back = rgba(css.backgroundColor);
+  const contrast = Math.min(...[[255, 255, 255], [0, 0, 0]].map((under) => {
+    const [a, b] = [lum(over(text, over(back, under))), lum(over(back, under))];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }));
+  return { tokens, contrast, color: css.color, background: css.backgroundColor };
+}"#;
 
 /// A wheel turned at `(x, y)` of the element `id`'s canvas, the pointer there first, Ctrl held
 /// or not; whether its default (the page's scroll, or its zoom) was prevented.
@@ -1291,12 +1425,31 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
     if hint != serde_json::json!([said, true]) {
         return Err(format!("the element should say: {said}; {hint}"));
     }
-    // (once more, for the picture of what it says)
-    wheel_at("a", x, y, false)?;
-    let _ = axi(&[
-        "screenshot",
-        &out.join("e2e-element-wheel.png").to_string_lossy(),
-    ]);
+    // what it says is in the theme's colours (an overlay's, on the view, in every theme), and
+    // readable: once more in each theme, for the picture of it
+    for theme in ["light", "dark"] {
+        eval(&format!(
+            "() => {{ document.getElementById('a').setAttribute('theme', '{theme}'); return 1 }}"
+        ))?;
+        wait_on("a", "the theme named", Duration::from_secs(10), |s| {
+            s["theme"] == theme
+        })?;
+        wheel_at("a", x, y, false)?;
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = axi(&[
+            "screenshot",
+            &out.join(format!("e2e-element-wheel-{theme}.png"))
+                .to_string_lossy(),
+        ]);
+        let look = eval(HINT_LOOK)?;
+        if look["tokens"] != true || look["contrast"].as_f64().unwrap_or(0.0) < 4.5 {
+            return Err(format!(
+                "in the {theme} theme the hint should be in the theme's overlay colours, \
+                 readable: {look}"
+            ));
+        }
+    }
+    eval("() => { document.getElementById('a').removeAttribute('theme'); return 1 }")?;
     let s = stats_of("a")?;
     if (distance(&s) - home).abs() > 1e-3 {
         return Err(format!(

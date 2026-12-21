@@ -143,13 +143,26 @@ fn theme_of(host: &web_sys::Element) -> ThemeKind {
     }
 }
 
-/// The colours of the element `host`'s status (what it says while it opens, or why it
-/// cannot): the background and the text of the theme it shows, as CSS.
+/// A colour of the theme as CSS (its alpha where it has one).
+pub fn css(c: egui::Color32) -> String {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    if a == 255 {
+        format!("rgb({r}, {g}, {b})")
+    } else {
+        format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.0)
+    }
+}
+
+/// The colours of the element `host`'s own parts, those of the theme it shows, as CSS: its
+/// status (what it says while it opens, or why it cannot: the background and the text), then
+/// its hint over the view (how the wheel zooms: an overlay's background, hairline and text).
 #[wasm_bindgen]
 pub fn colours_of(host: &web_sys::Element) -> Vec<String> {
-    let palette = Theme::new(theme_of(host)).palette;
-    let css = |c: egui::Color32| format!("rgb({}, {}, {})", c.r(), c.g(), c.b());
-    vec![css(palette.bg), css(palette.muted)]
+    let p = Theme::new(theme_of(host)).palette;
+    [p.bg, p.muted, p.overlay, p.overlay_line, p.overlay_text]
+        .into_iter()
+        .map(css)
+        .collect()
 }
 
 /// The event the element fires of what the window told, and its detail.

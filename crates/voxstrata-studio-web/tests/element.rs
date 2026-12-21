@@ -13,7 +13,7 @@
 use js_sys::{JSON, Reflect};
 use voxstrata_studio::{PageLink, Told};
 use voxstrata_studio_web::element::{
-    attributes_of, colours_of, detail_of, page_scheme, studio_attributes,
+    attributes_of, colours_of, css, detail_of, page_scheme, studio_attributes,
 };
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
@@ -118,13 +118,32 @@ fn the_pages_colour_scheme_is_read_where_the_element_is() {
     root.style().set_property("color-scheme", "light").unwrap();
     let inner = host_in(&part);
     assert_eq!(page_scheme(&inner), Some(egui::Theme::Dark));
-    // the colours of the status: the theme shown, the element's own over the page's
+    // the colours of the status and the hint: the theme shown, the element's own over the
+    // page's
     let dark = voxstrata_ui::Theme::new(voxstrata_ui::ThemeKind::GraphiteDark).palette;
-    let light = voxstrata_ui::Theme::new(voxstrata_ui::ThemeKind::GraphiteLight).palette;
-    let css = |c: egui::Color32| format!("rgb({}, {}, {})", c.r(), c.g(), c.b());
-    assert_eq!(colours_of(&inner), [css(dark.bg), css(dark.muted)]);
+    let parts = |kind| {
+        let p = voxstrata_ui::Theme::new(kind).palette;
+        [p.bg, p.muted, p.overlay, p.overlay_line, p.overlay_text].map(css)
+    };
+    assert_eq!(
+        colours_of(&inner),
+        parts(voxstrata_ui::ThemeKind::GraphiteDark)
+    );
+    assert_eq!(
+        css(dark.bg),
+        format!("rgb({}, {}, {})", dark.bg.r(), dark.bg.g(), dark.bg.b())
+    );
+    // an overlay's colours keep their alpha
+    assert!(
+        css(dark.overlay).starts_with("rgba("),
+        "{}",
+        css(dark.overlay)
+    );
     inner.set_attribute("theme", "light").unwrap();
-    assert_eq!(colours_of(&inner), [css(light.bg), css(light.muted)]);
+    assert_eq!(
+        colours_of(&inner),
+        parts(voxstrata_ui::ThemeKind::GraphiteLight)
+    );
     root.style().remove_property("color-scheme").unwrap();
     part.remove();
     host.remove();

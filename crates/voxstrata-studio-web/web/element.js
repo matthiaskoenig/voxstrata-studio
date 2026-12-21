@@ -25,17 +25,19 @@
 // The page owns its address, its history and its focus. Studio's code never reads or writes the
 // page's address or history (eframe, which runs the window, reads `location` for its own
 // information and listens to `hashchange` and `popstate`, never writing them), and an element
-// starting never takes the page's focus: the reader gives it by a click.
+// starting never takes the page's focus: the reader gives it by a click or a Tab.
 //
 // The wheel over the element scrolls the page; it zooms Studio's view with Ctrl (Cmd on a Mac)
-// held, by a pinch, or once the reader clicked the element (until they click elsewhere).
+// held, by a pinch, or once the reader clicked the element (until they click elsewhere). Either
+// way it stops in the element: the page's listeners see it in their capture phase only.
 //
-// Sizing: the element is a block as wide as its container (640 px where the page fits it to its
-// content, a flex row narrower than that narrowing it); its height is the page's CSS, else 16 by 10 of its width and at least 480 px,
-// what Studio's bars and a panel take. Its canvas follows the element's own size; hidden (or in
-// a closed <details>), it draws nothing until it is shown. Theme: the page's `color-scheme` where
-// the element is (light or dark; the system's where the page offers both or says none), unless
-// the element's `theme` attribute names one (light, dark, contrast).
+// Sizing: the element is a block as wide as its container (where the page fits it to its content,
+// 640 px, at most the window's width less 64 px; a flex row narrower than that narrows it); its
+// height is the page's CSS, else 16 by 10 of its width and at least 480 px, what Studio's bars and
+// a panel take. Its canvas follows the element's own size; hidden (or in a closed <details>), it
+// draws nothing until it is shown. Theme: the page's `color-scheme` where the element is (light or
+// dark; the system's where the page offers both or says none), unless the element's `theme`
+// attribute names one (light, dark, contrast).
 //
 // Each element runs in a wasm instance of its own on the page's thread, with its own workers and
 // its own memory budgets (its `budget` attribute sets its atlas), so that one which fails leaves
@@ -87,7 +89,8 @@ const webgpu = () =>
 const STYLE = `
   :host {
     display: block; position: relative; overflow: hidden; max-width: 100%; min-width: 0;
-    container-type: inline-size; contain-intrinsic-inline-size: 640px;
+    /* its width where the page fits it to its content: 640 px, less on a phone */
+    container-type: inline-size; contain-intrinsic-inline-size: min(640px, 100vw - 64px);
   }
   :host([hidden]) { display: none; }
   /* the element's height where the page gives none: 16 by 10 of its width, at least what
@@ -106,7 +109,8 @@ const STYLE = `
   .hint {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
     max-width: calc(100% - 48px); box-sizing: border-box; padding: 8px 14px; border-radius: 6px;
-    text-align: center; color: #fff; background: rgb(20 22 26 / 0.8);
+    text-align: center; color: var(--hint-text, inherit);
+    background: var(--hint-back, transparent); border: 1px solid var(--hint-line, transparent);
     opacity: 0; transition: opacity 0.2s;
   }
   .hint.shown { opacity: 1; }
@@ -260,17 +264,29 @@ class VoxstrataStudio extends HTMLElement {
     this.#run = run;
     this.#say("Opening Voxstrata Studio...");
     run.ready = this.#letting.then(instance);
-    // The focus eframe takes as Studio starts is given back to where it was in the page (or
-    // let go), unless the reader is in the element.
+    // The focus eframe takes as Studio starts (its text agent, an <input> it adds beside the
+    // canvas, focused as it attaches) is given back to where it was in the page, or let go. A
+    // focus the reader moves in (a click, a Tab) is theirs, and so is all after it.
+    const tabbing = (event) => {
+      if (event.key !== "Tab") return;
+      run.tabbing = true;
+      // the focus moves in the key's own task
+      setTimeout(() => (run.tabbing = false));
+    };
     const giveBack = (event) => {
-      if (run.focused || run !== this.#run) return;
+      if (run !== this.#run || run.focused) return;
+      if (run.tabbing || !(event.target instanceof HTMLInputElement)) {
+        run.focused = true;
+        return;
+      }
       const back = event.relatedTarget;
       if (back instanceof HTMLElement && back.isConnected && back !== this) {
         back.focus({ preventScroll: true });
       } else {
-        event.target.blur?.();
+        event.target.blur();
       }
     };
+    document.addEventListener("keydown", tabbing, true);
     this.shadowRoot.addEventListener("focusin", giveBack);
     try {
       Object.assign(run, await run.ready);
@@ -315,6 +331,7 @@ class VoxstrataStudio extends HTMLElement {
       this.#tell(generation, "error", { message, kind: "error" });
     } finally {
       this.shadowRoot.removeEventListener("focusin", giveBack);
+      document.removeEventListener("keydown", tabbing, true);
     }
   }
 
@@ -386,13 +403,17 @@ class VoxstrataStudio extends HTMLElement {
     this.#run?.handle?.follow_page(this);
   }
 
-  // The status's colours: the theme shown.
+  // The colours of the status and the hint: the theme shown's.
   #colour() {
     const glue = this.#run?.glue;
     if (!glue) return;
-    const [back, text] = glue.colours_of(this);
-    this.#frame.style.setProperty("--status-back", back);
-    this.#frame.style.setProperty("--status-text", text);
+    const [back, text, hintBack, hintLine, hintText] = glue.colours_of(this);
+    const set = (name, value) => this.#frame.style.setProperty(name, value);
+    set("--status-back", back);
+    set("--status-text", text);
+    set("--hint-back", hintBack);
+    set("--hint-line", hintLine);
+    set("--hint-text", hintText);
   }
 
   // The wheel over the element: Studio's with Ctrl or Cmd held (a pinch is one), or once the

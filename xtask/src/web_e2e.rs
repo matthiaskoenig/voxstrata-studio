@@ -381,6 +381,7 @@ fn wasm_tests() -> Result<(), String> {
     let out = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args([
             "test",
+            "--locked",
             "--target",
             "wasm32-unknown-unknown",
             "-p",
