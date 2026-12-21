@@ -561,26 +561,41 @@ fn the_probe_readout_leaves_the_pointer_to_the_panel_under_it() {
     }
 }
 
+/// A store whose panels say things at time 1: level 0 is written every other time only, and
+/// its voxels are small enough that their edges are hidden in a narrow panel.
+fn store_with_notes() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lobule.zarr");
+    Result5Builder::new([320, 200, 9], 5.0, &[0.0, 1.0, 2.0, 4.0])
+        .level0_every(2)
+        .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0)
+        .field("oxygen", "mM", |t, z, y, x| {
+            (t + 2 * x + y + z) as f32 / 10.0
+        })
+        .write(&path);
+    (dir, path)
+}
+
 #[test]
 fn the_notes_sit_below_the_controls_and_never_meet_the_probe() {
-    let (_dir, path) = store(2);
-    let long = "A note long enough to wrap over a few lines in a narrow panel, so that it takes \
-                room down the panel towards the probe's readout at its bottom left.";
-    for (size, shown) in [([480.0, 640.0], 1), ([1440.0, 900.0], 2)] {
+    let (_dir, path) = store_with_notes();
+    // a narrow panel, a short one (the notes and the readout vie for its height) and two wide
+    // ones
+    for (size, shown) in [
+        ([360.0, 640.0], 1),
+        ([480.0, 440.0], 1),
+        ([1440.0, 900.0], 2),
+    ] {
         let mut h = harness_of(&path, size);
         h.state_mut()
             .show_variables(&["glucose", "oxygen"][..shown]);
-        settle(&mut h);
-        let notes: Vec<voxstrata_doc::present::PanelNote> = (0..4)
-            .map(|i| voxstrata_doc::present::PanelNote {
-                panel: 0,
-                text: format!("{} {long}", i + 1),
-            })
-            .collect();
-        h.state_mut().set_extra_notes(notes);
+        h.state_mut().set_time(1);
+        // the voxels' edges asked for: hidden where they are too small, and said so
+        h.state_mut().document_mut().panels[0].settings.edges = Some(true);
         settle(&mut h);
         let chrome = h.state().panel_chrome(0).expect("the panel");
         let what = format!("at {size:?}: {:?}", h.state().notes());
+        assert!(!h.state().notes().is_empty(), "{what}");
         let notes =
             floating(&h, 0, "notes").unwrap_or_else(|| panic!("{what}: no notes in {chrome:?}"));
         // the token gap below the title and the controls

@@ -146,8 +146,6 @@ struct Studio {
     presenter: Presenter,
     /// What the panels said in their last frame.
     notes: Vec<PanelNote>,
-    /// Notes shown besides the panels' own (for tests of their place).
-    extra_notes: Vec<PanelNote>,
     /// The bricks the panels drawn this frame want, by volume.
     wanted: Vec<(VolumeId, BrickKey)>,
     volume_visible: bool,
@@ -1006,12 +1004,6 @@ impl StudioApp {
     pub fn notes(&self) -> Vec<String> {
         self.st().notes.iter().map(|n| n.text.clone()).collect()
     }
-
-    /// Show `notes` over the panels besides their own, each over its panel (for tests of
-    /// where notes are drawn).
-    pub fn set_extra_notes(&mut self, notes: Vec<PanelNote>) {
-        self.st_mut().extra_notes = notes;
-    }
 }
 
 impl Studio {
@@ -1066,7 +1058,6 @@ impl Studio {
             doc: Document::new(None),
             presenter: Presenter::new(&Document::new(None), Sources::new()),
             notes: Vec::new(),
-            extra_notes: Vec::new(),
             wanted: Vec::new(),
             opening: Vec::new(),
             opened: mpsc::channel(),
@@ -3174,8 +3165,6 @@ impl Studio {
             .extend(requests.into_iter().map(|r| (r.source, r.key)));
         self.notes.retain(|n| n.panel != index);
         self.notes.extend(notes);
-        let extra = self.extra_notes.iter().filter(|n| n.panel == index);
-        self.notes.extend(extra.cloned());
         let drawn = self
             .stage
             .draw(index as u64, scene.clone(), id, size, three_d);
