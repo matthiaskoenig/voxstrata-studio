@@ -55,6 +55,11 @@ fn encode(text: &str) -> String {
     out
 }
 
+/// How far a point of a link (`?pins=`, each coordinate written to a tenth of a um) may lie
+/// from where it was pinned, um: half a tenth along each axis (0.05 x sqrt 3 = 0.0866),
+/// rounded up. A point pinned on a mesh's surface is read within it when the link is opened.
+pub const LINK_POINT_REACH: f64 = 0.087;
+
 /// `v` to 0.1, as the viewer writes positions and the camera.
 fn tenth(v: f64) -> String {
     let r = (v * 10.0).round() / 10.0;

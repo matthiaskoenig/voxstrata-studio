@@ -721,3 +721,78 @@ fn pinned_points_off_the_mesh_are_said_in_the_plural() {
         )
     );
 }
+
+#[test]
+fn points_picked_on_a_3d_mesh_s_surface_pin_again_from_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    // cubes of 10 um turned about two axes and moved far out: their faces at no axis, at
+    // coordinates of thousands of um, where a tenth of a um is a coarse step
+    let path = dir.path().join("turned.zarr");
+    let turned = |p: [f64; 3]| {
+        let (a, b) = (0.37f64, 0.61f64);
+        let (x, y, z) = (
+            p[0],
+            p[1] * a.cos() - p[2] * a.sin(),
+            p[1] * a.sin() + p[2] * a.cos(),
+        );
+        let (x, z) = (x * b.cos() + z * b.sin(), -x * b.sin() + z * b.cos());
+        [x + 5123.4567, y - 3210.9876, z + 777.7777]
+    };
+    Result4Builder::cubes([8, 6, 4], 10.0, &[0.0, 60.0])
+        .moved(turned)
+        .field("glucose", |t, p| 1.0 + 0.001 * p[0] + f64::from(t))
+        .write(&path);
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    // points on each of its six faces (of the box 80 x 60 x 40 um before it was turned), as a
+    // pick finds them: in float32
+    let on_faces = [
+        [0.0, 23.7, 11.3],
+        [80.0, 41.1, 29.9],
+        [17.3, 0.0, 33.3],
+        [61.9, 60.0, 7.7],
+        [44.4, 13.1, 0.0],
+        [29.3, 51.7, 40.0],
+        [71.1, 0.0, 19.1],
+        [3.3, 60.0, 31.1],
+    ];
+    let picked: Vec<Vec<f64>> = on_faces
+        .iter()
+        .map(|&p| turned(p).map(|c| f64::from(c as f32)).to_vec())
+        .collect();
+    // written to a link and read back: each pins again
+    let mut doc = h.state().document().clone();
+    doc.shared.pins = picked.clone();
+    let (back, notes) = voxstrata_doc::Document::from_query(&doc.to_query());
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back.shared.pins.len(), picked.len());
+    h.state_mut().pin_points(&back.shared.pins);
+    let told = |h: &Harness<'static, StudioApp>| -> Vec<String> {
+        h.query_all_by(|n| n.value().is_some_and(|v| v.contains("not pinned")))
+            .filter_map(|n| n.value())
+            .collect()
+    };
+    until(&mut h, "the link's points are located", |h| {
+        h.state().report()["pins"].as_array().map(Vec::len) == Some(picked.len())
+            || !told(h).is_empty()
+    });
+    assert_eq!(told(&h), Vec::<String>::new());
+    assert_eq!(
+        h.state().report()["pins"].as_array().map(Vec::len),
+        Some(picked.len())
+    );
+    // and each reads its course
+    until(&mut h, "the points' courses", |h| {
+        h.state().report()["courses"][0]["lines"]
+            .as_array()
+            .is_some_and(|lines| {
+                lines.len() == picked.len()
+                    && lines.iter().all(|l| {
+                        l["values"].as_array().is_some_and(|v| {
+                            !v.is_empty() && v.iter().all(serde_json::Value::is_number)
+                        })
+                    })
+            })
+    });
+}

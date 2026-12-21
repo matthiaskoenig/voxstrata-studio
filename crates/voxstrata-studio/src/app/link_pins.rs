@@ -1,6 +1,7 @@
 //! The points of a link (`?pins=`) pinned: each of the store's dimension, located on a mesh
 //! where the mesh is held, and each one not pinned said in a toast.
 
+use voxstrata_doc::LINK_POINT_REACH;
 use voxstrata_doc::present::PointsWant;
 use voxstrata_ui::widgets::ToastKind;
 
@@ -37,8 +38,10 @@ impl Studio {
         }
         match self.readable() {
             Readable::Mesh(mesh) => {
+                // each read within the link's rounding of where it was pinned
                 let want = PointsWant {
                     points: kept.iter().map(|(_, at)| *at).collect(),
+                    picked: vec![Some(LINK_POINT_REACH); kept.len()],
                     ..PointsWant::default()
                 };
                 self.points.link.spawn(async move {
@@ -57,7 +60,10 @@ impl Studio {
     fn pin_located(&mut self, points: LinkPoints, on: &[bool]) {
         for ((named, at), &on) in points.into_iter().zip(on) {
             let result = if on {
-                self.points.pins.add(at).map(|_| ())
+                self.points
+                    .pins
+                    .add_picked(at, LINK_POINT_REACH)
+                    .map(|_| ())
             } else {
                 Err(PinRefused::OffTheMesh)
             };
@@ -88,9 +94,9 @@ impl Studio {
                 Ok(on) => self.pin_located(located, &on),
                 Err(e) => {
                     for (named, _) in located {
-                        let said = voxstrata_doc::said::unread(
-                            &format!("The place on the mesh of the link's point {named}"),
-                            &e,
+                        let said = format!(
+                            "The link's point {named} was not pinned. {}",
+                            voxstrata_doc::said::unread("Its place on the mesh", &e)
                         );
                         self.toasts.add(&self.ctx, ToastKind::Warning, said, 6.0);
                     }

@@ -18,4 +18,5 @@ pub use document::{
     PanelSettings, RangeMode, Shared, Side, SliceState, Source, Theme, VectorOverlay, VesselColour,
     VesselStyle, View2d, ViewFormat, ViewKind, resolve_var,
 };
+pub use query::LINK_POINT_REACH;
 pub use schema::schema;
