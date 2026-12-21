@@ -177,7 +177,11 @@ impl Studio {
                 .variables()
                 .into_iter()
                 .find(|v| v.kind == MeshVarKind::Pressure)
-                .map(|v| v.units);
+                .map(|v| MeshProbeVar {
+                    name: v.name.clone(),
+                    key: v.key(),
+                    units: v.units,
+                });
             return Readable::Mesh(MeshPoints {
                 source,
                 vars,

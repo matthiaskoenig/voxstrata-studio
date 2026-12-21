@@ -70,12 +70,9 @@ pub struct MeshPoints {
     pub vars: Vec<MeshProbeVar>,
     /// Where the mesh is held: there each point is located and its values read.
     pub reader: Resampler,
-    /// The units of the perfusion's pressure, where the store has a perfusion.
-    pub flow: Option<String>,
+    /// The perfusion's pressure (its key and units), where the store has a perfusion.
+    pub flow: Option<MeshProbeVar>,
 }
-
-/// The key of the perfusion's pressure in a mesh store.
-pub const PRESSURE_KEY: &str = "flow/pressure";
 
 /// What the probe and the time courses read at points.
 #[derive(Clone)]
@@ -624,8 +621,8 @@ async fn read_velocity(
 /// store has one; each standing alone, a value that could not be read said why.
 async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
     let mut keys: Vec<String> = mesh.vars.iter().map(|v| v.key.clone()).collect();
-    if mesh.flow.is_some() {
-        keys.push(PRESSURE_KEY.to_owned());
+    if let Some(pressure) = &mesh.flow {
+        keys.push(pressure.key.clone());
     }
     let want = PointsWant {
         vars: keys,
@@ -645,9 +642,9 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
             return Found {
                 values: vec![Err(why.clone()); mesh.vars.len()],
                 on_mesh: true,
-                flow: mesh.flow.as_ref().map(|units| FlowAt {
+                flow: mesh.flow.as_ref().map(|pressure| FlowAt {
                     pressure: Err(why.clone()),
-                    pressure_units: units.clone(),
+                    pressure_units: pressure.units.clone(),
                     velocity: Err(why),
                     velocity_units: "um/s".to_owned(),
                 }),
@@ -658,7 +655,7 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
         .vars
         .iter()
         .map(|v| v.name.as_str())
-        .chain(mesh.flow.as_ref().map(|_| "pressure"));
+        .chain(mesh.flow.as_ref().map(|pressure| pressure.name.as_str()));
     let mut values: Vec<ProbeValue> = read
         .values
         .into_iter()
@@ -669,9 +666,9 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
             Err(why) => Err(unread(&why)),
         })
         .collect();
-    let flow = mesh.flow.as_ref().map(|units| FlowAt {
+    let flow = mesh.flow.as_ref().map(|pressure| FlowAt {
         pressure: values.pop().unwrap_or(Ok(None)),
-        pressure_units: units.clone(),
+        pressure_units: pressure.units.clone(),
         velocity: Ok(read.velocity.first().copied().flatten()),
         velocity_units: "um/s".to_owned(),
     });
