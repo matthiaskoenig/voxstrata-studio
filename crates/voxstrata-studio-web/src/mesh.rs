@@ -22,7 +22,8 @@ use futures_util::future::{LocalBoxFuture, Shared};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use voxstrata_studio::bridge::{decode, encode};
 use voxstrata_studio::mesh_worker::{
-    ALIVE_EVERY_MS, Answered, FromMesh, MeshServer, NewGpu, ToMesh, Unanswered,
+    ALIVE_EVERY_MS, Answered, FromMesh, MeshServer, NOT_STARTED, NewGpu, Stopped, ToMesh,
+    Unanswered,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -111,7 +112,7 @@ pub fn start(module: &JsValue, script: &str) {
                 .is_some_and(|link| link.book.overdue(js_sys::Date::now()))
         });
         if overdue {
-            stopped("it did not answer in time");
+            stopped(Stopped::Silent, "it did not answer in time");
         } else {
             capped();
         }
@@ -151,7 +152,7 @@ fn run(link: &Link) -> Result<Running, JsValue> {
     worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
     let onerror =
         Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
-            stopped(&event.message());
+            stopped(Stopped::Ended, &event.message());
         });
     worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
     let init = Object::new();
@@ -164,12 +165,24 @@ fn run(link: &Link) -> Result<Running, JsValue> {
     })
 }
 
+/// The messages which fail as a worker is started: by why.
+#[derive(Default)]
+struct Spawned {
+    /// Asked [`SENDS`](voxstrata_studio::mesh_worker::SENDS) times, of workers which stopped.
+    asked_out: Vec<u32>,
+    /// Not sent again: no worker could be started, or it took no message.
+    not_sent: Vec<u32>,
+}
+
 /// Start a worker for `link`, given the store first and then each message not answered
 /// ([`Unanswered::restart`]; the opening left out where `opening` is the message about to be
 /// sent): the messages which fail.
-fn spawn(link: &mut Link, opening: bool) -> Vec<u32> {
+fn spawn(link: &mut Link, opening: bool) -> Spawned {
     let restart = link.book.restart(js_sys::Date::now());
-    let mut failed = restart.failed;
+    let mut failed = Spawned {
+        asked_out: restart.failed,
+        not_sent: Vec::new(),
+    };
     let post: Vec<_> = restart
         .post
         .into_iter()
@@ -178,14 +191,20 @@ fn spawn(link: &mut Link, opening: bool) -> Vec<u32> {
     match run(link) {
         Ok(running) => {
             for (id, bytes) in &post {
-                if post_to(&running.worker, *id, bytes).is_err() && *id != 0 {
-                    failed.push(*id);
+                if let Err(e) = post_to(&running.worker, *id, bytes)
+                    && *id != 0
+                {
+                    web_sys::console::error_2(&"The mesh worker took no message:".into(), &e);
+                    failed.not_sent.push(*id);
                 }
             }
             connect(&running.worker);
             link.worker = Some(running);
         }
-        Err(_) => failed.extend(post.iter().map(|(id, _)| *id)),
+        Err(e) => {
+            web_sys::console::error_2(&"The mesh worker could not be started:".into(), &e);
+            failed.not_sent.extend(post.iter().map(|(id, _)| *id));
+        }
     }
     failed
 }
@@ -195,7 +214,7 @@ fn spawn(link: &mut Link, opening: bool) -> Vec<u32> {
 /// asked [`SENDS`] times fails.
 ///
 /// [`SENDS`]: voxstrata_studio::mesh_worker::SENDS
-fn stopped(why: &str) {
+fn stopped(how: Stopped, why: &str) {
     web_sys::console::error_1(&format!("The mesh worker stopped: {why}").into());
     RESTARTS.with(|r| r.set(r.get() + 1));
     let failed = LINK.with(|l| {
@@ -207,23 +226,31 @@ fn stopped(why: &str) {
             running.worker.terminate();
             link.retired = Some(running);
         }
-        if link.book.waiting() || link.book.port_waits() {
+        let spawned = if link.book.waiting() || link.book.port_waits() {
             spawn(link, false)
         } else {
-            Vec::new()
-        }
-        .into_iter()
-        .filter(|id| *id != 0)
-        .filter_map(|id| {
-            link.book.answered(id);
-            link.waiting.remove(&id)
-        })
-        .collect()
+            Spawned::default()
+        };
+        // each with why it failed: the console has the browser's words
+        let asked_out = spawned
+            .asked_out
+            .into_iter()
+            .map(|id| (id, how.failed_why()));
+        let not_sent = spawned
+            .not_sent
+            .into_iter()
+            .map(|id| (id, NOT_STARTED.to_owned()));
+        asked_out
+            .chain(not_sent)
+            .filter(|(id, _)| *id != 0)
+            .filter_map(|(id, why)| {
+                link.book.answered(id);
+                Some((link.waiting.remove(&id)?, why))
+            })
+            .collect::<Vec<_>>()
     });
-    for w in failed {
-        *w.answer.borrow_mut() = Some(Err(format!(
-            "the mesh worker stopped ({why}), asked twice; reload the page to start it again"
-        )));
+    for (w, why) in failed {
+        *w.answer.borrow_mut() = Some(Err(why));
         if let Some(waker) = w.waker {
             waker.wake();
         }
@@ -366,9 +393,10 @@ fn ask(request: Vec<u8>) -> Answered {
         let id = link.book.send(request.clone(), js_sys::Date::now());
         if let Err(e) = post_to(worker, id, &request) {
             link.book.answered(id);
-            return Err(format!(
-                "the mesh worker took no message ({e:?}); reload the page to start it again"
-            ));
+            web_sys::console::error_2(&"The mesh worker took no message:".into(), &e);
+            return Err(
+                "the mesh worker took no message; reload the page to start it again".to_owned(),
+            );
         }
         let answer: Answer = Rc::new(RefCell::new(None));
         link.waiting.insert(
@@ -441,7 +469,7 @@ pub fn stall(deadline_ms: f64) {
 /// Take the running worker for stopped while it waits for nothing (for the page's tests): the
 /// next message starts another.
 pub fn stop() {
-    stopped("stopped for the page's tests");
+    stopped(Stopped::Ended, "stopped for the page's tests");
 }
 
 /// Keep the running worker busy (alive) for `busy_ms` before it answers, take it for stopped

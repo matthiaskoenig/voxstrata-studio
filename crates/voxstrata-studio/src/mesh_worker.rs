@@ -109,6 +109,32 @@ pub const ALIVE_EVERY_MS: i32 = 1000;
 /// stopped) before it fails.
 pub const SENDS: u32 = 2;
 
+/// How the page found the mesh worker stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// An error ended it (the browser's words go to the console).
+    Ended,
+    /// It neither answered nor said it was alive in time.
+    Silent,
+}
+
+impl Stopped {
+    /// Why a message failed whose workers, each of the [`SENDS`] it was sent to, stopped this
+    /// way: what happened, and what to do.
+    pub fn failed_why(self) -> String {
+        let what = match self {
+            Stopped::Ended => "the mesh worker stopped while it worked on this",
+            Stopped::Silent => "the mesh worker stopped answering",
+        };
+        format!("{what}, asked twice; reload the page to start it again")
+    }
+}
+
+/// Why a message failed whose worker stopped and no other could be started (or took it) to ask
+/// it again: what happened, and what to do.
+pub const NOT_STARTED: &str = "the mesh worker stopped and another could not be started to ask \
+     again; reload the page to try again";
+
 /// A message sent to the mesh worker and not answered.
 #[derive(Clone, Debug)]
 struct Sent {

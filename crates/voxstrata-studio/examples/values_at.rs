@@ -16,7 +16,7 @@ fn main() -> Result<(), String> {
     let spec: SourceSpec = serde_json::from_str(spec).map_err(|e| format!("the spec: {e}"))?;
     let level: u8 = level.parse().map_err(|e| format!("the level: {e}"))?;
     let at = [x, y, z].map(|v| v.parse::<f64>().unwrap_or(f64::NAN));
-    let source = pollster::block_on(open_spec(&spec))?;
+    let source = pollster::block_on(open_spec(&spec)).map_err(|e| e.to_string())?;
     let grid = source.grid();
     let voxel = voxel_at(&grid, u32::from(level), at).ok_or("the point is off the grid")?;
     let values: Vec<Option<f32>> = (0..source.written())

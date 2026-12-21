@@ -208,7 +208,7 @@ fn read(
 
 // --- in a decode worker ---------------------------------------------------------------------
 
-type Opening = Shared<LocalBoxFuture<'static, Result<Opened, String>>>;
+type Opening = Shared<LocalBoxFuture<'static, Result<Opened, DataError>>>;
 
 thread_local! {
     /// The sources this decode worker opened (or is opening), by where they are.
@@ -248,12 +248,19 @@ pub fn decode_message(data: JsValue) {
             Ok((spec, key)) => match open(&spec).await {
                 Ok(source) => read_brick(&source, key).await,
                 Err(e) => {
-                    // opened again at the next read (the server may answer then)
+                    // opened again at the next read (the server may answer then); said by its
+                    // cause, as a read is
                     SOURCES.with(|s| s.borrow_mut().remove(&spec));
-                    Err(DataError::Failed(e))
+                    Err(e)
                 }
             },
-            Err(e) => Err(DataError::Failed(e)),
+            Err(e) => {
+                web_sys::console::error_1(&format!("A decode worker took no request: {e}").into());
+                Err(DataError::Failed(
+                    "a decode worker of the page did not understand the request; reload the page"
+                        .to_owned(),
+                ))
+            }
         };
         let answer = Object::new();
         let _ = Reflect::set(&answer, &"id".into(), &id.into());

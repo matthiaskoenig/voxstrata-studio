@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use voxstrata_data::DataError;
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::BrickKey;
@@ -577,8 +578,9 @@ impl BrickSource for MeshDescribed {
 /// A source opened where its spec says.
 pub type Opened = Arc<dyn BrickSource>;
 
-/// Open the source `spec` names: the synthetic field, or a store's field over HTTP.
-pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, String> {
+/// Open the source `spec` names: the synthetic field, or a store's field over HTTP (which the
+/// window opened before: what fails now is said by its cause, as a read is).
+pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, DataError> {
     match spec {
         SourceSpec::Synthetic {
             edge,
@@ -588,17 +590,26 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, String> {
             *edge, *levels, *times,
         )) as Opened),
         SourceSpec::Store { url, token, field } => {
-            crate::Dataset::open_url(url, token.clone(), Some(field.clone()))
-                .await
-                .and_then(|d| {
-                    d.bricks().ok_or_else(|| {
-                        format!("The store at {url} holds a mesh: it has no bricks to read.")
-                    })
-                })
+            let http = Arc::new(voxstrata_io::zarr3::HttpStore::new(url, token.clone()));
+            let changed = |why: String| DataError::Metadata(format!("{url}: {why}"));
+            let store = match voxstrata_io::open_any(http).await {
+                Ok(voxstrata_io::Opened::Voxels(store)) => store,
+                // (it held voxels when the window opened it)
+                Ok(voxstrata_io::Opened::Mesh(_)) => {
+                    return Err(changed("it holds a mesh now".to_owned()));
+                }
+                Err(voxstrata_io::IoError::Data(e)) => return Err(e),
+                Err(voxstrata_io::IoError::Contract(why)) => return Err(changed(why)),
+            };
+            store.field(field).await.map_err(|e| match e {
+                voxstrata_io::IoError::Data(e) => e,
+                voxstrata_io::IoError::Contract(why) => changed(why),
+            })
         }
-        SourceSpec::Mesh { var } => Err(format!(
-            "The volume of {var} is made by the mesh worker of the page that shows it."
-        )),
+        // (never asked of a decode worker: the mesh worker makes it)
+        SourceSpec::Mesh { var } => Err(DataError::Failed(format!(
+            "the volume of {var} is made by the mesh worker of the page that shows it"
+        ))),
     }
 }
 
@@ -613,7 +624,9 @@ pub async fn read_brick(
 /// Opens the sources a native host reads: the synthetic field, and stores over HTTP.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_opener() -> Opener {
-    Box::new(|desc: &SourceDesc| pollster::block_on(open_spec(&desc.spec)))
+    Box::new(|desc: &SourceDesc| {
+        pollster::block_on(open_spec(&desc.spec)).map_err(|e| e.to_string())
+    })
 }
 
 /// A worker on the window's own thread, over the bridge's bytes: the native stand-in for the
@@ -719,5 +732,32 @@ mod tests {
         assert_eq!(frame_interval(Some(1000.0), 6016.7), None);
         assert_eq!(frame_interval(Some(1000.0), 1000.0 + REST_MS), None);
         assert_eq!(frame_interval(None, 0.0), None);
+    }
+}
+
+#[cfg(test)]
+mod opening {
+    use super::*;
+
+    #[test]
+    fn a_decode_worker_whose_store_does_not_answer_says_so_in_plain_words() {
+        let spec = SourceSpec::Store {
+            url: "http://127.0.0.1:9/run/result.zarr".to_owned(),
+            token: None,
+            field: "glucose".to_owned(),
+        };
+        let e = pollster::block_on(open_spec(&spec))
+            .err()
+            .expect("not opened");
+        // as the decode pool says it: the window's toast
+        assert!(matches!(e, DataError::Store { .. }), "{e:?}");
+        let said = crate::said::unread("Some bricks", &e);
+        assert_eq!(
+            said,
+            format!(
+                "Some bricks could not be read: {}",
+                crate::said::UNREACHABLE
+            )
+        );
     }
 }

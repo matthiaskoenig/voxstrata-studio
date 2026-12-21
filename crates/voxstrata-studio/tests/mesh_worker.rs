@@ -390,3 +390,30 @@ fn a_cap_set_for_a_test_fails_a_message_past_it() {
     book.set_cap(None);
     assert_eq!(book.cap_ms(), ANSWER_CAP * 2000.0);
 }
+
+#[test]
+fn a_message_whose_workers_stopped_says_so_in_plain_words_and_how_often_it_was_asked() {
+    use voxstrata_studio::mesh_worker::{NOT_STARTED, SENDS, Stopped, Unanswered};
+    let piece = encode(&ToMesh::Refresh);
+    // sent to a worker which stopped, then to the next, which stopped too: failed, asked twice
+    let mut book = Unanswered::new(2000.0);
+    let id = book.send(piece, 0.0);
+    assert!(book.restart(10.0).failed.is_empty());
+    assert_eq!(book.restart(20.0).failed, vec![id]);
+    assert_eq!(SENDS, 2, "the words say twice");
+    assert_eq!(
+        Stopped::Ended.failed_why(),
+        "the mesh worker stopped while it worked on this, asked twice; reload the page to \
+         start it again"
+    );
+    assert_eq!(
+        Stopped::Silent.failed_why(),
+        "the mesh worker stopped answering, asked twice; reload the page to start it again"
+    );
+    // one whose worker stopped and none could be started to ask it again: asked once
+    assert_eq!(
+        NOT_STARTED,
+        "the mesh worker stopped and another could not be started to ask again; reload the \
+         page to try again"
+    );
+}
