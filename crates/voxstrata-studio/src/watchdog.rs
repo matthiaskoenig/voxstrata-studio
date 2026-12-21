@@ -52,8 +52,8 @@ impl Stalled {
         let s = wait.as_secs_f64();
         match self {
             Stalled::NotOpened => format!(
-                "The window did not open for more than {s} s, {lost}: its data took too long \
-                 to open. Check that the store answers, or wait longer with --wait."
+                "The window took more than {s} s to open, {lost}: its store was slow to open. \
+                 Check that the store answers, or wait longer with --wait."
             ),
             Stalled::NotDrawn => format!(
                 "The window was not drawn for more than {s} s, {lost} (a hidden window, or one \

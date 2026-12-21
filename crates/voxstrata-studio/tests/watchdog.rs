@@ -84,8 +84,8 @@ fn a_window_which_does_not_open_is_ended_and_said_not_to_have_opened() {
     );
     assert_eq!(
         Stalled::NotOpened.said(wait, "so nothing was measured"),
-        "The window did not open for more than 10 s, so nothing was measured: its data took \
-         too long to open. Check that the store answers, or wait longer with --wait."
+        "The window took more than 10 s to open, so nothing was measured: its store was slow \
+         to open. Check that the store answers, or wait longer with --wait."
     );
 }
 
@@ -141,8 +141,18 @@ fn the_watching_thread_ends_only_a_window_which_is_no_longer_drawn() {
 
 #[test]
 fn every_frame_of_the_window_is_a_sign_of_life() {
-    let start = Instant::now() - s(100.0);
+    // looked at from the future (no instant before now is asked for: a machine started a
+    // moment ago has none): with a wait of 10 s, a window with no sign of life since `start`
+    // stalls 15 s after it
+    let wait = s(10.0);
+    let start = Instant::now();
     let pulse = Arc::new(Pulse::starting(start));
+    assert_eq!(
+        pulse.check(start + s(15.0), wait, GRACE),
+        Check::Stalled(Stalled::NotOpened)
+    );
+    // the window opens a while after the start: a sign of life
+    std::thread::sleep(s(0.2));
     let watched = pulse.clone();
     let mut h = Harness::builder()
         .with_size([640.0, 480.0])
@@ -152,19 +162,20 @@ fn every_frame_of_the_window_is_a_sign_of_life() {
                 .expect("the window")
                 .watched(watched)
         });
-    // opened just now: 100 s after the start, and not stalled with a wait of 10 s
-    let wait = s(10.0);
+    let opened = Instant::now();
     assert!(matches!(
-        pulse.check(Instant::now(), wait, GRACE),
+        pulse.check(start + s(15.1), wait, GRACE),
         Check::Alive(_)
     ));
-    // a frame drawn a minute on (the test's clock) would not show; so look from the future:
-    // without frames the window stalls 15 s after it opened, with a frame 15 s after the frame
-    let opened = Instant::now();
-    std::thread::sleep(s(0.05));
+    assert_eq!(
+        pulse.check(opened + s(15.0), wait, GRACE),
+        Check::Stalled(Stalled::NotDrawn)
+    );
+    // and so is a frame, a while after the window opened
+    std::thread::sleep(s(0.2));
     h.step();
     assert!(matches!(
-        pulse.check(opened + s(15.02), wait, GRACE),
+        pulse.check(opened + s(15.1), wait, GRACE),
         Check::Alive(_)
     ));
 }

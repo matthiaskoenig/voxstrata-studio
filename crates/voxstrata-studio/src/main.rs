@@ -1,7 +1,7 @@
 //! `voxstrata-studio [<store> [<field>]]`: open a result store, or the synthetic field with
 //! `--synthetic <edge>` (the default without a store); `--screenshot <png>` saves the window once
-//! every brick arrived and closes it, or fails when the window did not settle within `--wait`.
-//! A store may be an address (`http://host:port/...`): of a store `voxstrata serve` serves, or
+//! every brick arrived and closes it, or fails when the window did not open, or did not settle,
+//! within `--wait`. A store may be an address (`http://host:port/...`): of a store `voxstrata serve` serves, or
 //! of the server itself, whose stores and runs the window lists; its token comes from the
 //! address (`#token=...`) or `VOXSTRATA_TOKEN`.
 
@@ -68,8 +68,9 @@ fn main() -> eframe::Result {
                      --screenshot: save the window once every brick arrived, then close\n\
                      --bench: after the first picture, turn the 3D views while playing for <s> seconds;\n\
                      \x20 print the first picture's time, the frame times and the playback rate as JSON\n\
-                     --wait: how long --screenshot and --bench wait for the window to settle (300 s);\n\
-                     \x20 past it they say what is still busy and fail\n\
+                     --wait: how long --screenshot and --bench wait for the window to open (its store\n\
+                     \x20 opened too), and then for it to settle (300 s); past it they say what kept\n\
+                     \x20 them and fail\n\
                      --size: the window's inner size in points"
                 );
                 return Ok(());
