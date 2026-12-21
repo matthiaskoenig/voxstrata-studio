@@ -167,6 +167,39 @@ fn results_with_a_perfusion_offer_pressure_without_a_time_course() {
 }
 
 #[test]
+fn a_pin_on_the_pressure_has_no_time_course() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(&store(dir.path()));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Add a variable")
+        .click();
+    settle(&mut h);
+    h.get_by_label("Add pressure").click();
+    settle(&mut h);
+    h.state_mut().pin_points(&[vec![15.0, 25.0, 15.0]]);
+    settle(&mut h);
+    let report = h.state().report();
+    assert_eq!(report["pins"].as_array().map(Vec::len), Some(1), "pinned");
+    let lanes: Vec<&str> = report["courses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["variable"].as_str())
+        .collect();
+    // the glucose over time; the pressure is the same at every time: the probe tells it
+    assert_eq!(lanes, ["glucose"], "the lanes of the time courses");
+    // only the pressure shown: no course, said in their place
+    h.state_mut().document_mut().panels[0].variable = "pressure".to_owned();
+    settle(&mut h);
+    assert_eq!(h.state().report()["courses"], json!([]));
+    assert!(has_text(
+        &h,
+        "The variables shown are the same at every time, so they have no time course: show \
+         one which changes to plot its course here."
+    ));
+}
+
+#[test]
 fn a_window_keeps_no_copy_of_what_it_draws_unless_asked() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = window(Dataset::open(&store(dir.path()), Some("glucose")).expect("the store"));

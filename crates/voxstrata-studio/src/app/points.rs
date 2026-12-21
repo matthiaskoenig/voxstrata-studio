@@ -55,6 +55,10 @@ pub(super) struct PendingClick {
     at: f64,
 }
 
+/// The note in place of the time courses where every variable shown is the same at every time.
+const STEADY_ONLY: &str = "The variables shown are the same at every time, so they have no \
+                               time course: show one which changes to plot its course here.";
+
 /// The window's points: the probe, the pins, their courses and the picks on their way.
 #[derive(Default)]
 pub(super) struct Points {
@@ -66,6 +70,8 @@ pub(super) struct Points {
     pub(super) pins: Pins,
     pub(super) courses: crate::courses::Courses,
     pub(super) lanes: Vec<crate::courses::Lane>,
+    /// Whether every variable shown is the same at every time (none has a course).
+    steady_only: bool,
     hover: Option<PendingPick>,
     /// The panel and pixel the probe last picked at.
     last_hover: Option<(usize, [u32; 2])>,
@@ -288,7 +294,10 @@ impl Studio {
             }
         }
         let points = &mut self.points;
-        points.lanes = points.courses.poll(&points.pins, &readable, time);
+        // a variable the same at every time has no course: the probe tells its value
+        let over_time = readable.over_time();
+        points.steady_only = over_time.names().is_empty() && !readable.names().is_empty();
+        points.lanes = points.courses.poll(&points.pins, over_time, time);
         match points.courses.failure() {
             Some(why) if !points.failure_told => {
                 points.failure_told = true;
@@ -599,6 +608,11 @@ impl Studio {
                 )
                 .color(p.muted),
             );
+            return;
+        }
+        if points.steady_only {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(STEADY_ONLY).color(p.muted)).wrap());
             return;
         }
         let dark = t.is_dark();

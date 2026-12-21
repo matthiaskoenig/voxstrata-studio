@@ -111,6 +111,32 @@ impl From<&Readable> for Readable {
 }
 
 impl Readable {
+    /// The variables which change over time, the ones the time courses read: of a mesh, not
+    /// its pressure or its properties (the same at every time, which the probe tells).
+    pub fn over_time(&self) -> Readable {
+        match self {
+            Readable::Bricks { .. } => self.clone(),
+            Readable::Mesh(m) => {
+                let steady: Vec<String> = m
+                    .source
+                    .variables()
+                    .into_iter()
+                    .filter(|v| {
+                        matches!(
+                            v.kind,
+                            voxstrata_data::mesh::MeshVarKind::Pressure
+                                | voxstrata_data::mesh::MeshVarKind::Property { .. }
+                        )
+                    })
+                    .map(|v| v.key())
+                    .collect();
+                let mut m = m.clone();
+                m.vars.retain(|v| !steady.contains(&v.key));
+                Readable::Mesh(m)
+            }
+        }
+    }
+
     /// The names of the variables, in order.
     pub fn names(&self) -> Vec<String> {
         match self {
