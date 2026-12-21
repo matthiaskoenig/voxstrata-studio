@@ -567,6 +567,20 @@ fn until(
     }
 }
 
+/// Date the last output of the store at `path` (its root attributes last written) `utc`
+/// (`12:10:31`, of 2026-12-12), as the engine raises `written` at each output time.
+fn last_output_at(path: &Path, utc: &str) {
+    let clock: Vec<u64> = utc.split(':').map(|n| n.parse().unwrap()).collect();
+    // 2026-12-12T00:00:00Z
+    let s = 1_797_033_600 + clock[0] * 3600 + clock[1] * 60 + clock[2];
+    std::fs::File::options()
+        .write(true)
+        .open(path.join("zarr.json"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(s))
+        .unwrap();
+}
+
 #[test]
 fn about_this_run_follows_a_run_still_being_written() {
     let dir = tempfile::tempdir().unwrap();
@@ -574,15 +588,25 @@ fn about_this_run_follows_a_run_still_being_written() {
     rewrite_run(&path, |run| {
         run.as_object_mut().unwrap().remove("finished");
     });
+    last_output_at(&path, "12:10:31");
     let mut h = opened(&path);
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "About this run")
         .click();
     // (a run not finished is read again while shown: the window does not rest)
-    until(&mut h, "the record shows", |h| has_text(h, "not yet"));
-    assert!(has_text(&h, "So far: the run has not finished."));
-    // the wall time so far, from its start to now, said to be so
-    assert!(has_text_with(&h, "so far"), "the wall time so far");
+    until(&mut h, "the record shows", |h| {
+        has_text(h, "no end recorded")
+    });
+    assert!(has_text(&h, "Not final: the run has not recorded its end."));
+    // the wall time up to its last output, said to be so; never a time which grows by itself
+    assert!(has_text(&h, "2026-12-12 12:10:31 UTC"), "the last output");
+    assert!(has_text(&h, "2 min 00 s up to the last output"));
+    assert!(!has_text_with(&h, "so far"));
+    // another output: followed without opening it again
+    last_output_at(&path, "12:12:31");
+    until(&mut h, "the next output shows", |h| {
+        has_text(h, "4 min 00 s up to the last output")
+    });
     // the run finishes after its last output: the dialog shows it without being opened again
     rewrite_run(&path, |run| {
         run["finished"] = json!("2026-12-12T12:14:37Z");
@@ -591,7 +615,54 @@ fn about_this_run_follows_a_run_still_being_written() {
         has_text(h, "6 min 06 s")
     });
     assert!(has_text(&h, "2026-12-12 12:14:37 UTC"));
-    assert!(!has_text(&h, "So far: the run has not finished."));
+    assert!(!has_text(
+        &h,
+        "Not final: the run has not recorded its end."
+    ));
+    assert!(
+        !has_text(&h, "2026-12-12 12:12:31 UTC"),
+        "no last output once ended"
+    );
+    let reads = h.state().record_reads();
+    for _ in 0..40 {
+        h.step();
+    }
+    assert_eq!(
+        h.state().record_reads(),
+        reads,
+        "a finished run is not read again"
+    );
+}
+
+#[test]
+fn a_run_which_stopped_without_an_end_is_read_less_and_less_often() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = store(dir.path());
+    rewrite_run(&path, |run| {
+        run.as_object_mut().unwrap().remove("finished");
+    });
+    last_output_at(&path, "12:10:31");
+    let mut h = opened(&path);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    until(&mut h, "the record shows", |h| {
+        has_text(h, "no end recorded")
+    });
+    let first = h.state().record_reads();
+    // a minute of the window's clock (a step is 0.25 s): read again after 1, 2, 4, ... s
+    // while nothing changes, not each second
+    for _ in 0..240 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let reads = h.state().record_reads() - first;
+    assert!(
+        (3..=7).contains(&reads),
+        "read again {reads} times in a minute"
+    );
+    // what it says stays: the time up to its last output, not one which grows
+    assert!(has_text(&h, "2 min 00 s up to the last output"));
 }
 
 #[test]

@@ -60,6 +60,43 @@ pub trait Store: Send + Sync {
     fn local_dir(&self) -> Option<&std::path::Path> {
         None
     }
+
+    /// When `key` was last written, s since 1970-01-01 UTC; `None` where the key does not exist
+    /// or the store does not tell.
+    fn modified<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<f64>, DataError>> {
+        let _ = key;
+        Box::pin(std::future::ready(Ok(None)))
+    }
+}
+
+/// The days from 1970-01-01 to the date `y`-`m`-`d` of the proleptic Gregorian calendar.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The time an HTTP date (`Sat, 12 Dec 2026 12:10:31 GMT`, as `Last-Modified` gives it) says, s
+/// since 1970-01-01 UTC; `None` where it is no such date.
+pub fn http_date_seconds(text: &str) -> Option<f64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (_, rest) = text.trim().split_once(", ")?;
+    let mut words = rest.split(' ');
+    let d: i64 = words.next()?.parse().ok()?;
+    let month = words.next()?;
+    let m = MONTHS.iter().position(|&m| m == month)? as i64 + 1;
+    let y: i64 = words.next()?.parse().ok()?;
+    let mut clock = words.next()?.split(':').map(|n| n.parse::<i64>().ok());
+    let (h, mi, s) = (clock.next()??, clock.next()??, clock.next()??);
+    if words.next()? != "GMT" || words.next().is_some() || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((days_from_civil(y, m, d) * 86_400 + h * 3600 + mi * 60 + s) as f64)
 }
 
 fn meta_error(what: &str, message: impl std::fmt::Display) -> DataError {
@@ -990,6 +1027,36 @@ fn copy_overlap<T: Copy>(
                 break;
             }
             p[a] = start[a];
+        }
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    #[test]
+    fn http_dates_read_as_utc_seconds() {
+        assert_eq!(
+            http_date_seconds("Sat, 12 Dec 2026 12:10:31 GMT"),
+            Some(1_797_077_431.0)
+        );
+        assert_eq!(
+            http_date_seconds("Thu, 01 Jan 1970 00:00:00 GMT"),
+            Some(0.0)
+        );
+        assert_eq!(
+            http_date_seconds("Tue, 29 Feb 2028 23:59:59 GMT"),
+            Some(1_835_481_599.0)
+        );
+        for bad in [
+            "",
+            "Sat, 12 Dec 2026 12:10:31",
+            "Sat, 12 Dek 2026 12:10:31 GMT",
+            "Saturday, 12-Dec-26 12:10:31 GMT",
+            "Sat, 12 Dec 2026 12:10 GMT",
+        ] {
+            assert_eq!(http_date_seconds(bad), None, "{bad}");
         }
     }
 }

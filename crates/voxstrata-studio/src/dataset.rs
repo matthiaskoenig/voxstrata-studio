@@ -450,6 +450,20 @@ impl StoreInfo {
         }
     }
 
+    /// When the store wrote its last output, s since 1970-01-01 UTC (none: it does not tell),
+    /// or why it could not be read.
+    pub fn written_at(&self) -> BoxFuture<'static, Result<Option<f64>, String>> {
+        match self.clone() {
+            StoreInfo::Voxels(s) => {
+                Box::pin(async move { s.written_at().await.map_err(|e| e.to_string()) })
+            }
+            StoreInfo::Mesh(s) => {
+                Box::pin(async move { s.written_at().await.map_err(|e| e.to_string()) })
+            }
+            StoreInfo::Remote(s) => Box::pin(async move { s.written_at().await }),
+        }
+    }
+
     /// The record of the run (none: the store keeps none), or why it could not be read.
     pub fn record(&self) -> BoxFuture<'static, Result<Option<Record>, String>> {
         match self.clone() {

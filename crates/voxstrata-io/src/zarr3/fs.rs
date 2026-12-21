@@ -23,7 +23,8 @@ impl FsStore {
         self.read(key, ByteRange::All)
     }
 
-    fn read(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
+    /// The file of `key`, refused where it is outside the store.
+    fn path(&self, key: &str) -> Result<PathBuf, DataError> {
         let relative = Path::new(key);
         if relative
             .components()
@@ -33,7 +34,29 @@ impl FsStore {
                 "the key {key} leaves the store"
             )));
         }
-        let path = self.root.join(relative);
+        Ok(self.root.join(relative))
+    }
+
+    /// When the file of `key` was last written (its modification time).
+    fn modified_at(&self, key: &str) -> Result<Option<f64>, DataError> {
+        let path = self.path(key)?;
+        let error = |e: std::io::Error| DataError::Store {
+            what: path.display().to_string(),
+            message: e.to_string(),
+        };
+        let modified = match std::fs::metadata(&path) {
+            Ok(m) => m.modified().map_err(error)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(error(e)),
+        };
+        Ok(Some(match modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => after.as_secs_f64(),
+            Err(before) => -before.duration().as_secs_f64(),
+        }))
+    }
+
+    fn read(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
+        let path = self.path(key)?;
         let error = |e: std::io::Error| DataError::Store {
             what: path.display().to_string(),
             message: e.to_string(),
@@ -73,5 +96,9 @@ impl Store for FsStore {
 
     fn local_dir(&self) -> Option<&Path> {
         Some(&self.root)
+    }
+
+    fn modified<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<f64>, DataError>> {
+        Box::pin(std::future::ready(self.modified_at(key)))
     }
 }

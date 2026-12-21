@@ -872,6 +872,11 @@ impl StudioApp {
         })
     }
 
+    /// The reads of the record of the run made since About this run opened (for tests).
+    pub fn record_reads(&self) -> u32 {
+        self.st().record.reads_made()
+    }
+
     /// The legend of panel `panel`'s flow in the last frame.
     pub fn flow_legend(&self, panel: usize) -> Option<voxstrata_doc::present::FlowLegend> {
         self.st().presenter.flow_legend(panel)
@@ -3996,9 +4001,14 @@ impl StudioApp {
         if s.about_open {
             match (s.record.record(), s.record.error()) {
                 // the record shown stays, the read which failed said in it
-                (Some(record), failed) => {
-                    crate::about::show(&ctx, &mut s.about_open, &s.dataset.name, record, failed)
-                }
+                (Some(record), failed) => crate::about::show(
+                    &ctx,
+                    &mut s.about_open,
+                    &s.dataset.name,
+                    record,
+                    s.record.last_output(),
+                    failed,
+                ),
                 (None, Some(why)) => {
                     s.toasts.add(
                         &ctx,

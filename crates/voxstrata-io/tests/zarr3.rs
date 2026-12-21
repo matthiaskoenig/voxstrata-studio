@@ -162,3 +162,101 @@ fn a_region_outside_the_array_is_an_error() {
     assert!(pollster::block_on(array.read_region(&store, &[0, 0, 0, 0], &[1, 14, 1, 1])).is_err());
     assert!(FsStore::new(dir.path()).get_blocking("../x").is_err());
 }
+
+/// 2026-12-12T12:10:31Z, s since 1970-01-01 UTC.
+const LAST_OUTPUT: u64 = 1_797_077_431;
+
+#[test]
+fn a_file_store_tells_when_a_key_was_last_written() {
+    use voxstrata_io::zarr3::Store;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("zarr.json");
+    std::fs::write(&file, "{}").unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(LAST_OUTPUT);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    let store = FsStore::new(dir.path());
+    let modified = pollster::block_on(store.modified("zarr.json")).unwrap();
+    assert_eq!(modified, Some(LAST_OUTPUT as f64));
+    assert_eq!(pollster::block_on(store.modified("absent")).unwrap(), None);
+    assert!(pollster::block_on(store.modified("../zarr.json")).is_err());
+}
+
+#[test]
+fn a_memory_store_tells_when_a_key_was_set() {
+    use voxstrata_io::zarr3::{MemoryStore, Store};
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    let store = MemoryStore::new();
+    let before = now();
+    store.insert("zarr.json", b"{}".to_vec());
+    let after = now();
+    let modified = pollster::block_on(store.modified("zarr.json"))
+        .unwrap()
+        .expect("a time");
+    assert!(before <= modified && modified <= after, "{modified}");
+    assert_eq!(pollster::block_on(store.modified("absent")).unwrap(), None);
+}
+
+/// A server on a port of its own answering each request with `answer`, the requests it got
+/// sent on the channel.
+fn server(answer: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let _ = sent.send(String::from_utf8_lossy(&request).into_owned());
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    (base, got)
+}
+
+#[test]
+fn an_http_store_tells_when_a_key_was_last_written_by_its_last_modified() {
+    use voxstrata_io::zarr3::{HttpStore, Store};
+    let (base, got) = server(
+        "HTTP/1.1 200 OK\r\nLast-Modified: Sat, 12 Dec 2026 12:10:31 GMT\r\nContent-Length: 2\r\n\
+         Connection: close\r\n\r\n",
+    );
+    let store = HttpStore::new(&base, Some("t0ken".to_owned()));
+    let modified = pollster::block_on(store.modified("zarr.json")).unwrap();
+    assert_eq!(modified, Some(LAST_OUTPUT as f64));
+    let request = got.recv().unwrap();
+    assert!(request.starts_with("HEAD /zarr.json "), "{request}");
+    assert!(request.contains("Bearer t0ken"), "{request}");
+    // a server which does not tell, or has no such file
+    let (base, _got) = server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n");
+    let store = HttpStore::new(&base, None);
+    assert_eq!(
+        pollster::block_on(store.modified("zarr.json")).unwrap(),
+        None
+    );
+    let (base, _got) =
+        server("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let store = HttpStore::new(&base, None);
+    assert_eq!(
+        pollster::block_on(store.modified("zarr.json")).unwrap(),
+        None
+    );
+}

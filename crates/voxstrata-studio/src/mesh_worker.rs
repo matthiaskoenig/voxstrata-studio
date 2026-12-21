@@ -87,6 +87,8 @@ pub enum ToMesh {
     Totals,
     /// Read the information of the store's run.
     Run,
+    /// Tell when the store wrote its last output.
+    WrittenAt,
 }
 
 impl ToMesh {
@@ -414,6 +416,9 @@ pub enum FromMesh {
     /// The information of the store's run as JSON text (none: it has none), or why it could
     /// not be read.
     Run(Result<Option<String>, String>),
+    /// When the store wrote its last output, s since 1970-01-01 UTC (none: it does not tell),
+    /// or why it could not be read.
+    WrittenAt(Result<Option<f64>, String>),
 }
 
 impl FromMesh {
@@ -429,6 +434,7 @@ impl FromMesh {
             FromMesh::Vessels(_) => "the vessel trees",
             FromMesh::Totals(_) => "the totals",
             FromMesh::Run(_) => "the record of the run",
+            FromMesh::WrittenAt(_) => "the time of the last output",
         }
     }
 }
@@ -630,6 +636,19 @@ impl RemoteMesh {
             FromMesh::Run(Err(why)) => Err(why),
             other => Err(format!(
                 "the mesh worker answered {} to the record of the run",
+                other.what()
+            )),
+        }
+    }
+
+    /// When the store wrote its last output, read in the worker, s since 1970-01-01 UTC (none:
+    /// it does not tell).
+    pub async fn written_at(&self) -> Result<Option<f64>, String> {
+        let answer = (self.ask)(encode(&ToMesh::WrittenAt)).await?;
+        match decode::<FromMesh>(&answer)? {
+            FromMesh::WrittenAt(at) => at,
+            other => Err(format!(
+                "the mesh worker answered {} to the time of the last output",
                 other.what()
             )),
         }
@@ -972,6 +991,9 @@ impl MeshServer {
                     .map(|run| run.map(|v| v.to_string()))
                     .map_err(|e| e.to_string()),
             ),
+            ToMesh::WrittenAt => {
+                FromMesh::WrittenAt(self.store.written_at().await.map_err(|e| e.to_string()))
+            }
             ToMesh::LoseDevice => {
                 if let Some(gpu) = &self.kernels.lock().expect("the kernels").gpu {
                     gpu.device.destroy();

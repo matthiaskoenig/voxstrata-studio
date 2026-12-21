@@ -199,6 +199,13 @@ impl ResultStore {
         self.meta.read().expect("the root attributes").times.len() as u32
     }
 
+    /// When the store last raised the output times written (the root attributes last written),
+    /// s since 1970-01-01 UTC: the time of its last output once it has one; `None` where the
+    /// store does not tell.
+    pub async fn written_at(&self) -> Result<Option<f64>, IoError> {
+        Ok(self.store.modified("zarr.json").await?)
+    }
+
     /// The record of the run as written (`None`: the store keeps none), each section read on
     /// its own so a damaged one leaves the others.
     pub fn provenance_json(&self) -> Option<Value> {

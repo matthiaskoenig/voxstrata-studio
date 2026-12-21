@@ -86,6 +86,26 @@ impl HttpStore {
         }
         Ok(Some(bytes))
     }
+
+    /// When `key` was last written, as the server's `Last-Modified` says (a `HEAD` request);
+    /// none where the server has no such file or does not say.
+    pub fn modified_blocking(&self, key: &str) -> Result<Option<f64>, DataError> {
+        let url = format!("{}/{key}", self.base);
+        let mut request = self.agent.head(&url);
+        if let Some(token) = &self.token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let answer = request.call().map_err(|e| failed(&url, e.to_string()))?;
+        match answer.status().as_u16() {
+            404 => Ok(None),
+            200 => Ok(answer
+                .headers()
+                .get("Last-Modified")
+                .and_then(|v| v.to_str().ok())
+                .and_then(super::http_date_seconds)),
+            status => Err(failed(&url, format!("HTTP {status}"))),
+        }
+    }
 }
 
 impl Store for HttpStore {
@@ -95,5 +115,9 @@ impl Store for HttpStore {
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
         Box::pin(async move { self.get_blocking(key, range) })
+    }
+
+    fn modified<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<f64>, DataError>> {
+        Box::pin(async move { self.modified_blocking(key) })
     }
 }

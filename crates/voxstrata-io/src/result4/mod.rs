@@ -400,6 +400,13 @@ impl Result4Store {
         }))
     }
 
+    /// When the store last raised the output times written (the root attributes last written),
+    /// s since 1970-01-01 UTC: the time of its last output once it has one; `None` where the
+    /// store does not tell.
+    pub async fn written_at(&self) -> Result<Option<f64>, IoError> {
+        Ok(self.store.modified("zarr.json").await?)
+    }
+
     /// The information of the run as last written (`None`: the store has none): the attributes
     /// of the group `run` as they are, a `contracts::RunInfo` of the voxstrata that wrote them
     /// (whose keys differ between versions).
