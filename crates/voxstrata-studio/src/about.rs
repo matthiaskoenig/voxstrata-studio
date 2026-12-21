@@ -53,11 +53,11 @@ pub struct RecordView {
     made: u32,
 }
 
-/// A read of the record: of the store `store`, the record (none: a voxel store's, which it
-/// keeps with it) and when the store wrote its last output.
+/// A read of the record: of the store `store`, the record and when the store wrote its last
+/// output.
 struct RecordRead {
     store: usize,
-    record: Option<Result<Option<Record>, String>>,
+    record: Result<Option<Record>, String>,
     last_output: Result<Option<f64>, String>,
 }
 
@@ -81,26 +81,26 @@ impl RecordView {
                 ..RecordView::default()
             };
         }
-        // a voxel store keeps its record with it, as it last read it
-        let voxels = match store {
-            Some(StoreInfo::Voxels(s)) if open => {
-                self.record = s.provenance_json().map(Record::Voxels);
-                true
-            }
-            _ => false,
-        };
+        // a voxel store keeps its record with it as it last read it: shown at once, while it is
+        // read again
+        if let Some(StoreInfo::Voxels(s)) = store
+            && open
+            && self.record.is_none()
+            && self.asked.is_none()
+        {
+            self.record = s.provenance_json().map(Record::Voxels);
+        }
         for read in self.reads.take() {
             if read.store != self.store {
                 continue;
             }
             let before = (self.record.clone(), self.last_output);
             match read.record {
-                Some(Ok(record)) => {
+                Ok(record) => {
                     self.error = None;
                     self.record = record;
                 }
-                Some(Err(e)) => self.error = Some(e),
-                None => {}
+                Err(e) => self.error = Some(e),
             }
             if let Ok(at) = read.last_output {
                 self.last_output = at;
@@ -127,16 +127,12 @@ impl RecordView {
         if self.reads.in_flight() == 0 && due {
             self.asked = Some((written, now));
             self.made += 1;
-            let record = (!voxels).then(|| store.record());
+            let record = store.record();
             let last_output = store.written_at();
             self.reads.spawn(async move {
-                let record = match record {
-                    Some(read) => Some(read.await),
-                    None => None,
-                };
                 RecordRead {
                     store: id,
-                    record,
+                    record: record.await,
                     last_output: last_output.await,
                 }
             });
@@ -164,10 +160,13 @@ impl RecordView {
         self.record.as_ref()
     }
 
-    /// When the store wrote its last output as last read, s since 1970-01-01 UTC (none: it does
-    /// not tell).
-    pub fn last_output(&self) -> Option<f64> {
-        self.last_output
+    /// The store's last output as last read.
+    pub fn last_output(&self) -> LastOutput {
+        match (self.asked, self.last_output) {
+            (Some((0, _)), _) => LastOutput::NoneYet,
+            (_, Some(at)) => LastOutput::At(at),
+            (_, None) => LastOutput::NotKnown,
+        }
     }
 
     /// Why the last read failed (until one succeeds).
@@ -184,6 +183,17 @@ impl RecordView {
     pub fn reads_made(&self) -> u32 {
         self.made
     }
+}
+
+/// A store's last output, as About this run tells it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LastOutput {
+    /// Written at this time, s since 1970-01-01 UTC.
+    At(f64),
+    /// The store has written no output time yet.
+    NoneYet,
+    /// The store does not tell when (it has no such time, or keeps no count of its outputs).
+    NotKnown,
 }
 
 /// The record of a run, as its store keeps it.
@@ -349,9 +359,9 @@ fn shell_line(words: &[String]) -> String {
 const NO_END: &str = "no end recorded";
 
 /// The wall time of a run started at `started`: to its end `ended`; without one, up to its last
-/// output `last_output` (s since 1970-01-01 UTC) and said to be so, never to now (a run which
-/// stopped without an end would count on for ever); empty where the times do not read.
-fn wall_time(started: &str, ended: Option<&str>, last_output: Option<f64>) -> String {
+/// output and said to be so, never to now (a run which stopped without an end would count on
+/// for ever); empty where the times do not read.
+fn wall_time(started: &str, ended: Option<&str>, last_output: LastOutput) -> String {
     let Some(start) = rfc3339_seconds(started) else {
         return String::new();
     };
@@ -359,11 +369,14 @@ fn wall_time(started: &str, ended: Option<&str>, last_output: Option<f64>) -> St
         (Some(end), _) => {
             rfc3339_seconds(end).map_or_else(String::new, |end| format_duration(end - start))
         }
-        (None, Some(last)) => format!(
+        (None, LastOutput::At(last)) => format!(
             "{} up to the last output",
             format_duration((last - start).max(0.0))
         ),
-        (None, None) => "not known: no end recorded, no time of its last output".to_owned(),
+        (None, LastOutput::NoneYet) => "not known: nothing is output yet".to_owned(),
+        (None, LastOutput::NotKnown) => {
+            "not known: no end recorded, no time of its last output".to_owned()
+        }
     }
 }
 
@@ -390,16 +403,18 @@ fn utc_of(s: f64) -> String {
 }
 
 /// The rows of a run's end: `title` (`Ended`, `Finished`) at `ended`, or that it recorded none
-/// and when it wrote its last output; then its wall time.
+/// and when it wrote its last output (or that it wrote none yet); then its wall time.
 fn end_rows(
     title: &'static str,
     started: &str,
     ended: Option<&str>,
-    last_output: Option<f64>,
+    last_output: LastOutput,
 ) -> Vec<(&'static str, String)> {
     let mut rows = vec![(title, ended.map_or_else(|| NO_END.to_owned(), format_utc))];
-    if let (None, Some(last)) = (ended, last_output) {
-        rows.push(("Last output", utc_of(last)));
+    match (ended, last_output) {
+        (None, LastOutput::At(last)) => rows.push(("Last output", utc_of(last))),
+        (None, LastOutput::NoneYet) => rows.push(("Last output", "none yet".to_owned())),
+        _ => {}
     }
     rows.push(("Wall time", wall_time(started, ended, last_output)));
     rows
@@ -557,8 +572,8 @@ fn simulation(ui: &mut Ui, s: SimulationRecord) {
     );
 }
 
-/// The run of a voxel store, whose last output was written at `last_output`.
-fn run(ui: &mut Ui, r: RunRecord, last_output: Option<f64>) {
+/// The run of a voxel store, with its last output.
+fn run(ui: &mut Ui, r: RunRecord, last_output: LastOutput) {
     let precision_text = if r.precision_used == r.precision_requested {
         precision(r.precision_used).to_owned()
     } else {
@@ -864,8 +879,8 @@ struct MeshRun {
     partition: PartitionSummary,
 }
 
-/// The run on a mesh, whose last output was written at `last_output`.
-fn mesh_run(ui: &mut Ui, r: MeshRun, last_output: Option<f64>) {
+/// The run on a mesh, with its last output.
+fn mesh_run(ui: &mut Ui, r: MeshRun, last_output: LastOutput) {
     let from = match r.threads.source {
         ThreadsSource::Cli => "as the command line set",
         ThreadsSource::Env => "as VOXSTRATA_THREADS set",
@@ -976,7 +991,7 @@ fn mesh_mesher(ui: &mut Ui, m: MeshSummary) {
 }
 
 /// The sections of the record `record` of a run on a mesh.
-fn mesh_record(ui: &mut Ui, record: &Value, last_output: Option<f64>) {
+fn mesh_record(ui: &mut Ui, record: &Value, last_output: LastOutput) {
     section(ui, Some(record), "Simulation", mesh_inputs);
     ui.columns(2, |columns| {
         let [left, right] = columns else {
@@ -1018,15 +1033,14 @@ fn json_block(ui: &mut Ui, value: &Value) {
 }
 
 /// The record `record` of the store `store` in a dialog while `open`; Escape, a click beside it
-/// or its close button close it. `last_output`: when the store wrote its last output, s since
-/// 1970-01-01 UTC (none: it does not tell). `failed`: why the record could not be read again
+/// or its close button close it. `last_output`: the store's last output. `failed`: why the record could not be read again
 /// (it shows the record as last read).
 pub fn show(
     ctx: &egui::Context,
     open: &mut bool,
     store: &str,
     record: &Record,
-    last_output: Option<f64>,
+    last_output: LastOutput,
     failed: Option<&str>,
 ) {
     if !*open {
@@ -1083,7 +1097,7 @@ pub fn show(
 }
 
 /// The sections of the record `record` of a voxel run.
-fn voxel_record(ui: &mut Ui, record: &Value, last_output: Option<f64>) {
+fn voxel_record(ui: &mut Ui, record: &Value, last_output: LastOutput) {
     part(ui, record, "simulation", "Simulation", simulation);
     ui.columns(2, |columns| {
         let [left, right] = columns else {
@@ -1112,7 +1126,7 @@ mod tests {
     #[test]
     fn a_run_without_an_end_counts_up_to_its_last_output() {
         let started = "2026-12-12T12:08:31Z";
-        let last = rfc3339_seconds("2026-12-12T12:10:31Z");
+        let last = LastOutput::At(rfc3339_seconds("2026-12-12T12:10:31Z").unwrap());
         assert_eq!(
             wall_time(started, Some("2026-12-12T12:14:37Z"), last),
             "6 min 06 s"
@@ -1122,8 +1136,12 @@ mod tests {
             "2 min 00 s up to the last output"
         );
         assert_eq!(
-            wall_time(started, None, None),
+            wall_time(started, None, LastOutput::NotKnown),
             "not known: no end recorded, no time of its last output"
+        );
+        assert_eq!(
+            wall_time(started, None, LastOutput::NoneYet),
+            "not known: nothing is output yet"
         );
         for t in [
             "2026-12-12T12:10:31Z",

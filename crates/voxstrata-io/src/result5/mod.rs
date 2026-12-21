@@ -201,8 +201,18 @@ impl ResultStore {
 
     /// When the store last raised the output times written (the root attributes last written),
     /// s since 1970-01-01 UTC: the time of its last output once it has one; `None` where the
-    /// store does not tell.
+    /// store does not tell, or keeps no `written` in its root (a writer before it did, which
+    /// rewrites the root at no output).
     pub async fn written_at(&self) -> Result<Option<f64>, IoError> {
+        if self
+            .meta
+            .read()
+            .expect("the root attributes")
+            .written
+            .is_none()
+        {
+            return Ok(None);
+        }
         Ok(self.store.modified("zarr.json").await?)
     }
 
@@ -210,6 +220,15 @@ impl ResultStore {
     /// its own so a damaged one leaves the others.
     pub fn provenance_json(&self) -> Option<Value> {
         self.provenance.read().expect("the record").clone()
+    }
+
+    /// The record of the run as the store holds it now, read again from its root (the engine
+    /// records the run's end there after its last output, when the store is followed no more);
+    /// kept as [`ResultStore::provenance_json`] says it.
+    pub async fn read_provenance(&self) -> Result<Option<Value>, IoError> {
+        let (_, provenance) = read_meta(self.store.as_ref()).await?;
+        *self.provenance.write().expect("the record") = provenance.clone();
+        Ok(provenance)
     }
 
     /// The tags of the image `tags` (bit `k` of a voxel: `tags()[k]`) and the kind of each,

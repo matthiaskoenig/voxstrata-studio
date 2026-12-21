@@ -443,3 +443,113 @@ fn a_property_tells_its_units_and_description_and_leaves_other_panels() {
     // the inspector of the property says what it is
     assert!(has_text(&h, "property · no units · the same at every time"));
 }
+
+/// Change the root attributes of the voxel store at `path` on disk, as the engine rewrites
+/// them.
+fn rewrite_root(path: &Path, change: impl FnOnce(&mut Value)) {
+    let file = path.join("zarr.json");
+    let mut root: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    change(&mut root["attributes"]["voxstrata"]);
+    std::fs::write(&file, serde_json::to_string(&root).unwrap()).unwrap();
+}
+
+/// Date the last write of the root attributes of the store at `path` `utc` (`13:59:32`, of
+/// 2026-12-09).
+fn root_written_at(path: &Path, utc: &str) {
+    let clock: Vec<u64> = utc.split(':').map(|n| n.parse().unwrap()).collect();
+    // 2026-12-09T00:00:00Z
+    let s = 1_796_774_400 + clock[0] * 3600 + clock[1] * 60 + clock[2];
+    std::fs::File::options()
+        .write(true)
+        .open(path.join("zarr.json"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(s))
+        .unwrap();
+}
+
+/// The record of a run which has not recorded its end.
+fn unended() -> Value {
+    let mut r = record();
+    r["run"]["ended_utc"] = Value::Null;
+    r
+}
+
+/// Step `h` until `done` holds, at most a minute.
+fn until(
+    h: &mut Harness<'static, StudioApp>,
+    what: &str,
+    done: impl Fn(&Harness<'static, StudioApp>) -> bool,
+) {
+    let start = std::time::Instant::now();
+    while !done(h) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "{what}"
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn about_this_run_follows_a_voxel_run_to_its_end() {
+    // every output time written: the store is followed no more, the run's end comes after
+    let (_dir, path) = store_of(&builder(glucose_totals()).provenance(unended()));
+    root_written_at(&path, "13:59:32");
+    let mut h = harness_of(&path);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    until(&mut h, "the record shows", |h| {
+        has_text(h, "no end recorded")
+    });
+    assert!(has_text(&h, "2026-12-09 13:59:32 UTC"), "the last output");
+    assert!(has_text(&h, "2 min 00 s up to the last output"));
+    // the engine records the end in the root after its last output
+    rewrite_root(&path, |v| {
+        v["provenance"]["run"]["ended_utc"] = json!("2026-12-09T14:01:02Z");
+    });
+    root_written_at(&path, "14:01:02");
+    until(&mut h, "the end of the run shows", |h| {
+        has_text(h, "3 min 30 s")
+    });
+    assert!(has_text(&h, "2026-12-09 14:01:02 UTC"));
+    assert!(!has_text(&h, "no end recorded"));
+}
+
+#[test]
+fn a_run_with_no_output_yet_says_so() {
+    let (_dir, path) = store_of(&builder(glucose_totals()).provenance(unended()).written(0));
+    let mut h = harness_of(&path);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    until(&mut h, "the record shows", |h| {
+        has_text(h, "no end recorded")
+    });
+    // no time of an output which does not exist
+    assert!(has_text(&h, "none yet"), "the last output");
+    assert!(has_text(&h, "not known: nothing is output yet"));
+    assert_eq!(starting(&h, "2026-").count(), 1, "the start's time alone");
+}
+
+#[test]
+fn a_store_which_keeps_no_count_of_its_outputs_tells_no_last_output() {
+    // a writer before the root kept `written`: the root is not rewritten at each output
+    let (_dir, path) = store_of(&builder(glucose_totals()).provenance(unended()));
+    rewrite_root(&path, |v| {
+        v.as_object_mut().unwrap().remove("written");
+    });
+    let mut h = harness_of(&path);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    until(&mut h, "the record shows", |h| {
+        has_text(h, "no end recorded")
+    });
+    assert!(has_text(
+        &h,
+        "not known: no end recorded, no time of its last output"
+    ));
+    assert!(h.query_by_label("Last output").is_none());
+}

@@ -467,9 +467,12 @@ impl StoreInfo {
     /// The record of the run (none: the store keeps none), or why it could not be read.
     pub fn record(&self) -> BoxFuture<'static, Result<Option<Record>, String>> {
         match self.clone() {
-            StoreInfo::Voxels(s) => Box::pin(std::future::ready(Ok(s
-                .provenance_json()
-                .map(Record::Voxels)))),
+            StoreInfo::Voxels(s) => Box::pin(async move {
+                s.read_provenance()
+                    .await
+                    .map(|r| r.map(Record::Voxels))
+                    .map_err(|e| e.to_string())
+            }),
             StoreInfo::Mesh(s) => Box::pin(async move {
                 s.run()
                     .await
