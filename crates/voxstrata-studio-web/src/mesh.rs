@@ -22,8 +22,7 @@ use futures_util::future::{LocalBoxFuture, Shared};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use voxstrata_studio::bridge::{decode, encode};
 use voxstrata_studio::mesh_worker::{
-    ALIVE_EVERY_MS, Answered, FromMesh, MeshServer, NOT_STARTED, NewGpu, Stopped, ToMesh,
-    Unanswered,
+    ALIVE_EVERY_MS, Answered, FromMesh, MeshServer, NewGpu, Spawned, Stopped, ToMesh, Unanswered,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -165,15 +164,6 @@ fn run(link: &Link) -> Result<Running, JsValue> {
     })
 }
 
-/// The messages which fail as a worker is started: by why.
-#[derive(Default)]
-struct Spawned {
-    /// Asked [`SENDS`](voxstrata_studio::mesh_worker::SENDS) times, of workers which stopped.
-    asked_out: Vec<u32>,
-    /// Not sent again: no worker could be started, or it took no message.
-    not_sent: Vec<u32>,
-}
-
 /// Start a worker for `link`, given the store first and then each message not answered
 /// ([`Unanswered::restart`]; the opening left out where `opening` is the message about to be
 /// sent): the messages which fail.
@@ -181,7 +171,7 @@ fn spawn(link: &mut Link, opening: bool) -> Spawned {
     let restart = link.book.restart(js_sys::Date::now());
     let mut failed = Spawned {
         asked_out: restart.failed,
-        not_sent: Vec::new(),
+        ..Spawned::default()
     };
     let post: Vec<_> = restart
         .post
@@ -195,7 +185,7 @@ fn spawn(link: &mut Link, opening: bool) -> Spawned {
                     && *id != 0
                 {
                     web_sys::console::error_2(&"The mesh worker took no message:".into(), &e);
-                    failed.not_sent.push(*id);
+                    failed.not_taken.push(*id);
                 }
             }
             connect(&running.worker);
@@ -203,7 +193,7 @@ fn spawn(link: &mut Link, opening: bool) -> Spawned {
         }
         Err(e) => {
             web_sys::console::error_2(&"The mesh worker could not be started:".into(), &e);
-            failed.not_sent.extend(post.iter().map(|(id, _)| *id));
+            failed.not_started.extend(post.iter().map(|(id, _)| *id));
         }
     }
     failed
@@ -231,24 +221,25 @@ fn stopped(how: Stopped, why: &str) {
         } else {
             Spawned::default()
         };
-        // each with why it failed: the console has the browser's words
-        let asked_out = spawned
-            .asked_out
+        // each with what happened to it: the console has the browser's words
+        spawned
+            .failed(how)
             .into_iter()
-            .map(|id| (id, how.failed_why()));
-        let not_sent = spawned
-            .not_sent
-            .into_iter()
-            .map(|id| (id, NOT_STARTED.to_owned()));
-        asked_out
-            .chain(not_sent)
-            .filter(|(id, _)| *id != 0)
             .filter_map(|(id, why)| {
                 link.book.answered(id);
                 Some((link.waiting.remove(&id)?, why))
             })
             .collect::<Vec<_>>()
     });
+    // the console says why messages failed, each reason once (as of a worker which is alive
+    // and does not answer: `capped`)
+    let mut said: Vec<&str> = Vec::new();
+    for (_, why) in &failed {
+        if !said.contains(&why.as_str()) {
+            said.push(why);
+            web_sys::console::error_1(&format!("The mesh worker failed: {why}.").into());
+        }
+    }
     for (w, why) in failed {
         *w.answer.borrow_mut() = Some(Err(why));
         if let Some(waker) = w.waker {

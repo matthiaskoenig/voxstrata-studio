@@ -417,3 +417,35 @@ fn a_message_whose_workers_stopped_says_so_in_plain_words_and_how_often_it_was_a
          page to try again"
     );
 }
+
+#[test]
+fn each_message_which_fails_as_a_worker_is_started_again_is_told_what_happened_to_it() {
+    use voxstrata_studio::mesh_worker::{NOT_STARTED, NOT_TAKEN, Spawned, Stopped};
+    // three messages failed as one worker was started in another's place: 3 was asked of two
+    // workers which stopped, 5 waited for a worker which could not be started, and 7 was not
+    // taken by the one started; the store's opening (0), which nothing waits for, is not told
+    let spawned = Spawned {
+        asked_out: vec![3, 0],
+        not_started: vec![0, 5],
+        not_taken: vec![7],
+    };
+    for how in [Stopped::Ended, Stopped::Silent] {
+        assert_eq!(
+            spawned.failed(how),
+            vec![
+                (3, how.failed_why()),
+                (5, NOT_STARTED.to_owned()),
+                (7, NOT_TAKEN.to_owned()),
+            ]
+        );
+    }
+    // each says what happened to it, and only that
+    assert!(Stopped::Ended.failed_why().contains("asked twice"));
+    assert!(NOT_STARTED.contains("could not be started") && !NOT_STARTED.contains("twice"));
+    assert_eq!(
+        NOT_TAKEN,
+        "the mesh worker stopped, and the one started in its place did not take this to work \
+         on it again; reload the page to try again"
+    );
+    assert_eq!(Spawned::default().failed(Stopped::Ended), Vec::new());
+}

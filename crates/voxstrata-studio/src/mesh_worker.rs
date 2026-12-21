@@ -130,10 +130,46 @@ impl Stopped {
     }
 }
 
-/// Why a message failed whose worker stopped and no other could be started (or took it) to ask
-/// it again: what happened, and what to do.
+/// Why a message failed whose worker stopped and no other could be started to ask it again:
+/// what happened, and what to do.
 pub const NOT_STARTED: &str = "the mesh worker stopped and another could not be started to ask \
      again; reload the page to try again";
+
+/// Why a message failed whose worker stopped, where the worker started in its place did not
+/// take the message: what happened, and what to do.
+pub const NOT_TAKEN: &str = "the mesh worker stopped, and the one started in its place did not \
+     take this to work on it again; reload the page to try again";
+
+/// The messages which fail as a worker is started in place of one which stopped: by what
+/// happened to each.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spawned {
+    /// Asked [`SENDS`] times, of workers which stopped ([`Restart::failed`]).
+    pub asked_out: Vec<u32>,
+    /// Not asked again: no worker could be started.
+    pub not_started: Vec<u32>,
+    /// Not asked again: the worker started did not take the message.
+    pub not_taken: Vec<u32>,
+}
+
+impl Spawned {
+    /// Each message which failed with why, where the worker before stopped as `how`: what
+    /// happened to that message, and what to do. The store's opening (id 0) is not among them:
+    /// nothing waits for its answer.
+    pub fn failed(&self, how: Stopped) -> Vec<(u32, String)> {
+        let asked_out = self.asked_out.iter().map(|id| (*id, how.failed_why()));
+        let not_started = self
+            .not_started
+            .iter()
+            .map(|id| (*id, NOT_STARTED.to_owned()));
+        let not_taken = self.not_taken.iter().map(|id| (*id, NOT_TAKEN.to_owned()));
+        asked_out
+            .chain(not_started)
+            .chain(not_taken)
+            .filter(|(id, _)| *id != 0)
+            .collect()
+    }
+}
 
 /// A message sent to the mesh worker and not answered.
 #[derive(Clone, Debug)]

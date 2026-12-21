@@ -441,6 +441,11 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             failed,
         );
         check(
+            "a_mesh_worker_which_stops_twice_fails_what_it_was_asked_twice_and_says_so",
+            mesh_stopped_twice(out),
+            failed,
+        );
+        check(
             "the_volume_of_a_mesh_is_drawn_from_bricks_its_worker_makes",
             mesh_volume(base, out),
             failed,
@@ -993,6 +998,53 @@ fn mesh_capped(out: &Path) -> Result<(), String> {
     // the worker answers again once it is no longer busy: the deadline back to its own
     std::thread::sleep((busy + Duration::from_millis(500)).saturating_sub(start.elapsed()));
     eval("() => { window.studio.slow_mesh_worker(60000, 0, 0); return 1 }")?;
+    Ok(())
+}
+
+/// a_mesh_worker_which_stops_twice_fails_what_it_was_asked_twice_and_says_so: the mesh worker
+/// hangs with a time's pieces asked of it and is stopped, and the worker started in its place
+/// (asked the pieces again) is stopped too before it answers: the pieces, asked twice, fail
+/// with what happened to them and what to do (the console has it), and are then made by the
+/// worker started next.
+fn mesh_stopped_twice(out: &Path) -> Result<(), String> {
+    let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
+    let restarts = s["mesh_restarts"].as_u64().unwrap_or(0);
+    let (target, n) = middle_time(&s, 3)?;
+    // hung, and not taken for stopped by the page itself (its own deadline)
+    eval("() => { window.studio.stall_mesh_worker(60000); return 1 }")?;
+    let (x, y) = rail_at(&s, target, n)?;
+    point(x, y, true)?;
+    wait_for(
+        "the time's pieces are asked for",
+        Duration::from_secs(60),
+        |s| !settled(s) && s["time"].as_u64() == Some(target as u64),
+    )?;
+    // stopped, and the one started in its place stopped at once: it answered nothing yet
+    eval("() => { window.studio.stop_mesh_worker(); window.studio.stop_mesh_worker(); return 1 }")?;
+    let why = "The mesh worker failed: the mesh worker stopped while it worked on this, asked \
+               twice; reload the page to start it again.";
+    let start = Instant::now();
+    while !console_errors()?.iter().any(|e| e.contains(why)) {
+        if start.elapsed() > Duration::from_secs(30) {
+            return Err(format!(
+                "the console does not say why the pieces failed: {:?}",
+                console_errors()?
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let s = wait_for(
+        "the time is drawn by the worker started next",
+        Duration::from_secs(120),
+        |s| settled(s) && s["time"].as_u64() == Some(target as u64),
+    )?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-stopped-twice.png").to_string_lossy(),
+    ]);
+    if s["mesh_restarts"].as_u64().unwrap_or(0) != restarts + 2 {
+        return Err(format!("started again twice ({restarts} before): {s}"));
+    }
     Ok(())
 }
 
