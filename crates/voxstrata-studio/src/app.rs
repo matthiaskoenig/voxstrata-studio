@@ -91,6 +91,14 @@ impl Default for Marks {
     }
 }
 
+/// The layers of lines and the arrows the panels drew in a frame (their data shared with the
+/// scene's).
+#[derive(Default)]
+struct DrawnFlow {
+    lines: Vec<voxstrata_render::LinesLayer>,
+    arrows: Vec<std::sync::Arc<[voxstrata_render::Arrow]>>,
+}
+
 /// The window's state apart from its docking tree.
 struct Studio {
     dataset: Dataset,
@@ -190,11 +198,9 @@ struct Studio {
     flow: crate::flow::FlowHost,
     /// The segments of lines and the arrows the panels drew in the last frame.
     flow_drawn: [usize; 2],
-    /// The lines and the arrows themselves (for tests).
-    drawn_flow: (
-        Vec<voxstrata_render::LinesLayer>,
-        Vec<voxstrata_render::Arrow>,
-    ),
+    /// The lines and the arrows themselves, where a test asked to keep them
+    /// ([`StudioApp::keep_drawn`]): shared with the scene, never copied.
+    drawn_flow: Option<DrawnFlow>,
     palette: CommandPalette,
     toasts: Toasts,
     theme_kind: ThemeKind,
@@ -844,15 +850,26 @@ impl StudioApp {
         self.st().flow_drawn
     }
 
+    /// Keep the lines and the arrows the panels draw, for [`Self::lines_drawn`] and
+    /// [`Self::arrows_drawn`] (a test's: the window keeps none of them otherwise).
+    pub fn keep_drawn(&mut self) {
+        self.st_mut().drawn_flow.get_or_insert_default();
+    }
+
     /// The layers of lines the panels drew in the last frame (pressure lines, flow lines, the
-    /// outlines of tags).
+    /// outlines of tags), where they are kept ([`Self::keep_drawn`]).
     pub fn lines_drawn(&self) -> Vec<voxstrata_render::LinesLayer> {
-        self.st().drawn_flow.0.clone()
+        self.st()
+            .drawn_flow
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.lines.clone())
     }
 
     /// The flow arrows the panels drew in the last frame.
     pub fn arrows_drawn(&self) -> Vec<voxstrata_render::Arrow> {
-        self.st().drawn_flow.1.clone()
+        self.st().drawn_flow.as_ref().map_or_else(Vec::new, |d| {
+            d.arrows.iter().flat_map(|a| a.iter().copied()).collect()
+        })
     }
 
     /// The legend of panel `panel`'s flow in the last frame.
@@ -1217,7 +1234,7 @@ impl Studio {
             tubes_drawn: 0,
             flow: Default::default(),
             flow_drawn: [0; 2],
-            drawn_flow: Default::default(),
+            drawn_flow: None,
             next_mesh: 1,
             triangle_limit,
             palette: CommandPalette::default(),
@@ -3271,11 +3288,15 @@ impl Studio {
             match &layer.kind {
                 LayerKind::Lines(l) => {
                     self.flow_drawn[0] += l.segments.len();
-                    self.drawn_flow.0.push(l.clone());
+                    if let Some(kept) = &mut self.drawn_flow {
+                        kept.lines.push(l.clone());
+                    }
                 }
                 LayerKind::Glyphs(g) => {
                     self.flow_drawn[1] += g.arrows.len();
-                    self.drawn_flow.1.extend(g.arrows.iter().copied());
+                    if let Some(kept) = &mut self.drawn_flow {
+                        kept.arrows.push(g.arrows.clone());
+                    }
                 }
                 _ => {}
             }
@@ -3880,7 +3901,9 @@ impl StudioApp {
         }
         s.tubes_drawn = 0;
         s.flow_drawn = [0; 2];
-        s.drawn_flow = Default::default();
+        if let Some(kept) = &mut s.drawn_flow {
+            *kept = DrawnFlow::default();
+        }
         s.receive(&ctx);
         s.follow_store(&ctx);
         s.modes_allowed();

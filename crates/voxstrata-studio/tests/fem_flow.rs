@@ -113,8 +113,11 @@ fn window(dataset: Dataset) -> Harness<'static, StudioApp> {
         .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"))
 }
 
+/// The window of the store at `path`, keeping the lines and arrows it draws for the tests.
 fn opened(path: &Path) -> Harness<'static, StudioApp> {
-    window(Dataset::open(path, Some("glucose")).expect("the store"))
+    let mut h = window(Dataset::open(path, Some("glucose")).expect("the store"));
+    h.state_mut().keep_drawn();
+    h
 }
 
 fn has_text(h: &Harness<'static, StudioApp>, text: &str) -> bool {
@@ -161,6 +164,18 @@ fn results_with_a_perfusion_offer_pressure_without_a_time_course() {
         "the pressure is drawn at every time: {:?}",
         h.state().notes()
     );
+}
+
+#[test]
+fn a_window_keeps_no_copy_of_what_it_draws_unless_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(Dataset::open(&store(dir.path()), Some("glucose")).expect("the store"));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Switch, "Pressure lines")
+        .click();
+    settle(&mut h);
+    assert!(h.state().flow_drawn()[0] > 0, "the pressure lines drawn");
+    assert!(h.state().lines_drawn().is_empty(), "no copy kept");
 }
 
 #[test]
@@ -492,7 +507,9 @@ fn a_record_read_again_in_vain_stays_shown() {
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "About this run")
         .click();
-    until(&mut h, "the record shows", |h| has_text(h, "perfused.study.json"));
+    until(&mut h, "the record shows", |h| {
+        has_text(h, "perfused.study.json")
+    });
     // the engine's write races the read: the record shown stays, the failure is said in it
     std::fs::write(path.join("run").join("zarr.json"), "{").unwrap();
     until(&mut h, "the failed read is said", |h| {
@@ -586,6 +603,7 @@ fn a_mesh_worker_makes_the_perfusion_and_tells_the_trees_the_totals_and_the_reco
     let dataset =
         Dataset::of_remote_mesh("perfused".to_owned(), Arc::new(remote), Some("glucose")).unwrap();
     let mut h = window(dataset);
+    h.state_mut().keep_drawn();
     settle(&mut h);
     {
         let settings = &mut h.state_mut().document_mut().panels[0].settings;
