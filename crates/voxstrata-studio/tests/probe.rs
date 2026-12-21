@@ -88,7 +88,7 @@ fn the_probe_reads_the_stored_value_and_its_level() {
         } => {
             assert_eq!(
                 per_panel,
-                vec![("glucose".to_owned(), Some(f64::from(code(1, 3, 5, 2))))]
+                vec![("glucose".to_owned(), Ok(Some(f64::from(code(1, 3, 5, 2)))))]
             );
             assert_eq!(level, Some(0));
             assert_eq!(flow, None, "the store has no perfusion");
@@ -107,7 +107,7 @@ fn the_probe_reads_the_stored_value_and_its_level() {
         .expect("a reading");
     if let ProbeReading::Value { per_panel, .. } = next {
         assert!(probe.loading());
-        assert_eq!(per_panel, vec![("glucose".to_owned(), None)]);
+        assert_eq!(per_panel, vec![("glucose".to_owned(), Ok(None))]);
     }
 }
 
@@ -135,7 +135,7 @@ fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
             assert_eq!(level, Some(1));
             assert_eq!(
                 per_panel,
-                vec![("glucose".to_owned(), Some(2.5 + 450.0 + 25_000.0 + 0.5))]
+                vec![("glucose".to_owned(), Ok(Some(2.5 + 450.0 + 25_000.0 + 0.5)))]
             );
         }
         other => panic!("{other:?}"),
@@ -147,7 +147,7 @@ fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
             assert_eq!(level, Some(0));
             assert_eq!(
                 per_panel,
-                vec![("glucose".to_owned(), Some(f64::from(code(2, 3, 5, 2))))]
+                vec![("glucose".to_owned(), Ok(Some(f64::from(code(2, 3, 5, 2)))))]
             );
         }
         other => panic!("{other:?}"),
@@ -184,8 +184,8 @@ fn a_voxel_without_a_value_reads_no_value() {
     let mut probe = Probe::new();
     match settled(&mut probe, hit(centre(&grid, [0, 0, 0])), &sources, 0) {
         ProbeReading::Value { per_panel, .. } => {
-            assert_eq!(per_panel[0].1, None);
-            assert_eq!(value_text(per_panel[0].1, "mM"), "no value");
+            assert_eq!(per_panel[0].1, Ok(None));
+            assert_eq!(value_text(None, "mM"), "no value");
         }
         other => panic!("{other:?}"),
     }

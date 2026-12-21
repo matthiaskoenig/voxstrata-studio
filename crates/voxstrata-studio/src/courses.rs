@@ -295,6 +295,8 @@ async fn read_time(
                 .await
                 .map_err(|e| format!("The time courses could not be read: {e}"))?;
             for per_point in read.values {
+                let per_point =
+                    per_point.map_err(|e| format!("The time courses could not be read: {e}"))?;
                 for (slot, v) in out.iter_mut().zip(per_point) {
                     slot.1.push(v);
                 }

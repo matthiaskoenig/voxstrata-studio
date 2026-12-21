@@ -299,7 +299,13 @@ impl BrickSource for MeshBricks {
                 slack: 0.0,
             };
             let read = self.resampler.read_points(&want).await.map_err(failed)?;
-            Ok(read.values[0][0].map(|v| v as f32))
+            let values = read
+                .values
+                .into_iter()
+                .next()
+                .unwrap_or(Ok(Vec::new()))
+                .map_err(failed)?;
+            Ok(values.first().copied().flatten().map(|v| v as f32))
         })
     }
 }

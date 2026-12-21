@@ -77,7 +77,7 @@ fn probed(probe: &mut Probe, what: &Readable, p: [f64; 3], time: u32) -> ProbeRe
 /// The value of the probe's only variable.
 fn value(reading: &ProbeReading) -> Option<f64> {
     match reading {
-        ProbeReading::Value { per_panel, .. } => per_panel[0].1,
+        ProbeReading::Value { per_panel, .. } => per_panel[0].1.clone().expect("read"),
         other => panic!("a value, not {other:?}"),
     }
 }
@@ -419,4 +419,93 @@ fn a_pin_in_the_clipped_part_is_faded() {
             .collect::<Vec<_>>(),
         faded
     );
+}
+
+/// Spoil every chunk of the array `array` of the store at `path`: reading it fails.
+fn spoil(path: &Path, array: &str) {
+    fn chunks(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                chunks(&p, out);
+            } else if p.file_name().is_some_and(|n| n != "zarr.json") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    chunks(&path.join(array), &mut files);
+    assert!(!files.is_empty(), "{array} has chunks");
+    for f in files {
+        std::fs::write(f, b"spoilt").unwrap();
+    }
+}
+
+/// The probe's reading under the pointer at the centre of panel 1 once it read: the rows read
+/// and the rows that could not be read, each with why.
+fn probed_rows(h: &mut Harness<'static, StudioApp>) -> serde_json::Value {
+    let rect = h.state().panel_chrome(0).expect("the panel").panel;
+    h.hover_at(rect.center());
+    until(h, "the probe read", |h| {
+        let probe = h.state().report()["probe"].clone();
+        probe["values"][0][1].is_number() && !probe["unread"].as_array().is_none_or(Vec::is_empty)
+    });
+    h.run_steps(2);
+    h.state().report()["probe"].clone()
+}
+
+#[test]
+fn a_read_that_fails_says_why_and_the_other_rows_still_read() {
+    let dir = tempfile::tempdir().unwrap();
+    // a mesh whose oxygen cannot be read at time 1: the glucose and the perfusion still read
+    let path = dir.path().join("cubes.zarr");
+    Result4Builder::cubes([8, 6, 4], 10.0, &[0.0, 60.0, 120.0])
+        .field("glucose", |t, p| 1.0 + 0.01 * p[0] + 0.5 * f64::from(t))
+        .field("oxygen", |t, p| 2.0 + 0.01 * p[1] + f64::from(t))
+        .flow(|p| 1000.0 - 2.0 * p[0], |_| [3.0, 4.0, 0.0])
+        .write(&path);
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    h.state_mut().show_variables(&["glucose", "oxygen"]);
+    settle(&mut h);
+    spoil(&path, "fields/oxygen");
+    h.state_mut().set_time(1);
+    settle(&mut h);
+    let probe = probed_rows(&mut h);
+    assert!(probe["values"][0][1].is_number(), "{probe}");
+    assert!(probe["values"][1][1].is_null(), "{probe}");
+    assert!(probe["flow"]["pressure"].is_number(), "{probe}");
+    assert_eq!(probe["flow"]["speed"].as_f64(), Some(5.0), "{probe}");
+    let unread = probe["unread"].as_array().expect("the rows not read");
+    assert_eq!(unread.len(), 1, "{probe}");
+    assert_eq!(unread[0][0], "oxygen", "{probe}");
+    let why = unread[0][1].as_str().unwrap().to_owned();
+    // what happened, and what to do
+    assert!(why.contains("could not be read"), "{why}");
+    assert!(why.ends_with("Move the pointer to read it again."), "{why}");
+    assert!(h.query_by_label("not read").is_some(), "the row says so");
+    assert!(h.query_by_label(&why).is_some(), "the readout says why");
+    // a voxel store whose pressure cannot be read: the same
+    let path = dir.path().join("voxels.zarr");
+    Result5Builder::new([12, 10, 6], 5.0, &[0.0, 1.0])
+        .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0)
+        .field("pressure", "Pa", |_, _, _, x| 1000.0 - 20.0 * x as f32)
+        .field("velocity_x", "um/s", |_, _, _, _| 6.0)
+        .field("velocity_y", "um/s", |_, _, _, _| 8.0)
+        .field("velocity_z", "um/s", |_, _, _, _| 0.0)
+        .write(&path);
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    settle(&mut h);
+    spoil(&path, "fields/pressure");
+    let probe = probed_rows(&mut h);
+    assert!(probe["values"][0][1].is_number(), "{probe}");
+    assert!(probe["flow"]["pressure"].is_null(), "{probe}");
+    assert_eq!(probe["flow"]["speed"].as_f64(), Some(10.0), "{probe}");
+    let unread = probe["unread"].as_array().expect("the rows not read");
+    assert_eq!(unread.len(), 1, "{probe}");
+    assert_eq!(unread[0][0], "pressure", "{probe}");
+    let why = unread[0][1].as_str().unwrap().to_owned();
+    assert!(why.contains("could not be read"), "{why}");
+    assert!(why.ends_with("Move the pointer to read it again."), "{why}");
+    assert!(h.query_by_label("not read").is_some(), "the row says so");
+    assert!(h.query_by_label(&why).is_some(), "the readout says why");
 }

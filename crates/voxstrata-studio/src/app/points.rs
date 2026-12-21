@@ -14,7 +14,8 @@ use voxstrata_ui::{icons, text, theme_in, weight};
 use super::Studio;
 use crate::pins::{self, MARKER_RADIUS, MAX_PINS, PinRefused, Pins};
 use crate::probe::{
-    Aim, BrickFlow, FlowAt, MeshPoints, MeshProbeVar, ProbeReading, Readable, value_text,
+    Aim, BrickFlow, FlowAt, MeshPoints, MeshProbeVar, NOT_READ, ProbeReading, ProbeValue, Readable,
+    value_text,
 };
 
 /// The vessel under the pointer: its tree's letter and its radius (um).
@@ -564,18 +565,16 @@ impl Studio {
                 flow,
             } => {
                 let loading = self.points.probe.loading();
-                let shown = |value: Option<f64>, units: &str| {
-                    if loading && value.is_none() {
-                        "\u{2026}".to_owned()
-                    } else {
-                        value_text(value, units)
-                    }
+                let shown = |value: &ProbeValue, units: &str| match value {
+                    Err(_) => NOT_READ.to_owned(),
+                    Ok(None) if loading => "\u{2026}".to_owned(),
+                    Ok(value) => value_text(*value, units),
                 };
                 let readable = self.points.readable.as_ref();
                 if at_pin.is_none() {
                     for (name, value) in per_panel {
                         let units = readable.map(|r| r.units(name)).unwrap_or_default();
-                        row(ui, name, &shown(*value, &units));
+                        row(ui, name, &shown(value, &units));
                     }
                     let resampled = self.presenter.draws_resampled(&self.doc, index);
                     let [x, y, z] = position_um.map(|c| voxstrata_doc::format::format_number(c, 3));
@@ -598,6 +597,23 @@ impl Studio {
                 {
                     flow_rows(ui, &flow, at_pin, &shown);
                 }
+                // why a row shown was not read, each reason once
+                let mut why: Vec<String> = Vec::new();
+                let mut reason = |value: &ProbeValue| {
+                    if let Err(w) = value
+                        && !why.contains(w)
+                    {
+                        why.push(w.clone());
+                    }
+                };
+                if at_pin.is_none() {
+                    per_panel.iter().for_each(|(_, v)| reason(v));
+                }
+                if let Some(f) = flow {
+                    reason(&f.pressure);
+                    reason(&f.speed());
+                }
+                unread_reasons(ui, &why);
             }
             other => {
                 if let Some(said) = other.text() {
@@ -774,12 +790,34 @@ fn row(ui: &mut Ui, name: &str, value: &str) {
     });
 }
 
+/// Why the rows of the readout that say [`NOT_READ`] were not read: each message, wrapped, in
+/// the colour of a warning.
+fn unread_reasons(ui: &mut Ui, why: &[String]) {
+    if why.is_empty() {
+        return;
+    }
+    let t = theme_in(ui);
+    ui.add_space(4.0);
+    ui.scope(|ui| {
+        ui.set_max_width(UNREAD_WIDTH);
+        for w in why {
+            ui.add(
+                egui::Label::new(RichText::new(w).size(t.text.small).color(t.palette.warning))
+                    .wrap(),
+            );
+        }
+    });
+}
+
+/// The width the reasons of rows not read wrap at, in points.
+const UNREAD_WIDTH: f32 = 260.0;
+
 /// The perfusion before its values arrived.
 fn empty_flow() -> FlowAt {
     FlowAt {
-        pressure: None,
+        pressure: Ok(None),
         pressure_units: String::new(),
-        velocity: None,
+        velocity: Ok(None),
         velocity_units: String::new(),
     }
 }
@@ -790,7 +828,7 @@ fn flow_rows(
     ui: &mut Ui,
     flow: &FlowAt,
     at_pin: Option<u8>,
-    shown: &dyn Fn(Option<f64>, &str) -> String,
+    shown: &dyn Fn(&ProbeValue, &str) -> String,
 ) {
     let t = theme_in(ui);
     ui.add_space(4.0);
@@ -804,8 +842,8 @@ fn flow_rows(
             );
         }
     });
-    row(ui, "pressure", &shown(flow.pressure, &flow.pressure_units));
-    row(ui, "speed", &shown(flow.speed(), &flow.velocity_units));
+    row(ui, "pressure", &shown(&flow.pressure, &flow.pressure_units));
+    row(ui, "speed", &shown(&flow.speed(), &flow.velocity_units));
 }
 
 /// A label of a plot's axis: 3 significant digits without trailing zeros (0, 0.5, 1.25e−3).

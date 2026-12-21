@@ -17,7 +17,7 @@ use std::sync::Arc;
 use glam::Vec3;
 use voxstrata_data::DataError;
 use voxstrata_data::mesh::{
-    BucketGrid, Location, Locator, MeshSource, MeshSummary, MeshVarKind, NO_INDEX,
+    BucketGrid, Location, Locator, MeshSource, MeshSummary, MeshVar, MeshVarKind, NO_INDEX,
 };
 use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::mesh::MeshMaker;
@@ -124,9 +124,10 @@ fn read_at(source: &dyn MeshSource, var: &str, time: u32) -> u32 {
 pub struct PointsRead {
     /// Per point whether it lies on the mesh (a cell holds it).
     pub on_mesh: Vec<bool>,
-    /// Per variable asked for, per point its value (float64); none off the mesh, or where the
-    /// store holds no value.
-    pub values: Vec<Vec<Option<f64>>>,
+    /// Per variable asked for, per point its value (float64), none off the mesh or where the
+    /// store holds no value; or why the variable could not be read (each variable stands
+    /// alone: one that fails leaves the others read).
+    pub values: Vec<Result<Vec<Option<f64>>, String>>,
     /// Per point the steady perfusion's velocity in its cell (um/s), where it was asked for and
     /// the store has a perfusion; empty where it was not.
     pub velocity: Vec<Option<[f64; 3]>>,
@@ -155,7 +156,8 @@ pub struct PointsWant {
 /// a field's (the pressure's, a property of the points') interpolated linearly by the point's
 /// barycentric weights in the cell holding it, a cell value's (a property of the cells') that
 /// cell's, flat; each variable's values of the time read once (a chunk, kept by the source).
-/// None off the mesh, or where it has no value.
+/// None off the mesh, or where it has no value. A variable that cannot be read says why in its
+/// place; the others are read still.
 pub async fn read_points(
     locator: &Locator,
     source: &dyn MeshSource,
@@ -169,48 +171,7 @@ pub async fn read_points(
         .collect();
     let mut values = Vec::with_capacity(want.vars.len());
     for var in &want.vars {
-        let Some(v) = variables.iter().find(|v| v.key() == *var) else {
-            return Err(format!("The store has no variable {var}."));
-        };
-        if located.iter().all(Option::is_none) {
-            values.push(vec![None; located.len()]);
-            continue;
-        }
-        let raw = source
-            .values(var, read_at(source, var, want.time))
-            .await
-            .map_err(|e| match e {
-                DataError::NotWritten => NOT_WRITTEN.to_owned(),
-                e => format!("The values of {} could not be read ({e}).", v.name),
-            })?;
-        let at = |i: usize| raw.get(i).copied().unwrap_or(f64::NAN);
-        let cell_of_value =
-            matches!(v.kind, MeshVarKind::CellValue).then(|| source.cell_of_value());
-        let read: Vec<Option<f64>> = located
-            .iter()
-            .map(|l| {
-                let (cell, weights) = (*l)?;
-                let value = match v.kind {
-                    MeshVarKind::CellValue => {
-                        match cell_of_value.as_ref().and_then(|c| c.get(cell as usize)) {
-                            Some(&i) if i != NO_INDEX => at(i as usize),
-                            _ => f64::NAN,
-                        }
-                    }
-                    MeshVarKind::Property {
-                        location: Location::Cell,
-                    } => at(cell as usize),
-                    _ => locator
-                        .cell(cell)
-                        .iter()
-                        .zip(weights)
-                        .map(|(&k, w)| if w == 0.0 { 0.0 } else { at(k as usize) * w })
-                        .sum(),
-                };
-                value.is_finite().then_some(value)
-            })
-            .collect();
-        values.push(read);
+        values.push(read_variable(locator, source, &variables, var, want.time, &located).await);
     }
     let velocity = match want.velocity.then(|| source.velocity()).flatten() {
         Some(field) => located
@@ -227,6 +188,57 @@ pub async fn read_points(
         values,
         velocity,
     })
+}
+
+/// The values of variable `var` of `source` at time index `time` at the points `located`
+/// ([`read_points`]), or why they could not be read.
+async fn read_variable(
+    locator: &Locator,
+    source: &dyn MeshSource,
+    variables: &[MeshVar],
+    var: &str,
+    time: u32,
+    located: &[Option<(u32, [f64; 4])>],
+) -> Result<Vec<Option<f64>>, String> {
+    let Some(v) = variables.iter().find(|v| v.key() == var) else {
+        return Err(format!("The store has no variable {var}."));
+    };
+    if located.iter().all(Option::is_none) {
+        return Ok(vec![None; located.len()]);
+    }
+    let raw = source
+        .values(var, read_at(source, var, time))
+        .await
+        .map_err(|e| match e {
+            DataError::NotWritten => NOT_WRITTEN.to_owned(),
+            e => format!("The values of {} could not be read ({e}).", v.name),
+        })?;
+    let at = |i: usize| raw.get(i).copied().unwrap_or(f64::NAN);
+    let cell_of_value = matches!(v.kind, MeshVarKind::CellValue).then(|| source.cell_of_value());
+    Ok(located
+        .iter()
+        .map(|l| {
+            let (cell, weights) = (*l)?;
+            let value = match v.kind {
+                MeshVarKind::CellValue => {
+                    match cell_of_value.as_ref().and_then(|c| c.get(cell as usize)) {
+                        Some(&i) if i != NO_INDEX => at(i as usize),
+                        _ => f64::NAN,
+                    }
+                }
+                MeshVarKind::Property {
+                    location: Location::Cell,
+                } => at(cell as usize),
+                _ => locator
+                    .cell(cell)
+                    .iter()
+                    .zip(weights)
+                    .map(|(&k, w)| if w == 0.0 { 0.0 } else { at(k as usize) * w })
+                    .sum(),
+            };
+            value.is_finite().then_some(value)
+        })
+        .collect())
 }
 
 impl Presenter {

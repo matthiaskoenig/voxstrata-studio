@@ -13,7 +13,7 @@ impl StudioApp {
         let probe = match &s.points.reading {
             Some((
                 panel,
-                crate::probe::ProbeReading::Value {
+                reading @ crate::probe::ProbeReading::Value {
                     per_panel,
                     level,
                     position_um,
@@ -21,13 +21,18 @@ impl StudioApp {
                 },
             )) => serde_json::json!({
                 "panel": panel,
-                "values": per_panel,
+                // null: no value there, or not read (said in `unread`)
+                "values": per_panel
+                    .iter()
+                    .map(|(name, v)| (name, v.clone().ok().flatten()))
+                    .collect::<Vec<_>>(),
+                "unread": reading.unread(),
                 "level": level,
                 "resampled": s.presenter.draws_resampled(&s.doc, *panel),
                 "at": position_um,
                 "flow": flow.as_ref().map(|f| serde_json::json!({
-                    "pressure": f.pressure,
-                    "speed": f.speed(),
+                    "pressure": f.pressure.clone().ok().flatten(),
+                    "speed": f.speed().ok().flatten(),
                 })),
                 "at_pin": s.points.at_pin,
                 // none: no vessel rows; false: no vessel there

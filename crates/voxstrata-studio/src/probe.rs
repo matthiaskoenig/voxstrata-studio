@@ -11,15 +11,19 @@
 //! the panel draws is resampled (the value read is still the store's at the point). In the iso
 //! mode, where only a surface gives a point, "Point at a surface".
 //!
+//! Each row stands alone: a value that could not be read says "not read", and below the rows
+//! why and what to do; the other rows are read still.
+//!
 //! A value is always of the time shown: a new time empties it until its own arrives, while a
 //! move keeps the last value until the next.
 
 use std::sync::Arc;
 
+use voxstrata_data::DataError;
 use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::format::format_quantity;
-use voxstrata_doc::present::PointsWant;
+use voxstrata_doc::present::{NOT_WRITTEN, PointsWant};
 use voxstrata_render::Hit;
 use voxstrata_render::volume::VolumeGrid;
 
@@ -189,24 +193,30 @@ impl Readable {
     }
 }
 
+/// A value the probe read: none where the store holds no value there (or it is not read yet);
+/// or why it could not be read, in a message whole (what happened, what to do). Each row of the
+/// readout stands alone: one that fails leaves the others read.
+pub type ProbeValue = Result<Option<f64>, String>;
+
 /// The steady perfusion at a point.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlowAt {
-    /// The pressure (none: no value there).
-    pub pressure: Option<f64>,
+    /// The pressure (none: no value there), or why it could not be read.
+    pub pressure: ProbeValue,
     /// Its units.
     pub pressure_units: String,
-    /// The fluid velocity (none: no value there).
-    pub velocity: Option<[f64; 3]>,
+    /// The fluid velocity (none: no value there), or why it could not be read.
+    pub velocity: Result<Option<[f64; 3]>, String>,
     /// Its units.
     pub velocity_units: String,
 }
 
 impl FlowAt {
     /// The speed: the velocity's length.
-    pub fn speed(&self) -> Option<f64> {
+    pub fn speed(&self) -> ProbeValue {
         self.velocity
-            .map(|v| v.iter().map(|c| c * c).sum::<f64>().sqrt())
+            .clone()
+            .map(|v| v.map(|v| v.iter().map(|c| c * c).sum::<f64>().sqrt()))
     }
 }
 
@@ -215,8 +225,9 @@ impl FlowAt {
 pub enum ProbeReading {
     /// The values of the panels' variables at the point.
     Value {
-        /// Per panel its variable and the value (none: no value there, or not read yet).
-        per_panel: Vec<(String, Option<f64>)>,
+        /// Per panel its variable and the value (none: no value there, or not read yet), or
+        /// why it could not be read.
+        per_panel: Vec<(String, ProbeValue)>,
         /// The level read; none of a mesh, whose values are read at the point itself.
         level: Option<u8>,
         /// The point, um.
@@ -243,6 +254,26 @@ impl ProbeReading {
         }
     }
 
+    /// The rows that could not be read, each named (its variable, `pressure`, `speed`) with
+    /// why.
+    pub fn unread(&self) -> Vec<(String, String)> {
+        let ProbeReading::Value {
+            per_panel, flow, ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let flow = flow
+            .iter()
+            .flat_map(|f| [("pressure", f.pressure.clone()), ("speed", f.speed())]);
+        per_panel
+            .iter()
+            .map(|(name, v)| (name.as_str(), v.clone()))
+            .chain(flow)
+            .filter_map(|(name, v)| v.err().map(|why| (name.to_owned(), why)))
+            .collect()
+    }
+
     /// The name of the level read: `level 0`, and `level 0 \u{00b7} resampled` over a panel
     /// drawing a volume resampled from a mesh (its value is the store's at the point; what the
     /// panel draws there is resampled).
@@ -258,6 +289,31 @@ impl ProbeReading {
 /// A value as the probe shows it: `1.50 mM`, or `no value`.
 pub fn value_text(value: Option<f64>, units: &str) -> String {
     value.map_or_else(|| "no value".to_owned(), |v| format_quantity(v, units, 3))
+}
+
+/// What a row of the readout says in place of a value that could not be read (its reason is
+/// said below the rows).
+pub const NOT_READ: &str = "not read";
+
+/// The message of a value that could not be read, `why` saying what happened: and what to do.
+fn unread(why: &str) -> String {
+    format!("{} Move the pointer to read it again.", why.trim_end())
+}
+
+/// The message of the value of `name` that `e` kept from being read.
+fn unread_data(name: &str, e: &DataError) -> String {
+    match e {
+        DataError::NotWritten => not_written(name),
+        e => unread(&format!("The value of {name} could not be read ({e}).")),
+    }
+}
+
+/// The message of the values of `name` not written at the time shown.
+fn not_written(name: &str) -> String {
+    format!(
+        "The values of {name} are not written at this time yet: choose an earlier time, or wait \
+         until the run writes it."
+    )
 }
 
 /// The voxel of `grid`'s level `level` holding `p`, none beyond the grid's box (its faces are
@@ -295,11 +351,11 @@ impl Key {
     }
 }
 
-/// What a read found: per variable its value, whether the point is on the mesh (always of a
-/// grid), the perfusion there.
+/// What a read found: per variable its value (or why it could not be read), whether the point is
+/// on the mesh (always of a grid), the perfusion there.
 #[derive(Clone, Debug, Default)]
 struct Found {
-    values: Vec<Option<f64>>,
+    values: Vec<ProbeValue>,
     on_mesh: bool,
     flow: Option<FlowAt>,
 }
@@ -379,13 +435,16 @@ impl Probe {
             .then(|| position_um.map(f64::to_bits));
         let key = Key::Voxel(voxel, time, level, point);
         if self.start(key) {
-            let sources: Vec<Arc<dyn BrickSource>> = vars.iter().map(|(_, s)| s.clone()).collect();
+            let sources = vars.to_vec();
             let flow = flow.clone();
             self.reads.spawn(async move {
                 let mut values = Vec::with_capacity(sources.len());
-                for source in &sources {
+                for (name, source) in &sources {
                     let read = source.sample_at(time, level, voxel, position_um).await;
-                    values.push(read.ok().flatten().map(f64::from));
+                    values.push(match read {
+                        Ok(v) => Ok(v.map(f64::from)),
+                        Err(e) => Err(unread_data(name, &e)),
+                    });
                 }
                 let flow = read_brick_flow(&flow, time, position_um).await;
                 (
@@ -467,8 +526,8 @@ impl Probe {
                 .into_iter()
                 .enumerate()
                 .map(|(i, name)| {
-                    let v = found.and_then(|f| f.values.get(i).copied().flatten());
-                    (name, v)
+                    let v = found.and_then(|f| f.values.get(i).cloned());
+                    (name, v.unwrap_or(Ok(None)))
                 })
                 .collect(),
             level,
@@ -504,13 +563,18 @@ fn time_of(source: &dyn BrickSource, time: u32) -> u32 {
     time.min(source.times().saturating_sub(1))
 }
 
-/// The value of `source` at point `p` at time `time`, at the finest level written then.
-async fn read_brick_at(source: &dyn BrickSource, time: u32, p: [f64; 3]) -> Option<f64> {
+/// The value of `source` (of `name`) at point `p` at time `time`, at the finest level written
+/// then, or why it could not be read.
+async fn read_brick_at(name: &str, source: &dyn BrickSource, time: u32, p: [f64; 3]) -> ProbeValue {
     let time = time_of(source, time);
     let level = source.finest_level(time);
-    let voxel = voxel_at(&source.grid(), u32::from(level), p)?;
-    let read = source.sample_at(time, level, voxel, p).await;
-    read.ok().flatten().map(f64::from)
+    let Some(voxel) = voxel_at(&source.grid(), u32::from(level), p) else {
+        return Ok(None);
+    };
+    match source.sample_at(time, level, voxel, p).await {
+        Ok(v) => Ok(v.map(f64::from)),
+        Err(e) => Err(unread_data(name, &e)),
+    }
 }
 
 /// The perfusion of a voxel store at `p` at time `time` (none: the store has none).
@@ -519,20 +583,12 @@ async fn read_brick_flow(flow: &BrickFlow, time: u32, p: [f64; 3]) -> Option<Flo
         return None;
     }
     let pressure = match &flow.pressure {
-        Some(s) => read_brick_at(s.as_ref(), time, p).await,
-        None => None,
+        Some(s) => read_brick_at("pressure", s.as_ref(), time, p).await,
+        None => Ok(None),
     };
-    let mut velocity = None;
+    let mut velocity = Ok(None);
     if let Some(components) = &flow.velocity {
-        let mut v = [0.0; 3];
-        let mut all = true;
-        for (slot, source) in v.iter_mut().zip(components) {
-            match read_brick_at(source.as_ref(), time, p).await {
-                Some(c) => *slot = c,
-                None => all = false,
-            }
-        }
-        velocity = all.then_some(v);
+        velocity = read_velocity(components, time, p).await;
     }
     Some(FlowAt {
         pressure,
@@ -550,8 +606,26 @@ async fn read_brick_flow(flow: &BrickFlow, time: u32, p: [f64; 3]) -> Option<Flo
     })
 }
 
+/// The velocity of a voxel store's components at `p` at time `time`: none where a component
+/// has no value there.
+async fn read_velocity(
+    components: &[Arc<dyn BrickSource>; 3],
+    time: u32,
+    p: [f64; 3],
+) -> Result<Option<[f64; 3]>, String> {
+    let mut v = [0.0; 3];
+    for ((slot, source), name) in v.iter_mut().zip(components).zip(["x", "y", "z"]) {
+        let name = format!("the velocity along {name}");
+        match read_brick_at(&name, source.as_ref(), time, p).await? {
+            Some(c) => *slot = c,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(v))
+}
+
 /// What `mesh` holds at `p` at time `time`: its variables' values, and the perfusion where the
-/// store has one; a read that failed reads as no value.
+/// store has one; each standing alone, a value that could not be read said why.
 async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
     let mut keys: Vec<String> = mesh.vars.iter().map(|v| v.key.clone()).collect();
     if mesh.flow.is_some() {
@@ -564,18 +638,45 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
         velocity: mesh.flow.is_some(),
         slack: PICK_SLACK,
     };
-    let Ok(read) = mesh.reader.read_points(&want).await else {
-        return Found {
-            values: vec![None; mesh.vars.len()],
-            on_mesh: true,
-            flow: None,
-        };
+    let read = match mesh.reader.read_points(&want).await {
+        Ok(read) => read,
+        Err(why) => {
+            // where the mesh is held could not read: every row says why
+            let why = unread(&format!(
+                "The values here could not be read: {}.",
+                why.trim_end_matches('.')
+            ));
+            return Found {
+                values: vec![Err(why.clone()); mesh.vars.len()],
+                on_mesh: true,
+                flow: mesh.flow.as_ref().map(|units| FlowAt {
+                    pressure: Err(why.clone()),
+                    pressure_units: units.clone(),
+                    velocity: Err(why),
+                    velocity_units: "um/s".to_owned(),
+                }),
+            };
+        }
     };
-    let mut values: Vec<Option<f64>> = read.values.iter().map(|v| v[0]).collect();
+    let names = mesh
+        .vars
+        .iter()
+        .map(|v| v.name.as_str())
+        .chain(mesh.flow.as_ref().map(|_| "pressure"));
+    let mut values: Vec<ProbeValue> = read
+        .values
+        .into_iter()
+        .zip(names)
+        .map(|(read, name)| match read {
+            Ok(v) => Ok(v[0]),
+            Err(why) if why == NOT_WRITTEN => Err(not_written(name)),
+            Err(why) => Err(unread(&why)),
+        })
+        .collect();
     let flow = mesh.flow.as_ref().map(|units| FlowAt {
-        pressure: values.pop().flatten(),
+        pressure: values.pop().unwrap_or(Ok(None)),
         pressure_units: units.clone(),
-        velocity: read.velocity.first().copied().flatten(),
+        velocity: Ok(read.velocity.first().copied().flatten()),
         velocity_units: "um/s".to_owned(),
     });
     Found {
