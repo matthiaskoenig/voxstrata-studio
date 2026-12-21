@@ -255,6 +255,37 @@ fn a_point_off_the_mesh_locates_nowhere() {
 }
 
 #[test]
+fn a_point_just_off_the_surface_locates_near_it_within_the_slack() {
+    // an L: the cube at (1, 1, 0) is not meshed
+    let mesh = cubes([2, 2, 1], 1.0, [0.0; 3], |c| c == [1, 1, 0]);
+    let locator = Locator::new(&mesh);
+    // on the mesh: as locate
+    let p = [0.3, 0.6, 0.2];
+    assert_eq!(locator.locate_near(p, 0.01), locator.locate(p));
+    // a picked point a little off an outer face and off the inner corner's face: in the cell
+    // beside, its weights clamped to it
+    for p in [
+        [0.5, 0.5, 1.000_001],
+        [1.000_001, 1.5, 0.2],
+        [-1e-6, 0.4, 0.7],
+    ] {
+        assert_eq!(locator.locate(p), None, "{p:?}");
+        let (cell, w) = locator.locate_near(p, 0.01).expect("near the surface");
+        assert!(w.iter().all(|&x| x >= 0.0), "{w:?}");
+        assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12, "{w:?}");
+        let on = point_of(&mesh, cell, w);
+        let d = (0..3).map(|a| (on[a] - p[a]).powi(2)).sum::<f64>().sqrt();
+        assert!(d < 1e-5, "{p:?} put at {on:?}");
+        // no slack: off the mesh
+        assert_eq!(locator.locate_near(p, 0.0), None);
+    }
+    // farther off: off the mesh
+    for p in [[0.5, 0.5, 1.1], [1.5, 1.5, 0.5], [3.0, 3.0, 3.0]] {
+        assert_eq!(locator.locate_near(p, 0.01), None, "{p:?}");
+    }
+}
+
+#[test]
 fn a_vertex_that_is_not_finite_leaves_its_cells_out() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut mesh = cubes([2, 1, 1], 1.0, [0.0; 3], |_| false);

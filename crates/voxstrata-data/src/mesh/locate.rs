@@ -268,6 +268,42 @@ impl Locator {
         Some((cell, self.weights(cell, q)))
     }
 
+    /// The cell `p` lies in ([`Locator::locate`]), or where none holds it, the cell it is
+    /// nearest beside, as its barycentric weights tell, where none of them is below `-slack`: a
+    /// point picked on the mesh's surface, a little off it by the float32 of the pick. Its
+    /// weights then are clamped to the cell (none negative, summing to 1). `None` farther off.
+    pub fn locate_near(&self, p: [f64; 3], slack: f64) -> Option<(u32, [f64; 4])> {
+        if let Some(found) = self.locate(p) {
+            return Some(found);
+        }
+        if slack <= 0.0 {
+            return None;
+        }
+        let q = self.in_plane(p);
+        // the bucket of the point moved into the mesh's box
+        let b = &self.grid.bounds;
+        let inside = [0, 1, 2].map(|a| q[a].clamp(b[0][a], b[1][a]));
+        let corners = if self.dim == 2 { 3 } else { 4 };
+        let (cell, weights) = self
+            .grid
+            .cells_of(self.grid.bucket(inside)?)
+            .iter()
+            .map(|&c| (c, self.weights(c, q)))
+            .filter(|(_, w)| w[..corners].iter().all(|x| x.is_finite()))
+            .max_by(|(_, a), (_, b)| {
+                let least =
+                    |w: &[f64; 4]| w[..corners].iter().copied().fold(f64::INFINITY, f64::min);
+                least(a).total_cmp(&least(b))
+            })?;
+        if weights[..corners].iter().any(|&w| w < -slack) {
+            return None;
+        }
+        let mut clamped = weights.map(|w| w.max(0.0));
+        clamped[corners..].iter_mut().for_each(|w| *w = 0.0);
+        let total: f64 = clamped.iter().sum();
+        Some((cell, clamped.map(|w| w / total)))
+    }
+
     /// Whether cell `cell` owns `p`: `p` is inside it, or on a face whose other side the step
     /// along (1, d, d^2) leaves. Of the cells sharing a face, an edge or a vertex, exactly one
     /// owns a point on it. In 2D, z is not looked at.
