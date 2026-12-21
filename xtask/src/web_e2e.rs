@@ -2,7 +2,7 @@
 //! (chrome-devtools-axi) through open, scrub, play, probe and pin, with the panels drawn in the
 //! render worker; then once more drawn on the page (`?render=main`), the fallback. It fails on
 //! a console error, and on a gap above 50 ms between the render worker's frames while the
-//! page's thread is blocked for 200 ms, in each of up to three blocks.
+//! page's thread is blocked for 200 ms, in each of three blocks which load bricks.
 //!
 //! The checks: `opens_and_draws`, `scrubs_and_plays`, `main_thread_blocks_do_not_stall_the_view`,
 //! `a_pin_reads_the_same_value_as_native` (against `values_at`, the native reader),
@@ -32,10 +32,12 @@ const DOUBLE_CLICK_MS: u64 = 300;
 /// How long the page's thread is blocked, ms.
 const BLOCK_MS: f64 = 200.0;
 
-/// How many times at most the page's thread is blocked: the check passes on the first block
-/// whose worst gap stays within [`MAX_GAP_MS`]. A stall the block causes (the worker's frames
-/// waiting on the page's thread) comes back with every block, as long as the block; a frame
-/// late from other work on the host does not come back block after block.
+/// How many blocks of the page's thread which loaded bricks it takes to fail: the check passes
+/// on the first such block whose worst gap stays within [`MAX_GAP_MS`]. A stall the block causes
+/// (the worker's frames waiting on the page's thread, always or only while bricks load) comes
+/// back with every block, as long as the block; a frame late from other work on the host does
+/// not come back block after block. A block which loaded no brick (its time was read before)
+/// counts neither way.
 const BLOCK_TRIES: usize = 3;
 
 /// The synthetic field the page opens (its default): edge, levels, times.
@@ -1217,36 +1219,56 @@ fn scrub_and_play(first: &Value, n: usize, m: &mut Measured) -> Result<(), Strin
     Ok(())
 }
 
-/// Block the page's thread up to [`BLOCK_TRIES`] times, each during a seek, until the worker's
-/// frames keep within [`MAX_GAP_MS`] over one block.
+/// Block the page's thread during seeks, each to a time no block sought before, until the
+/// worker's frames keep within [`MAX_GAP_MS`] over a block which loaded bricks; fail after
+/// [`BLOCK_TRIES`] such blocks which did not, or where no time is left.
 fn blocks(n: usize, m: &mut Measured) -> Result<(), String> {
     m.block_gaps_ms.clear();
-    for _ in 0..BLOCK_TRIES {
-        block(n, m)?;
+    let mut sought = Vec::new();
+    let mut loaded = 0;
+    while loaded < BLOCK_TRIES {
+        let time = stats()?["time"].as_u64().unwrap_or(0) as usize;
+        // a time not read yet, so that its bricks load while the page is blocked: n / 3 on,
+        // else the next not sought
+        let Some(target) = (0..n)
+            .map(|k| (time + n / 3 + k) % n)
+            .find(|t| *t != time && !sought.contains(t))
+        else {
+            break;
+        };
+        sought.push(target);
+        block(n, target, m)?;
         m.block_gaps_ms.push((m.block_gap_ms, m.block_bricks));
+        if m.block_bricks == 0 {
+            continue;
+        }
         if m.block_gap_ms <= MAX_GAP_MS {
             return Ok(());
         }
+        loaded += 1;
     }
-    Err(format!(
-        "a gap above {MAX_GAP_MS} ms between the worker's frames while the page was blocked, \
-         in each of {BLOCK_TRIES} blocks: {} ms",
-        m.block_gaps_ms
-            .iter()
-            .map(|(g, _)| format!("{g:.1}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ))
+    let made = m
+        .block_gaps_ms
+        .iter()
+        .map(|(g, b)| format!("{g:.1} ms ({b} bricks)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(if loaded == 0 {
+        format!("no block loaded bricks, so none tells whether their loading stalls: {made}")
+    } else {
+        format!(
+            "a gap above {MAX_GAP_MS} ms between the worker's frames while the page was blocked, \
+             in each of {loaded} blocks which loaded bricks: {made}"
+        )
+    })
 }
 
-/// Block the page's thread [`BLOCK_MS`] once, during a seek to a time not read yet (its bricks
-/// load meanwhile): the worst gap between the worker's frames over it, and at rest before.
-fn block(n: usize, m: &mut Measured) -> Result<(), String> {
+/// Block the page's thread [`BLOCK_MS`] once, during a seek to the time `target` (its bricks
+/// load meanwhile where it was not read): the worst gap between the worker's frames over it,
+/// and at rest before.
+fn block(n: usize, target: usize, m: &mut Measured) -> Result<(), String> {
     let s = stats()?;
-    let time = s["time"].as_u64().unwrap_or(0) as usize;
     let before = s["uploads"].as_u64().unwrap_or(0);
-    // a time not read yet: its bricks load while the page is blocked
-    let target = (time + n / 3) % n;
     let (x, y) = rail_at(&s, target, n)?;
     let blocked = eval(&format!(
         "async () => {{
