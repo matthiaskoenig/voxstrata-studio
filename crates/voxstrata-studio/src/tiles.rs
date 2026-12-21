@@ -126,6 +126,12 @@ fn read_error(e: voxstrata_io::IoError) -> DataError {
     }
 }
 
+/// Why a tile read could not be put on the GPU: it is not of the size the slide's pyramid gives
+/// it (a reader's fault).
+pub fn malformed() -> DataError {
+    DataError::Failed("a tile read is not of the size the slide's levels give it".into())
+}
+
 impl Default for TileLoader {
     fn default() -> TileLoader {
         TileLoader::new()
@@ -226,6 +232,18 @@ impl TileLoader {
             .into_iter()
             .map(|(s, k, e)| (s, tile_of(k), e))
             .collect()
+    }
+
+    /// Tile `key` of slide `id`, read, could not be put on the GPU (it is not of the size the
+    /// slide's pyramid gives it): it failed for good, for `why`, and is not read again (until
+    /// [`TileLoader::retry_failed`]).
+    pub fn refuse(&self, id: SlideId, key: TileKey, why: DataError) {
+        self.shared
+            .0
+            .lock()
+            .expect("the tile scheduler")
+            .scheduler
+            .refuse(id, brick_of(key), why);
     }
 
     /// Ask for the tiles that failed for good again.

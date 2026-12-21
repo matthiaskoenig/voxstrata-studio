@@ -17,7 +17,7 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::BrickKey;
 use voxstrata_render::{
     FemGeometry, FemId, Gpu, MeshId, PickFuture, Point, PointsId, Renderer, SlideId, TileKey,
-    TriMesh, Tube, ViewId, VolumeId,
+    TriMesh, Tube, VolumeId,
 };
 
 use crate::bridge::{
@@ -278,7 +278,12 @@ impl Host {
                 self.resident_changed = true;
             }
             ToWorker::RetryFailed => self.loader.retry_failed(),
-            ToWorker::Slide { id, pyramid, spec } => {
+            ToWorker::Slide {
+                id,
+                generation,
+                pyramid,
+                spec,
+            } => {
                 // it replaces the slide of its id, if it is drawn or not
                 self.renderer.remove_slide(id);
                 self.tiles.remove_slide(id);
@@ -288,7 +293,11 @@ impl Host {
                 if let Some(tile) = voxstrata_render::slide::oversized_tile(&pyramid, max_side) {
                     let most = voxstrata_render::slide::most_tile_side(max_side);
                     let why = SlideRefusal::TooLarge { tile, most };
-                    self.refused.push(FromWorker::SlideRefused { id, why });
+                    self.refused.push(FromWorker::SlideRefused {
+                        id,
+                        generation,
+                        why,
+                    });
                     return;
                 }
                 // natively the slide is opened here; in the browser the decode workers read it
@@ -297,7 +306,11 @@ impl Host {
                     Ok(slide) => Some(Arc::new(slide)),
                     Err(why) => {
                         let why = SlideRefusal::Unopened(why.to_string());
-                        self.refused.push(FromWorker::SlideRefused { id, why });
+                        self.refused.push(FromWorker::SlideRefused {
+                            id,
+                            generation,
+                            why,
+                        });
                         return;
                     }
                 };
@@ -313,6 +326,7 @@ impl Host {
                 self.slides.remove(&id);
             }
             ToWorker::RetrySlides => self.tiles.retry_failed(),
+            ToWorker::KeepViews { views } => self.renderer.keep_views(&views),
             ToWorker::LoseDevice => self.gpu.device.destroy(),
             ToWorker::Frame(frame) => self.frame = Some(frame),
             ToWorker::Pick {
@@ -347,12 +361,15 @@ impl Host {
             }
         }
         for (slide, key, result) in self.tiles.poll() {
-            if let Ok(tile) = result
-                && self
-                    .renderer
-                    .upload_slide_tile(&self.gpu, slide, key, &tile)
+            let Ok(tile) = result else { continue };
+            if self
+                .renderer
+                .upload_slide_tile(&self.gpu, slide, key, &tile)
             {
                 self.uploads += 1;
+            } else {
+                // said with the tiles which failed
+                self.tiles.refuse(slide, key, crate::tiles::malformed());
             }
         }
         let mut presented = false;
@@ -445,9 +462,6 @@ impl Host {
                 present(v.key, &rendered.texture, size, rendered.redrawn);
                 presented |= rendered.redrawn;
             }
-            // the views of panels closed are let go
-            let views: Vec<ViewId> = frame.views.iter().map(|v| v.view).collect();
-            self.renderer.keep_views(&views);
         }
         let mut answered = Vec::new();
         self.picks.retain_mut(|(id, pick)| match pick.try_get() {

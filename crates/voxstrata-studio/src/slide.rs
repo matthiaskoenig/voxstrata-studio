@@ -6,11 +6,9 @@
 
 use std::sync::Arc;
 
-use voxstrata_doc::format::{NBSP, distinct_digits, format_number};
+use voxstrata_doc::format::{NBSP, distinct_digits, format_count, format_number};
 use voxstrata_io::slide::{Fit, Refusal, Slide};
 use voxstrata_render::{SlideId, SlideLayer};
-
-use voxstrata_doc::format::format_count;
 
 use crate::bridge::{SlideRefusal, SlideSpec};
 
@@ -114,6 +112,9 @@ pub struct Shown {
     pub contrast: f32,
     /// See `brightness`.
     pub opacity: f32,
+    /// Which add of the stage's it is ([`crate::stage::Stage::add_slide`]): a late refusal
+    /// of another add is not its.
+    pub generation: u64,
     /// The opacity the data is drawn at over it while it is shown (0 to 1); the data's own
     /// (the document's) while it is hidden.
     pub data_opacity: f32,
@@ -121,7 +122,7 @@ pub struct Shown {
 
 impl Shown {
     /// The slide accepted under the store, drawn as stored.
-    pub fn new(opened: Opened, note: Option<String>) -> Shown {
+    pub fn new(opened: Opened, note: Option<String>, generation: u64) -> Shown {
         Shown {
             spec: opened.spec,
             slide: opened.slide,
@@ -131,6 +132,7 @@ impl Shown {
             contrast: 1.0,
             opacity: 1.0,
             data_opacity: OPACITY_OVER_SLIDE,
+            generation,
         }
     }
 

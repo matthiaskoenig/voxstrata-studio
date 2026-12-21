@@ -639,6 +639,7 @@ fn a_slide_the_worker_cannot_open_is_said() {
     let link = InProcess::new();
     link.send(&ToWorker::Slide {
         id: 1,
+        generation: 5,
         pyramid: slide.pyramid(),
         spec: SlideSpec {
             url: gone.clone(),
@@ -649,7 +650,11 @@ fn a_slide_the_worker_cannot_open_is_said() {
         .receive()
         .into_iter()
         .find_map(|m| match m {
-            FromWorker::SlideRefused { id: 1, why } => Some(why),
+            FromWorker::SlideRefused {
+                id: 1,
+                generation: 5,
+                why,
+            } => Some(why),
             _ => None,
         })
         .expect("the worker says it does not show the slide");
@@ -661,5 +666,85 @@ fn a_slide_the_worker_cannot_open_is_said() {
         said.starts_with(&format!("The slide {gone} could not be opened"))
             && said.contains(reason.trim_end_matches('.')),
         "{said}"
+    );
+    // through the window's stage: the refusal names the add it refused, not one after it
+    let mut stage = voxstrata_studio::stage::Stage::remote(
+        &InProcess::gpu(),
+        std::rc::Rc::new(InProcess::new()),
+    );
+    let at = |url: &str| SlideSpec {
+        url: url.to_owned(),
+        token: None,
+    };
+    let first = stage.add_slide(1, slide.clone(), Some(at(&gone))).unwrap();
+    let path = dir.path().join("marks.zarr").display().to_string();
+    let second = stage.add_slide(1, slide, Some(at(&path))).unwrap();
+    assert!(second > first);
+    stage.receive();
+    let refusals: Vec<(u64, u64)> = stage
+        .take_slide_refusals()
+        .into_iter()
+        .map(|(id, generation, _)| (id, generation))
+        .collect();
+    assert_eq!(refusals, vec![(1, first)]);
+}
+
+#[test]
+fn a_tile_read_but_not_of_its_size_is_said_once_and_not_read_again() {
+    use voxstrata_studio::tiles::{TileLoader, malformed};
+    let dir = tempfile::tempdir().unwrap();
+    marks().write(&dir.path().join("marks.zarr"));
+    let mut tiles = TileLoader::new();
+    tiles.add_slide(1, Some(opened(dir.path())), None);
+    let key = voxstrata_render::TileKey {
+        level: 0,
+        tile: [0, 0],
+    };
+    tiles.request(&[(1, key)]);
+    let start = Instant::now();
+    while tiles.ready() < 1 {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the tile is read"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(tiles.poll().len(), 1);
+    // the GPU took it not: it failed for good, with why
+    tiles.refuse(1, key, malformed());
+    let failed = tiles.failed();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        failed[0].2.to_string(),
+        "a tile read is not of the size the slide's levels give it"
+    );
+    // asked for again, it is not read again
+    tiles.request(&[(1, key)]);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(tiles.ready(), 0);
+    assert_eq!(tiles.pending(), 0);
+}
+
+#[test]
+fn another_slide_at_the_same_pixel_size_is_refused_naming_the_one_to_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.zarr");
+    marks().named("other").write(&path);
+    let store: std::sync::Arc<dyn voxstrata_io::zarr3::Store> =
+        std::sync::Arc::new(voxstrata_io::zarr3::FsStore::new(&path));
+    let other = pollster::block_on(voxstrata_io::slide::Slide::open(store)).unwrap();
+    assert_eq!(other.name, "other");
+    let frame = contracts::Slide {
+        name: "marks".to_owned(),
+        um_per_px: 0.5,
+    };
+    // the sizes do not tell them apart: not said
+    assert_eq!(
+        voxstrata_studio::slide::accept(Some(&frame), &other),
+        Err(
+            "The slide other is not shown: the store shown is in the frame of the slide marks. \
+             Open the slide marks, which the store was made from."
+                .to_owned()
+        )
     );
 }

@@ -242,6 +242,17 @@ impl Scheduler {
         }
     }
 
+    /// Brick `key` of `source`, read, could not be used (it is not what its source says it
+    /// is): it failed for good at once, for `why`, a read again giving the same.
+    pub fn refuse(&mut self, source: SourceId, key: BrickKey, why: DataError) {
+        let id = (source, key);
+        self.in_flight.remove(&id);
+        self.arrived.remove(&id);
+        self.backoff.remove(&id);
+        self.queue.retain(|r| (r.source, r.key) != id);
+        self.failed.insert(id, why);
+    }
+
     /// Brick `key` of `source`, read, reached the frame: a later wish for it is a new read.
     pub fn delivered(&mut self, source: SourceId, key: BrickKey) {
         self.arrived.remove(&(source, key));

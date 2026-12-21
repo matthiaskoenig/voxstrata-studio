@@ -1937,22 +1937,31 @@ impl Studio {
             }
         };
         let id = crate::slide::SLIDE_ID;
-        if let Err(why) = self
-            .stage
-            .add_slide(id, opened.slide.clone(), Some(opened.spec.clone()))
-        {
-            let why = crate::slide::refused(&opened.slide.name, &opened.spec.url, &why);
-            self.toasts.add(ctx, ToastKind::Error, why, 8.0);
-            return;
-        }
+        let generation =
+            match self
+                .stage
+                .add_slide(id, opened.slide.clone(), Some(opened.spec.clone()))
+            {
+                Ok(generation) => generation,
+                Err(why) => {
+                    let why = crate::slide::refused(&opened.slide.name, &opened.spec.url, &why);
+                    self.toasts.add(ctx, ToastKind::Error, why, 8.0);
+                    return;
+                }
+            };
         self.tiles_failure_told = false;
-        self.slide = Some(crate::slide::Shown::new(opened, note));
+        self.slide = Some(crate::slide::Shown::new(opened, note, generation));
     }
 
     /// Let go of the slide where the worker does not show it, saying why.
     fn take_slide_refusals(&mut self, ctx: &egui::Context) {
-        for (id, why) in self.stage.take_slide_refusals() {
-            if id != crate::slide::SLIDE_ID {
+        for (id, generation, why) in self.stage.take_slide_refusals() {
+            // the refusal of this very add (not of a slide it replaced since)
+            let this = self
+                .slide
+                .as_ref()
+                .is_some_and(|s| id == crate::slide::SLIDE_ID && s.generation == generation);
+            if !this {
                 continue;
             }
             if let Some(slide) = self.slide.take() {
@@ -4083,10 +4092,12 @@ impl Studio {
         match drawn.texture {
             Some(rendered) => {
                 let view = &mut self.views[index];
-                // the target's texture changes only with its size
-                let texture = match view.texture {
+                // egui shows the target drawn: registered again where it is another one (its
+                // size changed, or it was made anew)
+                let texture = match &view.texture {
                     Some((id, registered)) => {
-                        if registered != size {
+                        let id = *id;
+                        if *registered != rendered {
                             self.egui_renderer
                                 .write()
                                 .update_egui_texture_from_wgpu_texture(
@@ -4104,7 +4115,7 @@ impl Studio {
                         wgpu::FilterMode::Linear,
                     ),
                 };
-                view.texture = Some((texture, size));
+                view.texture = Some((texture, rendered));
                 egui::Image::new((texture, rect.size()))
                     .uv(full_uv())
                     .corner_radius(t.radii.control)
@@ -4821,6 +4832,9 @@ impl StudioApp {
             s.toasts.add(&ctx, ToastKind::Error, failed, 6.0);
         }
         s.request(&ctx);
+        // the views of panels closed are let go (not those only not drawn this frame)
+        let open: Vec<_> = (0..s.doc.panels.len()).map(Presenter::view_id).collect();
+        s.stage.keep_views(&open);
         s.stage.end_frame();
         if s.about_open {
             match (s.record.record(), s.record.error()) {

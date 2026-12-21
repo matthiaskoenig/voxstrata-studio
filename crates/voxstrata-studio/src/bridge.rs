@@ -268,6 +268,8 @@ pub enum ToWorker {
     Slide {
         /// Its id.
         id: SlideId,
+        /// Which add of the window's it is (a refusal names it).
+        generation: u64,
         /// Its levels.
         pyramid: SlidePyramid,
         /// Where its tiles are read.
@@ -280,6 +282,11 @@ pub enum ToWorker {
     },
     /// Ask again for the slides' tiles that failed for good.
     RetrySlides,
+    /// Only these views are open (the panels'): let go of the others' pictures.
+    KeepViews {
+        /// The views open.
+        views: Vec<ViewId>,
+    },
     /// Lose the device, as a browser does where a tab is put away or the driver resets (for the
     /// page's tests: the worker comes back on a new one).
     LoseDevice,
@@ -378,6 +385,8 @@ pub enum FromWorker {
     SlideRefused {
         /// The slide.
         id: SlideId,
+        /// The add refused ([`ToWorker::Slide`]'s).
+        generation: u64,
         /// Why.
         why: SlideRefusal,
     },

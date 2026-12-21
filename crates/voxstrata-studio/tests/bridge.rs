@@ -7,8 +7,8 @@ use voxstrata_render::{
     VolumeMode,
 };
 use voxstrata_studio::bridge::{
-    FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, ViewFrame, Wish, WorkerFrame,
-    decode, encode,
+    FrameTime, FromWorker, SlideRefusal, SourceDesc, SourceSpec, Status, ToWorker, ViewFrame, Wish,
+    WorkerFrame, decode, encode,
 };
 
 fn key(time: u32) -> BrickKey {
@@ -171,6 +171,7 @@ fn messages_round_trip() {
         ToWorker::RetryFailed,
         ToWorker::Slide {
             id: 1,
+            generation: 3,
             pyramid: voxstrata_render::SlidePyramid {
                 levels: vec![voxstrata_render::SlideLevel {
                     size: [26040, 41945],
@@ -186,6 +187,7 @@ fn messages_round_trip() {
         },
         ToWorker::RemoveSlide { id: 1 },
         ToWorker::RetrySlides,
+        ToWorker::KeepViews { views: vec![1, 3] },
         ToWorker::Frame(WorkerFrame {
             seq: 42,
             views: vec![ViewFrame {
@@ -276,6 +278,19 @@ fn messages_round_trip() {
                 interval_ms: None,
             },
         ]),
+        FromWorker::SlideRefused {
+            id: 1,
+            generation: 2,
+            why: SlideRefusal::TooLarge {
+                tile: [512, 70000],
+                most: 16382,
+            },
+        },
+        FromWorker::SlideRefused {
+            id: 1,
+            generation: 3,
+            why: SlideRefusal::Unopened("no OME-Zarr image there".into()),
+        },
     ] {
         round_trip_from(message);
     }

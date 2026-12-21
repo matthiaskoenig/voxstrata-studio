@@ -24,8 +24,8 @@ pub struct ViewState {
     spin: Vec2,
     /// Whether the camera moved this frame (the volume is drawn at half resolution meanwhile).
     pub moving: bool,
-    /// The texture egui shows and the size it was registered at.
-    pub texture: Option<(TextureId, (u32, u32))>,
+    /// The texture egui shows and the target's view it was registered from.
+    pub texture: Option<(TextureId, wgpu::TextureView)>,
     /// The view's rect in the last frame.
     pub rect: Rect,
 }

@@ -201,3 +201,23 @@ fn a_scheduler_of_reads_not_bricks_has_its_slots_as_given() {
     assert_eq!(s.slots(), 6);
     assert_eq!(Scheduler::with_slots(0, Duration::from_secs(1)).slots(), 1);
 }
+
+#[test]
+fn a_brick_refused_fails_for_good_at_once_and_is_not_read_again() {
+    let clock = Manual::default();
+    let mut s = Scheduler::with_clock(bytes(4), Duration::from_secs(10), clock.clock());
+    s.submit(1, vec![request(0, 1, Priority::Visible)]);
+    assert_eq!(drain(&mut s), vec![key(0, 1)]);
+    s.done(7, key(0, 1), Ok(()));
+    s.delivered(7, key(0, 1));
+    // read, but not of its size: refused, not asked for again
+    s.refuse(7, key(0, 1), failure());
+    assert_eq!(s.failed().len(), 1);
+    clock.advance(10.0);
+    s.submit(2, vec![request(0, 1, Priority::Visible)]);
+    assert!(drain(&mut s).is_empty());
+    // asked for again once the failed are
+    s.retry_failed();
+    s.submit(3, vec![request(0, 1, Priority::Visible)]);
+    assert_eq!(drain(&mut s), vec![key(0, 1)]);
+}

@@ -92,8 +92,6 @@ struct Local {
     /// The slides' tile reader, and the tiles the panels of this frame wish for.
     tiles: TileLoader,
     tile_wishes: Vec<(SlideId, TileKey)>,
-    /// The views drawn this frame (those of panels closed are let go at its end).
-    drawn: Vec<ViewId>,
     /// The FEM surfaces refused, with why.
     refused: Vec<(FemId, String)>,
     /// The volumes refused, with why.
@@ -126,7 +124,9 @@ struct Remote {
     /// The FEM surfaces the worker refused, with why.
     refused: Vec<(FemId, String)>,
     /// The slides the worker does not show, with why.
-    slides_refused: Vec<(SlideId, SlideRefusal)>,
+    slides_refused: Vec<(SlideId, u64, SlideRefusal)>,
+    /// The views last said to be open ([`Stage::keep_views`]).
+    views_kept: Option<Vec<ViewId>>,
     /// The volumes the worker refused, with why.
     volumes_refused: Vec<(VolumeId, VolumeRefused)>,
 }
@@ -142,6 +142,8 @@ pub struct Stage {
     kind: Kind,
     /// Each panel's last scene (its view and size), for a picture of it.
     last: HashMap<u64, (ViewId, (u32, u32), RenderScene)>,
+    /// The slides added so far: each add's generation, which a late refusal names.
+    slides_added: u64,
 }
 
 impl Stage {
@@ -154,11 +156,11 @@ impl Stage {
                 loader: Loader::new(workers),
                 tiles: TileLoader::new(),
                 tile_wishes: Vec::new(),
-                drawn: Vec::new(),
                 refused: Vec::new(),
                 volumes_refused: Vec::new(),
             })),
             last: HashMap::new(),
+            slides_added: 0,
         }
     }
 
@@ -191,9 +193,11 @@ impl Stage {
                 failed: None,
                 refused: Vec::new(),
                 slides_refused: Vec::new(),
+                views_kept: None,
                 volumes_refused: Vec::new(),
             })),
             last: HashMap::new(),
+            slides_added: 0,
         }
     }
 
@@ -389,9 +393,26 @@ impl Stage {
         }
     }
 
+    /// Only the views `views` are open (the panels' views): the pictures of the others and
+    /// their shares of the slide budget are let go. A view open but not drawn in a frame (its
+    /// variable opening) is kept.
+    pub fn keep_views(&mut self, views: &[ViewId]) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.keep_views(views),
+            Kind::Remote(r) => {
+                if r.views_kept.as_deref() != Some(views) {
+                    r.link.send(&ToWorker::KeepViews {
+                        views: views.to_vec(),
+                    });
+                    r.views_kept = Some(views.to_vec());
+                }
+            }
+        }
+    }
+
     /// The slides the worker does not show since the last call, with why (none on the
     /// window's thread, which says so as it adds one).
-    pub fn take_slide_refusals(&mut self) -> Vec<(SlideId, SlideRefusal)> {
+    pub fn take_slide_refusals(&mut self) -> Vec<(SlideId, u64, SlideRefusal)> {
         match &mut self.kind {
             Kind::Local(_) => Vec::new(),
             Kind::Remote(r) => std::mem::take(&mut r.slides_refused),
@@ -479,14 +500,17 @@ impl Stage {
     /// Slide `id` of `slide`'s pyramid, its tiles read from `slide` here or (in a worker) where
     /// `spec` says, replacing the slide of that id. Fails where its tiles do not fit this GPU's
     /// textures, or a worker draws and nothing says where the slide is; a worker which does
-    /// not show it says so later ([`Stage::take_slide_refusals`]).
+    /// not show it says so later ([`Stage::take_slide_refusals`]), naming this add by the
+    /// generation returned.
     pub fn add_slide(
         &mut self,
         id: SlideId,
         slide: Arc<voxstrata_io::slide::Slide>,
         spec: Option<SlideSpec>,
-    ) -> Result<(), SlideRefusal> {
+    ) -> Result<u64, SlideRefusal> {
         let pyramid = slide.pyramid();
+        self.slides_added += 1;
+        let generation = self.slides_added;
         match &mut self.kind {
             Kind::Local(l) => {
                 let max_side = self.gpu.caps.limits.max_texture_dimension_2d;
@@ -496,14 +520,19 @@ impl Stage {
                 }
                 l.renderer.add_slide(id, pyramid);
                 l.tiles.add_slide(id, Some(slide), spec);
-                Ok(())
+                Ok(generation)
             }
             Kind::Remote(r) => {
                 let spec = spec.ok_or_else(|| {
                     SlideRefusal::Unopened("the render worker cannot read this slide".into())
                 })?;
-                r.link.send(&ToWorker::Slide { id, pyramid, spec });
-                Ok(())
+                r.link.send(&ToWorker::Slide {
+                    id,
+                    generation,
+                    pyramid,
+                    spec,
+                });
+                Ok(generation)
             }
         }
     }
@@ -678,10 +707,12 @@ impl Stage {
                     }
                 }
                 for (slide, key, result) in l.tiles.poll() {
-                    if let Ok(tile) = result
-                        && l.renderer.upload_slide_tile(&self.gpu, slide, key, &tile)
-                    {
+                    let Ok(tile) = result else { continue };
+                    if l.renderer.upload_slide_tile(&self.gpu, slide, key, &tile) {
                         uploads += 1;
+                    } else {
+                        // said with the tiles which failed
+                        l.tiles.refuse(slide, key, crate::tiles::malformed());
                     }
                 }
                 uploads
@@ -710,8 +741,12 @@ impl Stage {
                         FromWorker::Failed { why } => r.failed = Some(why),
                         FromWorker::Ready { adapter, .. } => r.adapter = adapter,
                         FromWorker::FemRefused { id, why } => r.refused.push((id, why)),
-                        FromWorker::SlideRefused { id, why } => {
-                            r.slides_refused.push((id, why));
+                        FromWorker::SlideRefused {
+                            id,
+                            generation,
+                            why,
+                        } => {
+                            r.slides_refused.push((id, generation, why));
                         }
                         FromWorker::VolumeRefused { id, why } => {
                             r.volumes_refused.push((id, why));
@@ -756,7 +791,6 @@ impl Stage {
                     }
                 }
                 let rendered = l.renderer.render_view(&self.gpu, &scene, view, size);
-                l.drawn.push(view);
                 Drawn {
                     texture: Some(rendered.display),
                     redrawn: rendered.redrawn,
@@ -824,14 +858,12 @@ impl Stage {
         }
     }
 
-    /// End the frame: ask for the tiles the panels wish for and let go of the views of panels
-    /// closed, or send the worker what to draw, if it changed.
+    /// End the frame: ask for the tiles the panels wish for, or send the worker what to draw, if
+    /// it changed.
     pub fn end_frame(&mut self) {
         if let Kind::Local(l) = &mut self.kind {
             let wishes = std::mem::take(&mut l.tile_wishes);
             l.tiles.request(&wishes);
-            let drawn = std::mem::take(&mut l.drawn);
-            l.renderer.keep_views(&drawn);
         }
         if let Kind::Remote(r) = &mut self.kind {
             let frame = WorkerFrame {

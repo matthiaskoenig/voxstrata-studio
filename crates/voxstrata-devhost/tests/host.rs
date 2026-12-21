@@ -66,8 +66,22 @@ fn files_are_served_as_the_web_builds_hosts_serve_them() {
     // nothing outside the directory, nothing not there
     assert!(get("/../c.bin", "").0.starts_with("HTTP/1.1 404"));
     assert!(get("/d.bin", "").0.starts_with("HTTP/1.1 404"));
+    // under /locked/ only with the token
+    assert!(get("/locked/c.bin", "").0.starts_with("HTTP/1.1 401"));
+    assert!(
+        get("/locked/c.bin", "Authorization: Bearer other\r\n")
+            .0
+            .starts_with("HTTP/1.1 401")
+    );
+    let bearer = format!(
+        "Authorization: Bearer {}\r\n",
+        voxstrata_devhost::LOCKED_TOKEN
+    );
+    let (head, got) = get("/locked/c.bin", &bearer);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(got, body);
     // each request told
     let told: Vec<String> = host.asked.try_iter().collect();
-    assert_eq!(told.len(), 8, "{told:?}");
+    assert_eq!(told.len(), 11, "{told:?}");
     assert!(told[3].contains("Range: bytes=10-19"), "{told:?}");
 }

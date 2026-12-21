@@ -218,6 +218,32 @@ mod web {
             .map_err(|e| JsValue::from_str(&e))
     }
 
+    /// The token of `voxstrata serve` the page reads with: from the fragment (`#token=`), which
+    /// it then leaves (the address bar and the history are seen and kept: it is a password), to
+    /// stay only with this page's entry of the tab's history (`history.state`), where a page
+    /// loaded again (reloaded, or back from the back/forward cache, [`crate::leaving`]) finds it.
+    fn page_token(window: &web_sys::Window) -> Result<Option<String>, JsValue> {
+        let location = window.location();
+        let history = window.history()?;
+        let Some(token) = location
+            .hash()
+            .ok()
+            .and_then(|h| h.strip_prefix("#token=").map(str::to_owned))
+        else {
+            let kept = history
+                .state()
+                .ok()
+                .and_then(|state| js_sys::Reflect::get(&state, &"token".into()).ok())
+                .and_then(|token| token.as_string());
+            return Ok(kept);
+        };
+        let state = js_sys::Object::new();
+        js_sys::Reflect::set(&state, &"token".into(), &token.as_str().into())?;
+        let path = format!("{}{}", location.pathname()?, location.search()?);
+        history.replace_state_with_url(&state, "", Some(&path))?;
+        Ok(Some(token))
+    }
+
     /// Start Studio on the canvas `canvas_id`; the wasm `module` (compiled once by the page)
     /// starts the workers.
     #[wasm_bindgen]
@@ -227,17 +253,7 @@ mod web {
         crate::leaving::on_the_page(&window)?;
         let location = window.location();
         let params = web_sys::UrlSearchParams::new_with_str(&location.search()?)?;
-        let token = location
-            .hash()
-            .ok()
-            .and_then(|h| h.strip_prefix("#token=").map(str::to_owned));
-        if token.is_some() {
-            // the token leaves the address bar and the history: it is a password
-            let path = format!("{}{}", location.pathname()?, location.search()?);
-            window
-                .history()?
-                .replace_state_with_url(&JsValue::NULL, "", Some(&path))?;
-        }
+        let token = page_token(&window)?;
         let time: usize = params.get("time").and_then(|t| t.parse().ok()).unwrap_or(0);
         let geometry = params.get("geometry");
         let slide = params.get("slide");

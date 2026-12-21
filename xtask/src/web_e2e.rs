@@ -476,6 +476,11 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         back_and_forth(base),
         failed,
     );
+    check(
+        "a_token_store_opens_again_after_back_and_forward",
+        a_token_store_back_and_forth(base),
+        failed,
+    );
     check("a_mesh_is_made_in_its_worker", mesh(base, out), failed);
     if Path::new(VESSELS).exists() {
         check(
@@ -832,39 +837,112 @@ fn webgpu_takes_everything(page: &str, failed: &mut Vec<String>) -> Result<(), S
     Ok(())
 }
 
-/// a_mesh_is_made_in_its_worker: the vessel store (where the examples are) opens, its cut made
-/// in the mesh worker and drawn; with the worker's device lost, the 3D view's pieces are made
-/// on a new one; WebGPU refuses no shader.
-/// A page left for another: its workers stop as Chrome keeps it in the back/forward cache
-/// (else the cached pages' wasm memories leave the tab's next pages none, after about four),
-/// and back to it, it is loaded again and draws.
-fn back_and_forth(base: &str) -> Result<(), String> {
-    open(&format!("{base}?left=1"))?;
-    wait_for("the page draws", Duration::from_secs(60), settled)?;
-    eval("() => { window.left_as_it_was = true; return 1 }")?;
-    open(&format!("{base}?left=2"))?;
-    wait_for("the next page draws", Duration::from_secs(60), settled)?;
-    axi(&["back"])?;
+/// Mark the page shown: whether it goes into the back/forward cache as it is left, and whether
+/// it is shown from there (in the tab's session storage, which outlives the page; only the
+/// `persisted` ones, as the page then goes again, reloaded, unpersisted), and that it is the
+/// page as it was (gone where it is loaded again).
+fn mark_the_page() -> Result<(), String> {
+    eval(
+        "() => { sessionStorage.removeItem('e2e_hidden'); sessionStorage.removeItem('e2e_shown'); addEventListener('pagehide', e => { if (e.persisted) sessionStorage.setItem('e2e_hidden', 'true') }); addEventListener('pageshow', e => { if (e.persisted) sessionStorage.setItem('e2e_shown', 'true') }); window.left_as_it_was = true; return 1 }",
+    )?;
+    Ok(())
+}
+
+/// Back on the page of `search` once it draws again (`ok` of its stats): that it went into the
+/// back/forward cache and was shown from there, and was then loaded again (its workers
+/// stopped), not shown as it was.
+fn back_on(search: &str, ok: impl Fn(&Value) -> bool) -> Result<Value, String> {
     let start = Instant::now();
     loop {
         let back = eval(
-            "() => { try { const s = JSON.parse(window.studio.stats()); return [location.search, window.left_as_it_was === true, s.settled === true] } catch (e) { return null } }",
+            "() => { try { return { search: location.search, as_it_was: window.left_as_it_was === true, hidden: sessionStorage.getItem('e2e_hidden'), shown: sessionStorage.getItem('e2e_shown'), type: performance.getEntriesByType('navigation')[0].type, stats: JSON.parse(window.studio.stats()) } } catch (e) { return null } }",
         )?;
-        if back[0] == "?left=1" && back[2] == true {
-            if back[1] == true {
-                return Err(
-                    "the page came back from the cache as it was, its workers stopped".into(),
-                );
+        if back["search"] == search && ok(&back["stats"]) {
+            if back["hidden"] != "true" || back["shown"] != "true" {
+                return Err(format!(
+                    "the page should have gone into the back/forward cache and come back from it: {back}"
+                ));
             }
-            return Ok(());
+            if back["as_it_was"] == true || back["type"] != "reload" {
+                return Err(format!(
+                    "the page came back from the cache as it was, its workers stopped: {back}"
+                ));
+            }
+            return Ok(back["stats"].clone());
         }
-        if start.elapsed() > Duration::from_secs(60) {
+        if start.elapsed() > Duration::from_secs(120) {
             return Err(format!("the page did not draw again: {back}"));
         }
         std::thread::sleep(Duration::from_millis(250));
     }
 }
 
+/// A page left for another: Chrome keeps it in the back/forward cache, its workers stopped
+/// (else the cached pages' wasm memories leave the tab's next pages none, after about four);
+/// back to it, it is loaded again and draws.
+fn back_and_forth(base: &str) -> Result<(), String> {
+    open(&format!("{base}?left=1"))?;
+    wait_for("the page draws", Duration::from_secs(60), settled)?;
+    mark_the_page()?;
+    open(&format!("{base}?left=2"))?;
+    wait_for("the next page draws", Duration::from_secs(60), settled)?;
+    axi(&["back"])?;
+    back_on("?left=1", settled)?;
+    Ok(())
+}
+
+/// A store read with a token (`#token=`, here a geometry under the host's `/locked/`) opens
+/// again when the page is loaded again on the way Back, and Forward and Back again: the token
+/// stays with the page's entry of the tab's history, not in the address bar.
+fn a_token_store_back_and_forth(base: &str) -> Result<(), String> {
+    let drawn = |s: &Value| {
+        s["geometry"].is_string()
+            && settled(s)
+            && s["geometry_drawn"][0]["points"].as_u64().unwrap_or(0) > 0
+    };
+    let search = format!("?geometry={base}locked/geometry-cube-quad.zarr");
+    open(&format!(
+        "{base}{search}#token={}",
+        voxstrata_devhost::LOCKED_TOKEN
+    ))?;
+    wait_for(
+        "the locked geometry is drawn",
+        Duration::from_secs(120),
+        drawn,
+    )?;
+    let url = eval("() => location.href")?;
+    if url.as_str().is_some_and(|u| u.contains("token")) {
+        return Err(format!("the token should leave the address bar: {url}"));
+    }
+    mark_the_page()?;
+    open(&format!("{base}?away=1"))?;
+    wait_for("the other page draws", Duration::from_secs(60), settled)?;
+    axi(&["back"])?;
+    back_on(&search, drawn)?;
+    // Forward, and Back again
+    mark_the_page()?;
+    // (the driver has Back only)
+    eval("() => { setTimeout(() => history.forward(), 0); return 1 }")?;
+    let start = Instant::now();
+    while eval("() => location.search")? != "?away=1" {
+        if start.elapsed() > Duration::from_secs(60) {
+            return Err("Forward did not go to the other page".into());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    wait_for(
+        "the other page draws again",
+        Duration::from_secs(60),
+        settled,
+    )?;
+    axi(&["back"])?;
+    back_on(&search, drawn)?;
+    Ok(())
+}
+
+/// a_mesh_is_made_in_its_worker: the vessel store (where the examples are) opens, its cut made
+/// in the mesh worker and drawn; with the worker's device lost, the 3D view's pieces are made
+/// on a new one; WebGPU refuses no shader.
 fn mesh(base: &str, out: &Path) -> Result<(), String> {
     if !Path::new(VESSELS).exists() {
         println!("     (no vessel store at {VESSELS}: skipped)");

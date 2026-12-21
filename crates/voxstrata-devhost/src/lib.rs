@@ -1,12 +1,17 @@
 //! A static host of a directory on 127.0.0.1, as the web build's hosts serve it: `cargo xtask
 //! web --serve` and the end-to-end checks serve the page with it, and the tests of HTTP stores
 //! their stores. Under `/gzip/` a file is served as a host which compresses does (nginx's `gzip
-//! on`); the requests are told as they come ([`Served::asked`]).
+//! on`); under `/locked/` only to a request with the bearer token [`LOCKED_TOKEN`] (as
+//! `voxstrata serve` answers), else 401. The requests are told as they come
+//! ([`Served::asked`]).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+
+/// The bearer token the files under `/locked/` are served to.
+pub const LOCKED_TOKEN: &str = "devhost-locked";
 
 /// A host serving a directory in the background.
 pub struct Served {
@@ -69,6 +74,8 @@ struct Request {
     path: String,
     range: Option<String>,
     gzip: bool,
+    /// The `Authorization` header.
+    authorization: Option<String>,
 }
 
 /// Read the request line and the headers of `reader`.
@@ -80,7 +87,7 @@ fn request(reader: &mut impl BufRead) -> std::io::Result<Request> {
     let method = words.next().unwrap_or("GET").to_owned();
     let path = words.next().unwrap_or("/");
     let path = path.split(['?', '#']).next().unwrap_or("/").to_owned();
-    let (mut range, mut gzip) = (None, false);
+    let (mut range, mut gzip, mut authorization) = (None, false, None);
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header == "\r\n" {
@@ -93,6 +100,7 @@ fn request(reader: &mut impl BufRead) -> std::io::Result<Request> {
         let value = value.trim();
         match name.trim().to_ascii_lowercase().as_str() {
             "range" => range = Some(value.to_owned()),
+            "authorization" => authorization = Some(value.to_owned()),
             "accept-encoding" => gzip = value.split(',').any(|e| e.trim().starts_with("gzip")),
             _ => {}
         }
@@ -103,6 +111,7 @@ fn request(reader: &mut impl BufRead) -> std::io::Result<Request> {
         path,
         range,
         gzip,
+        authorization,
     })
 }
 
@@ -126,14 +135,29 @@ fn byte_range(header: &str, len: usize) -> Option<(usize, usize)> {
     (start < end).then_some((start, end))
 }
 
-/// Answer one GET (or HEAD) with a file of `root` (no listing, nothing outside it). Under
-/// `/gzip/` the file is served as a host which compresses does (nginx's `gzip on`): whole
+/// Answer one GET (or HEAD) with a file of `root` (no listing, nothing outside it); under
+/// `/locked/` only with the bearer token [`LOCKED_TOKEN`]. Under `/gzip/` the file is served as a host which compresses does (nginx's `gzip on`): whole
 /// files gzipped where the client takes gzip, their `Content-Length` (a HEAD's too) the
 /// compressed one; a range of one sent as it is on the disk (206).
 fn answer(mut stream: TcpStream, root: &Path, told: &Sender<String>) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
-    let asked = request(&mut reader)?;
+    let mut asked = request(&mut reader)?;
     let _ = told.send(asked.text.clone());
+    if let Some(rest) = asked.path.strip_prefix("/locked/").map(str::to_owned) {
+        let bearer = format!("Bearer {LOCKED_TOKEN}");
+        if asked.authorization.as_deref() != Some(bearer.as_str()) {
+            return write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+        asked.path = format!("/{rest}");
+    }
+    answer_file(stream, root, &asked)
+}
+
+/// Answer `asked` with a file of `root` ([`answer`]).
+fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::Result<()> {
     let (compressing, path) = match asked.path.strip_prefix("/gzip/") {
         Some(rest) => (true, format!("/{rest}")),
         None => (false, asked.path.clone()),

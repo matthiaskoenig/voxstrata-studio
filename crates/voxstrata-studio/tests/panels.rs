@@ -647,3 +647,51 @@ fn the_notes_sit_below_the_controls_and_never_meet_the_probe() {
         }
     }
 }
+
+#[test]
+fn a_panel_switched_to_another_variable_shows_it() {
+    // two fields which run opposite ways: the panel's picture is another when switched (it is
+    // not drawn while the new variable opens, and must not keep the old picture after)
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lobule.zarr");
+    Result5Builder::new([48, 24, 9], 5.0, &[0.0])
+        .field("glucose", "mM", |_, _, _, x| x as f32 / 48.0)
+        .field("oxygen", "mM", |_, _, _, x| 1.0 - x as f32 / 48.0)
+        .write(&path);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    let shown = |h: &mut Harness<'static, StudioApp>| {
+        let rect = h.state().panel_chrome(0).expect("the panel").panel;
+        let image = h.render().expect("the window's picture");
+        let scale = image.width() as f32 / 1280.0;
+        let c = rect.center();
+        // a row of pixels across the middle of the panel
+        (0..100)
+            .map(|k| {
+                let x = c.x - 150.0 + 3.0 * k as f32;
+                image.get_pixel((x * scale) as u32, (c.y * scale) as u32).0
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = shown(&mut h);
+    h.state_mut().document_mut().panels[0].variable = "oxygen".to_owned();
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Panel 1: oxygen").is_some());
+    let after = shown(&mut h);
+    let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+    assert!(
+        changed > 50,
+        "{changed} of 100 pixels changed: the old picture is shown"
+    );
+    // the picture shown is the one drawn: the gradient runs the other way
+    let left = after[10][0] as i32 + after[10][1] as i32;
+    let right = after[90][0] as i32 + after[90][1] as i32;
+    let (l0, r0) = (
+        before[10][0] as i32 + before[10][1] as i32,
+        before[90][0] as i32 + before[90][1] as i32,
+    );
+    assert!(
+        (left - right).signum() == -(l0 - r0).signum(),
+        "{before:?} {after:?}"
+    );
+}
