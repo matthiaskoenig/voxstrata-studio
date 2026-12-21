@@ -1,0 +1,364 @@
+//! The page of a run in the browser (`?scene=`): the run panel ([`RunPanel`]) where the store's
+//! data panel is, beside the view; before the run's store opens, the window's frame around an
+//! empty view. The run's store opens at its mesh, in the view of the page's link (the first
+//! run), of the view shown (a later run of the same scene) or of its scene alone; Studio then
+//! follows it as the output times come ([`crate::refresh`]).
+
+use std::sync::mpsc;
+
+use egui::{Frame, Panel, RichText, Ui};
+use voxstrata_doc::{BrowserRun, Document};
+use voxstrata_ui::widgets::{ToastKind, icon_button, section};
+use voxstrata_ui::{icons, text, theme, theme_in, weight};
+
+use super::link::PageLink;
+use super::{Base, NARROW, Studio, StudioApp, empty_state};
+use crate::dataset::Dataset;
+use crate::run_panel::{Phase, RunAction, RunPanel, Scene};
+
+/// The width of the run panel beside the view.
+const PANEL_WIDTH: f32 = 272.0;
+
+/// The height of the narrow window's bar of Run, Stop and the progress.
+const BAR_HEIGHT: f32 = 44.0;
+
+/// A run's store on its way: the run, its scene, and the dataset.
+type Opening = (u32, Scene, mpsc::Receiver<Result<Dataset, String>>);
+
+/// The page's run: its panel, and the store of its run shown.
+pub(super) struct RunPage {
+    pub(super) panel: RunPanel,
+    /// The link the page was opened with, for the view of the first run's store.
+    link: Option<PageLink>,
+    /// The run's store on its way.
+    opening: Option<Opening>,
+    /// The run whose store is shown, and its scene.
+    shown: Option<(u32, Scene)>,
+    /// Whether the inputs are open in a narrow window.
+    narrow_open: bool,
+}
+
+impl RunPage {
+    /// What the page's run asks for, as a link names it.
+    fn browser_run(&self) -> BrowserRun {
+        BrowserRun {
+            scene: Some(self.panel.scene().id().to_owned()),
+            workers: self.panel.workers(),
+        }
+    }
+
+    /// The document of the page's link while no store is open: the link's view, its run the
+    /// panel's.
+    pub(super) fn document(&self) -> Document {
+        let mut d = self
+            .link
+            .as_ref()
+            .map_or_else(|| Document::new(None), |l| l.view.clone());
+        d.run = self.browser_run();
+        d
+    }
+
+    /// Keep `link`, whose view the first run's store opens in.
+    pub(super) fn keep_link(&mut self, link: PageLink) {
+        self.link = Some(link);
+    }
+
+    /// The panel and, in a narrow window, its bar: beside the view (or over it, narrow and
+    /// open); under the panel the variables of the run's store, where it is open.
+    fn side(&mut self, ui: &mut Ui, narrow: bool, open: bool, studio: Option<&mut Studio>) {
+        let p = theme(ui.ctx()).palette;
+        if narrow {
+            Panel::top("run-bar")
+                .exact_size(BAR_HEIGHT)
+                .frame(
+                    Frame::new()
+                        .fill(p.panel)
+                        .inner_margin(egui::Margin::symmetric(12, 0)),
+                )
+                .show(ui, |ui| self.panel.bar_ui(ui));
+        }
+        if !open {
+            return;
+        }
+        let width = if narrow {
+            (ui.ctx().content_rect().width() - 24.0).min(PANEL_WIDTH)
+        } else {
+            PANEL_WIDTH
+        };
+        Panel::left("run-panel")
+            .resizable(false)
+            .exact_size(width)
+            .frame(Frame::new().fill(p.panel).inner_margin(12))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // clear of the scroll bar, which floats over the panel's right edge
+                        Frame::new()
+                            .inner_margin(egui::Margin {
+                                right: 10,
+                                ..Default::default()
+                            })
+                            .show(ui, |ui| {
+                                self.panel.ui(ui);
+                                if let Some(s) = studio {
+                                    section(ui, "Variables");
+                                    let fields = s.dataset.fields.clone();
+                                    s.field_rows(ui, &fields);
+                                }
+                            });
+                    });
+            });
+    }
+
+    /// The panel beside the run's store's views: its bar where the window is narrow, the
+    /// panel where `open` (narrow: the title bar opened it; else the data panel's place shown).
+    pub(super) fn beside(&mut self, ui: &mut Ui, s: &mut Studio, open: bool) {
+        let narrow = s.narrow;
+        self.side(ui, narrow, open, Some(s));
+    }
+}
+
+impl StudioApp {
+    /// The window of a run in the browser: `panel`, the run's store shown as it opens.
+    pub fn run(cc: &eframe::CreationContext<'_>, panel: RunPanel) -> Result<StudioApp, String> {
+        StudioApp::run_on(Base::new(cc)?, panel)
+    }
+
+    /// [`StudioApp::run`], the panels of the run's store drawn in the render worker at the
+    /// other end of `link` (the web build).
+    pub fn run_with_link(
+        cc: &eframe::CreationContext<'_>,
+        panel: RunPanel,
+        link: std::rc::Rc<dyn crate::stage::Link>,
+    ) -> Result<StudioApp, String> {
+        let mut base = Base::new(cc)?;
+        base.link = Some(link);
+        StudioApp::run_on(base, panel)
+    }
+
+    fn run_on(base: Base, panel: RunPanel) -> Result<StudioApp, String> {
+        let mut app = StudioApp::of(base, None, None);
+        app.showing_server = false;
+        app.run = Some(RunPage {
+            panel,
+            link: None,
+            opening: None,
+            shown: None,
+            narrow_open: false,
+        });
+        Ok(app)
+    }
+
+    /// The run panel (none: the window runs nothing).
+    pub fn run_panel(&self) -> Option<&RunPanel> {
+        self.run.as_ref().map(|r| &r.panel)
+    }
+
+    /// The run panel, to change (none: the window runs nothing).
+    pub fn run_panel_mut(&mut self) -> Option<&mut RunPanel> {
+        self.run.as_mut().map(|r| &mut r.panel)
+    }
+
+    /// The output times the store open holds (none: no store open).
+    pub fn times_written(&self) -> Option<u32> {
+        let s = self.studio.as_ref()?;
+        Some(match (&s.dataset.store, s.dataset.mesh()) {
+            (Some(store), _) => store.written(),
+            (None, Some(mesh)) => mesh.written(),
+            (None, None) => s.times.len() as u32,
+        })
+    }
+
+    /// Take what the run did: its store opened, read again as it grows, what its link held
+    /// that the panel does not know said.
+    pub(super) fn follow_run(&mut self, ctx: &egui::Context) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        run.panel.update();
+        let notes = run.panel.take_notes();
+        let actions = run.panel.take_actions();
+        let running = run.panel.phase().running();
+        for note in notes {
+            self.note(ctx, ToastKind::Warning, note);
+        }
+        for action in actions {
+            match action {
+                RunAction::Open { store, scene, run } => self.open_run(ctx, store, scene, run),
+                RunAction::Refresh => {
+                    if let Some(s) = &mut self.studio {
+                        s.refresh.ask();
+                    }
+                }
+            }
+        }
+        self.take_run_store();
+        let Some(run) = &self.run else {
+            return;
+        };
+        let asked = run.browser_run();
+        if let Some(s) = &mut self.studio {
+            s.doc.run = asked;
+        }
+        if running || run.opening.is_some() {
+            // the worker's messages come between frames
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Open the store of run `run` of `scene` off the frame.
+    fn open_run(
+        &mut self,
+        ctx: &egui::Context,
+        store: voxstrata_io::zarr3::MemoryStore,
+        scene: Scene,
+        run: u32,
+    ) {
+        let (sender, opened) = mpsc::channel();
+        let wake = ctx.clone();
+        let opening = Dataset::open_live(store, run, scene.title().to_owned(), scene.is_slab());
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || {
+            let _ = sender.send(pollster::block_on(opening));
+            wake.request_repaint();
+        });
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(opening.await);
+            wake.request_repaint();
+        });
+        if let Some(page) = &mut self.run {
+            page.opening = Some((run, scene, opened));
+        }
+    }
+
+    /// Show the run's store once it opened, in the view of the page's link (its first), of the
+    /// view shown (a run of the same scene) or of its scene alone.
+    fn take_run_store(&mut self) {
+        let Some(page) = &mut self.run else {
+            return;
+        };
+        let Some((run, scene, opened)) = &page.opening else {
+            return;
+        };
+        let (run, scene) = (*run, *scene);
+        let dataset = match opened.try_recv() {
+            Ok(Ok(dataset)) => dataset,
+            Ok(Err(why)) => {
+                page.opening = None;
+                let ctx = self.base.ctx.clone();
+                self.note(
+                    &ctx,
+                    ToastKind::Error,
+                    format!("The run's store could not be opened: {why}."),
+                );
+                return;
+            }
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                page.opening = None;
+                return;
+            }
+        };
+        page.opening = None;
+        // a later run's store replaces this one
+        if !page.panel.is_current(run) {
+            return;
+        }
+        let same = page.shown.is_some_and(|(_, shown)| shown == scene);
+        let kept = page.link.take();
+        page.shown = Some((run, scene));
+        let link = match kept {
+            Some(link) => link,
+            None if same && self.studio.is_some() => PageLink::read(&self.link_query()),
+            None => PageLink::read(&format!("scene={}", scene.id())),
+        };
+        self.open_dataset(dataset, None, Some(link));
+        // what was written while it opened is read
+        if let Some(s) = &mut self.studio {
+            s.refresh.ask();
+        }
+    }
+
+    /// The window before the run's store opens: its bars, the run panel, an empty view.
+    pub(super) fn run_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let t = theme(&ctx);
+        let p = t.palette;
+        let narrow = ctx.content_rect().width() < NARROW;
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        let scene = run.panel.scene();
+        let mut toggle = false;
+        Panel::top("title-bar")
+            .exact_size(40.0)
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if narrow {
+                        toggle = icon_button(ui, icons::SIDEBAR, "Run", None).clicked();
+                        ui.label(text(scene.title(), weight::MEDIUM));
+                        return;
+                    }
+                    ui.label(text("voxstrata", weight::SEMIBOLD).size(t.text.title));
+                    ui.label(RichText::new("studio").color(p.muted).size(t.text.title));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("/").color(p.line));
+                    ui.label(text(scene.title(), weight::MEDIUM));
+                });
+            });
+        Panel::bottom("status-bar")
+            .exact_size(24.0)
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let t = theme_in(ui);
+                    let phase = run.panel.phase();
+                    let dot = match phase {
+                        Phase::Failed => t.palette.error,
+                        Phase::Settling | Phase::Loading | Phase::Meshing | Phase::Running => {
+                            t.palette.warning
+                        }
+                        Phase::Ready | Phase::Done | Phase::Stopped => t.palette.success,
+                    };
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.0, dot);
+                    ui.label(
+                        RichText::new(phase.name())
+                            .monospace()
+                            .color(t.palette.muted)
+                            .size(t.text.small),
+                    );
+                });
+            });
+        if toggle {
+            run.narrow_open = !run.narrow_open;
+        }
+        let open = !narrow || run.narrow_open;
+        run.side(ui, narrow, open, None);
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg).inner_margin(6))
+            .show(ui, |ui| {
+                empty_state(
+                    ui,
+                    icons::PLAY,
+                    &format!("The {}", scene.title()),
+                    "Run meshes it and simulates it in this browser: each output time shows here \
+                     as it is computed.",
+                );
+            });
+        self.toasts.show(&ctx);
+    }
+}

@@ -49,8 +49,29 @@ impl MemoryStore {
         self.keys.write().expect("the keys").remove(key);
     }
 
-    /// The bytes of `key` in `range`.
-    fn read(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
+    /// The bytes `key` holds now (none: no such key), read at once: what a writer of the store
+    /// asks of what it wrote.
+    pub fn bytes(&self, key: &str) -> Option<Arc<[u8]>> {
+        self.keys
+            .read()
+            .expect("the keys")
+            .get(key)
+            .map(|(bytes, _)| bytes.clone())
+    }
+
+    /// The bytes of every key, together.
+    pub fn size(&self) -> u64 {
+        self.keys
+            .read()
+            .expect("the keys")
+            .values()
+            .map(|(bytes, _)| bytes.len() as u64)
+            .sum()
+    }
+
+    /// The bytes of `key` in `range`, read at once (none: no such key): what [`Store::get`]
+    /// answers.
+    pub fn read(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
         let Some((bytes, _)) = self.keys.read().expect("the keys").get(key).cloned() else {
             return Ok(None);
         };
@@ -80,12 +101,18 @@ impl Store for MemoryStore {
     }
 
     fn modified<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<f64>, DataError>> {
-        let at = self
-            .keys
+        Box::pin(std::future::ready(Ok(self.set_at(key))))
+    }
+}
+
+impl MemoryStore {
+    /// When `key` was set, s since 1970-01-01 UTC (none: no such key): what
+    /// [`Store::modified`] answers.
+    pub fn set_at(&self, key: &str) -> Option<f64> {
+        self.keys
             .read()
             .expect("the keys")
             .get(key)
-            .map(|(_, at)| *at);
-        Box::pin(std::future::ready(Ok(at)))
+            .map(|(_, at)| *at)
     }
 }

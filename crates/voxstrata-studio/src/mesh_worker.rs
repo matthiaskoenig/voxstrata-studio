@@ -50,6 +50,152 @@ pub(crate) fn mesh_link() -> Option<AskFn> {
     LINK.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static LIVE: std::cell::RefCell<Option<(u32, voxstrata_io::zarr3::MemoryStore)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Have the mesh worker read the store `store` of the page's run `run` through the page (in
+/// place of the last run's): [`ToMesh::OpenLive`].
+pub fn set_live_store(run: u32, store: voxstrata_io::zarr3::MemoryStore) {
+    LIVE.with(|l| *l.borrow_mut() = Some((run, store)));
+}
+
+/// The store of the page's run `run`, while it is the one the mesh worker reads.
+pub fn live_store(run: u32) -> Option<voxstrata_io::zarr3::MemoryStore> {
+    LIVE.with(|l| {
+        l.borrow()
+            .as_ref()
+            .filter(|(r, _)| *r == run)
+            .map(|(_, s)| s.clone())
+    })
+}
+
+/// What of a key the mesh worker reads from the page's run's store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveRange {
+    /// All its bytes.
+    All,
+    /// `len` bytes from `start`.
+    At {
+        /// The first byte.
+        start: u64,
+        /// How many.
+        len: u64,
+    },
+    /// The last `n` bytes.
+    Suffix(u64),
+    /// When it was set.
+    Modified,
+}
+
+/// A read of the mesh worker's of a key of the page's run's store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveAsk {
+    /// The page's run.
+    pub run: u32,
+    /// The key.
+    pub key: String,
+    /// What of it.
+    pub range: LiveRange,
+}
+
+/// The page's answer to a [`LiveAsk`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum LiveRead {
+    /// Its bytes.
+    Bytes(Vec<u8>),
+    /// When it was set, s since 1970-01-01 UTC.
+    At(f64),
+    /// The store has no such key.
+    Missing,
+    /// Why it could not be read.
+    Failed(String),
+}
+
+/// Answer `ask` from the page's run's store ([`set_live_store`]).
+pub fn answer_live(ask: &LiveAsk) -> LiveRead {
+    use voxstrata_io::zarr3::ByteRange;
+    let Some(store) = live_store(ask.run) else {
+        return LiveRead::Failed("the run's store is gone: run it again".to_owned());
+    };
+    let range = match ask.range {
+        LiveRange::Modified => {
+            return store
+                .set_at(&ask.key)
+                .map_or(LiveRead::Missing, LiveRead::At);
+        }
+        LiveRange::All => ByteRange::All,
+        LiveRange::At { start, len } => ByteRange::At { start, len },
+        LiveRange::Suffix(n) => ByteRange::Suffix(n),
+    };
+    match store.read(&ask.key, range) {
+        Ok(Some(bytes)) => LiveRead::Bytes(bytes),
+        Ok(None) => LiveRead::Missing,
+        Err(e) => LiveRead::Failed(e.to_string()),
+    }
+}
+
+/// The page's answer to a [`LiveAsk`], once there.
+pub type LiveReading = BoxFuture<'static, LiveRead>;
+
+/// Sends a read of the mesh worker's to the page ([`answer_live`] there); its answer.
+pub type ReadFn = fn(LiveAsk) -> LiveReading;
+
+/// The page's run's store `run`, as the mesh worker reads it: each key asked of the page.
+struct PageStore {
+    run: u32,
+    read: ReadFn,
+}
+
+impl PageStore {
+    async fn ask(&self, key: &str, range: LiveRange) -> Result<LiveRead, DataError> {
+        let read = (self.read)(LiveAsk {
+            run: self.run,
+            key: key.to_owned(),
+            range,
+        })
+        .await;
+        match read {
+            LiveRead::Failed(message) => Err(DataError::Store {
+                what: key.to_owned(),
+                message,
+            }),
+            read => Ok(read),
+        }
+    }
+}
+
+impl voxstrata_io::zarr3::Store for PageStore {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: voxstrata_io::zarr3::ByteRange,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        use voxstrata_io::zarr3::ByteRange;
+        let range = match range {
+            ByteRange::All => LiveRange::All,
+            ByteRange::At { start, len } => LiveRange::At { start, len },
+            ByteRange::Suffix(n) => LiveRange::Suffix(n),
+        };
+        Box::pin(async move {
+            Ok(match self.ask(key, range).await? {
+                LiveRead::Bytes(bytes) => Some(bytes),
+                _ => None,
+            })
+        })
+    }
+
+    fn modified<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<f64>, DataError>> {
+        Box::pin(async move {
+            Ok(match self.ask(key, LiveRange::Modified).await? {
+                LiveRead::At(at) => Some(at),
+                _ => None,
+            })
+        })
+    }
+}
+
 /// Makes a device for the kernels.
 pub type GpuFn = fn() -> NewGpu;
 
@@ -62,6 +208,12 @@ pub enum ToMesh {
         url: String,
         /// The bearer token of `voxstrata serve`.
         token: Option<String>,
+    },
+    /// Open the store of the page's run `run`, which the page holds as it is written: the
+    /// worker reads its keys from the page ([`live_store`]).
+    OpenLive {
+        /// The page's run.
+        run: u32,
     },
     /// Make a piece.
     Make(MeshWant),
@@ -92,10 +244,11 @@ pub enum ToMesh {
 }
 
 impl ToMesh {
-    /// Whether `bytes` (a message's) are a [`ToMesh::Open`], told by the variant's tag alone
-    /// (postcard writes it first): a piece's message need not be decoded to tell.
+    /// Whether `bytes` (a message's) are a [`ToMesh::Open`] or a [`ToMesh::OpenLive`], told by
+    /// the variant's tag alone (postcard writes it first): a piece's message need not be decoded
+    /// to tell.
     pub fn is_open(bytes: &[u8]) -> bool {
-        bytes.first() == Some(&0)
+        matches!(bytes.first(), Some(0 | 1))
     }
 }
 
@@ -577,6 +730,16 @@ impl RemoteMesh {
             url: url.to_owned(),
             token,
         };
+        RemoteMesh::opened(open, ask).await
+    }
+
+    /// Open the store of the page's run `run` in the worker `ask` reaches ([`ToMesh::OpenLive`]).
+    pub async fn open_live(run: u32, ask: AskFn) -> Result<RemoteMesh, String> {
+        RemoteMesh::opened(ToMesh::OpenLive { run }, ask).await
+    }
+
+    /// The store `open` opens in the worker `ask` reaches.
+    async fn opened(open: ToMesh, ask: AskFn) -> Result<RemoteMesh, String> {
         let state = match decode::<FromMesh>(&ask(encode(&open)).await?)? {
             FromMesh::Opened(state) => state?,
             other => {
@@ -876,13 +1039,36 @@ impl MeshServer {
         new_gpu: Option<GpuFn>,
     ) -> Result<MeshServer, String> {
         let store = Arc::new(voxstrata_io::zarr3::HttpStore::new(url, token));
+        MeshServer::open_store(store, new_gpu)
+            .await
+            .map_err(|_| format!("the store at {url} holds no mesh"))
+    }
+
+    /// The store of the page's run `run`, its keys asked of the page with `read`, held
+    /// ([`MeshServer::new`]).
+    pub async fn open_live(
+        run: u32,
+        read: ReadFn,
+        new_gpu: Option<GpuFn>,
+    ) -> Result<MeshServer, String> {
+        MeshServer::open_store(Arc::new(PageStore { run, read }), new_gpu)
+            .await
+            .map_err(|why| format!("the run's store could not be read: {why}"))
+    }
+
+    /// The mesh store `store` holds, held ([`MeshServer::new`]); why not, where it holds none
+    /// or cannot be read.
+    pub async fn open_store(
+        store: Arc<dyn voxstrata_io::zarr3::Store>,
+        new_gpu: Option<GpuFn>,
+    ) -> Result<MeshServer, String> {
         match voxstrata_io::open_any(store)
             .await
             .map_err(|e| e.to_string())?
         {
             voxstrata_io::Opened::Mesh(store) => Ok(MeshServer::new(store, new_gpu).await),
             voxstrata_io::Opened::Voxels(_) | voxstrata_io::Opened::Geometry(_) => {
-                Err(format!("the store at {url} holds no mesh"))
+                Err("the store holds no mesh".to_owned())
             }
         }
     }
@@ -974,7 +1160,7 @@ impl MeshServer {
     /// store).
     pub async fn answer(&self, request: ToMesh) -> FromMesh {
         match request {
-            ToMesh::Open { .. } => FromMesh::Opened(Ok(self.state())),
+            ToMesh::Open { .. } | ToMesh::OpenLive { .. } => FromMesh::Opened(Ok(self.state())),
             ToMesh::Make(want) => {
                 let made = self.make(&want).await;
                 let extents =

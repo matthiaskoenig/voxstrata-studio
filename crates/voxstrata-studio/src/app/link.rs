@@ -27,6 +27,16 @@ const WRITE_EVERY: f64 = 0.25;
 /// synthetic field's edge, where the link opens no store).
 pub const PAGE_OPTIONS: &[&str] = &["render", "synthetic"];
 
+/// The options of Studio's own page alone, which an element does not take: `coi=0` (a run in
+/// the browser without cross-origin isolation, on one core).
+pub const PAGE_ONLY_OPTIONS: &[&str] = &["coi"];
+
+/// Whether `name` is an option of a page ([`PAGE_OPTIONS`], [`PAGE_ONLY_OPTIONS`]).
+fn is_page_option(name: &str) -> bool {
+    let name = name.trim();
+    PAGE_OPTIONS.contains(&name) || PAGE_ONLY_OPTIONS.contains(&name)
+}
+
 /// The attributes of a `<voxstrata-studio>` element that are Studio's: the link's names (the
 /// panels' of `p1.` to `p16.`), the page's options, and `token`, which is said and left out
 /// (it belongs in the element's property). The element follows a change of these alone; the
@@ -87,7 +97,9 @@ pub enum Opens {
     StoreOfServer(String, String),
     /// The server at the address, whose stores and runs the window lists.
     Server(String),
-    /// The synthetic field: the link names no store.
+    /// A run in the browser of the scene named (`scene=`): the link names no store.
+    Run(String),
+    /// The synthetic field: the link names no store and no run.
     Synthetic,
 }
 
@@ -134,9 +146,8 @@ impl PageLink {
     }
 
     fn of_pairs(pairs: Vec<(String, String)>, given: Given) -> PageLink {
-        let (page, pairs): (Vec<_>, Vec<_>) = pairs
-            .into_iter()
-            .partition(|(k, _)| PAGE_OPTIONS.contains(&k.trim()));
+        let (page, pairs): (Vec<_>, Vec<_>) =
+            pairs.into_iter().partition(|(k, _)| is_page_option(k));
         let (view, notes) = Document::from_pairs_given(
             &Document::new(None),
             pairs.iter().map(|(k, v)| (k, v)),
@@ -171,7 +182,10 @@ impl PageLink {
             ) => Opens::StoreOfServer(url.clone(), server.clone()),
             (Some(Source::Store { url, .. }), _) => Opens::Store(url.clone()),
             (None, Some(geometry)) => Opens::Store(geometry.clone()),
-            (None, None) => Opens::Synthetic,
+            (None, None) => match &self.view.run.scene {
+                Some(scene) => Opens::Run(scene.clone()),
+                None => Opens::Synthetic,
+            },
         }
     }
 
@@ -237,10 +251,7 @@ pub fn is_link(text: &str) -> bool {
         return false;
     }
     let pairs = pairs_of(query);
-    !pairs.is_empty()
-        && pairs
-            .iter()
-            .all(|(k, _)| is_name(k) || PAGE_OPTIONS.contains(&k.trim()))
+    !pairs.is_empty() && pairs.iter().all(|(k, _)| is_name(k) || is_page_option(k))
 }
 
 /// What is given the query of the window's link on each change (the page's address).
@@ -359,6 +370,12 @@ impl StudioApp {
             // the server's list, then the store from it (with the view)
             Opens::StoreOfServer(_, address) | Opens::Server(address) => server(&address)?,
             Opens::Synthetic => StudioApp::new(cc, Dataset::synthetic(512, 4, 16))?,
+            Opens::Run(scene) => {
+                return Err(format!(
+                    "scene={scene} runs the lobule demo in Studio's page in a browser; this \
+                     window opens stores and servers"
+                ));
+            }
         };
         Ok(app.with_view(link, token))
     }
@@ -392,7 +409,10 @@ impl StudioApp {
                     }
                     _ => None,
                 };
-                if let Some(store) = store {
+                if let Some(run) = &mut self.run {
+                    // the view of the run's store, once it opens
+                    run.keep_link(link);
+                } else if let Some(store) = store {
                     // opened once the server answered (with the token typed, where it asks)
                     self.link_store = Some(LinkStore {
                         store,
@@ -507,6 +527,11 @@ impl StudioApp {
             Some(s) if !self.showing_server => s.link_document(),
             None if let Some(waiting) = &self.link_store => {
                 let mut d = waiting.link.view.clone();
+                d.shared.theme = self.theme_choice;
+                d
+            }
+            None if let Some(run) = &self.run => {
+                let mut d = run.document();
                 d.shared.theme = self.theme_choice;
                 d
             }
@@ -629,11 +654,13 @@ impl StudioApp {
 
 impl Studio {
     /// The defaults of the kind of store shown, which its link leaves out: a 3D geometry of no
-    /// raster is shown in 3D, unclipped.
+    /// raster is shown in 3D, unclipped; a run's slab in 3D.
     pub(super) fn link_defaults(&self) -> Document {
         let mut d = Document::new(None);
-        if self.alone_3d() {
+        if self.alone_3d() || self.dataset.opens_in_3d {
             d.panels[0].settings.view = ViewKind::ThreeD;
+        }
+        if self.alone_3d() {
             d.shared.clip = false;
         }
         d
@@ -763,13 +790,22 @@ impl Studio {
     }
 
     /// The output time the store opens at without a link's: the last written of a store
-    /// still being written, else the first.
-    fn opens_at(&self) -> usize {
-        match &self.dataset.store {
-            Some(store) if store.written() < store.times() => {
-                store.written().saturating_sub(1) as usize
+    /// still being written or of a run in this page, else the first.
+    pub(super) fn opens_at(&self) -> usize {
+        match self.written_of() {
+            Some((written, times)) if written < times || self.dataset.live => {
+                written.saturating_sub(1) as usize
             }
             _ => 0,
+        }
+    }
+
+    /// The output times the store (of voxels, or a mesh) holds so far, of all it will hold.
+    fn written_of(&self) -> Option<(u32, u32)> {
+        match (&self.dataset.store, self.dataset.mesh()) {
+            (Some(store), _) => Some((store.written(), store.times())),
+            (None, Some(mesh)) => Some((mesh.written(), self.times.len() as u32)),
+            (None, None) => None,
         }
     }
 
@@ -842,8 +878,8 @@ impl Studio {
 
     /// The output times written so far (of a run still going: not every time it will have).
     fn times_written(&self) -> usize {
-        match &self.dataset.store {
-            Some(store) => (store.written() as usize).min(self.times.len()),
+        match self.written_of() {
+            Some((written, _)) => (written as usize).min(self.times.len()),
             None => self.times.len(),
         }
     }
@@ -1011,6 +1047,25 @@ mod tests {
             Opens::Store("http://h/g.zarr".to_owned())
         );
         assert_eq!(opens("theme=light"), Opens::Synthetic);
+        assert_eq!(opens("scene=slab3d"), Opens::Run("slab3d".to_owned()));
+        assert_eq!(
+            opens("store=/d/a.zarr&scene=slab3d"),
+            Opens::Store("/d/a.zarr".to_owned())
+        );
+    }
+
+    #[test]
+    fn coi_is_an_option_of_the_page_alone() {
+        let link = PageLink::read("scene=lobule2d&coi=0&workers=3");
+        assert!(link.notes.is_empty(), "{:?}", link.notes);
+        assert_eq!(link.option("coi"), Some("0"));
+        assert_eq!(link.view.run.workers, Some(3));
+        assert_eq!(
+            link.page_query("scene=lobule2d&workers=3"),
+            "scene=lobule2d&workers=3&coi=0"
+        );
+        assert!(!element_attributes().iter().any(|a| a == "coi"));
+        assert!(is_link("https://h/studio/?scene=lobule2d&coi=0"));
     }
 
     #[test]

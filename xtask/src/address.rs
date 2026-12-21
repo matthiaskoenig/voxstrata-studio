@@ -27,9 +27,14 @@ const TOUCHES: &[&str] = &[
     "popstate",
 ];
 
-/// What reads like it and is not: a WGSL output's `@location(n)`, and a worker's own
-/// `location` (the address of its script, not the page's).
-const NOT_THE_PAGES: &[&str] = &["@location(", "scope().location()"];
+/// What reads like it and is not: a WGSL output's `@location(n)`, a worker's own `location`
+/// (the address of its script, not the page's), and the `location` of a property of a run's
+/// store (`cell` or `point`: where its values are, `result/4`).
+const NOT_THE_PAGES: &[&str] = &[
+    "@location(",
+    "scope().location()",
+    "location: property.location",
+];
 
 /// The lines of `source` (code, not comments) that reach the page's address or history: their
 /// numbers (from 1) and text.
@@ -56,17 +61,23 @@ pub fn touches(source: &str) -> Vec<(usize, String)> {
 }
 
 /// The sources read: every `.rs` of the crate's `src/` (but the full page's) and every `.js` of
-/// its `web/`, from the workspace's root, in order.
+/// its `web/`, in their folders too, from the workspace's root, in order.
 pub fn sources(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     for (dir, extension) in [("src", "rs"), ("web", "js")] {
-        let dir = root.join(CRATE).join(dir);
-        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for entry in entries {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            if path.extension().is_some_and(|e| e == extension) && !path.ends_with(Path::new(PAGE))
-            {
-                out.push(path);
+        let crate_dir = root.join(CRATE);
+        let mut dirs = vec![crate_dir.join(dir)];
+        while let Some(dir) = dirs.pop() {
+            let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            for entry in entries {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == extension)
+                    && path != crate_dir.join(PAGE)
+                {
+                    out.push(path);
+                }
             }
         }
     }
@@ -113,7 +124,8 @@ mod tests {
                       /// `window.location` is the page's\n\
                       f(); // never history\n\
                       @fragment fn fs() -> @location(0) vec4f {}\n\
-                      let href = scope().location().href();\n";
+                      let href = scope().location().href();\n\
+                      const a = { location: property.location };\n";
         assert_eq!(
             touches(source),
             [
@@ -138,6 +150,10 @@ mod tests {
             "lib.rs",
             "element.js",
             "render-worker.js",
+            "run-worker.js",
+            "coi.js",
+            // a module's folder too
+            "lobule.rs",
         ] {
             assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
         }

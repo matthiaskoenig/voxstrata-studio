@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use voxstrata_render::Gpu;
+use voxstrata_studio::run_panel::RunPanel;
 use voxstrata_studio::stage::Link;
 use voxstrata_studio::{Dataset, Opens, PageLink, StudioApp};
 use wasm_bindgen::prelude::*;
@@ -127,6 +128,8 @@ enum Opening {
     Dataset(Dataset),
     /// A server, its stores and runs.
     Server(voxstrata_studio::Url),
+    /// A run in the browser.
+    Run,
 }
 
 async fn opening(link: &PageLink, token: Option<String>) -> Result<Opening, String> {
@@ -151,6 +154,7 @@ async fn opening(link: &PageLink, token: Option<String>) -> Result<Opening, Stri
                 None => Err(why),
             },
         },
+        Opens::Run(_) => Ok(Opening::Run),
         Opens::Synthetic => {
             let edge = link
                 .option("synthetic")
@@ -189,6 +193,9 @@ pub struct Embedding {
     pub status: Box<dyn Fn(&str)>,
     /// The most decode workers to start.
     pub pool_cap: u32,
+    /// Whether the page is cross-origin isolated, which a run's kernel workers need, and why
+    /// not.
+    pub isolation: voxstrata_studio::run_panel::Isolation,
     /// What the page or the element gives the window as it starts: where its address,
     /// its view or a token typed goes.
     pub hooks: Box<dyn FnOnce(StudioApp) -> StudioApp>,
@@ -207,6 +214,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
         token,
         status,
         pool_cap,
+        isolation,
         hooks,
     } = embedding;
     crate::errors::on_the_page();
@@ -247,6 +255,15 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
         pool::start(&module, size, &format!("{base}/decode-worker.js"))?;
     }
     let ticks = link.as_ref().map(|l| l.ticks());
+    // a run's panel, its runs in the run worker
+    let run_panel = matches!(opened, Opening::Run).then(|| {
+        let live = crate::run::LiveRun::new(
+            &format!("{base}/run-worker.js"),
+            &format!("{base}/voxstrata"),
+            isolation,
+        );
+        RunPanel::new(Box::new(live), &page, threads(&window).max(1.0) as u32)
+    });
     let mut options = eframe::WebOptions::default();
     if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
         setup.device_descriptor = Arc::new(Gpu::device_descriptor);
@@ -263,17 +280,23 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                     Some(link) => {
                         link.attach(&cc.egui_ctx, cc.embedded_views().container().ok());
                         let link: Rc<dyn Link> = link;
-                        match opened {
-                            Opening::Dataset(dataset) => StudioApp::with_link(cc, dataset, link)?,
+                        match (opened, run_panel) {
+                            (_, Some(panel)) => StudioApp::run_with_link(cc, panel, link)?,
+                            (Opening::Dataset(dataset), None) => {
+                                StudioApp::with_link(cc, dataset, link)?
+                            }
                             // the token is the tab's: in its memory, never on disk
-                            Opening::Server(url) => {
+                            (Opening::Server(url), None) => {
                                 StudioApp::server_with_link(cc, url, token, link)?
                             }
+                            (Opening::Run, None) => unreachable!("a run has its panel"),
                         }
                     }
-                    None => match opened {
-                        Opening::Dataset(dataset) => StudioApp::new(cc, dataset)?,
-                        Opening::Server(url) => StudioApp::server(cc, url, token)?,
+                    None => match (opened, run_panel) {
+                        (_, Some(panel)) => StudioApp::run(cc, panel)?,
+                        (Opening::Dataset(dataset), None) => StudioApp::new(cc, dataset)?,
+                        (Opening::Server(url), None) => StudioApp::server(cc, url, token)?,
+                        (Opening::Run, None) => unreachable!("a run has its panel"),
                     }
                     .with_render_note(crate::ON_THE_MAIN_THREAD),
                 };

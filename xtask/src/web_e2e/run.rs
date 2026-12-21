@@ -1,0 +1,336 @@
+//! Runs in the browser: the page of a run (`?scene=`) meshes and simulates the lobule demo in
+//! its run worker, on all cores where its service worker (`coi.js`) isolates it, and Studio
+//! follows the run's store as the output times come: the time bar fills and follows the newest,
+//! a pinned point's course grows; the 3D slab opens in the 3D view with its first output time,
+//! and a stop keeps what was computed; without isolation (`?coi=0`) the run is on one core and
+//! says why; the page holds still at 390 px and 1280 px as the output times come, in the light
+//! and the dark theme. Every check fails on a console error. `cargo xtask web-e2e run` runs
+//! these alone.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::{axi, check, console_errors, eval, open, point, rect, stats};
+
+/// What the run panel shows (`stats().run`), null where the page runs nothing.
+fn run_of(s: &Value) -> &Value {
+    &s["run"]
+}
+
+fn phase(s: &Value) -> &str {
+    run_of(s)["phase"].as_str().unwrap_or_default()
+}
+
+/// The output times the store open holds (none open: 0).
+fn written(s: &Value) -> u64 {
+    s["written"].as_u64().unwrap_or(0)
+}
+
+/// Wait up to `limit` for `ok` of the page's stats; the last.
+fn wait(what: &str, limit: Duration, ok: impl Fn(&Value) -> bool) -> Result<Value, String> {
+    let start = Instant::now();
+    loop {
+        let s = stats()?;
+        if ok(&s) {
+            return Ok(s);
+        }
+        if start.elapsed() > limit {
+            return Err(format!("{what}: not within {limit:?}; the window: {s}"));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// A quick look at the page as a run goes (cheaper than its whole stats, so that a fast run's
+/// output times are seen as they come): how far the store is written, the time shown, the
+/// panel's phase, the times, and where the run panel, the views and the time bar are.
+fn glance() -> Result<Value, String> {
+    eval(
+        "() => { const s = JSON.parse(window.studio.stats()); \
+         const d = document.documentElement; \
+         return { written: s.written ?? 0, time: s.time ?? 0, playing: !!s.playing, \
+         times: s.times ?? 0, phase: s.run?.phase ?? '', \
+         layout: { panel: s.run?.places?.panel, run: s.run?.places?.run, \
+         panels: s.places?.panels, timeline: s.places?.timeline, \
+         page: [innerWidth, d.scrollWidth] } } }",
+    )
+}
+
+/// A click on the run panel's button `name` (`run`, `stop`).
+fn press(s: &Value, name: &str) -> Result<(), String> {
+    let [x0, y0, x1, y1] =
+        rect(&run_of(s)["places"][name]).ok_or_else(|| format!("no {name} button: {s}"))?;
+    point(0.5 * (x0 + x1), 0.5 * (y0 + y1), true)
+}
+
+/// Whether the page is cross-origin isolated.
+fn isolated() -> Result<bool, String> {
+    Ok(eval("() => self.crossOriginIsolated")? == true)
+}
+
+/// The page ready to run (its isolation settled: a first visit registers the service worker
+/// and loads once more).
+fn ready(url: &str) -> Result<Value, String> {
+    open(url)?;
+    wait("the page is ready to run", Duration::from_secs(120), |s| {
+        phase(s) == "ready"
+    })
+}
+
+fn console_clean() -> Result<(), String> {
+    let errors = console_errors()?;
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the console: {errors:?}"))
+    }
+}
+
+/// Run the checks of runs in the browser.
+pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), String> {
+    let _ = axi(&["stop"]);
+    open("data:text/html,<title>Runs</title>")?;
+    axi(&["emulate", "--viewport", "1280x800x1"])?;
+    let mut run = |name: &str, result: Result<(), String>| {
+        check(name, result.and_then(|()| console_clean()), failed);
+    };
+    run("a_lobule_run_fills_the_time_bar", fills(base, out));
+    run(
+        "the_3d_slab_opens_in_the_3d_view_with_its_first_frame",
+        slab(base, out),
+    );
+    run(
+        "without_isolation_the_run_uses_one_core_and_says_why",
+        one_core(base, out),
+    );
+    run("the_run_page_holds_at_390_and_1280_px", holds(base, out));
+    let _ = axi(&["emulate", "--viewport", "1280x900x1"]);
+    Ok(())
+}
+
+/// a_lobule_run_fills_the_time_bar: the 2D lobule, isolated by the page's service worker, runs
+/// on more than one core; Studio opens its store at the mesh and follows it, the time bar
+/// filling to the end and the newest output time shown; a point pinned by the link has its
+/// course over every output time; the panel says it is done.
+fn fills(base: &str, out: &Path) -> Result<(), String> {
+    let s = ready(&format!("{base}?scene=lobule2d&pins=150,0"))?;
+    if !isolated()? {
+        return Err("the page should be cross-origin isolated by coi.js".to_owned());
+    }
+    let cores = eval("() => navigator.hardwareConcurrency")?
+        .as_u64()
+        .unwrap_or(1);
+    let mode = run_of(&s)["mode"].as_str().unwrap_or_default().to_owned();
+    if cores > 1 && mode != format!("{cores} cores") {
+        return Err(format!("the run should plan {cores} cores: {mode}"));
+    }
+    press(&s, "run")?;
+    // the time bar fills: written grows by steps, the newest shown as it comes
+    let mut seen = Vec::new();
+    let start = Instant::now();
+    loop {
+        let g = glance()?;
+        let w = g["written"].as_u64().unwrap_or(0);
+        let times = g["times"].as_u64().unwrap_or(0);
+        if seen.last() != Some(&w) {
+            seen.push(w);
+        }
+        // shown a frame later than it is read: look again where it is not yet
+        if w > 0 && g["time"].as_u64() != Some(w - 1) && g["phase"] == "running" {
+            std::thread::sleep(Duration::from_millis(100));
+            let again = glance()?;
+            let w2 = again["written"].as_u64().unwrap_or(0);
+            if w2 == w && again["time"].as_u64() != Some(w - 1) {
+                return Err(format!("the newest output time should be shown: {again}"));
+            }
+        }
+        if g["phase"] == "done" && w == times {
+            break;
+        }
+        if g["phase"] == "failed" || start.elapsed() > Duration::from_secs(300) {
+            return Err(format!("the run should end: {}", stats()?));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let done = wait(
+        "the run's store read to its end",
+        Duration::from_secs(30),
+        |s| s["settled"] == true,
+    )?;
+    let filling = seen.iter().filter(|w| (1..31).contains(*w)).count();
+    let times = done["times"].as_u64().unwrap_or(0);
+    if times != 31 || filling < 2 || done["time"].as_u64() != Some(times - 1) {
+        return Err(format!(
+            "31 output times should fill the time bar, the last shown: seen {seen:?}; {done}"
+        ));
+    }
+    if run_of(&done)["progress"] != serde_json::json!([31, 31]) {
+        return Err(format!("the panel should be at 31 of 31: {done}"));
+    }
+    let status = run_of(&done)["status"].as_str().unwrap_or_default();
+    if !status.starts_with("Done: 30 min simulated in ") {
+        return Err(format!("the panel should say it is done: {status}"));
+    }
+    // the pinned point's course grew with the frames: a value at every output time
+    let values = done["courses"][0]["lines"][0]["values"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let known = values.iter().filter(|v| v.is_number()).count();
+    if known != 31 {
+        return Err(format!(
+            "the pinned point should have a value at each of the 31 output times: {known}; {done}"
+        ));
+    }
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-run-lobule.png").to_string_lossy(),
+    ]);
+    Ok(())
+}
+
+/// the_3d_slab_opens_in_the_3d_view_with_its_first_frame: the 75 um slab meshes in 3D, its store
+/// opens in the 3D view (its volume made by the mesh worker), its first output time drawn; Stop
+/// ends the run and keeps that time.
+fn slab(base: &str, out: &Path) -> Result<(), String> {
+    let s = ready(&format!("{base}?scene=slab3d"))?;
+    press(&s, "run")?;
+    let first = wait(
+        "the slab's first output time",
+        Duration::from_secs(400),
+        |s| written(s) >= 1 || phase(s) == "failed",
+    )?;
+    if phase(&first) == "failed" {
+        return Err(format!("the slab's run failed: {first}"));
+    }
+    if first["panel_views"][0] != "3d" || first["mesh_worker"] != true {
+        return Err(format!(
+            "the slab should open in the 3D view, held by the mesh worker: {first}"
+        ));
+    }
+    let drawn = wait(
+        "the first output time drawn",
+        Duration::from_secs(120),
+        |s| s["settled"] == true && s["mesh_failed"].as_u64().unwrap_or(0) == 0,
+    )?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-run-slab.png").to_string_lossy(),
+    ]);
+    press(&drawn, "stop")?;
+    let stopped = wait("the run stopped", Duration::from_secs(30), |s| {
+        phase(s) == "stopped"
+    })?;
+    let kept = written(&stopped);
+    let status = run_of(&stopped)["status"].as_str().unwrap_or_default();
+    if kept < 1 || !stopped["store"].is_string() || !status.starts_with("Stopped at ") {
+        return Err(format!("a stop should keep the computed times: {stopped}"));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let later = stats()?;
+    if written(&later) != kept {
+        return Err(format!(
+            "nothing runs on after a stop: {kept} then {}",
+            written(&later)
+        ));
+    }
+    Ok(())
+}
+
+/// without_isolation_the_run_uses_one_core_and_says_why: with `?coi=0` the page is not isolated;
+/// the panel plans one core and says why, and the run runs on it to its end.
+fn one_core(base: &str, out: &Path) -> Result<(), String> {
+    let s = ready(&format!("{base}?scene=lobule2d&coi=0"))?;
+    if isolated()? {
+        return Err("with coi=0 the page should not be isolated".to_owned());
+    }
+    let why = "1 core: the link turns cross-origin isolation off (coi=0)";
+    if run_of(&s)["mode"] != why {
+        return Err(format!("the panel should say: {why}; {s}"));
+    }
+    press(&s, "run")?;
+    let done = wait("the run on one core", Duration::from_secs(300), |s| {
+        phase(s) == "done" || phase(s) == "failed"
+    })?;
+    if phase(&done) != "done" || run_of(&done)["mode"] != why {
+        return Err(format!(
+            "the run should end on one core, saying why: {done}"
+        ));
+    }
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-run-one-core.png").to_string_lossy(),
+    ]);
+    Ok(())
+}
+
+/// the_run_page_holds_at_390_and_1280_px: on a phone and a desktop, in the dark and the light
+/// theme, the run panel (or its bar), the views and the time bar stay where they are from the
+/// first output time to the last (the layout looked at as each comes), and the page is never
+/// wider than its window.
+fn holds(base: &str, out: &Path) -> Result<(), String> {
+    // (a phone's device pixel ratio of 1: the browser's emulation of a ratio above 1 tells the
+    // canvas's size in device pixels as its CSS size, and egui then lays out a third of the
+    // window; a real ratio of 3, --force-device-scale-factor=3, lays out as at 1)
+    for (viewport, name) in [("1280x800x1", "1280"), ("390x844x1,mobile,touch", "390")] {
+        axi(&["emulate", "--viewport", viewport])?;
+        for theme in ["dark", "light"] {
+            let s = ready(&format!("{base}?scene=lobule2d&theme={theme}"))?;
+            let _ = axi(&[
+                "screenshot",
+                &out.join(format!("e2e-run-{name}-{theme}-ready.png"))
+                    .to_string_lossy(),
+            ]);
+            press(&s, "run")?;
+            let first = wait("the first output time", Duration::from_secs(120), |s| {
+                written(s) >= 1 || phase(s) == "failed"
+            })?;
+            let placed = glance()?["layout"].clone();
+            let mut seen = vec![written(&first)];
+            let start = Instant::now();
+            let last = loop {
+                let g = glance()?;
+                let now = &g["layout"];
+                let w = g["written"].as_u64().unwrap_or(0);
+                if *now != placed {
+                    return Err(format!(
+                        "at {name} px ({theme}) the page moved as output times came: {placed} \
+                         then, at {w} written, {now}"
+                    ));
+                }
+                if seen.last() != Some(&w) {
+                    seen.push(w);
+                }
+                if g["phase"] != "running" {
+                    break stats()?;
+                }
+                if start.elapsed() > Duration::from_secs(300) {
+                    return Err(format!("at {name} px ({theme}) the run did not end: {s}"));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            if phase(&last) != "done" || seen.len() < 2 {
+                return Err(format!(
+                    "at {name} px ({theme}) the run should end, its times looked at as they \
+                     came: {seen:?}; {last}"
+                ));
+            }
+            let _ = axi(&[
+                "screenshot",
+                &out.join(format!("e2e-run-{name}-{theme}.png"))
+                    .to_string_lossy(),
+            ]);
+            let window = placed["page"][0].as_f64().unwrap_or(0.0);
+            let wide = placed["page"][1].as_f64().unwrap_or(f64::MAX);
+            if wide > window || placed["panels"].as_array().is_none_or(Vec::is_empty) {
+                return Err(format!(
+                    "at {name} px ({theme}) the page should fit its window and show a view: \
+                     {placed}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}

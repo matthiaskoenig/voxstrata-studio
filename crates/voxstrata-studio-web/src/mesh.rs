@@ -22,7 +22,8 @@ use futures_util::future::{LocalBoxFuture, Shared};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use voxstrata_studio::bridge::{decode, encode};
 use voxstrata_studio::mesh_worker::{
-    ALIVE_EVERY_MS, Answered, FromMesh, MeshServer, NewGpu, Spawned, Stopped, ToMesh, Unanswered,
+    ALIVE_EVERY_MS, Answered, FromMesh, LiveAsk, LiveRange, LiveRead, LiveReading, MeshServer,
+    NewGpu, Spawned, Stopped, ToMesh, Unanswered, answer_live,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -328,6 +329,10 @@ fn answered(data: &JsValue) {
     if field(data, "alive").is_truthy() {
         return;
     }
+    if let Some(read) = field(data, "read").as_f64() {
+        read_for_the_worker(read, data);
+        return;
+    }
     let Some(id) = field(data, "id").as_f64().map(|id| id as u32) else {
         return;
     };
@@ -349,6 +354,63 @@ fn answered(data: &JsValue) {
             waker.wake();
         }
     }
+}
+
+/// Answer the worker's read `read` of a key of the page's run ([`LiveAsk`] as [`ask_of`]
+/// posts it): `bytes` (transferred), `at`, `missing`, or `error`.
+fn read_for_the_worker(read: f64, data: &JsValue) {
+    let reply = Object::new();
+    let _ = Reflect::set(&reply, &"readAnswer".into(), &read.into());
+    let mut transfer = Array::new();
+    let answer = match ask_of(data) {
+        Some(ask) => answer_live(&ask),
+        None => LiveRead::Failed("the mesh worker's read was not understood".to_owned()),
+    };
+    match answer {
+        LiveRead::Bytes(bytes) => {
+            let bytes = Uint8Array::from(&bytes[..]);
+            transfer = Array::of1(&bytes.buffer());
+            let _ = Reflect::set(&reply, &"bytes".into(), &bytes);
+        }
+        LiveRead::At(at) => {
+            let _ = Reflect::set(&reply, &"at".into(), &at.into());
+        }
+        LiveRead::Missing => {
+            let _ = Reflect::set(&reply, &"missing".into(), &true.into());
+        }
+        LiveRead::Failed(why) => {
+            let _ = Reflect::set(&reply, &"error".into(), &why.into());
+        }
+    }
+    LINK.with(|l| {
+        if let Some(running) = l.borrow().as_ref().and_then(|link| link.worker.as_ref())
+            && let Err(e) = running.worker.post_message_with_transfer(&reply, &transfer)
+        {
+            web_sys::console::error_1(&e);
+        }
+    });
+}
+
+/// The read a message of the worker's asks: `run`, `key`, and `start` and `len`, `suffix` or
+/// `modified` (else all of the key).
+fn ask_of(data: &JsValue) -> Option<LiveAsk> {
+    let run = field(data, "run").as_f64()? as u32;
+    let key = field(data, "key").as_string()?;
+    let range = if field(data, "modified").is_truthy() {
+        LiveRange::Modified
+    } else if let (Some(start), Some(len)) =
+        (field(data, "start").as_f64(), field(data, "len").as_f64())
+    {
+        LiveRange::At {
+            start: start as u64,
+            len: len as u64,
+        }
+    } else if let Some(n) = field(data, "suffix").as_f64() {
+        LiveRange::Suffix(n as u64)
+    } else {
+        LiveRange::All
+    };
+    Some(LiveAsk { run, key, range })
 }
 
 /// Post `bytes` as message `id` to `worker`.
@@ -576,17 +638,138 @@ fn new_gpu() -> NewGpu {
     })
 }
 
+thread_local! {
+    /// The reads of the page's run's store asked of the page, by their number.
+    static READS: RefCell<(u32, HashMap<u32, Read>)> = RefCell::new((0, HashMap::new()));
+}
+
+/// A read asked of the page: its answer once there, and who waits for it.
+#[derive(Default)]
+struct Read {
+    answer: Option<LiveRead>,
+    waker: Option<std::task::Waker>,
+}
+
+/// The page's answer to read `number`.
+struct PageRead {
+    number: u32,
+}
+
+impl std::future::Future for PageRead {
+    type Output = LiveRead;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<LiveRead> {
+        READS.with(|r| {
+            let mut r = r.borrow_mut();
+            let Some(read) = r.1.get_mut(&self.number) else {
+                return std::task::Poll::Ready(LiveRead::Failed("the read was lost".to_owned()));
+            };
+            match read.answer.take() {
+                Some(answer) => {
+                    r.1.remove(&self.number);
+                    std::task::Poll::Ready(answer)
+                }
+                None => {
+                    read.waker = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        })
+    }
+}
+
+/// Ask the page for `ask` (a key of its run's store): the worker holds none of its keys.
+fn read_from_the_page(ask: LiveAsk) -> LiveReading {
+    let number = READS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.0 = r.0.wrapping_add(1);
+        let number = r.0;
+        r.1.insert(number, Read::default());
+        number
+    });
+    let message = Object::new();
+    let _ = Reflect::set(&message, &"read".into(), &number.into());
+    let _ = Reflect::set(&message, &"run".into(), &ask.run.into());
+    let _ = Reflect::set(&message, &"key".into(), &ask.key.into());
+    match ask.range {
+        LiveRange::All => {}
+        LiveRange::At { start, len } => {
+            let _ = Reflect::set(&message, &"start".into(), &(start as f64).into());
+            let _ = Reflect::set(&message, &"len".into(), &(len as f64).into());
+        }
+        LiveRange::Suffix(n) => {
+            let _ = Reflect::set(&message, &"suffix".into(), &(n as f64).into());
+        }
+        LiveRange::Modified => {
+            let _ = Reflect::set(&message, &"modified".into(), &true.into());
+        }
+    }
+    if let Err(e) = scope().post_message(&message) {
+        READS.with(|r| r.borrow_mut().1.remove(&number));
+        let why = format!("the page took no read: {e:?}");
+        return Box::pin(std::future::ready(LiveRead::Failed(why)));
+    }
+    Box::pin(PageRead { number })
+}
+
+/// The page's answer to a read of its run's store (`readAnswer`: its number).
+fn read_answered(number: u32, data: &JsValue) {
+    let answer = if let Ok(bytes) = field(data, "bytes").dyn_into::<Uint8Array>() {
+        LiveRead::Bytes(bytes.to_vec())
+    } else if let Some(at) = field(data, "at").as_f64() {
+        LiveRead::At(at)
+    } else if field(data, "missing").is_truthy() {
+        LiveRead::Missing
+    } else {
+        LiveRead::Failed(
+            field(data, "error")
+                .as_string()
+                .unwrap_or_else(|| "the page could not read the run's store".to_owned()),
+        )
+    };
+    let waker = READS.with(|r| {
+        let mut r = r.borrow_mut();
+        let read = r.1.get_mut(&number)?;
+        read.answer = Some(answer);
+        read.waker.take()
+    });
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
 /// Answer `request`: hold the store it opens, or answer with the store held.
 async fn answer(request: ToMesh) -> FromMesh {
-    if let ToMesh::Open { url, token } = &request {
-        let (url, token) = (url.clone(), token.clone());
-        let holding: Holding = async move {
-            MeshServer::open_url(&url, token, Some(new_gpu))
-                .await
-                .map(Rc::new)
+    let opening = match &request {
+        ToMesh::Open { url, token } => {
+            let (url, token) = (url.clone(), token.clone());
+            Some(
+                async move {
+                    MeshServer::open_url(&url, token, Some(new_gpu))
+                        .await
+                        .map(Rc::new)
+                }
+                .boxed_local(),
+            )
         }
-        .boxed_local()
-        .shared();
+        ToMesh::OpenLive { run } => {
+            let run = *run;
+            Some(
+                async move {
+                    MeshServer::open_live(run, read_from_the_page, Some(new_gpu))
+                        .await
+                        .map(Rc::new)
+                }
+                .boxed_local(),
+            )
+        }
+        _ => None,
+    };
+    if let Some(opening) = opening {
+        let holding: Holding = opening.shared();
         SERVER.with(|s| *s.borrow_mut() = Some(holding.clone()));
         return FromMesh::Opened(holding.await.map(|server| server.state()));
     }
@@ -611,6 +794,10 @@ pub fn mesh_worker_message(data: JsValue) {
     }
     if let Some(ms) = field(&data, "slow").as_f64() {
         SLOW_UNTIL.with(|s| s.set(js_sys::Date::now() + ms));
+        return;
+    }
+    if let Some(number) = field(&data, "readAnswer").as_f64() {
+        read_answered(number as u32, &data);
         return;
     }
     if let Ok(port) = field(&data, "port").dyn_into::<web_sys::MessagePort>() {

@@ -136,3 +136,21 @@ fn a_static_stand_in_of_an_api_answers_its_paths() {
     let (head, _) = ask(host.port, "GET /api/runs HTTP/1.1\r\nHost: h\r\n\r\n");
     assert!(head.starts_with("HTTP/1.1 404"), "{head}");
 }
+
+#[test]
+fn modules_of_javascript_are_served_as_javascript() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.mjs"), b"export const a = 1;").unwrap();
+    std::fs::write(dir.path().join("b.js"), b"const b = 1;").unwrap();
+    let host = voxstrata_devhost::serve(dir.path().to_path_buf(), 0).unwrap();
+    for path in ["/a.mjs", "/b.js"] {
+        let (head, _) = ask(
+            host.port,
+            &format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n"),
+        );
+        assert!(
+            head.contains("Content-Type: text/javascript"),
+            "{path}: {head}"
+        );
+    }
+}

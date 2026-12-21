@@ -168,6 +168,8 @@ fn an_opening_is_told_from_its_first_byte() {
         token: Some("t".to_owned()),
     };
     assert!(ToMesh::is_open(&encode(&open)));
+    // the opening of the page's run's store too: a worker started again holds it first
+    assert!(ToMesh::is_open(&encode(&ToMesh::OpenLive { run: 3 })));
     for other in [
         ToMesh::Make(MeshWant::Geometry(GeometryKey::Surface)),
         ToMesh::Refresh,
@@ -448,4 +450,92 @@ fn each_message_which_fails_as_a_worker_is_started_again_is_told_what_happened_t
          on it again; reload the page to try again"
     );
     assert_eq!(Spawned::default().failed(Stopped::Ended), Vec::new());
+}
+
+/// The page's answer to a read of the mesh worker's, at once (a test's page).
+fn read_here(
+    ask: voxstrata_studio::mesh_worker::LiveAsk,
+) -> voxstrata_studio::mesh_worker::LiveReading {
+    Box::pin(std::future::ready(
+        voxstrata_studio::mesh_worker::answer_live(&ask),
+    ))
+}
+
+#[test]
+fn the_store_of_a_run_in_the_page_is_read_by_the_mesh_worker_through_the_page() {
+    use voxstrata_data::mesh::MeshSource;
+    use voxstrata_io::zarr3::MemoryStore;
+    use voxstrata_studio::mesh_worker::{
+        LiveAsk, LiveRange, LiveRead, answer_live, set_live_store,
+    };
+    // the page's store, written as the run goes: its mesh and the first time
+    let dir = tempfile::tempdir().unwrap();
+    let write = |written: u32| {
+        let at = dir.path().join(format!("w{written}"));
+        Result4Builder::cubes([2, 2, 2], 10.0, &[0.0, 60.0])
+            .field("ramp", |t, p| p[0] / 20.0 + f64::from(t))
+            .written(written)
+            .write(&at);
+        at
+    };
+    let page = MemoryStore::new();
+    let copy = |from: &Path| {
+        for entry in walk(from) {
+            let key = entry
+                .strip_prefix(from)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            page.insert(&key, std::fs::read(&entry).unwrap());
+        }
+    };
+    copy(&write(1));
+    set_live_store(7, page.clone());
+    let server = pollster::block_on(MeshServer::open_live(7, read_here, None)).unwrap();
+    assert_eq!(server.store().written(), 1);
+    // the run goes on: the worker reads what the page holds now
+    copy(&write(2));
+    let refreshed = pollster::block_on(server.answer(ToMesh::Refresh));
+    assert!(
+        matches!(refreshed, FromMesh::Refreshed(Ok((true, _)))),
+        "{refreshed:?}"
+    );
+    assert_eq!(server.store().written(), 2);
+    // what the page answers: bytes, a range, when a key was set, none, a run gone
+    let ask = |run: u32, key: &str, range: LiveRange| LiveAsk {
+        run,
+        key: key.to_owned(),
+        range,
+    };
+    let root = page.bytes("zarr.json").unwrap();
+    assert_eq!(
+        answer_live(&ask(7, "zarr.json", LiveRange::At { start: 1, len: 4 })),
+        LiveRead::Bytes(root[1..5].to_vec())
+    );
+    assert!(matches!(
+        answer_live(&ask(7, "zarr.json", LiveRange::Modified)),
+        LiveRead::At(_)
+    ));
+    assert_eq!(
+        answer_live(&ask(7, "nothing/zarr.json", LiveRange::All)),
+        LiveRead::Missing
+    );
+    assert_eq!(
+        answer_live(&ask(6, "zarr.json", LiveRange::All)),
+        LiveRead::Failed("the run's store is gone: run it again".to_owned())
+    );
+}
+
+/// The files under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }

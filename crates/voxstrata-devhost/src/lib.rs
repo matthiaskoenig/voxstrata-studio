@@ -205,7 +205,7 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
         (true, Ok(body)) => {
             let kind = match file.extension().and_then(|e| e.to_str()) {
                 Some("html") => "text/html; charset=utf-8",
-                Some("js") => "text/javascript",
+                Some("js" | "mjs") => "text/javascript",
                 Some("wasm") => "application/wasm",
                 Some("json") if compressing || api => "application/json",
                 _ => "application/octet-stream",

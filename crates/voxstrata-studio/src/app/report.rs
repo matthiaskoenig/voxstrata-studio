@@ -10,6 +10,10 @@ impl StudioApp {
         // the theme shown, as a link names it
         let theme = serde_json::to_value(super::link::theme_of(self.theme_kind))
             .unwrap_or(serde_json::Value::Null);
+        // the run panel of a page of a run in the browser (null: none)
+        let run = self.run_panel().map_or(serde_json::Value::Null, |p| {
+            p.report(self.base.ctx.zoom_factor())
+        });
         let Some(s) = self.studio.as_ref() else {
             // in the page's CSS pixels
             let zoom = self.base.ctx.zoom_factor();
@@ -38,6 +42,8 @@ impl StudioApp {
                 .collect();
             return serde_json::json!({
                 "store": null,
+                "run": run,
+                "written": 0,
                 "settled": self.settled(),
                 "theme": theme,
                 "address_field": field,
@@ -104,6 +110,7 @@ impl StudioApp {
             "modes": css(s.marks.modes),
             "back": css(s.marks.back),
             "copy_link": css(s.marks.copy_link),
+            "timeline": css(s.marks.timeline),
             "panels": panels,
             "view_toggles": toggles,
         });
@@ -149,6 +156,11 @@ impl StudioApp {
             .collect();
         serde_json::json!({
             "store": s.dataset.name,
+            "run": run,
+            // the output times the store holds so far
+            "written": self.times_written(),
+            // each panel's view: "2d", "3d"
+            "panel_views": s.doc.panels.iter().map(|p| p.settings.view).collect::<Vec<_>>(),
             "theme": theme,
             "showing_server": self.showing_server,
             "geometry": s.geometry.as_ref().map(|g| g.shown.name.clone()),

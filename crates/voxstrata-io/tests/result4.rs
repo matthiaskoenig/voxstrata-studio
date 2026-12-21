@@ -532,6 +532,10 @@ fn the_memory_store_reads_as_a_directory() {
     let bytes = std::fs::read(dir.path().join("zarr.json")).unwrap();
     let get = |range| pollster::block_on(writer.get("zarr.json", range)).unwrap();
     assert_eq!(get(ByteRange::All).unwrap(), bytes);
+    // what its writer reads of what it wrote, at once
+    assert_eq!(writer.bytes("zarr.json").as_deref(), Some(&bytes[..]));
+    assert!(writer.bytes("nothing/zarr.json").is_none());
+    assert!(writer.size() > bytes.len() as u64);
     assert_eq!(
         get(ByteRange::At { start: 2, len: 5 }).unwrap(),
         &bytes[2..7]

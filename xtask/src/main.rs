@@ -2,6 +2,7 @@
 //! build.
 
 mod address;
+mod bundle;
 mod deps;
 mod web;
 mod web_e2e;
@@ -15,7 +16,9 @@ fn main() -> ExitCode {
         "web" => web::web(&std::env::args().skip(2).collect::<Vec<_>>()),
         "web-e2e" => web_e2e::web_e2e(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
-            eprintln!("usage: cargo xtask check-deps | web [--serve <port>] | web-e2e [element]");
+            eprintln!(
+                "usage: cargo xtask check-deps | web [--serve <port>] | web-e2e [element | run]"
+            );
             ExitCode::from(2)
         }
     }

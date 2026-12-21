@@ -36,12 +36,15 @@ fn run(command: &mut Command) -> bool {
 
 /// The page, the `<voxstrata-studio>` element (which another page loads with
 /// `<script type="module" src=".../element.js">`) and the workers' scripts, beside the wasm.
-const PAGE_FILES: [&str; 5] = [
+const PAGE_FILES: [&str; 7] = [
     "index.html",
     "element.js",
     "render-worker.js",
     "decode-worker.js",
     "mesh-worker.js",
+    // a run in the browser: its worker, and the service worker which isolates its page
+    "run-worker.js",
+    "coi.js",
 ];
 
 /// The features the wasm uses (Rust's defaults for wasm32 and SIMD): what wasm-opt may keep.
@@ -102,6 +105,14 @@ pub fn build() -> Option<PathBuf> {
     for name in PAGE_FILES {
         if let Err(e) = std::fs::copy(web.join(name), out.join(name)) {
             eprintln!("{name}: {e}");
+            return None;
+        }
+    }
+    // voxstrata's live API, which the run worker loads from voxstrata/
+    match crate::bundle::put(&target, &out) {
+        Ok(how) => println!("voxstrata/: {how}"),
+        Err(why) => {
+            eprintln!("voxstrata/: {why}");
             return None;
         }
     }

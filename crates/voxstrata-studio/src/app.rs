@@ -45,6 +45,7 @@ mod points;
 pub use host::Told;
 pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, element_attributes, is_link};
 mod readable;
+mod run;
 
 pub use points::Marker;
 mod report;
@@ -87,6 +88,8 @@ struct Marks {
     back: egui::Rect,
     /// Copy link (nothing: not shown, where the top bar is narrow).
     copy_link: egui::Rect,
+    /// The timeline's panel (nothing: none).
+    timeline: egui::Rect,
 }
 
 impl Default for Marks {
@@ -98,6 +101,7 @@ impl Default for Marks {
             rail: egui::Rect::NOTHING,
             back: egui::Rect::NOTHING,
             copy_link: egui::Rect::NOTHING,
+            timeline: egui::Rect::NOTHING,
         }
     }
 }
@@ -418,6 +422,8 @@ pub struct StudioApp {
     pulse: Option<std::sync::Arc<crate::watchdog::Pulse>>,
     /// The 3D views turning: [`StudioApp::turn_for`].
     turning: Option<Turning>,
+    /// The run of a page of a run in the browser (`?scene=`).
+    run: Option<run::RunPage>,
 }
 
 /// How long a screenshot or a benchmark waits for the window to settle, unless told
@@ -585,6 +591,7 @@ impl StudioApp {
             gave_up: None,
             #[cfg(not(target_arch = "wasm32"))]
             pulse: None,
+            run: None,
         }
     }
 
@@ -1480,11 +1487,7 @@ impl Studio {
             .map(|url| voxstrata_doc::Source::Store { url, server: None });
         s.show_source();
         // a store still being written opens at its last time written: the run as it goes
-        if let Some(store) = &s.dataset.store
-            && store.written() < store.times()
-        {
-            s.time = store.written().saturating_sub(1) as usize;
-        }
+        s.time = s.opens_at();
         s
     }
 }
@@ -1866,10 +1869,12 @@ impl Studio {
     /// A 3D geometry of no raster shows its trees and points in 3D, whole: no data is cut
     /// ([`Studio::link_defaults`], which its link leaves out; a link in 2D or clipped says so).
     fn alone_in_3d(&mut self) {
-        if self.alone_3d() {
+        if self.alone_3d() || self.dataset.opens_in_3d {
             for panel in &mut self.doc.panels {
                 panel.settings.view = PanelView::ThreeD;
             }
+        }
+        if self.alone_3d() {
             self.doc.shared.clip = false;
         }
     }
@@ -3108,12 +3113,15 @@ impl Studio {
                         set_theme(ui.ctx(), self.theme_kind);
                     }
                 });
-                ui.add_enabled_ui(false, |ui| {
-                    primary_button(ui, &format!("{}  Run study", icons::PLAY))
-                        .on_disabled_hover_text(
-                            "Studies run with remote compute, which comes in M4",
-                        );
-                });
+                // a run in this page has its own Run, in its panel
+                if !self.dataset.live {
+                    ui.add_enabled_ui(false, |ui| {
+                        primary_button(ui, &format!("{}  Run study", icons::PLAY))
+                            .on_disabled_hover_text(
+                                "Studies run with remote compute, which comes in M4",
+                            );
+                    });
+                }
             });
         });
     }
@@ -4869,7 +4877,10 @@ impl eframe::App for StudioApp {
         self.follow_theme(&ctx);
         self.follow_server(&ctx);
         self.follow_link_store(&ctx);
-        if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
+        self.follow_run(&ctx);
+        if self.studio.is_none() && self.run.is_some() {
+            self.run_ui(ui);
+        } else if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
             self.server_ui(ui);
         } else {
             self.store_ui(ui, frame);
@@ -4937,13 +4948,16 @@ impl StudioApp {
             });
         // a store of no times and no slice to move (a slide's geometry) has no timeline
         if !s.times.is_empty() || s.presenter.slice_bar(&s.doc).is_some() {
-            Panel::bottom("timeline")
+            let shown = Panel::bottom("timeline")
                 .frame(
                     Frame::new()
                         .fill(p.panel)
                         .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
                 .show(ui, |ui| s.timeline(ui));
+            s.marks.timeline = shown.response.rect;
+        } else {
+            s.marks.timeline = egui::Rect::NOTHING;
         }
         s.narrow = ui.ctx().content_rect().width() < NARROW;
         let (left, right) = if s.narrow {
@@ -4951,7 +4965,10 @@ impl StudioApp {
         } else {
             (s.show_left, s.show_right)
         };
-        if left {
+        // a run's page shows its panel in place of the data panel
+        if let Some(run) = &mut self.run {
+            run.beside(ui, s, left);
+        } else if left {
             Panel::left("data-panel")
                 .resizable(true)
                 .default_size(240.0)

@@ -22,6 +22,11 @@ pub fn stop_on_leaving(worker: &web_sys::Worker) {
     WORKERS.with(|w| w.borrow_mut().push(worker.clone()));
 }
 
+/// Forget `worker`, stopped by the page itself: it is not stopped again.
+pub fn forget(worker: &web_sys::Worker) {
+    WORKERS.with(|w| w.borrow_mut().retain(|kept| kept != worker));
+}
+
 /// Stop every worker the page started (its element is let go, [`crate::element::let_go`]).
 pub fn stop_workers() {
     for worker in WORKERS.with(|w| std::mem::take(&mut *w.borrow_mut())) {

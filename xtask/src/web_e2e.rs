@@ -8,12 +8,14 @@
 //! `a_pin_reads_the_same_value_as_native` (against `values_at`, the native reader),
 //! `a_lost_device_comes_back_without_a_reload` and `the_fallback_says_where_it_draws`. It prints what `docs/results/m1-web.md` records.
 //!
-//! Then the `<voxstrata-studio>` element's checks ([`element`]) in a page of its own; `cargo
-//! xtask web-e2e element` runs those alone.
+//! Then the runs in the browser ([`run`]): `cargo xtask web-e2e run` runs those alone; and the
+//! `<voxstrata-studio>` element's checks ([`element`]) in a page of its own; `cargo xtask
+//! web-e2e element` runs those alone.
 //!
 //! Chrome gets WebGPU flags unless `CHROME_DEVTOOLS_AXI_CHROME_ARGS` says otherwise.
 
 mod element;
+mod run;
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -254,9 +256,10 @@ fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
     }
 }
 
-/// `cargo xtask web-e2e [element]`: every check, or the element's alone.
+/// `cargo xtask web-e2e [element | run]`: every check, or the element's or the runs' alone.
 pub fn web_e2e(args: &[String]) -> ExitCode {
     let only_element = args.iter().any(|a| a == "element");
+    let only_runs = args.iter().any(|a| a == "run");
     let Some(out) = crate::web::build() else {
         return ExitCode::FAILURE;
     };
@@ -270,6 +273,15 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     let base = format!("http://127.0.0.1:{port}/");
     let mut m = Measured::default();
     let mut failed = Vec::new();
+    if only_runs {
+        let result = run::checks(&base, &out, &mut failed);
+        let _ = axi(&["stop"]);
+        if let Err(why) = result {
+            println!("FAIL the checks stopped: {why}");
+            failed.push("run".to_owned());
+        }
+        return verdict(&failed);
+    }
     check(
         "the_elements_wasm_tests_pass_in_chrome",
         wasm_tests(),
@@ -279,7 +291,7 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         let _ = axi(&["stop"]);
         Ok(())
     } else {
-        drive(&base, &out, &mut m, &mut failed)
+        drive(&base, &out, &mut m, &mut failed).and_then(|()| run::checks(&base, &out, &mut failed))
     };
     let result = result.and_then(|()| element::checks(&base, &out, &mut failed));
     let _ = axi(&["stop"]);

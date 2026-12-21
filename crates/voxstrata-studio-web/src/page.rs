@@ -139,9 +139,15 @@ fn load_again_from_the_cache(window: &web_sys::Window) -> Result<(), JsValue> {
 /// Start Studio on the canvas `canvas_id`; the wasm `module` (compiled once by the page)
 /// starts the workers. The page owns its address: the view is written to it as it changes
 /// (its token kept in the tab's history), and the workers stop as it goes into the
-/// browser's back/forward cache.
+/// browser's back/forward cache. `isolation` is what the page found of its cross-origin
+/// isolation for a run
+/// ([`voxstrata_studio::run_panel::Isolation::found`]).
 #[wasm_bindgen]
-pub async fn start(canvas_id: &str, module: JsValue) -> Result<WebHandle, JsValue> {
+pub async fn start(
+    canvas_id: &str,
+    module: JsValue,
+    isolation: Option<String>,
+) -> Result<WebHandle, JsValue> {
     let window = web_sys::window().ok_or("no window")?;
     crate::leaving::on_the_page(&window)?;
     load_again_from_the_cache(&window)?;
@@ -165,6 +171,10 @@ pub async fn start(canvas_id: &str, module: JsValue) -> Result<WebHandle, JsValu
         token,
         status: Box::new(page_status),
         pool_cap: u32::MAX,
+        isolation: crate::run::isolation(
+            crate::run::isolated(),
+            isolation.as_deref().unwrap_or("failed"),
+        ),
         hooks: Box::new(move |app| {
             // the address rewritten as the view changes, the page's options kept
             app.with_token_keeper(Box::new(keep_token))

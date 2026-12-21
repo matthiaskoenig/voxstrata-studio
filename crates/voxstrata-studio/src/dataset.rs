@@ -68,6 +68,11 @@ pub struct Dataset {
     /// Where the store was opened from, as a link names it: its URL, or its directory on this
     /// machine (none: made here, as the synthetic field).
     pub address: Option<String>,
+    /// Whether its panels open in the 3D view (a run's slab), unless a link says otherwise.
+    pub opens_in_3d: bool,
+    /// Whether it is the store of a run in this page, written as it is shown: it opens at its
+    /// last output time written.
+    pub live: bool,
 }
 
 impl Dataset {
@@ -93,6 +98,8 @@ impl Dataset {
             spec: None,
             geometry: None,
             address: None,
+            opens_in_3d: false,
+            live: false,
         }
     }
 
@@ -138,6 +145,8 @@ impl Dataset {
             spec: None,
             geometry: Some(Arc::new(made)),
             address: None,
+            opens_in_3d: false,
+            live: false,
         })
     }
 
@@ -178,6 +187,35 @@ impl Dataset {
         Ok(dataset)
     }
 
+    /// The store of a run in this page, `store`, as it is written: named `name`, run `run` of the
+    /// page, its panels in 3D where `in_3d`. Its mesh is held by the mesh worker where the page
+    /// has one (the store read through the page: [`crate::mesh_worker::set_live_store`]), else
+    /// here.
+    pub async fn open_live(
+        store: voxstrata_io::zarr3::MemoryStore,
+        run: u32,
+        name: String,
+        in_3d: bool,
+    ) -> Result<Dataset, String> {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(ask) = crate::mesh_worker::mesh_link() {
+            crate::mesh_worker::set_live_store(run, store);
+            let remote = crate::mesh_worker::RemoteMesh::open_live(run, ask).await?;
+            let mut dataset = Dataset::of_remote_mesh(name, Arc::new(remote), None)?;
+            dataset.opens_in_3d = in_3d;
+            dataset.live = true;
+            return Ok(dataset);
+        }
+        let _ = run;
+        let store = Result4Store::open(Arc::new(store))
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut dataset = Dataset::of_mesh(name, Arc::new(store), None)?;
+        dataset.opens_in_3d = in_3d;
+        dataset.live = true;
+        Ok(dataset)
+    }
+
     /// The mesh of `source`, named `name`, showing variable `field` (or the first).
     pub fn of_mesh_source(
         name: String,
@@ -202,6 +240,8 @@ impl Dataset {
             spec: None,
             geometry: None,
             address: None,
+            opens_in_3d: false,
+            live: false,
         })
     }
 
@@ -301,6 +341,8 @@ impl Dataset {
             remote_mesh: None,
             geometry: None,
             address: None,
+            opens_in_3d: false,
+            live: false,
             spec: Some(SourceSpec::Synthetic {
                 edge,
                 levels,

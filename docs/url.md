@@ -63,8 +63,8 @@ attributes.
 | `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |
 | `theme` | `light`, `dark` or `contrast`. | the system's |
 | `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |
-| `scene` | For a run in the browser: its scene. | none |
-| `workers` | For a run in the browser: its workers, 1 to 256. | the machine's |
+| `scene` | A run in the browser of the lobule demo (see [A run in the browser](#a-run-in-the-browser)): `lobule2d` (the lobule in 2D, of the run panel's parameters), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high). Without a store. | none |
+| `workers` | For a run in the browser: the kernel workers of its pool, 1 to 256; the run is on one core more (its own worker computes too). | the machine's cores, less one |
 
 ## A panel
 
@@ -101,6 +101,7 @@ over those defaults gives the same view:
 | --- | --- |
 | A result, or a geometry with rasters | none: those of the tables above |
 | A 3D geometry with no raster | each panel `view=3d`; `clip=0` |
+| A run in the browser of a slab (`scene=slab3d`, `slab3d150`) | each panel `view=3d` |
 
 So a 3D geometry shown alone opens in 3D, unclipped, and its link does not repeat that; a link
 of it in 2D or clipped says `p1.view=2d` or `clip=1`.
@@ -152,10 +153,36 @@ the link.
 
 ## The page's options
 
-Two names belong to the page, not to the view. They are kept in its address beside the link:
+These names belong to the page, not to the view. They are kept in its address beside the link:
 
 - `render=main` draws the panels on the page's thread, not in a render worker.
 - `synthetic=<edge>` sets the synthetic field's edge, where the link opens no store.
+- `coi=0` leaves the page of a run in the browser as the server sends it, not cross-origin
+  isolated: the run is on one core. It is Studio's page's alone: an element does not take it.
+
+## A run in the browser
+
+`?scene=lobule2d` (or `slab3d`, `slab3d150`) runs the lobule demo in the browser: voxstrata's
+live API (`@voxstrata/wasm`, of the voxstrata tag the workspace pins) in a worker of the page.
+The run panel, where the data panel is, holds the scene, the lobule's parameters (radius, rings,
+jitter, seed, the central and portal veins' radii), the mesh's sizes at the walls and inside, the
+duration in minutes and the cores; Run and Stop; and where the run is: `settling`, `ready`,
+`loading`, `meshing`, `running`, `done`, `stopped` or `failed`, with its progress, the cores it
+is on and the time its cells and its transport took. A slab's lobule is fixed.
+
+The run's store opens once its mesh is made, and the view follows it as its output times come:
+the time bar fills, the newest time is shown (until the reader goes back to an earlier one), and
+a pinned point's course grows. Stop ends the run and keeps the times computed; a stop while
+voxstrata loads ends it with nothing. An error of voxstrata is shown with its message, and a new
+run may start. The store is held in the page's memory, at most 1 GiB of output times (the web's
+host budget): a run which would keep more is refused once its mesh is made. Leaving the page
+stops the run, and its times go with it.
+
+The run's kernel workers need a cross-origin isolated page. Studio's page is made one by its
+service worker (`coi.js`), which it registers for a run and then loads once more. Where the page
+cannot be isolated (`coi=0`, a browser without service workers, a service worker which did not
+start, or a pool which did not start), the run is on one core and the panel says why. An element
+runs with its page's isolation: it never isolates its page itself.
 
 ## The element
 
@@ -176,7 +203,7 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   their view, in place for the store shown; another store starts the element anew, as does a
   change of an element that could not start (a store corrected). A name added later that
   Studio does not know is said as the element next starts. `render` and `synthetic` are the
-  element's options, as they are the page's.
+  element's options, as they are the page's (`coi` is not: the page's isolation is the page's).
 - **Events** (they do not bubble): `change`, once the view is first shown and on each change of
   it (as often as the page's address would be written), with `detail.query` (the link's query,
   without `?`) and `detail.document` (the view's document); `open`, for each store opened, with

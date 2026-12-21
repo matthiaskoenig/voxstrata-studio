@@ -28,6 +28,7 @@ pub mod playback;
 pub mod probe;
 pub mod reads;
 pub mod refresh;
+pub mod run_panel;
 pub mod server_view;
 pub mod session;
 pub mod settings_popover;
