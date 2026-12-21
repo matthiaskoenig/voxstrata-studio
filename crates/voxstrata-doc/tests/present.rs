@@ -7,7 +7,7 @@ use glam::Vec3;
 use voxstrata_data::DataError;
 use voxstrata_data::schedule::Priority;
 use voxstrata_data::volume::BrickSource;
-use voxstrata_doc::present::{IsoDrawn, Presenter, Sources, ViewPort};
+use voxstrata_doc::present::{Clearance, IsoDrawn, Presenter, Sources, ViewPort};
 use voxstrata_doc::{Axis, Document, Panel, PanelSettings};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{LayerKind, RenderScene, SliceLayer};
@@ -670,7 +670,11 @@ fn a_fitted_slice_keeps_clear_of_the_bands_its_host_asks_for() {
         for clear in [[36.0, 36.0], [40.0, 90.0], [90.0, 20.0]] {
             let view = ViewPort {
                 size: [400, 600],
-                clear,
+                clear: Clearance {
+                    top: clear[0],
+                    bottom: clear[1],
+                    corner: [0.0, 0.0],
+                },
                 ..port()
             };
             let [_, top, _, bottom] = p.slice_rect(&doc, &view).expect("a slice");
@@ -689,9 +693,63 @@ fn a_fitted_slice_keeps_clear_of_the_bands_its_host_asks_for() {
     // a panel too short to spare its bands: the slice fitted to all of it
     let short = ViewPort {
         size: [400, 100],
-        clear: [40.0, 40.0],
+        clear: Clearance {
+            top: 40.0,
+            bottom: 40.0,
+            corner: [0.0, 0.0],
+        },
         ..port()
     };
     let [_, top, _, bottom] = p.slice_rect(&doc, &short).expect("a slice");
     assert!(top < 40.0 && bottom > 60.0, "{top} to {bottom}");
+}
+
+#[test]
+fn a_fitted_slice_keeps_clear_of_the_legend_in_its_corner_not_of_its_height_everywhere() {
+    // 80 x 60 um across z
+    let (p, mut doc) = presenter([40, 30, 30]);
+    doc.shared.slice.axis = Axis::Z;
+    let slice = |clear: Clearance| {
+        let view = ViewPort {
+            size: [800, 450],
+            clear,
+            ..port()
+        };
+        p.slice_rect(&doc, &view).expect("a slice")
+    };
+    let apart = |[_, _, r, b]: [f32; 4], [cw, ch]: [f32; 2]| r <= 800.0 - cw || b <= 450.0 - ch;
+    let bands = Clearance {
+        top: 40.0,
+        bottom: 40.0,
+        corner: [0.0, 0.0],
+    };
+    let alone = slice(bands);
+    // a tall legend, narrow enough for the slice to keep clear of it beside it: the slice as
+    // tall as without it, at most narrowed to pass it
+    let corner = [190.0, 170.0];
+    let beside = slice(Clearance { corner, ..bands });
+    assert!(apart(beside, corner), "{beside:?}");
+    let height = |[_, t, _, b]: [f32; 4]| b - t;
+    let reserved = slice(Clearance {
+        bottom: 170.0,
+        ..bands
+    });
+    assert!(
+        height(beside) > 1.25 * height(reserved),
+        "beside {beside:?}, its height kept clear across the panel {reserved:?}"
+    );
+    assert!(height(beside) <= height(alone) + 0.01);
+    // a legend too wide to pass: kept clear of by its height
+    let corner = [390.0, 120.0];
+    let below = slice(Clearance { corner, ..bands });
+    assert!(apart(below, corner), "{below:?}");
+    assert!(below[3] <= 450.0 - 120.0 + 0.01, "{below:?}");
+    // no legend: as the bands alone
+    assert_eq!(
+        slice(Clearance {
+            corner: [0.0, 0.0],
+            ..bands
+        }),
+        alone
+    );
 }

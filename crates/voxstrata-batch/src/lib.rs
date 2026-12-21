@@ -15,8 +15,8 @@ use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::Document;
 use voxstrata_doc::present::{
-    FlowImages, IsoDrawn, IsoWant, Look, MeshUpdate, Presenter, Sources, VesselTrees, ViewPort,
-    fem_refusal, mesh_images,
+    Clearance, FlowImages, IsoDrawn, IsoWant, Look, MeshUpdate, Presenter, Sources, VesselTrees,
+    ViewPort, fem_refusal, mesh_images,
 };
 use voxstrata_io::Opened;
 use voxstrata_io::result5::ResultStore;
@@ -185,7 +185,7 @@ pub struct Batch {
     mesh_kept: voxstrata_doc::present::MeshKept,
     /// The bands each panel's slice leaves clear (a window's overlays), points; none given:
     /// [`ViewPort::CLEAR`].
-    clears: Vec<[f32; 2]>,
+    clears: Vec<Clearance>,
 }
 
 /// Whether two surfaces wanted are the same.
@@ -405,9 +405,9 @@ impl Batch {
         self.presenter.look = look;
     }
 
-    /// Leave `clears` (points at the top and the bottom, by panel) clear of each panel's slice,
-    /// as a window does for its overlays: its frames show the slices where the window does.
-    pub fn set_clears(&mut self, clears: Vec<[f32; 2]>) {
+    /// Keep each panel's slice clear of `clears` (by panel), as a window does for its
+    /// overlays: its frames show the slices where the window does.
+    pub fn set_clears(&mut self, clears: Vec<Clearance>) {
         self.clears = clears;
     }
 

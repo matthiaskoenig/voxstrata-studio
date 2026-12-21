@@ -295,7 +295,7 @@ fn flow_arrows_follow_the_cell_velocity() {
         speed.notes
     );
     // the scale said on the panel, by the speeds' bar
-    let caption = "Arrows full length from 5.00\u{a0}µm/s\n(95\u{a0}% of the slice's are slower);\nfaster ones \
+    let caption = "Arrows full length from 5.00\u{a0}µm/s\n(95\u{a0}% of the slice's are not faster);\nfaster ones \
          are capped";
     assert_eq!(legend.arrows.as_deref(), Some(caption));
     assert!(has_text(&h, caption), "shown");

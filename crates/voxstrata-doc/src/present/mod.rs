@@ -49,15 +49,29 @@ pub struct ViewPort {
     pub size: [u32; 2],
     /// Device px per point.
     pub scale: f32,
-    /// The points at its top and at its bottom a fitted slice leaves clear: the host's
-    /// overlays (title and tools; legend, time and scale bar) sit there.
-    pub clear: [f32; 2],
+    /// What a fitted slice leaves clear of its host's overlays.
+    pub clear: Clearance,
+}
+
+/// What a fitted slice leaves clear of a panel for its host's overlays, points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clearance {
+    /// The band at the top, across the panel (title and tools).
+    pub top: f32,
+    /// The band at the bottom, across the panel (time and scale bar).
+    pub bottom: f32,
+    /// The bottom right corner, its width and height from the panel's edges (the legend): the
+    /// slice passes beside it or above it, whichever leaves it larger; `[0, 0]` none.
+    pub corner: [f32; 2],
 }
 
 impl ViewPort {
-    /// The bands a fitted slice leaves clear where the host says none ([`ViewPort::new`]),
-    /// points.
-    pub const CLEAR: [f32; 2] = [36.0, 36.0];
+    /// What a fitted slice leaves clear where the host says nothing ([`ViewPort::new`]).
+    pub const CLEAR: Clearance = Clearance {
+        top: 36.0,
+        bottom: 36.0,
+        corner: [0.0, 0.0],
+    };
 
     /// Panel `panel` of `size` device px at `scale` device px per point, with the bands of
     /// [`ViewPort::CLEAR`].
@@ -870,19 +884,47 @@ impl Presenter {
             return Some(v);
         }
         let [u, v] = render_axis(axis).in_plane();
-        let mut points =
+        let points =
             [0, 1].map(|k| f64::from(view.size[k].max(1)) / f64::from(view.scale.max(1e-3)));
-        // clear of the host's overlays at the top and the bottom where the panel is tall
-        // enough to spare their bands: the slice centred between them
-        let [top, bottom] = view.clear.map(|c| f64::from(c.max(0.0)));
-        let shift = if points[1] > 2.0 * (top + bottom) {
-            points[1] -= top + bottom;
-            0.5 * (bottom - top)
-        } else {
-            0.0
-        };
         let span = [u, v].map(|a| f64::from(hi[a] - lo[a]).max(1e-9));
-        let um_per_point = (span[0] / points[0]).max(span[1] / points[1]) / FIT;
+        let clear = view.clear;
+        let at = |c: f32| f64::from(c.max(0.0));
+        // clear of the host's overlays at the top and the bottom where the panel is tall
+        // enough to spare their bands: the slice centred between them (um per point, and how
+        // far the slice's middle is above the panel's, points)
+        let fit = |top: f64, bottom: f64| {
+            let mut height = points[1];
+            let shift = if height > 2.0 * (top + bottom) {
+                height -= top + bottom;
+                0.5 * (bottom - top)
+            } else {
+                0.0
+            };
+            ((span[0] / points[0]).max(span[1] / height) / FIT, shift)
+        };
+        let (mut um_per_point, mut shift) = fit(at(clear.top), at(clear.bottom));
+        // the legend in the bottom right corner: the slice passes beside it (narrowed to pass
+        // it, centred still) or above it (its height a band), whichever leaves it larger
+        let [cw, ch] = clear.corner.map(at);
+        let reaches = |upp: f64, shift: f64| {
+            0.5 * points[0] + 0.5 * span[0] / upp > points[0] - cw
+                && 0.5 * points[1] - shift + 0.5 * span[1] / upp > points[1] - ch
+        };
+        if cw > 0.0 && ch > 0.0 && reaches(um_per_point, shift) {
+            let (upp, up) = fit(at(clear.top), at(clear.bottom).max(ch));
+            let above = (upp.max(um_per_point), up);
+            let room = points[0] - 2.0 * cw;
+            let beside = (room > 0.0).then(|| (um_per_point.max(span[0] / room / FIT), shift));
+            // the larger of those clear of it (a panel too short for the legend's band fits the
+            // slice to all of its height), else the smaller
+            let mut ways: Vec<(f64, f64)> = beside.into_iter().chain([above]).collect();
+            ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (um_per_point, shift) = ways
+                .iter()
+                .copied()
+                .find(|&(upp, up)| !reaches(upp, up))
+                .unwrap_or(ways[ways.len() - 1]);
+        }
         // the slice's middle `shift` points above the panel's: the panel's middle shows the
         // point that far below it (v points up the screen but on a slice across z)
         let up = if render_axis(axis) == voxstrata_render::Axis::Z {

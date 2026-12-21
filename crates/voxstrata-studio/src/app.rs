@@ -7,7 +7,8 @@ use std::sync::{Arc, mpsc};
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
 use voxstrata_doc::present::{
-    IsoDrawn, IsoWant, MESH_TUBES, PanelNote, Presenter, Sources, VesselTrees, ViewPort, VolumeLook,
+    Clearance, IsoDrawn, IsoWant, MESH_TUBES, PanelNote, Presenter, Sources, VesselTrees, ViewPort,
+    VolumeLook,
 };
 use voxstrata_doc::{
     Document, Iso, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView,
@@ -116,8 +117,8 @@ struct Studio {
     frame_times_rect: Option<egui::Rect>,
     /// The top of the Frame time plot's axis as drawn, ms (for tests).
     frame_times_drawn: Option<crate::frame_times::Drawn>,
-    /// The bands each panel's overlays take, points: an export frames its slices alike.
-    clears: Vec<[f32; 2]>,
+    /// What each panel's slice keeps clear of its overlays: an export frames its slices alike.
+    clears: Vec<Clearance>,
     gpu: Gpu,
     /// Where the panels are drawn and their bricks read.
     stage: Stage,
@@ -1381,11 +1382,11 @@ pub struct PanelChrome {
 }
 
 /// The bands of a panel its overlays and scale bar take, from the overlays as they were drawn
-/// last: what a fitted slice leaves clear at the top and the bottom (points), and the row the
-/// scale bar is centred in (between the overlays at the bottom where there is room, else above
-/// them).
+/// last: what a fitted slice leaves clear of them (the bands at the top and the bottom, the
+/// legend's corner where the scale bar sits beside it), and the row the scale bar is centred in
+/// (between the overlays at the bottom where there is room, else above them).
 struct Bands {
-    clear: [f32; 2],
+    clear: Clearance,
     bar_row: Option<egui::Rect>,
 }
 
@@ -1409,16 +1410,28 @@ fn bands(
     let left = rect.left() + OVERLAY_INSET + bl.map_or(0.0, |s| s.x + CHROME_GAP);
     let right = rect.right() - OVERLAY_INSET - br.map_or(0.0, |s| s.x + CHROME_GAP);
     let bottom = rect.bottom() - OVERLAY_INSET;
+    let bands = |bottom: f32, corner: [f32; 2]| Clearance {
+        top,
+        bottom,
+        corner,
+    };
     if !bar {
         return Bands {
-            clear: [top, OVERLAY_INSET + row + CHROME_GAP],
+            clear: bands(OVERLAY_INSET + row + CHROME_GAP, [0.0, 0.0]),
             bar_row: None,
         };
     }
     if right - left >= SCALE_BAR_ROOM {
-        // between the overlays at the bottom
+        // between the overlays at the bottom: the time and the bar a band, the legend a corner
+        let low = bl.map_or(0.0, |s| s.y).max(SCALE_BAR_HEIGHT);
+        let corner = br.map_or([0.0, 0.0], |s| {
+            [
+                OVERLAY_INSET + s.x + CHROME_GAP,
+                OVERLAY_INSET + s.y + CHROME_GAP,
+            ]
+        });
         Bands {
-            clear: [top, OVERLAY_INSET + row.max(SCALE_BAR_HEIGHT) + CHROME_GAP],
+            clear: bands(OVERLAY_INSET + low + CHROME_GAP, corner),
             bar_row: Some(egui::Rect::from_min_max(
                 egui::pos2(left, bottom - SCALE_BAR_HEIGHT),
                 egui::pos2(right, bottom),
@@ -1428,10 +1441,10 @@ fn bands(
         // above them
         let y = bottom - row - if row > 0.0 { CHROME_GAP } else { 0.0 };
         Bands {
-            clear: [
-                top,
+            clear: bands(
                 OVERLAY_INSET + (bottom - y) + SCALE_BAR_HEIGHT + CHROME_GAP,
-            ],
+                [0.0, 0.0],
+            ),
             bar_row: Some(egui::Rect::from_min_max(
                 egui::pos2(rect.left() + OVERLAY_INSET, y - SCALE_BAR_HEIGHT),
                 egui::pos2(rect.right() - OVERLAY_INSET, y),

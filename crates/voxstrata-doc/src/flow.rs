@@ -292,7 +292,7 @@ pub struct FlowLegend {
     /// `Pressure lines every 50 Pa`.
     pub pressure: Option<String>,
     /// The arrows' scale, once they are made, in three lines: `Arrows full length from 759 µm/s`,
-    /// `(95 % of the slice's are slower);`, `faster ones are capped`.
+    /// `(95 % of the slice's are not faster);`, `faster ones are capped`.
     pub arrows: Option<String>,
     /// The speeds' colour bar: its title, its scale (magma from [`SPEED_FROM`]) and its notes.
     pub speed: Option<SpeedLegend>,
@@ -801,7 +801,7 @@ pub(crate) fn say_full(legend: Option<&mut FlowLegend>, full: f32) {
     };
     legend.arrows = match &legend.speed {
         Some(speed) if full > 0.0 => Some(format!(
-            "Arrows full length from {}\n({:.0}\u{a0}% of the slice's are slower);\nfaster ones \
+            "Arrows full length from {}\n({:.0}\u{a0}% of the slice's are not faster);\nfaster ones \
              are capped",
             format_quantity(f64::from(full), &speed.units, 3),
             100.0 * arrows::FULL_PERCENTILE

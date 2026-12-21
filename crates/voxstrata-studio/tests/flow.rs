@@ -81,7 +81,7 @@ fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
     assert!(
         caption.starts_with("Arrows full length from ")
             && caption.ends_with(
-                "\u{a0}µm/s\n(95\u{a0}% of the slice's are slower);\nfaster ones are capped"
+                "\u{a0}µm/s\n(95\u{a0}% of the slice's are not faster);\nfaster ones are capped"
             ),
         "{caption}"
     );
