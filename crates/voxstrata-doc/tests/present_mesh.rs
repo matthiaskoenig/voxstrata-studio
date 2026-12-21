@@ -944,3 +944,64 @@ fn a_volume_of_a_mesh_no_one_makes_says_so() {
         "no volume"
     );
 }
+
+/// The data of the flow lines' layers and of the arrows' layers of a scene.
+type FlowData = (
+    Vec<Arc<[voxstrata_render::Segment]>>,
+    Vec<Arc<[voxstrata_render::Arrow]>>,
+);
+
+/// The flow lines and the arrows of `scene`.
+fn flow_data(scene: &RenderScene) -> FlowData {
+    let mut lines = Vec::new();
+    let mut arrows = Vec::new();
+    for layer in scene
+        .layers
+        .iter()
+        .filter(|l| voxstrata_doc::present::is_flow_layer(l.id))
+    {
+        match &layer.kind {
+            LayerKind::Lines(l) => lines.push(l.segments.clone()),
+            LayerKind::Glyphs(g) => arrows.push(g.arrows.clone()),
+            _ => {}
+        }
+    }
+    (lines, arrows)
+}
+
+#[test]
+fn the_flow_of_an_overlay_is_filtered_once_not_every_frame() {
+    // the fluid going along x and faster along y, so that some is slower than the overlay's
+    // floor
+    let builder = cubes().flow(
+        |p| 1000.0 - 10.0 * p[0],
+        |cell| [1e-4 + cell as f64, 0.0, 0.0],
+    );
+    let mut s = Shown::new(builder, &["glucose", "glucose"]);
+    s.doc.panels[0].settings.vectors = voxstrata_doc::VectorOverlay::Velocity;
+    three_d(&mut s.doc, 1, Mode3d::Cutaway);
+    s.doc.panels[1].settings.vectors = voxstrata_doc::VectorOverlay::Velocity;
+    let (scene, _) = s.settle();
+    let (lines, arrows) = flow_data(&scene);
+    assert!(
+        !arrows.is_empty() && !lines.is_empty(),
+        "the arrows in 2D, the lines in 3D"
+    );
+    // a frame with nothing changed shows the very data of the last
+    let (again, _) = s.frame();
+    let (lines_again, arrows_again) = flow_data(&again);
+    assert!(
+        lines
+            .iter()
+            .zip(&lines_again)
+            .all(|(a, b)| Arc::ptr_eq(a, b)),
+        "the lines as last shown"
+    );
+    assert!(
+        arrows
+            .iter()
+            .zip(&arrows_again)
+            .all(|(a, b)| Arc::ptr_eq(a, b)),
+        "the arrows as last shown"
+    );
+}

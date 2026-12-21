@@ -336,6 +336,8 @@ pub(crate) struct Flow {
     wants: Vec<FlowWant>,
     contours: HashMap<PlaneKey, Arc<[Segment]>>,
     arrows: HashMap<(PlaneKey, u64), Arc<[Arrow]>>,
+    /// The flow lines and the arrows each panel showed last.
+    shown: ShownFlow,
     /// The outlines of the boundary tags on a plane, by bit, for the bits shown.
     outlines: HashMap<(PlaneKey, u32), Outlines>,
     pub legends: HashMap<usize, FlowLegend>,
@@ -472,11 +474,10 @@ impl Flow {
                         plane.px_per_um,
                         ARROW_MIN_PX,
                     )
-                    .into_iter()
-                    .filter(|a| a.speed >= speed.cutoff)
-                    .collect()
+                    .into()
                 })
                 .clone();
+            let shown = self.shown.arrows(panel, &shown, speed.cutoff);
             layers.push(arrows_layer(shown, speed, plane.axis));
         }
         if speed.lines {
@@ -486,7 +487,8 @@ impl Flow {
                 keep: plane.keep,
             };
             if let Some(FlowData::Lines(segments)) = self.get(want) {
-                layers.push(lines_layer(segments, speed));
+                let shown = self.shown.lines(panel, &segments, speed.cutoff);
+                layers.push(lines_layer(shown, speed));
             }
         }
         (layers, plan.notes)
@@ -729,6 +731,70 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
     out
 }
 
+/// Of a piece made, what a panel shows: all of it, or (an overlay's) the part as fast as the
+/// overlay's floor. The part is kept by the very piece it was taken from and the floor, so that
+/// a frame which changed neither does no work.
+struct Filtered<T> {
+    from: Arc<[T]>,
+    floor: u32,
+    shown: Arc<[T]>,
+}
+
+/// The flow lines and the arrows each panel showed last ([`Filtered`]).
+#[derive(Default)]
+pub(crate) struct ShownFlow {
+    lines: HashMap<usize, Filtered<Segment>>,
+    arrows: HashMap<usize, Filtered<Arrow>>,
+}
+
+impl ShownFlow {
+    /// The flow lines `made` of panel `panel` as fast as `floor` (all of them at 0).
+    pub(crate) fn lines(
+        &mut self,
+        panel: usize,
+        made: &Arc<[Segment]>,
+        floor: f32,
+    ) -> Arc<[Segment]> {
+        filtered(&mut self.lines, panel, made, floor, |s| s.value)
+    }
+
+    /// The arrows `made` of panel `panel` as fast as `floor` (all of them at 0).
+    pub(crate) fn arrows(&mut self, panel: usize, made: &Arc<[Arrow]>, floor: f32) -> Arc<[Arrow]> {
+        filtered(&mut self.arrows, panel, made, floor, |a| a.speed)
+    }
+}
+
+/// The part of `made` panel `panel` shows, as fast as `floor` by `speed`: as `kept` holds it
+/// where neither changed.
+fn filtered<T: Copy>(
+    kept: &mut HashMap<usize, Filtered<T>>,
+    panel: usize,
+    made: &Arc<[T]>,
+    floor: f32,
+    speed: impl Fn(&T) -> f32,
+) -> Arc<[T]> {
+    if floor <= 0.0 {
+        kept.remove(&panel);
+        return made.clone();
+    }
+    if let Some(f) = kept.get(&panel)
+        && Arc::ptr_eq(&f.from, made)
+        && f.floor == floor.to_bits()
+    {
+        return f.shown.clone();
+    }
+    let shown: Arc<[T]> = made.iter().filter(|x| speed(x) >= floor).copied().collect();
+    kept.insert(
+        panel,
+        Filtered {
+            from: made.clone(),
+            floor: floor.to_bits(),
+            shown: shown.clone(),
+        },
+    );
+    shown
+}
+
 /// A segment of a line of no value (not NaN: a scene compares equal to the last).
 pub(crate) fn segment(a: [f32; 3], b: [f32; 3]) -> Segment {
     Segment {
@@ -773,18 +839,9 @@ pub(crate) fn arrows_layer(
     )
 }
 
-/// The flow lines `segments` (each valued by its speed), those slower than `speed`'s cutoff
-/// left out.
+/// The flow lines `segments` (each valued by its speed; [`ShownFlow::lines`] leaves out those
+/// slower than the overlay's floor).
 pub(crate) fn lines_layer(segments: Arc<[Segment]>, speed: &SpeedPlan) -> (u64, LayerKind) {
-    let segments: Arc<[Segment]> = if speed.cutoff > 0.0 {
-        segments
-            .iter()
-            .filter(|s| s.value >= speed.cutoff)
-            .copied()
-            .collect()
-    } else {
-        segments
-    };
     (
         LINES_LAYER,
         LayerKind::Lines(LinesLayer {

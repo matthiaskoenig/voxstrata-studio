@@ -710,6 +710,8 @@ pub(super) struct MeshShown {
     last: HashMap<(usize, u8), GeometryKey>,
     /// Per panel, what its legend says of its iso-surfaces.
     legends: HashMap<usize, String>,
+    /// The flow lines and the arrows each panel showed last.
+    shown_flow: crate::flow::ShownFlow,
     next_fem: FemId,
     next_mesh: MeshId,
     frame: u64,
@@ -746,6 +748,7 @@ impl MeshShown {
             updates: Vec::new(),
             last: HashMap::new(),
             legends: HashMap::new(),
+            shown_flow: Default::default(),
             next_fem: 1,
             next_mesh: FIRST_MESH_ISO,
             frame: 0,
@@ -1969,19 +1972,12 @@ fn flow_layers(
                 layers.push(pressure_layer(lines));
             }
             (MeshWant::Arrows { .. }, MeshMade::Arrows(arrows), Some(speed)) => {
-                let shown: Arc<[Arrow]> = if speed.cutoff > 0.0 {
-                    arrows
-                        .iter()
-                        .filter(|a| a.speed >= speed.cutoff)
-                        .copied()
-                        .collect()
-                } else {
-                    arrows
-                };
+                let shown = m.shown_flow.arrows(panel, &arrows, speed.cutoff);
                 layers.push(arrows_layer(shown, speed, plane.axis));
             }
             (MeshWant::FlowLines { .. }, MeshMade::Lines(lines), Some(speed)) => {
-                layers.push(lines_layer(lines, speed));
+                let shown = m.shown_flow.lines(panel, &lines, speed.cutoff);
+                layers.push(lines_layer(shown, speed));
             }
             _ => {}
         }
