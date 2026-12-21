@@ -456,6 +456,11 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             failed,
         );
         check("a_drag_orbits_the_view", drag_orbits(out), failed);
+        check(
+            "the_probe_reads_a_mesh_and_a_pin_s_course_appears",
+            mesh_probe(out),
+            failed,
+        );
     }
     Ok(())
 }
@@ -826,6 +831,95 @@ fn drag_orbits(out: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// the_probe_reads_a_mesh_and_a_pin_s_course_appears: over the vessel store's panel (after
+/// [`drag_orbits`]) the probe reads the store's value at the point picked, as the native reader
+/// reads it there (in the mesh worker, float64); a click pins the point, and its course over
+/// the times appears, as the native reader reads it.
+fn mesh_probe(out: &Path) -> Result<(), String> {
+    let s = wait_for("the view rests", Duration::from_secs(120), settled)?;
+    let panel = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+    let pinned = s["pins"].as_array().map_or(0, Vec::len);
+    // a little beside the point pinned at the centre
+    let (x, y) = centre(panel);
+    let (x, y) = (
+        x + 0.05 * (panel[2] - panel[0]),
+        y + 0.05 * (panel[3] - panel[1]),
+    );
+    point(x, y, false)?;
+    let probed = wait_for("the probe reads the mesh", Duration::from_secs(60), |s| {
+        s["probe"]["values"][0][1].is_number() && s["probe"]["at_pin"].is_null()
+    })?;
+    let probe = &probed["probe"];
+    if !probe["level"].is_null() {
+        return Err(format!(
+            "a mesh is read at the point, not at a level: {probe}"
+        ));
+    }
+    let variable = probe["values"][0][0].as_str().ok_or("no variable")?;
+    let time = probed["time"].as_u64().unwrap_or(0) as usize;
+    let native = mesh_values_at(variable, &probe["at"])?;
+    compare(
+        "the probe on the mesh",
+        &[probe["values"][0][1].as_f64().unwrap_or(f64::NAN)],
+        &[native.get(time).copied().unwrap_or(f64::NAN)],
+    )?;
+    // a click pins the point: its course appears
+    point(x, y, true)?;
+    let shown = wait_for("the pin's course appears", Duration::from_secs(120), |s| {
+        s["pins"].as_array().map_or(0, Vec::len) == pinned + 1
+            && s["courses"][0]["lines"][pinned]["values"]
+                .as_array()
+                .is_some_and(|v| v.len() == native.len() && v.iter().all(Value::is_number))
+    })?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-mesh-probe.png").to_string_lossy(),
+    ]);
+    let at = &shown["pins"][pinned]["at"];
+    let course: Vec<f64> = shown["courses"][0]["lines"][pinned]["values"]
+        .as_array()
+        .map(|v| v.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    compare(
+        "the pin's course on the mesh",
+        &course,
+        &mesh_values_at(variable, at)?,
+    )
+}
+
+/// The values of `variable` of the vessel store at `at` per time written, as the native reader
+/// reads them at a picked point.
+fn mesh_values_at(variable: &str, at: &Value) -> Result<Vec<f64>, String> {
+    let coord = |i: usize| at[i].as_f64().map(|v| v.to_string()).ok_or("no point");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args([
+            "run",
+            "-q",
+            "-p",
+            "voxstrata-studio",
+            "--example",
+            "mesh_values_at",
+            "--",
+            VESSELS,
+            variable,
+            &coord(0)?,
+            &coord(1)?,
+            &coord(2)?,
+        ])
+        .output()
+        .map_err(|e| format!("mesh_values_at: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "mesh_values_at: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let values: Vec<Option<f64>> = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("mesh_values_at printed no values: {e}"))?;
+    Ok(values.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect())
 }
 
 /// Time `k` of the middle ones of the vessel store (not drawn by the checks before: its pieces
