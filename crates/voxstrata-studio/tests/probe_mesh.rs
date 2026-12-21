@@ -690,3 +690,34 @@ fn a_pinned_point_off_the_mesh_says_why_it_has_no_course() {
         )
     );
 }
+
+#[test]
+fn pinned_points_off_the_mesh_are_said_in_the_plural() {
+    use voxstrata_studio::courses::Courses;
+    use voxstrata_studio::pins::Pins;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&cubes(dir.path()));
+    let what = readable(&store, "fields/glucose");
+    let mut pins = Pins::default();
+    pins.add([15.0, 15.0, 15.0]).unwrap();
+    for z in [45.0, 50.0, 55.0] {
+        pins.add([15.0, 15.0, z]).unwrap();
+    }
+    let mut courses = Courses::default();
+    let start = Instant::now();
+    while courses.lost().len() < 3 {
+        courses.poll(&pins, what.clone(), 0);
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the courses read"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        courses.lost_text().as_deref(),
+        Some(
+            "Points 2, 3 and 4 lie off the mesh, which has no values there: remove them and pin \
+             points on the mesh."
+        )
+    );
+}

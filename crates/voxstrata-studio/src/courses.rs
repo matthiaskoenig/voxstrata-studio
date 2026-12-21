@@ -278,20 +278,25 @@ impl Courses {
     /// what to do.
     pub fn lost_text(&self) -> Option<String> {
         let lost = self.lost();
-        let named = match lost.as_slice() {
+        let (named, todo) = match lost.as_slice() {
             [] => return None,
-            [one] => format!("Point {one} lies"),
-            [rest @ .., last] => format!(
-                "Points {} and {last} lie",
-                rest.iter()
-                    .map(u8::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+            [one] => (
+                format!("Point {one} lies"),
+                "remove it and pin a point on the mesh",
+            ),
+            [rest @ .., last] => (
+                format!(
+                    "Points {} and {last} lie",
+                    rest.iter()
+                        .map(u8::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                "remove them and pin points on the mesh",
             ),
         };
         Some(format!(
-            "{named} off the mesh, which has no values there: remove it and pin a point on the \
-             mesh."
+            "{named} off the mesh, which has no values there: {todo}."
         ))
     }
 
