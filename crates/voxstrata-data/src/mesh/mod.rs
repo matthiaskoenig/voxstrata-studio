@@ -6,7 +6,7 @@ mod locate;
 
 use std::sync::Arc;
 
-pub use locate::{BucketGrid, Locator};
+pub use locate::{BucketGrid, Locator, PICK_DEPTH_STEPS, PICK_ROUNDING_STEPS};
 
 use crate::{BoxFuture, DataError};
 

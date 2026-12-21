@@ -509,3 +509,25 @@ fn a_read_that_fails_says_why_and_the_other_rows_still_read() {
     assert!(h.query_by_label("not read").is_some(), "the row says so");
     assert!(h.query_by_label(&why).is_some(), "the readout says why");
 }
+
+#[test]
+fn a_point_clearly_off_the_mesh_reads_off_the_mesh() {
+    let dir = tempfile::tempdir().unwrap();
+    // cubes of 10 um, the top at z = 40 um
+    let path = cubes(dir.path());
+    let store = open(&path);
+    let what = readable(&store, "fields/glucose");
+    let mut probe = Probe::new();
+    // on the top face within the float32 error of a pick: read
+    let at = |p: [f64; 3]| {
+        let mut probe = Probe::new();
+        probed(&mut probe, &what, p, 0)
+    };
+    let on = at([35.0, 25.0, 40.0001]);
+    assert!(matches!(on, ProbeReading::Value { .. }), "{on:?}");
+    // a fortieth of a cell above it, and a tenth: off the mesh
+    for z in [40.25, 41.0] {
+        let reading = probed(&mut probe, &what, [35.0, 25.0, z], 0);
+        assert_eq!(reading, ProbeReading::OffTheMesh, "at z = {z}");
+    }
+}

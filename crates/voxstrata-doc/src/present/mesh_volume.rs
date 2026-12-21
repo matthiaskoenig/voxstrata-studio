@@ -145,10 +145,10 @@ pub struct PointsWant {
     pub points: Vec<[f64; 3]>,
     /// Whether to read the perfusion's velocity too.
     pub velocity: bool,
-    /// How far off the mesh a point may lie and still be read, in the barycentric weights of
-    /// the cell beside it ([`Locator::locate_near`]): a point picked on the mesh's surface is a
-    /// little off it by the pick's float32. 0: on the mesh only.
-    pub slack: f64,
+    /// Whether the points were picked on the drawn mesh: a point picked on its surface is a
+    /// little off it by the pick's float32, and is read in the cell beside it within that
+    /// error ([`Locator::pick_reach`]). Not picked: on the mesh only.
+    pub picked: bool,
 }
 
 /// The values of the variables `want.vars` of `source` at the points `want.points` at time
@@ -164,10 +164,15 @@ pub async fn read_points(
     want: &PointsWant,
 ) -> Result<PointsRead, String> {
     let variables = source.variables();
+    let reach = if want.picked {
+        locator.pick_reach()
+    } else {
+        0.0
+    };
     let located: Vec<Option<(u32, [f64; 4])>> = want
         .points
         .iter()
-        .map(|&p| locator.locate_near(p, want.slack))
+        .map(|&p| locator.locate_near(p, reach))
         .collect();
     let mut values = Vec::with_capacity(want.vars.len());
     for var in &want.vars {

@@ -296,7 +296,7 @@ impl BrickSource for MeshBricks {
                 time,
                 points: vec![point],
                 velocity: false,
-                slack: 0.0,
+                picked: false,
             };
             let read = self.resampler.read_points(&want).await.map_err(failed)?;
             let values = read

@@ -148,11 +148,49 @@ impl BucketGrid {
         Some(self.index([i, j, k]))
     }
 
+    /// The cells listed in the buckets that the box of `reach` about `p` meets, each once,
+    /// ascending: every cell whose box comes within `reach` of `p` (none where the box misses
+    /// the mesh's).
+    fn cells_near(&self, p: [f64; 3], reach: f64) -> Vec<u32> {
+        let mut range = [[0u32; 3]; 2];
+        for a in 0..3 {
+            let (lo, hi) = (p[a] - reach, p[a] + reach);
+            let [b0, b1] = self.bounds.map(|b| b[a]);
+            if !(hi >= b0 && lo <= b1) {
+                return Vec::new();
+            }
+            range[0][a] = self.axis(a, lo.max(b0)).unwrap_or(0);
+            range[1][a] = self.axis(a, hi.min(b1)).unwrap_or(self.dims[a] - 1);
+        }
+        let mut cells = Vec::new();
+        for k in range[0][2]..=range[1][2] {
+            for j in range[0][1]..=range[1][1] {
+                for i in range[0][0]..=range[1][0] {
+                    cells.extend_from_slice(self.cells_of(self.index([i, j, k])));
+                }
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
     /// The cells whose boxes meet bucket `bucket`, ascending.
     pub fn cells_of(&self, bucket: usize) -> &[u32] {
         &self.cells[self.start[bucket] as usize..self.start[bucket + 1] as usize]
     }
 }
+
+/// The float32 steps of a mesh's largest coordinate a point picked on its surface may lie off
+/// it by its position's rounding ([`Locator::pick_reach`]).
+pub const PICK_ROUNDING_STEPS: f64 = 16.0;
+
+/// The float32 steps of a mesh's box diagonal a point picked on its surface may lie off it by
+/// the float32 depth it is unprojected from ([`Locator::pick_reach`]). That error grows with the
+/// camera's distance (its near plane is a hundredth of it): measured up to about 100 steps of
+/// the distance, with the mesh framed and zoomed out; these steps hold for a camera up to 20
+/// diagonals away, where the mesh is a speck.
+pub const PICK_DEPTH_STEPS: f64 = 2048.0;
 
 /// Finds the cell a point lies in and its barycentric weights.
 #[derive(Clone, Debug)]
@@ -234,6 +272,21 @@ impl Locator {
         }
     }
 
+    /// How far off the mesh a point picked on its drawn surface may lie, in um: the float32
+    /// error of a pick at the mesh's scale, [`PICK_ROUNDING_STEPS`] of its largest coordinate
+    /// and [`PICK_DEPTH_STEPS`] of its box's diagonal; far below a cell.
+    /// [`Locator::locate_near`] reads a picked point within it.
+    pub fn pick_reach(&self) -> f64 {
+        let [lo, hi] = self.grid.bounds;
+        let largest = (0..3)
+            .map(|a| lo[a].abs().max(hi[a].abs()))
+            .fold(0.0, f64::max);
+        let diagonal = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f64>().sqrt();
+        let reach =
+            f64::from(f32::EPSILON) * (PICK_ROUNDING_STEPS * largest + PICK_DEPTH_STEPS * diagonal);
+        if reach.is_finite() { reach } else { 0.0 }
+    }
+
     /// The vertices of cell `cell` (a triangle's fourth is not one).
     pub fn cell(&self, cell: u32) -> [u32; 4] {
         self.cells[cell as usize]
@@ -268,40 +321,66 @@ impl Locator {
         Some((cell, self.weights(cell, q)))
     }
 
-    /// The cell `p` lies in ([`Locator::locate`]), or where none holds it, the cell it is
-    /// nearest beside, as its barycentric weights tell, where none of them is below `-slack`: a
-    /// point picked on the mesh's surface, a little off it by the float32 of the pick. Its
-    /// weights then are clamped to the cell (none negative, summing to 1). `None` farther off.
-    pub fn locate_near(&self, p: [f64; 3], slack: f64) -> Option<(u32, [f64; 4])> {
+    /// The cell `p` lies in ([`Locator::locate`]), or where none holds it, the cell nearest
+    /// beside it within `reach` um (a point picked on the mesh's surface, a little off it by
+    /// the float32 of the pick: [`Locator::pick_reach`]), its weights clamped to the cell (none
+    /// negative, summing to 1). Every cell whose box comes within `reach` of `p` is looked at,
+    /// across the buckets it lists in; a cell's distance is how far `p` lies beyond the
+    /// farthest of its faces' planes. `None` farther off.
+    pub fn locate_near(&self, p: [f64; 3], reach: f64) -> Option<(u32, [f64; 4])> {
         if let Some(found) = self.locate(p) {
             return Some(found);
         }
-        if slack <= 0.0 {
+        if reach.is_nan() || reach <= 0.0 {
             return None;
         }
         let q = self.in_plane(p);
-        // the bucket of the point moved into the mesh's box
-        let b = &self.grid.bounds;
-        let inside = [0, 1, 2].map(|a| q[a].clamp(b[0][a], b[1][a]));
         let corners = if self.dim == 2 { 3 } else { 4 };
-        let (cell, weights) = self
+        let (cell, weights, _) = self
             .grid
-            .cells_of(self.grid.bucket(inside)?)
-            .iter()
-            .map(|&c| (c, self.weights(c, q)))
-            .filter(|(_, w)| w[..corners].iter().all(|x| x.is_finite()))
-            .max_by(|(_, a), (_, b)| {
-                let least =
-                    |w: &[f64; 4]| w[..corners].iter().copied().fold(f64::INFINITY, f64::min);
-                least(a).total_cmp(&least(b))
-            })?;
-        if weights[..corners].iter().any(|&w| w < -slack) {
-            return None;
-        }
+            .cells_near(q, reach)
+            .into_iter()
+            .map(|c| {
+                let w = self.weights(c, q);
+                (c, w, self.beyond(c, &w))
+            })
+            .filter(|(_, w, d)| w[..corners].iter().all(|x| x.is_finite()) && *d <= reach)
+            .min_by(|a, b| a.2.total_cmp(&b.2))?;
         let mut clamped = weights.map(|w| w.max(0.0));
         clamped[corners..].iter_mut().for_each(|w| *w = 0.0);
         let total: f64 = clamped.iter().sum();
         Some((cell, clamped.map(|w| w / total)))
+    }
+
+    /// How far a point of barycentric weights `w` in cell `cell` lies beyond the farthest of
+    /// the cell's faces' planes (0 inside): a weight is the point's distance from the plane of
+    /// the face opposite its corner over the corner's height above it.
+    fn beyond(&self, cell: u32, w: &[f64; 4]) -> f64 {
+        let c = self.cells[cell as usize];
+        let height = |k: usize| -> f64 {
+            if self.dim == 2 {
+                let v = [0, 1, 2].map(|i| self.vertices[c[i] as usize]);
+                let (a, b) = (v[(k + 1) % 3], v[(k + 2) % 3]);
+                let area2 =
+                    ((b[0] - a[0]) * (v[k][1] - a[1]) - (b[1] - a[1]) * (v[k][0] - a[0])).abs();
+                area2 / ((b[0] - a[0]).hypot(b[1] - a[1]))
+            } else {
+                let v = c.map(|i| self.vertices[i as usize]);
+                let (a, b, cc) = (v[(k + 1) % 4], v[(k + 2) % 4], v[(k + 3) % 4]);
+                let (u, s) = (sub(b, a), sub(cc, a));
+                let n = [
+                    u[1] * s[2] - u[2] * s[1],
+                    u[2] * s[0] - u[0] * s[2],
+                    u[0] * s[1] - u[1] * s[0],
+                ];
+                det3(u, s, sub(v[k], a)).abs() / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+            }
+        };
+        let corners = if self.dim == 2 { 3 } else { 4 };
+        (0..corners)
+            .filter(|&k| w[k] < 0.0)
+            .map(|k| -w[k] * height(k))
+            .fold(0.0, f64::max)
     }
 
     /// Whether cell `cell` owns `p`: `p` is inside it, or on a face whose other side the step

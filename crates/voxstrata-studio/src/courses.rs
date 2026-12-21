@@ -287,7 +287,7 @@ async fn read_time(
                 points: points.iter().map(|(_, p)| *p).collect(),
                 velocity: false,
                 // as the probe reads them: a point clicked on the surface
-                slack: crate::probe::PICK_SLACK,
+                picked: true,
             };
             let read = mesh
                 .reader

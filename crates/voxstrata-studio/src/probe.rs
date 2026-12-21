@@ -74,10 +74,6 @@ pub struct MeshPoints {
     pub flow: Option<String>,
 }
 
-/// How far off a mesh a picked point may lie and still be read, in the barycentric weights of
-/// the cell beside it: the float32 of a pick puts a point on the mesh's surface a little off it.
-pub const PICK_SLACK: f64 = 0.1;
-
 /// The key of the perfusion's pressure in a mesh store.
 pub const PRESSURE_KEY: &str = "flow/pressure";
 
@@ -636,7 +632,7 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
         time,
         points: vec![p],
         velocity: mesh.flow.is_some(),
-        slack: PICK_SLACK,
+        picked: true,
     };
     let read = match mesh.reader.read_points(&want).await {
         Ok(read) => read,

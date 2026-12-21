@@ -321,3 +321,72 @@ fn the_summary_holds_the_median_edge_of_the_cells() {
     assert!(broken.summary().edge.is_finite());
     assert_eq!(FemMesh::default().summary().edge, 0.0);
 }
+
+#[test]
+fn a_point_just_past_a_face_on_a_bucket_boundary_locates_in_the_cell_beside_it() {
+    // three cubes along x of which the middle one is not meshed: 12 tetrahedra over a box of
+    // 3 x 1 x 1 make buckets of 0.6 along x (5 x 2 x 2)
+    let mut mesh = cubes([3, 1, 1], 1.0, [0.0; 3], |c| c == [1, 0, 0]);
+    // the first cube's far face just below the bucket boundary at x = 1.2
+    let face = 1.2 - 1e-9;
+    for v in &mut mesh.vertices {
+        if v[0] == 1.0 {
+            v[0] = face;
+        }
+    }
+    let locator = Locator::new(&mesh);
+    let p = [1.2 + 1e-9, 0.4, 0.7];
+    let grid = locator.grid();
+    // the point's bucket, past the boundary, lists no cell: the face's cells are in the one
+    // below
+    let bucket = grid.bucket(p).expect("in the box");
+    assert_ne!(Some(bucket), grid.bucket([face, 0.4, 0.7]));
+    assert!(
+        grid.cells_of(bucket).is_empty(),
+        "{:?}",
+        grid.cells_of(bucket)
+    );
+    assert_eq!(locator.locate(p), None);
+    // 2e-9 off the face: in the first cube, put on its face
+    let (cell, w) = locator.locate_near(p, 1e-6).expect("near the face");
+    let on = point_of(&mesh, cell, w);
+    assert!((on[0] - face).abs() < 1e-12, "{p:?} put at {on:?}");
+    assert!(
+        (on[1] - p[1]).abs() < 1e-8 && (on[2] - p[2]).abs() < 1e-8,
+        "{on:?}"
+    );
+}
+
+#[test]
+fn a_pick_reads_within_its_float32_error_and_no_farther() {
+    // cubes of 10 um far from the origin: the float32 of a picked point there is coarse
+    let mesh = cubes([4, 3, 2], 10.0, [5000.0, -3000.0, 200.0], |_| false);
+    let locator = Locator::new(&mesh);
+    let reach = locator.pick_reach();
+    // float32 steps of the largest coordinate (5040 um: 0.6 nm a step) and of the box's
+    // diagonal (54 um), the depth's error of a pick
+    let eps = f64::from(f32::EPSILON);
+    let step = eps * 5040.0;
+    let depth = eps * (40.0f64 * 40.0 + 30.0 * 30.0 + 20.0 * 20.0).sqrt();
+    assert!(
+        reach >= 8.0 * step + 1000.0 * depth,
+        "{reach} um: at least 8 steps of {step} and 1000 of {depth}"
+    );
+    assert!(reach <= 0.05, "{reach} um: well below a cell of 10 um");
+    // on the top face's float32 a few steps off, and off by the depth's error: read, on the
+    // face
+    let top = 220.0;
+    for off in [step, 4.0 * step, 100.0 * depth] {
+        let p = [5015.0, -2985.0, top + off];
+        assert_eq!(locator.locate(p), None);
+        let (cell, w) = locator
+            .locate_near(p, reach)
+            .expect("within the pick's error");
+        assert!((point_of(&mesh, cell, w)[2] - top).abs() < 1e-9);
+    }
+    // clearly off (a fortieth of a cell, and a tenth): refused
+    for off in [0.25, 1.0] {
+        let p = [5015.0, -2985.0, top + off];
+        assert_eq!(locator.locate_near(p, reach), None, "{off} um off");
+    }
+}
