@@ -609,8 +609,8 @@ fn the_notes_sit_below_the_controls_and_never_meet_the_probe() {
             notes.top() >= head + 4.0 - 0.5,
             "{what}: the notes ({notes:?}) less than the gap below the controls ({head})"
         );
-        // with the probe over the panel: the notes and the readout keep apart, and from the
-        // overlays at the bottom
+        // with the probe over the panel: the notes, the readout and the overlays at the bottom
+        // (the time's too: the readout sits above it) keep apart
         for at in [
             chrome.panel.center(),
             chrome.panel.left_bottom() + egui::vec2(60.0, -80.0),
@@ -628,15 +628,16 @@ fn the_notes_sit_below_the_controls_and_never_meet_the_probe() {
                     .filter(|(k, _)| *k != "tr" && *k != "tl")
                     .copied(),
             );
+            assert!(
+                parts.iter().any(|(k, _)| *k == "bl"),
+                "{what}: the time is shown: {parts:?}"
+            );
             for (i, (a, ra)) in parts.iter().enumerate() {
                 assert!(
                     chrome.panel.contains_rect(*ra),
                     "{what}: the {a} ({ra:?}) beyond its panel"
                 );
                 for (b, rb) in &parts[i + 1..] {
-                    if (*a == "probe" && *b == "bl") || (*a == "bl" && *b == "probe") {
-                        continue;
-                    }
                     assert!(
                         !ra.intersects(*rb),
                         "{what}, probing at {at:?}: the {a} ({ra:?}) meets the {b} ({rb:?})"
