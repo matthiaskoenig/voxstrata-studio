@@ -392,3 +392,48 @@ fn a_pick_reads_within_its_float32_error_and_no_farther() {
         assert_eq!(locator.locate_near(p, reach), None, "{off} um off");
     }
 }
+
+#[test]
+fn a_point_located_is_placed_in_or_on_the_mesh() {
+    // far from the origin, where float32 is coarse
+    let mesh = cubes([2, 2, 1], 10.0, [5000.0, -3000.0, 700.0], |c| {
+        c == [1, 1, 0]
+    });
+    let locator = Locator::new(&mesh);
+    // a point in the mesh is placed where it is
+    let p = [5003.0, -2994.0, 702.0];
+    let (cell, w) = locator.locate(p).expect("in the mesh");
+    let at = locator.point(cell, w);
+    assert!((0..3).all(|a| (at[a] - p[a]).abs() < 1e-9), "{at:?}");
+    // a point picked beside the surface is placed on it: found again with no error of a pick,
+    // and still after a link wrote it to a tenth of a um
+    for p in [
+        [5005.0, -2995.0, 710.4],
+        [5010.3, -2985.0, 702.0],
+        [4999.7, -2996.0, 707.0],
+    ] {
+        assert_eq!(locator.locate(p), None, "{p:?}");
+        let (cell, w) = locator.locate_near(p, 0.5).expect("near the surface");
+        let at = locator.point(cell, w);
+        assert_eq!(at, point_of(&mesh, cell, w));
+        assert!(
+            locator.locate_near(at, locator.pick_reach(0.0)).is_some(),
+            "{p:?} placed at {at:?}"
+        );
+        let linked = at.map(|c| (c * 10.0).round() / 10.0);
+        assert!(
+            locator
+                .locate_near(linked, locator.pick_reach(0.087))
+                .is_some(),
+            "{p:?} placed at {at:?}, linked at {linked:?}"
+        );
+        // the point as picked is not: the link's reach does not hold the pick's error
+        assert_eq!(locator.locate_near(p, locator.pick_reach(0.087)), None);
+    }
+    // a 2D mesh places a point in its plane
+    let mesh = squares([2, 2], 10.0, [100.0, 200.0]);
+    let locator = Locator::new(&mesh);
+    let (cell, w) = locator.locate([103.0, 214.0, 55.0]).expect("in the mesh");
+    let at = locator.point(cell, w);
+    assert!((at[0] - 103.0).abs() < 1e-9 && (at[1] - 214.0).abs() < 1e-9 && at[2] == 0.0);
+}

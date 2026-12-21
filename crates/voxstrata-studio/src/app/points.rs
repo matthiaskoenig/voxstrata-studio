@@ -6,12 +6,13 @@
 
 use egui::{Pos2, Rect, Response, RichText, Stroke, Ui};
 use glam::Vec3;
+use voxstrata_doc::present::PointsWant;
 use voxstrata_render::{Camera, Clip, Hit, LayerId};
 use voxstrata_ui::widgets::icon_button;
 use voxstrata_ui::{icons, text, theme_in, weight};
 
 use super::Studio;
-use crate::pins::{self, MARKER_RADIUS, PinRefused, Pins};
+use crate::pins::{self, MARKER_RADIUS, MAX_PINS, PinRefused, Pins};
 use crate::probe::{Aim, FlowAt, NOT_READ, ProbeReading, ProbeValue, Readable, value_text};
 
 /// The vessel under the pointer: its tree's letter and its radius (um).
@@ -89,6 +90,9 @@ pub(super) struct Points {
         super::link_pins::LinkPoints,
         Result<Vec<bool>, voxstrata_data::DataError>,
     )>,
+    /// The points clicked on a mesh being placed on it: where each lies in or on the mesh
+    /// (none: off it), or why that could not be read.
+    placing: crate::reads::Reads<Result<Option<[f64; 3]>, voxstrata_data::DataError>>,
     /// Whether the courses' failure was told.
     failure_told: bool,
 }
@@ -98,10 +102,12 @@ impl Points {
     /// What keeps the points busy (for a test that waited too long).
     pub(super) fn report(&self) -> String {
         format!(
-            "hover {}, click {}, click pick {}, probe busy {}, probe loading {}, courses {}",
+            "hover {}, click {}, click pick {}, placing {}, probe busy {}, probe loading {}, \
+             courses {}",
             self.hover.is_some(),
             self.click.is_some(),
             self.click_pick.is_some(),
+            self.placing.in_flight(),
             self.probe.busy(),
             self.probe.loading(),
             self.courses.busy()
@@ -110,6 +116,7 @@ impl Points {
 
     pub(super) fn busy(&self) -> bool {
         self.link.in_flight() > 0
+            || self.placing.in_flight() > 0
             || self.hover.is_some()
             || self.click.is_some()
             || self.click_pick.is_some()
@@ -146,6 +153,12 @@ impl Studio {
                 .clone(),
             radius: f64::from(*vessels.radius.get(piece)?),
         })
+    }
+
+    /// Say why a click pinned no point.
+    fn tell_not_pinned(&mut self, ctx: &egui::Context, why: String) {
+        self.toasts
+            .add(ctx, voxstrata_ui::widgets::ToastKind::Warning, why, 4.0);
     }
 
     /// Take the picks and reads that arrived; start the click's pick once no double click
@@ -223,22 +236,54 @@ impl Studio {
         {
             let aim = pending.aim;
             points.click_pick = None;
-            let result = match hit {
-                Some(hit) => points
+            let result = match (hit, &readable) {
+                (Some(_), Readable::Mesh(_)) if points.pins.len() >= MAX_PINS => {
+                    Err(PinRefused::Ninth)
+                }
+                // on a mesh the point is pinned where the mesh holds it: the point picked lies
+                // a little off the surface, by the pick's error, which a link does not keep
+                (Some(hit), Readable::Mesh(mesh)) => {
+                    let want = PointsWant {
+                        points: vec![hit.position.to_array().map(f64::from)],
+                        picked: vec![Some(f64::from(hit.error))],
+                        ..PointsWant::default()
+                    };
+                    let mesh = mesh.clone();
+                    points.placing.spawn(async move {
+                        let read = mesh.reader.read_points(&want).await?;
+                        Ok(read.placed.first().copied().flatten())
+                    });
+                    Ok(())
+                }
+                (Some(hit), Readable::Bricks { .. }) => points
                     .pins
                     .add_picked(hit.position.to_array().map(f64::from), f64::from(hit.error))
                     .map(|_| ()),
-                None if aim == Aim::Surfaces => Err(PinRefused::NoSurface),
-                None if readable.is_mesh() => Err(PinRefused::OffTheMesh),
-                None => Err(PinRefused::OffTheGrid),
+                (None, _) if aim == Aim::Surfaces => Err(PinRefused::NoSurface),
+                (None, Readable::Mesh(_)) => Err(PinRefused::OffTheMesh),
+                (None, Readable::Bricks { .. }) => Err(PinRefused::OffTheGrid),
             };
             if let Err(why) = result {
-                self.toasts.add(
-                    ctx,
-                    voxstrata_ui::widgets::ToastKind::Warning,
-                    why.text(),
-                    4.0,
-                );
+                self.tell_not_pinned(ctx, why.text().to_owned());
+            }
+        }
+        // the points clicked on a mesh, placed on it since the last frame
+        for placed in self.points.placing.take() {
+            let said = match placed {
+                Ok(Some(at)) => self
+                    .points
+                    .pins
+                    .add(at)
+                    .err()
+                    .map(|why| why.text().to_owned()),
+                Ok(None) => Some(PinRefused::OffTheMesh.text().to_owned()),
+                Err(e) => Some(format!(
+                    "The point was not pinned. {}",
+                    voxstrata_doc::said::unread("Its place on the mesh", &e)
+                )),
+            };
+            if let Some(said) = said {
+                self.tell_not_pinned(ctx, said);
             }
         }
         let points = &mut self.points;

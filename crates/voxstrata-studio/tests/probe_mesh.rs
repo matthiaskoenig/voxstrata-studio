@@ -796,3 +796,151 @@ fn points_picked_on_a_3d_mesh_s_surface_pin_again_from_a_link() {
             })
     });
 }
+
+/// The lobules' store (3D, 88618 vertices), where it is held.
+const LOBULES: &str = "/datam2/workspaces/voxstrata-examples/lobules7-h150-308f3c9/result.zarr";
+
+/// Click the panel's canvas at `at`.
+fn click_at(h: &mut Harness<'static, StudioApp>, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run_steps(2);
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    h.step();
+}
+
+/// The toasts of points not pinned.
+fn not_pinned(h: &Harness<'static, StudioApp>) -> Vec<String> {
+    h.query_all_by(|n| {
+        n.value()
+            .is_some_and(|v| v.contains("not pinned") || v.contains("pinned point is off"))
+    })
+    .filter_map(|n| n.value())
+    .collect()
+}
+
+#[test]
+fn points_clicked_on_a_real_mesh_s_surface_pin_again_when_their_link_is_opened() {
+    let path = Path::new(LOBULES);
+    if !path.exists() {
+        eprintln!("skipped: no store at {LOBULES}");
+        return;
+    }
+    let mut h = window(path, "tracer", [1280.0, 800.0]);
+    h.state_mut().set_all_3d();
+    // no cut: the clicks land on the mesh's own surface, not inside it on the cut
+    h.state_mut().document_mut().shared.clip = false;
+    settle(&mut h);
+    let camera = |h: &Harness<'static, StudioApp>, what: &str| {
+        h.state().report()["cameras"][0][what].as_f64().unwrap()
+    };
+    let canvas = h
+        .get_by_role_and_label(Role::Canvas, "Panel 1: tracer")
+        .rect();
+    let centre = canvas.center();
+    // turned to look at the lobules from the side: at their walls, which lie along no axis
+    // (a point a little off a face of the mesh's box is put on it, one off a wall is not)
+    let (home, pitch) = (camera(&h, "distance"), camera(&h, "pitch"));
+    h.drag_at(centre);
+    h.step();
+    h.hover_at(centre + egui::vec2(0.0, 4.0));
+    h.step();
+    let down: f32 = if camera(&h, "pitch") < pitch {
+        1.0
+    } else {
+        -1.0
+    };
+    let mut by = 4.0 * down;
+    while camera(&h, "pitch").abs() > 2.0 {
+        assert!(by.abs() < 400.0, "the view does not turn level");
+        by += down;
+        h.hover_at(centre + egui::vec2(0.0, by));
+        h.step();
+    }
+    // held still before it is let go: the view does not go on turning
+    h.run_steps(4);
+    h.drop_at(centre + egui::vec2(0.0, by));
+    settle(&mut h);
+    // and zoomed out to three times the home distance: the lobules still a hundred px wide,
+    // the camera some 9 mm from them, where the depth a pick reads is a tenth of a um coarse
+    h.hover_at(centre);
+    while camera(&h, "distance") < 3.0 * home {
+        let step = (3.0 * home / camera(&h, "distance")).ln().min(0.5) as f32 / 0.002;
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -step - 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    settle(&mut h);
+    let distance = camera(&h, "distance");
+    assert!(
+        (8000.0..10000.0).contains(&distance),
+        "the camera is {distance} um away"
+    );
+    let pins = |h: &Harness<'static, StudioApp>| -> Vec<Vec<f64>> {
+        serde_json::from_value(
+            h.state().report()["pins"]
+                .as_array()
+                .map(|pins| pins.iter().map(|p| p["at"].clone()).collect())
+                .unwrap_or_default(),
+        )
+        .unwrap()
+    };
+    // eight clicks along the walls
+    for (i, dx) in [-42.0, -30.0, -18.0, -6.0, 6.0, 18.0, 30.0, 42.0]
+        .into_iter()
+        .enumerate()
+    {
+        click_at(&mut h, centre + egui::vec2(dx, 0.0));
+        until(&mut h, "the click pins a point", |h| {
+            pins(h).len() == i + 1 || !not_pinned(h).is_empty()
+        });
+        assert_eq!(not_pinned(&h), Vec::<String>::new(), "click {i}");
+    }
+    let clicked = pins(&h);
+    // their link, opened in a window of its own
+    let mut doc = h.state().document().clone();
+    doc.shared.pins = clicked.clone();
+    let (back, notes) = voxstrata_doc::Document::from_query(&doc.to_query());
+    assert!(notes.is_empty(), "{notes:?}");
+    drop(h);
+    let mut h = window(path, "tracer", [1280.0, 800.0]);
+    settle(&mut h);
+    h.state_mut().pin_points(&back.shared.pins);
+    until(&mut h, "the link's points are located", |h| {
+        pins(h).len() == clicked.len() || !not_pinned(h).is_empty()
+    });
+    h.run_steps(2);
+    assert_eq!(
+        not_pinned(&h),
+        Vec::<String>::new(),
+        "points clicked with the camera {distance:.0} um away"
+    );
+    assert_eq!(pins(&h).len(), clicked.len());
+    // each where it was clicked, to the link's rounding
+    for (linked, clicked) in pins(&h).iter().zip(&clicked) {
+        let off = (0..3)
+            .map(|a| (linked[a] - clicked[a]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(off <= voxstrata_doc::LINK_POINT_REACH, "{off} um off");
+    }
+    // and each reads its course
+    until(&mut h, "the points' courses", |h| {
+        h.state().report()["courses"][0]["lines"]
+            .as_array()
+            .is_some_and(|lines| {
+                lines.len() == clicked.len()
+                    && lines.iter().all(|l| {
+                        l["values"].as_array().is_some_and(|v| {
+                            !v.is_empty() && v.iter().all(serde_json::Value::is_number)
+                        })
+                    })
+            })
+    });
+}

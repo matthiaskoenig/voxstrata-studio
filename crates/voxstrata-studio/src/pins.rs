@@ -46,7 +46,8 @@ pub struct Pin {
     /// Where it is, um.
     pub at: [f64; 3],
     /// How far off the surface it was picked on it may lie, um: the pick's own error
-    /// ([`voxstrata_render::Hit::error`]); 0 for a point given (a link's).
+    /// ([`voxstrata_render::Hit::error`]), or a link's rounding; 0 for a point given, and for
+    /// one clicked on a mesh (it is pinned where the mesh holds it).
     pub error: f64,
 }
 

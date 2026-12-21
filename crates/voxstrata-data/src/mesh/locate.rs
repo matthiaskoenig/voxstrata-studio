@@ -410,6 +410,22 @@ impl Locator {
         }
     }
 
+    /// The point of cell `cell` at the barycentric `weights` (a triangle's fourth is not
+    /// looked at): where [`Locator::locate`] and [`Locator::locate_near`] place a point, in or
+    /// on the mesh.
+    pub fn point(&self, cell: u32, weights: [f64; 4]) -> [f64; 3] {
+        let c = self.cells[cell as usize];
+        let corners = if self.dim == 2 { 3 } else { 4 };
+        let mut p = [0.0; 3];
+        for k in 0..corners {
+            let v = self.vertices[c[k] as usize];
+            for a in 0..3 {
+                p[a] += weights[k] * v[a];
+            }
+        }
+        p
+    }
+
     /// The barycentric weights of `p` in cell `cell`.
     fn weights(&self, cell: u32, p: [f64; 3]) -> [f64; 4] {
         let c = self.cells[cell as usize];

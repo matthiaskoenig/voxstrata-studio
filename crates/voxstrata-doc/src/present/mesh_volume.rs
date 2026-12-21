@@ -124,6 +124,11 @@ fn read_at(source: &dyn MeshSource, var: &str, time: u32) -> u32 {
 pub struct PointsRead {
     /// Per point whether it lies on the mesh (a cell holds it).
     pub on_mesh: Vec<bool>,
+    /// Per point where it was placed in or on the mesh ([`Locator::point`]): itself (to
+    /// float64's rounding) in a cell, or for a point picked beside the surface the nearest
+    /// point of the cell beside it; none off the mesh. A point pinned there is on the mesh
+    /// whatever the camera's distance it was picked from.
+    pub placed: Vec<Option<[f64; 3]>>,
     /// Per variable asked for, per point its value (float64), none off the mesh or where the
     /// store holds no value; or why the variable could not be read (each variable stands
     /// alone: one that fails leaves the others read).
@@ -193,6 +198,10 @@ pub async fn read_points(
     };
     Ok(PointsRead {
         on_mesh: located.iter().map(Option::is_some).collect(),
+        placed: located
+            .iter()
+            .map(|l| l.map(|(cell, weights)| locator.point(cell, weights)))
+            .collect(),
         values,
         velocity,
     })
