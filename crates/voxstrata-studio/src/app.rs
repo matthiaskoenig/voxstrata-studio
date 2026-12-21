@@ -232,7 +232,26 @@ struct Studio {
     back_label: Option<String>,
     /// Whether Back was clicked.
     back_asked: bool,
+    /// The geometry drawn: the store's own (a geometry store), or one added over it.
+    geometry: Option<Arc<crate::geometry::Made>>,
+    /// The rasters of the geometries shown, by their variables' names.
+    rasters: std::collections::HashMap<String, crate::geometry::RasterOpen>,
+    /// The geometries being added over the store, sent once made.
+    geometry_added: (mpsc::Sender<GeometryAdded>, mpsc::Receiver<GeometryAdded>),
+    /// How many are being added.
+    geometry_adding: usize,
+    /// The address typed to add a geometry.
+    geometry_address: String,
+    /// Whether the field to type it in is open.
+    geometry_field_open: bool,
+    /// Whether the geometry is drawn.
+    geometry_visible: bool,
+    /// The layers each panel drew last.
+    layers_drawn: Vec<Vec<voxstrata_render::Layer>>,
 }
+
+/// A geometry added over the store, made off the window's thread, or why it is not.
+type GeometryAdded = Result<crate::geometry::Made, String>;
 
 impl Drop for Studio {
     fn drop(&mut self) {
@@ -840,6 +859,41 @@ impl StudioApp {
         s.fit_views();
     }
 
+    /// Add the geometry store at `address` (a directory, or a URL) over the store shown, as
+    /// the sources' Add does: opened off the window's thread, said where it is not added.
+    pub fn add_geometry(&mut self, address: &str) {
+        self.st_mut().add_geometry(address, None);
+    }
+
+    /// The window, the geometry store at `address` (read with `token`) added over its store
+    /// ([`StudioApp::add_geometry`]; none: the window as it is).
+    pub fn with_geometry(mut self, address: Option<&str>, token: Option<String>) -> StudioApp {
+        if let (Some(address), Some(s)) = (address, self.studio.as_mut()) {
+            s.add_geometry(address, token);
+        }
+        self
+    }
+
+    /// The name of the geometry drawn (none: none).
+    pub fn geometry_name(&self) -> Option<String> {
+        self.st().geometry.as_ref().map(|g| g.shown.name.clone())
+    }
+
+    /// The layers panel `index` drew last.
+    pub fn layers_drawn(&self, index: usize) -> Vec<voxstrata_render::Layer> {
+        self.st()
+            .layers_drawn
+            .get(index)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The keys of the geometry's points the legend of panel `index` shows.
+    pub fn geometry_keys(&self, index: usize) -> Vec<voxstrata_doc::present::PointsKey> {
+        let s = self.st();
+        s.presenter.geometry_keys(&s.doc, index)
+    }
+
     /// The panels which drew vessel trees in the last frame.
     pub fn tubes_drawn(&self) -> usize {
         self.st().tubes_drawn
@@ -1167,6 +1221,7 @@ impl Studio {
             && !self.refresh.busy()
             && self.mesh_jobs.as_ref().is_none_or(|j| !j.busy())
             && self.presenter.mesh_settled()
+            && self.geometry_adding == 0
     }
 
     /// The store `dataset` on the window's device, in `theme_kind`; `back_label`: the server it
@@ -1260,6 +1315,14 @@ impl Studio {
             refresh: Default::default(),
             back_label,
             back_asked: false,
+            geometry: None,
+            rasters: std::collections::HashMap::new(),
+            geometry_added: mpsc::channel(),
+            geometry_adding: 0,
+            geometry_address: String::new(),
+            geometry_field_open: false,
+            geometry_visible: true,
+            layers_drawn: Vec::new(),
         };
         s.show_source();
         // a store still being written opens at its last time written: the run as it goes
@@ -1313,6 +1376,7 @@ fn layer_clip(kind: &LayerKind) -> Option<voxstrata_render::Clip> {
         LayerKind::Cutaway(l) => l.clip,
         LayerKind::Mesh(l) => l.clip,
         LayerKind::Tubes(l) => l.clip,
+        LayerKind::Points(l) => l.clip,
         LayerKind::Fem(l) => l.clip,
         _ => None,
     }
@@ -1572,6 +1636,16 @@ impl Studio {
                 settings: PanelSettings::default(),
             });
         }
+        // a 3D geometry of no raster shows its trees and points in 3D, whole: no data is cut
+        if let Some(g) = &self.dataset.geometry
+            && g.shown.three_d
+            && g.rasters.is_empty()
+        {
+            for panel in &mut self.doc.panels {
+                panel.settings.view = PanelView::ThreeD;
+            }
+            self.doc.shared.clip = false;
+        }
         // a panel of no variable yet shows the dataset's field
         for panel in &mut self.doc.panels {
             if panel.variable.is_empty() {
@@ -1602,6 +1676,9 @@ impl Studio {
         for (_, mesh) in self.iso_meshes.drain(..) {
             self.stage.remove_mesh(mesh);
         }
+        if let Some(made) = self.dataset.geometry.clone() {
+            self.show_geometry(made);
+        }
         if let Some(source) = source {
             let spec = self.dataset.spec.clone();
             self.add_var(&field, source, spec);
@@ -1627,6 +1704,66 @@ impl Studio {
         );
         self.views.clear();
         self.fit_views();
+    }
+
+    /// Draw the geometry `made`, in place of the one drawn: its pieces on the stage, its rasters
+    /// among the variables.
+    fn show_geometry(&mut self, made: Arc<crate::geometry::Made>) {
+        if let Some(old) = self.geometry.take() {
+            old.forget(&mut self.stage, &mut self.presenter);
+        }
+        made.apply(&mut self.stage, &mut self.presenter);
+        for r in &made.rasters {
+            if let Some(open) = made.raster(&r.name) {
+                self.rasters.insert(r.name.clone(), open);
+            }
+            if !self.dataset.fields.iter().any(|f| f.name == r.name) {
+                self.dataset.fields.push(r.info.clone());
+            }
+            // a raster that could not be drawn is said again where a panel shows it
+            self.unopened.retain(|n| *n != r.name);
+        }
+        self.geometry = Some(made);
+    }
+
+    /// Add the geometry store at `address` (a directory, or a URL) over the store shown: opened
+    /// and made off the window's thread; refused where it is in another slide's frame.
+    fn add_geometry(&mut self, address: &str, token: Option<String>) {
+        let address = address.trim().to_owned();
+        if address.is_empty() {
+            return;
+        }
+        let taken: Vec<String> = self
+            .dataset
+            .fields
+            .iter()
+            .map(|f| f.name.clone())
+            .filter(|n| !self.rasters.contains_key(n))
+            .collect();
+        let slide = self.dataset.slide();
+        let token = token.or_else(|| self.store_token());
+        let sender = self.geometry_added.0.clone();
+        let wake = self.ctx.clone();
+        self.geometry_adding += 1;
+        let work = async move {
+            let _ = sender.send(open_geometry(address, token, taken, slide).await);
+            wake.request_repaint();
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || pollster::block_on(work));
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(work);
+    }
+
+    /// The bearer token the store shown is read with (none: none, or on this machine's disk).
+    fn store_token(&self) -> Option<String> {
+        match &self.dataset.spec {
+            Some(crate::bridge::SourceSpec::Store { token, .. }) => token.clone(),
+            _ => self
+                .geometry
+                .as_ref()
+                .and_then(|g| g.at().and_then(|(_, t)| t.clone())),
+        }
     }
 
     /// Show `source` as variable `name`: a volume of the renderer, read by the loader.
@@ -1751,6 +1888,18 @@ impl Studio {
             {
                 continue;
             }
+            // a geometry's raster: its bricks are in memory
+            if let Some((bricks, spec)) = self.rasters.get(&name).cloned() {
+                match bricks {
+                    Ok(bricks) => self.add_var(&name, bricks, spec),
+                    Err(why) => {
+                        let ctx = self.ctx.clone();
+                        self.toasts.add(&ctx, ToastKind::Error, why, 8.0);
+                        self.unopened.push(name);
+                    }
+                }
+                continue;
+            }
             if let Some(opener) = &self.dataset.opener {
                 self.opening.push(name.clone());
                 opener(name, self.opened.0.clone());
@@ -1798,6 +1947,14 @@ impl Studio {
     /// What panel `index` draws of the store's data: its volume (of voxels, or a mesh's in the
     /// volume mode), or its mesh.
     fn drawn_noun(&self, index: usize) -> &'static str {
+        if let Some(p) = self.doc.panels.get(index) {
+            if p.variable.is_empty() && self.geometry.is_some() {
+                return "geometry";
+            }
+            if self.rasters.contains_key(&p.variable) {
+                return "raster";
+            }
+        }
         let volume_of_mesh = self.doc.panels.get(index).is_some_and(|p| {
             p.settings.view == voxstrata_doc::ViewKind::ThreeD
                 && p.settings.mode == voxstrata_doc::Mode3d::Volume
@@ -2046,7 +2203,8 @@ impl Studio {
             .find(|f| f.name == panel.variable)
             .map(|f| f.units.clone())
             .unwrap_or_default();
-        if units.is_empty() {
+        // ("1": a ratio, of no units)
+        if units.is_empty() || units == "1" {
             panel.variable.clone()
         } else {
             format!("{} [{units}]", panel.variable)
@@ -2088,6 +2246,13 @@ impl Studio {
                     self.unopened.append(&mut self.opening);
                     self.toasts.add(ctx, ToastKind::Error, e, 6.0);
                 }
+            }
+        }
+        while let Ok(added) = self.geometry_added.1.try_recv() {
+            self.geometry_adding = self.geometry_adding.saturating_sub(1);
+            match added {
+                Ok(made) => self.show_geometry(Arc::new(made)),
+                Err(why) => self.toasts.add(ctx, ToastKind::Error, why, 8.0),
             }
         }
         if !self.opening.is_empty() {
@@ -2597,14 +2762,19 @@ impl Studio {
                 return;
             }
             let g = &self.grid;
-            let what = match self.presenter.mesh_source() {
-                Some(mesh) => crate::mesh::describe(&mesh.summary()),
-                None => format!(
-                    "{} \u{00d7} {} \u{00d7} {} \u{00b7} {} levels \u{00b7} {} \u{00b5}m",
+            let what = match (self.presenter.mesh_source(), &self.dataset.geometry) {
+                (Some(mesh), _) => crate::mesh::describe(&mesh.summary()),
+                (None, Some(geometry)) => geometry.describe(),
+                (None, None) => format!(
+                    "{} \u{00d7} {} \u{00d7} {} \u{00b7} {} \u{00b7} {} \u{00b5}m",
                     g.dims[0],
                     g.dims[1],
                     g.dims[2],
-                    g.levels,
+                    if g.levels == 1 {
+                        "1 level".to_owned()
+                    } else {
+                        format!("{} levels", g.levels)
+                    },
                     format_value(g.voxel_size)
                 ),
             };
@@ -2647,6 +2817,10 @@ impl Studio {
                 self.set_mode(mode);
             }
             ui.add_space(6.0);
+        }
+        if self.times.is_empty() {
+            // (no times: the slice alone)
+            return;
         }
         let (resident, coarse) = self.loaded_times();
         let (resident, coarse) = (ranges(resident), ranges(coarse));
@@ -2704,25 +2878,33 @@ impl Studio {
                         self.about_open = true;
                     }
                 }
-                let mid = color(self.colormap(self.selected).sample(0.6));
-                let fields = self.dataset.fields.clone();
-                for f in &fields {
-                    let shown = self.doc.panels.iter().any(|p| p.variable == f.name);
-                    let mut row = ListRow::new(&f.name)
-                        .indent(1)
-                        .tag(&f.units)
-                        .state(if shown {
-                            RowState::Selected
-                        } else {
-                            RowState::Normal
-                        });
-                    row = row.dot(if shown { mid } else { p.muted });
-                    if row.show(ui).clicked() {
-                        self.switch_field(&f.name);
-                    }
+                // the rasters of a geometry added over the store are listed under it
+                let added = self
+                    .geometry
+                    .clone()
+                    .filter(|_| self.dataset.geometry.is_none());
+                let (own, of_added): (Vec<_>, Vec<_>) =
+                    self.dataset.fields.clone().into_iter().partition(|f| {
+                        added
+                            .as_ref()
+                            .is_none_or(|g| !g.rasters.iter().any(|r| r.name == f.name))
+                    });
+                self.field_rows(ui, &own);
+                if let Some(g) = &added {
+                    ListRow::new(&g.shown.name)
+                        .icon(icons::POLYGON)
+                        .mono_tag(contracts::GEOMETRY_VERSION)
+                        .show(ui);
+                    self.field_rows(ui, &of_added);
                 }
+                self.add_geometry_ui(ui);
                 ui.add_space(8.0);
                 section(ui, "Layers");
+                let has_values = self
+                    .doc
+                    .panels
+                    .get(self.selected)
+                    .is_some_and(|p| !p.variable.is_empty());
                 let volume_label = format!(
                     "{} \u{00b7} {}",
                     self.doc
@@ -2731,21 +2913,23 @@ impl Studio {
                         .map_or("", |p| p.variable.as_str()),
                     self.drawn_noun(self.selected)
                 );
-                let row = ListRow::new(&volume_label)
-                    .icon(if self.volume_visible {
-                        icons::EYE
-                    } else {
-                        icons::EYE_SLASH
-                    })
-                    .state(if self.volume_visible {
-                        RowState::Active
-                    } else {
-                        RowState::Off
-                    })
-                    .show(ui)
-                    .on_hover_text("Click to show or hide");
-                if row.clicked() {
-                    self.volume_visible = !self.volume_visible;
+                if has_values {
+                    let row = ListRow::new(&volume_label)
+                        .icon(if self.volume_visible {
+                            icons::EYE
+                        } else {
+                            icons::EYE_SLASH
+                        })
+                        .state(if self.volume_visible {
+                            RowState::Active
+                        } else {
+                            RowState::Off
+                        })
+                        .show(ui)
+                        .on_hover_text("Click to show or hide");
+                    if row.clicked() {
+                        self.volume_visible = !self.volume_visible;
+                    }
                 }
                 let row = ListRow::new("bounds \u{00b7} box")
                     .icon(if self.bounds_visible {
@@ -2762,6 +2946,25 @@ impl Studio {
                     .on_hover_text("Click to show or hide");
                 if row.clicked() {
                     self.bounds_visible = !self.bounds_visible;
+                }
+                if let Some(g) = &self.geometry {
+                    let label = format!("{} \u{00b7} geometry", g.shown.name);
+                    let row = ListRow::new(&label)
+                        .icon(if self.geometry_visible {
+                            icons::EYE
+                        } else {
+                            icons::EYE_SLASH
+                        })
+                        .state(if self.geometry_visible {
+                            RowState::Normal
+                        } else {
+                            RowState::Off
+                        })
+                        .show(ui)
+                        .on_hover_text("Click to show or hide");
+                    if row.clicked() {
+                        self.geometry_visible = !self.geometry_visible;
+                    }
                 }
                 ui.add_space(8.0);
                 section(ui, "Remote");
@@ -2786,6 +2989,81 @@ impl Studio {
         }
     }
 
+    /// The rows of the variables `fields` in the sources: a click shows one in the selected
+    /// panel.
+    fn field_rows(&mut self, ui: &mut Ui, fields: &[voxstrata_data::ImageInfo]) {
+        let p = theme_in(ui).palette;
+        let mid = color(self.colormap(self.selected).sample(0.6));
+        for f in fields {
+            let shown = self.doc.panels.iter().any(|p| p.variable == f.name);
+            let units = if f.units == "1" { "" } else { f.units.as_str() };
+            let mut row = ListRow::new(&f.name).indent(1).tag(units).state(if shown {
+                RowState::Selected
+            } else {
+                RowState::Normal
+            });
+            row = row.dot(if shown { mid } else { p.muted });
+            if row.show(ui).clicked() {
+                self.switch_field(&f.name);
+            }
+        }
+    }
+
+    /// The sources' Add: a geometry store over the store shown, by its directory or URL (a row
+    /// which opens the field to type it in).
+    fn add_geometry_ui(&mut self, ui: &mut Ui) {
+        let t = theme_in(ui);
+        if !self.geometry_field_open {
+            let row = ListRow::new("Add a geometry")
+                .icon(icons::PLUS)
+                .state(RowState::Off)
+                .show(ui)
+                .on_hover_text(
+                    "Draw a geometry store (geometry/1, as voxstrata import writes it) over this \
+                     store, in its um frame",
+                );
+            if row.clicked() {
+                self.geometry_field_open = true;
+            }
+            return;
+        }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let button_width = 48.0;
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.geometry_address)
+                    .hint_text(if cfg!(target_arch = "wasm32") {
+                        "http://…/geometry.zarr"
+                    } else {
+                        "geometry.zarr or http://…"
+                    })
+                    .font(egui::TextStyle::Small)
+                    .desired_width(
+                        ui.available_width() - button_width - ui.spacing().item_spacing.x,
+                    ),
+            );
+            edit.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Add a geometry store")
+            });
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let escape = edit.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            let add = ui.add_enabled(
+                self.geometry_adding == 0,
+                egui::Button::new(RichText::new("Add").size(t.text.small))
+                    .min_size(vec2(button_width, 0.0)),
+            );
+            if (add.clicked() || enter) && !self.geometry_address.trim().is_empty() {
+                let address = std::mem::take(&mut self.geometry_address);
+                self.add_geometry(&address, None);
+                self.geometry_field_open = false;
+            } else if escape {
+                self.geometry_address.clear();
+                self.geometry_field_open = false;
+            }
+        });
+        ui.add_space(2.0);
+    }
+
     fn inspector(&mut self, ui: &mut Ui) {
         let t = theme_in(ui);
         let p = t.palette;
@@ -2795,8 +3073,16 @@ impl Studio {
             .panels
             .get(i)
             .map_or_else(String::new, |p| p.variable.clone());
+        // a panel of a geometry alone is named by it
+        let title = match &self.geometry {
+            Some(g) if variable.is_empty() => g.shown.name.clone(),
+            _ => variable.clone(),
+        };
         ui.horizontal(|ui| {
-            ui.label(text(variable.as_str(), weight::SEMIBOLD).size(t.text.title));
+            ui.add(
+                egui::Label::new(text(title.as_str(), weight::SEMIBOLD).size(t.text.title))
+                    .truncate(),
+            );
             let what = if self.doc.panels.len() > 1 {
                 format!("panel {}", i + 1)
             } else {
@@ -2836,84 +3122,90 @@ impl Studio {
             }
             ui.add_space(8.0);
         }
-        section(ui, "Colour");
-        let mut colormap = self.colormap(i);
-        field(ui, "Map", |ui| {
-            egui::ComboBox::from_id_salt("colormap")
-                .selected_text(colormap.label())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for map in Colormap::ALL {
-                        ui.selectable_value(&mut colormap, map, map.label());
-                    }
-                })
-                .response
-                .widget_info(|| {
-                    let mut info =
-                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Colour map");
-                    info.current_text_value = Some(colormap.label().to_owned());
-                    info
-                });
-        });
-        if let Some(panel) = self.doc.panels.get_mut(i) {
-            panel.settings.colormap = colormap.into();
-        }
-        let sample = self.sample(i);
-        field(ui, "", |ui| {
-            voxstrata_ui::widgets::colormap_bar(ui, 10.0, &sample)
-        });
-        let (units, full) = self
-            .presenter
-            .values_of(&self.doc, i)
-            .unwrap_or_else(|| (String::new(), [0.0, 1.0]));
-        let span = ((full[1] - full[0]).abs() as f32).max(1e-6);
-        field(ui, "Range", |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let w = ((ui.available_width() - 40.0) / 2.0).max(40.0);
-            let old = self.scale(i).ends();
-            let mut ends = old;
-            for (k, end) in ends.iter_mut().enumerate() {
-                ui.add_sized(
-                    [w, t.sizes.control],
-                    egui::DragValue::new(end)
-                        .speed(span / 400.0)
-                        .custom_formatter(|v, _| format_value(v as f32)),
-                )
-                .widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::SpinButton,
-                        true,
-                        if k == 0 { "Range from" } else { "Range to" },
-                    )
-                });
-            }
-            if ends != old
-                && let Some(panel) = self.doc.panels.get_mut(i)
-            {
-                // a value entered fixes the range
-                panel.settings.range = voxstrata_doc::RangeMode::Fixed {
-                    lo: f64::from(ends[0]),
-                    hi: f64::from(ends[1]),
-                };
-            }
-            if icon_button(
-                ui,
-                icons::ARROW_COUNTER_CLOCKWISE,
-                "Full range of the data",
-                None,
-            )
-            .clicked()
-                && let Some(panel) = self.doc.panels.get_mut(i)
-            {
-                panel.settings.range = voxstrata_doc::RangeMode::AllTimes;
-            }
-        });
-        if !units.is_empty() {
-            field(ui, "", |ui| {
-                ui.label(RichText::new(&units).color(p.muted).size(t.text.small))
+        // the colours of the values shown (none for a geometry alone)
+        if !variable.is_empty() {
+            section(ui, "Colour");
+            let mut colormap = self.colormap(i);
+            field(ui, "Map", |ui| {
+                egui::ComboBox::from_id_salt("colormap")
+                    .selected_text(colormap.label())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for map in Colormap::ALL {
+                            ui.selectable_value(&mut colormap, map, map.label());
+                        }
+                    })
+                    .response
+                    .widget_info(|| {
+                        let mut info =
+                            egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Colour map");
+                        info.current_text_value = Some(colormap.label().to_owned());
+                        info
+                    });
             });
+            if let Some(panel) = self.doc.panels.get_mut(i) {
+                panel.settings.colormap = colormap.into();
+            }
+            let sample = self.sample(i);
+            field(ui, "", |ui| {
+                voxstrata_ui::widgets::colormap_bar(ui, 10.0, &sample)
+            });
+            let (mut units, full) = self
+                .presenter
+                .values_of(&self.doc, i)
+                .unwrap_or_else(|| (String::new(), [0.0, 1.0]));
+            if units == "1" {
+                units.clear();
+            }
+            let span = ((full[1] - full[0]).abs() as f32).max(1e-6);
+            field(ui, "Range", |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let w = ((ui.available_width() - 40.0) / 2.0).max(40.0);
+                let old = self.scale(i).ends();
+                let mut ends = old;
+                for (k, end) in ends.iter_mut().enumerate() {
+                    ui.add_sized(
+                        [w, t.sizes.control],
+                        egui::DragValue::new(end)
+                            .speed(span / 400.0)
+                            .custom_formatter(|v, _| format_value(v as f32)),
+                    )
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::SpinButton,
+                            true,
+                            if k == 0 { "Range from" } else { "Range to" },
+                        )
+                    });
+                }
+                if ends != old
+                    && let Some(panel) = self.doc.panels.get_mut(i)
+                {
+                    // a value entered fixes the range
+                    panel.settings.range = voxstrata_doc::RangeMode::Fixed {
+                        lo: f64::from(ends[0]),
+                        hi: f64::from(ends[1]),
+                    };
+                }
+                if icon_button(
+                    ui,
+                    icons::ARROW_COUNTER_CLOCKWISE,
+                    "Full range of the data",
+                    None,
+                )
+                .clicked()
+                    && let Some(panel) = self.doc.panels.get_mut(i)
+                {
+                    panel.settings.range = voxstrata_doc::RangeMode::AllTimes;
+                }
+            });
+            if !units.is_empty() {
+                field(ui, "", |ui| {
+                    ui.label(RichText::new(&units).color(p.muted).size(t.text.small))
+                });
+            }
+            ui.add_space(8.0);
         }
-        ui.add_space(8.0);
         if volume_mode {
             section(ui, "Opacity");
             field(ui, "From", |ui| {
@@ -3013,10 +3305,19 @@ impl Studio {
         });
         let (label, hint) = if self.dataset.mesh().is_some() {
             ("Mesh", "Show mesh")
+        } else if self.rasters.contains_key(&variable) {
+            ("Raster", "Show raster")
         } else {
             ("Volume", "Show volume")
         };
-        field(ui, label, |ui| switch(ui, &mut self.volume_visible, hint));
+        if !variable.is_empty() {
+            field(ui, label, |ui| switch(ui, &mut self.volume_visible, hint));
+        }
+        if self.geometry.is_some() {
+            field(ui, "Geometry", |ui| {
+                switch(ui, &mut self.geometry_visible, "Show geometry")
+            });
+        }
     }
 
     // --- views ------------------------------------------------------------------------------
@@ -3302,7 +3603,12 @@ impl Studio {
         {
             self.tubes_drawn += 1;
         }
-        for layer in &scene.layers {
+        // (the geometry's chains are no flow)
+        let flow_layers = scene
+            .layers
+            .iter()
+            .filter(|l| !voxstrata_doc::present::is_geometry_layer(l.id));
+        for layer in flow_layers {
             match &layer.kind {
                 LayerKind::Lines(l) => {
                     self.flow_drawn[0] += l.segments.len();
@@ -3355,6 +3661,15 @@ impl Studio {
             self.dataset.mesh().is_some(),
             self.volume_visible,
         );
+        for layer in &mut scene.layers {
+            if voxstrata_doc::present::is_geometry_layer(layer.id) {
+                layer.visible = self.geometry_visible;
+            }
+        }
+        if self.layers_drawn.len() <= index {
+            self.layers_drawn.resize(index + 1, Vec::new());
+        }
+        self.layers_drawn[index] = scene.layers.clone();
         self.wanted
             .extend(requests.into_iter().map(|r| (r.source, r.key)));
         self.notes.retain(|n| n.panel != index);
@@ -3474,8 +3789,22 @@ impl Studio {
         // a narrow panel leaves 2D and 3D to the settings and the buttons over the panels, and
         // the plane to the slice bar
         let roomy = rect.width() >= 300.0;
+        // a panel of the geometry alone (of no raster) is named by it
+        let alone = self.geometry.as_ref().filter(|_| variable.is_empty());
+        let (title, what) = match alone {
+            Some(g) => (
+                g.shown.name.clone(),
+                if three_d {
+                    "geometry \u{00b7} 3D"
+                } else {
+                    "geometry \u{00b7} 2D"
+                }
+                .to_owned(),
+            ),
+            None => (variable.clone(), what),
+        };
         overlay(ui, rect, Corner::TopLeft, oid.with("tl"), |ui| {
-            ui.label(text(variable.as_str(), weight::SEMIBOLD));
+            ui.label(text(title.as_str(), weight::SEMIBOLD));
             if roomy {
                 ui.label(RichText::new(what).weak());
             }
@@ -3554,12 +3883,20 @@ impl Studio {
             let iso_mode = three_d && panel_mode == Mode3d::Iso;
             let flow = self.presenter.flow_legend(index);
             let mesh_legend = self.presenter.mesh_legend(index).map(str::to_owned);
+            let keys = self.presenter.geometry_keys(&self.doc, index);
+            let values = !variable.is_empty();
             overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
                 if iso_mode {
                     self.iso_fields(ui, index, oid.with("iso"));
                 }
                 if let Some(legend) = &mesh_legend {
                     ui.label(RichText::new(legend).weak().size(t.text.small));
+                }
+                for key in &keys {
+                    crate::geometry::key_ui(ui, key);
+                }
+                if !values {
+                    return;
                 }
                 // the flow's legend above the field's colour bar, the bars as wide as the wider
                 ui.vertical(|ui| {
@@ -3947,13 +4284,16 @@ impl StudioApp {
             .show(ui, |ui| {
                 s.status_bar(ui, frame.info().cpu_usage.map(|c| c * 1000.0))
             });
-        Panel::bottom("timeline")
-            .frame(
-                Frame::new()
-                    .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
-            )
-            .show(ui, |ui| s.timeline(ui));
+        // a store of no times and no slice to move (a slide's geometry) has no timeline
+        if !s.times.is_empty() || s.presenter.slice_bar(&s.doc).is_some() {
+            Panel::bottom("timeline")
+                .frame(
+                    Frame::new()
+                        .fill(p.panel)
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                )
+                .show(ui, |ui| s.timeline(ui));
+        }
         s.narrow = ui.ctx().content_rect().width() < NARROW;
         let (left, right) = if s.narrow {
             (s.narrow_left, s.narrow_right)
@@ -4257,6 +4597,63 @@ impl StudioApp {
         self.open_path = path;
         self.showing_server = false;
     }
+}
+
+/// The geometry store at `address` (a directory, or a URL read with `token`), made to lie over
+/// a store of the variables `taken` in the frame of `slide`; or why it does not.
+async fn open_geometry(
+    address: String,
+    token: Option<String>,
+    taken: Vec<String>,
+    slide: Option<contracts::Slide>,
+) -> GeometryAdded {
+    let failed = |why: &str| {
+        format!(
+            "The geometry {address} could not be added: {}.",
+            why.trim_end_matches('.')
+        )
+    };
+    let http = address.starts_with("http://") || address.starts_with("https://");
+    let store: Arc<dyn voxstrata_io::zarr3::Store> = if http {
+        Arc::new(voxstrata_io::zarr3::HttpStore::new(&address, token.clone()))
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Arc::new(voxstrata_io::zarr3::FsStore::new(std::path::Path::new(
+                &address,
+            )))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err(failed(
+                "the browser reads a store over HTTP only (http://…)",
+            ));
+        }
+    };
+    let not_geometry = |what: &str| {
+        failed(&format!(
+            "it is {what}, not a geometry store. Add the geometry voxstrata import wrote \
+             (geometry/1)"
+        ))
+    };
+    let store = match voxstrata_io::open_any(store).await {
+        Ok(voxstrata_io::Opened::Geometry(store)) => store,
+        Ok(voxstrata_io::Opened::Mesh(_)) => return Err(not_geometry("a result (result/4)")),
+        Ok(voxstrata_io::Opened::Voxels(_)) => return Err(not_geometry("a result (result/5)")),
+        Err(e) => return Err(failed(&e.to_string())),
+    };
+    if let Some(why) = crate::geometry::frame_refusal(store.frame_slide(), slide.as_ref()) {
+        return Err(why);
+    }
+    let name = if http {
+        crate::dataset::store_name(&address)
+    } else {
+        std::path::Path::new(&address)
+            .file_name()
+            .map_or_else(|| address.clone(), |n| n.to_string_lossy().into_owned())
+    };
+    let at = http.then(|| (address.clone(), token));
+    Ok(crate::geometry::Made::of(&name, store, at, &taken))
 }
 
 /// What an image is, in a line: its kind, its units and, for an image the same at every time,

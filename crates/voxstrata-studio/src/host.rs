@@ -16,7 +16,7 @@ use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::BrickKey;
 use voxstrata_render::{
-    FemGeometry, FemId, Gpu, MeshId, PickFuture, Renderer, TriMesh, Tube, VolumeId,
+    FemGeometry, FemId, Gpu, MeshId, PickFuture, Point, PointsId, Renderer, TriMesh, Tube, VolumeId,
 };
 
 use crate::bridge::{
@@ -45,6 +45,8 @@ pub struct Host {
     /// on gets them again.
     meshes: HashMap<MeshId, TriMesh>,
     tubes: HashMap<VolumeId, (Vec<Tube>, Option<Vec<f32>>)>,
+    /// The point sets as the window sent them.
+    points: HashMap<PointsId, Vec<Point>>,
     /// The FEM surfaces with their last values, as the window sent them.
     fems: HashMap<FemId, (FemGeometry, Option<FemData>)>,
     /// The volumes and surfaces refused since the last frame, for the window.
@@ -77,6 +79,7 @@ impl Host {
             held_back: Vec::new(),
             meshes: HashMap::new(),
             tubes: HashMap::new(),
+            points: HashMap::new(),
             fems: HashMap::new(),
             refused: Vec::new(),
             gpu,
@@ -134,6 +137,9 @@ impl Host {
                 self.renderer.set_tube_values(&self.gpu, id, values);
             }
         }
+        for (&id, points) in &self.points {
+            self.renderer.add_points(&self.gpu, id, points);
+        }
         let fems: Vec<FemId> = self.fems.keys().copied().collect();
         for id in fems {
             self.put_fem(id);
@@ -178,6 +184,7 @@ impl Host {
             ToWorker::Reset => {
                 self.meshes.clear();
                 self.tubes.clear();
+                self.points.clear();
                 self.fems.clear();
                 self.refused.clear();
                 self.renderer = Renderer::new(&self.gpu);
@@ -244,6 +251,14 @@ impl Host {
             ToWorker::RemoveTubes { id } => {
                 self.renderer.remove_tubes(id);
                 self.tubes.remove(&id);
+            }
+            ToWorker::Points { id, points } => {
+                self.renderer.add_points(&self.gpu, id, &points);
+                self.points.insert(id, points);
+            }
+            ToWorker::RemovePoints { id } => {
+                self.renderer.remove_points(id);
+                self.points.remove(&id);
             }
             ToWorker::ForgetTime { id, time } => {
                 self.renderer.forget_time(id, time);
@@ -598,6 +613,9 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, DataError> {
                 Ok(voxstrata_io::Opened::Mesh(_)) => {
                     return Err(changed("it holds a mesh now".to_owned()));
                 }
+                Ok(voxstrata_io::Opened::Geometry(_)) => {
+                    return Err(changed("it holds a geometry now".to_owned()));
+                }
                 Err(voxstrata_io::IoError::Data(e)) => return Err(e),
                 Err(voxstrata_io::IoError::Contract(why)) => return Err(changed(why)),
             };
@@ -605,6 +623,23 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, DataError> {
                 voxstrata_io::IoError::Data(e) => e,
                 voxstrata_io::IoError::Contract(why) => changed(why),
             })
+        }
+        SourceSpec::Raster { url, token, raster } => {
+            let http = Arc::new(voxstrata_io::zarr3::HttpStore::new(url, token.clone()));
+            let changed = |why: String| DataError::Metadata(format!("{url}: {why}"));
+            let store = match voxstrata_io::open_any(http).await {
+                Ok(voxstrata_io::Opened::Geometry(store)) => store,
+                // (it held a geometry when the window opened it)
+                Ok(_) => return Err(changed("it holds no geometry now".to_owned())),
+                Err(voxstrata_io::IoError::Data(e)) => return Err(e),
+                Err(voxstrata_io::IoError::Contract(why)) => return Err(changed(why)),
+            };
+            let bricks = store
+                .raster(raster)
+                .ok_or_else(|| changed(format!("it holds no raster {raster} now")))?
+                .bricks()
+                .map_err(changed)?;
+            Ok(bricks as Opened)
         }
         // (never asked of a decode worker: the mesh worker makes it)
         SourceSpec::Mesh { var } => Err(DataError::Failed(format!(

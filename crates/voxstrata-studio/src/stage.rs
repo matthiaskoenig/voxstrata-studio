@@ -17,8 +17,8 @@ use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
 use voxstrata_render::volume::{BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
-    FemGeometry, FemId, Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, RenderScene, Renderer,
-    TriMesh, Tube, ViewId, VolumeId,
+    FemGeometry, FemId, Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, Point, PointsId,
+    RenderScene, Renderer, TriMesh, Tube, ViewId, VolumeId,
 };
 
 use crate::bridge::{
@@ -281,6 +281,25 @@ impl Stage {
         match &mut self.kind {
             Kind::Local(l) => l.renderer.remove_tubes(id),
             Kind::Remote(r) => r.link.send(&ToWorker::RemoveTubes { id }),
+        }
+    }
+
+    /// Point set `id`, replacing the one of that id.
+    pub fn add_points(&mut self, id: PointsId, points: &[Point]) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.add_points(&self.gpu, id, points),
+            Kind::Remote(r) => r.link.send(&ToWorker::Points {
+                id,
+                points: points.to_vec(),
+            }),
+        }
+    }
+
+    /// Forget point set `id`.
+    pub fn remove_points(&mut self, id: PointsId) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.remove_points(id),
+            Kind::Remote(r) => r.link.send(&ToWorker::RemovePoints { id }),
         }
     }
 

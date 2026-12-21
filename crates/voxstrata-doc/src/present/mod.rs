@@ -19,10 +19,16 @@ use crate::format::{distinct_digits, format_count, format_quantity, format_time,
 use crate::{Axis, Document, Iso, Mode3d, RangeMode, View2d, ViewKind};
 use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 
+mod geometry;
 mod mesh;
 mod mesh_volume;
 mod voxels;
 
+pub use geometry::{
+    AREA_OPACITY, AreasShown, ChainsShown, FIRST_GEOMETRY_FEM, FIRST_GEOMETRY_POINTS,
+    GEOMETRY_TUBES, GeometryShown, KeyEntry, POINT_RADIUS_PX, PointsKey, PointsShown,
+    PolygonsShown, is_geometry_layer,
+};
 pub use mesh::{
     FIRST_MESH_ISO, GeometryKey, MESH_TUBES, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant,
     fem_refusal, make, mesh_images,
@@ -473,6 +479,8 @@ pub struct Presenter {
     flow: Flow,
     /// The mesh store shown and what is made of it.
     mesh: Option<mesh::MeshShown>,
+    /// The geometry store shown, on its own or over the data.
+    geometry: Option<GeometryShown>,
     /// What the host is to forget of a mesh no longer shown.
     forgotten: Vec<MeshUpdate>,
     /// What the views draw besides the data.
@@ -480,7 +488,7 @@ pub struct Presenter {
 }
 
 /// The layer ids of a panel: its first is `panel * LAYERS + 1`.
-const LAYERS: LayerId = 64;
+const LAYERS: LayerId = 128;
 
 /// Whether layer `id` is one of a panel's perfusion: its pressure lines, its flow lines or its
 /// arrows (drawn over the data, shown with it hidden).
@@ -509,6 +517,7 @@ impl Presenter {
             vessels: None,
             flow: Flow::default(),
             mesh: None,
+            geometry: None,
             forgotten: Vec::new(),
             look: Look::default(),
         }
@@ -529,7 +538,9 @@ impl Presenter {
 
     /// The store's vessel trees.
     pub fn vessels(&self) -> Option<&VesselTrees> {
-        self.vessels.as_ref()
+        self.vessels
+            .as_ref()
+            .or_else(|| self.geometry.as_ref().and_then(|g| g.trees.as_ref()))
     }
 
     /// The store's flow images (forgetting what was made of the last).
@@ -844,13 +855,16 @@ impl Presenter {
     }
 
     /// The box of the document's store, um, and whether it is 3D: a mesh of tetrahedra, or a
-    /// grid more than a voxel thick along z.
+    /// grid more than a voxel thick along z; without either, the geometry's box and whether it
+    /// is of a 3D model.
     pub fn store_box(&self, doc: &Document) -> Option<((Vec3, Vec3), bool)> {
         if let Some(b) = self.mesh_box() {
             return Some(b);
         }
-        let grid = self.grid(doc)?;
-        Some((grid.bounds(), grid.dims[2] > 1))
+        match self.grid(doc) {
+            Some(grid) => Some((grid.bounds(), grid.dims[2] > 1)),
+            None => self.geometry.as_ref().map(|g| (g.bounds, g.three_d)),
+        }
     }
 
     /// The slice's axis in the document's store: z for a 2D result, else the document's.
@@ -984,6 +998,7 @@ impl Presenter {
             };
             let first_layer = view.panel as LayerId * LAYERS + 1;
             let mut layers = Vec::new();
+            let mut alone = false;
             let camera = if self.mesh_var(&panel.variable).is_some() {
                 self.mesh_panel(doc, view, first_layer, &mut layers, &mut notes)
             } else {
@@ -997,9 +1012,20 @@ impl Presenter {
                     &mut notes,
                 ) {
                     Some(camera) => camera,
+                    // a geometry's panel of no variable of its own
+                    None if !self.ids.contains_key(&panel.variable) => {
+                        match self.geometry_panel(doc, view) {
+                            Some(camera) => {
+                                alone = true;
+                                camera
+                            }
+                            None => continue,
+                        }
+                    }
                     None => continue,
                 }
             };
+            self.geometry_layers(doc, view, first_layer, alone, &mut layers, &mut notes);
             scene.views.push(View {
                 id: Presenter::view_id(view.panel),
                 camera,

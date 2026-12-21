@@ -18,6 +18,15 @@ pub use result4::Result4Builder;
 /// The locks this process holds on its kept directories ([`kept_dir`]), until it ends.
 static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
 
+/// The geometry/1 store `name` (`geometry-cube-quad.zarr`, `geometry-slide-field.zarr`) which
+/// `scripts/make-geometry-fixtures.sh` made of voxstrata's golden cases: read it, never change
+/// it (copy it first).
+pub fn geometry_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name)
+}
+
 /// A directory for the files a test holds until its process ends (a store which a worker's
 /// thread of the tests reads: no test can remove it when it is done): `name` with the
 /// process's id, in `voxstrata-tests` under the system's temporary directory, made empty. The

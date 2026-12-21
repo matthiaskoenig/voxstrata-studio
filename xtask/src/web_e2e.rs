@@ -233,6 +233,10 @@ struct Measured {
     perfusion_ms: [f64; 2],
     /// The canvas the perfusion orbit drew, px.
     perfusion_px: [f64; 2],
+    /// The cube's geometry (its trees as tubes, its terminals as points) orbited at 1440p: the
+    /// canvas (px), and its frames' median and 95th percentile, ms.
+    geometry_px: [f64; 2],
+    geometry_ms: [f64; 2],
 }
 
 fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
@@ -322,6 +326,16 @@ pub fn web_e2e() -> ExitCode {
             m.perfusion_ms[0],
             1000.0 / m.perfusion_ms[0],
             m.perfusion_ms[1]
+        );
+    }
+    if m.geometry_ms[0] > 0.0 {
+        println!(
+            "a cube's geometry, its trees and terminal points, orbited (worker, {:.0} x {:.0} px): frames {:.1} ms median ({:.0} fps), {:.1} ms p95",
+            m.geometry_px[0],
+            m.geometry_px[1],
+            m.geometry_ms[0],
+            1000.0 / m.geometry_ms[0],
+            m.geometry_ms[1]
         );
     }
     if failed.is_empty() {
@@ -449,6 +463,11 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
         } else {
             Err(errors.join("; "))
         },
+        failed,
+    );
+    check(
+        "a_geometry_store_opens_and_draws",
+        geometry(base, out, m),
         failed,
     );
     check("a_mesh_is_made_in_its_worker", mesh(base, out), failed);
@@ -600,6 +619,70 @@ fn mesh_volume(base: &str, out: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{refused:?} {s}"))
+    }
+}
+
+/// The geometry stores of voxstrata-io's tests (`voxstrata import`'s, of geometry/1).
+const GEOMETRY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../crates/voxstrata-io/tests/data"
+);
+
+/// a_geometry_store_opens_and_draws: the cube's geometry opened alone over HTTP
+/// (`?geometry=`), its trees drawn as tubes and its terminals as points in the render worker,
+/// orbited at 1440p (its frames measured); the slide's geometry alone, its first raster drawn
+/// as an image plane under its areas' outlines and its chains; nothing fails, the console has
+/// no error.
+fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
+    for name in ["geometry-cube-quad.zarr", "geometry-slide-field.zarr"] {
+        let link = out.join(name);
+        let _ = std::fs::remove_file(&link);
+        let at = Path::new(GEOMETRY).join(name);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&at, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+    }
+    let drawn = |s: &Value, kind: &str| s["geometry_drawn"][0][kind].as_u64().unwrap_or(0);
+    open(&format!("{base}?geometry={base}geometry-cube-quad.zarr"))?;
+    let s = wait_for(
+        "the cube's geometry is drawn",
+        Duration::from_secs(120),
+        |s| s["geometry"].is_string() && settled(s) && drawn(s, "points") > 0,
+    )?;
+    if s["worker"] != true || drawn(&s, "tubes") != 1 || drawn(&s, "points") != 1 {
+        return Err(format!(
+            "the trees and terminals should be drawn in the worker: {s}"
+        ));
+    }
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-geometry-cube.png").to_string_lossy(),
+    ]);
+    let (px, ms) = orbited_frames()?;
+    m.geometry_px = px;
+    m.geometry_ms = ms;
+    open(&format!("{base}?geometry={base}geometry-slide-field.zarr"))?;
+    let s = wait_for(
+        "the slide's geometry is drawn",
+        Duration::from_secs(120),
+        |s| s["geometry"].is_string() && settled(s) && s["uploads"].as_u64().unwrap_or(0) > 0,
+    )?;
+    // the raster's bricks read again in the worker; 2 area tags' outlines and 6 chain tags
+    if drawn(&s, "lines") != 8 || s["failed"] != 0 {
+        return Err(format!(
+            "the raster, the outlines and the chains should be drawn: {s}"
+        ));
+    }
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-geometry-slide.png").to_string_lossy(),
+    ]);
+    let mut refused = webgpu_refusals()?;
+    refused.extend(gpu_errors()?);
+    refused.extend(console_errors()?);
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{refused:?}"))
     }
 }
 

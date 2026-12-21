@@ -136,6 +136,27 @@ fn messages_round_trip() {
             values: vec![1.0, 2.0],
         },
         ToWorker::RemoveTubes { id: 1 },
+        ToWorker::Points {
+            id: 1 << 42,
+            points: vec![voxstrata_render::Point {
+                at: Vec3::new(1.0, 2.0, 3.0),
+                label: 2,
+                value: 0.25,
+            }],
+        },
+        ToWorker::RemovePoints { id: 1 << 42 },
+        ToWorker::Volume {
+            id: 3,
+            grid: grid(),
+            source: SourceDesc {
+                spec: SourceSpec::Raster {
+                    url: "http://127.0.0.1:8787/geometry.zarr".into(),
+                    token: None,
+                    raster: "cyp2e1".into(),
+                },
+                ..source.clone()
+            },
+        },
         ToWorker::ForgetTime { id: 1, time: 4 },
         ToWorker::RetryFailed,
         ToWorker::Frame(WorkerFrame {

@@ -1,0 +1,1231 @@
+{
+  "zarr_format": 3,
+  "node_type": "group",
+  "attributes": {
+    "source": "field",
+    "meta": {
+      "slide": "mouse_apap_281mg_m1_he",
+      "animal": "281mg_m1",
+      "inputs": {
+        "file": "$OUT/fields/281mg_m1/inputs/281mg_m1_mesh_inputs.npz",
+        "sha256": "30e7ada83be1f3c42d7b02f45c2658663302bbbafddb583aa5c907e53d709e79",
+        "code": "98b30a7"
+      },
+      "coordinates": "x along the columns, y along the rows, um on the H&E level-0 frame",
+      "um_per_px": 1.76854205814082,
+      "origin_um": [
+        2327.401348513319,
+        6140.378025864927
+      ],
+      "tolerance_um": 2.0,
+      "variant": "follow",
+      "min_piece_um2": 100.0,
+      "changed_pieces": [
+        {
+          "from": {
+            "necrotic": 1
+          },
+          "to": "surviving",
+          "area_um2": 3.1,
+          "centre_um": [
+            6260.639,
+            2327.401
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6327.843,
+            2375.152
+          ]
+        },
+        {
+          "from": {
+            "surviving": 4
+          },
+          "to": "necrotic",
+          "area_um2": 12.5,
+          "centre_um": [
+            6348.624,
+            2401.68
+          ]
+        },
+        {
+          "from": {
+            "necrotic": 1
+          },
+          "to": "surviving",
+          "area_um2": 3.1,
+          "centre_um": [
+            6349.066,
+            2419.366
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6462.842,
+            2451.789
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6465.79,
+            2452.968
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6467.558,
+            2454.736
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6456.947,
+            2460.042
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "none",
+          "area_um2": 3.1,
+          "centre_um": [
+            6476.401,
+            2470.653
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6448.104,
+            2475.959
+          ]
+        },
+        {
+          "from": {
+            "necrotic": 1
+          },
+          "to": "surviving",
+          "area_um2": 3.1,
+          "centre_um": [
+            6502.929,
+            2484.802
+          ]
+        },
+        {
+          "from": {
+            "surviving": 5
+          },
+          "to": "necrotic",
+          "area_um2": 15.6,
+          "centre_um": [
+            6514.955,
+            2491.168
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6511.772,
+            2490.107
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6518.846,
+            2503.371
+          ]
+        },
+        {
+          "from": {
+            "surviving": 27
+          },
+          "to": "necrotic",
+          "area_um2": 84.4,
+          "centre_um": [
+            6514.326,
+            2518.404
+          ]
+        },
+        {
+          "from": {
+            "surviving": 12
+          },
+          "to": "necrotic",
+          "area_um2": 37.5,
+          "centre_um": [
+            6510.003,
+            2534.173
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6508.235,
+            2539.626
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6508.235,
+            2543.163
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6506.466,
+            2544.932
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6504.698,
+            2548.469
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6397.406,
+            2554.364
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6502.929,
+            2556.428
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6392.101,
+            2558.491
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6395.048,
+            2557.312
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6385.026,
+            2560.259
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6501.161,
+            2561.733
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6389.742,
+            2564.386
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6386.795,
+            2566.744
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6499.392,
+            2566.155
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6387.974,
+            2569.692
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6495.855,
+            2570.576
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6384.437,
+            2573.229
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6386.205,
+            2574.997
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6494.086,
+            2574.997
+          ]
+        },
+        {
+          "from": {
+            "surviving": 15
+          },
+          "to": "necrotic",
+          "area_um2": 46.9,
+          "centre_um": [
+            6381.136,
+            2582.307
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6490.549,
+            2578.534
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6377.363,
+            2580.303
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6488.781,
+            2580.303
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6487.012,
+            2582.071
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6485.244,
+            2585.608
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6483.475,
+            2588.261
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6375.594,
+            2590.914
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6481.707,
+            2590.914
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6372.647,
+            2593.272
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6479.938,
+            2592.683
+          ]
+        },
+        {
+          "from": {
+            "surviving": 9
+          },
+          "to": "necrotic",
+          "area_um2": 28.1,
+          "centre_um": [
+            6476.008,
+            2598.774
+          ]
+        },
+        {
+          "from": {
+            "surviving": 7
+          },
+          "to": "necrotic",
+          "area_um2": 21.9,
+          "centre_um": [
+            6368.52,
+            2598.999
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6481.707,
+            2596.22
+          ]
+        },
+        {
+          "from": {
+            "necrotic": 1
+          },
+          "to": "surviving",
+          "area_um2": 3.1,
+          "centre_um": [
+            6271.25,
+            2599.757
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6471.095,
+            2604.178
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6478.17,
+            2603.294
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6366.751,
+            2605.062
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6479.938,
+            2605.062
+          ]
+        },
+        {
+          "from": {
+            "surviving": 30
+          },
+          "to": "necrotic",
+          "area_um2": 93.8,
+          "centre_um": [
+            6362.389,
+            2614.023
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6469.327,
+            2608.6
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6467.558,
+            2610.368
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6465.79,
+            2612.137
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6354.372,
+            2613.905
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6464.021,
+            2613.905
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6462.253,
+            2615.674
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6460.484,
+            2617.442
+          ]
+        },
+        {
+          "from": {
+            "surviving": 6
+          },
+          "to": "necrotic",
+          "area_um2": 18.8,
+          "centre_um": [
+            6457.831,
+            2621.864
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6244.722,
+            2622.748
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6354.372,
+            2624.516
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6455.179,
+            2627.169
+          ]
+        },
+        {
+          "from": {
+            "surviving": 4
+          },
+          "to": "necrotic",
+          "area_um2": 12.5,
+          "centre_um": [
+            6349.508,
+            2629.38
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6453.41,
+            2630.706
+          ]
+        },
+        {
+          "from": {
+            "surviving": 5
+          },
+          "to": "necrotic",
+          "area_um2": 15.6,
+          "centre_um": [
+            6345.529,
+            2634.42
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6451.641,
+            2635.128
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6449.873,
+            2636.896
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6334.918,
+            2638.665
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6448.104,
+            2638.665
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6446.336,
+            2640.433
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6444.567,
+            2642.202
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6446.336,
+            2647.507
+          ]
+        },
+        {
+          "from": {
+            "necrotic": 1
+          },
+          "to": "surviving",
+          "area_um2": 3.1,
+          "centre_um": [
+            6441.03,
+            2649.276
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6329.612,
+            2666.961
+          ]
+        },
+        {
+          "from": {
+            "necrotic": 1
+          },
+          "to": "surviving",
+          "area_um2": 3.1,
+          "centre_um": [
+            6485.244,
+            2666.961
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6327.843,
+            2673.151
+          ]
+        },
+        {
+          "from": {
+            "necrotic": 3
+          },
+          "to": "surviving",
+          "area_um2": 9.4,
+          "centre_um": [
+            6422.755,
+            2673.446
+          ]
+        },
+        {
+          "from": {
+            "necrotic": 1
+          },
+          "to": "surviving",
+          "area_um2": 3.1,
+          "centre_um": [
+            6419.808,
+            2675.804
+          ]
+        },
+        {
+          "from": {
+            "necrotic": 1
+          },
+          "to": "surviving",
+          "area_um2": 3.1,
+          "centre_um": [
+            6186.36,
+            2682.878
+          ]
+        },
+        {
+          "from": {
+            "surviving": 6
+          },
+          "to": "necrotic",
+          "area_um2": 18.8,
+          "centre_um": [
+            6326.075,
+            2690.837
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6403.891,
+            2688.184
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6407.428,
+            2688.184
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6382.079,
+            2699.974
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6178.402,
+            2702.332
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6326.075,
+            2702.332
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6379.131,
+            2703.217
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6377.363,
+            2705.869
+          ]
+        },
+        {
+          "from": {
+            "surviving": 4
+          },
+          "to": "necrotic",
+          "area_um2": 12.5,
+          "centre_um": [
+            6374.71,
+            2709.406
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6371.468,
+            2714.123
+          ]
+        },
+        {
+          "from": {
+            "surviving": 2
+          },
+          "to": "necrotic",
+          "area_um2": 6.3,
+          "centre_um": [
+            6351.719,
+            2716.481
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6368.52,
+            2716.481
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6356.14,
+            2718.249
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6366.751,
+            2718.249
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6357.909,
+            2720.018
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6364.983,
+            2720.018
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6361.446,
+            2721.786
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6430.419,
+            2730.629
+          ]
+        },
+        {
+          "from": {
+            "surviving": 4
+          },
+          "to": "necrotic",
+          "area_um2": 12.5,
+          "centre_um": [
+            6186.36,
+            2815.961
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6175.749,
+            2817.287
+          ]
+        },
+        {
+          "from": {
+            "surviving": 20
+          },
+          "to": "necrotic",
+          "area_um2": 62.6,
+          "centre_um": [
+            6194.938,
+            2821.532
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6168.675,
+            2819.056
+          ]
+        },
+        {
+          "from": {
+            "surviving": 6
+          },
+          "to": "necrotic",
+          "area_um2": 18.8,
+          "centre_um": [
+            6164.253,
+            2822.298
+          ]
+        },
+        {
+          "from": {
+            "surviving": 1
+          },
+          "to": "necrotic",
+          "area_um2": 3.1,
+          "centre_um": [
+            6198.74,
+            2820.825
+          ]
+        },
+        {
+          "from": {
+            "surviving": 3
+          },
+          "to": "necrotic",
+          "area_um2": 9.4,
+          "centre_um": [
+            6210.53,
+            2823.183
+          ]
+        }
+      ],
+      "corner_pixels_joined": 0,
+      "checks": {
+        "polygons": {
+          "surviving": 8,
+          "necrotic": 1
+        },
+        "points": 853,
+        "points_pixel_edges": 4247,
+        "area_um2": 227579.1,
+        "area_pixels_um2": 227580.7,
+        "necrotic_pct": 51.89,
+        "necrotic_pixels_pct": 51.89,
+        "all_valid": true,
+        "coverage_valid": true,
+        "corner_contacts_left": 0,
+        "smallest_um2": 215.8,
+        "edge_chains": {
+          "vessel_wall": 2,
+          "section_edge": 2,
+          "field_cut": 2,
+          "necrosis_border": 7,
+          "portal_wall": 1,
+          "central_wall": 3
+        }
+      },
+      "code": "98b30a7",
+      "written": "2026-11-27T07:08:55+00:00"
+    }
+  }
+}

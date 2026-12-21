@@ -13,13 +13,14 @@ use crate::fem::{FemError, Fems};
 use crate::glyphs::Glyphs;
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
+use crate::points::Points;
 use crate::slice::{Slices, plane_bricks};
 use crate::tubes::Tubes;
 use crate::volume::gpu::{BRICK_BYTES, Volumes};
 use crate::volume::{Brick, BrickKey, VolumeGrid, VolumeLimits, VolumeRefused, select_bricks};
 use crate::{
-    Budgets, FemGeometry, FemId, FemValues, Gpu, Hit, Layer, LayerId, LayerKind, MeshId,
-    RenderScene, TriMesh, Tube, TubesId, View, ViewId, VolumeId,
+    Budgets, FemGeometry, FemId, FemValues, Gpu, Hit, Layer, LayerId, LayerKind, MeshId, Point,
+    PointsId, RenderScene, TriMesh, Tube, TubesId, View, ViewId, VolumeId,
 };
 
 /// The format of a view's colour texture: what hosts show and captures read.
@@ -95,6 +96,7 @@ pub struct Renderer {
     /// The bytes held against the atlas's budget.
     ledger: Ledger,
     tubes: Tubes,
+    points: Points,
     glyphs: Glyphs,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
@@ -244,6 +246,19 @@ impl Renderer {
     /// Forget tubes `id`: their layers draw nothing.
     pub fn remove_tubes(&mut self, id: TubesId) {
         if self.tubes.remove(id) {
+            self.generation += 1;
+        }
+    }
+
+    /// Upload `points` as points `id`, replacing the points of that id.
+    pub fn add_points(&mut self, gpu: &Gpu, id: PointsId, points: &[Point]) {
+        self.points.add(gpu, id, points);
+        self.generation += 1;
+    }
+
+    /// Forget points `id`: their layers draw nothing.
+    pub fn remove_points(&mut self, id: PointsId) {
+        if self.points.remove(id) {
             self.generation += 1;
         }
     }
@@ -534,6 +549,7 @@ impl Renderer {
             meshes: Meshes::new(gpu),
             fems: Fems::default(),
             tubes: Tubes::new(gpu),
+            points: Points::new(gpu),
             glyphs: Glyphs::new(gpu),
             passes: Passes {
                 slices: Slices::new(gpu, &volumes),
@@ -601,6 +617,7 @@ impl Renderer {
                     | LayerKind::Mesh(_)
                     | LayerKind::Fem(_)
                     | LayerKind::Tubes(_)
+                    | LayerKind::Points(_)
                     | LayerKind::Glyphs(_)
                     | LayerKind::Lines(_)
             )
@@ -683,6 +700,7 @@ impl Renderer {
                 }
                 LayerKind::Box(_)
                 | LayerKind::Tubes(_)
+                | LayerKind::Points(_)
                 | LayerKind::Glyphs(_)
                 | LayerKind::Lines(_) => {}
             }
@@ -697,6 +715,7 @@ impl Renderer {
             &self.meshes,
             &self.fems,
             &self.tubes,
+            &self.points,
             &self.glyphs,
             &mut self.volumes,
             gpu,
@@ -892,6 +911,7 @@ impl Renderer {
                     &self.meshes,
                     &self.fems,
                     &self.tubes,
+                    &self.points,
                     &self.glyphs,
                     &mut self.volumes,
                     gpu,
@@ -1020,6 +1040,7 @@ fn draw(
     meshes: &Meshes,
     fems: &Fems,
     tubes: &Tubes,
+    points: &Points,
     glyphs: &Glyphs,
     volumes: &mut Volumes,
     gpu: &Gpu,
@@ -1187,12 +1208,17 @@ fn draw(
             volumes.draw(gpu, &mut pass, vol, &drawn.view.camera, drawn.size);
         }
     }
-    // the opaque tubes, under the depth of what is opaque and of the volumes' first opacity
+    // the opaque tubes and points, under the depth of what is opaque and of the volumes' first
+    // opacity
     for layer in drawn.layers.iter().filter(|l| l.visible) {
-        if let LayerKind::Tubes(t) = &layer.kind
-            && !Tubes::see_through(t)
-        {
-            tubes.draw(gpu, &mut pass, t, camera, drawn.size);
+        match &layer.kind {
+            LayerKind::Tubes(t) if !Tubes::see_through(t) => {
+                tubes.draw(gpu, &mut pass, t, camera, drawn.size)
+            }
+            LayerKind::Points(p) if !Points::see_through(p) => {
+                points.draw(gpu, &mut pass, p, camera, drawn.size)
+            }
+            _ => {}
         }
     }
     if let Some(buffer) = &vertex_buffer {
@@ -1227,6 +1253,9 @@ fn draw(
             LayerKind::Tubes(t) if Tubes::see_through(t) => {
                 tubes.draw(gpu, &mut pass, t, camera, drawn.size)
             }
+            LayerKind::Points(p) if Points::see_through(p) => {
+                points.draw(gpu, &mut pass, p, camera, drawn.size)
+            }
             _ => {}
         }
     }
@@ -1241,6 +1270,7 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
         | LayerKind::Mesh(_)
         | LayerKind::Fem(_)
         | LayerKind::Tubes(_)
+        | LayerKind::Points(_)
         | LayerKind::Glyphs(_)
         | LayerKind::Lines(_) => Vec::new(),
         LayerKind::Box(b) => {

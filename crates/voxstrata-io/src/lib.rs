@@ -5,12 +5,15 @@
 //! memory); [`result5`] reads the stores of the voxel engine (contract `result/5`): their images
 //! as [`voxstrata_data::volume::BrickSource`]s, the vessels and the totals; [`result4`] those of
 //! the finite element engine (contract `result/4`): the mesh and its values as a
-//! [`voxstrata_data::mesh::MeshSource`]. [`open_any`] opens either, by what the store says it is.
+//! [`voxstrata_data::mesh::MeshSource`]; [`geometry`] those `voxstrata import` writes (contract
+//! `geometry/1`): the vessel graphs, point sets, polygon sets and rasters of a model.
+//! [`open_any`] opens any of them, by what the store says it is.
 
 use std::sync::Arc;
 
 use contracts::GEOMETRY_VERSION;
 
+pub mod geometry;
 pub mod result4;
 pub mod result5;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
@@ -33,7 +36,8 @@ pub enum IoError {
 /// The refusal of a store of a kind not read: `found` says what it is, and the message what is.
 pub(crate) fn refused(found: impl std::fmt::Display) -> IoError {
     IoError::Contract(format!(
-        "{found}. Studio reads result/4 (meshes) and result/5 (voxels)."
+        "{found}. Studio reads result/4 (meshes), result/5 (voxels) and geometry/1 (the geometry \
+         voxstrata import writes)."
     ))
 }
 
@@ -44,6 +48,8 @@ pub enum Opened {
     Voxels(Arc<result5::ResultStore>),
     /// A store of the finite element engine (`result/4`).
     Mesh(Arc<result4::Result4Store>),
+    /// A store of the geometry of a model (`geometry/1`).
+    Geometry(Arc<geometry::GeometryStore>),
 }
 
 /// What a store is by its root attributes.
@@ -53,18 +59,19 @@ pub enum Contract {
     Voxels,
     /// A store of the finite element engine (`result/4`).
     Mesh,
+    /// A store of the geometry of a model (`geometry/1`).
+    Geometry,
 }
 
 /// What the store whose root group is `root` (its `zarr.json`) is: a `result/5` store
-/// (`voxstrata` with a `contract`) or a `result/4` store (a `version`). Any other store is
-/// refused, saying what it is and what is read; a geometry store is not read yet.
+/// (`voxstrata` with a `contract`), a `geometry/1` store (`voxstrata` with that `format`) or a
+/// `result/4` store (a `version`). Any other store is refused, saying what it is and what is
+/// read.
 pub fn contract_of(root: &serde_json::Value) -> Result<Contract, IoError> {
     let attributes = &root["attributes"];
     match attributes.get("voxstrata") {
         Some(v) if v.get("contract").is_some() => Ok(Contract::Voxels),
-        Some(v) if v["format"].as_str() == Some(GEOMETRY_VERSION) => Err(refused(format!(
-            "the store is of {GEOMETRY_VERSION}, whose stores are not read yet"
-        ))),
+        Some(v) if v["format"].as_str() == Some(GEOMETRY_VERSION) => Ok(Contract::Geometry),
         Some(_) => Err(refused("the store names no contract")),
         None if attributes.get("version").is_some() || attributes.get("slidesim").is_some() => {
             Ok(Contract::Mesh)
@@ -90,6 +97,9 @@ pub async fn open_with_root(
         )),
         Contract::Mesh => Opened::Mesh(Arc::new(
             result4::Result4Store::open_root(store, root).await?,
+        )),
+        Contract::Geometry => Opened::Geometry(Arc::new(
+            geometry::GeometryStore::open_root(store, root).await?,
         )),
     })
 }

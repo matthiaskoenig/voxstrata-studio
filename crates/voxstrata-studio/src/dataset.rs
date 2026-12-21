@@ -34,6 +34,9 @@ pub enum Shown {
     Bricks(Arc<dyn BrickSource>),
     /// A mesh store: its every variable.
     Mesh(Arc<dyn MeshSource>),
+    /// A geometry store: its pieces drawn over its rasters, its variables
+    /// ([`Dataset::geometry`]).
+    Geometry,
 }
 
 /// The data a window shows.
@@ -60,6 +63,8 @@ pub struct Dataset {
     /// Where another wasm instance (the browser's render and decode workers) opens the field
     /// again; none for a store on this machine's disk.
     pub spec: Option<SourceSpec>,
+    /// The geometry store and what is made of it, where the store is one.
+    pub geometry: Option<Arc<crate::geometry::Made>>,
 }
 
 impl Dataset {
@@ -83,7 +88,65 @@ impl Dataset {
             mesh_store: None,
             remote_mesh: None,
             spec: None,
+            geometry: None,
         }
+    }
+
+    /// The geometry store `store`, named `name` and read at `at` (none: on this machine's
+    /// disk), showing raster `field` (or the first, where it has any): its pieces made here, so
+    /// run it off the window's thread.
+    pub fn of_geometry(
+        name: String,
+        store: Arc<voxstrata_io::geometry::GeometryStore>,
+        field: Option<&str>,
+        at: Option<crate::geometry::At>,
+    ) -> Result<Dataset, String> {
+        let made = crate::geometry::Made::of(&name, store, at, &[]);
+        let fields = made.images();
+        let field = match field {
+            Some(f) if !fields.iter().any(|i| i.name == f) => {
+                return Err(format!(
+                    "The geometry store has no raster {f}: it has {}.",
+                    if fields.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        fields
+                            .iter()
+                            .map(|i| i.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ));
+            }
+            Some(f) => f.to_owned(),
+            None => fields.first().map(|i| i.name.clone()).unwrap_or_default(),
+        };
+        Ok(Dataset {
+            name,
+            contract: contracts::GEOMETRY_VERSION.to_owned(),
+            fields,
+            field,
+            source: Shown::Geometry,
+            opener: None,
+            store: None,
+            mesh_store: None,
+            remote_mesh: None,
+            spec: None,
+            geometry: Some(Arc::new(made)),
+        })
+    }
+
+    /// The slide whose um frame the store is in (none: of no slide, or a voxel store).
+    pub fn slide(&self) -> Option<contracts::Slide> {
+        if let Some(s) = &self.mesh_store {
+            return s.meta().slide;
+        }
+        if let Some(s) = &self.remote_mesh {
+            return s.slide();
+        }
+        self.geometry
+            .as_ref()
+            .and_then(|g| g.store.frame_slide().cloned())
     }
 
     /// The mesh store `store`, named `name`, showing variable `field` (or the first): its
@@ -132,6 +195,7 @@ impl Dataset {
             mesh_store: None,
             remote_mesh: None,
             spec: None,
+            geometry: None,
         })
     }
 
@@ -139,7 +203,7 @@ impl Dataset {
     pub fn bricks(&self) -> Option<Arc<dyn BrickSource>> {
         match &self.source {
             Shown::Bricks(source) => Some(source.clone()),
-            Shown::Mesh(_) => None,
+            Shown::Mesh(_) | Shown::Geometry => None,
         }
     }
 
@@ -147,7 +211,7 @@ impl Dataset {
     pub fn mesh(&self) -> Option<Arc<dyn MeshSource>> {
         match &self.source {
             Shown::Mesh(source) => Some(source.clone()),
-            Shown::Bricks(_) => None,
+            Shown::Bricks(_) | Shown::Geometry => None,
         }
     }
 
@@ -186,6 +250,7 @@ impl Dataset {
         match &self.source {
             Shown::Bricks(source) => source.time_values(),
             Shown::Mesh(source) => source.times(),
+            Shown::Geometry => Vec::new(),
         }
     }
 
@@ -194,6 +259,7 @@ impl Dataset {
         match &self.source {
             Shown::Bricks(source) => source.time_unit(),
             Shown::Mesh(source) => source.time_unit(),
+            Shown::Geometry => String::new(),
         }
     }
 
@@ -221,6 +287,7 @@ impl Dataset {
             store: None,
             mesh_store: None,
             remote_mesh: None,
+            geometry: None,
             spec: Some(SourceSpec::Synthetic {
                 edge,
                 levels,
@@ -247,6 +314,7 @@ impl Dataset {
         match opened {
             voxstrata_io::Opened::Voxels(store) => Dataset::of_result(name, store, field, None),
             voxstrata_io::Opened::Mesh(store) => Dataset::of_mesh(name, store, field),
+            voxstrata_io::Opened::Geometry(store) => Dataset::of_geometry(name, store, field, None),
         }
     }
 
@@ -268,6 +336,10 @@ impl Dataset {
             voxstrata_io::Opened::Voxels(store) => store,
             voxstrata_io::Opened::Mesh(store) => {
                 return Dataset::of_mesh(store_name(url), store, field.as_deref());
+            }
+            voxstrata_io::Opened::Geometry(store) => {
+                let at = Some((url.to_owned(), key));
+                return Dataset::of_geometry(store_name(url), store, field.as_deref(), at);
             }
         };
         let spec: SpecOf = Arc::new(move |field: &str| SourceSpec::Store {
@@ -311,6 +383,7 @@ impl Dataset {
 pub(crate) fn store_name(url: &str) -> String {
     url.trim_end_matches('/')
         .trim_end_matches("/result.zarr")
+        .trim_end_matches("/geometry.zarr")
         .rsplit('/')
         .next()
         .filter(|n| !n.is_empty())

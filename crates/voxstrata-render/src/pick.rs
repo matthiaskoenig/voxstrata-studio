@@ -385,6 +385,7 @@ pub(crate) fn opaque(layer: &Layer) -> Option<Layer> {
         LayerKind::Slice(_)
         | LayerKind::Box(_)
         | LayerKind::Tubes(_)
+        | LayerKind::Points(_)
         | LayerKind::Glyphs(_)
         | LayerKind::Lines(_) => return None,
     };

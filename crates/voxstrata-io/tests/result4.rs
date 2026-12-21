@@ -474,16 +474,15 @@ fn open_any_names_the_kind_of_store() {
         .field("glucose", "mM", |t, z, y, x| (t + z + y + x) as f32)
         .write(dir.path());
     assert!(matches!(open(dir.path()), Ok(Opened::Voxels(s)) if s.written() == 2));
-    // a geometry store is not read yet
+    // a geometry store, and one whose attributes break geometry/1
+    let geometry = voxstrata_io::testing::geometry_fixture("geometry-cube-quad.zarr");
+    assert!(matches!(open(&geometry), Ok(Opened::Geometry(g)) if g.dimension() == 3));
     let dir = tempfile::tempdir().unwrap();
     let root = serde_json::json!({"zarr_format": 3, "node_type": "group",
         "attributes": {"voxstrata": {"format": "geometry/1", "dimension": 3}}});
     std::fs::write(dir.path().join("zarr.json"), root.to_string()).unwrap();
     let e = open(dir.path()).unwrap_err().to_string();
-    assert!(
-        e.contains("geometry/1") && e.contains("not read yet"),
-        "{e}"
-    );
+    assert!(e.contains("geometry/1") && e.contains("frame"), "{e}");
     // a group of no contract, and no store at all
     let root = serde_json::json!({"zarr_format": 3, "node_type": "group", "attributes": {}});
     std::fs::write(dir.path().join("zarr.json"), root.to_string()).unwrap();

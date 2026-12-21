@@ -3,11 +3,13 @@
 //! and contour lines; and over finite element meshes the boundary, plane cuts, marching
 //! tetrahedra, contours on triangles, cell-to-vertex averaging and resampling into bricks. The
 //! GPU paths serve the app and voxstrata-batch; the CPU paths serve the tests, the web without a
-//! GPU device and small inputs.
+//! GPU device and small inputs. The areas of polygon sets are triangulated on the CPU only
+//! ([`triangulate`]).
 
 mod contour;
 mod mc;
 mod mesh;
+mod polygons;
 mod readback;
 mod stats;
 
@@ -23,6 +25,7 @@ pub use mesh::{
     CellBuckets, Cut, FEATURE_ANGLE, GpuMesh, IsoMesh, MeshError, MeshKernel, NO_INDEX,
     SURFACE_TAGS, Surface, boundary, cell_to_vertex, contours_on, cut, marching_tets, resample,
 };
+pub use polygons::{AreaRings, triangulate};
 pub use stats::{BLOCK, BrickStats, LogHistogram, brick_stats, log_histogram};
 
 /// The WGSL of the kernels' shaders by name, as their pipelines are made of them (for the

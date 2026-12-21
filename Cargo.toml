@@ -56,6 +56,8 @@ tempfile = "3"
 thiserror = "2"
 # Exact orientation predicates of the cell locator (pure Rust, as wasm needs).
 robust = "1.2"
+# Constrained Delaunay triangulation (the areas of polygon sets; pure Rust, as wasm needs).
+spade = { version = "2.15", default-features = false, features = ["std"] }
 
 # Zarr v3 in pure Rust for both targets (the web reader, spike c), and the browser.
 ruzstd = "0.9"

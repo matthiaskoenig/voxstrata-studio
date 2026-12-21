@@ -1,0 +1,367 @@
+//! A geometry store (`geometry/1`) in the window: its pieces made where it is read (off the
+//! window's thread: the triangulation of its areas is the work), put on the stage and shown by
+//! the presenter, on their own or over the store's data; its rasters the window's variables.
+
+use std::sync::Arc;
+
+use glam::Vec3;
+use voxstrata_data::ImageInfo;
+use voxstrata_data::volume::BrickSource;
+use voxstrata_doc::present::{
+    AreasShown, ChainsShown, FIRST_GEOMETRY_FEM, FIRST_GEOMETRY_POINTS, GEOMETRY_TUBES,
+    GeometryShown, PointsShown, PolygonsShown, Presenter, VesselTrees,
+};
+use voxstrata_io::geometry::{GeometryStore, Polygons};
+use voxstrata_kernels::{AreaRings, triangulate};
+use voxstrata_render::{FemGeometry, FemId, MAX_TREES, Point, PointsId, Segment, Tube};
+
+use crate::bridge::{FemData, SourceSpec};
+use crate::stage::Stage;
+
+/// Where a store over HTTP is read: its address and the bearer token of `voxstrata serve`.
+pub type At = (String, Option<String>);
+
+/// A raster's bricks (or why they are not drawn) and where a render worker reads it again
+/// (none: on this machine's disk).
+pub type RasterOpen = (Result<Arc<dyn BrickSource>, String>, Option<SourceSpec>);
+
+/// A raster of a geometry store as a variable of the window.
+pub struct RasterVar {
+    /// The variable's name: the raster's id, or with ` (geometry)` where the store the geometry
+    /// lies over has a variable of that name.
+    pub name: String,
+    /// The raster's id in the store.
+    pub id: String,
+    /// What it is: a field and its units.
+    pub info: ImageInfo,
+    /// Its bricks, or why it is not drawn.
+    pub bricks: Result<Arc<dyn BrickSource>, String>,
+}
+
+/// A geometry store and its pieces as the stage takes them.
+pub struct Made {
+    /// The store.
+    pub store: Arc<GeometryStore>,
+    /// What the panels draw of it.
+    pub shown: GeometryShown,
+    /// The tubes of its graphs (their trees those of `shown`).
+    tubes: Vec<Tube>,
+    /// Its point sets.
+    points: Vec<(PointsId, Vec<Point>)>,
+    /// Its areas by polygon set and tag: their triangles and their number.
+    fems: Vec<(FemId, FemGeometry, usize)>,
+    /// Its rasters.
+    pub rasters: Vec<RasterVar>,
+    /// Where it is read over HTTP (none: on this machine's disk).
+    at: Option<At>,
+}
+
+impl std::fmt::Debug for Made {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Made")
+            .field("name", &self.shown.name)
+            .field("tubes", &self.tubes.len())
+            .field("points", &self.points.len())
+            .field("fems", &self.fems.len())
+            .finish()
+    }
+}
+
+/// The rings of the areas of tag `tag` of `set` as segments on z = 0.
+fn rings_of(set: &Polygons, tag: u32) -> Arc<[Segment]> {
+    set.areas
+        .iter()
+        .filter(|a| a.tag == tag)
+        .flat_map(|a| &a.rings)
+        .flat_map(|ring| {
+            // closed: the last point back to the first
+            let n = ring.len();
+            (0..n)
+                .filter(move |_| n > 1)
+                .map(move |i| (ring[i], ring[(i + 1) % n]))
+        })
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| Segment {
+            a: Vec3::new(a[0] as f32, a[1] as f32, 0.0),
+            b: Vec3::new(b[0] as f32, b[1] as f32, 0.0),
+            value: 0.0,
+        })
+        .collect()
+}
+
+/// The chains of tag `tag` of `set` as segments on z = 0.
+fn chains_of(set: &Polygons, tag: u32) -> Arc<[Segment]> {
+    set.chains
+        .iter()
+        .filter(|c| c.tag == tag)
+        .flat_map(|c| c.points.windows(2))
+        .map(|w| Segment {
+            a: Vec3::new(w[0][0] as f32, w[0][1] as f32, 0.0),
+            b: Vec3::new(w[1][0] as f32, w[1][1] as f32, 0.0),
+            value: 0.0,
+        })
+        .collect()
+}
+
+impl Made {
+    /// The pieces of `store`, named `name` and read at `at`: its graphs' edges as tubes, its
+    /// points, its areas triangulated per tag and its chains per tag; its rasters as variables,
+    /// named apart from `taken` (the variables of the store it lies over). The work of a store:
+    /// run it off the window's thread.
+    pub fn of(name: &str, store: Arc<GeometryStore>, at: Option<At>, taken: &[String]) -> Made {
+        // the graphs: a tree each, by its letter (its id where it has none)
+        let mut trees = Vec::new();
+        let mut tubes = Vec::new();
+        for (t, g) in store.graphs().iter().enumerate() {
+            trees.push(g.tree.clone().unwrap_or_else(|| g.id.clone()));
+            let tree = u16::try_from(t).unwrap_or(u16::MAX);
+            tubes.extend(g.edges.iter().zip(&g.radius_um).map(|(e, &r)| {
+                let at = |n: u32| Vec3::from(g.positions[n as usize].map(|v| v as f32));
+                Tube {
+                    a: at(e[0]),
+                    b: at(e[1]),
+                    radius: r as f32,
+                    tree,
+                    value: f32::NAN,
+                }
+            }));
+        }
+        let not_drawn = tubes.iter().filter(|t| t.tree >= MAX_TREES).count() as u32;
+        let mut points = Vec::new();
+        let mut points_shown = Vec::new();
+        for (k, set) in store.points().iter().enumerate() {
+            let id = FIRST_GEOMETRY_POINTS + k as PointsId;
+            points.push((
+                id,
+                set.positions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| Point {
+                        at: Vec3::from(p.map(|v| v as f32)),
+                        label: set.labels.get(i).copied().unwrap_or(0),
+                        value: f32::NAN,
+                    })
+                    .collect(),
+            ));
+            points_shown.push(PointsShown {
+                id,
+                name: set.id.clone(),
+                labels: set.label_names.clone(),
+            });
+        }
+        let mut fems = Vec::new();
+        let mut polygons = Vec::new();
+        for set in store.polygons() {
+            let mut areas = Vec::new();
+            for (tag, name) in set.area_tags.iter().enumerate() {
+                let rings: Vec<AreaRings<'_>> = set
+                    .areas
+                    .iter()
+                    .filter(|a| a.tag == tag as u32)
+                    .map(|a| AreaRings {
+                        rings: &a.rings,
+                        tags: 0,
+                    })
+                    .collect();
+                let id = FIRST_GEOMETRY_FEM + fems.len() as FemId;
+                fems.push((id, triangulate(&rings, 0.0), rings.len()));
+                areas.push(AreasShown {
+                    tag: name.clone(),
+                    fem: id,
+                    outline: rings_of(set, tag as u32),
+                });
+            }
+            let chains = set
+                .chain_tags
+                .iter()
+                .enumerate()
+                .map(|(tag, name)| ChainsShown {
+                    tag: name.clone(),
+                    segments: chains_of(set, tag as u32),
+                })
+                .collect();
+            polygons.push(PolygonsShown {
+                name: set.id.clone(),
+                areas,
+                chains,
+            });
+        }
+        let rasters = store
+            .rasters()
+            .iter()
+            .map(|r| {
+                let name = if taken.contains(&r.id) {
+                    format!("{} (geometry)", r.id)
+                } else {
+                    r.id.clone()
+                };
+                // the same at every time of the store it lies over
+                let info = ImageInfo {
+                    kind: voxstrata_data::ImageKind::Property,
+                    ..ImageInfo::field(&name, &r.units)
+                };
+                RasterVar {
+                    info,
+                    name,
+                    id: r.id.clone(),
+                    bricks: r.bricks().map(|b| b as Arc<dyn BrickSource>),
+                }
+            })
+            .collect();
+        let [lo, hi] = store.bounds_um();
+        let shown = GeometryShown {
+            name: name.to_owned(),
+            bounds: (
+                Vec3::from(lo.map(|v| v as f32)),
+                Vec3::from(hi.map(|v| v as f32)),
+            ),
+            three_d: store.dimension() == 3,
+            trees: (!tubes.is_empty()).then_some(VesselTrees {
+                trees,
+                not_drawn,
+                lumen: false,
+            }),
+            points: points_shown,
+            polygons,
+        };
+        Made {
+            store,
+            shown,
+            tubes,
+            points,
+            fems,
+            rasters,
+            at,
+        }
+    }
+
+    /// The raster shown as variable `name`: its bricks (or why it is not drawn) and where a
+    /// render worker reads it again (none: on this machine's disk); none: no raster of that name.
+    pub fn raster(&self, name: &str) -> Option<RasterOpen> {
+        let r = self.rasters.iter().find(|r| r.name == name)?;
+        let spec = self.at.as_ref().map(|(url, token)| SourceSpec::Raster {
+            url: url.clone(),
+            token: token.clone(),
+            raster: r.id.clone(),
+        });
+        Some((r.bricks.clone(), spec))
+    }
+
+    /// Where it is read over HTTP, and with which token (none: on this machine's disk).
+    pub fn at(&self) -> Option<&At> {
+        self.at.as_ref()
+    }
+
+    /// The rasters as images of the window.
+    pub fn images(&self) -> Vec<ImageInfo> {
+        self.rasters.iter().map(|r| r.info.clone()).collect()
+    }
+
+    /// Put the pieces on `stage` and show them in `presenter`.
+    pub fn apply(&self, stage: &mut Stage, presenter: &mut Presenter) {
+        if !self.tubes.is_empty() {
+            stage.add_tubes(GEOMETRY_TUBES, &self.tubes);
+        }
+        for (id, points) in &self.points {
+            stage.add_points(*id, points);
+        }
+        if !self.fems.is_empty() {
+            stage.prepare_fems();
+        }
+        for (id, geometry, cells) in &self.fems {
+            stage.add_fem(*id, geometry);
+            // no values: each area in its tag's colour
+            stage.set_fem_values(*id, FemData::PerCell(vec![f32::NAN; *cells].into()));
+        }
+        presenter.set_geometry(Some(self.shown.clone()));
+    }
+
+    /// Take the pieces off `stage` and out of `presenter`.
+    pub fn forget(&self, stage: &mut Stage, presenter: &mut Presenter) {
+        stage.remove_tubes(GEOMETRY_TUBES);
+        for (id, _) in &self.points {
+            stage.remove_points(*id);
+        }
+        for (id, _, _) in &self.fems {
+            stage.remove_fem(*id);
+        }
+        presenter.set_geometry(None);
+    }
+
+    /// What the status bar says of it: how many vessel pieces, points, areas, chains and
+    /// rasters it holds.
+    pub fn describe(&self) -> String {
+        let count = |n: usize, one: &str, many: &str| {
+            format!(
+                "{} {}",
+                voxstrata_doc::format::format_count(n as u64),
+                if n == 1 { one } else { many }
+            )
+        };
+        let store = &self.store;
+        let points: usize = store.points().iter().map(|p| p.positions.len()).sum();
+        let areas: usize = store.polygons().iter().map(|p| p.areas.len()).sum();
+        let chains: usize = store.polygons().iter().map(|p| p.chains.len()).sum();
+        [
+            (self.tubes.len(), "vessel piece", "vessel pieces"),
+            (points, "point", "points"),
+            (areas, "area", "areas"),
+            (chains, "chain", "chains"),
+            (self.rasters.len(), "raster", "rasters"),
+        ]
+        .into_iter()
+        .filter(|(n, _, _)| *n > 0)
+        .map(|(n, one, many)| count(n, one, many))
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ")
+    }
+
+    /// The triangles of its areas.
+    pub fn triangles(&self) -> usize {
+        self.fems.iter().map(|(_, g, _)| g.triangles.len()).sum()
+    }
+}
+
+/// The key of a point set in the legend: its name over a swatch and a name per label.
+pub fn key_ui(ui: &mut egui::Ui, key: &voxstrata_doc::present::PointsKey) {
+    let t = voxstrata_ui::theme_in(ui);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(egui::RichText::new(&key.name).weak().size(t.text.small));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
+            for e in &key.entries {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let size = egui::vec2(8.0, 8.0);
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    let [r, g, b] = e.colour;
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        4.0,
+                        egui::Color32::from_rgb(r, g, b),
+                    );
+                    ui.label(egui::RichText::new(&e.name).size(t.text.small));
+                });
+            }
+        });
+    });
+}
+
+/// Why a geometry in the frame of `geometry` does not lie over a result in the frame of
+/// `result` (none: it does): both are of slides, and of other ones.
+pub fn frame_refusal(
+    geometry: Option<&contracts::Slide>,
+    result: Option<&contracts::Slide>,
+) -> Option<String> {
+    let (g, r) = (geometry?, result?);
+    let same = g.name == r.name && (g.um_per_px - r.um_per_px).abs() <= 1e-12 * r.um_per_px;
+    (!same).then(|| {
+        format!(
+            "The geometry is in the frame of the slide {} at {} um a pixel, the result in that \
+             of {} at {} um a pixel, so it does not lie over it. Add the geometry imported from \
+             the result's model.",
+            g.name, g.um_per_px, r.name, r.um_per_px
+        )
+    })
+}

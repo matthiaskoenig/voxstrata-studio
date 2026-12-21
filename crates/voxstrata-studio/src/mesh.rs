@@ -411,6 +411,23 @@ pub fn apply(presenter: &mut Presenter, stage: &mut Stage) {
 pub fn grid_of(dataset: &Dataset) -> VolumeGrid {
     match &dataset.source {
         Shown::Bricks(source) => source.grid().with_values(source.value_range()),
+        // the box of the geometry in a voxel (until a raster shows)
+        Shown::Geometry => {
+            let Some(g) = &dataset.geometry else {
+                return VolumeGrid::new([1, 1, 1], 1, 1.0, Vec3::ZERO);
+            };
+            let (lo, hi) = g.shown.bounds;
+            let extent = hi - lo;
+            let voxel = extent.max_element().max(1.0);
+            let dims = [0, 1, 2].map(|a| {
+                if a == 2 && !g.shown.three_d {
+                    1
+                } else {
+                    (extent[a] / voxel).ceil().max(1.0) as u32
+                }
+            });
+            VolumeGrid::new(dims, 1, voxel, lo)
+        }
         Shown::Mesh(source) => {
             let mesh = source.summary();
             if let Some(grid) = voxstrata_doc::present::mesh_grid(&mesh) {
@@ -480,6 +497,8 @@ pub fn show_data(scene: &mut voxstrata_render::RenderScene, mesh: bool, visible:
     for layer in &mut scene.layers {
         // the perfusion's lines are drawn over the data, not of it
         let of_the_data = match layer.kind {
+            // the geometry over the data is shown on its own
+            _ if voxstrata_doc::present::is_geometry_layer(layer.id) => false,
             LayerKind::Volume(_) | LayerKind::Cutaway(_) => true,
             LayerKind::Lines(_) if voxstrata_doc::present::is_flow_layer(layer.id) => false,
             LayerKind::Fem(_) | LayerKind::Lines(_) | LayerKind::Mesh(_) => mesh,

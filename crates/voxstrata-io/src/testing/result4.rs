@@ -43,6 +43,7 @@ pub struct Result4Builder {
     totals: Vec<TotalSpec>,
     /// The attributes of the group `run`.
     run: Option<Value>,
+    slide: Option<contracts::Slide>,
 }
 
 /// The signed volume of tetrahedron `c` of `v`, six times over.
@@ -155,6 +156,7 @@ impl Result4Builder {
             properties: Vec::new(),
             totals: Vec::new(),
             run: None,
+            slide: None,
         }
     }
 
@@ -318,6 +320,12 @@ impl Result4Builder {
         self
     }
 
+    /// The store in the um frame of `slide` (as a slide's scene).
+    pub fn slide(mut self, slide: contracts::Slide) -> Self {
+        self.slide = Some(slide);
+        self
+    }
+
     /// Only the first `n` output times written (a run still going).
     pub fn written(mut self, n: u32) -> Self {
         self.written = Some(n);
@@ -362,7 +370,7 @@ impl Result4Builder {
             cell_values: self.cell_values.iter().map(|(n, _)| n.clone()).collect(),
             tags,
             raster: None,
-            slide: None,
+            slide: self.slide.clone(),
             flow: self.flow.is_some(),
             vessels: self.vessels.is_some(),
             properties: !self.properties.is_empty(),

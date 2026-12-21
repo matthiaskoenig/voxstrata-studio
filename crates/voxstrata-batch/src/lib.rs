@@ -60,6 +60,10 @@ impl fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
+/// Why a document of a geometry store is not drawn here.
+pub const GEOMETRY_REFUSED: &str = "the store is a geometry store (geometry/1), which voxstrata-batch \
+     does not draw yet: open it in Voxstrata Studio, alone or over the result of its model";
+
 /// A document from its JSON (`view/1`); an error names the field at fault.
 pub fn parse_document(text: &str) -> Result<Document, BatchError> {
     let doc: Document =
@@ -221,6 +225,7 @@ impl Batch {
                 batch.set_look(theme_look());
                 return Ok(batch);
             }
+            Opened::Geometry(_) => return Err(BatchError::Data(GEOMETRY_REFUSED.to_owned())),
         };
         // the panels' variables by the store's images (none named: the first)
         let images: Vec<_> = store

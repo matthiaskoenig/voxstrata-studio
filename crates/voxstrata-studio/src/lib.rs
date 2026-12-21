@@ -13,6 +13,7 @@ mod dataset;
 pub mod flow;
 pub mod flow_ui;
 pub mod frame_times;
+pub mod geometry;
 pub mod host;
 pub mod iso_jobs;
 mod loader;

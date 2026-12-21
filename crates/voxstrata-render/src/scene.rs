@@ -70,6 +70,59 @@ pub enum LayerKind {
     Lines(LinesLayer),
     /// The surface of a mesh or a cut of it, coloured by its values (FEM results).
     Fem(FemLayer),
+    /// Points as spheres of a size on the screen (the terminals of vessel trees).
+    Points(PointsLayer),
+}
+
+/// The id of a set of points the host added to the renderer.
+pub type PointsId = u64;
+
+/// A point of a set: where it is, its label and its value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Point {
+    /// Where it is.
+    pub at: Vec3,
+    /// Its label: an index into the colours of [`PointColour::Label`].
+    pub label: u32,
+    /// Its value (NaN: none), which [`PointColour::Value`] colours it by.
+    pub value: f32,
+}
+
+/// What colours points.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PointColour {
+    /// The colour of their label (linear RGBA, by label; a label past the list, or past 32, is
+    /// grey).
+    Label(Vec<[f32; 4]>),
+    /// Their value in a colour map; a point without a value is grey.
+    Value {
+        /// The scale of the values.
+        scale: Scale,
+        /// The colour map.
+        colormap: Colormap,
+    },
+    /// One colour (linear RGBA).
+    One([f32; 4]),
+}
+
+/// Points ([`crate::Renderer::add_points`]) as one layer: sphere impostors `radius_px` pixels in
+/// radius at any distance, lit by the light at the camera, depth tested as spheres; those on the
+/// side a clip cuts away are not drawn. See-through below an opacity of 1.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PointsLayer {
+    /// The points.
+    pub points: PointsId,
+    /// Their radius on the screen, px.
+    pub radius_px: f32,
+    /// What colours them.
+    pub colour: PointColour,
+    /// Their opacity, 0 to 1.
+    pub opacity: f32,
+    /// The cut; none draws them all.
+    pub clip: Option<Clip>,
 }
 
 /// An arrow of a vector field: centred on `at`, along `dir` (of length 1), `length` world units

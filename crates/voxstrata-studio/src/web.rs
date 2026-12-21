@@ -41,6 +41,11 @@ impl Dataset {
             voxstrata_io::Opened::Mesh(store) => {
                 return Dataset::of_mesh(store_name(url), store, field.as_deref());
             }
+            // (its areas triangulated here, on the window's thread: a few ms for a slide's)
+            voxstrata_io::Opened::Geometry(store) => {
+                let at = Some((url.to_owned(), token));
+                return Dataset::of_geometry(store_name(url), store, field.as_deref(), at);
+            }
         };
         let at = Where {
             url: url.to_owned(),

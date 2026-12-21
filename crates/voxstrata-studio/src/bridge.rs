@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 pub use voxstrata_data::DataError;
 use voxstrata_render::volume::{BrickGuide, BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
-    FemGeometry, FemId, FemValues, Hit, LayerId, MeshId, RenderScene, TriMesh, Tube, ViewId,
-    VolumeId,
+    FemGeometry, FemId, FemValues, Hit, LayerId, MeshId, Point, PointsId, RenderScene, TriMesh,
+    Tube, ViewId, VolumeId,
 };
 
 /// Where the bricks of a source come from, so that another wasm instance (a decode worker)
@@ -40,6 +40,15 @@ pub enum SourceSpec {
         token: Option<String>,
         /// The field.
         field: String,
+    },
+    /// A raster of a geometry store over HTTP.
+    Raster {
+        /// The store's address.
+        url: String,
+        /// The bearer token of `voxstrata serve`.
+        token: Option<String>,
+        /// The raster's id.
+        raster: String,
     },
     /// The volume of a variable of the mesh the page's mesh worker holds
     /// ([`crate::mesh_bricks`]): its bricks are made there.
@@ -198,6 +207,18 @@ pub enum ToWorker {
     RemoveTubes {
         /// The volume's id.
         id: VolumeId,
+    },
+    /// A point set (a geometry's terminals), replacing the one of its id.
+    Points {
+        /// Its id.
+        id: PointsId,
+        /// The points.
+        points: Vec<Point>,
+    },
+    /// Forget a point set.
+    RemovePoints {
+        /// Its id.
+        id: PointsId,
     },
     /// Drop a volume's bricks of a time (written further since they were read).
     ForgetTime {

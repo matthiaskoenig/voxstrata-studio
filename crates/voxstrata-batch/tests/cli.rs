@@ -310,6 +310,23 @@ fn a_store_that_cannot_be_read_is_an_error_not_a_hang() {
 }
 
 #[test]
+fn a_geometry_store_is_refused_saying_where_it_opens() {
+    let path = voxstrata_io::testing::geometry_fixture("geometry-cube-quad.zarr");
+    let doc = document(&path, ViewKind::ThreeD);
+    let gpu = gpu();
+    let failed = pollster::block_on(Batch::open(&gpu, &doc)).map(|_| ());
+    assert_eq!(
+        failed.unwrap_err().to_string(),
+        format!("the data: {}", voxstrata_batch::GEOMETRY_REFUSED)
+    );
+    assert_eq!(
+        voxstrata_batch::GEOMETRY_REFUSED,
+        "the store is a geometry store (geometry/1), which voxstrata-batch does not draw yet: \
+         open it in Voxstrata Studio, alone or over the result of its model"
+    );
+}
+
+#[test]
 fn batch_builds_without_ui_or_studio() {
     let tree = Command::new(env!("CARGO"))
         .args([

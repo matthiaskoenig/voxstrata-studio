@@ -469,6 +469,8 @@ pub struct MeshState {
     pub totals: bool,
     /// Whether the store keeps the information of its run.
     pub run: bool,
+    /// The slide whose frame the store's um are (none: of no slide).
+    pub slide: Option<contracts::Slide>,
 }
 
 /// The vessel trees of a store, as the window draws and probes them: the pieces of
@@ -517,6 +519,7 @@ impl MeshState {
             peak_speed: source.peak_speed(),
             totals: false,
             run: false,
+            slide: None,
         }
     }
 
@@ -526,6 +529,7 @@ impl MeshState {
         MeshState {
             totals: meta.totals,
             run: meta.run,
+            slide: meta.slide,
             ..MeshState::of(store)
         }
     }
@@ -606,6 +610,11 @@ impl RemoteMesh {
     /// Whether the store has totals.
     pub fn has_totals(&self) -> bool {
         self.state().totals
+    }
+
+    /// The slide whose frame the store's um are (none: of no slide).
+    pub fn slide(&self) -> Option<contracts::Slide> {
+        self.state.read().expect("the mesh's state").slide.clone()
     }
 
     /// Whether the store keeps the information of its run.
@@ -872,7 +881,9 @@ impl MeshServer {
             .map_err(|e| e.to_string())?
         {
             voxstrata_io::Opened::Mesh(store) => Ok(MeshServer::new(store, new_gpu).await),
-            voxstrata_io::Opened::Voxels(_) => Err(format!("the store at {url} holds no mesh")),
+            voxstrata_io::Opened::Voxels(_) | voxstrata_io::Opened::Geometry(_) => {
+                Err(format!("the store at {url} holds no mesh"))
+            }
         }
     }
 

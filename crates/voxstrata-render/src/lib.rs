@@ -15,6 +15,7 @@ mod fem;
 mod glyphs;
 mod mesh;
 mod pick;
+mod points;
 mod renderer;
 mod scene;
 mod slice;
@@ -26,13 +27,14 @@ pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError, GpuErrorHook, set_gpu_error_hook};
 pub use fem::FemError;
 pub use pick::{Hit, PickFuture};
+pub use points::MAX_LABELS;
 pub use renderer::{COLOR_FORMAT, DISPLAY_FORMAT, RenderedView, Renderer};
 pub use scene::{
     Arrow, Axis, BoxLayer, Clip, Colormap, CutawayLayer, EDGE_MIN_PX, EdgeStyle, FEM_TAGS,
     FemGeometry, FemId, FemLayer, FemValues, GlyphLayer, Layer, LayerId, LayerKind, LineColour,
-    LinesLayer, MAX_TREES, MeshId, MeshLayer, Plane, RenderScene, Scale, Segment, Side, SliceLayer,
-    TriMesh, Tube, TubeColour, TubeStyle, TubesId, TubesLayer, View, ViewId, VolumeId, VolumeLayer,
-    VolumeMode,
+    LinesLayer, MAX_TREES, MeshId, MeshLayer, Plane, Point, PointColour, PointsId, PointsLayer,
+    RenderScene, Scale, Segment, Side, SliceLayer, TriMesh, Tube, TubeColour, TubeStyle, TubesId,
+    TubesLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode,
 };
 pub use slice::plane_bricks;
 
@@ -47,6 +49,7 @@ pub fn shader_sources() -> Vec<(&'static str, String)> {
         ("glyphs", include_str!("shaders/glyphs.wgsl")),
         ("lines", include_str!("shaders/lines.wgsl")),
         ("mesh", include_str!("shaders/mesh.wgsl")),
+        ("points", include_str!("shaders/points.wgsl")),
         ("slice", include_str!("shaders/slice.wgsl")),
         ("tubes", include_str!("shaders/tubes.wgsl")),
         ("volume", include_str!("shaders/volume.wgsl")),

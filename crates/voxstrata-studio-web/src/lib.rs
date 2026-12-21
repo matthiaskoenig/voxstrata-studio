@@ -4,7 +4,9 @@
 //! The page's URL says what to open: `?store=<url of the store>&field=<name>&time=<index>`, the
 //! token of `voxstrata serve` in the fragment (`#token=<token>`, never sent to a server). A
 //! `store` that is the address of the server itself (`?store=http://host:port/`) lists its stores
-//! and runs. Without a store it shows the synthetic field.
+//! and runs. `geometry=<url of a geometry store>` draws that geometry (`voxstrata import`'s) over
+//! the store, in its um frame, or alone without a store. Without either it shows the synthetic
+//! field.
 //!
 //! The panels are drawn in a render worker ([`worker`]) into canvases under egui's, and the
 //! bricks are decoded in a pool of decode workers ([`pool`]); where the browser cannot draw in a
@@ -175,7 +177,9 @@ mod web {
         params: &web_sys::UrlSearchParams,
         token: Option<String>,
     ) -> Result<Opening, String> {
-        match params.get("store") {
+        // a geometry store alone (`?geometry=` without a store)
+        let store = params.get("store").or_else(|| params.get("geometry"));
+        match store {
             Some(url) if !voxstrata_studio::server_view::is_store_url(&url) => {
                 voxstrata_studio::Url::parse(&url)
                     .map(Opening::Server)
@@ -230,6 +234,9 @@ mod web {
                 .replace_state_with_url(&JsValue::NULL, "", Some(&path))?;
         }
         let time: usize = params.get("time").and_then(|t| t.parse().ok()).unwrap_or(0);
+        let geometry = params.get("geometry");
+        let params_store = params.get("store").map(|_| ());
+        let token_geometry = token.clone();
         // a mesh store is read in the mesh worker, its pieces made there
         let base = base_url(&window);
         crate::mesh::start(&module, &format!("{base}/mesh-worker.js"));
@@ -301,7 +308,11 @@ mod web {
                         }
                         .with_render_note(crate::ON_THE_MAIN_THREAD),
                     };
-                    Ok(Box::new(app.with_time(time)))
+                    // a geometry over the store (`?store=…&geometry=…`), read with its token
+                    let over = params_store.and(geometry.as_deref());
+                    Ok(Box::new(
+                        app.with_time(time).with_geometry(over, token_geometry),
+                    ))
                 }),
             )
             .await;

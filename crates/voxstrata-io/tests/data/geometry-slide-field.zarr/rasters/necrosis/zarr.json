@@ -1,0 +1,26 @@
+{
+  "zarr_format": 3,
+  "node_type": "group",
+  "attributes": {
+    "source": "necrosis",
+    "origin_um": [
+      6135.218667867113,
+      2322.1510841480313
+    ],
+    "spacing_um": [
+      1.7685842225042125,
+      1.7685842225042125
+    ],
+    "attributes": {
+      "provenance": {
+        "source": "$SLIDEVIZ_DATA/predictions/mouse_apap_281mg_m1_he_necrosis.npz",
+        "sha256": "75413f1431c61affa6a0deb798c34f0d924a8bfecd075b41cb0e5415bfb9aa8f",
+        "values": "call_E, 1 necrotic, 0 not",
+        "cutoff": 0.75,
+        "resampling": "majority of the calls at 0.4421460556260532 um/px per pixel",
+        "fill": "nearest",
+        "filled_share": 0.08234471450617284
+      }
+    }
+  }
+}
