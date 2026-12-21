@@ -4,8 +4,9 @@
 
 mod result4;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use contracts::{Derivation, GridMeta, ImageKind, RESULT_VOXEL_CONTRACT, TagKind, VoxelResultMeta};
 use serde_json::{Value, json};
@@ -13,6 +14,43 @@ use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 
 pub use result4::Result4Builder;
+
+/// A directory for the files a test holds until its process ends (a store which a worker's
+/// thread of the tests reads: no test can remove it when it is done): `name` with the
+/// process's id, in `voxstrata-tests` under the system's temporary directory, made empty. The
+/// directories of `name` which earlier processes left there an hour ago or longer are removed,
+/// so they do not pile up.
+pub fn kept_dir(name: &str) -> PathBuf {
+    kept_dir_in(
+        &std::env::temp_dir().join("voxstrata-tests"),
+        name,
+        Duration::from_secs(3600),
+    )
+}
+
+/// [`kept_dir`] under `base`, removing the directories of `name` left there, last changed
+/// `old` ago or longer.
+pub fn kept_dir_in(base: &Path, name: &str, old: Duration) -> PathBuf {
+    let dir = base.join(format!("{name}-{}", std::process::id()));
+    let prefix = format!("{name}-");
+    // (another process may remove the same directory at the same time: no error then)
+    for left in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let of_name = left
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix))
+            .is_some_and(|id| id.parse::<u32>().is_ok());
+        let aged = left
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= old));
+        if of_name && (aged || left.path() == dir) {
+            let _ = std::fs::remove_dir_all(left.path());
+        }
+    }
+    std::fs::create_dir_all(&dir).expect("a directory for the tests' files");
+    dir
+}
 
 /// The value of a field at (t, z, y, x).
 type FieldFn = Box<dyn Fn(u32, u32, u32, u32) -> f32>;

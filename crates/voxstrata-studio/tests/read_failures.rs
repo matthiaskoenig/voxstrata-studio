@@ -12,7 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use voxstrata_doc::present::MeshWant;
 use voxstrata_io::result4::Result4Store;
-use voxstrata_io::testing::Result4Builder;
+use voxstrata_io::testing::{Result4Builder, kept_dir};
 use voxstrata_io::zarr3::FsStore;
 use voxstrata_studio::bridge::{decode, encode};
 use voxstrata_studio::mesh_worker::{
@@ -79,7 +79,8 @@ fn start_worker(path: PathBuf) {
 /// The window's link to the worker (one for the tests, started once), holding the store.
 fn remote() -> Arc<RemoteMesh> {
     static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| start_worker(store(&tempfile::tempdir().unwrap().keep())));
+    // the worker holds the store until the process ends: no test can remove it
+    STARTED.call_once(|| start_worker(store(&kept_dir("read-failures"))));
     Arc::new(pollster::block_on(RemoteMesh::open("cubes.zarr", None, ask)).unwrap())
 }
 
@@ -119,7 +120,7 @@ fn a_worker_which_stopped_answering_says_to_reload_the_page_once() {
         .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"));
     h.state_mut().show_variables(&["glucose", "oxygen"]);
-    // (a panel which draws no values does not settle: it is stepped until it says why)
+    // stepped until the oxygen's panel says why it has no values (it draws its shape bare)
     until(&mut h, "the panel says why", |h| {
         !h.state().notes().is_empty()
     });

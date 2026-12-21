@@ -16,7 +16,7 @@ use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::{Mode3d, RangeMode};
 use voxstrata_io::result4::Result4Store;
-use voxstrata_io::testing::Result4Builder;
+use voxstrata_io::testing::{Result4Builder, kept_dir};
 use voxstrata_io::zarr3::FsStore;
 use voxstrata_render::Hit;
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
@@ -95,7 +95,7 @@ static WORKER_STORE: OnceLock<PathBuf> = OnceLock::new();
 fn worker() -> (PathBuf, Arc<RemoteMesh>) {
     let path = WORKER_STORE
         .get_or_init(|| {
-            let dir = tempfile::tempdir().unwrap().keep();
+            let dir = kept_dir("fem-volume");
             let path = long(&dir);
             let (inbox, calls) = channel::<Call>();
             assert!(WORKER.set(Mutex::new(inbox)).is_ok(), "one worker");
