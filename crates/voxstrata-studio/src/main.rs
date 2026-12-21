@@ -1,9 +1,9 @@
 //! `voxstrata-studio [<store> [<field>]]`: open a result store, or the synthetic field with
 //! `--synthetic <edge>` (the default without a store); `--screenshot <png>` saves the window once
 //! every brick arrived and closes it, or fails when the window did not open, or did not settle,
-//! within `--wait`. A store may be an address (`http://host:port/...`): of a store `voxstrata serve` serves, or
-//! of the server itself, whose stores and runs the window lists; its token comes from the
-//! address (`#token=...`) or `VOXSTRATA_TOKEN`.
+//! within `--wait`. A store may be an address (`http://host:port/...`): of a store
+//! `voxstrata serve` serves, or of the server itself, whose stores and runs the window lists;
+//! its token comes from the address (`#token=...`) or `VOXSTRATA_TOKEN`.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {

@@ -4,9 +4,9 @@
 
 mod result4;
 
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use contracts::{Derivation, GridMeta, ImageKind, RESULT_VOXEL_CONTRACT, TagKind, VoxelResultMeta};
 use serde_json::{Value, json};
@@ -15,39 +15,64 @@ use zarrs::filesystem::FilesystemStore;
 
 pub use result4::Result4Builder;
 
+/// The locks this process holds on its kept directories ([`kept_dir`]), until it ends.
+static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
+
 /// A directory for the files a test holds until its process ends (a store which a worker's
 /// thread of the tests reads: no test can remove it when it is done): `name` with the
 /// process's id, in `voxstrata-tests` under the system's temporary directory, made empty. The
-/// directories of `name` which earlier processes left there an hour ago or longer are removed,
-/// so they do not pile up.
+/// process holds a lock on it while it lives; the directories of `name` whose process ended
+/// (its lock let go) are removed, so they do not pile up, and none of a run still going is
+/// touched.
 pub fn kept_dir(name: &str) -> PathBuf {
-    kept_dir_in(
-        &std::env::temp_dir().join("voxstrata-tests"),
-        name,
-        Duration::from_secs(3600),
-    )
+    kept_dir_in(&std::env::temp_dir().join("voxstrata-tests"), name)
 }
 
-/// [`kept_dir`] under `base`, removing the directories of `name` left there, last changed
-/// `old` ago or longer.
-pub fn kept_dir_in(base: &Path, name: &str, old: Duration) -> PathBuf {
+/// The lock file of the kept directory `dir`: beside it.
+fn lock_of(dir: &Path) -> PathBuf {
+    let mut name = dir.file_name().unwrap_or_default().to_owned();
+    name.push(".lock");
+    dir.with_file_name(name)
+}
+
+/// [`kept_dir`] under `base`.
+pub fn kept_dir_in(base: &Path, name: &str) -> PathBuf {
     let dir = base.join(format!("{name}-{}", std::process::id()));
+    std::fs::create_dir_all(base).expect("a directory for the tests' files");
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if !held.iter().any(|(d, _)| *d == dir) {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_of(&dir))
+            .expect("the lock of the tests' directory");
+        lock.lock().expect("the lock of the tests' directory");
+        held.push((dir.clone(), lock));
+    }
+    // the directories of processes which ended: their locks are free. One with no lock file is
+    // not known to be such, and stays. (Another process may remove the same one at the same
+    // time: no error then.)
     let prefix = format!("{name}-");
-    // (another process may remove the same directory at the same time: no error then)
     for left in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let left = left.path();
         let of_name = left
             .file_name()
-            .to_str()
+            .and_then(|n| n.to_str())
             .and_then(|n| n.strip_prefix(&prefix))
             .is_some_and(|id| id.parse::<u32>().is_ok());
-        let aged = left
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= old));
-        if of_name && (aged || left.path() == dir) {
-            let _ = std::fs::remove_dir_all(left.path());
+        if !of_name || left == dir {
+            continue;
+        }
+        let Ok(lock) = OpenOptions::new().write(true).open(lock_of(&left)) else {
+            continue;
+        };
+        if lock.try_lock().is_ok() {
+            let _ = std::fs::remove_dir_all(&left);
+            let _ = std::fs::remove_file(lock_of(&left));
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a directory for the tests' files");
     dir
 }
