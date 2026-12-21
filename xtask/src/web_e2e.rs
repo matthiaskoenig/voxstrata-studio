@@ -220,6 +220,8 @@ struct Measured {
     /// The vessel store's 3D cutaway with its vessel trees, flow lines and pressure lines,
     /// orbited at 1440p: its frames' median and 95th percentile, ms.
     perfusion_ms: [f64; 2],
+    /// The canvas the perfusion orbit drew, px.
+    perfusion_px: [f64; 2],
 }
 
 fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
@@ -297,8 +299,8 @@ pub fn web_e2e() -> ExitCode {
     if m.perfusion_ms[0] > 0.0 {
         println!(
             "the vessel trees, flow lines and pressure lines of a mesh orbited (worker, {:.0} x {:.0} px): frames {:.1} ms median ({:.0} fps), {:.1} ms p95",
-            m.orbit_px[0],
-            m.orbit_px[1],
+            m.perfusion_px[0],
+            m.perfusion_px[1],
             m.perfusion_ms[0],
             1000.0 / m.perfusion_ms[0],
             m.perfusion_ms[1]
@@ -527,7 +529,7 @@ fn mesh_flow(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
         "screenshot",
         &out.join("e2e-mesh-vessels.png").to_string_lossy(),
     ]);
-    (_, m.perfusion_ms) = orbited_frames()?;
+    (m.perfusion_px, m.perfusion_ms) = orbited_frames()?;
     let mut refused = webgpu_refusals()?;
     refused.extend(gpu_errors()?);
     refused.extend(console_errors()?);
