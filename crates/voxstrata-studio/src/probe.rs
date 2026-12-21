@@ -384,7 +384,7 @@ impl Probe {
         let position_um = hit.position.to_array().map(f64::from);
         match &what {
             Readable::Bricks { vars, flow } => self.at_bricks(vars, flow, position_um, time),
-            Readable::Mesh(mesh) => self.at_mesh(mesh, position_um, time),
+            Readable::Mesh(mesh) => self.at_mesh(mesh, position_um, f64::from(hit.error), time),
         }
     }
 
@@ -442,10 +442,12 @@ impl Probe {
         ))
     }
 
+    /// The reading of `mesh` at `position_um`, picked with the pick's `error` (um).
     fn at_mesh(
         &mut self,
         mesh: &MeshPoints,
         position_um: [f64; 3],
+        error: f64,
         time: u32,
     ) -> Option<ProbeReading> {
         if mesh.vars.is_empty() && mesh.flow.is_none() {
@@ -456,7 +458,7 @@ impl Probe {
         if self.start(key) {
             let mesh = mesh.clone();
             self.reads.spawn(async move {
-                let found = read_mesh(&mesh, time, position_um).await;
+                let found = read_mesh(&mesh, time, position_um, error).await;
                 (key, found)
             });
         }
@@ -602,9 +604,10 @@ async fn read_velocity(
     Ok(Some(v))
 }
 
-/// What `mesh` holds at `p` at time `time`: its variables' values, and the perfusion where the
-/// store has one; each standing alone, a value that could not be read said why.
-async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
+/// What `mesh` holds at `p` (picked with the pick's `error`, um) at time `time`: its variables'
+/// values, and the perfusion where the store has one; each standing alone, a value that could
+/// not be read said why.
+async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3], error: f64) -> Found {
     let mut keys: Vec<String> = mesh.vars.iter().map(|v| v.key.clone()).collect();
     if let Some(pressure) = &mesh.flow {
         keys.push(pressure.key.clone());
@@ -614,7 +617,8 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3]) -> Found {
         time,
         points: vec![p],
         velocity: mesh.flow.is_some(),
-        picked: true,
+        // a point picked on the surface: read within the pick's error of it
+        picked: vec![Some(error)],
     };
     let read = match mesh.reader.read_points(&want).await {
         Ok(read) => read,

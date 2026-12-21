@@ -1,9 +1,9 @@
 //! The values the native reader finds on a mesh at a point, per time: what the web build's E2E
 //! (`cargo xtask web-e2e`) compares the probe and a pinned point's course on a mesh with.
 //!
-//! `mesh_values_at <store> <variable> <x> <y> <z>` (the point in um, picked on the mesh: read
-//! within a pick's float32 error, as the probe reads it) prints a JSON array with a value per
-//! output time written (null where there is none).
+//! `mesh_values_at <store> <variable> <x> <y> <z> <error>` (the point in um, picked on the mesh
+//! with the pick's error in um: read within it, as the probe reads it) prints a JSON array with
+//! a value per output time written (null where there is none).
 
 use std::sync::Arc;
 
@@ -14,10 +14,13 @@ use voxstrata_io::zarr3::FsStore;
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [store, variable, x, y, z] = args.as_slice() else {
-        return Err("usage: mesh_values_at <store> <variable> <x> <y> <z>".to_owned());
+    let [store, variable, x, y, z, error] = args.as_slice() else {
+        return Err("usage: mesh_values_at <store> <variable> <x> <y> <z> <error>".to_owned());
     };
     let at = [x, y, z].map(|v| v.parse::<f64>().unwrap_or(f64::NAN));
+    let error = error
+        .parse::<f64>()
+        .map_err(|e| format!("the error {error}: {e}"))?;
     let source = pollster::block_on(Result4Store::open(Arc::new(FsStore::new(store))))
         .map_err(|e| format!("{store}: {e}"))?;
     let var = source
@@ -33,7 +36,7 @@ fn main() -> Result<(), String> {
                 time,
                 points: vec![at],
                 velocity: false,
-                picked: true,
+                picked: vec![Some(error)],
             };
             pollster::block_on(read_points(&locator, &source, &want))
                 .ok()

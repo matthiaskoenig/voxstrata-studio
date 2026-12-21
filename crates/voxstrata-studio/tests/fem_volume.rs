@@ -198,6 +198,7 @@ fn probed_at(
         layer: 1,
         position: glam::Vec3::from(p),
         item: 0,
+        error: 0.0,
     });
     let start = std::time::Instant::now();
     loop {

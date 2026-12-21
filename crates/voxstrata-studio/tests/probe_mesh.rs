@@ -59,6 +59,7 @@ fn probed(probe: &mut Probe, what: &Readable, p: [f64; 3], time: u32) -> ProbeRe
         layer: 1,
         position: glam::Vec3::from(p.map(|c| c as f32)),
         item: 0,
+        error: 0.0,
     });
     let start = Instant::now();
     loop {
@@ -580,5 +581,112 @@ fn the_readout_and_the_legend_write_a_point_alike() {
     assert!(
         h.query_by_label(&written).is_some(),
         "the readout writes the point as the legend does: {written}"
+    );
+}
+
+#[test]
+fn zoomed_far_out_a_point_on_the_surface_reads_and_its_pin_s_course_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cubes(dir.path());
+    let mut h = window(&path, "glucose", [1280.0, 800.0]);
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let distance = |h: &Harness<'static, StudioApp>| {
+        h.state().report()["cameras"][0]["distance"]
+            .as_f64()
+            .unwrap()
+    };
+    let home = distance(&h);
+    // the wheel zooms out to 50 times the home distance: the mesh a speck at the centre
+    let canvas = h
+        .get_by_role_and_label(Role::Canvas, "Panel 1: glucose")
+        .rect();
+    let centre = egui::pos2(canvas.center().x as f32, canvas.center().y as f32);
+    h.hover_at(centre);
+    while distance(&h) < 50.0 * home {
+        let step = (50.0 * home / distance(&h)).ln().min(0.5) as f32 / 0.002;
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -step - 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    settle(&mut h);
+    let far = distance(&h) / home;
+    assert!((50.0..55.0).contains(&far), "{far} times the home distance");
+    // the surface around the centre reads a value wherever the pointer finds it, never "Off
+    // the mesh" (the pick's error grows with the distance; the mesh is some 9 px across)
+    let mut read = 0;
+    for dy in -4..=4 {
+        for dx in -4..=4 {
+            // off the panel first: a reading is of the pixel hovered last
+            h.event(egui::Event::PointerGone);
+            settle(&mut h);
+            h.hover_at(centre + egui::vec2(dx as f32, dy as f32));
+            settle(&mut h);
+            let probe = h.state().report()["probe"].clone();
+            // (beside the speck the pointer finds nothing, and the probe says nothing)
+            if !probe.is_null() {
+                assert!(
+                    probe["values"][0][1].is_number(),
+                    "{dx}, {dy} px from the centre: {probe}"
+                );
+                read += 1;
+            }
+        }
+    }
+    assert!(read >= 9, "{read} pixels read");
+    h.hover_at(centre);
+    h.run_steps(2);
+    // a click there pins the point, and its course shows
+    h.get_by_role_and_label(Role::Canvas, "Panel 1: glucose")
+        .click();
+    until(&mut h, "a point is pinned", |h| {
+        h.query_by_label("Remove point 1").is_some()
+    });
+    until(&mut h, "the pin's course", |h| {
+        h.state().report()["courses"][0]["lines"][0]["values"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty() && v.iter().all(serde_json::Value::is_number))
+    });
+}
+
+#[test]
+fn a_pinned_point_off_the_mesh_says_why_it_has_no_course() {
+    use voxstrata_studio::courses::Courses;
+    use voxstrata_studio::pins::Pins;
+    let dir = tempfile::tempdir().unwrap();
+    // cubes of 10 um, the top at z = 40 um: a point pinned on another store's mesh lies above
+    let store = open(&cubes(dir.path()));
+    let what = readable(&store, "fields/glucose");
+    let mut pins = Pins::default();
+    pins.add([15.0, 15.0, 15.0]).unwrap();
+    pins.add([15.0, 15.0, 45.0]).unwrap();
+    let mut courses = Courses::default();
+    let start = Instant::now();
+    let lanes = loop {
+        let lanes = courses.poll(&pins, what.clone(), 0);
+        if courses.status().is_none() && !lanes[0].lines[0].values.is_empty() {
+            break lanes;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the courses read"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(lanes[0].lines[0].values.iter().all(Option::is_some));
+    assert!(lanes[0].lines[1].values.iter().all(Option::is_none));
+    // not a silent empty course: what happened, and what to do
+    assert_eq!(courses.lost(), [2]);
+    assert_eq!(
+        courses.lost_text().as_deref(),
+        Some(
+            "Point 2 lies off the mesh, which has no values there: remove it and pin a point on \
+             the mesh."
+        )
     );
 }

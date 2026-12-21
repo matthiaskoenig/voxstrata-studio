@@ -185,13 +185,6 @@ impl BucketGrid {
 /// it by its position's rounding ([`Locator::pick_reach`]).
 pub const PICK_ROUNDING_STEPS: f64 = 16.0;
 
-/// The float32 steps of a mesh's box diagonal a point picked on its surface may lie off it by
-/// the float32 depth it is unprojected from ([`Locator::pick_reach`]). That error grows with the
-/// camera's distance (its near plane is a hundredth of it): measured up to about 100 steps of
-/// the distance, with the mesh framed and zoomed out; these steps hold for a camera up to 20
-/// diagonals away, where the mesh is a speck.
-pub const PICK_DEPTH_STEPS: f64 = 2048.0;
-
 /// Finds the cell a point lies in and its barycentric weights.
 #[derive(Clone, Debug)]
 pub struct Locator {
@@ -272,18 +265,18 @@ impl Locator {
         }
     }
 
-    /// How far off the mesh a point picked on its drawn surface may lie, in um: the float32
-    /// error of a pick at the mesh's scale, [`PICK_ROUNDING_STEPS`] of its largest coordinate
-    /// and [`PICK_DEPTH_STEPS`] of its box's diagonal; far below a cell.
+    /// How far off the mesh a point picked on its drawn surface may lie, in um: the pick's own
+    /// `error` (of the depth it was unprojected from, which grows with the camera's distance:
+    /// [`voxstrata_render::Hit::error`]) and its position's float32 rounding at the
+    /// mesh's scale, [`PICK_ROUNDING_STEPS`] of its largest coordinate.
     /// [`Locator::locate_near`] reads a picked point within it.
-    pub fn pick_reach(&self) -> f64 {
+    pub fn pick_reach(&self, error: f64) -> f64 {
         let [lo, hi] = self.grid.bounds;
         let largest = (0..3)
             .map(|a| lo[a].abs().max(hi[a].abs()))
             .fold(0.0, f64::max);
-        let diagonal = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f64>().sqrt();
-        let reach =
-            f64::from(f32::EPSILON) * (PICK_ROUNDING_STEPS * largest + PICK_DEPTH_STEPS * diagonal);
+        let rounding = f64::from(f32::EPSILON) * PICK_ROUNDING_STEPS * largest;
+        let reach = rounding + error.max(0.0);
         if reach.is_finite() { reach } else { 0.0 }
     }
 

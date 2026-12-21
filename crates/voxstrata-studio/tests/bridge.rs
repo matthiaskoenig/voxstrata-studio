@@ -204,6 +204,7 @@ fn messages_round_trip() {
                 layer: 7,
                 position: Vec3::new(10.0, 20.0, 5.0),
                 item: 0,
+                error: 0.25,
             }),
         },
         FromWorker::Picked { id: 6, hit: None },

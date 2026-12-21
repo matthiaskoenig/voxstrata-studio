@@ -48,6 +48,7 @@ fn hit(position: Vec3) -> Option<Hit> {
         layer: 1,
         position,
         item: 0,
+        error: 0.0,
     })
 }
 

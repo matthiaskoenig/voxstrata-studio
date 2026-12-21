@@ -294,7 +294,7 @@ impl BrickSource for MeshBricks {
                 time,
                 points: vec![point],
                 velocity: false,
-                picked: false,
+                picked: Vec::new(),
             };
             let read = self.resampler.read_points(&want).await?;
             let values = read.values.into_iter().next().unwrap_or(Ok(Vec::new()))?;

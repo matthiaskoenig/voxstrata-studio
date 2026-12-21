@@ -859,7 +859,7 @@ fn mesh_probe(out: &Path) -> Result<(), String> {
     }
     let variable = probe["values"][0][0].as_str().ok_or("no variable")?;
     let time = probed["time"].as_u64().unwrap_or(0) as usize;
-    let native = mesh_values_at(variable, &probe["at"])?;
+    let native = mesh_values_at(variable, &probe["at"], &probe["error"])?;
     compare(
         "the probe on the mesh",
         &[probe["values"][0][1].as_f64().unwrap_or(f64::NAN)],
@@ -877,7 +877,10 @@ fn mesh_probe(out: &Path) -> Result<(), String> {
         "screenshot",
         &out.join("e2e-mesh-probe.png").to_string_lossy(),
     ]);
-    let at = &shown["pins"][pinned]["at"];
+    let (at, error) = (
+        &shown["pins"][pinned]["at"],
+        &shown["pins"][pinned]["error"],
+    );
     let course: Vec<f64> = shown["courses"][0]["lines"][pinned]["values"]
         .as_array()
         .map(|v| v.iter().filter_map(Value::as_f64).collect())
@@ -885,14 +888,15 @@ fn mesh_probe(out: &Path) -> Result<(), String> {
     compare(
         "the pin's course on the mesh",
         &course,
-        &mesh_values_at(variable, at)?,
+        &mesh_values_at(variable, at, error)?,
     )
 }
 
 /// The values of `variable` of the vessel store at `at` per time written, as the native reader
-/// reads them at a picked point.
-fn mesh_values_at(variable: &str, at: &Value) -> Result<Vec<f64>, String> {
+/// reads them at a point picked with the pick's `error` (um).
+fn mesh_values_at(variable: &str, at: &Value, error: &Value) -> Result<Vec<f64>, String> {
     let coord = |i: usize| at[i].as_f64().map(|v| v.to_string()).ok_or("no point");
+    let error = error.as_f64().ok_or("no pick's error")?.to_string();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .args([
@@ -908,6 +912,7 @@ fn mesh_values_at(variable: &str, at: &Value) -> Result<Vec<f64>, String> {
             &coord(0)?,
             &coord(1)?,
             &coord(2)?,
+            &error,
         ])
         .output()
         .map_err(|e| format!("mesh_values_at: {e}"))?;

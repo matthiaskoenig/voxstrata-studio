@@ -27,7 +27,16 @@ pub struct Hit {
     pub position: Vec3,
     /// The part of the layer: a FEM surface's cell, a piece of tubes; 0 for the others.
     pub item: u32,
+    /// How far the point may lie from the layer's surface by the pick's own error, world units:
+    /// of a point unprojected from the depth read back, that depth's float32 error carried
+    /// along the ray (which grows with the camera's distance); 0 for a point computed (a
+    /// slice's, a piece of tubes').
+    pub error: f32,
 }
+
+/// The float32 steps of a depth read back that a pick's point may be off by: its rasterizer's
+/// rounding of the depth it interpolates (measured at about 1.5 steps) with room to spare.
+const DEPTH_STEPS: f32 = 8.0;
 
 /// The format of the row of depths a pick reads back.
 const PROBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -240,14 +249,14 @@ impl PickFuture {
                             let depth = f32::from_le_bytes(word(4 * i));
                             let item = u32::from_le_bytes(word(4 * (n + i)));
                             if depth < 1.0 {
-                                let [x, y] = self.ndc;
-                                let p = self.inverse * Vec4::new(x, y, depth, 1.0);
+                                let (position, error) = unproject(self.inverse, self.ndc, depth);
                                 found.push((
                                     depth,
                                     Hit {
                                         layer,
-                                        position: p.truncate() / p.w,
+                                        position,
                                         item,
+                                        error,
                                     },
                                 ));
                             }
@@ -291,6 +300,27 @@ impl Future for PickFuture {
             None => Poll::Pending,
         }
     }
+}
+
+/// The point at `depth` under the pixel at `ndc` of a view whose clip space `inverse` maps back
+/// to the world, and how far off it may lie by the depth's float32 error ([`DEPTH_STEPS`] of
+/// it either way along the ray, unprojected in float64).
+fn unproject(inverse: Mat4, ndc: [f32; 2], depth: f32) -> (Vec3, f32) {
+    let p = inverse * Vec4::new(ndc[0], ndc[1], depth, 1.0);
+    let position = p.truncate() / p.w;
+    let inverse = inverse.as_dmat4();
+    let at = |d: f64| {
+        let p = inverse * glam::DVec4::new(f64::from(ndc[0]), f64::from(ndc[1]), d, 1.0);
+        p.truncate() / p.w
+    };
+    let d = f64::from(depth);
+    let step = f64::from(DEPTH_STEPS) * f64::from(f32::EPSILON) * d.abs().max(f64::MIN_POSITIVE);
+    let here = at(d);
+    let error = at((d - step).max(0.0))
+        .distance(here)
+        .max(at(d + step).distance(here));
+    let error = if error.is_finite() { error as f32 } else { 0.0 };
+    (position, error)
 }
 
 /// The pixel's centre in normalized device coordinates, for a view of `size` px.

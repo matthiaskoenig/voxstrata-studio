@@ -45,6 +45,9 @@ pub struct Pin {
     pub number: u8,
     /// Where it is, um.
     pub at: [f64; 3],
+    /// How far off the surface it was picked on it may lie, um: the pick's own error
+    /// ([`voxstrata_render::Hit::error`]); 0 for a point given (a link's).
+    pub error: f64,
 }
 
 /// The pinned points, in the order they were pinned.
@@ -61,10 +64,16 @@ impl Pins {
         self.grid = grid;
     }
 
-    /// Pin `at`: its number, or why not.
+    /// Pin `at`, a point given: its number, or why not.
     pub fn add(&mut self, at: [f64; 3]) -> Result<u8, PinRefused> {
+        self.add_picked(at, 0.0)
+    }
+
+    /// Pin `at`, picked on a surface with the pick's `error` (um; it may lie that far off the
+    /// grid's box): its number, or why not.
+    pub fn add_picked(&mut self, at: [f64; 3], error: f64) -> Result<u8, PinRefused> {
         if let Some((lo, hi)) = self.grid
-            && !(0..3).all(|a| at[a] >= lo[a] && at[a] <= hi[a])
+            && !(0..3).all(|a| at[a] >= lo[a] - error && at[a] <= hi[a] + error)
         {
             return Err(PinRefused::OffTheGrid);
         }
@@ -74,7 +83,7 @@ impl Pins {
         let number = (1..=MAX_PINS as u8)
             .find(|n| !self.pins.iter().any(|p| p.number == *n))
             .expect("a free number below the most");
-        self.pins.push(Pin { number, at });
+        self.pins.push(Pin { number, at, error });
         Ok(number)
     }
 

@@ -30,6 +30,15 @@ impl StudioApp {
                 "level": level,
                 "resampled": s.presenter.draws_resampled(&s.doc, *panel),
                 "at": position_um,
+                // how far off the surface the point may lie by its pick's error, um
+                "error": match s.points.at_pin {
+                    Some(n) => s.points.pins.iter().find(|p| p.number == n).map(|p| p.error),
+                    None => s
+                        .points
+                        .probe_hit
+                        .and_then(|(_, _, hit)| hit)
+                        .map(|hit| f64::from(hit.error)),
+                },
                 "flow": flow.as_ref().map(|f| serde_json::json!({
                     "pressure": f.pressure.clone().ok().flatten(),
                     "speed": f.speed().ok().flatten(),
@@ -64,7 +73,7 @@ impl StudioApp {
             .points
             .pins
             .iter()
-            .map(|p| serde_json::json!({ "number": p.number, "at": p.at }))
+            .map(|p| serde_json::json!({ "number": p.number, "at": p.at, "error": p.error }))
             .collect();
         let courses: Vec<serde_json::Value> = s
             .points
@@ -105,6 +114,8 @@ impl StudioApp {
             "probe": probe,
             "pins": pins,
             "courses": courses,
+            // the points off the mesh, which have no course (and say so)
+            "courses_lost": s.points.courses.lost(),
             "course_level": s.points.courses.level(),
             "places": places,
             "frame_ms": frame_ms,

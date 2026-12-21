@@ -145,10 +145,11 @@ pub struct PointsWant {
     pub points: Vec<[f64; 3]>,
     /// Whether to read the perfusion's velocity too.
     pub velocity: bool,
-    /// Whether the points were picked on the drawn mesh: a point picked on its surface is a
-    /// little off it by the pick's float32, and is read in the cell beside it within that
-    /// error ([`Locator::pick_reach`]). Not picked: on the mesh only.
-    pub picked: bool,
+    /// Per point, where it was picked on the drawn mesh, the pick's own error, um
+    /// ([`voxstrata_render::Hit::error`]): a point picked on its surface is a little off it,
+    /// and is read in the cell beside it within that error and its float32 rounding
+    /// ([`Locator::pick_reach`]). None (or no entry): not picked, read on the mesh only.
+    pub picked: Vec<Option<f64>>,
 }
 
 /// The values of the variables `want.vars` of `source` at the points `want.points` at time
@@ -164,15 +165,17 @@ pub async fn read_points(
     want: &PointsWant,
 ) -> Result<PointsRead, String> {
     let variables = source.variables();
-    let reach = if want.picked {
-        locator.pick_reach()
-    } else {
-        0.0
-    };
     let located: Vec<Option<(u32, [f64; 4])>> = want
         .points
         .iter()
-        .map(|&p| locator.locate_near(p, reach))
+        .enumerate()
+        .map(|(i, &p)| {
+            let reach = match want.picked.get(i).copied().flatten() {
+                Some(error) => locator.pick_reach(error),
+                None => 0.0,
+            };
+            locator.locate_near(p, reach)
+        })
         .collect();
     let mut values = Vec::with_capacity(want.vars.len());
     for var in &want.vars {

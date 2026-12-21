@@ -768,6 +768,7 @@ impl Renderer {
                             layer: layer.id,
                             position,
                             item: 0,
+                            error: 0.0,
                         },
                     ));
                 }
@@ -779,6 +780,7 @@ impl Renderer {
                             layer: layer.id,
                             position,
                             item,
+                            error: 0.0,
                         },
                     ));
                 }

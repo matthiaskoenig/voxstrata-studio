@@ -57,8 +57,12 @@ fn pin_key(p: &Pin) -> PinKey {
 /// A point's values so far: per variable per time; and per time whether it was read.
 type PinValues = (Vec<Vec<Option<f64>>>, Vec<bool>);
 
-/// The values of the points read at a time: per point, per variable.
-type TimeRead = (u64, u32, Result<Vec<(PinKey, Vec<Option<f64>>)>, String>);
+/// A point read: its key, whether it was found (on the mesh; on the grid, which a pin is), and
+/// per variable its value.
+type PointRead = (PinKey, bool, Vec<Option<f64>>);
+
+/// The values of the points read at a time.
+type TimeRead = (u64, u32, Result<Vec<PointRead>, String>);
 
 /// The time courses of a window.
 #[derive(Default)]
@@ -77,6 +81,10 @@ pub struct Courses {
     in_flight: BTreeSet<u32>,
     written: u32,
     failure: Option<String>,
+    /// Per point the error of the pick that pinned it, um ([`Pin::error`]).
+    errors: HashMap<PinKey, f64>,
+    /// The points not found where they are read (off the mesh): no values, and said so.
+    lost: BTreeSet<PinKey>,
 }
 
 /// The finest level of `grids` whose reads for `points` at `written` times fit the budget, else
@@ -137,12 +145,15 @@ impl Courses {
             self.values.clear();
             self.in_flight.clear();
             self.failure = None;
+            self.lost.clear();
         }
         let names = what.names();
         // the points pinned, each with its values so far
         let count = times.len().max(written as usize);
         let keys: Vec<PinKey> = pins.iter().map(pin_key).collect();
         self.values.retain(|k, _| keys.contains(k));
+        self.lost.retain(|k| keys.contains(k));
+        self.errors = pins.iter().map(|p| (pin_key(p), p.error)).collect();
         for key in &keys {
             self.values
                 .entry(*key)
@@ -155,7 +166,10 @@ impl Courses {
             self.in_flight.remove(&time);
             match result {
                 Ok(read) => {
-                    for (key, per_variable) in read {
+                    for (key, found, per_variable) in read {
+                        if !found {
+                            self.lost.insert(key);
+                        }
                         if let Some((values, loaded)) = self.values.get_mut(&key) {
                             for (lane, v) in values.iter_mut().zip(per_variable) {
                                 if let Some(slot) = lane.get_mut(time as usize) {
@@ -204,11 +218,14 @@ impl Courses {
             if self.in_flight.contains(&time) {
                 continue;
             }
-            let lacking: Vec<(PinKey, [f64; 3])> = self
+            let lacking: Vec<(PinKey, [f64; 3], f64)> = self
                 .values
                 .iter()
                 .filter(|(_, (_, loaded))| !loaded.get(time as usize).copied().unwrap_or(true))
-                .map(|(k, _)| (*k, k.1.map(f64::from_bits)))
+                .map(|(k, _)| {
+                    let error = self.errors.get(k).copied().unwrap_or(0.0);
+                    (*k, k.1.map(f64::from_bits), error)
+                })
                 .collect();
             if lacking.is_empty() {
                 continue;
@@ -251,6 +268,33 @@ impl Courses {
         self.level.map(|l| format!("Values from level {l}"))
     }
 
+    /// The numbers of the points not found where they are read (off the mesh: a point pinned
+    /// on another store's), which have no values.
+    pub fn lost(&self) -> Vec<u8> {
+        self.lost.iter().map(|k| k.0).collect()
+    }
+
+    /// What the plot says of the points not found ([`Courses::lost`]): what happened, and
+    /// what to do.
+    pub fn lost_text(&self) -> Option<String> {
+        let lost = self.lost();
+        let named = match lost.as_slice() {
+            [] => return None,
+            [one] => format!("Point {one} lies"),
+            [rest @ .., last] => format!(
+                "Points {} and {last} lie",
+                rest.iter()
+                    .map(u8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        Some(format!(
+            "{named} off the mesh, which has no values there: remove it and pin a point on the \
+             mesh."
+        ))
+    }
+
     /// Why the courses stopped, if a read failed.
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
@@ -274,31 +318,37 @@ impl Courses {
 /// once (a chunk, which the store keeps), each point located once.
 async fn read_time(
     what: &Readable,
-    points: &[(PinKey, [f64; 3])],
+    points: &[(PinKey, [f64; 3], f64)],
     time: u32,
     level: u8,
-) -> Result<Vec<(PinKey, Vec<Option<f64>>)>, String> {
-    let mut out: Vec<(PinKey, Vec<Option<f64>>)> =
-        points.iter().map(|(k, _)| (*k, Vec::new())).collect();
+) -> Result<Vec<PointRead>, String> {
+    let mut out: Vec<PointRead> = points
+        .iter()
+        .map(|(k, ..)| (*k, true, Vec::new()))
+        .collect();
     let sources = match what {
         Readable::Mesh(mesh) => {
             let want = PointsWant {
                 vars: mesh.vars.iter().map(|v| v.key.clone()).collect(),
                 time,
-                points: points.iter().map(|(_, p)| *p).collect(),
+                points: points.iter().map(|(_, p, _)| *p).collect(),
                 velocity: false,
-                // as the probe reads them: a point clicked on the surface
-                picked: true,
+                // as the probe reads them: a point clicked on the surface, within its pick's
+                // error
+                picked: points.iter().map(|(.., error)| Some(*error)).collect(),
             };
             let read = mesh
                 .reader
                 .read_points(&want)
                 .await
                 .map_err(|e| said::unread("The time courses", &e))?;
+            for (slot, on) in out.iter_mut().zip(&read.on_mesh) {
+                slot.1 = *on;
+            }
             for per_point in read.values {
                 let per_point = per_point.map_err(|e| said::unread("The time courses", &e))?;
                 for (slot, v) in out.iter_mut().zip(per_point) {
-                    slot.1.push(v);
+                    slot.2.push(v);
                 }
             }
             return Ok(out);
@@ -309,12 +359,12 @@ async fn read_time(
         let grid = source.grid();
         let voxels: Vec<Option<[u32; 3]>> = points
             .iter()
-            .map(|(_, p)| voxel_at(&grid, u32::from(level), *p))
+            .map(|(_, p, _)| voxel_at(&grid, u32::from(level), *p))
             .collect();
         if source.resampled() {
             // the store's value at the point itself, as the probe reads it: not the voxel's
             // resampled one
-            for (slot, (voxel, (_, p))) in out.iter_mut().zip(voxels.iter().zip(points)) {
+            for (slot, (voxel, (_, p, _))) in out.iter_mut().zip(voxels.iter().zip(points)) {
                 let value = match voxel {
                     Some(voxel) => source
                         .sample_at(time, level, *voxel, *p)
@@ -322,7 +372,7 @@ async fn read_time(
                         .map_err(|e| said::unread(&format!("The time courses of {name}"), &e))?,
                     None => None,
                 };
-                slot.1.push(value.map(f64::from));
+                slot.2.push(value.map(f64::from));
             }
             continue;
         }
@@ -346,7 +396,7 @@ async fn read_time(
                 let x = texels[(i + BRICK * (j + BRICK * k)) as usize];
                 (!x.is_nan()).then_some(f64::from(x))
             });
-            slot.1.push(value);
+            slot.2.push(value);
         }
     }
     Ok(out)

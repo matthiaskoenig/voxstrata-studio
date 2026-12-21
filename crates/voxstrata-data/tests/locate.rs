@@ -362,21 +362,23 @@ fn a_pick_reads_within_its_float32_error_and_no_farther() {
     // cubes of 10 um far from the origin: the float32 of a picked point there is coarse
     let mesh = cubes([4, 3, 2], 10.0, [5000.0, -3000.0, 200.0], |_| false);
     let locator = Locator::new(&mesh);
-    let reach = locator.pick_reach();
-    // float32 steps of the largest coordinate (5040 um: 0.6 nm a step) and of the box's
-    // diagonal (54 um), the depth's error of a pick
+    // a pick whose depth's error is 0.02 um (a camera far out)
+    let depth = 0.02;
+    let reach = locator.pick_reach(depth);
+    // float32 steps of the largest coordinate (5040 um: 0.6 nm a step), and the pick's error
     let eps = f64::from(f32::EPSILON);
     let step = eps * 5040.0;
-    let depth = eps * (40.0f64 * 40.0 + 30.0 * 30.0 + 20.0 * 20.0).sqrt();
     assert!(
-        reach >= 8.0 * step + 1000.0 * depth,
-        "{reach} um: at least 8 steps of {step} and 1000 of {depth}"
+        reach >= 8.0 * step + depth,
+        "{reach} um: at least 8 steps of {step} and the pick's {depth}"
     );
     assert!(reach <= 0.05, "{reach} um: well below a cell of 10 um");
+    // a pick with no error of its own (computed) still reads within its rounding
+    assert!(locator.pick_reach(0.0) >= 8.0 * step);
     // on the top face's float32 a few steps off, and off by the depth's error: read, on the
     // face
     let top = 220.0;
-    for off in [step, 4.0 * step, 100.0 * depth] {
+    for off in [step, 4.0 * step, depth] {
         let p = [5015.0, -2985.0, top + off];
         assert_eq!(locator.locate(p), None);
         let (cell, w) = locator

@@ -59,7 +59,7 @@ pub(super) struct PendingClick {
 pub(super) struct Points {
     pub(super) probe: crate::probe::Probe,
     /// The last pick of the probe: its panel, what it picks and what it found.
-    probe_hit: Option<(usize, Aim, Option<Hit>)>,
+    pub(super) probe_hit: Option<(usize, Aim, Option<Hit>)>,
     /// What the probe says, and of which panel.
     pub(super) reading: Option<(usize, ProbeReading)>,
     pub(super) pins: Pins,
@@ -187,6 +187,7 @@ impl Studio {
                     layer: 0,
                     position: Vec3::from(pin.at.map(|c| c as f32)),
                     item: 0,
+                    error: pin.error as f32,
                 };
                 points.vessel = None;
                 points
@@ -225,7 +226,7 @@ impl Studio {
             let result = match hit {
                 Some(hit) => points
                     .pins
-                    .add(hit.position.to_array().map(f64::from))
+                    .add_picked(hit.position.to_array().map(f64::from), f64::from(hit.error))
                     .map(|_| ()),
                 None if aim == Aim::Surfaces => Err(PinRefused::NoSurface),
                 None if readable.is_mesh() => Err(PinRefused::OffTheMesh),
@@ -534,6 +535,16 @@ impl Studio {
                 });
             }
         });
+        // a point which lies off the mesh has no course: said, with what to do
+        if let Some(lost) = points
+            .courses
+            .lost_text()
+            .filter(|_| !points.pins.is_empty())
+        {
+            ui.add(
+                egui::Label::new(RichText::new(lost).color(p.warning).size(t.text.small)).wrap(),
+            );
+        }
         if points.pins.is_empty() {
             ui.add_space(6.0);
             ui.label(
