@@ -107,6 +107,25 @@ pub fn start(module: &JsValue, size: u32, script: &str) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Let the pool go (its element is let go): its workers terminated, each read waiting failed,
+/// the sources its workers opened forgotten.
+pub fn let_go() {
+    let pool = POOL.with(|p| p.borrow_mut().take());
+    SOURCES.with(|s| s.borrow_mut().clear());
+    let Some(pool) = pool else {
+        return;
+    };
+    for member in &pool.members {
+        member.worker.terminate();
+    }
+    for (_, waiting) in pool.waiting {
+        *waiting.answer.borrow_mut() = Some(Err(DataError::Failed("Studio was let go".into())));
+        if let Some(waker) = waiting.waker {
+            waker.wake();
+        }
+    }
+}
+
 /// A worker's answer: the texels of read `id`, or why it failed.
 fn answered(data: &JsValue) {
     let Some(id) = field(data, "id").as_f64().map(|id| id as u32) else {

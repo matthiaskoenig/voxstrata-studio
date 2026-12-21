@@ -82,7 +82,7 @@ impl Studio {
         self.toasts.add(
             &self.ctx,
             ToastKind::Warning,
-            format!("The link's point {named} was not pinned: {why}."),
+            format!("{} point {named} was not pinned: {why}.", self.given.of()),
             6.0,
         );
     }
@@ -95,7 +95,8 @@ impl Studio {
                 Err(e) => {
                     for (named, _) in located {
                         let said = format!(
-                            "The link's point {named} was not pinned. {}",
+                            "{} point {named} was not pinned. {}",
+                            self.given.of(),
                             voxstrata_doc::said::unread("Its place on the mesh", &e)
                         );
                         self.toasts.add(&self.ctx, ToastKind::Warning, said, 6.0);

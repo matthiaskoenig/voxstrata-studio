@@ -5,3 +5,5 @@ xtask = "run --quiet --package xtask --"
 # decoders run 38% to 55% faster with it (docs/results/m0-slide-tiles.md).
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]
+# wasm tests run in a browser (crates/voxstrata-studio-web/tests/element.rs)
+runner = "wasm-bindgen-test-runner"

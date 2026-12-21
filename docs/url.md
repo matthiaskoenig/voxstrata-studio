@@ -13,8 +13,9 @@ https://…/voxstrata-studio/?store=http://host:8000/stores/lobule.zarr&p1.var=o
 
 The link is read by one parser (`voxstrata_doc::query`, `Document::from_query` and
 `Document::from_pairs`, or `Document::from_pairs_over` over a kind of store's defaults), and
-written by one (`Document::to_query`, or `Document::to_query_over`). The Studio element takes
-the same names and value types as attributes.
+written by one (`Document::to_query`, or `Document::to_query_over`). The
+[`<voxstrata-studio>` element](#the-element) takes the same names and value types as
+attributes.
 
 ## The rules
 
@@ -155,6 +156,45 @@ Two names belong to the page, not to the view. They are kept in its address besi
 
 - `render=main` draws the panels on the page's thread, not in a render worker.
 - `synthetic=<edge>` sets the synthetic field's edge, where the link opens no store.
+
+## The element
+
+Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, which
+`element.js` (beside the web app) defines:
+
+```html
+<script type="module" src="https://…/voxstrata-studio/element.js"></script>
+<voxstrata-studio store="http://host:8000/stores/lobule.zarr" p1.var="oxygen" time="2">
+</voxstrata-studio>
+```
+
+- **Attributes** are the link's names and values, read by the same parser. The page's own
+  attributes (`id`, `class`, `style`, `data-*`, `aria-*`, ...) are left alone. What Studio does
+  not know is said once, in the element's `error` event and in the console, in the words of
+  [What is said](#what-is-said) with "The element's" for "The link's", and left out. A change
+  of the attributes shows their view, in place for the store shown; another store starts the
+  element anew. `render` and `synthetic` are the element's options, as they are the page's.
+- **Events** (they do not bubble): `change`, once the view is first shown and on each change of
+  it (as often as the page's address would be written), with `detail.query` (the link's query,
+  without `?`) and `detail.document` (the view's document); `open`, for each store opened, with
+  `detail.store`, `detail.name` and `detail.format`; `error`, for each warning and error, with
+  `detail.message` and `detail.kind` (`warning` or `error`).
+- **The address is the page's.** The element never reads or writes its page's address or
+  history; the page follows the view through `change`. "Copy link" in the element copies the
+  link of Studio's own page, beside `element.js`.
+- **The token** of a locked store is the element's `token` property, set by the page's script.
+  It is never an attribute (a page's markup is read by anyone who reads the page; a `token`
+  attribute is said and left out), never in an event and never in the console. A token typed
+  at a server's prompt in the element is kept in it.
+- **Its size:** the element is a block as wide as its container. Its height is the page's CSS,
+  else 16 by 10 of its width and at least 480 px, what Studio's bars and a panel take. Its
+  canvas follows the element's own size.
+- **Its theme:** the page's `color-scheme` where the element is (light or dark; the system's
+  where the page offers both, or says none), unless its `theme` attribute names one.
+- **Several on a page:** each element has a wasm instance, a canvas and workers of its own (at
+  most 4 decode workers), so one that fails leaves the others drawing. Taken out of its page,
+  or in a page left for the back/forward cache, an element lets its workers and its device go;
+  put back, or shown again, it starts anew and shows the view it showed last.
 
 ## Natively
 

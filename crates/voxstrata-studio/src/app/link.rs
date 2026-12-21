@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use voxstrata_doc::query::{MAX_PANELS, is_name, pairs_of, query_of};
+use voxstrata_doc::query::{Given, MAX_PANELS, is_name, pairs_of, query_of};
 use voxstrata_doc::{Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var};
 use voxstrata_ui::ThemeKind;
 use voxstrata_ui::widgets::ToastKind;
@@ -87,20 +87,51 @@ pub struct PageLink {
     pairs: Vec<(String, String)>,
     /// The page's own options ([`PAGE_OPTIONS`]), in their order.
     page: Vec<(String, String)>,
+    /// Who gave it: a link, or an element's attributes.
+    given: Given,
 }
 
 impl PageLink {
     /// The link of the query `query` (with or without its `?`).
     pub fn read(query: &str) -> PageLink {
-        let (page, pairs): (Vec<_>, Vec<_>) = pairs_of(query)
+        PageLink::of_pairs(pairs_of(query), Given::Link)
+    }
+
+    /// The link of the attributes `attributes` (names and values, in their order) of a
+    /// `<voxstrata-studio>` element: read as a link's query is, what it holds that Studio does
+    /// not know said of the element.
+    pub fn of_element(attributes: impl IntoIterator<Item = (String, String)>) -> PageLink {
+        PageLink::of_pairs(attributes.into_iter().collect(), Given::Element)
+    }
+
+    /// The link of an element started anew (moved back into its page, shown again from the
+    /// browser's back/forward cache): the view it showed last, `view` (its last `change`'s
+    /// query, of Studio's names alone), and the page's options of its attributes `attributes`.
+    pub fn resumed(view: &str, attributes: impl IntoIterator<Item = (String, String)>) -> PageLink {
+        let options = attributes
+            .into_iter()
+            .filter(|(k, _)| PAGE_OPTIONS.contains(&k.trim()));
+        PageLink::of_pairs(
+            pairs_of(view).into_iter().chain(options).collect(),
+            Given::Element,
+        )
+    }
+
+    fn of_pairs(pairs: Vec<(String, String)>, given: Given) -> PageLink {
+        let (page, pairs): (Vec<_>, Vec<_>) = pairs
             .into_iter()
             .partition(|(k, _)| PAGE_OPTIONS.contains(&k.trim()));
-        let (view, notes) = Document::from_pairs(pairs.iter().map(|(k, v)| (k, v)));
+        let (view, notes) = Document::from_pairs_given(
+            &Document::new(None),
+            pairs.iter().map(|(k, v)| (k, v)),
+            given,
+        );
         PageLink {
             view,
             notes,
             pairs,
             page,
+            given,
         }
     }
 
@@ -321,6 +352,12 @@ impl StudioApp {
     /// link's store is of that server, or could not be opened by itself), the link's store is
     /// opened from it; where that fails for want of a token, again once the server took one.
     pub fn with_view(mut self, link: PageLink, token: Option<String>) -> StudioApp {
+        self.show_view(link, token);
+        self
+    }
+
+    /// Show the view of `link`, as [`StudioApp::with_view`] does.
+    pub(super) fn show_view(&mut self, link: PageLink, token: Option<String>) {
         self.link_token = token.clone();
         self.theme_choice = link.view.shared.theme;
         let reduced = self.reduced_motion;
@@ -349,7 +386,6 @@ impl StudioApp {
                 }
             }
         }
-        self
     }
 
     /// The window, where the reader asked the system for reduced motion (`on`): playback never
@@ -468,8 +504,22 @@ impl StudioApp {
         }
     }
 
+    /// The document of the view told to an element: its link's, each panel naming its variable
+    /// (a link leaves out the first variable of a store of one panel).
+    fn told_document(&self) -> Document {
+        let mut d = self.link_document();
+        if let Some(s) = self.studio.as_ref().filter(|_| !self.showing_server) {
+            for (panel, shown) in d.panels.iter_mut().zip(&s.doc.panels) {
+                if panel.variable.is_empty() {
+                    panel.variable = shown.variable.clone();
+                }
+            }
+        }
+        d
+    }
+
     /// The query of the window's link, its defaults those of the kind of store it shows.
-    fn link_query(&self) -> String {
+    pub(super) fn link_query(&self) -> String {
         let base = match &self.studio {
             Some(s) if !self.showing_server => s.link_defaults(),
             _ => Document::new(None),
@@ -482,7 +532,7 @@ impl StudioApp {
         if let Some(s) = &self.studio {
             self.theme_choice = s.doc.shared.theme;
         }
-        let want = kind_of(self.theme_choice, ctx.system_theme());
+        let want = kind_of(self.theme_choice, self.page_theme.or(ctx.system_theme()));
         if want != self.theme_kind {
             voxstrata_ui::set_theme(ctx, want);
             self.theme_kind = want;
@@ -545,6 +595,8 @@ impl StudioApp {
         if let Some(write) = &mut self.on_address {
             write(&query);
         }
+        let document = self.told_document();
+        self.tell_view(&query, document);
         self.address = Address {
             written: Some(query),
             at: now,
@@ -577,6 +629,7 @@ impl Studio {
     /// the number the link gave it.
     pub(super) fn take_link(&mut self, link: &PageLink, token: Option<String>, autoplay: bool) {
         let ctx = self.ctx.clone();
+        self.given = link.given;
         let images = self.dataset.fields.clone();
         let mut doc = link.over(&self.link_defaults());
         if !images.is_empty() {
@@ -586,8 +639,9 @@ impl Studio {
                         &ctx,
                         ToastKind::Warning,
                         format!(
-                            "The link's p{n}.var={variable} is not a variable of this store, so \
-                             its panel is left out."
+                            "{} p{n}.var={variable} is not a variable of this store, so its \
+                             panel is left out.",
+                            link.given.of()
                         ),
                         8.0,
                     );
@@ -858,6 +912,23 @@ mod tests {
             said("store=http://h/a.zarr&slide=http://h/s.zarr"),
             "The link of this view is copied."
         );
+    }
+
+    #[test]
+    fn an_element_started_anew_shows_its_last_view_and_its_pages_options() {
+        let attributes = [
+            ("store", "http://h/a.zarr"),
+            ("zoom", "2"),
+            ("render", "main"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let link = PageLink::resumed("store=http://h/a.zarr&p1.var=S&time=2", attributes);
+        // the view's names alone: the attributes' notes were said as it first started
+        assert!(link.notes.is_empty(), "{:?}", link.notes);
+        assert_eq!(link.view.panels[0].variable, "S");
+        assert_eq!(link.view.shared.time, Some(2.0));
+        assert_eq!(link.option("render"), Some("main"));
+        assert_eq!(link.given, Given::Element);
     }
 
     #[test]

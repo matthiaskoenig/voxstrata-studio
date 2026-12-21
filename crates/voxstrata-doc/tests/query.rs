@@ -2,7 +2,7 @@
 //! its number, defaults left out, what is not known said and left out, and every document the
 //! grammar holds read back as it was written.
 
-use voxstrata_doc::query::{MAX_PANELS, NAMES, PANEL_NAMES, pairs_of};
+use voxstrata_doc::query::{Given, MAX_PANELS, NAMES, PANEL_NAMES, pairs_of};
 use voxstrata_doc::{
     Axis, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Panel, PanelSettings, RangeMode,
     Side, Source, Theme, VectorOverlay, VesselColour, VesselStyle, View2d, ViewKind, nearest_time,
@@ -286,6 +286,57 @@ fn the_pairs_of_an_element_read_as_the_query_does() {
     let (back, notes) = Document::from_pairs(pairs);
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(back, d);
+}
+
+#[test]
+fn the_notes_of_an_elements_attributes_name_the_element() {
+    let nine: Vec<String> = (0..9).map(|i| format!("{i},1,2")).collect();
+    let nine = nine.join(";");
+    let pairs = [
+        ("p1.mode", "wavy"),
+        ("p1.iso", "1,x,3,4"),
+        ("zoom", "2"),
+        ("p1.colour", "red"),
+        ("pins", "1,2;6"),
+        ("token", "secret"),
+        ("p17.var", "x"),
+        ("clip", "maybe"),
+    ];
+    let (d, notes) = Document::from_pairs_given(&Document::new(None), pairs, Given::Element);
+    let notes: Vec<String> = notes.into_iter().map(|n| n.text).collect();
+    assert_eq!(
+        notes,
+        [
+            "The element's p1.mode=wavy is not cutaway, iso or volume, so the cutaway is shown.",
+            "The element's p1.iso=1,x,3,4 holds x, which is not a number, off or empty, so that \
+             level is the default.",
+            "The element's p1.iso=1,x,3,4 holds 4 levels and a panel has 3, so the others are \
+             left out.",
+            "The element's zoom is not a setting Studio knows, so it is left out.",
+            "The element's p1.colour is not a setting Studio knows, so it is left out.",
+            "The element's point 6 is not x,y or x,y,z in um, so it is left out.",
+            "The element holds a token in an attribute, where anyone who reads the page sees it, \
+             so it is left out. Set the element's token property instead.",
+            "The element's panel 17 is past the 16 panels Studio shows, so it is left out.",
+            "The element's clip=maybe is not 1 or 0, so the clip is on.",
+        ]
+    );
+    assert!(!d.to_query().contains("secret"));
+    let (_, notes) = Document::from_pairs_given(
+        &Document::new(None),
+        [("pins", nine.as_str())],
+        Given::Element,
+    );
+    assert_eq!(
+        notes.into_iter().map(|n| n.text).collect::<Vec<_>>(),
+        ["The element pins 9 points and Studio pins at most 8, so the last 1 is left out."]
+    );
+    // a link's notes are the link's, as before
+    let (_, notes) = Document::from_pairs_given(&Document::new(None), pairs, Given::Link);
+    assert!(
+        notes.iter().all(|n| n.text.starts_with("The link")),
+        "{notes:?}"
+    );
 }
 
 #[test]

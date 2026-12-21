@@ -24,6 +24,11 @@ pub fn told() -> Vec<String> {
     TOLD.with(|t| t.borrow().clone())
 }
 
+/// Forget the errors told (the element they were of is let go).
+pub(crate) fn forget() {
+    TOLD.with(|t| t.borrow_mut().clear());
+}
+
 /// Keep `error` (the page's, or one a worker sent): its first line, cut.
 pub(crate) fn keep(error: String) {
     let first: String = error

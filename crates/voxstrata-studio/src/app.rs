@@ -38,9 +38,11 @@ use voxstrata_data::volume::BrickSource;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
+mod host;
 mod link;
 mod link_pins;
 mod points;
+pub use host::Told;
 pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, is_link};
 mod readable;
 
@@ -215,6 +217,8 @@ struct Studio {
     rest: usize,
     /// Whether playback starts by itself once the store has two times (a link's `autoplay`).
     autoplay_due: bool,
+    /// Who gave the view shown (a link, an element's attributes): what its notes name.
+    given: voxstrata_doc::query::Given,
     /// The variables whose range the session fixes at the store's values once they are read.
     fixed_due: Vec<String>,
     /// The server whose list the store was opened from (its link names it: Back goes there).
@@ -374,6 +378,11 @@ pub struct StudioApp {
     on_address: Option<link::AddressWriter>,
     /// Where a token the reader typed goes once its server took it (the page's tab).
     on_token: Option<link::TokenKeeper>,
+    /// What the window tells the element that holds it (none: no element does).
+    teller: Option<host::Teller>,
+    /// The page's colour scheme, which an element shows unless it names a theme (none: the
+    /// system's).
+    page_theme: Option<egui::Theme>,
     /// The store of a link still to open from the server's list, and the link.
     link_store: Option<link::LinkStore>,
     /// The page the window's link opens (Copy link): the page's own on the web.
@@ -552,6 +561,8 @@ impl StudioApp {
             address: Default::default(),
             on_address: None,
             on_token: None,
+            teller: None,
+            page_theme: None,
             link_store: None,
             link_base: STUDIO_PAGE.to_owned(),
             link_token: None,
@@ -1423,6 +1434,7 @@ impl Studio {
             theme_kind,
             rest: 0,
             autoplay_due: false,
+            given: voxstrata_doc::query::Given::Link,
             fixed_due: Vec::new(),
             from_server: None,
             budget_applied: None,
@@ -4835,6 +4847,11 @@ impl eframe::App for StudioApp {
         Some(&mut *self)
     }
 
+    fn persist_egui_memory(&self) -> bool {
+        // an element's window keeps nothing in its page's storage: its view is its attributes
+        self.teller.is_none()
+    }
+
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         // the panels' canvases under the window go where egui put them
         if let Some(s) = self.studio.as_mut() {
@@ -4861,6 +4878,7 @@ impl eframe::App for StudioApp {
             self.copy_link(&ctx);
         }
         self.follow_address(&ctx);
+        self.tell_element();
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(pulse) = &self.pulse {
@@ -5256,6 +5274,7 @@ impl StudioApp {
         // the last store's GPU memory goes before the next takes its own
         self.studio = None;
         let label = self.server.as_ref().map(|v| v.label().to_owned());
+        self.tell_opened(&dataset);
         let mut studio = Studio::new(&self.base, dataset, theme_kind, label);
         studio.refresh.set_every(self.refresh_every);
         // (a server which answered as one: an address no server answers at names none)

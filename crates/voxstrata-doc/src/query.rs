@@ -248,18 +248,78 @@ const THEMES: &[(&str, Theme)] = &[
 ];
 const AXES: &[(&str, Axis)] = &[("x", Axis::X), ("y", Axis::Y), ("z", Axis::Z)];
 
-/// What the link `name=value` says where its value is not `expected`, the default (`instead`)
+/// Who gave the names and values a document is read from, as its notes name it: a link (the
+/// page's address, Copy link's, the command line's) or the attributes of the
+/// `<voxstrata-studio>` element.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Given {
+    /// A link.
+    #[default]
+    Link,
+    /// The attributes of an element.
+    Element,
+}
+
+impl Given {
+    /// Whose names and values a note speaks of: "The link's", "The element's".
+    pub fn of(self) -> &'static str {
+        match self {
+            Given::Link => "The link's",
+            Given::Element => "The element's",
+        }
+    }
+
+    /// Who gave them, as a note's subject: "The link", "The element".
+    pub fn by(self) -> &'static str {
+        match self {
+            Given::Link => "The link",
+            Given::Element => "The element",
+        }
+    }
+
+    /// What is said of a token among the names: left out (a link's query goes to every server,
+    /// an element's attributes are the page's), and where to give it instead.
+    fn token_note(self) -> Note {
+        Note::new(match self {
+            Given::Link => {
+                "The link holds a token in its query, where every server it goes to sees it, so \
+                 it is left out. Give the token after # instead: #token=..."
+            }
+            Given::Element => {
+                "The element holds a token in an attribute, where anyone who reads the page sees \
+                 it, so it is left out. Set the element's token property instead."
+            }
+        })
+    }
+}
+
+/// What `given`'s `name=value` says where its value is not `expected`, the default (`instead`)
 /// taken.
-fn not(name: &str, value: &str, expected: &str, instead: &str) -> Note {
+fn not(given: Given, name: &str, value: &str, expected: &str, instead: &str) -> Note {
     Note::new(format!(
-        "The link's {name}={value} is not {expected}, so {instead}."
+        "{} {name}={value} is not {expected}, so {instead}.",
+        given.of()
+    ))
+}
+
+/// What `given`'s `name` says where it is not a setting Studio knows.
+fn unknown(given: Given, name: &str) -> Note {
+    Note::new(format!(
+        "{} {name} is not a setting Studio knows, so it is left out.",
+        given.of()
     ))
 }
 
 /// The value of a panel's `name` read into `panel`; what it says where it is not one.
-fn read_panel(name: &str, full: &str, value: &str, panel: &mut Panel) -> Result<(), Vec<Note>> {
+fn read_panel(
+    given: Given,
+    name: &str,
+    full: &str,
+    value: &str,
+    panel: &mut Panel,
+) -> Result<(), Vec<Note>> {
     let s = &mut panel.settings;
-    let bad = |expected: &str, instead: &str| Err(vec![not(full, value, expected, instead)]);
+    let bad = |expected: &str, instead: &str| Err(vec![not(given, full, value, expected, instead)]);
     match name {
         "var" => panel.variable = value.to_owned(),
         "view" => match word(value, VIEWS) {
@@ -310,8 +370,9 @@ fn read_panel(name: &str, full: &str, value: &str, panel: &mut Panel) -> Result<
                         Some(v) => Iso::At(v),
                         None => {
                             notes.push(Note::new(format!(
-                                "The link's {full}={value} holds {t}, which is not a number, off \
-                                 or empty, so that level is the default."
+                                "{} {full}={value} holds {t}, which is not a number, off or \
+                                 empty, so that level is the default.",
+                                given.of()
                             )));
                             Iso::Auto
                         }
@@ -320,8 +381,9 @@ fn read_panel(name: &str, full: &str, value: &str, panel: &mut Panel) -> Result<
             }
             if entries.len() > 3 {
                 notes.push(Note::new(format!(
-                    "The link's {full}={value} holds {} levels and a panel has 3, so the others \
-                     are left out.",
+                    "{} {full}={value} holds {} levels and a panel has 3, so the others are left \
+                     out.",
+                    given.of(),
                     entries.len()
                 )));
             }
@@ -371,9 +433,7 @@ fn read_panel(name: &str, full: &str, value: &str, panel: &mut Panel) -> Result<
             None => return bad("lumen or tree", "the lumen colours the vessels"),
         },
         _ => {
-            return Err(vec![Note::new(format!(
-                "The link's {full} is not a setting Studio knows, so it is left out."
-            ))]);
+            return Err(vec![unknown(given, full)]);
         }
     }
     Ok(())
@@ -382,21 +442,23 @@ fn read_panel(name: &str, full: &str, value: &str, panel: &mut Panel) -> Result<
 /// The pinned points of `value` (`x,y,z;x,y,z`, or `x,y;x,y` of a 2D store), the first
 /// [`MAX_PINS`] of two or three coordinates: which dimension the store has, the window that
 /// opens it says.
-fn pins(value: &str, notes: &mut Vec<Note>) -> Vec<Vec<f64>> {
+fn pins(given: Given, value: &str, notes: &mut Vec<Note>) -> Vec<Vec<f64>> {
     let mut points = Vec::new();
     for p in value.split(';').map(str::trim).filter(|p| !p.is_empty()) {
         match numbers(p).filter(|c| c.len() == 2 || c.len() == 3) {
             Some(c) => points.push(c),
             None => notes.push(Note::new(format!(
-                "The link's point {p} is not x,y or x,y,z in um, so it is left out."
+                "{} point {p} is not x,y or x,y,z in um, so it is left out.",
+                given.of()
             ))),
         }
     }
     if points.len() > MAX_PINS {
         let over = points.len() - MAX_PINS;
         notes.push(Note::new(format!(
-            "The link pins {} points and Studio pins at most {MAX_PINS}, so the last {over} {} \
-             left out.",
+            "{} pins {} points and Studio pins at most {MAX_PINS}, so the last {over} {} left \
+             out.",
+            given.by(),
             points.len(),
             if over == 1 { "is" } else { "are" }
         )));
@@ -408,13 +470,14 @@ fn pins(value: &str, notes: &mut Vec<Note>) -> Vec<Vec<f64>> {
 /// The value of what the panels share, `name`, read into `d`; what it says where it is not one.
 /// The 2D framing waits in `frame` for the slice's axis.
 fn read_shared(
+    given: Given,
     name: &str,
     value: &str,
     d: &mut Document,
     frame: &mut Option<([f64; 2], f64)>,
     notes: &mut Vec<Note>,
 ) {
-    let bad = |expected: &str, instead: &str| Some(not(name, value, expected, instead));
+    let bad = |expected: &str, instead: &str| Some(not(given, name, value, expected, instead));
     let mut said = None;
     let s: &mut Shared = &mut d.shared;
     match name {
@@ -461,7 +524,7 @@ fn read_shared(
             Some(t) => s.time = Some(t),
             None => said = bad("a number of seconds", "the store opens at its own time"),
         },
-        "pins" => s.pins = pins(value, notes),
+        "pins" => s.pins = pins(given, value, notes),
         "slice" => match slice(value) {
             Some(slice) => s.slice = slice,
             None => {
@@ -560,13 +623,8 @@ fn read_shared(
                 )
             }
         },
-        "token" => notes.push(Note::new(
-            "The link holds a token in its query, where every server it goes to sees it, so it \
-             is left out. Give the token after # instead: #token=...",
-        )),
-        _ => notes.push(Note::new(format!(
-            "The link's {name} is not a setting Studio knows, so it is left out."
-        ))),
+        "token" => notes.push(given.token_note()),
+        _ => notes.push(unknown(given, name)),
     }
     notes.extend(said);
 }
@@ -665,6 +723,16 @@ impl Document {
         base: &Document,
         pairs: impl IntoIterator<Item = (K, V)>,
     ) -> (Document, Vec<Note>) {
+        Document::from_pairs_given(base, pairs, Given::Link)
+    }
+
+    /// [`Document::from_pairs_over`] of the names and values `given` gave (a link's, or an
+    /// element's attributes), its notes naming who gave them.
+    pub fn from_pairs_given<K: AsRef<str>, V: AsRef<str>>(
+        base: &Document,
+        pairs: impl IntoIterator<Item = (K, V)>,
+        given: Given,
+    ) -> (Document, Vec<Note>) {
         let template = base
             .panels
             .first()
@@ -687,16 +755,15 @@ impl Document {
                     if !past.contains(&number) {
                         past.push(number);
                         notes.push(Note::new(format!(
-                            "The link's panel {number} is past the {MAX_PANELS} panels Studio \
-                             shows, so it is left out."
+                            "{} panel {number} is past the {MAX_PANELS} panels Studio shows, so \
+                             it is left out.",
+                            given.of()
                         )));
                     }
                     continue;
                 }
                 if !PANEL_NAMES.contains(&own) {
-                    notes.push(Note::new(format!(
-                        "The link's {name} is not a setting Studio knows, so it is left out."
-                    )));
+                    notes.push(unknown(given, name));
                     continue;
                 }
                 let panel = panels.entry(number).or_insert_with(|| Panel {
@@ -706,20 +773,18 @@ impl Document {
                 if value.is_empty() && own != "var" {
                     continue;
                 }
-                if let Err(said) = read_panel(own, name, value, panel) {
+                if let Err(said) = read_panel(given, own, name, value, panel) {
                     notes.extend(said);
                 }
                 continue;
             }
             if value.is_empty() && name != "token" {
                 if !NAMES.contains(&name) {
-                    notes.push(Note::new(format!(
-                        "The link's {name} is not a setting Studio knows, so it is left out."
-                    )));
+                    notes.push(unknown(given, name));
                 }
                 continue;
             }
-            read_shared(name, value, &mut d, &mut frame, &mut notes);
+            read_shared(given, name, value, &mut d, &mut frame, &mut notes);
         }
         if !panels.is_empty() {
             d.panels = panels.into_values().collect();

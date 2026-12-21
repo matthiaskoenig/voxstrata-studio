@@ -34,9 +34,11 @@ fn run(command: &mut Command) -> bool {
     }
 }
 
-/// The page and the workers' scripts, beside the wasm.
-const PAGE_FILES: [&str; 4] = [
+/// The page, the `<voxstrata-studio>` element (which another page loads with
+/// `<script type="module" src=".../element.js">`) and the workers' scripts, beside the wasm.
+const PAGE_FILES: [&str; 5] = [
     "index.html",
+    "element.js",
     "render-worker.js",
     "decode-worker.js",
     "mesh-worker.js",

@@ -73,6 +73,8 @@ wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = "0.3"
+# The element's work in a browser's page (crates/voxstrata-studio-web/tests/element.rs)
+wasm-bindgen-test = "0.3.80"
 
 # The web build (`cargo xtask web`): one codegen unit and fat LTO make the wasm smaller and
 # faster; the native release build keeps the defaults, which build much faster.

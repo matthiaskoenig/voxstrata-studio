@@ -138,6 +138,29 @@ pub fn start(module: &JsValue, script: &str) {
     voxstrata_studio::mesh_worker::set_mesh_link(ask);
 }
 
+/// Let the mesh worker go (its element is let go): the watch for answers stopped, the worker
+/// terminated, each message waiting for it failed; the next [`start`] begins anew.
+pub fn let_go() {
+    let link = LINK.with(|l| l.borrow_mut().take());
+    RENDER.with(|r| r.borrow_mut().take());
+    RESTARTS.with(|r| r.set(0));
+    let Some(link) = link else {
+        return;
+    };
+    if let (Some((id, _)), Some(window)) = (&link._watch, web_sys::window()) {
+        window.clear_interval_with_handle(*id);
+    }
+    for running in [&link.worker, &link.retired].into_iter().flatten() {
+        running.worker.terminate();
+    }
+    for (_, waiting) in link.waiting {
+        *waiting.answer.borrow_mut() = Some(Err("Studio was let go".to_owned()));
+        if let Some(waker) = waiting.waker {
+            waker.wake();
+        }
+    }
+}
+
 /// A worker started from the link's script.
 fn run(link: &Link) -> Result<Running, JsValue> {
     let options = web_sys::WorkerOptions::new();

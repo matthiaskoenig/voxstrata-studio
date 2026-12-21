@@ -31,11 +31,17 @@ struct Toast {
 pub struct Toasts {
     toasts: Vec<Toast>,
     added: usize,
+    /// The warnings and errors added and not yet taken ([`Toasts::take_told`]), the last
+    /// [`Toasts::TOLD_KEPT`].
+    told: Vec<(ToastKind, String)>,
 }
 
 impl Toasts {
     /// The most toasts shown at once: older ones give way to newer ones.
     pub const MAX: usize = 4;
+
+    /// The most warnings and errors kept for [`Toasts::take_told`]: the last ones.
+    pub const TOLD_KEPT: usize = 16;
 
     /// Show `text` for `seconds`; a toast already showing the same text is shown again from
     /// now instead of twice.
@@ -43,6 +49,12 @@ impl Toasts {
         let now = ctx.input(|i| i.time);
         let text = text.into();
         self.added += 1;
+        let showing = self.toasts.iter().any(|t| t.kind == kind && t.text == text);
+        if !showing && matches!(kind, ToastKind::Warning | ToastKind::Error) {
+            self.told.push((kind, text.clone()));
+            let excess = self.told.len().saturating_sub(Self::TOLD_KEPT);
+            self.told.drain(..excess);
+        }
         self.toasts.retain(|t| !(t.kind == kind && t.text == text));
         self.toasts.push(Toast {
             kind,
@@ -58,6 +70,13 @@ impl Toasts {
     /// The number of toasts added so far (also those merged or gone).
     pub fn added(&self) -> usize {
         self.added
+    }
+
+    /// The warnings and errors added since the last call, each once while it shows (a repeat
+    /// of one showing is not told again), for the page that holds the window (an element's
+    /// `error` event).
+    pub fn take_told(&mut self) -> Vec<(ToastKind, String)> {
+        std::mem::take(&mut self.told)
     }
 
     /// The number of toasts showing.
@@ -164,5 +183,31 @@ mod tests {
             toasts.toasts.last().map(|t| t.text.as_str()),
             Some("message 9")
         );
+    }
+
+    #[test]
+    fn a_warning_or_an_error_is_told_once_while_it_shows() {
+        let ctx = Context::default();
+        let mut toasts = Toasts::default();
+        toasts.add(&ctx, ToastKind::Success, "saved", 5.0);
+        for _ in 0..3 {
+            toasts.add(&ctx, ToastKind::Error, "the same", 5.0);
+        }
+        toasts.add(&ctx, ToastKind::Warning, "a warning", 5.0);
+        assert_eq!(
+            toasts.take_told(),
+            [
+                (ToastKind::Error, "the same".to_owned()),
+                (ToastKind::Warning, "a warning".to_owned())
+            ]
+        );
+        assert!(toasts.take_told().is_empty(), "told once");
+        // the told kept for no one who takes them are the last few
+        for k in 0..100 {
+            toasts.add(&ctx, ToastKind::Error, format!("message {k}"), 5.0);
+        }
+        let told = toasts.take_told();
+        assert_eq!(told.len(), Toasts::TOLD_KEPT);
+        assert_eq!(told.last().map(|(_, t)| t.as_str()), Some("message 99"));
     }
 }
