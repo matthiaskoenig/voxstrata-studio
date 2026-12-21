@@ -440,6 +440,28 @@ impl Stage {
         }
     }
 
+    /// Make the atlas of a budget of `mib` MiB (none: the adapter's own), its bricks read again
+    /// as the views ask for them (`?budget=`).
+    pub fn set_atlas_budget(&mut self, mib: Option<u32>) {
+        let bytes = mib.map(|m| u64::from(m) << 20);
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.set_atlas_budget(&self.gpu, bytes),
+            Kind::Remote(r) => {
+                // the worker's atlas is made anew: it holds none of the bricks it held
+                r.resident.clear();
+                r.link.send(&ToWorker::AtlasBudget { bytes });
+            }
+        }
+    }
+
+    /// The bytes of the atlas's budget on the window's device (none where a worker draws).
+    pub fn atlas_budget(&self) -> Option<u64> {
+        match &self.kind {
+            Kind::Local(l) => Some(l.renderer.budgets().gpu_atlas_bytes),
+            Kind::Remote(_) => None,
+        }
+    }
+
     /// The bricks the atlas holds.
     pub fn atlas_slots(&self) -> u32 {
         match &self.kind {

@@ -100,6 +100,19 @@ pub fn http_date_seconds(text: &str) -> Option<f64> {
     Some((days_from_civil(y, m, d) * 86_400 + h * 3600 + mi * 60 + s) as f64)
 }
 
+/// The URL of `key` of the store at `base`: below its path, with the store's own query after it
+/// (a store whose address holds one, as a presigned or a shared-access URL does, asks each of
+/// its files with it).
+pub fn key_url(base: &str, key: &str) -> String {
+    let (path, query) = base.split_once('?').unwrap_or((base, ""));
+    let path = path.trim_end_matches('/');
+    if query.is_empty() {
+        format!("{path}/{key}")
+    } else {
+        format!("{path}/{key}?{query}")
+    }
+}
+
 fn meta_error(what: &str, message: impl std::fmt::Display) -> DataError {
     DataError::Metadata(format!("{what}: {message}"))
 }

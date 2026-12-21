@@ -82,6 +82,12 @@ pub struct ServerView {
     address: String,
     /// Where the field to type it in was drawn last (none: not drawn).
     address_rect: Option<egui::Rect>,
+    /// Where each store's name was drawn last, by its path (for a page's tests).
+    store_rects: Vec<(String, egui::Rect)>,
+    /// The token the reader typed, until the server answers.
+    typed: Option<String>,
+    /// The token the reader typed and the server took, until the window keeps it.
+    accepted: Option<String>,
     notes: Vec<(ToastKind, String)>,
     /// The stores written further since asked.
     grown: Vec<String>,
@@ -117,6 +123,9 @@ impl ServerView {
             form: NewRunForm::default(),
             address: String::new(),
             address_rect: None,
+            store_rects: Vec::new(),
+            typed: None,
+            accepted: None,
             notes: Vec::new(),
             grown: Vec::new(),
             opening: None,
@@ -144,6 +153,28 @@ impl ServerView {
     /// drawn), for a page's tests.
     pub fn address_rect(&self) -> Option<egui::Rect> {
         self.address_rect
+    }
+
+    /// Where each store's name (which opens it) was drawn last, by its path, in points, for a
+    /// page's tests.
+    pub fn store_rects(&self) -> &[(String, egui::Rect)] {
+        &self.store_rects
+    }
+
+    /// Whether the server took the token the window reads it with (its info came).
+    pub fn connected(&self) -> bool {
+        self.info.is_some()
+    }
+
+    /// Whether the server answered with what it is, or that nothing there is one: its stores
+    /// are read with the token the window has (not while it asks for one).
+    pub fn answered(&self) -> bool {
+        self.info.is_some() || matches!(self.state, Connection::NoServer | Connection::Failed(_))
+    }
+
+    /// The token the reader typed, once the server took it (once).
+    pub fn take_accepted_token(&mut self) -> Option<String> {
+        self.accepted.take()
     }
 
     /// The server in words.
@@ -204,6 +235,10 @@ impl ServerView {
             match answer {
                 Ok(info) => {
                     self.info = Some(info);
+                    // the token typed is the server's
+                    if let Some(token) = self.typed.take() {
+                        self.accepted = Some(token);
+                    }
                     let wake = ctx.clone();
                     self.events = Some(self.client.events(move || wake.request_repaint()));
                 }
@@ -313,6 +348,7 @@ impl ServerView {
     pub fn dialogs(&mut self, ctx: &egui::Context) {
         match self.token.show(ctx, &self.label) {
             TokenAction::Connect(token) => {
+                self.typed = Some(token.clone());
                 self.client = ServeClient::new(self.client.base().clone(), Some(token));
                 self.ask(ctx);
             }
@@ -423,9 +459,12 @@ impl ServerView {
                     ui.label(RichText::new(head).color(muted).size(t.text.small));
                 }
                 ui.end_row();
+                self.store_rects.clear();
                 for store in &self.stores {
                     ui.horizontal(|ui| {
-                        if ui.link(&store.path).clicked() {
+                        let name = ui.link(&store.path);
+                        self.store_rects.push((store.path.clone(), name.rect));
+                        if name.clicked() {
                             action = Some(ServerAction::Open {
                                 url: self.client.store_url(store),
                                 path: store.path.clone(),

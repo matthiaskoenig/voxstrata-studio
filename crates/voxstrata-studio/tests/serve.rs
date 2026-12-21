@@ -398,3 +398,74 @@ fn a_note_leaves_the_fitted_slice_where_it_is() {
     assert_eq!(slice(&h), before, "the slice moved for the note");
     assert_apart(&h, 0, "with the note");
 }
+
+/// The window of the link `link`, read with `token`, which tells `kept` the tokens it keeps.
+fn link_harness(
+    base: &Url,
+    link: String,
+    token: Option<String>,
+    kept: std::sync::mpsc::Sender<String>,
+) -> Harness<'static, StudioApp> {
+    let base = base.clone();
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| {
+            StudioApp::server(cc, base, token.clone())
+                .expect("the window")
+                .with_token_keeper(Box::new(move |t| {
+                    let _ = kept.send(t.to_owned());
+                }))
+                .with_view(voxstrata_studio::PageLink::read(&link), token)
+        })
+}
+
+#[test]
+fn a_link_keeps_the_server_its_store_came_from_and_the_token_typed_for_it() {
+    let root = tempfile::tempdir().unwrap();
+    builder().write(&root.path().join("runs/a/result.zarr"));
+    let (fake, _) = fake_on(0, vec![testing::store("runs/a", 3, 3)], Some("s3cret"));
+    let fake = fake.with_files(root.path());
+    let base = fake.base().to_string();
+    let store = format!("{base}g/{}/stores/runs/a/result.zarr", testing::GENERATION);
+    let link = format!("store={store}&server={base}&p1.view=3d");
+    // no token: the server asks for it, the store waits, and nothing is said of it
+    let (kept, keeps) = std::sync::mpsc::channel();
+    let mut h = link_harness(fake.base(), link.clone(), None, kept);
+    settle(&mut h);
+    assert!(h.state().server_view().unwrap().asks_token());
+    assert_eq!(h.state().store_name(), None);
+    assert_eq!(starting(&h, "The store could not be opened").count(), 0);
+    // typed: kept for the tab, and the link's store opens as the link holds it
+    type_into(&mut h, "Token", "s3cret");
+    h.key_press(egui::Key::Enter);
+    until(&mut h, 30, "the link's store open", |a| {
+        a.store_name().is_some()
+    });
+    settle(&mut h);
+    assert_eq!(keeps.try_recv().ok().as_deref(), Some("s3cret"));
+    assert_eq!(
+        h.state().document().panels[0].settings.view,
+        voxstrata_doc::ViewKind::ThreeD
+    );
+    assert_eq!(h.state().address(), link);
+    // with the token (as a reload has it): the store, no prompt
+    let (kept, _keeps) = std::sync::mpsc::channel();
+    let mut h = link_harness(fake.base(), link.clone(), Some("s3cret".to_owned()), kept);
+    until(&mut h, 30, "the link's store open", |a| {
+        a.store_name().is_some()
+    });
+    settle(&mut h);
+    assert!(!h.state().server_view().unwrap().asks_token());
+    assert_eq!(h.state().address(), link);
+    // Back goes to the server's list
+    let label = format!(
+        "Back to the server {}",
+        h.state().server_view().unwrap().label()
+    );
+    h.get_by_role_and_label(Role::Button, &label).click();
+    settle(&mut h);
+    assert!(h.state().showing_server());
+    assert_eq!(h.state().address(), format!("server={base}"));
+}

@@ -290,6 +290,12 @@ pub enum ToWorker {
     /// Lose the device, as a browser does where a tab is put away or the driver resets (for the
     /// page's tests: the worker comes back on a new one).
     LoseDevice,
+    /// Make the atlas of a budget of these bytes (none: the adapter's own), its bricks read
+    /// again.
+    AtlasBudget {
+        /// The budget's bytes.
+        bytes: Option<u64>,
+    },
     /// What to draw.
     Frame(WorkerFrame),
     /// What is under a pixel of a view.

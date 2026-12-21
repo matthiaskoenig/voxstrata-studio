@@ -9,9 +9,9 @@ use common::settle;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use voxstrata_doc::{Axis, Colormap, Document, Mode3d, RangeMode, ViewKind};
+use voxstrata_doc::{Axis, Colormap, Mode3d, RangeMode, ViewKind};
 use voxstrata_io::testing::Result5Builder;
-use voxstrata_studio::{Dataset, StudioApp};
+use voxstrata_studio::{Dataset, PageLink, StudioApp};
 
 /// A store of `fields` fields and a property (40 x 24 x 9 voxels of 5 um, from 10, 20, 30 um) at
 /// the times `times`,
@@ -132,29 +132,14 @@ fn the_view_restores_from_the_url_alone() {
              &pins=12.5,30,40;100,60,50&slice=y:40&cam=100,60,22.5,30,20,400"
         )
     );
-    // Copy link copies the page's link of it, never a token
+    // Copy link copies its link (of a store on this machine: the query, which opens it here),
+    // never a token
     h.get_by_role_and_label(Role::Button, "Copy link").click();
     h.step();
-    let copied = h
-        .output()
-        .platform_output
-        .commands
-        .iter()
-        .find_map(|c| match c {
-            egui::OutputCommand::CopyText(text) => Some(text.clone()),
-            _ => None,
-        });
-    assert_eq!(
-        copied,
-        Some(format!(
-            "{}?{}",
-            voxstrata_studio::STUDIO_PAGE,
-            h.state().address()
-        ))
-    );
+    assert_eq!(copied(&h), Some(format!("?{}", h.state().address())));
     // copied as the frame of the click ends, said in the next
     steps(&mut h, 2);
-    assert!(says(&h, "The link of this view is copied."));
+    assert!(h.state().link().starts_with("?store="));
 }
 
 #[test]
@@ -300,7 +285,7 @@ fn the_session_keeps_its_choices_for_another_store() {
     settle(&mut h);
     // another store, of the same variables
     let dataset = Dataset::open(&b, None).expect("store b");
-    let (link, _) = Document::from_query("p1.var=glucose&p2.var=oxygen");
+    let link = PageLink::read("p1.var=glucose&p2.var=oxygen");
     h.state_mut().open_store(dataset, Some(link));
     settle(&mut h);
     let d = h.state().document().clone();
@@ -338,7 +323,7 @@ fn the_session_keeps_its_choices_for_another_store() {
     );
     // and so it goes on to the next store
     let dataset = Dataset::open(&a, None).expect("store a");
-    let (link, _) = Document::from_query("p1.var=glucose&p2.var=oxygen");
+    let link = PageLink::read("p1.var=glucose&p2.var=oxygen");
     h.state_mut().open_store(dataset, Some(link));
     settle(&mut h);
     let q = &h.state().document().panels[1].settings;
@@ -357,7 +342,7 @@ fn another_store_forgets_the_camera_unless_given_with_it() {
     settle(&mut h);
     assert!(h.state().document().shared.camera.is_some());
     // another store, its panel in 3D: fitted to it, no camera in the address
-    let (link, _) = Document::from_query("p1.view=3d");
+    let link = PageLink::read("p1.view=3d");
     h.state_mut()
         .open_store(Dataset::open(&b, None).expect("store b"), Some(link));
     settle(&mut h);
@@ -370,7 +355,7 @@ fn another_store_forgets_the_camera_unless_given_with_it() {
         format!("store={}&p1.view=3d", b.display())
     );
     // a store whose link gives a camera keeps it
-    let (link, _) = Document::from_query(&format!("p1.view=3d&cam={cam}"));
+    let link = PageLink::read(&format!("p1.view=3d&cam={cam}"));
     h.state_mut()
         .open_store(Dataset::open(&a, None).expect("store a"), Some(link));
     settle(&mut h);
@@ -386,4 +371,234 @@ fn another_store_forgets_the_camera_unless_given_with_it() {
         h.state().address(),
         format!("store={}&p1.view=3d&cam={cam}", a.display())
     );
+}
+
+/// The text Copy link copied in the frame just drawn.
+fn copied(h: &Harness<'static, StudioApp>) -> Option<String> {
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
+#[test]
+fn a_3d_geometry_alone_keeps_a_2d_or_clipped_view_in_its_link() {
+    let cube = voxstrata_io::testing::geometry_fixture("geometry-cube-quad.zarr");
+    let cube = cube.display();
+    // its defaults: 3D, unclipped, which the link leaves out
+    let mut h = window_of(&format!("store={cube}"), false);
+    settle(&mut h);
+    let d = h.state().document().clone();
+    assert_eq!(d.panels[0].settings.view, ViewKind::ThreeD);
+    assert!(!d.shared.clip);
+    assert_eq!(h.state().address(), format!("store={cube}"));
+    // the user's 2D, clipped view, from the URL alone
+    let mut h = window_of(&format!("store={cube}&p1.view=2d&clip=1"), false);
+    settle(&mut h);
+    let d = h.state().document().clone();
+    assert_eq!(d.panels[0].settings.view, ViewKind::TwoD);
+    assert!(d.shared.clip);
+    assert_eq!(
+        h.state().address(),
+        format!("store={cube}&p1.view=2d&clip=1")
+    );
+    // a result's defaults are its own: 2D, clipped, which its link leaves out
+    let (_dir, path) = store_at(1, &TIMES, 0, None);
+    let mut h = window_of(
+        &format!("store={}&p1.view=3d&clip=0", path.display()),
+        false,
+    );
+    settle(&mut h);
+    assert_eq!(
+        h.state().address(),
+        format!("store={}&p1.view=3d&clip=0", path.display())
+    );
+    h.state_mut().document_mut().panels[0].settings.view = ViewKind::TwoD;
+    h.state_mut().document_mut().shared.clip = true;
+    settle(&mut h);
+    assert_eq!(h.state().address(), format!("store={}", path.display()));
+}
+
+#[test]
+fn a_fixed_range_of_the_session_waits_for_the_values_and_never_shows_nan() {
+    let (_a, a) = store_at(2, &TIMES, 0, None);
+    let (_b, b) = store_at(2, &[0.0, 5.0], 3, None);
+    let mut h = window_of(&format!("store={}&p1.var=glucose", a.display()), false);
+    settle(&mut h);
+    h.state_mut().document_mut().panels[0].settings.range = RangeMode::Fixed { lo: 0.1, hi: 0.2 };
+    settle(&mut h);
+    let dataset = Dataset::open(&b, None).expect("store b");
+    h.state_mut()
+        .open_store(dataset, Some(PageLink::read("p1.var=glucose")));
+    // while the values are read: the default range, in the document and every link
+    assert_eq!(
+        h.state().document().panels[0].settings.range,
+        RangeMode::AllTimes
+    );
+    let mut frames = 0;
+    loop {
+        h.step();
+        frames += 1;
+        let (link, address) = (h.state().link(), h.state().address());
+        assert!(
+            !link.contains("NaN") && !address.contains("NaN"),
+            "{link} {address}"
+        );
+        if matches!(
+            h.state().document().panels[0].settings.range,
+            RangeMode::Fixed { .. }
+        ) {
+            break;
+        }
+        assert!(frames < 400, "the range was never fixed");
+    }
+    settle(&mut h);
+    // fixed at the values of this store, and written
+    let RangeMode::Fixed { lo, hi } = h.state().document().panels[0].settings.range else {
+        unreachable!()
+    };
+    assert!(lo.is_finite() && hi.is_finite() && hi > lo && (lo, hi) != (0.1, 0.2));
+    assert!(
+        h.state().address().contains("&p1.range="),
+        "{}",
+        h.state().address()
+    );
+    assert!(!h.state().address().contains("NaN"));
+}
+
+#[test]
+fn a_fixed_range_whose_values_cannot_be_read_lets_the_address_go() {
+    let (_a, a) = store_at(2, &TIMES, 0, None);
+    let (_b, b) = store_at(2, &[0.0, 5.0], 3, None);
+    let mut h = window_of(&format!("store={}&p1.var=oxygen", a.display()), false);
+    settle(&mut h);
+    h.state_mut().document_mut().panels[0].settings.range = RangeMode::Fixed { lo: 0.1, hi: 0.2 };
+    settle(&mut h);
+    // the next store's oxygen cannot be read
+    let dataset = Dataset::open(&b, None).expect("store b");
+    std::fs::remove_dir_all(b.join("fields").join("oxygen")).expect("oxygen goes");
+    h.state_mut()
+        .open_store(dataset, Some(PageLink::read("p1.var=oxygen")));
+    settle(&mut h);
+    assert_eq!(
+        h.state().document().panels[0].settings.range,
+        RangeMode::AllTimes
+    );
+    assert_eq!(
+        h.state().address(),
+        format!("store={}&p1.var=oxygen", b.display())
+    );
+}
+
+#[test]
+fn the_budget_of_a_link_sizes_the_atlas() {
+    let (_dir, path) = store_at(1, &TIMES, 0, None);
+    let store = path.display().to_string();
+    let mut h = window_of(&format!("store={store}"), false);
+    settle(&mut h);
+    let own = h.state().atlas_budget().expect("the window's device");
+    let own_slots = h.state().atlas_slots();
+    let mut h = window_of(&format!("store={store}&budget=64"), false);
+    settle(&mut h);
+    assert_eq!(h.state().atlas_budget(), Some(64 << 20));
+    assert!(h.state().atlas_slots() < own_slots, "{own_slots}");
+    assert_eq!(h.state().address(), format!("store={store}&budget=64"));
+    // a new budget makes the atlas again
+    h.state_mut().document_mut().shared.budget_mib = Some(32);
+    settle(&mut h);
+    assert_eq!(h.state().atlas_budget(), Some(32 << 20));
+    let slots = h.state().atlas_slots();
+    h.state_mut().document_mut().shared.budget_mib = None;
+    settle(&mut h);
+    assert_eq!(h.state().atlas_budget(), Some(own));
+    assert!(h.state().atlas_slots() > slots);
+    // a budget which is no number: said, and the device's own
+    let mut h = window_of(&format!("store={store}&budget=lots"), false);
+    steps(&mut h, 2);
+    assert!(says(
+        &h,
+        "The link's budget=lots is not a whole number of MiB above 0, so the device's own \
+         budget is used."
+    ));
+    settle(&mut h);
+    assert_eq!(h.state().atlas_budget(), Some(own));
+    assert_eq!(h.state().address(), format!("store={store}"));
+}
+
+#[test]
+fn a_variable_not_known_is_said_by_the_panel_the_link_gave_it() {
+    let (_dir, path) = store_at(2, &TIMES, 0, None);
+    let mut h = window_of(
+        &format!("store={}&p1.var=glucose&p3.var=nope", path.display()),
+        false,
+    );
+    steps(&mut h, 2);
+    assert!(says(
+        &h,
+        "The link's p3.var=nope is not a variable of this store, so its panel is left out."
+    ));
+}
+
+#[test]
+fn a_growing_store_reopens_at_the_time_shown() {
+    let (_dir, path) = store_at(1, &TIMES, 0, Some(3));
+    let store = path.display().to_string();
+    // it opens at its last written time, which its link leaves out
+    let mut h = window_of(&format!("store={store}"), false);
+    settle(&mut h);
+    assert_eq!(h.state().time(), 2);
+    assert_eq!(h.state().address(), format!("store={store}"));
+    // the first time shown: in the link, and the link opens at it
+    let mut h = window_of(&format!("store={store}&time=0"), false);
+    settle(&mut h);
+    assert_eq!(h.state().time(), 0);
+    assert_eq!(h.state().address(), format!("store={store}&time=0"));
+}
+
+#[test]
+fn copy_link_of_a_store_on_this_machine_copies_the_link_which_opens_it_here() {
+    let (_dir, path) = store_at(1, &TIMES, 0, None);
+    let mut h = window_of(&format!("store={}&time=1", path.display()), false);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Copy link").click();
+    h.step();
+    assert_eq!(
+        copied(&h),
+        Some(format!("?store={}&time=1", path.display()))
+    );
+    steps(&mut h, 2);
+    assert!(says(
+        &h,
+        "The link of this view is copied. Its store is a directory on this machine, so it \
+         opens here with voxstrata-studio '<link>', not on the web."
+    ));
+}
+
+#[test]
+fn a_links_scene_and_workers_stay_in_the_address() {
+    let (_dir, path) = store_at(1, &TIMES, 0, None);
+    let store = path.display().to_string();
+    let link = format!("store={store}&scene=lobule&workers=4");
+    let mut h = window_of(&link, false);
+    settle(&mut h);
+    let run = h.state().document().run.clone();
+    assert_eq!(
+        (run.scene.as_deref(), run.workers),
+        (Some("lobule"), Some(4))
+    );
+    assert_eq!(h.state().address(), link);
+}
+
+#[test]
+fn the_geometrys_look_restores_from_the_link() {
+    let cube = voxstrata_io::testing::geometry_fixture("geometry-cube-quad.zarr");
+    let link = format!("store={}&geometry.shown=0", cube.display());
+    let mut h = window_of(&link, false);
+    settle(&mut h);
+    assert!(!h.state().geometry_shown());
+    assert_eq!(h.state().address(), link);
 }

@@ -3,17 +3,19 @@
 //! Studio does not know said; the window's own link written on each change (the page's address,
 //! Copy link) and the session carried to the next store.
 
-use voxstrata_doc::query::{pairs_of, query_of};
-use voxstrata_doc::{Document, Note, Source, Theme, nearest_time, resolve_var};
+use std::collections::BTreeMap;
+
+use voxstrata_doc::query::{MAX_PANELS, pairs_of, query_of};
+use voxstrata_doc::{Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var};
 use voxstrata_ui::ThemeKind;
 use voxstrata_ui::widgets::ToastKind;
 
 use super::{Studio, StudioApp};
 use crate::dataset::Dataset;
-use crate::session::fixed_from_the_values;
 
 /// The page a link of the window opens where the window is not a page (natively): Studio on
-/// the web.
+/// the web. A link of a store in a directory of this machine has no page: it is its query alone
+/// (`?store=/…`), which `voxstrata-studio '<link>'` opens.
 pub const STUDIO_PAGE: &str = "https://matthiaskoenig.github.io/voxstrata-studio/";
 
 /// The least time between two writes of the address, s: the browser throttles a page which
@@ -25,25 +27,34 @@ const WRITE_EVERY: f64 = 0.25;
 /// synthetic field's edge, where the link opens no store).
 pub const PAGE_OPTIONS: &[&str] = &["render", "synthetic"];
 
+/// What Copy link says of a link whose store is a directory on this machine.
+const COPIED_HERE: &str = "The link of this view is copied. Its store is a directory on this \
+                           machine, so it opens here with voxstrata-studio '<link>', not on the web.";
+
 /// What a link opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opens {
     /// The store at the address (a result, a mesh result or a geometry), read with the token.
     Store(String),
+    /// The store at the first address, opened from the list of the server at the second: the
+    /// server's list shows (it asks for its token where the tab has none), then the store.
+    StoreOfServer(String, String),
     /// The server at the address, whose stores and runs the window lists.
     Server(String),
     /// The synthetic field: the link names no store.
     Synthetic,
 }
 
-/// A page's link: the view its query holds, what of it Studio does not know, and the page's
-/// own options.
+/// A link: the view its query holds (read over the defaults of the store it opens once that is
+/// open), what of it Studio does not know, and the page's own options.
 #[derive(Debug, Clone)]
 pub struct PageLink {
-    /// The view.
+    /// The view, over the defaults of no kind of store: what it opens, its theme.
     pub view: Document,
     /// What the query holds that Studio does not know (said in the window).
     pub notes: Vec<Note>,
+    /// The view's names and values, in their order.
+    pairs: Vec<(String, String)>,
     /// The page's own options ([`PAGE_OPTIONS`]), in their order.
     page: Vec<(String, String)>,
 }
@@ -51,25 +62,37 @@ pub struct PageLink {
 impl PageLink {
     /// The link of the query `query` (with or without its `?`).
     pub fn read(query: &str) -> PageLink {
-        let (page, view): (Vec<_>, Vec<_>) = pairs_of(query)
+        let (page, pairs): (Vec<_>, Vec<_>) = pairs_of(query)
             .into_iter()
             .partition(|(k, _)| PAGE_OPTIONS.contains(&k.trim()));
-        let (view, notes) = Document::from_pairs(view);
-        PageLink { view, notes, page }
+        let (view, notes) = Document::from_pairs(pairs.iter().map(|(k, v)| (k, v)));
+        PageLink {
+            view,
+            notes,
+            pairs,
+            page,
+        }
     }
 
-    /// What the link opens: its store; a server, where its `server` (or a `store` that is the
-    /// address of no store, as a server's own is) names one; a geometry alone; else the
-    /// synthetic field.
+    /// What the link opens: its store (and the server it came from); a server, where its
+    /// `server` (or a `store` that is the address of no store, as a server's own is) names one;
+    /// a geometry alone; else the synthetic field.
     pub fn opens(&self) -> Opens {
         match (&self.view.source, &self.view.geometry) {
             (Some(Source::Server { url }), _) => Opens::Server(url.clone()),
-            (Some(Source::Store { url }), _)
+            (Some(Source::Store { url, .. }), _)
                 if url.starts_with("http") && !crate::server_view::is_store_url(url) =>
             {
                 Opens::Server(url.clone())
             }
-            (Some(Source::Store { url }), _) => Opens::Store(url.clone()),
+            (
+                Some(Source::Store {
+                    url,
+                    server: Some(server),
+                }),
+                _,
+            ) => Opens::StoreOfServer(url.clone(), server.clone()),
+            (Some(Source::Store { url, .. }), _) => Opens::Store(url.clone()),
             (None, Some(geometry)) => Opens::Store(geometry.clone()),
             (None, None) => Opens::Synthetic,
         }
@@ -94,10 +117,53 @@ impl PageLink {
             (false, false) => format!("{query}&{page}"),
         }
     }
+
+    /// The view over the defaults `base` of the kind of store it opens.
+    fn over(&self, base: &Document) -> Document {
+        Document::from_pairs_over(base, self.pairs.iter().map(|(k, v)| (k, v))).0
+    }
+
+    /// The variables the link names, by the number of their panel as it writes it.
+    fn variables(&self) -> BTreeMap<usize, String> {
+        let mut out = BTreeMap::new();
+        for (name, value) in &self.pairs {
+            let numbered = name
+                .trim()
+                .strip_prefix('p')
+                .and_then(|rest| rest.strip_suffix(".var"))
+                .and_then(|n| n.parse::<usize>().ok())
+                .filter(|n| (1..=MAX_PANELS).contains(n));
+            if let Some(n) = numbered {
+                out.insert(n, value.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Whether the text `text` given to `voxstrata-studio` is a link of Studio (its query, `?…`, or
+/// the page's with its query), not the address of a store (whose own query, as a presigned
+/// URL's, stays part of it).
+pub fn is_link(text: &str) -> bool {
+    text.starts_with('?') || text.starts_with(STUDIO_PAGE)
 }
 
 /// What is given the query of the window's link on each change (the page's address).
 pub(super) type AddressWriter = Box<dyn FnMut(&str)>;
+
+/// What is given a token the reader typed and a server took, to keep for the tab.
+pub(super) type TokenKeeper = Box<dyn FnMut(&str)>;
+
+/// The store of a link to open from the server's list, and the link.
+#[derive(Debug)]
+pub(super) struct LinkStore {
+    /// Its address.
+    store: String,
+    /// The link, whose view it shows.
+    pub(super) link: PageLink,
+    /// Whether it was asked for with the token the window has.
+    tried: bool,
+}
 
 /// The address the window wrote last: the query of its link, and when.
 #[derive(Debug)]
@@ -121,7 +187,7 @@ impl Default for Address {
 /// opens from anywhere), a URL as it is.
 pub(super) fn address_of(address: &str) -> String {
     #[cfg(not(target_arch = "wasm32"))]
-    if !address.is_empty() && !address.starts_with("http://") && !address.starts_with("https://") {
+    if !address.is_empty() && !is_http(address) {
         let path = std::path::Path::new(address);
         return std::path::absolute(path)
             .unwrap_or_else(|_| path.to_owned())
@@ -129,6 +195,11 @@ pub(super) fn address_of(address: &str) -> String {
             .to_string();
     }
     address.to_owned()
+}
+
+/// Whether `address` is a URL (not a directory of this machine).
+fn is_http(address: &str) -> bool {
+    address.starts_with("http://") || address.starts_with("https://")
 }
 
 /// The theme a choice `theme` shows, the system's `system` where there is none.
@@ -175,45 +246,55 @@ impl StudioApp {
         let (query, token) = link_of(text);
         let token = token.or_else(|| std::env::var("VOXSTRATA_TOKEN").ok());
         let link = PageLink::read(query);
+        let server = |address: &str| -> Result<StudioApp, String> {
+            let url = crate::Url::parse(address).map_err(|e| format!("{address}: {e}"))?;
+            StudioApp::server(cc, url, token.clone())
+        };
         let app = match link.opens() {
-            Opens::Store(address) if address.starts_with("http") => StudioApp::new(
+            Opens::Store(address) if is_http(&address) => StudioApp::new(
                 cc,
                 pollster::block_on(Dataset::open_url(&address, token.clone(), None))?,
             )?,
             Opens::Store(address) => {
                 StudioApp::new(cc, Dataset::open(std::path::Path::new(&address), None)?)?
             }
-            Opens::Server(address) => {
-                let url = crate::Url::parse(&address).map_err(|e| format!("{address}: {e}"))?;
-                StudioApp::server(cc, url, token.clone())?
-            }
+            // the server's list, then the store from it (with the view)
+            Opens::StoreOfServer(_, address) | Opens::Server(address) => server(&address)?,
             Opens::Synthetic => StudioApp::new(cc, Dataset::synthetic(512, 4, 16))?,
         };
-        Ok(app.with_view(link.view, link.notes, token))
+        Ok(app.with_view(link, token))
     }
 
-    /// The window, showing the view of a link `doc` (its store already open), its stores read
-    /// with `token`; `notes`, what the link held that Studio does not know, said.
-    pub fn with_view(
-        mut self,
-        doc: Document,
-        notes: Vec<Note>,
-        token: Option<String>,
-    ) -> StudioApp {
+    /// The window, showing the view of a link `link`, its stores read with `token`; what the
+    /// link held that Studio does not know said. Where the window shows a server's list (the
+    /// link's store is of that server, or could not be opened by itself), the link's store is
+    /// opened from it; where that fails for want of a token, again once the server took one.
+    pub fn with_view(mut self, link: PageLink, token: Option<String>) -> StudioApp {
         self.link_token = token.clone();
-        self.theme_choice = doc.shared.theme;
+        self.theme_choice = link.view.shared.theme;
         let reduced = self.reduced_motion;
         let ctx = self.base.ctx.clone();
+        for note in &link.notes {
+            self.note(&ctx, ToastKind::Warning, note.text.clone());
+        }
         match &mut self.studio {
-            Some(s) => {
-                for note in notes {
-                    s.toasts.add(&ctx, ToastKind::Warning, note.text, 8.0);
-                }
-                s.take_link(doc, token, !reduced);
-            }
+            Some(s) => s.take_link(&link, token, !reduced),
             None => {
-                for note in notes {
-                    self.toasts.add(&ctx, ToastKind::Warning, note.text, 8.0);
+                let store = match link.opens() {
+                    Opens::StoreOfServer(store, _) | Opens::Store(store)
+                        if self.server.is_some() =>
+                    {
+                        Some(store)
+                    }
+                    _ => None,
+                };
+                if let Some(store) = store {
+                    // opened once the server answered (with the token typed, where it asks)
+                    self.link_store = Some(LinkStore {
+                        store,
+                        link,
+                        tried: false,
+                    });
                 }
             }
         }
@@ -244,25 +325,49 @@ impl StudioApp {
         self
     }
 
+    /// The window, which gives `keep` a token the reader typed once its server took it (the
+    /// page keeps it for the tab, never in its address), so that a reload reads with it.
+    pub fn with_token_keeper(mut self, keep: Box<dyn FnMut(&str)>) -> StudioApp {
+        self.on_token = Some(keep);
+        self
+    }
+
     /// The query of the window's link as last written to its address (empty: none yet).
     pub fn address(&self) -> String {
         self.address.written.clone().unwrap_or_default()
     }
 
-    /// The link of the view now, as Copy link copies it: the page, then the query.
+    /// The link of the view now, as Copy link copies it: the page, then the query; of a store
+    /// (or a geometry or slide) in a directory of this machine, its query alone, which
+    /// `voxstrata-studio '<link>'` opens (no page reads a directory of this machine).
     pub fn link(&self) -> String {
-        let query = self.link_document().to_query();
-        if query.is_empty() {
+        let query = self.link_query();
+        if self.link_is_local() {
+            format!("?{query}")
+        } else if query.is_empty() {
             self.link_base.clone()
         } else {
             format!("{}?{query}", self.link_base)
         }
     }
 
+    /// Whether the window's link names a directory of this machine.
+    fn link_is_local(&self) -> bool {
+        let d = self.link_document();
+        let store = match &d.source {
+            Some(Source::Store { url, .. }) => Some(url),
+            _ => None,
+        };
+        [store, d.geometry.as_ref(), d.slide.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|a| !is_http(a))
+    }
+
     /// Open `dataset` in place of the store shown, as a server's list does, showing the view of
     /// its link `link` (none: its first variable): the session's choices go to it, the camera
     /// only where the link gives one.
-    pub fn open_store(&mut self, dataset: Dataset, link: Option<Document>) {
+    pub fn open_store(&mut self, dataset: Dataset, link: Option<PageLink>) {
         self.open_dataset(dataset, None, link);
     }
 
@@ -290,6 +395,16 @@ impl StudioApp {
         self.theme_kind
     }
 
+    /// The bytes of the atlas's budget on the window's device (none where a worker draws).
+    pub fn atlas_budget(&self) -> Option<u64> {
+        self.st().stage.atlas_budget()
+    }
+
+    /// The bricks the atlas holds.
+    pub fn atlas_slots(&self) -> u32 {
+        self.st().stage.atlas_slots()
+    }
+
     /// The document of the window's link: the store's, or the server's whose stores it lists.
     fn link_document(&self) -> Document {
         match &self.studio {
@@ -302,6 +417,15 @@ impl StudioApp {
                 d
             }
         }
+    }
+
+    /// The query of the window's link, its defaults those of the kind of store it shows.
+    fn link_query(&self) -> String {
+        let base = match &self.studio {
+            Some(s) if !self.showing_server => s.link_defaults(),
+            _ => Document::new(None),
+        };
+        self.link_document().to_query_over(&base)
     }
 
     /// Show the theme chosen, else the system's.
@@ -319,14 +443,44 @@ impl StudioApp {
         }
     }
 
-    /// Write the window's link to its address where it changed: not while the link's own work
-    /// is under way (its points located, its geometry and slide opened), nor while a pointer
-    /// drags, nor more often than [`WRITE_EVERY`].
-    pub(super) fn follow_address(&mut self, ctx: &egui::Context) {
-        if self.opening.is_some() || self.studio.as_ref().is_some_and(Studio::link_pending) {
+    /// Keep a token the reader typed once the server took it (for the tab: a reload reads with
+    /// it); open the link's store from the server's list once the server answered, again where
+    /// it failed before a token was typed.
+    pub(super) fn follow_link_store(&mut self, ctx: &egui::Context) {
+        if let Some(token) = self.server.as_mut().and_then(|v| v.take_accepted_token()) {
+            self.link_token = Some(token.clone());
+            if let Some(keep) = &mut self.on_token {
+                keep(&token);
+            }
+            if let Some(waiting) = &mut self.link_store {
+                waiting.tried = false;
+            }
+        }
+        let answered = self
+            .server
+            .as_ref()
+            .is_some_and(crate::server_view::ServerView::answered);
+        if !answered || self.opening.is_some() {
             return;
         }
-        let query = self.link_document().to_query();
+        if let Some(waiting) = self.link_store.as_mut().filter(|w| !w.tried) {
+            waiting.tried = true;
+            let store = waiting.store.clone();
+            self.start_open(ctx, store, None);
+        }
+    }
+
+    /// Write the window's link to its address where it changed: not while the link's own work
+    /// is under way (its store, points, geometry and slide opened, its session's ranges read),
+    /// nor while a pointer drags, nor more often than [`WRITE_EVERY`].
+    pub(super) fn follow_address(&mut self, ctx: &egui::Context) {
+        if self.opening.is_some()
+            || (self.studio.is_none() && self.link_store.is_some())
+            || self.studio.as_ref().is_some_and(Studio::link_pending)
+        {
+            return;
+        }
+        let query = self.link_query();
         if self.address.written.as_deref() == Some(query.as_str()) {
             return;
         }
@@ -352,33 +506,44 @@ impl StudioApp {
     /// Copy the window's link, and say so.
     pub(super) fn copy_link(&mut self, ctx: &egui::Context) {
         ctx.copy_text(self.link());
-        let said = "The link of this view is copied.".to_owned();
-        match &mut self.studio {
-            Some(s) => s.toasts.add(ctx, ToastKind::Success, said, 3.0),
-            None => self.toasts.add(ctx, ToastKind::Success, said, 3.0),
-        }
+        let said = if self.link_is_local() {
+            COPIED_HERE
+        } else {
+            "The link of this view is copied."
+        };
+        self.note(ctx, ToastKind::Success, said.to_owned());
     }
 }
 
 impl Studio {
-    /// Show the view of a link `link` (the store open), its geometry and slide read with
-    /// `token`; playback starts by itself where it asks and `autoplay` allows. A panel of a
-    /// variable the store has not is left out, and said.
-    pub(super) fn take_link(&mut self, link: Document, token: Option<String>, autoplay: bool) {
+    /// The defaults of the kind of store shown, which its link leaves out: a 3D geometry of no
+    /// raster is shown in 3D, unclipped.
+    pub(super) fn link_defaults(&self) -> Document {
+        let mut d = Document::new(None);
+        if self.alone_3d() {
+            d.panels[0].settings.view = ViewKind::ThreeD;
+            d.shared.clip = false;
+        }
+        d
+    }
+
+    /// Show the view of a link `link` (the store open), read over the defaults of its kind of
+    /// store; its geometry and slide read with `token`; playback starts by itself where it asks
+    /// and `autoplay` allows. A panel of a variable the store has not is left out, and said by
+    /// the number the link gave it.
+    pub(super) fn take_link(&mut self, link: &PageLink, token: Option<String>, autoplay: bool) {
         let ctx = self.ctx.clone();
         let images = self.dataset.fields.clone();
-        let mut doc = link;
+        let mut doc = link.over(&self.link_defaults());
         if !images.is_empty() {
-            for (i, panel) in doc.panels.iter().enumerate() {
-                if resolve_var(&panel.variable, &images).is_none() {
+            for (n, variable) in link.variables() {
+                if !variable.is_empty() && resolve_var(&variable, &images).is_none() {
                     self.toasts.add(
                         &ctx,
                         ToastKind::Warning,
                         format!(
-                            "The link's p{}.var={} is not a variable of this store, so its \
-                             panel is left out.",
-                            i + 1,
-                            panel.variable
+                            "The link's p{n}.var={variable} is not a variable of this store, so \
+                             its panel is left out."
                         ),
                         8.0,
                     );
@@ -399,6 +564,7 @@ impl Studio {
         }
         let shared = std::mem::take(&mut doc.shared);
         self.doc.panels = doc.panels;
+        self.doc.run = doc.run;
         let pins = shared.pins.clone();
         let time = shared.time;
         let camera = shared.camera;
@@ -409,7 +575,11 @@ impl Studio {
             camera: None,
             ..shared
         };
-        self.alone_in_3d();
+        self.geometry_visible = self.doc.shared.geometry_shown;
+        if let Some(slide) = &mut self.slide {
+            slide.visible = self.doc.shared.slide_shown;
+            slide.opacity = self.doc.shared.slide_opacity;
+        }
         if let Some(t) = time
             && let Some(index) = nearest_time(&self.times, t)
         {
@@ -439,26 +609,16 @@ impl Studio {
         self.autoplay_due = autoplay && self.doc.shared.autoplay;
     }
 
-    /// The document of the view's link: the window's document, its store, the points pinned,
-    /// the time shown (that at which playback last rested, while it plays).
+    /// The document of the view's link: the window's document, its store (and the server it
+    /// came from), the points pinned, the time shown (that at which playback last rested,
+    /// while it plays) where it is not the one the store opens at, the geometry's and the
+    /// slide's look.
     pub(super) fn link_document(&self) -> Document {
         let mut d = self.doc.clone();
-        d.source = self
-            .dataset
-            .address
-            .clone()
-            .map(|url| Source::Store { url });
-        // a 3D geometry alone is shown in 3D, whole, without a link saying so
-        if self.alone_3d() {
-            for panel in &mut d.panels {
-                if panel.settings.view == voxstrata_doc::ViewKind::ThreeD {
-                    panel.settings.view = Default::default();
-                }
-            }
-            if !d.shared.clip {
-                d.shared.clip = voxstrata_doc::Shared::default().clip;
-            }
-        }
+        d.source = self.dataset.address.clone().map(|url| Source::Store {
+            url,
+            server: self.from_server.clone(),
+        });
         // one panel of the store's first variable is what a link without one shows
         if let [panel] = d.panels.as_mut_slice()
             && self.dataset.fields.first().map(|f| &f.name) == Some(&panel.variable)
@@ -470,7 +630,7 @@ impl Studio {
         } else {
             self.time
         };
-        d.shared.time = (index > 0)
+        d.shared.time = (index != self.opens_at())
             .then(|| self.times.get(index).copied())
             .flatten();
         let dim = if self.store_3d() { 3 } else { 2 };
@@ -480,25 +640,50 @@ impl Studio {
             .iter()
             .map(|p| p.at[..dim].to_vec())
             .collect();
+        d.shared.geometry_shown = self.geometry_visible;
+        if let Some(slide) = &self.slide {
+            d.shared.slide_shown = slide.visible;
+            d.shared.slide_opacity = slide.opacity;
+        }
         d
     }
 
+    /// The output time the store opens at without a link's: the last written of a store
+    /// still being written, else the first.
+    fn opens_at(&self) -> usize {
+        match &self.dataset.store {
+            Some(store) if store.written() < store.times() => {
+                store.written().saturating_sub(1) as usize
+            }
+            _ => 0,
+        }
+    }
+
     /// Whether the work of a link is under way: its points located, its geometry and slide
-    /// opened, its fixed ranges waiting for the store's values.
+    /// opened, its session's fixed ranges waiting for the values being read.
     fn link_pending(&self) -> bool {
         self.points.link.in_flight() > 0
             || self.geometry_adding > 0
             || self.slide_adding > 0
-            || self
-                .doc
-                .panels
-                .iter()
-                .any(|p| fixed_from_the_values(&p.settings.range))
+            || !self.fixed_due.is_empty()
+    }
+
+    /// Whether the values of `variable` are still being read: its field opened, or its mesh
+    /// made (not where that failed).
+    fn values_coming(&self, variable: &str) -> bool {
+        if self.unopened.iter().any(|n| n == variable) {
+            return false;
+        }
+        if self.dataset.mesh().is_some() {
+            return self.mesh_jobs.as_ref().is_some_and(|j| j.busy());
+        }
+        !self.vars.contains_key(variable)
     }
 
     /// A frame of the link's and the session's work: playback started where the link asks
-    /// once two times exist; a fixed range of the session set from the store's values once
-    /// they are known; the time at rest kept.
+    /// once two times exist; a fixed range of the session set at the store's values once they
+    /// are read (none where they cannot be: the default range stays); the time at rest kept;
+    /// the atlas's budget taken.
     pub(super) fn follow_link(&mut self, ctx: &egui::Context) {
         if self.autoplay_due && self.times_written() >= 2 {
             self.autoplay_due = false;
@@ -507,15 +692,37 @@ impl Studio {
                 self.toggle_play(ctx.input(|i| i.time));
             }
         }
-        for i in 0..self.doc.panels.len() {
-            if fixed_from_the_values(&self.doc.panels[i].settings.range)
-                && let Some((_, [lo, hi])) = self.presenter.values_of(&self.doc, i)
-            {
-                self.doc.panels[i].settings.range = voxstrata_doc::RangeMode::Fixed { lo, hi };
+        for variable in std::mem::take(&mut self.fixed_due) {
+            let panels: Vec<usize> = (0..self.doc.panels.len())
+                .filter(|&i| self.doc.panels[i].variable == variable)
+                .collect();
+            let values = panels
+                .iter()
+                .find_map(|&i| self.presenter.values_of(&self.doc, i));
+            match values {
+                Some((_, [lo, hi])) => {
+                    for i in panels {
+                        let range = &mut self.doc.panels[i].settings.range;
+                        // the user's own range stays
+                        if *range == voxstrata_doc::RangeMode::default() {
+                            *range = voxstrata_doc::RangeMode::Fixed { lo, hi };
+                        }
+                    }
+                }
+                None if !panels.is_empty() && self.values_coming(&variable) => {
+                    self.fixed_due.push(variable);
+                }
+                // the values cannot be read, or no panel shows the variable: the default stays
+                None => {}
             }
         }
         if !self.playback.playing {
             self.rest = self.time;
+        }
+        if self.budget_applied != self.doc.shared.budget_mib {
+            self.budget_applied = self.doc.shared.budget_mib;
+            self.stage.set_atlas_budget(self.budget_applied);
+            self.presenter.set_atlas_slots(self.stage.atlas_slots());
         }
     }
 
@@ -541,6 +748,17 @@ mod tests {
         assert_eq!(link_of("?store=x"), ("store=x", None));
         assert_eq!(link_of("store=x"), ("store=x", None));
         assert_eq!(link_of("store=x#token="), ("store=x", None));
+    }
+
+    #[test]
+    fn a_link_is_told_from_a_store_whose_address_holds_a_query() {
+        assert!(is_link("?store=/d/a.zarr&p1.var=g"));
+        assert!(is_link(&format!("{STUDIO_PAGE}?store=http://h/a.zarr")));
+        // a presigned store: its query is its own
+        assert!(!is_link(
+            "https://bucket.s3/a.zarr?X-Amz-Signature=abc&X-Amz-Expires=60"
+        ));
+        assert!(!is_link("/d/a.zarr"));
     }
 
     #[test]
@@ -574,10 +792,26 @@ mod tests {
             Opens::Server("http://h:1/".to_owned())
         );
         assert_eq!(
+            opens("store=http://h:1/stores/a.zarr&server=http://h:1/"),
+            Opens::StoreOfServer(
+                "http://h:1/stores/a.zarr".to_owned(),
+                "http://h:1/".to_owned()
+            )
+        );
+        assert_eq!(
             opens("geometry=http://h/g.zarr"),
             Opens::Store("http://h/g.zarr".to_owned())
         );
         assert_eq!(opens("theme=light"), Opens::Synthetic);
+    }
+
+    #[test]
+    fn a_link_numbers_its_variables_as_it_writes_them() {
+        let link = PageLink::read("p1.var=a&p3.var=nope&p20.var=x");
+        assert_eq!(
+            link.variables().into_iter().collect::<Vec<_>>(),
+            [(1, "a".to_owned()), (3, "nope".to_owned())]
+        );
     }
 
     #[test]

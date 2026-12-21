@@ -7,25 +7,43 @@ impl StudioApp {
     /// where its panels are drawn and on which adapters, the time shown, the bricks read, the probe's reading and the
     /// pinned points with their time courses.
     pub fn report(&self) -> serde_json::Value {
+        // the theme shown, as a link names it
+        let theme = serde_json::to_value(super::link::theme_of(self.theme_kind))
+            .unwrap_or(serde_json::Value::Null);
         let Some(s) = self.studio.as_ref() else {
-            // the field to open another address in, in the page's CSS pixels
+            // in the page's CSS pixels
             let zoom = self.base.ctx.zoom_factor();
+            let page = |r: egui::Rect| {
+                [
+                    r.min.x * zoom,
+                    r.min.y * zoom,
+                    r.max.x * zoom,
+                    r.max.y * zoom,
+                ]
+            };
+            // the field to open another address in
             let field = self
                 .server
                 .as_ref()
                 .and_then(|v| v.address_rect())
-                .map(|r| {
-                    [
-                        r.min.x * zoom,
-                        r.min.y * zoom,
-                        r.max.x * zoom,
-                        r.max.y * zoom,
-                    ]
-                });
+                .map(page);
+            // the server's stores, where their names are, in the page's CSS pixels
+            let stores: Vec<serde_json::Value> = self
+                .server
+                .as_ref()
+                .map(|v| v.store_rects())
+                .unwrap_or_default()
+                .iter()
+                .map(|(path, r)| serde_json::json!({ "path": path, "rect": page(*r) }))
+                .collect();
             return serde_json::json!({
                 "store": null,
                 "settled": self.settled(),
+                "theme": theme,
                 "address_field": field,
+                "asks_token": self.server.as_ref().is_some_and(|v| v.asks_token()),
+                "connected": self.server.as_ref().is_some_and(|v| v.connected()),
+                "server_stores": stores,
             });
         };
         let probe = match &s.points.reading {
@@ -84,6 +102,7 @@ impl StudioApp {
             "play": css(s.marks.play),
             "rail": css(s.marks.rail),
             "modes": css(s.marks.modes),
+            "back": css(s.marks.back),
             "panels": panels,
             "view_toggles": toggles,
         });
@@ -129,6 +148,8 @@ impl StudioApp {
             .collect();
         serde_json::json!({
             "store": s.dataset.name,
+            "theme": theme,
+            "showing_server": self.showing_server,
             "geometry": s.geometry.as_ref().map(|g| g.shown.name.clone()),
             "geometry_drawn": geometry_drawn,
             // the slide under the store: its name, what it is, and its tiles on the device

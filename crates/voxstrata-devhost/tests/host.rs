@@ -85,3 +85,49 @@ fn files_are_served_as_the_web_builds_hosts_serve_them() {
     assert_eq!(told.len(), 11, "{told:?}");
     assert!(told[3].contains("Range: bytes=10-19"), "{told:?}");
 }
+
+#[test]
+fn a_static_stand_in_of_an_api_answers_its_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("api")).unwrap();
+    std::fs::write(dir.path().join("api.json"), br#"{"type":"info"}"#).unwrap();
+    std::fs::write(
+        dir.path().join("api").join("events.events"),
+        b"data: {\"type\":\"stores\",\"stores\":[]}\n\n",
+    )
+    .unwrap();
+    let host = voxstrata_devhost::serve(dir.path().to_path_buf(), 0).unwrap();
+    // `/api`: its `.json`, as JSON
+    let (head, got) = ask(host.port, "GET /api HTTP/1.1\r\nHost: h\r\n\r\n");
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+    assert!(head.contains("Content-Type: application/json"), "{head}");
+    assert_eq!(got, br#"{"type":"info"}"#);
+    // `/api/events`: its events, and the stream held open (a comment a second)
+    let mut stream = TcpStream::connect(("127.0.0.1", host.port)).unwrap();
+    stream
+        .write_all(b"GET /api/events HTTP/1.1\r\nHost: h\r\n\r\n")
+        .unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 256];
+    while !String::from_utf8_lossy(&got).contains(":\n\n") {
+        let n = stream.read(&mut buf).expect("the stream stays open");
+        assert!(
+            n > 0,
+            "the stream closed: {}",
+            String::from_utf8_lossy(&got)
+        );
+        got.extend_from_slice(&buf[..n]);
+    }
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.contains("Content-Type: text/event-stream"), "{text}");
+    assert!(
+        text.contains("data: {\"type\":\"stores\",\"stores\":[]}\n\n"),
+        "{text}"
+    );
+    // a path of neither: none
+    let (head, _) = ask(host.port, "GET /api/runs HTTP/1.1\r\nHost: h\r\n\r\n");
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+}

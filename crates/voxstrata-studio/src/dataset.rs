@@ -409,6 +409,8 @@ impl Dataset {
 
 /// A served store's name in the title bar: the directory of its `result.zarr`.
 pub(crate) fn store_name(url: &str) -> String {
+    // (not of its own query, a presigned URL's)
+    let url = url.split(['?', '#']).next().unwrap_or(url);
     url.trim_end_matches('/')
         .trim_end_matches("/result.zarr")
         .trim_end_matches("/geometry.zarr")

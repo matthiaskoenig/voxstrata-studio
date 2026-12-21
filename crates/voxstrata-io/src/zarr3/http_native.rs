@@ -26,7 +26,8 @@ fn failed(what: &str, message: String) -> DataError {
 }
 
 impl HttpStore {
-    /// The store under `base` (without a trailing slash), sending `token` as a bearer token.
+    /// The store under `base` (its own query, if any, sent with each of its files), sending
+    /// `token` as a bearer token.
     pub fn new(base: &str, token: Option<String>) -> HttpStore {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -34,7 +35,7 @@ impl HttpStore {
             .build()
             .new_agent();
         HttpStore {
-            base: base.trim_end_matches('/').to_owned(),
+            base: base.to_owned(),
             token,
             agent,
         }
@@ -42,7 +43,7 @@ impl HttpStore {
 
     /// The bytes of `key` in `range`; none where the server has no such file.
     pub fn get_blocking(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
-        let url = format!("{}/{key}", self.base);
+        let url = super::key_url(&self.base, key);
         if let ByteRange::At { len: 0, .. } = range {
             return Ok(Some(Vec::new()));
         }
@@ -90,7 +91,7 @@ impl HttpStore {
     /// When `key` was last written, as the server's `Last-Modified` says (a `HEAD` request);
     /// none where the server has no such file or does not say.
     pub fn modified_blocking(&self, key: &str) -> Result<Option<f64>, DataError> {
-        let url = format!("{}/{key}", self.base);
+        let url = super::key_url(&self.base, key);
         let mut request = self.agent.head(&url);
         if let Some(token) = &self.token {
             request = request.header("Authorization", format!("Bearer {token}"));

@@ -380,6 +380,25 @@ impl Renderer {
         self.ledger.peak()
     }
 
+    /// Make the atlas of a budget of `bytes` (none: its adapter's own), less what the FEM
+    /// surfaces hold, as [`Renderer::change_fems`] does: an atlas of another size is made anew,
+    /// its bricks read again as the views ask for them. A budget past the largest 3D texture is
+    /// that texture's.
+    pub fn set_atlas_budget(&mut self, gpu: &Gpu, bytes: Option<u64>) {
+        let own = Budgets::for_caps(&gpu.caps, cfg!(target_arch = "wasm32")).gpu_atlas_bytes;
+        let dim = u64::from(gpu.caps.limits.max_texture_dimension_3d);
+        let budget = bytes.unwrap_or(own).clamp(BRICK_BYTES, dim * dim * dim * 2);
+        if budget == self.budgets.gpu_atlas_bytes {
+            return;
+        }
+        self.budgets.gpu_atlas_bytes = budget;
+        let atlas = budget
+            .saturating_sub(self.fems.bytes())
+            .max(self.least_atlas_bytes());
+        self.volumes.resize(gpu, atlas, &mut self.ledger);
+        self.generation += 1;
+    }
+
     /// The least the atlas keeps of its budget while FEM surfaces take the rest: a quarter (at
     /// least a brick), so that a volume or voxel layer drawn beside a mesh still has its bricks
     /// of a view (a quarter of 1 GiB holds 512 bricks: the planes and the coarse levels of a

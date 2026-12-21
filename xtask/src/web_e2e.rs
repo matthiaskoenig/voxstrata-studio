@@ -472,8 +472,8 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
     );
     check("a_slide_draws_under_a_store", slide(base, out), failed);
     check(
-        "a_page_left_lets_its_workers_go_and_is_loaded_again_on_return",
-        back_and_forth(base),
+        "a_page_left_lets_its_workers_go_and_is_loaded_again_on_return_and_a_links_theme_shows",
+        back_and_forth(base, out),
         failed,
     );
     check(
@@ -484,6 +484,11 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
     check(
         "a_store_opened_from_the_form_is_in_the_url_and_a_reload_shows_it",
         store_from_the_form(base),
+        failed,
+    );
+    check(
+        "a_token_typed_for_a_servers_list_is_kept_for_a_reload_and_back_goes_to_the_list",
+        a_token_typed_for_a_server(base, out),
         failed,
     );
     check("a_mesh_is_made_in_its_worker", mesh(base, out), failed);
@@ -884,13 +889,30 @@ fn back_on(search: &str, ok: impl Fn(&Value) -> bool) -> Result<Value, String> {
 
 /// A page left for another: Chrome keeps it in the back/forward cache, its workers stopped
 /// (else the cached pages' wasm memories leave the tab's next pages none, after about four);
-/// back to it, it is loaded again and draws.
-fn back_and_forth(base: &str) -> Result<(), String> {
+/// back to it, it is loaded again and draws. A link's theme is the page's: `theme=light`
+/// shows the light theme, `theme=dark` the dark.
+fn back_and_forth(base: &str, out: &Path) -> Result<(), String> {
+    let themed = |s: &Value, theme: &str| -> Result<(), String> {
+        if s["theme"] == theme {
+            Ok(())
+        } else {
+            Err(format!(
+                "theme={theme} should show the {theme} theme: {}",
+                s["theme"]
+            ))
+        }
+    };
     open(&format!("{base}?theme=light"))?;
-    wait_for("the page draws", Duration::from_secs(60), settled)?;
+    let s = wait_for("the page draws", Duration::from_secs(60), settled)?;
+    themed(&s, "light")?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-theme-light.png").to_string_lossy(),
+    ]);
     mark_the_page()?;
     open(&format!("{base}?theme=dark"))?;
-    wait_for("the next page draws", Duration::from_secs(60), settled)?;
+    let s = wait_for("the next page draws", Duration::from_secs(60), settled)?;
+    themed(&s, "dark")?;
     axi(&["back"])?;
     back_on("?theme=light", settled)?;
     Ok(())
@@ -953,7 +975,8 @@ fn store_from_the_form(base: &str) -> Result<(), String> {
     axi(&["type", &store])?;
     axi(&["press", "Enter"])?;
     wait_for("the store typed opens", Duration::from_secs(120), drawn)?;
-    let link = format!("?store={store}");
+    // (the form's store is opened from the list of the server asked: the link names both)
+    let link = format!("?store={store}&server={base}");
     let search = address_once("the store's link", |q| q == link)?;
     let s = reload(drawn)?;
     let again = eval("() => location.search")?;
@@ -1039,6 +1062,90 @@ fn a_token_store_back_and_forth(base: &str) -> Result<(), String> {
     )?;
     axi(&["back"])?;
     back_on(&search, drawn)?;
+    Ok(())
+}
+
+/// A server's list under the host's `/locked/` (a static stand-in of `voxstrata serve`'s API:
+/// its info and its events of one store, the cube's geometry) asks for its token; the token
+/// typed at its prompt opens the list, and the store from it. The page's address names the
+/// store and the server, never the token, which the tab keeps (`history.state`): a reload
+/// opens the store again, without asking, and Back goes to the server's list.
+fn a_token_typed_for_a_server(base: &str, out: &Path) -> Result<(), String> {
+    let served = out.join("served");
+    std::fs::create_dir_all(served.join("api")).map_err(|e| e.to_string())?;
+    let write = |name: &str, text: &str| {
+        std::fs::write(served.join(name), text).map_err(|e| format!("{name}: {e}"))
+    };
+    write(
+        "api.json",
+        r#"{"type":"info","format":"serve-1","voxstrata":"0.3.0","formats":["geometry/1"],"runs":false,"max_runs":0}"#,
+    )?;
+    write(
+        "api/events.events",
+        "data: {\"type\":\"stores\",\"stores\":[{\"path\":\"cube\",\"format\":\"geometry/1\",\"written\":1,\"times\":1,\"state\":\"done\",\"generation\":\"0\",\"href\":\"geometry-cube-quad.zarr\"}]}\n\n",
+    )?;
+    let cube = served.join("geometry-cube-quad.zarr");
+    let _ = std::fs::remove_file(&cube);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(Path::new(GEOMETRY).join("geometry-cube-quad.zarr"), &cube)
+        .map_err(|e| format!("{}: {e}", cube.display()))?;
+    let server = format!("{base}locked/served/");
+    let drawn = |s: &Value| {
+        s["geometry"].is_string()
+            && settled(s)
+            && s["geometry_drawn"][0]["points"].as_u64().unwrap_or(0) > 0
+    };
+    let no_token = || -> Result<(), String> {
+        let url = eval("() => location.href")?;
+        if url.as_str().is_some_and(|u| u.contains("token")) {
+            return Err(format!("the token should stay out of the address: {url}"));
+        }
+        Ok(())
+    };
+    open(&format!("{base}?server={server}"))?;
+    wait_for(
+        "the server asks for its token",
+        Duration::from_secs(60),
+        |s| s["asks_token"] == true && settled(s),
+    )?;
+    // (the prompt's field has the focus)
+    std::thread::sleep(Duration::from_millis(DOUBLE_CLICK_MS + 200));
+    axi(&["type", voxstrata_devhost::LOCKED_TOKEN])?;
+    axi(&["press", "Enter"])?;
+    let s = wait_for("the server's list", Duration::from_secs(60), |s| {
+        s["connected"] == true && s["server_stores"][0]["rect"].is_array() && settled(s)
+    })?;
+    let kept = eval("() => history.state && history.state.token")?;
+    if kept != voxstrata_devhost::LOCKED_TOKEN {
+        return Err(format!("the tab should keep the token typed: {kept}"));
+    }
+    no_token()?;
+    let (x, y) = centre(rect(&s["server_stores"][0]["rect"]).ok_or("no store's name")?);
+    point(x, y, true)?;
+    let s = wait_for("the store from the list", Duration::from_secs(120), drawn)?;
+    let link = format!("?store={server}geometry-cube-quad.zarr&server={server}");
+    let search = address_once("the link of the store and its server", |q| q == link)?;
+    no_token()?;
+    if s["places"]["back"].is_null() {
+        return Err(format!("no Back to the server: {s}"));
+    }
+    // reloaded: the store again, read with the tab's token, nothing asked
+    let s = reload(drawn)?;
+    if eval("() => location.search")? != search.as_str() {
+        return Err(format!("the reload should keep the address {search}"));
+    }
+    no_token()?;
+    // Back: the server's list, its address the server's
+    let (x, y) = centre(rect(&s["places"]["back"]).ok_or("no Back")?);
+    point(x, y, true)?;
+    wait_for("the server's list again", Duration::from_secs(60), |s| {
+        s["showing_server"] == true && settled(s)
+    })?;
+    address_once("the server's link", |q| q == format!("?server={server}"))?;
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-server-list.png").to_string_lossy(),
+    ]);
     Ok(())
 }
 

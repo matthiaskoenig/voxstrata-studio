@@ -105,8 +105,9 @@ fn main() -> eframe::Result {
         },
         Box::new(move |cc| {
             let app = match positional.first() {
-                // a link: what follows its `?` is the view
-                Some(link) if link.contains('?') => {
+                // a link (its query, or the page's with it): what follows its `?` is the view;
+                // a store's address keeps its own query
+                Some(link) if voxstrata_studio::is_link(link) => {
                     voxstrata_studio::StudioApp::open_link(cc, link)
                 }
                 Some(address)

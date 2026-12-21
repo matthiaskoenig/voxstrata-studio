@@ -32,6 +32,7 @@ fn store(dir: &Path) -> PathBuf {
 fn document(path: &Path, view: ViewKind) -> Document {
     let mut doc = Document::new(Some(Source::Store {
         url: path.display().to_string(),
+        server: None,
     }));
     doc.panels[0].variable = "glucose".into();
     doc.panels[0].settings.view = view;

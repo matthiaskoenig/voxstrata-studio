@@ -32,18 +32,6 @@ pub struct Session {
     looks: HashMap<String, Look>,
 }
 
-/// The range mode which stands for a fixed range whose ends the next store's values set
-/// ([`Session::give`]): ends that are not numbers.
-pub const FIXED_FROM_THE_VALUES: RangeMode = RangeMode::Fixed {
-    lo: f64::NAN,
-    hi: f64::NAN,
-};
-
-/// Whether `range` is a fixed range whose ends the store's values are still to set.
-pub fn fixed_from_the_values(range: &RangeMode) -> bool {
-    matches!(range, RangeMode::Fixed { lo, hi } if !lo.is_finite() || !hi.is_finite())
-}
-
 impl Session {
     /// Keep what `doc`, the document of the store left (`mesh`: a mesh store's), chose.
     pub fn keep(&mut self, doc: &Document, mesh: bool) {
@@ -67,8 +55,11 @@ impl Session {
     }
 
     /// Give `doc`, the document of the store opened (`mesh`: a mesh store's), what the session
-    /// kept, where it holds the default: what its link gave stays.
-    pub fn give(&self, doc: &mut Document, mesh: bool) {
+    /// kept, where it holds the default: what its link gave stays. Returns the panels whose
+    /// range is to be fixed at the store's values once they are known (the document keeps the
+    /// default range until then).
+    pub fn give(&self, doc: &mut Document, mesh: bool) -> Vec<usize> {
+        let mut fixed = Vec::new();
         let default = Shared::default();
         let s = &mut doc.shared;
         if let Some(looping) = self.looping
@@ -81,7 +72,7 @@ impl Session {
         {
             s.speed = speed;
         }
-        for panel in &mut doc.panels {
+        for (i, panel) in doc.panels.iter_mut().enumerate() {
             let p = &mut panel.settings;
             if p.edges.is_none() {
                 p.edges = self.edges[usize::from(mesh)];
@@ -91,11 +82,12 @@ impl Session {
             if let Some(look) = self.looks.get(&panel.variable).filter(|_| untouched) {
                 p.colormap = look.colormap;
                 p.log = look.log;
-                p.range = match look.range {
-                    RangeMode::Fixed { .. } => FIXED_FROM_THE_VALUES,
-                    other => other,
-                };
+                match look.range {
+                    RangeMode::Fixed { .. } => fixed.push(i),
+                    other => p.range = other,
+                }
             }
         }
+        fixed
     }
 }

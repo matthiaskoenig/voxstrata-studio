@@ -106,7 +106,7 @@ pub fn default_look(grid: &VolumeGrid) -> Look {
 pub async fn open_store(doc: &Document) -> Result<Opened, BatchError> {
     use voxstrata_doc::Source;
     let url = match &doc.source {
-        Some(Source::Store { url }) => url.clone(),
+        Some(Source::Store { url, .. }) => url.clone(),
         Some(Source::Server { .. }) => {
             return Err(BatchError::Document(
                 "source: a server is not a store; name one of its stores (source.store)".into(),

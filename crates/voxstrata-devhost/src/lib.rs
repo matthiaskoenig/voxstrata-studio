@@ -2,8 +2,10 @@
 //! web --serve` and the end-to-end checks serve the page with it, and the tests of HTTP stores
 //! their stores. Under `/gzip/` a file is served as a host which compresses does (nginx's `gzip
 //! on`); under `/locked/` only to a request with the bearer token [`LOCKED_TOKEN`] (as
-//! `voxstrata serve` answers), else 401. The requests are told as they come
-//! ([`Served::asked`]).
+//! `voxstrata serve` answers), else 401. A path of no file whose `.json` is one is answered with
+//! that, and whose `.events` is one with its server-sent events, the stream then held open: a
+//! static stand-in of a server's API (`api.json`, `api/events.events`). The requests are told
+//! as they come ([`Served::asked`]).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -156,6 +158,24 @@ fn answer(mut stream: TcpStream, root: &Path, told: &Sender<String>) -> std::io:
     answer_file(stream, root, &asked)
 }
 
+/// Answer with the server-sent events of the file `events` (its text as it is: `data:` lines,
+/// each event ended by an empty line), then hold the stream open as a server does, a comment
+/// every second, until the client goes.
+fn answer_events(mut stream: TcpStream, events: &Path) -> std::io::Result<()> {
+    let body = std::fs::read(events)?;
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n"
+    )?;
+    stream.write_all(&body)?;
+    stream.flush()?;
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        stream.write_all(b":\n\n")?;
+        stream.flush()?;
+    }
+}
+
 /// Answer `asked` with a file of `root` ([`answer`]).
 fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::Result<()> {
     let (compressing, path) = match asked.path.strip_prefix("/gzip/") {
@@ -167,8 +187,18 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
     } else {
         path.trim_start_matches('/')
     };
-    let file = root.join(name);
+    let mut file = root.join(name);
     let inside = !name.split('/').any(|c| c == ".." || c.is_empty());
+    // a static stand-in of an API: `/api` answered by `api.json`, `/api/events` by the events
+    // of `api/events.events`
+    let api = inside && !file.is_file() && file.extension().is_none();
+    if api {
+        let events = file.with_extension("events");
+        if events.is_file() {
+            return answer_events(stream, &events);
+        }
+        file = file.with_extension("json");
+    }
     let mut headers = String::new();
     let (status, body, kind) = match (inside, std::fs::read(&file)) {
         (true, Ok(body)) => {
@@ -176,7 +206,7 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
                 Some("html") => "text/html; charset=utf-8",
                 Some("js") => "text/javascript",
                 Some("wasm") => "application/wasm",
-                Some("json") if compressing => "application/json",
+                Some("json") if compressing || api => "application/json",
                 _ => "application/octet-stream",
             };
             let len = body.len();

@@ -748,3 +748,39 @@ fn another_slide_at_the_same_pixel_size_is_refused_naming_the_one_to_open() {
         )
     );
 }
+
+#[test]
+fn the_slides_look_restores_from_the_link_and_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = result_on(dir.path(), "marks", 0.5);
+    let slide = dir.path().join("marks.zarr");
+    marks().write(&slide);
+    let link = format!(
+        "store={}&slide={}&slide.shown=0&slide.opacity=0.4",
+        result.display(),
+        slide.display()
+    );
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| StudioApp::open_link(cc, &link).expect("the window"));
+    until(&mut h, "the slide shown", |h| {
+        h.state().slide_name().is_some()
+    });
+    settle(&mut h);
+    assert_eq!(h.state().slide_look(), Some((false, 0.4)));
+    let address = h.state().address();
+    assert!(
+        address.ends_with("&slide.shown=0&slide.opacity=0.4"),
+        "{address}"
+    );
+    // shown again: its link says so no more
+    h.state_mut().show_slide(true);
+    settle(&mut h);
+    assert!(
+        !h.state().address().contains("slide.shown"),
+        "{}",
+        h.state().address()
+    );
+}

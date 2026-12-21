@@ -2,7 +2,7 @@
 //! its number, defaults left out, what is not known said and left out, and every document the
 //! grammar holds read back as it was written.
 
-use voxstrata_doc::query::{MAX_PANELS, NAMES, PANEL_NAMES};
+use voxstrata_doc::query::{MAX_PANELS, NAMES, PANEL_NAMES, pairs_of};
 use voxstrata_doc::{
     Axis, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Panel, PanelSettings, RangeMode,
     Side, Source, Theme, VectorOverlay, VesselColour, VesselStyle, View2d, ViewKind, nearest_time,
@@ -17,6 +17,7 @@ fn notes_of(query: &str) -> (Document, Vec<String>) {
 fn document() -> Document {
     let mut d = Document::new(Some(Source::Store {
         url: "http://127.0.0.1:8787/stores/bile-200um/result.zarr".into(),
+        server: None,
     }));
     d.geometry = Some("http://127.0.0.1:8787/g/geometry.zarr".into());
     d.slide = Some("http://127.0.0.1:8787/s/slide.ome.zarr".into());
@@ -66,7 +67,7 @@ fn document() -> Document {
     s.vessel_opacity = 0.5;
     s.trees = Some(vec!["A".into(), "V".into()]);
     s.whole_trees = true;
-    s.budget_mib = 512;
+    s.budget_mib = Some(512);
     s.autoplay = true;
     s.theme = Some(Theme::Light);
     d
@@ -99,6 +100,7 @@ fn defaults_are_left_out() {
     assert_eq!(Document::new(None).to_query(), "");
     let store = Document::new(Some(Source::Store {
         url: "/data/run/result.zarr".into(),
+        server: None,
     }));
     assert_eq!(store.to_query(), "store=/data/run/result.zarr");
     let server = Document::new(Some(Source::Server {
@@ -164,7 +166,7 @@ fn values_not_known_are_said_and_shown_as_the_default() {
     );
     assert_eq!(d.panels[0].settings.colormap, Colormap::Viridis);
     assert_eq!(d.panels[0].settings.range, RangeMode::AllTimes);
-    assert_eq!(d.shared.budget_mib, 256);
+    assert_eq!(d.shared.budget_mib, None);
     assert!(d.shared.clip);
     assert_eq!(d.shared.camera, None);
     assert_eq!(
@@ -175,7 +177,7 @@ fn values_not_known_are_said_and_shown_as_the_default() {
              level is the default.",
             "The link's p1.map=rainbow is not viridis, cividis, magma, diverging or grey, so \
              viridis is shown.",
-            "The link's budget=abc is not a whole number of MiB above 0, so 256 MiB are used.",
+            "The link's budget=abc is not a whole number of MiB above 0, so the device's own budget is used.",
             "The link's clip=maybe is not 1 or 0, so the clip is on.",
             "The link's cam=1,2 is not six numbers tx,ty,tz,yaw,pitch,distance with the \
              distance above 0, so the camera is fitted to the store.",
@@ -199,9 +201,36 @@ fn names_not_known_are_said_and_left_out() {
             "The link's vars is not a setting Studio knows, so it is left out.",
         ]
     );
-    // every name the grammar knows reads without a note
+    // every name the grammar knows reads a value of its type without a note
     for name in NAMES {
-        assert!(!name.is_empty());
+        let value = match *name {
+            "store" | "server" | "geometry" | "slide" => "http://h/a.zarr",
+            "scene" => "lobule",
+            "workers" | "budget" => "4",
+            "time" | "speed" => "2.5",
+            "pins" => "1,2,3;4,5",
+            "slice" => "y:4,x:2",
+            "frame" => "1,2,0.5",
+            "cam" => "1,2,3,30,20,400",
+            "side" => "above",
+            "vessels.trees" => "A,V",
+            "theme" => "light",
+            // the switches on by default
+            "loop" | "clip" | "geometry.shown" | "slide.shown" => "0",
+            n if n.ends_with("opacity") => "0.5",
+            _ => "1",
+        };
+        let (_, notes) = notes_of(&format!("{name}={value}"));
+        assert!(notes.is_empty(), "{name}={value}: {notes:?}");
+        // and nothing else of it is left out: it is written back
+        let (d, _) = notes_of(&format!("{name}={value}"));
+        assert!(
+            d.to_query()
+                .split('&')
+                .any(|p| p.starts_with(&format!("{name}="))),
+            "{name}={value}: {}",
+            d.to_query()
+        );
     }
     for name in PANEL_NAMES {
         let (_, notes) = notes_of(&format!("p1.{name}="));
@@ -227,6 +256,7 @@ fn a_token_in_the_query_is_said_and_never_written() {
 fn addresses_are_escaped_and_read_back() {
     let mut d = Document::new(Some(Source::Store {
         url: "http://h/a b/x&y#z/result.zarr?v=1+2".into(),
+        server: None,
     }));
     d.panels[0].variable = "S+T".into();
     let q = d.to_query();
@@ -337,7 +367,10 @@ fn random_document(rng: &mut fastrand::Rng) -> Document {
     let maybe = |rng: &mut fastrand::Rng| rng.bool().then(|| word(rng));
     let source = match rng.u8(0..3) {
         0 => None,
-        1 => Some(Source::Store { url: word(rng) }),
+        1 => Some(Source::Store {
+            url: word(rng),
+            server: maybe(rng),
+        }),
         _ => Some(Source::Server { url: word(rng) }),
     };
     let mut d = Document::new(source);
@@ -407,7 +440,9 @@ fn random_document(rng: &mut fastrand::Rng) -> Document {
         distance: f64::from(rng.u32(1..2_000_000)) / 10.0,
     });
     s.slice.axis = [Axis::X, Axis::Y, Axis::Z][rng.usize(..3)];
-    s.slice.position_um[s.slice.axis.index()] = rng.bool().then(|| tenth(rng));
+    for at in &mut s.slice.position_um {
+        *at = rng.bool().then(|| tenth(rng));
+    }
     s.view2d = rng.bool().then(|| View2d {
         axis: s.slice.axis,
         centre_um: [tenth(rng), tenth(rng)],
@@ -430,7 +465,7 @@ fn random_document(rng: &mut fastrand::Rng) -> Document {
     s.whole_trees = rng.bool();
     s.loop_ = rng.bool();
     s.speed = [0.5, 1.0, 2.0, 5.0, 10.0, 0.25][rng.usize(..6)];
-    s.budget_mib = rng.u32(1..4096);
+    s.budget_mib = rng.bool().then(|| rng.u32(1..4096));
     s.theme = [
         None,
         Some(Theme::Light),
@@ -438,6 +473,9 @@ fn random_document(rng: &mut fastrand::Rng) -> Document {
         Some(Theme::Contrast),
     ][rng.usize(..4)];
     s.autoplay = rng.bool();
+    s.geometry_shown = rng.bool();
+    s.slide_shown = rng.bool();
+    s.slide_opacity = share(rng);
     d
 }
 
@@ -452,5 +490,126 @@ fn every_document_of_the_grammar_round_trips_through_the_query() {
         assert_eq!(back, d, "case {case}: {query}");
         // written again, the same query
         assert_eq!(back.to_query(), query, "case {case}");
+        // and over the defaults of another kind of store (its own taken from the first panel
+        // and the shared settings of another document)
+        let base = random_base(&mut rng);
+        let query = d.to_query_over(&base);
+        let (back, notes) = Document::from_pairs_over(&base, pairs_of(&query));
+        assert!(notes.is_empty(), "case {case}: {query}: {notes:?}");
+        assert_eq!(back.panels, d.panels, "case {case}: {query}");
+        assert_eq!(back.shared, d.shared, "case {case}: {query}");
+        assert_eq!(back.to_query_over(&base), query, "case {case}");
     }
+}
+
+/// The defaults of a kind of store: values only (what is none in a document, as the store's
+/// own edges or all its tags, is the store's and no kind's).
+fn random_base(rng: &mut fastrand::Rng) -> Document {
+    let mut base = random_document(rng);
+    for panel in &mut base.panels {
+        panel.settings.edges = None;
+        panel.settings.tags = None;
+    }
+    let s = &mut base.shared;
+    s.time = None;
+    s.camera = None;
+    s.view2d = None;
+    s.pins.clear();
+    s.trees = None;
+    s.theme = None;
+    s.budget_mib = None;
+    base
+}
+
+#[test]
+fn a_kind_of_stores_defaults_are_left_out_and_others_said() {
+    // a 3D geometry alone is shown in 3D, unclipped: its link says only what differs
+    let mut base = Document::new(None);
+    base.panels[0].settings.view = ViewKind::ThreeD;
+    base.shared.clip = false;
+    let (d, notes) = Document::from_pairs_over(&base, pairs_of("store=/g.zarr"));
+    assert!(notes.is_empty());
+    assert_eq!(d.panels[0].settings.view, ViewKind::ThreeD);
+    assert!(!d.shared.clip);
+    assert_eq!(d.to_query_over(&base), "store=/g.zarr");
+    // the user's 2D, clipped view
+    let (d, _) = Document::from_pairs_over(&base, pairs_of("store=/g.zarr&p1.view=2d&clip=1"));
+    assert_eq!(d.panels[0].settings.view, ViewKind::TwoD);
+    assert!(d.shared.clip);
+    assert_eq!(d.to_query_over(&base), "store=/g.zarr&p1.view=2d&clip=1");
+}
+
+#[test]
+fn a_store_keeps_the_server_it_was_opened_from() {
+    for query in [
+        "store=http://h/stores/a.zarr&server=http://h/",
+        "server=http://h/&store=http://h/stores/a.zarr",
+    ] {
+        let (d, notes) = notes_of(query);
+        assert!(notes.is_empty());
+        assert_eq!(
+            d.source,
+            Some(Source::Store {
+                url: "http://h/stores/a.zarr".to_owned(),
+                server: Some("http://h/".to_owned()),
+            })
+        );
+        assert_eq!(
+            d.to_query(),
+            "store=http://h/stores/a.zarr&server=http://h/"
+        );
+    }
+}
+
+#[test]
+fn every_axis_keeps_its_slice_position() {
+    let (d, notes) = notes_of("slice=y:40,x:12.5,z:-3");
+    assert!(notes.is_empty());
+    assert_eq!(d.shared.slice.axis, Axis::Y);
+    assert_eq!(
+        d.shared.slice.position_um,
+        [Some(12.5), Some(40.0), Some(-3.0)]
+    );
+    assert_eq!(d.to_query(), "slice=y:40,x:12.5,z:-3");
+    // the axis shown at the middle, another's position kept
+    let (d, _) = notes_of("slice=x,z:7");
+    assert_eq!(d.to_query(), "slice=x,z:7");
+    // another axis without its position is not one
+    let (d, notes) = notes_of("slice=x,z");
+    assert_eq!(d.shared.slice, Default::default());
+    assert_eq!(notes.len(), 1, "{notes:?}");
+}
+
+#[test]
+fn the_slides_and_the_geometrys_look_are_in_the_link() {
+    let (d, notes) = notes_of("geometry.shown=0&slide.shown=0&slide.opacity=0.4");
+    assert!(notes.is_empty());
+    assert!(!d.shared.geometry_shown);
+    assert!(!d.shared.slide_shown);
+    assert_eq!(d.shared.slide_opacity, 0.4);
+    assert_eq!(
+        d.to_query(),
+        "geometry.shown=0&slide.shown=0&slide.opacity=0.4"
+    );
+    let (_, notes) = notes_of("slide.opacity=2");
+    assert_eq!(
+        notes,
+        ["The link's slide.opacity=2 is not a share from 0 to 1, so the slide is opaque."]
+    );
+}
+
+#[test]
+fn a_store_urls_own_query_stays_part_of_it() {
+    let store = "https://bucket.s3/a.zarr?X-Amz-Signature=ab%2Fc&X-Amz-Expires=60";
+    let mut d = Document::new(Some(Source::Store {
+        url: store.to_owned(),
+        server: None,
+    }));
+    d.shared.time = Some(2.0);
+    let query = d.to_query();
+    assert!(!query.contains("&X-Amz"), "{query}");
+    let (back, notes) = Document::from_query(&query);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back.source, d.source);
+    assert_eq!(back.shared.time, Some(2.0));
 }

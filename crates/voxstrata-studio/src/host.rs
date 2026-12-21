@@ -328,6 +328,10 @@ impl Host {
             ToWorker::RetrySlides => self.tiles.retry_failed(),
             ToWorker::KeepViews { views } => self.renderer.keep_views(&views),
             ToWorker::LoseDevice => self.gpu.device.destroy(),
+            ToWorker::AtlasBudget { bytes } => {
+                self.renderer.set_atlas_budget(&self.gpu, bytes);
+                self.resident_changed = true;
+            }
             ToWorker::Frame(frame) => self.frame = Some(frame),
             ToWorker::Pick {
                 id,

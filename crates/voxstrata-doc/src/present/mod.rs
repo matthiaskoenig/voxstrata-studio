@@ -846,7 +846,7 @@ impl Presenter {
 
     /// The output time index of the document's time in `source` (the nearest; none: the first).
     pub fn time_index(doc: &Document, source: &dyn BrickSource) -> u32 {
-        nearest_time(doc, &source.time_values())
+        time_index(doc, &source.time_values())
     }
 
     /// The output time panel `panel` of `doc` shows (index): the nearest to the document's of
@@ -857,7 +857,7 @@ impl Presenter {
         };
         if let Some(var) = self.mesh_var(&p.variable) {
             return match &self.mesh {
-                Some(m) if var.timed() => nearest_time(doc, &m.source.times()),
+                Some(m) if var.timed() => time_index(doc, &m.source.times()),
                 _ => 0,
             };
         }
@@ -1064,16 +1064,13 @@ impl Presenter {
     }
 }
 
-/// The output time among `times` nearest to the document's (none: the first).
-pub fn nearest_time(doc: &Document, times: &[f64]) -> u32 {
-    let Some(t) = doc.shared.time else {
-        return 0;
-    };
-    times
-        .iter()
-        .enumerate()
-        .min_by(|a, b| (a.1 - t).abs().total_cmp(&(b.1 - t).abs()))
-        .map_or(0, |(i, _)| i as u32)
+/// The index of the output time among `times` nearest to the document's ([`crate::nearest_time`];
+/// none: the first).
+pub fn time_index(doc: &Document, times: &[f64]) -> u32 {
+    doc.shared
+        .time
+        .and_then(|t| crate::nearest_time(times, t))
+        .map_or(0, |i| i as u32)
 }
 
 /// A sentence of `text`: capitalized, ending in a full stop (voxstrata-viewer's

@@ -35,16 +35,17 @@ fn failed(what: &str, message: String) -> DataError {
 }
 
 impl HttpStore {
-    /// The store under `base` (without a trailing slash), sending `token` as a bearer token.
+    /// The store under `base` (its own query, if any, sent with each of its files), sending
+    /// `token` as a bearer token.
     pub fn new(base: &str, token: Option<String>) -> HttpStore {
         HttpStore {
-            base: base.trim_end_matches('/').to_owned(),
+            base: base.to_owned(),
             token,
         }
     }
 
     async fn fetch(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
-        let url = format!("{}/{key}", self.base);
+        let url = super::key_url(&self.base, key);
         if let ByteRange::At { len: 0, .. } = range {
             return Ok(Some(Vec::new()));
         }
@@ -82,7 +83,7 @@ impl HttpStore {
         key: &str,
         range: ByteRange,
     ) -> Result<(Response, AbortSignal), DataError> {
-        let url = format!("{}/{key}", self.base);
+        let url = super::key_url(&self.base, key);
         let init = RequestInit::new();
         init.set_method(method);
         let signal = AbortSignal::timeout_with_u32(TIMEOUT_SECONDS * 1000);
@@ -122,7 +123,7 @@ impl HttpStore {
     /// When `key` was last written, as the server's `Last-Modified` says (a `HEAD` request);
     /// none where the server has no such file or does not say.
     async fn last_modified(&self, key: &str) -> Result<Option<f64>, DataError> {
-        let url = format!("{}/{key}", self.base);
+        let url = super::key_url(&self.base, key);
         let (response, _) = self.send("HEAD", key, ByteRange::All).await?;
         match response.status() {
             404 => Ok(None),

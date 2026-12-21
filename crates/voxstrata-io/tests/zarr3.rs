@@ -260,3 +260,27 @@ fn an_http_store_tells_when_a_key_was_last_written_by_its_last_modified() {
         None
     );
 }
+
+#[test]
+fn a_store_whose_address_holds_a_query_asks_each_file_with_it() {
+    use voxstrata_io::zarr3::{HttpStore, Store, key_url};
+    assert_eq!(
+        key_url("http://h/s.zarr?sig=a%2Fb&e=1", "fields/g/zarr.json"),
+        "http://h/s.zarr/fields/g/zarr.json?sig=a%2Fb&e=1"
+    );
+    assert_eq!(
+        key_url("http://h/s.zarr/", "zarr.json"),
+        "http://h/s.zarr/zarr.json"
+    );
+    let (base, got) = server(
+        "HTTP/1.1 200 OK\r\nLast-Modified: Sat, 12 Dec 2026 12:10:31 GMT\r\nContent-Length: 2\r\n\
+         Connection: close\r\n\r\n",
+    );
+    let store = HttpStore::new(&format!("{base}/s.zarr?sig=abc"), None);
+    pollster::block_on(store.modified("zarr.json")).unwrap();
+    let request = got.recv().unwrap();
+    assert!(
+        request.starts_with("HEAD /s.zarr/zarr.json?sig=abc "),
+        "{request}"
+    );
+}

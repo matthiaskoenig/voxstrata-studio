@@ -11,9 +11,8 @@
 use std::collections::BTreeMap;
 
 use crate::document::{
-    Axis, CameraState, Colormap, DEFAULT_BUDGET_MIB, Document, Iso, MAX_PINS, Mode3d, Note, Panel,
-    PanelSettings, RangeMode, Shared, Side, Source, Theme, VectorOverlay, VesselColour,
-    VesselStyle, View2d, ViewKind,
+    Axis, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Note, Panel, RangeMode, Shared,
+    Side, SliceState, Source, Theme, VectorOverlay, VesselColour, VesselStyle, View2d, ViewKind,
 };
 
 /// The most panels a link holds (`p1.` to `p16.`).
@@ -38,6 +37,9 @@ pub const NAMES: &[&str] = &[
     "vessels.trees",
     "vessels.opacity",
     "vessels.whole",
+    "geometry.shown",
+    "slide.shown",
+    "slide.opacity",
     "loop",
     "speed",
     "autoplay",
@@ -402,14 +404,27 @@ fn read_shared(
     let mut said = None;
     let s: &mut Shared = &mut d.shared;
     match name {
+        // a store and the server whose list it was opened from, in either order
         "store" => {
+            let server = match d.source.take() {
+                Some(Source::Server { url }) => Some(url),
+                Some(Source::Store { server, .. }) => server,
+                None => None,
+            };
             d.source = Some(Source::Store {
                 url: value.to_owned(),
+                server,
             })
         }
         "server" => {
-            d.source = Some(Source::Server {
-                url: value.to_owned(),
+            d.source = Some(match d.source.take() {
+                Some(Source::Store { url, .. }) => Source::Store {
+                    url,
+                    server: Some(value.to_owned()),
+                },
+                _ => Source::Server {
+                    url: value.to_owned(),
+                },
             })
         }
         "geometry" => d.geometry = Some(value.to_owned()),
@@ -433,26 +448,16 @@ fn read_shared(
             None => said = bad("a number of seconds", "the store opens at its own time"),
         },
         "pins" => s.pins = pins(value, notes),
-        "slice" => {
-            let (axis, at) = value.split_once(':').unwrap_or((value, ""));
-            let at = (!at.is_empty()).then(|| number(at));
-            match (word(axis, AXES), at) {
-                (Some(axis), None) => {
-                    s.slice.axis = axis;
-                    s.slice.position_um[axis.index()] = None;
-                }
-                (Some(axis), Some(Some(v))) => {
-                    s.slice.axis = axis;
-                    s.slice.position_um[axis.index()] = Some(v);
-                }
-                _ => {
-                    said = bad(
-                        "x, y or z, with :<position in um> after it or not",
-                        "the slice across z through the middle is shown",
-                    )
-                }
+        "slice" => match slice(value) {
+            Some(slice) => s.slice = slice,
+            None => {
+                said = bad(
+                    "the axis shown (x, y or z, with :<position in um> after it or not), then \
+                     the other axes' positions (axis:<position in um>), separated by commas",
+                    "the slice across z through the middle is shown",
+                )
             }
-        }
+        },
         "frame" => match numbers(value).filter(|v| v.len() == 3 && v[2] > 0.0) {
             Some(v) => *frame = Some(([v[0], v[1]], v[2])),
             None => {
@@ -499,6 +504,18 @@ fn read_shared(
             Some(v) => s.whole_trees = v,
             None => said = bad("1 or 0", "the trees are cut by the store's box"),
         },
+        "geometry.shown" => match switch(value) {
+            Some(v) => s.geometry_shown = v,
+            None => said = bad("1 or 0", "the geometry shows"),
+        },
+        "slide.shown" => match switch(value) {
+            Some(v) => s.slide_shown = v,
+            None => said = bad("1 or 0", "the slide shows"),
+        },
+        "slide.opacity" => match share(value) {
+            Some(v) => s.slide_opacity = v,
+            None => said = bad("a share from 0 to 1", "the slide is opaque"),
+        },
         "loop" => match switch(value) {
             Some(v) => s.loop_ = v,
             None => said = bad("1 or 0", "playback loops"),
@@ -521,11 +538,11 @@ fn read_shared(
             None => said = bad("light, dark or contrast", "the system's theme is shown"),
         },
         "budget" => match value.parse::<u32>().ok().filter(|v| *v > 0) {
-            Some(v) => s.budget_mib = v,
+            Some(v) => s.budget_mib = Some(v),
             None => {
                 said = bad(
                     "a whole number of MiB above 0",
-                    &format!("{DEFAULT_BUDGET_MIB} MiB are used"),
+                    "the device's own budget is used",
                 )
             }
         },
@@ -538,6 +555,44 @@ fn read_shared(
         ))),
     }
     notes.extend(said);
+}
+
+/// The slice of a link's `slice=`: the axis shown, with its position or not, then the other
+/// axes' positions (`y:40,x:12.5`); none where it is not one.
+fn slice(value: &str) -> Option<SliceState> {
+    let mut slice = SliceState::default();
+    for (i, entry) in value.split(',').enumerate() {
+        let (axis, at) = entry.split_once(':').unwrap_or((entry, ""));
+        let axis = word(axis, AXES)?;
+        if i == 0 {
+            slice.axis = axis;
+        }
+        match (at.is_empty(), i) {
+            // the axis shown, at the middle
+            (true, 0) => slice.position_um[axis.index()] = None,
+            (true, _) => return None,
+            (false, _) => slice.position_um[axis.index()] = Some(number(at)?),
+        }
+    }
+    Some(slice)
+}
+
+/// The link's `slice=` of `slice`: the axis shown, then the positions of the others.
+fn slice_text(slice: &SliceState) -> String {
+    let at = |axis: Axis| {
+        let name = word_of(axis, AXES);
+        match slice.position_um[axis.index()] {
+            Some(v) => format!("{name}:{}", tenth(v)),
+            None => name.to_owned(),
+        }
+    };
+    let mut entries = vec![at(slice.axis)];
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        if axis != slice.axis && slice.position_um[axis.index()].is_some() {
+            entries.push(at(axis));
+        }
+    }
+    entries.join(",")
 }
 
 /// The number of the panel of a name `p<number>.<name>`, and its name.
@@ -586,7 +641,27 @@ impl Document {
     pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(
         pairs: impl IntoIterator<Item = (K, V)>,
     ) -> (Document, Vec<Note>) {
-        let mut d = Document::new(None);
+        Document::from_pairs_over(&Document::new(None), pairs)
+    }
+
+    /// [`Document::from_pairs`] over the defaults of a kind of store `base`: what the pairs do
+    /// not give is `base`'s, a panel's settings those of its first panel. (A 3D geometry of no
+    /// raster is shown in 3D, unclipped: a link of it says only a 2D or a clipped view.)
+    pub fn from_pairs_over<K: AsRef<str>, V: AsRef<str>>(
+        base: &Document,
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> (Document, Vec<Note>) {
+        let template = base
+            .panels
+            .first()
+            .map(|p| p.settings.clone())
+            .unwrap_or_default();
+        // the sources are the link's alone
+        let mut d = Document {
+            panels: base.panels.clone(),
+            shared: base.shared.clone(),
+            ..Document::new(None)
+        };
         let mut notes = Vec::new();
         let mut panels: BTreeMap<usize, Panel> = BTreeMap::new();
         let mut past: Vec<usize> = Vec::new();
@@ -612,7 +687,7 @@ impl Document {
                 }
                 let panel = panels.entry(number).or_insert_with(|| Panel {
                     variable: String::new(),
-                    settings: PanelSettings::default(),
+                    settings: template.clone(),
                 });
                 if value.is_empty() && own != "var" {
                     continue;
@@ -649,10 +724,22 @@ impl Document {
     /// and, after the sources, each panel's in that of [`PANEL_NAMES`] (empty for a default
     /// document).
     pub fn to_query(&self) -> String {
+        self.to_query_over(&Document::new(None))
+    }
+
+    /// [`Document::to_query`] over the defaults of a kind of store `base`
+    /// ([`Document::from_pairs_over`] reads it back): each setting away from `base`'s, a
+    /// panel's from those of its first panel.
+    pub fn to_query_over(&self, base: &Document) -> String {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut put = |name: &str, value: String| out.push((name.to_owned(), value));
         match &self.source {
-            Some(Source::Store { url }) => put("store", url.clone()),
+            Some(Source::Store { url, server }) => {
+                put("store", url.clone());
+                if let Some(server) = server {
+                    put("server", server.clone());
+                }
+            }
             Some(Source::Server { url }) => put("server", url.clone()),
             None => {}
         }
@@ -669,7 +756,11 @@ impl Document {
             put("workers", n.to_string());
         }
         let many = self.panels.len() > 1;
-        let default = PanelSettings::default();
+        let default = base
+            .panels
+            .first()
+            .map(|p| p.settings.clone())
+            .unwrap_or_default();
         for (i, panel) in self.panels.iter().enumerate() {
             let mut put = |name: &str, value: String| put(&format!("p{}.{name}", i + 1), value);
             let s = &panel.settings;
@@ -685,13 +776,15 @@ impl Document {
             if s.colormap != default.colormap {
                 put("map", word_of(s.colormap, MAPS).to_owned());
             }
-            match s.range {
-                RangeMode::AllTimes => {}
-                RangeMode::ThisTime => put("range", "time".to_owned()),
-                RangeMode::Fixed { lo, hi } => put("range", format!("{lo},{hi}")),
+            if s.range != default.range {
+                match s.range {
+                    RangeMode::AllTimes => put("range", "all".to_owned()),
+                    RangeMode::ThisTime => put("range", "time".to_owned()),
+                    RangeMode::Fixed { lo, hi } => put("range", format!("{lo},{hi}")),
+                }
             }
-            if s.log {
-                put("scale", "log".to_owned());
+            if s.log != default.log {
+                put("scale", word_of(s.log, SCALES).to_owned());
             }
             if s.iso != default.iso {
                 let levels: Vec<String> = s
@@ -705,25 +798,27 @@ impl Document {
                     .collect();
                 put("iso", levels.join(","));
             }
-            if let Some(on) = s.edges {
+            if let Some(on) = s.edges.filter(|_| s.edges != default.edges) {
                 put("edges", switch_text(on).to_owned());
             }
-            if let Some(tags) = &s.tags {
+            if let Some(tags) = s.tags.as_ref().filter(|_| s.tags != default.tags) {
                 put("tags", names_text(tags));
             }
-            match &s.vectors {
-                VectorOverlay::Off => {}
-                VectorOverlay::Velocity => put("vectors", "velocity".to_owned()),
-                VectorOverlay::Flux(field) => put("vectors", format!("flux:{field}")),
+            if s.vectors != default.vectors {
+                match &s.vectors {
+                    VectorOverlay::Off => put("vectors", "off".to_owned()),
+                    VectorOverlay::Velocity => put("vectors", "velocity".to_owned()),
+                    VectorOverlay::Flux(field) => put("vectors", format!("flux:{field}")),
+                }
             }
-            if s.pressure_lines {
-                put("lines.pressure", "1".to_owned());
+            if s.pressure_lines != default.pressure_lines {
+                put("lines.pressure", switch_text(s.pressure_lines).to_owned());
             }
-            if s.flow_lines {
-                put("lines.flow", "1".to_owned());
+            if s.flow_lines != default.flow_lines {
+                put("lines.flow", switch_text(s.flow_lines).to_owned());
             }
-            if s.arrows {
-                put("arrows", "1".to_owned());
+            if s.arrows != default.arrows {
+                put("arrows", switch_text(s.arrows).to_owned());
             }
             if s.arrows_opacity != default.arrows_opacity {
                 put("arrows.opacity", share_text(s.arrows_opacity));
@@ -739,7 +834,7 @@ impl Document {
             }
         }
         let s = &self.shared;
-        let d = Shared::default();
+        let d = &base.shared;
         if let Some(t) = s.time {
             put("time", format!("{t}"));
         }
@@ -751,11 +846,8 @@ impl Document {
                 .collect();
             put("pins", pins.join(";"));
         }
-        let axis = word_of(s.slice.axis, AXES);
-        match s.slice.position_um[s.slice.axis.index()] {
-            Some(at) => put("slice", format!("{axis}:{}", tenth(at))),
-            None if s.slice.axis != Axis::Z => put("slice", axis.to_owned()),
-            None => {}
+        if s.slice != d.slice {
+            put("slice", slice_text(&s.slice));
         }
         if let Some(v) = s.view2d.filter(|v| v.axis == s.slice.axis) {
             put(
@@ -800,6 +892,15 @@ impl Document {
         if s.whole_trees != d.whole_trees {
             put("vessels.whole", switch_text(s.whole_trees).to_owned());
         }
+        if s.geometry_shown != d.geometry_shown {
+            put("geometry.shown", switch_text(s.geometry_shown).to_owned());
+        }
+        if s.slide_shown != d.slide_shown {
+            put("slide.shown", switch_text(s.slide_shown).to_owned());
+        }
+        if s.slide_opacity != d.slide_opacity {
+            put("slide.opacity", share_text(s.slide_opacity));
+        }
         if s.loop_ != d.loop_ {
             put("loop", switch_text(s.loop_).to_owned());
         }
@@ -812,8 +913,8 @@ impl Document {
         if let Some(theme) = s.theme {
             put("theme", word_of(theme, THEMES).to_owned());
         }
-        if s.budget_mib != d.budget_mib {
-            put("budget", s.budget_mib.to_string());
+        if let Some(mib) = s.budget_mib.filter(|_| s.budget_mib != d.budget_mib) {
+            put("budget", mib.to_string());
         }
         out.iter()
             .map(|(k, v)| format!("{k}={}", encode(v)))

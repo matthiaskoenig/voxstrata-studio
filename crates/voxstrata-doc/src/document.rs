@@ -48,6 +48,10 @@ pub enum Source {
     Store {
         /// Its address.
         url: String,
+        /// The server whose list it was opened from (`server=` beside `store=`): Back goes to
+        /// that list, and a reload asks the server for its token where the tab has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
     },
     /// A `voxstrata serve` server, whose stores and runs are listed, by its root (`server=`).
     Server {
@@ -377,16 +381,19 @@ pub struct Shared {
     pub loop_: bool,
     /// Output times per second while playing.
     pub speed: f32,
-    /// The GPU atlas of the bricks in MiB.
-    pub budget_mib: u32,
+    /// The GPU atlas of the bricks in MiB (none: the device's own, by its kind).
+    pub budget_mib: Option<u32>,
     /// The colour scheme; none: the system's.
     pub theme: Option<Theme>,
     /// Playback starts by itself.
     pub autoplay: bool,
+    /// Whether the geometry drawn over the store shows (`geometry.shown`).
+    pub geometry_shown: bool,
+    /// Whether the slide drawn under the store shows (`slide.shown`).
+    pub slide_shown: bool,
+    /// The slide's opacity, from 0 to 1 (`slide.opacity`).
+    pub slide_opacity: f32,
 }
-
-/// The atlas taken without a budget given, in MiB.
-pub const DEFAULT_BUDGET_MIB: u32 = 256;
 
 /// The most pinned points.
 pub const MAX_PINS: usize = 8;
@@ -407,9 +414,12 @@ impl Default for Shared {
             whole_trees: false,
             loop_: true,
             speed: 2.0,
-            budget_mib: DEFAULT_BUDGET_MIB,
+            budget_mib: None,
             theme: None,
             autoplay: false,
+            geometry_shown: true,
+            slide_shown: true,
+            slide_opacity: 1.0,
         }
     }
 }

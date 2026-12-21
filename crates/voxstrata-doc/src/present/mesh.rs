@@ -26,8 +26,7 @@ use voxstrata_render::{
 
 use super::{
     NO_MESH_VOLUMES, NOT_WRITTEN, PanelNote, Presenter, TUBES, TubesShown, ViewPort, iso_values,
-    legend_colour, nearest_time, no_iso_note, time_said, tubes_layer, tubes_not_drawn,
-    uniform_note,
+    legend_colour, no_iso_note, time_index, time_said, tubes_layer, tubes_not_drawn, uniform_note,
 };
 use crate::flow::{
     FlowLegend, FlowOf, OUTLINE_HALO_PX, OUTLINE_PX, Over, Plane, arrows_layer, lines_layer, plan,
@@ -1317,7 +1316,7 @@ impl Presenter {
         let m = self.mesh.as_ref()?;
         let p = doc.panels.get(panel)?;
         let var = self.mesh_var(&p.variable)?;
-        let time = nearest_time(doc, &m.source.times());
+        let time = time_index(doc, &m.source.times());
         let stats = mesh_stats(m.source.as_ref(), var, time);
         Some(resolve(&p.settings.range, p.settings.log, &stats).scale)
     }
@@ -1348,7 +1347,7 @@ impl Presenter {
         let m = self.mesh.as_mut().expect("a mesh");
         let times = m.source.times();
         let time = if var.timed() {
-            nearest_time(doc, &times)
+            time_index(doc, &times)
         } else {
             0
         };

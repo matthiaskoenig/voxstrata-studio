@@ -41,7 +41,7 @@ mod export;
 mod link;
 mod link_pins;
 mod points;
-pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE};
+pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, is_link};
 mod readable;
 
 pub use points::Marker;
@@ -81,6 +81,8 @@ struct Marks {
     rail: egui::Rect,
     /// The 3D modes' tabs.
     modes: egui::Rect,
+    /// Back to the server (nothing: none).
+    back: egui::Rect,
 }
 
 impl Default for Marks {
@@ -90,6 +92,7 @@ impl Default for Marks {
             play: egui::Rect::NOTHING,
             modes: egui::Rect::NOTHING,
             rail: egui::Rect::NOTHING,
+            back: egui::Rect::NOTHING,
         }
     }
 }
@@ -212,6 +215,12 @@ struct Studio {
     rest: usize,
     /// Whether playback starts by itself once the store has two times (a link's `autoplay`).
     autoplay_due: bool,
+    /// The variables whose range the session fixes at the store's values once they are read.
+    fixed_due: Vec<String>,
+    /// The server whose list the store was opened from (its link names it: Back goes there).
+    from_server: Option<String>,
+    /// The atlas's budget taken, MiB (none: the device's own).
+    budget_applied: Option<u32>,
     /// Whether the bricks that failed for good were told: once until none has failed, not once
     /// per brick.
     failure_told: bool,
@@ -363,6 +372,10 @@ pub struct StudioApp {
     address: link::Address,
     /// Where the address goes on each change (the page's: its `history.replaceState`).
     on_address: Option<link::AddressWriter>,
+    /// Where a token the reader typed goes once its server took it (the page's tab).
+    on_token: Option<link::TokenKeeper>,
+    /// The store of a link still to open from the server's list, and the link.
+    link_store: Option<link::LinkStore>,
     /// The page the window's link opens (Copy link): the page's own on the web.
     link_base: String,
     /// The token the stores of a link are read with (the tab's: in memory only).
@@ -538,6 +551,8 @@ impl StudioApp {
             session: Default::default(),
             address: Default::default(),
             on_address: None,
+            on_token: None,
+            link_store: None,
             link_base: STUDIO_PAGE.to_owned(),
             link_token: None,
             reduced_motion: false,
@@ -944,6 +959,16 @@ impl StudioApp {
     /// What the slide bar says of the slide besides its name (a registered stain's warp).
     pub fn slide_note(&self) -> Option<String> {
         self.st().slide.as_ref().and_then(|s| s.note.clone())
+    }
+
+    /// Whether the slide is drawn, and its opacity (none: no slide).
+    pub fn slide_look(&self) -> Option<(bool, f32)> {
+        self.st().slide.as_ref().map(|s| (s.visible, s.opacity))
+    }
+
+    /// Whether the geometry is drawn (its switch).
+    pub fn geometry_shown(&self) -> bool {
+        self.st().geometry_visible
     }
 
     /// Show or hide the slide, as its switch does.
@@ -1398,6 +1423,9 @@ impl Studio {
             theme_kind,
             rest: 0,
             autoplay_due: false,
+            fixed_due: Vec::new(),
+            from_server: None,
+            budget_applied: None,
             failure_told: false,
             uploads_total: 0,
             stats: VecDeque::new(),
@@ -1434,7 +1462,7 @@ impl Studio {
             .dataset
             .address
             .clone()
-            .map(|url| voxstrata_doc::Source::Store { url });
+            .map(|url| voxstrata_doc::Source::Store { url, server: None });
         s.show_source();
         // a store still being written opens at its last time written: the run as it goes
         if let Some(store) = &s.dataset.store
@@ -1820,9 +1848,8 @@ impl Studio {
             .is_some_and(|g| g.shown.three_d && g.rasters.is_empty())
     }
 
-    /// A 3D geometry of no raster shows its trees and points in 3D, whole: no data is cut. (A
-    /// link gives these only where they differ from the defaults: a geometry's link in 2D,
-    /// clipped, holds neither.)
+    /// A 3D geometry of no raster shows its trees and points in 3D, whole: no data is cut
+    /// ([`Studio::link_defaults`], which its link leaves out; a link in 2D or clipped says so).
     fn alone_in_3d(&mut self) {
         if self.alone_3d() {
             for panel in &mut self.doc.panels {
@@ -1988,7 +2015,11 @@ impl Studio {
                 }
             };
         self.tiles_failure_told = false;
-        self.slide = Some(crate::slide::Shown::new(opened, note, generation));
+        let mut shown = crate::slide::Shown::new(opened, note, generation);
+        // as the link holds it
+        shown.visible = self.doc.shared.slide_shown;
+        shown.opacity = self.doc.shared.slide_opacity;
+        self.slide = Some(shown);
         self.doc.slide = Some(address);
     }
 
@@ -2943,16 +2974,17 @@ impl Studio {
         let p = t.palette;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if let Some(server) = &self.back_label
-                && icon_button(
+            if let Some(server) = &self.back_label {
+                let back = icon_button(
                     ui,
                     icons::ARROW_LEFT,
                     &format!("Back to the server {server}"),
                     None,
-                )
-                .clicked()
-            {
-                self.back_asked = true;
+                );
+                self.marks.back = back.rect;
+                if back.clicked() {
+                    self.back_asked = true;
+                }
             }
             if self.narrow {
                 // a phone: the panels' buttons, the store's name, the search as an icon
@@ -4815,6 +4847,7 @@ impl eframe::App for StudioApp {
         let ctx = ui.ctx().clone();
         self.follow_theme(&ctx);
         self.follow_server(&ctx);
+        self.follow_link_store(&ctx);
         if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
             self.server_ui(ui);
         } else {
@@ -5076,9 +5109,11 @@ impl StudioApp {
             crate::server_view::ServerAction::None => {}
             crate::server_view::ServerAction::Back => self.showing_server = false,
             crate::server_view::ServerAction::Open { url, path } => {
+                self.link_store = None;
                 self.start_open(&ctx, url, Some(path));
             }
             crate::server_view::ServerAction::Address(address) => {
+                self.link_store = None;
                 self.open_address(&ctx, &address);
             }
         }
@@ -5095,7 +5130,9 @@ impl StudioApp {
                 Ok(Ok(dataset)) => {
                     let path = path.clone();
                     self.opening = None;
-                    self.open_dataset(dataset, path, None);
+                    // the link's store opened: its view
+                    let link = self.link_store.take().map(|w| w.link);
+                    self.open_dataset(dataset, path, link);
                 }
                 Ok(Err(e)) => {
                     self.opening = None;
@@ -5196,7 +5233,12 @@ impl StudioApp {
     /// Show the store `dataset` opened (`path` on the server), as its link `link` holds it
     /// (none: its first variable). The session's choices go to it; the camera only where its
     /// link gives one.
-    fn open_dataset(&mut self, dataset: Dataset, path: Option<String>, link: Option<Document>) {
+    fn open_dataset(
+        &mut self,
+        dataset: Dataset,
+        path: Option<String>,
+        link: Option<link::PageLink>,
+    ) {
         let theme_kind = self
             .studio
             .as_ref()
@@ -5210,12 +5252,19 @@ impl StudioApp {
         let label = self.server.as_ref().map(|v| v.label().to_owned());
         let mut studio = Studio::new(&self.base, dataset, theme_kind, label);
         studio.refresh.set_every(self.refresh_every);
-        let mut doc = link.unwrap_or_else(|| Document::new(None));
-        doc.shared.theme = self.theme_choice;
+        studio.from_server = self.server.as_ref().map(|v| v.base().to_string());
+        let link = link.unwrap_or_else(|| link::PageLink::read(""));
         let token = self.link_token.clone();
-        studio.take_link(doc, token, !self.reduced_motion);
+        studio.take_link(&link, token, !self.reduced_motion);
+        if studio.doc.shared.theme.is_none() {
+            studio.doc.shared.theme = self.theme_choice;
+        }
         let mesh = studio.dataset.mesh().is_some();
-        self.session.give(&mut studio.doc, mesh);
+        let fixed = self.session.give(&mut studio.doc, mesh);
+        studio.fixed_due = fixed
+            .into_iter()
+            .map(|i| studio.doc.panels[i].variable.clone())
+            .collect();
         self.tree_totals = studio.has_totals();
         self.tree = layout(self.tree_totals);
         self.studio = Some(studio);

@@ -178,13 +178,28 @@ mod web {
     }
 
     async fn opening(link: &PageLink, token: Option<String>) -> Result<Opening, String> {
-        match link.opens() {
-            Opens::Server(url) => voxstrata_studio::Url::parse(&url)
+        let server = |url: &str| {
+            voxstrata_studio::Url::parse(url)
                 .map(Opening::Server)
-                .map_err(|e| format!("{url}: {e}")),
-            Opens::Store(url) => Dataset::open_url(&url, token, None)
-                .await
-                .map(Opening::Dataset),
+                .map_err(|e| format!("{url}: {e}"))
+        };
+        match link.opens() {
+            // the server's list, then the store from it (the window opens it with the view)
+            Opens::Server(url) | Opens::StoreOfServer(_, url) => server(&url),
+            Opens::Store(url) => match Dataset::open_url(&url, token, None).await {
+                Ok(dataset) => Ok(Opening::Dataset(dataset)),
+                // never a page which does not start: the list of the store's host, which asks
+                // for its token where it has one, and the store from it, which says why not
+                Err(why) => {
+                    web_sys::console::warn_1(&format!("{url}: {why}").into());
+                    let mut root =
+                        voxstrata_studio::Url::parse(&url).map_err(|e| format!("{url}: {e}"))?;
+                    root.set_path("/");
+                    root.set_query(None);
+                    root.set_fragment(None);
+                    Ok(Opening::Server(root))
+                }
+            },
             Opens::Synthetic => {
                 let edge = link
                     .option("synthetic")
@@ -215,6 +230,33 @@ mod web {
             format!("{path}?{query}")
         };
         if let Err(why) = history.replace_state_with_url(&state, "", Some(&url)) {
+            web_sys::console::warn_1(&why);
+        }
+    }
+
+    /// Keep `token` (typed by the reader, taken by its server) for the tab: in this page's entry
+    /// of its history (`history.state.token`), never in its address, where a reload finds it.
+    fn keep_token(token: &str) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Ok(history) = window.history() else {
+            return;
+        };
+        let location = window.location();
+        let state = history
+            .state()
+            .ok()
+            .filter(|s| s.is_object())
+            .unwrap_or_else(|| js_sys::Object::new().into());
+        let kept = js_sys::Reflect::set(&state, &"token".into(), &token.into());
+        let url = format!(
+            "{}{}",
+            location.pathname().unwrap_or_default(),
+            location.search().unwrap_or_default()
+        );
+        if let Err(why) = kept.and_then(|_| history.replace_state_with_url(&state, "", Some(&url)))
+        {
             web_sys::console::warn_1(&why);
         }
     }
@@ -357,11 +399,11 @@ mod web {
                     };
                     // the view of the link, its geometry and slide read with the tab's token; the
                     // address rewritten as the view changes, the page's options kept
-                    let PageLink { view, notes, .. } = page.clone();
                     Ok(Box::new(
                         app.with_reduced_motion(reduced)
-                            .with_view(view, notes, view_token)
+                            .with_view(page.clone(), view_token)
                             .with_link_base(&link_base)
+                            .with_token_keeper(Box::new(keep_token))
                             .with_address_writer(Box::new(move |query| {
                                 write_address(&page.page_query(query))
                             })),

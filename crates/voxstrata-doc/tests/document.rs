@@ -10,6 +10,7 @@ use voxstrata_doc::{
 fn document() -> Document {
     let mut d = Document::new(Some(Source::Store {
         url: "http://127.0.0.1:8787/stores/bile-200um/result.zarr".into(),
+        server: None,
     }));
     d.panels = vec![
         Panel {
@@ -56,7 +57,7 @@ fn document() -> Document {
     s.vessel_opacity = 0.5;
     s.trees = Some(vec!["A".into(), "V".into()]);
     s.whole_trees = true;
-    s.budget_mib = 512;
+    s.budget_mib = Some(512);
     s.autoplay = true;
     d
 }

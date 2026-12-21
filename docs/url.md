@@ -4,21 +4,25 @@ A link of Studio holds the whole view: the store, the variables of its panels an
 drawn, the time, the pinned points, the slice, the camera, the overlays and the theme. The page
 writes it into its address as the view changes, so a reload shows the same view and the address
 can be shared as it is. "Copy link" (beside Settings in the title bar, and in the command
-palette) copies it, on the web as natively.
+palette) copies it, on the web as natively (a store in a directory of this machine has no web link: see
+[Natively](#natively)).
 
 ```
 https://…/voxstrata-studio/?store=http://host:8000/stores/lobule.zarr&p1.var=oxygen&p2.var=lactate&p2.view=3d&p2.mode=volume&time=2&pins=12.5,30,40;100,60,50&slice=y:40&cam=100,60,22.5,30,20,400
 ```
 
 The link is read by one parser (`voxstrata_doc::query`, `Document::from_query` and
-`Document::from_pairs`), and written by one (`Document::to_query`). The Studio element takes
+`Document::from_pairs`, or `Document::from_pairs_over` over a kind of store's defaults), and
+written by one (`Document::to_query`, or `Document::to_query_over`). The Studio element takes
 the same names and value types as attributes.
 
 ## The rules
 
 - Each name has one type of value. A switch is `1` or `0`; a list is separated by `,`; points
   are separated by `;`.
-- A value at its default is left out, and so is a name whose value is empty.
+- A value at its default is left out, and so is a name whose value is empty. The defaults are
+  those of the kind of store the link opens (see [Defaults of a kind of store](#defaults-of-a-kind-of-store)):
+  the link keeps whatever the reader chose, and the defaults decide only what it leaves out.
 - The names of a panel's settings start with its number: `p1.var=S&p2.var=P`. Panels are
   numbered from 1, and up to 16 are read. Gaps in the numbers close up, and an empty
   `pN.var=` keeps a panel of the store's first variable.
@@ -35,13 +39,13 @@ the same names and value types as attributes.
 
 | Name | Value | Default |
 | --- | --- | --- |
-| `store` | The store: a URL, or a directory on this machine (natively). It is a result (result/4, result/5) or a geometry (geometry/1). The address of a server, rather than a store, lists that server's stores. | none |
-| `server` | A server (`voxstrata serve`) whose stores and runs the window lists. | none |
+| `store` | The store: a URL, or a directory on this machine (natively). It is a result (result/4, result/5) or a geometry (geometry/1). The address of a server, rather than a store, lists that server's stores. A store URL's own query (a presigned URL's) is part of it, sent with each of its files, and is escaped in the link. | none |
+| `server` | A server (`voxstrata serve`) whose stores and runs the window lists. With `store`: the server whose list the store was opened from. The window shows its list (asking for its token where the tab has none), then the store, and Back goes to the list. | none |
 | `geometry` | A geometry store (geometry/1) drawn over the store, in its um frame. Without a store, the geometry alone is the store. | none |
 | `slide` | An OME-Zarr slide drawn under the store, in its slide frame. | none |
-| `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. | the first time |
+| `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. A store still being written opens at its last written time, so its link holds `time=0` where the first is shown. | the first time (of a store still being written: its last written) |
 | `pins` | The pinned points, `x,y` or `x,y,z` in um, separated by `;`. At most 8 are kept. | none |
-| `slice` | The slice: `axis` or `axis:position` (um), where the axis is `x`, `y` or `z`. | `z`, at the middle |
+| `slice` | The slice: the axis shown, `x`, `y` or `z`, with `:position` (um) after it or not, then the other axes' positions, `axis:position`, separated by `,`: `slice=y:40,x:12.5,z:-3`. Each axis keeps its own position. | `z`, each axis at its middle |
 | `frame` | How the 2D panels frame the slice: `cx,cy,um_per_point`. | fitted |
 | `cam` | The 3D camera: `tx,ty,tz,yaw,pitch,distance`, with the target in um, the angles in degrees and the distance > 0. It is written only once the camera has been moved, and a link's camera is kept for the store it comes with. | fitted |
 | `clip` | Whether the 3D cutaway is clipped by the slice: `1` or `0`. | `1` |
@@ -50,11 +54,14 @@ the same names and value types as attributes.
 | `vessels.trees` | The vessel trees shown, by name (`none`: none). | all |
 | `vessels.opacity` | The vessels' opacity, from 0 to 1. | `1` |
 | `vessels.whole` | Whether the trees are drawn whole, rather than cut by the store's box: `1` or `0`. | `0` |
+| `geometry.shown` | Whether the geometry is drawn: `1` or `0`. | `1` |
+| `slide.shown` | Whether the slide is drawn: `1` or `0`. | `1` |
+| `slide.opacity` | The slide's opacity, from 0 to 1. | `1` |
 | `loop` | Whether playback loops: `1` or `0`. | `1` |
 | `speed` | Output times per second while playing (> 0). | `2` |
 | `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |
 | `theme` | `light`, `dark` or `contrast`. | the system's |
-| `budget` | The GPU atlas of the bricks, in MiB (> 0). | `256` |
+| `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |
 | `scene` | For a run in the browser: its scene. | none |
 | `workers` | For a run in the browser: its workers, 1 to 256. | the machine's |
 
@@ -81,8 +88,21 @@ Each name follows the panel's `pN.`.
 | `vessels` | How the vessels are drawn: `tubes`, `lines` or `off`. | `tubes` |
 | `vessels.colour` | What colours the vessels: `lumen` or `tree`. | `lumen` |
 
-A variable the store does not have is said, and its panel is left out. A 3D geometry with no
-raster opens in 3D, unclipped; its link does not repeat that.
+A variable the store does not have is said, and its panel is left out. The message names the
+panel by the number the link gave it (`p3.var=nope`), before gaps close up.
+
+## Defaults of a kind of store
+
+A link leaves out what is at the defaults of the kind of store it opens, and the same link read
+over those defaults gives the same view:
+
+| Kind | Defaults that differ |
+| --- | --- |
+| A result, or a geometry with rasters | none: those of the tables above |
+| A 3D geometry with no raster | each panel `view=3d`; `clip=0` |
+
+So a 3D geometry shown alone opens in 3D, unclipped, and its link does not repeat that; a link
+of it in 2D or clipped says `p1.view=2d` or `clip=1`.
 
 ## What is said
 
@@ -94,6 +114,8 @@ these:
 - The link's p2.var=nope is not a variable of this store, so its panel is left out.
 - The link pins 9 points and Studio pins at most 8, so the last 1 is left out.
 - The link's panel 17 is past the 16 panels Studio shows, so it is left out.
+- The link's budget=abc is not a whole number of MiB above 0, so the device's own budget is
+  used.
 
 ## The token
 
@@ -105,13 +127,22 @@ it again. The token never appears in the query, the address bar, "Copy link" or 
 A token in the query is said and left out. Natively, the token comes from the link's fragment
 or from `VOXSTRATA_TOKEN`.
 
+A token typed at a server's prompt is kept for the tab the same way, once the server takes it,
+and never goes in the address. A link of a store and its server (`store=…&server=…`) opens the
+server's list first. Where the tab has no token, the server asks for it, and the store opens
+once it is typed. A reload never fails: with no token it asks again. A store which cannot be
+opened by itself shows the list of its host, and says why.
+
 ## The address
 
 The page rewrites its address with `history.replaceState`, so the history gains no entries,
 and its state (the token) is kept. The address is rewritten at most four times a second, and
 not while a pointer is down (a camera or slider drag writes once, at its end). It is also not
-rewritten while the link's own work is still under way: its points being located, its geometry
-or slide being opened.
+rewritten while the link's own work is still under way: its store being opened from a server's
+list, its points being located, its geometry or slide being opened, or the values being read
+for a range the session fixes. Until the values arrive, the panel shows its default range, and
+neither the address nor "Copy link" holds anything but values. A read that fails lets the
+address go, with the default range.
 
 ## The page's options
 
@@ -123,12 +154,19 @@ Two names belong to the page, not to the view. They are kept in its address besi
 ## Natively
 
 `voxstrata-studio '<link>'` opens a link (one "Copy link" gave, or only its query
-`'?store=…&p1.var=…'`). `voxstrata-studio <store> [<field>]` still opens a store by itself.
+`'?store=…&p1.var=…'`). `voxstrata-studio <store> [<field>]` still opens a store by itself, and
+a store URL with a query of its own (a presigned URL) is a store, not a link: a link is the
+query, starting with `?`, or Studio's page with its query.
+
+A store in a directory of this machine has no web link: no page can read it. "Copy link" of
+it copies the query alone (`?store=/abs/path/run.zarr&…`), which
+`voxstrata-studio '<link>'` opens on this machine, and says so. A store at a URL copies the
+web page's link, as on the web.
 
 ## The session
 
 Some choices go with the reader from one store to the next (opened from a server's list): the
 looping, the speed, the edges, and each variable's colormap, range mode and scale. A fixed
-range starts again from the new store's values. A value the new store's link gives wins. A
-panel's settings start from the defaults when its variable is added again. A camera is kept
-only for the store it came with: another store opens fitted.
+range starts again from the new store's values, once they are read. A value the new store's
+link gives wins. A panel's settings start from the defaults when its variable is added again.
+A camera is kept only for the store it came with: another store opens fitted.

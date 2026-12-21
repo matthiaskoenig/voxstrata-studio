@@ -50,7 +50,9 @@ mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
-pub use app::{Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE, StudioApp};
+pub use app::{
+    Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE, StudioApp, is_link,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
 pub use dataset::{Dataset, FieldOpener, Shown, StoreInfo, VesselsOf};
