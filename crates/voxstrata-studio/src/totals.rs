@@ -817,6 +817,8 @@ fn error_sentence(why: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_result4_total_is_called_as_its_name_says() {
         let named = [
@@ -829,7 +831,7 @@ mod tests {
             "glucose.exchange",
             "odd",
         ]
-        .map(super::mesh_total_name);
+        .map(mesh_total_name);
         assert_eq!(
             named,
             [
@@ -844,8 +846,6 @@ mod tests {
             ]
         );
     }
-
-    use super::*;
 
     #[test]
     fn amounts_show_in_mol_with_their_own_prefix() {
