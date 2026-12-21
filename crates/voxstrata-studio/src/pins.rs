@@ -69,13 +69,17 @@ impl Pins {
         self.add_picked(at, 0.0)
     }
 
-    /// Pin `at`, picked on a surface with the pick's `error` (um; it may lie that far off the
-    /// grid's box): its number, or why not.
-    pub fn add_picked(&mut self, at: [f64; 3], error: f64) -> Result<u8, PinRefused> {
-        if let Some((lo, hi)) = self.grid
-            && !(0..3).all(|a| at[a] >= lo[a] - error && at[a] <= hi[a] + error)
-        {
-            return Err(PinRefused::OffTheGrid);
+    /// Pin `at`, picked on a surface with the pick's `error` (um): a point that far off the
+    /// grid's box at most is put on it (where it is read), one farther refused. Its number, or
+    /// why not.
+    pub fn add_picked(&mut self, mut at: [f64; 3], error: f64) -> Result<u8, PinRefused> {
+        if let Some((lo, hi)) = self.grid {
+            if !(0..3).all(|a| at[a] >= lo[a] - error && at[a] <= hi[a] + error) {
+                return Err(PinRefused::OffTheGrid);
+            }
+            for a in 0..3 {
+                at[a] = at[a].clamp(lo[a], hi[a]);
+            }
         }
         if self.pins.len() >= MAX_PINS {
             return Err(PinRefused::Ninth);

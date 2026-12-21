@@ -482,3 +482,22 @@ fn a_course_over_times_without_level_0_reads_a_level_held_at_every_time() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn a_point_picked_just_past_the_grid_s_face_is_pinned_on_it() {
+    // a grid of 16 voxels of 1 um: its box 0 to 16 um
+    let grid = VolumeGrid::new([16, 16, 16], 1, 1.0, Vec3::ZERO);
+    let mut pins = Pins::default();
+    pins.set_grid(Some(([0.0; 3], [16.0; 3])));
+    // a pick 0.3 um past the top face, its error 0.5 um: pinned on the face, in a voxel the
+    // course reads
+    assert_eq!(pins.add_picked([8.0, 8.0, 16.3], 0.5), Ok(1));
+    let pin = *pins.iter().next().unwrap();
+    assert_eq!(pin.at, [8.0, 8.0, 16.0]);
+    assert!(voxstrata_studio::probe::voxel_at(&grid, 0, pin.at).is_some());
+    // farther than its error: off the grid
+    assert_eq!(
+        pins.add_picked([8.0, 8.0, 16.6], 0.5),
+        Err(PinRefused::OffTheGrid)
+    );
+}
