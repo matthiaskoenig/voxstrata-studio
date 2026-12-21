@@ -439,6 +439,41 @@ fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
 }
 
 #[test]
+fn a_screenshot_or_a_benchmark_gives_up_on_a_window_which_does_not_settle_in_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let shot = dir.path().join("shot.png");
+    for (bench, said) in [
+        (false, "so no picture was saved"),
+        (true, "so nothing was measured"),
+    ] {
+        let path = shot.clone();
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_eframe(move |cc| {
+                // a big field: not settled within no time at all
+                let app = StudioApp::new(cc, Dataset::synthetic(256, 2, 32))
+                    .expect("the window")
+                    .settle_within(Duration::ZERO);
+                if bench {
+                    app.bench_when_settled(1.0, std::time::Instant::now())
+                } else {
+                    app.screenshot_when_settled(path)
+                }
+            });
+        for _ in 0..4 {
+            h.step();
+        }
+        let gave_up = h.state().gave_up().expect("gave up").to_owned();
+        assert!(
+            gave_up.starts_with("The window did not settle within 0 s, ") && gave_up.contains(said),
+            "{gave_up}"
+        );
+        assert!(!shot.exists() && h.state().bench_report().is_none());
+    }
+}
+
+#[test]
 fn the_benchmark_turns_the_3d_views_while_playing_and_says_how_fast() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])

@@ -1252,20 +1252,27 @@ impl Presenter {
                 return;
             }
             let (filled, waiting) = m.fill(fem, geometry, &key, time, per_cell);
-            if let Some(why) = waiting.as_ref().and_then(|w| m.why(w))
+            let failed = waiting.as_ref().and_then(|w| m.why(w)).cloned();
+            if let Some(why) = &failed
                 && !notes
                     .iter()
                     .any(|n| n.panel == view.panel && n.text == *why)
             {
                 notes.push(say(why.clone()));
             }
-            if !filled {
+            // while its values are made nothing is drawn; where they could not be read, the
+            // shape bare (every value missing: in the look's neutral), with the note
+            if !filled && failed.is_none() {
                 return;
+            }
+            let mut kind = layer(m.fems[fem].id);
+            if !filled {
+                kind.missing = look.bare;
             }
             layers.push(Layer {
                 id: first_layer + offset,
                 visible: true,
-                kind: LayerKind::Fem(layer(m.fems[fem].id)),
+                kind: LayerKind::Fem(kind),
             });
             if outlines {
                 for &k in &shown_tags {

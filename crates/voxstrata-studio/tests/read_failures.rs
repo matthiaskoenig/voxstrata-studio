@@ -76,6 +76,13 @@ fn start_worker(path: PathBuf) {
     });
 }
 
+/// The window's link to the worker (one for the tests, started once), holding the store.
+fn remote() -> Arc<RemoteMesh> {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| start_worker(store(&tempfile::tempdir().unwrap().keep())));
+    Arc::new(pollster::block_on(RemoteMesh::open("cubes.zarr", None, ask)).unwrap())
+}
+
 fn store(dir: &Path) -> PathBuf {
     let path = dir.join("cubes.zarr");
     Result4Builder::cubes([8, 6, 4], 10.0, &[0.0, 60.0])
@@ -105,11 +112,7 @@ fn until(
 
 #[test]
 fn a_worker_which_stopped_answering_says_to_reload_the_page_once() {
-    let dir = tempfile::tempdir().unwrap();
-    start_worker(store(dir.path()));
-    let remote = pollster::block_on(RemoteMesh::open("cubes.zarr", None, ask)).unwrap();
-    let dataset =
-        Dataset::of_remote_mesh("cubes".to_owned(), Arc::new(remote), Some("glucose")).unwrap();
+    let dataset = Dataset::of_remote_mesh("cubes".to_owned(), remote(), Some("glucose")).unwrap();
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
@@ -152,5 +155,35 @@ fn a_worker_which_stopped_answering_says_to_reload_the_page_once() {
         h.query_all_by_label(&said).count(),
         1,
         "the readout says why once"
+    );
+}
+
+#[test]
+fn a_panel_whose_values_fail_draws_its_shape_bare_and_settles() {
+    let dataset = Dataset::of_remote_mesh("cubes".to_owned(), remote(), Some("oxygen")).unwrap();
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| StudioApp::new(cc, dataset).expect("the window"));
+    // it rests: no redrawing every frame
+    until(&mut h, "the window settles", |h| {
+        h.state().settled() && !h.ctx.has_requested_repaint()
+    });
+    assert_eq!(
+        h.state().notes(),
+        [format!(
+            "The values of oxygen could not be read: {}.",
+            capped()
+        )]
+    );
+    // the cut through the mesh drawn bare, beside the note
+    let picture = h.state_mut().capture_panel(0).expect("the panel");
+    let corner = *picture.get_pixel(0, 0);
+    let drawn = picture.pixels().filter(|p| **p != corner).count();
+    assert!(
+        drawn > picture.pixels().len() / 10,
+        "the shape is drawn: {drawn} of {} pixels",
+        picture.pixels().len()
     );
 }

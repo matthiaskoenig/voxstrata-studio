@@ -1,6 +1,6 @@
 //! `voxstrata-studio [<store> [<field>]]`: open a result store, or the synthetic field with
 //! `--synthetic <edge>` (the default without a store); `--screenshot <png>` saves the window once
-//! every brick arrived and closes it. A store may be an address (`http://host:port/...`): of a
+//! every brick arrived and closes it, or fails when the window did not settle within `--wait`. A store may be an address (`http://host:port/...`): of a
 //! store `voxstrata serve` serves, or of the server itself, whose stores and runs the window
 //! lists; its token comes from the address (`#token=...`) or `VOXSTRATA_TOKEN`.
 
@@ -11,6 +11,7 @@ fn main() -> eframe::Result {
     let mut synthetic: u32 = 512;
     let mut screenshot: Option<std::path::PathBuf> = None;
     let mut bench: Option<f64> = None;
+    let mut wait = voxstrata_studio::SETTLE_WITHIN;
     let mut size: Option<[f32; 2]> = None;
     let mut time: usize = 0;
     let mut positional = Vec::new();
@@ -38,6 +39,16 @@ fn main() -> eframe::Result {
                     std::process::exit(2)
                 }));
             }
+            "--wait" => {
+                wait = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("--wait needs the seconds to wait for the window to settle");
+                        std::process::exit(2)
+                    });
+            }
             "--size" => {
                 size = it
                     .next()
@@ -50,12 +61,14 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "voxstrata-studio [<store> [<field>]] [--synthetic <edge>] [--time <index>] [--screenshot <png>] [--bench <s>] [--size <WxH>]\n\n\
+                    "voxstrata-studio [<store> [<field>]] [--synthetic <edge>] [--time <index>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
                      <store>: a directory, or the address of a store or of a server (voxstrata serve);\n\
                      \x20 a server's token: #token=<token> in its address, or VOXSTRATA_TOKEN\n\
                      --screenshot: save the window once every brick arrived, then close\n\
                      --bench: after the first picture, turn the 3D views while playing for <s> seconds;\n\
                      \x20 print the first picture's time, the frame times and the playback rate as JSON\n\
+                     --wait: how long --screenshot and --bench wait for the window to settle (300 s);\n\
+                     \x20 past it they say what is still busy and fail\n\
                      --size: the window's inner size in points"
                 );
                 return Ok(());
@@ -63,7 +76,14 @@ fn main() -> eframe::Result {
             _ => positional.push(a.clone()),
         }
     }
-    eframe::run_native(
+    if let Some(lost) = match (&screenshot, bench) {
+        (Some(_), _) => Some("so no picture was saved"),
+        (None, Some(_)) => Some("so nothing was measured"),
+        (None, None) => None,
+    } {
+        watch(wait, lost);
+    }
+    let ran = eframe::run_native(
         "Voxstrata Studio",
         {
             let mut options = voxstrata_studio::native_options();
@@ -92,7 +112,7 @@ fn main() -> eframe::Result {
                 ),
             };
             let app = app.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
-            let app = app.with_time(time);
+            let app = app.with_time(time).settle_within(wait);
             let app = match screenshot {
                 Some(path) => app.screenshot_when_settled(path),
                 None => app,
@@ -102,7 +122,31 @@ fn main() -> eframe::Result {
                 None => app,
             }))
         }),
-    )
+    );
+    // the window closed because it did not settle in time (said when it gave up)
+    if voxstrata_studio::gave_up_waiting().is_some() {
+        std::process::exit(1);
+    }
+    ran
+}
+
+/// Give up on a screenshot or a benchmark (what it would lose: `lost`) whose window is not
+/// drawn at all, which the window itself cannot tell (it runs only when drawn): a hidden window,
+/// or one on a locked screen, is not. The window says what keeps it busy when it is drawn but
+/// does not settle within `wait`; this says so a little later, and ends the process.
+#[cfg(not(target_arch = "wasm32"))]
+fn watch(wait: std::time::Duration, lost: &'static str) {
+    std::thread::spawn(move || {
+        std::thread::sleep(wait + std::time::Duration::from_secs(5));
+        if !voxstrata_studio::settled_once() && voxstrata_studio::gave_up_waiting().is_none() {
+            eprintln!(
+                "The window did not settle within {} s, {lost}: it was not drawn (a hidden \
+                 window, or one on a locked screen, is not). --wait sets how long to wait.",
+                wait.as_secs_f64()
+            );
+            std::process::exit(1);
+        }
+    });
 }
 
 /// The window of a store or a server at `address`.

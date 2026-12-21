@@ -44,6 +44,8 @@ mod web;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
 pub use app::{Marker, PanelChrome, StudioApp};
+#[cfg(not(target_arch = "wasm32"))]
+pub use app::{SETTLE_WITHIN, gave_up_waiting, settled_once};
 pub use dataset::{Dataset, FieldOpener, Shown};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;

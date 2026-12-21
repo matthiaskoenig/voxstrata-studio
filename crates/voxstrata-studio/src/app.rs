@@ -297,8 +297,43 @@ pub struct StudioApp {
     /// The benchmark's result, once measured.
     #[cfg(not(target_arch = "wasm32"))]
     bench_report: Option<serde_json::Value>,
+    /// How long a screenshot or a benchmark waits for the window to settle.
+    #[cfg(not(target_arch = "wasm32"))]
+    settle_within: std::time::Duration,
+    /// Why a screenshot or a benchmark gave up: the window did not settle in time.
+    #[cfg(not(target_arch = "wasm32"))]
+    gave_up: Option<String>,
     /// The 3D views turning: [`StudioApp::turn_for`].
     turning: Option<Turning>,
+}
+
+/// How long a screenshot or a benchmark waits for the window to settle, unless told
+/// ([`StudioApp::settle_within`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub const SETTLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Why a screenshot or a benchmark of the process gave up, once one did: the window closes,
+/// and the process ends with it ([`gave_up_waiting`]).
+#[cfg(not(target_arch = "wasm32"))]
+static GAVE_UP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Whether a screenshot or a benchmark of this process saw its window settle.
+#[cfg(not(target_arch = "wasm32"))]
+static SETTLED_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a screenshot or a benchmark of this process saw its window settle (and went on to
+/// take its picture, or to measure): `voxstrata-studio` gives up on a window not drawn at all
+/// (hidden, or on a locked screen) when none did in time.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn settled_once() -> bool {
+    SETTLED_ONCE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Why a screenshot or a benchmark of this process gave up waiting for its window to settle,
+/// if one did: `voxstrata-studio` then ends with a failure.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn gave_up_waiting() -> Option<&'static str> {
+    GAVE_UP.get().map(String::as_str)
 }
 
 /// How long the 3D views turn ([`StudioApp::turn_for`]).
@@ -431,6 +466,10 @@ impl StudioApp {
             turning: None,
             #[cfg(not(target_arch = "wasm32"))]
             bench_report: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            settle_within: SETTLE_WITHIN,
+            #[cfg(not(target_arch = "wasm32"))]
+            gave_up: None,
         }
     }
 
@@ -491,6 +530,38 @@ impl StudioApp {
         self.bench_report.as_ref()
     }
 
+    /// Wait at most `within` for the window to settle before a screenshot or a benchmark
+    /// ([`SETTLE_WITHIN`] unless given): past it they give up, say why, and close the window.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn settle_within(mut self, within: std::time::Duration) -> StudioApp {
+        self.settle_within = within;
+        self
+    }
+
+    /// Why a screenshot or a benchmark gave up (the window did not settle in time), if one did.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn gave_up(&self) -> Option<&str> {
+        self.gave_up.as_deref()
+    }
+
+    /// Give up on a screenshot or a benchmark, `lost` saying what is not done: say why, and
+    /// close the window.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn give_up(&mut self, ctx: &egui::Context, lost: &str) {
+        let why = format!(
+            "The window did not settle within {} s, {lost} (--wait sets how long to wait). \
+             Still busy: {}.",
+            self.settle_within.as_secs_f64(),
+            self.unsettled()
+        );
+        eprintln!("{why}");
+        let _ = GAVE_UP.set(why.clone());
+        self.gave_up = Some(why);
+        self.screenshot = None;
+        self.bench = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn run_bench(&mut self, ctx: &egui::Context) {
         let settled = self.settled();
@@ -500,7 +571,12 @@ impl StudioApp {
         let now = std::time::Instant::now();
         ctx.request_repaint();
         if bench.first.is_none() {
+            if !settled && bench.started.elapsed() >= self.settle_within {
+                self.give_up(ctx, "so nothing was measured");
+                return;
+            }
             if settled {
+                SETTLED_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
                 bench.first = Some(bench.started.elapsed().as_secs_f64());
                 bench.running = Some((now, Vec::new(), Vec::new()));
                 let s = self.st_mut();
@@ -580,10 +656,15 @@ impl StudioApp {
             return;
         }
         if !settled {
+            if started.elapsed() >= self.settle_within {
+                self.give_up(ctx, "so no picture was saved");
+                return;
+            }
             ctx.request_repaint();
             return;
         }
         *requested = true;
+        SETTLED_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
         let (path, seconds) = (path.clone(), started.elapsed().as_secs_f64());
         let window = ctx.clone();
         ctx.request_screenshot(move |shot| {
@@ -3116,6 +3197,8 @@ impl Studio {
             .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
         // the tags' colours stand out on the views' background (dark in either theme)
         self.presenter.look.tags = crate::mesh::tag_colours();
+        // a surface whose values could not be read: bare, in the theme's neutral
+        self.presenter.look.bare = linear(voxstrata_ui::theme_in(ui).palette.muted);
         for (id, why) in self.stage.take_volume_refusals() {
             self.presenter.volume_refused(id, why);
         }

@@ -135,6 +135,9 @@ pub struct Look {
     /// The colours of the tags' outlines and walls (linear RGBA), by tag, again from the first
     /// past the last: the host's theme's.
     pub tags: [[f32; 4]; TAG_COLOURS],
+    /// The colour of a mesh's surface whose values could not be read, drawn bare (linear RGBA):
+    /// the host's theme's neutral.
+    pub bare: [f32; 4],
 }
 
 /// The colours of tags a look holds.
@@ -153,6 +156,7 @@ impl Default for Look {
             bounds: None,
             volume: VolumeLook::default(),
             tags,
+            bare: LUMEN_GREY,
         }
     }
 }
