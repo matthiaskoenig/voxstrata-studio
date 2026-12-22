@@ -12,7 +12,7 @@ use voxstrata_doc::present::{
     VolumeLook,
 };
 use voxstrata_doc::{
-    Document, Iso, Mode3d, Panel as DocPanel, PanelSettings, ViewKind as PanelView,
+    Document, Iso, Mode3d, Panel as DocPanel, PanelSettings, Projection, ViewKind as PanelView,
 };
 use voxstrata_kernels::Kernels;
 use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
@@ -20,8 +20,9 @@ use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{Colormap, Gpu, LayerKind, MeshId, Scale, VolumeId, VolumeMode};
 use voxstrata_ui::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, OVERLAY_INSET, RowState, Timeline,
-    TimelineAction, ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd, overlay,
-    overlay_rect, pill, primary_button, scale_bar, scale_bar_backed, section, segmented, switch,
+    TimelineAction, ToastKind, Toasts, ValueSlider, field, format_value, icon_button, kbd,
+    over_view, overlay, overlay_rect, pill, primary_button, scale_bar, scale_bar_backed, section,
+    segmented, switch,
 };
 use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme, theme_in, weight};
 
@@ -78,8 +79,8 @@ enum Pane {
 /// A field opened for the window, or why it could not be.
 type Opened = Result<Dataset, String>;
 
-/// An export finished: the file written, or why none was.
-type Exported = Result<String, String>;
+/// An export finished: where it was written, and the name it was to have; or why none was.
+type Exported = Result<(std::path::PathBuf, String), String>;
 
 /// Where the timeline's controls were last drawn (points, and the page's CSS pixels per point).
 #[derive(Clone, Copy, Debug)]
@@ -131,7 +132,6 @@ struct Studio {
     opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
     /// Exports finished: the file written, or why none was.
     exports: (mpsc::Sender<Exported>, mpsc::Receiver<Exported>),
-    /// Where the exports go (none: a folder the reader chooses).
     /// An export asked for, its folder not known yet (true: the movie).
     #[cfg(not(target_arch = "wasm32"))]
     export_asked: Option<bool>,
@@ -211,8 +211,6 @@ struct Studio {
     /// The side panels open in a narrow window.
     narrow_left: bool,
     narrow_right: bool,
-    /// 0: half resolution while the camera moves, 1: always full.
-    motion_quality: usize,
     /// The resolution moving 3D views draw their volumes at, from the frame times.
     motion_scale: ScaleController,
     /// The iso-surfaces on their way.
@@ -1248,7 +1246,7 @@ impl StudioApp {
 
     /// How the 3D views draw the volume.
     pub fn volume_look(&self) -> VolumeLook {
-        self.st().presenter.look.volume
+        self.st().volume_look()
     }
 
     /// Pin the points of a link (`?pins=`: each of 2 or 3 coordinates) after those pinned: a
@@ -1603,7 +1601,6 @@ impl Studio {
             narrow: false,
             narrow_left: false,
             narrow_right: false,
-            motion_quality: 0,
             motion_scale,
             iso_jobs,
             iso_meshes: Vec::new(),
@@ -3105,9 +3102,10 @@ impl Studio {
         self.open_vars();
         while let Ok(exported) = self.exports.1.try_recv() {
             match exported {
-                Ok(path) => self
-                    .toasts
-                    .add(ctx, ToastKind::Success, format!("Saved {path}."), 6.0),
+                Ok((path, name)) => {
+                    let said = inputs::saved_at(&path, &name);
+                    self.toasts.add(ctx, ToastKind::Success, said, 6.0);
+                }
                 Err(why) => self.toasts.add(
                     ctx,
                     ToastKind::Error,
@@ -3485,11 +3483,11 @@ impl Studio {
             "file.export_movie" => self.export_asked = Some(true),
             "mode.cutaway" => self.set_mode(Mode3d::Cutaway),
             "mode.composite" => {
-                self.presenter.look.volume.mode = VolumeMode::Composite;
+                self.doc.shared.volume.projection = Projection::Composite;
                 self.set_mode(Mode3d::Volume);
             }
             "mode.mip" => {
-                self.presenter.look.volume.mode = VolumeMode::Mip;
+                self.doc.shared.volume.projection = Projection::Maximum;
                 self.set_mode(Mode3d::Volume);
             }
             "panel.left" if self.narrow => {
@@ -4184,12 +4182,10 @@ impl Studio {
                 .iter()
                 .any(|p| p.settings.view == PanelView::ThreeD);
         if volume_mode {
-            let mut mode = match self.presenter.look.volume.mode {
-                VolumeMode::Composite => 0,
-                VolumeMode::Mip => 1,
-            };
+            let projections = [Projection::Composite, Projection::Maximum];
+            let mut mode = usize::from(self.doc.shared.volume.projection == projections[1]);
             if segmented(ui, &mut mode, &["Volume", "MIP"], None).changed() {
-                self.presenter.look.volume.mode = [VolumeMode::Composite, VolumeMode::Mip][mode];
+                self.doc.shared.volume.projection = projections[mode];
                 self.set_mode(Mode3d::Volume);
             }
             ui.add_space(8.0);
@@ -4299,49 +4295,41 @@ impl Studio {
             ui.add_space(8.0);
         }
         if volume_mode {
+            let mut look = self.volume_look();
             section(ui, "Opacity");
             field(ui, "From", |ui| {
-                ValueSlider::new(
-                    "Opacity from",
-                    &mut self.presenter.look.volume.opacity[0],
-                    0.0..=0.99,
-                )
-                .decimals(2)
-                .show(ui)
+                ValueSlider::new("Opacity from", &mut look.opacity[0], 0.0..=0.99)
+                    .decimals(2)
+                    .show(ui)
             });
-            self.presenter.look.volume.opacity[1] = self.presenter.look.volume.opacity[1]
-                .max(self.presenter.look.volume.opacity[0] + 0.01);
+            look.opacity[1] = look.opacity[1].max(look.opacity[0] + 0.01);
             field(ui, "Full at", |ui| {
-                ValueSlider::new(
-                    "Opacity full at",
-                    &mut self.presenter.look.volume.opacity[1],
-                    0.01..=1.0,
-                )
-                .decimals(2)
-                .show(ui)
+                ValueSlider::new("Opacity full at", &mut look.opacity[1], 0.01..=1.0)
+                    .decimals(2)
+                    .show(ui)
             });
-            self.presenter.look.volume.opacity[0] = self.presenter.look.volume.opacity[0]
-                .min(self.presenter.look.volume.opacity[1] - 0.01);
+            look.opacity[0] = look.opacity[0].min(look.opacity[1] - 0.01);
             field(ui, "Density", |ui| {
-                ValueSlider::new(
-                    "Density",
-                    &mut self.presenter.look.volume.density,
-                    0.001..=1.0,
-                )
-                .logarithmic(true)
-                .decimals(3)
-                .show(ui)
+                ValueSlider::new("Density", &mut look.density, 0.001..=1.0)
+                    .logarithmic(true)
+                    .decimals(3)
+                    .show(ui)
             });
             ui.add_space(8.0);
             section(ui, "Quality");
             field(ui, "Step", |ui| {
-                ValueSlider::new("Step", &mut self.presenter.look.volume.step, 0.25..=2.0)
+                ValueSlider::new("Step", &mut look.step, 0.25..=2.0)
                     .unit("vx")
                     .decimals(2)
                     .show(ui)
             });
+            self.set_volume_look(look);
             field(ui, "Moving", |ui| {
-                segmented(ui, &mut self.motion_quality, &["Adaptive", "Full"], None)
+                let full = &mut self.doc.shared.volume.full_moving;
+                let mut at = usize::from(*full);
+                let r = segmented(ui, &mut at, &["Adaptive", "Full"], None);
+                *full = at == 1;
+                r
             })
             .on_hover_text(
                 "The volume's resolution while the camera moves: as fine as the frame budget allows, \
@@ -4451,6 +4439,27 @@ impl Studio {
             if let Some((id, _)) = view.texture.take() {
                 self.egui_renderer.write().free_texture(&id);
             }
+        }
+    }
+
+    /// How the volume views draw: the store's own look, with what the document sets.
+    fn volume_look(&self) -> VolumeLook {
+        self.presenter.look.volume.with(&self.doc.shared.volume)
+    }
+
+    /// Keep in the document what `look`, of the controls, changes of the look shown: what is
+    /// the store's own is not named by a link.
+    fn set_volume_look(&mut self, look: VolumeLook) {
+        let (shown, own) = (self.volume_look(), self.presenter.look.volume);
+        let set = &mut self.doc.shared.volume;
+        if look.opacity != shown.opacity {
+            set.opacity = (look.opacity != own.opacity).then_some(look.opacity);
+        }
+        if look.density != shown.density {
+            set.density = (look.density != own.density).then_some(look.density);
+        }
+        if look.step != shown.step {
+            set.step = (look.step != own.step).then_some(look.step);
         }
     }
 
@@ -4846,26 +4855,28 @@ impl Studio {
                 rect.center(),
                 vec2(rect.width() - 16.0, t.sizes.control_large + 32.0),
             );
-            let mut over = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(middle)
-                    .layout(egui::Layout::top_down(egui::Align::Center)),
-            );
-            over.add(
-                egui::Label::new(RichText::new(what).size(t.text.body).color(p.muted)).truncate(),
-            );
-            if failed {
-                let again = over.button("Retry");
-                again.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        true,
-                        format!("Read {variable} again"),
-                    )
-                });
-                if again.clicked() {
-                    self.open_unopened(&variable);
+            let place = egui::UiBuilder::new()
+                .max_rect(middle)
+                .layout(egui::Layout::top_down(egui::Align::Center));
+            let again = over_view(ui, place, |ui| {
+                let muted = theme_in(ui).palette.muted;
+                ui.add(
+                    egui::Label::new(RichText::new(what).size(t.text.body).color(muted)).truncate(),
+                );
+                failed && {
+                    let again = ui.button("Retry");
+                    again.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            true,
+                            format!("Read {variable} again"),
+                        )
+                    });
+                    again.clicked()
                 }
+            });
+            if again {
+                self.open_unopened(&variable);
             }
             return;
         }
@@ -4875,11 +4886,12 @@ impl Studio {
             for v in &mut scene.views {
                 v.camera = view.camera();
                 // moving at the scale whose frames meet the target; at rest at full resolution
-                v.volume_scale = if (view.moving || view.spinning()) && self.motion_quality == 0 {
-                    self.motion_scale.scale()
-                } else {
-                    1.0
-                };
+                v.volume_scale =
+                    if (view.moving || view.spinning()) && !self.doc.shared.volume.full_moving {
+                        self.motion_scale.scale()
+                    } else {
+                        1.0
+                    };
             }
         }
         crate::mesh::show_data(
@@ -4948,13 +4960,9 @@ impl Studio {
             }
         });
         if let Some((_, _, why)) = unread {
-            let why = why.to_string();
             notes.push(PanelNote {
                 panel: index,
-                text: format!(
-                    "Not all of this picture could be read: {}.",
-                    why.trim_end_matches('.')
-                ),
+                text: voxstrata_doc::said::unread_text(&format!("Some values of {variable}"), &why),
             });
         }
         self.wanted
@@ -5072,7 +5080,7 @@ impl Studio {
             egui::StrokeKind::Inside,
         );
         let what = if three_d {
-            let mode = match (panel_mode, self.presenter.look.volume.mode) {
+            let mode = match (panel_mode, self.volume_look().mode) {
                 (Mode3d::Cutaway, _) => "cutaway",
                 (Mode3d::Iso, _) => "iso",
                 (Mode3d::Volume, VolumeMode::Composite) => "volume",
@@ -5673,7 +5681,8 @@ impl eframe::App for StudioApp {
         self.follow_run(ctx);
         if let Some(s) = self.studio.as_mut() {
             s.follow_store(ctx, now);
-            if s.refresh.take_made_again() {
+            // (one store opens at a time: this one once the other did, or did not)
+            if self.opening.is_none() && s.refresh.take_made_again() {
                 self.open_again(ctx);
             }
         }

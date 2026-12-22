@@ -426,6 +426,12 @@ impl ServerView {
                 self.client = ServeClient::new(self.client.base().clone(), Some(token));
                 self.ask(ctx);
             }
+            // given up while the server is asked with it: its answer, whichever, is not taken
+            TokenAction::Cancel if self.typed.take().is_some() => {
+                self.asked = Reads::default();
+                self.client = ServeClient::new(self.client.base().clone(), None);
+                self.state = Connection::NeedsToken;
+            }
             TokenAction::Cancel | TokenAction::None => {}
         }
         if let NewRunAction::Start(request) = self.form.show(ctx) {

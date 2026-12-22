@@ -41,17 +41,30 @@ fn log(line: &str) {
 /// from being read: a sentence of what happened and the one thing to do; the raw detail of
 /// `e`, if any, logged.
 pub fn unread(subject: &str, e: &DataError) -> String {
+    if matches!(
+        e,
+        DataError::Store { .. }
+            | DataError::Unreachable(_)
+            | DataError::NoStore { .. }
+            | DataError::Metadata(_)
+    ) {
+        log(&format!("{subject} could not be read: {e}"));
+    }
+    unread_text(subject, e)
+}
+
+/// The words of [`unread`], nothing logged: of what is said anew in every frame, and was logged
+/// as it failed.
+pub fn unread_text(subject: &str, e: &DataError) -> String {
     match e {
         DataError::NotWritten => format!(
             "{subject} are not written at this time yet: choose an earlier time, or wait until \
              the run writes it."
         ),
         DataError::Store { .. } | DataError::Unreachable(_) | DataError::NoStore { .. } => {
-            log(&format!("{subject} could not be read: {e}"));
             format!("{subject} could not be read: {UNREACHABLE}")
         }
         DataError::Metadata(_) => {
-            log(&format!("{subject} could not be read: {e}"));
             format!("{subject} could not be read: {DAMAGED}")
         }
         DataError::MadeAgain => {

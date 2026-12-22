@@ -221,6 +221,8 @@ fn the_server_lists_its_stores_and_opens_one() {
     let mut results = SnapshotResults::new();
     snapshot(&mut h, &mut results, "studio_server");
     // its name opens it, over the network
+    // (a picture alone would not say what is missing)
+    h.get_by_role_and_label(Role::Button, "Search commands");
     h.get_by_role_and_label(Role::Link, "runs/a").click();
     until(&mut h, 30, "the store open", |a| !a.showing_server());
     settle(&mut h);

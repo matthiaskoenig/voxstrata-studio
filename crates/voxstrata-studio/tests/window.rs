@@ -269,14 +269,13 @@ fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
         "the status bar says so"
     );
     // and the panel over the slice it could not draw
-    let unread = "Not all of this picture could be read: ";
-    let notes = h.state().panel_notes(0);
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.starts_with(unread) && n.contains("HTTP 403")),
-        "{notes:?}"
+    // (what happened and what to do; the detail is the log's)
+    let unread = format!(
+        "Some values of blobs could not be read: {}",
+        voxstrata_doc::said::UNREACHABLE
     );
+    let notes = h.state().panel_notes(0);
+    assert!(notes.contains(&unread), "{notes:?}");
 }
 
 /// The canvas of the first panel, focused by a click (and the frame the focus asks for).

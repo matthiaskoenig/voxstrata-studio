@@ -118,7 +118,7 @@ fn tubes_are_drawn_at_their_radius() {
     // its ends are round: the cap reaches 5 um past each end
     assert!(drawn(img.get_pixel(32 + 23, 31)) && drawn(img.get_pixel(32 - 24, 31)));
     assert!(!drawn(img.get_pixel(32 + 27, 31)) && !drawn(img.get_pixel(32 - 28, 31)));
-    common::assert_golden(&gpu, "tubes_radius", &img, 2, 0.002);
+    common::assert_golden(&gpu, "tubes_radius", &img);
 }
 
 #[test]

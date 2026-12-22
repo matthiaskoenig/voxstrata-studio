@@ -17,7 +17,8 @@ pub use basic::{
 };
 pub use colorbar::{Colorbar, ColorbarLayout, ColorbarTick, colormap_bar, format_value};
 pub use overlay::{
-    Corner, OVERLAY_INSET, overlay, overlay_rect, scale_bar, scale_bar_backed, view_toolbar,
+    Corner, OVERLAY_INSET, over_view, overlay, overlay_rect, scale_bar, scale_bar_backed,
+    view_toolbar,
 };
 pub use palette::{Command, CommandPalette, fuzzy_score};
 pub use segmented::{segmented, segmented_mixed, segmented_width, segmented_with};

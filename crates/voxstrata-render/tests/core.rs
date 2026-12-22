@@ -120,7 +120,7 @@ fn a_box_outline_matches_its_golden_image() {
     ));
     let lit = img.pixels().filter(|p| p.0[0] > 128).count();
     assert!(lit > 500, "the box's edges are drawn: {lit} bright pixels");
-    common::assert_golden(&gpu, "box_outline", &img, 2, 0.002);
+    common::assert_golden(&gpu, "box_outline", &img);
 }
 
 #[test]

@@ -888,6 +888,18 @@ impl Volumes {
         }
     }
 
+    /// Only the views `views` are drawn still: what the others showed is forgotten.
+    pub(crate) fn keep_views(&mut self, views: &[ViewId]) {
+        for v in self.volumes.values_mut() {
+            v.seen.retain(|s| views.contains(&s.view));
+        }
+    }
+
+    /// How many views drew volume `id` by its rays.
+    pub(crate) fn views_of(&self, id: VolumeId) -> usize {
+        self.volumes.get(&id).map_or(0, |v| v.seen.len())
+    }
+
     /// The layout of the bind group of a pass over the bricks (the volume's and the slice's).
     pub(crate) fn layout(&self) -> &wgpu::BindGroupLayout {
         &self.layout

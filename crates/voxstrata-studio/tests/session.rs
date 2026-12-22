@@ -676,4 +676,100 @@ fn the_lines_and_the_vessels_restore_from_the_address() {
     );
     let trees = h.state().document().shared.trees.clone();
     assert_eq!(trees, None, "all of the trees shown");
+    for (named, said, shown) in [
+        (
+            "Q,R",
+            "The link's vessels.trees=Q,R are no trees of this store (A, V), so all of them are \
+             shown.",
+            None,
+        ),
+        (
+            "Q,V,R",
+            "The link's vessels.trees=Q,R are no trees of this store (A, V), so they are left out.",
+            Some(vec!["V".to_owned()]),
+        ),
+    ] {
+        let mut h = window_of(&format!("store={store}&vessels.trees={named}"), false);
+        steps(&mut h, 3);
+        assert!(says(&h, said), "{said}");
+        assert_eq!(h.state().document().shared.trees, shown);
+    }
+}
+
+#[test]
+fn the_volumes_look_restores_from_the_address() {
+    let (_dir, path) = store_at(1, &TIMES, 0, None);
+    let link = format!("store={}&p1.view=3d&p1.mode=volume", path.display());
+    let mut h = window_of(&link, false);
+    settle(&mut h);
+    let opened = h.state().volume_look();
+    // as it opens, the address names none of it
+    assert!(
+        !h.state().address().contains("volume."),
+        "{}",
+        h.state().address()
+    );
+    // each slider moved by its keys, and the projection by its button
+    for (name, key) in [
+        ("Opacity from", egui::Key::ArrowRight),
+        ("Opacity full at", egui::Key::ArrowLeft),
+        ("Density", egui::Key::ArrowRight),
+        ("Step", egui::Key::ArrowRight),
+    ] {
+        h.get_by_role_and_label(Role::Slider, name).focus();
+        steps(&mut h, 2);
+        for _ in 0..12 {
+            h.key_press(key);
+            h.step();
+        }
+    }
+    h.get_by_label("MIP").click();
+    h.step();
+    h.get_by_label("Full").click();
+    settle(&mut h);
+    let look = h.state().volume_look();
+    assert_ne!(look.mode, opened.mode);
+    assert!(look.opacity[0] > opened.opacity[0] && look.opacity[1] < opened.opacity[1]);
+    assert!(look.density > opened.density && look.step > opened.step);
+    let shown = h.state_mut().capture_panel(0).expect("the picture");
+    let address = h.state().address();
+    drop(h);
+    // a reload opens the address: the same picture
+    let mut h = window_of(&address, false);
+    settle(&mut h);
+    let again = h.state().volume_look();
+    let near = |a: f32, b: f32, by: f32| (a - b).abs() <= by;
+    assert!(
+        again.mode == look.mode
+            && near(again.opacity[0], look.opacity[0], 0.00051)
+            && near(again.opacity[1], look.opacity[1], 0.00051)
+            && near(again.density, look.density, look.density * 1e-3)
+            && near(again.step, look.step, 0.00051),
+        "{again:?} of {look:?} ({address})"
+    );
+    assert_eq!(h.state().address(), address);
+    let redrawn = h.state_mut().capture_panel(0).expect("the picture");
+    let far = shown
+        .pixels()
+        .zip(redrawn.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 4))
+        .count();
+    assert_eq!(far, 0, "pixels of another picture");
+    // what is no look of a volume is said, and the store's own shown
+    let mut h = window_of(
+        &format!("{link}&volume.opacity=0.9,0.1&volume.density=0&volume.projection=side"),
+        false,
+    );
+    steps(&mut h, 3);
+    for said in [
+        "The link's volume.opacity=0.9,0.1 is not two shares from 0 to 1 joined by a comma, the \
+         first below the second, so the default opacity is shown.",
+        "The link's volume.density=0 is not a number above 0 and at most 1, so the store's own \
+         density is shown.",
+        "The link's volume.projection=side is not composite or maximum, so the volume is \
+         composited.",
+    ] {
+        assert!(says(&h, said), "{said}");
+    }
+    assert_eq!(h.state().volume_look(), opened);
 }

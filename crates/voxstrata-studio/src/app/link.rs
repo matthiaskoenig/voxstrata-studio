@@ -753,18 +753,22 @@ impl Studio {
             return;
         }
         named.retain(|t| trees.contains(t));
+        let one = unknown.len() == 1;
         let instead = if named.is_empty() {
             *shown = None;
             "all of them are shown"
-        } else {
+        } else if one {
             "it is left out"
+        } else {
+            "they are left out"
         };
         self.toasts.add(
             ctx,
             ToastKind::Warning,
             format!(
-                "{of} vessels.trees={} is no tree of this store ({}), so {instead}.",
+                "{of} vessels.trees={} {} of this store ({}), so {instead}.",
                 unknown.join(","),
+                if one { "is no tree" } else { "are no trees" },
                 trees.join(", ")
             ),
             8.0,
@@ -1031,7 +1035,7 @@ mod tests {
         // each panel's
         assert_eq!(
             names.len(),
-            25 + voxstrata_doc::hcc::NAMES.len()
+            30 + voxstrata_doc::hcc::NAMES.len()
                 + voxstrata_doc::lobule::NAMES.len()
                 + 2
                 + 1

@@ -358,6 +358,35 @@ pub enum Theme {
     Contrast,
 }
 
+/// How the rays through a volume make its picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Projection {
+    /// The values along a ray laid over one another, each as opaque as it is large.
+    #[default]
+    Composite,
+    /// The largest value along a ray.
+    Maximum,
+}
+
+/// How the volume views draw: what is none is the store's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct VolumeSettings {
+    /// Where in the colour range the opacity starts and where it is full, each a share of the
+    /// range, the first below the second.
+    pub opacity: Option<[f32; 2]>,
+    /// The opacity of a voxel where it is full, above 0 and at most 1.
+    pub density: Option<f32>,
+    /// How the rays make the picture.
+    pub projection: Projection,
+    /// The rays' step in voxels, 0.25 to 2.
+    pub step: Option<f32>,
+    /// Whether the volume is drawn in full while the camera moves, rather than as fine as the
+    /// frame budget allows.
+    pub full_moving: bool,
+}
+
 /// What the panels share.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -379,6 +408,8 @@ pub struct Shared {
     pub side: Side,
     /// The opacity of the tissue, 0 to 1.
     pub tissue_opacity: f32,
+    /// How the volume views draw.
+    pub volume: VolumeSettings,
     /// The opacity of the vessels, 0 to 1.
     pub vessel_opacity: f32,
     /// The vessel trees shown, by letter; none: all of them.
@@ -418,6 +449,7 @@ impl Default for Shared {
             clip: true,
             side: Side::Low,
             tissue_opacity: 1.0,
+            volume: VolumeSettings::default(),
             vessel_opacity: 1.0,
             trees: None,
             whole_trees: false,

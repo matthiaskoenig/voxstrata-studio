@@ -4,8 +4,9 @@
 
 use voxstrata_doc::query::{Given, MAX_PANELS, NAMES, PANEL_NAMES, pairs_of};
 use voxstrata_doc::{
-    Axis, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Panel, PanelSettings, RangeMode,
-    Side, Source, Theme, VectorOverlay, VesselColour, VesselStyle, View2d, ViewKind, nearest_time,
+    Axis, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Panel, PanelSettings, Projection,
+    RangeMode, Side, Source, Theme, VectorOverlay, VesselColour, VesselStyle, View2d, ViewKind,
+    VolumeSettings, nearest_time,
 };
 
 fn notes_of(query: &str) -> (Document, Vec<String>) {
@@ -64,6 +65,13 @@ fn document() -> Document {
     s.pins = vec![vec![30120.5, 20200.0, 10.0], vec![30400.0, 20300.2, 0.0]];
     s.clip = false;
     s.side = Side::High;
+    s.volume = VolumeSettings {
+        opacity: Some([0.125, 0.8]),
+        density: Some(0.0123),
+        projection: Projection::Maximum,
+        step: Some(0.25),
+        full_moving: true,
+    };
     s.vessel_opacity = 0.5;
     s.trees = Some(vec!["A".into(), "V".into()]);
     s.whole_trees = true;
@@ -87,6 +95,8 @@ fn the_query_reads_cleanly() {
          &p2.arrows=1&p2.arrows.opacity=0.4&p2.vessels.colour=tree\
          &time=960&pins=30120.5,20200,10;30400,20300.2,0&slice=x:-20.5\
          &cam=100,0,150.5,-150,30,1300&clip=0&side=above\
+         &volume.opacity=0.125,0.8&volume.density=0.0123&volume.projection=maximum\
+         &volume.step=0.25&volume.moving=full\
          &vessels.trees=A,V&vessels.opacity=0.5&vessels.whole=1\
          &autoplay=1&theme=light&budget=512"
     );
@@ -231,6 +241,9 @@ fn names_not_known_are_said_and_left_out() {
             "frame" => "1,2,0.5",
             "cam" => "1,2,3,30,20,400",
             "side" => "above",
+            "volume.opacity" => "0.1,0.5",
+            "volume.projection" => "maximum",
+            "volume.moving" => "full",
             "vessels.trees" => "A,V",
             "theme" => "light",
             // the switches on by default

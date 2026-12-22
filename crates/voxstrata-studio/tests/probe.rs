@@ -2,6 +2,8 @@
 //! the finest level, "no value" in a lumen, "Off the grid" beside it; at most eight points,
 //! numbered for good; their courses loaded a few times at once, nearest the time shown first.
 
+mod common;
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -405,15 +407,7 @@ fn a_pin_off_the_slice_is_drawn_hollow() {
             );
         });
     harness.run();
-    // compared where the snapshot was made, on a software rasterizer; drawn on any adapter
-    match voxstrata_studio::test_adapter::hardware() {
-        None => harness.snapshot("pin_markers"),
-        Some(adapter) => {
-            harness
-                .render()
-                .unwrap_or_else(|e| panic!("the markers drawn on {adapter}: {e}"));
-        }
-    }
+    common::try_snapshot(&mut harness, "pin_markers").unwrap();
 }
 
 #[test]

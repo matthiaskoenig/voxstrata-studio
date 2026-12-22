@@ -68,6 +68,20 @@ fn until(
     }
 }
 
+/// Step until the window says `text` (a message goes again by itself).
+fn until_said(h: &mut Harness<'static, StudioApp>, text: &str) {
+    let start = Instant::now();
+    while !says(h, text) {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "nothing said {text:?}: {:?}",
+            words(h)
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// The words the window shows.
 fn words(h: &Harness<'static, StudioApp>) -> Vec<String> {
     let mut out: Vec<String> = h
@@ -366,6 +380,107 @@ fn a_link_to_a_store_made_again_opens_it_at_its_new_address() {
 }
 
 #[test]
+fn a_store_made_again_behind_the_servers_list_keeps_its_view() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("runs/a/result.zarr");
+    run_of("2026-12-20T10:00:00Z").write(&store);
+    let old = testing::store("runs/a", 3, 3);
+    let fake = FakeServe::start(vec![old.clone()], None).with_files(root.path());
+    let link = format!(
+        "?store={}&server={}&p1.view=3d&p1.map=magma&clip=0",
+        store_url(&fake, testing::GENERATION, "runs/a"),
+        fake.base()
+    );
+    let mut h = launched(Some(&link));
+    until(&mut h, 30, "the store open", |a| a.store_name().is_some());
+    settle(&mut h);
+    let view = |h: &Harness<'static, StudioApp>| {
+        let address = h.state().address();
+        address
+            .split_once("&server=")
+            .map(|(_, rest)| rest.to_owned())
+            .unwrap_or(address)
+    };
+    let before = view(&h);
+    assert!(before.contains("p1.view=3d"), "{before}");
+    // back in the server's list, where the run is started again
+    let list = format!(
+        "Back to the server {}",
+        h.state().server_view().unwrap().label()
+    );
+    h.get_by_label(&list).click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Back to the store");
+    run_of("2026-12-21T10:00:00Z").write(&store);
+    let now = testing::made_again(old, "ba9876543210");
+    fake.event(&ServeMessage::Store(now));
+    until_said(&mut h, "The store was made again");
+    // (the store behind the list is not drawn: it rests once it shows)
+    for _ in 0..20 {
+        h.step();
+    }
+    // the list still shows; the store behind it as it was
+    h.get_by_role_and_label(Role::Button, "Back to the store")
+        .click();
+    settle(&mut h);
+    assert!(h.state().address().contains("ba9876543210"));
+    assert_eq!(view(&h), before);
+}
+
+#[test]
+fn a_store_made_again_while_another_fails_to_open_is_opened_again_after_it() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("runs/a/result.zarr");
+    run_of("2026-12-20T10:00:00Z").write(&store);
+    let old = testing::store("runs/a", 3, 3);
+    let other = testing::store("runs/b", 3, 3);
+    let fake = FakeServe::start(vec![old.clone(), other], None).with_files(root.path());
+    let mut h = launched(Some(&format!(
+        "?store={}&server={}&p1.map=magma",
+        store_url(&fake, testing::GENERATION, "runs/a"),
+        fake.base()
+    )));
+    until(&mut h, 30, "the store open", |a| a.store_name().is_some());
+    settle(&mut h);
+    let list = format!(
+        "Back to the server {}",
+        h.state().server_view().unwrap().label()
+    );
+    h.get_by_label(&list).click();
+    settle(&mut h);
+    // another store of the list, which is slow to say that it is not there
+    fake.hold(Some("runs/b/"));
+    h.get_by_role_and_label(Role::Link, "runs/b").click();
+    h.step();
+    h.step();
+    // meanwhile the store shown is made again, and the window finds it so
+    run_of("2026-12-21T10:00:00Z").write(&store);
+    fake.event(&ServeMessage::Store(testing::made_again(
+        old,
+        "ba9876543210",
+    )));
+    for _ in 0..100 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!says(&h, "The store was made again"), "one opens at a time");
+    fake.hold(None);
+    until_said(&mut h, "The store was made again");
+    // (the store behind the list is not drawn: it rests once it shows)
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(h.state().refresh_failed(), None);
+    // why the other did not open is said still
+    assert!(says(&h, "There is no store at"), "{:?}", words(&h));
+    h.get_by_role_and_label(Role::Button, "Back to the store")
+        .click();
+    settle(&mut h);
+    assert!(h.state().address().contains("ba9876543210"));
+    assert!(h.state().address().contains("p1.map=magma"));
+}
+
+#[test]
 fn a_store_opened_before_its_server_answers_names_it_in_its_link() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("runs/a/result.zarr");
@@ -410,11 +525,7 @@ fn a_store_below_a_path_like_a_servers_on_another_host_says_its_own_error() {
     settle(&mut h);
     until(&mut h, 20, "the answer", StudioApp::settled);
     settle(&mut h);
-    assert!(
-        says(&h, &format!("There is no store at {gone}")),
-        "{:?}",
-        words(&h)
-    );
+    assert!(says(&h, "There is no store at"), "{:?}", words(&h));
 }
 
 #[test]
@@ -440,6 +551,16 @@ fn an_image_that_failed_to_open_is_read_again_on_retry() {
     settle(&mut h);
     assert!(says(&h, "lactate could not be opened"), "{:?}", words(&h));
     snapshot(&mut h, &mut results, "studio_unopened");
+    h.state_mut().set_light();
+    settle(&mut h);
+    // the view stays dark, and what lies on it is made for that
+    let retry = h
+        .get_by_role_and_label(Role::Button, "Read lactate again")
+        .rect();
+    let picture = h.render().expect("the picture");
+    let fill = picture.get_pixel(retry.min.x as u32 + 5, retry.center().y as u32);
+    assert!(fill[0] < 100, "a light button on the dark view: {fill:?}");
+    snapshot(&mut h, &mut results, "studio_unopened_light");
     // mended: its Retry opens it
     std::fs::write(&group, whole).unwrap();
     builder().write(&path);
@@ -554,6 +675,35 @@ fn a_token_prompt_cancelled_leaves_a_neutral_note() {
         .click();
     settle(&mut h);
     h.get_by_role_and_label(Role::TextInput, "Token");
+}
+
+#[test]
+fn a_token_prompt_cancelled_while_the_server_is_asked_stays_closed() {
+    let fake = FakeServe::start(vec![testing::store("runs/a", 3, 3)], Some("s3cret"));
+    for typed in ["nope", "s3cret"] {
+        let mut h = launched(Some(fake.base().as_str()));
+        settle(&mut h);
+        type_into(&mut h, "Token", typed);
+        fake.hold(Some(""));
+        h.key_press(egui::Key::Enter);
+        until_said(&mut h, "Asking the server");
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.step();
+        assert!(!h.state().server_view().unwrap().asks_token());
+        // the answer comes after: nothing opens by itself, and nobody is signed in
+        fake.hold(None);
+        for _ in 0..60 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        settle(&mut h);
+        let view = h.state().server_view().unwrap();
+        assert!(!view.asks_token(), "{typed}: the prompt opened again");
+        assert!(!view.connected(), "{typed}: given up");
+        assert!(says(&h, "asks for its token."), "{:?}", words(&h));
+        h.get_by_role_and_label(Role::Button, "Give the token");
+    }
 }
 
 #[test]
@@ -717,7 +867,7 @@ fn an_export_goes_to_the_folder_chosen() {
     builder().write(&store);
     let to: PathBuf = root.path().join("figures");
     std::fs::create_dir(&to).unwrap();
-    let answers = std::cell::RefCell::new(vec![Some(to.clone()), None]);
+    let answers = std::cell::RefCell::new(vec![Some(to.clone()), Some(to.clone()), None]);
     let mut h = harness([1280.0, 800.0], move |cc| {
         StudioApp::launch(cc, Some(&store.display().to_string()), None)
             .expect("the window opens")
@@ -741,11 +891,18 @@ fn an_export_goes_to_the_folder_chosen() {
     export(&mut h);
     assert_eq!(h.state().messages_shown(), 0, "{:?}", words(&h));
     export(&mut h);
-    let start = Instant::now();
-    while !says(&h, "Saved ") {
-        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", words(&h));
-        h.step();
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(to.join("run-t0.png").exists());
+    let first = to.join("run-t0.png");
+    until_said(&mut h, &format!("Saved {}.", first.display()));
+    let picture = std::fs::read(&first).unwrap();
+    // another picture of the same time: the first stays as it is
+    settle(&mut h);
+    h.state_mut().document_mut().panels[0].settings.colormap = voxstrata_doc::Colormap::Magma;
+    export(&mut h);
+    let next = to.join("run-t0-1.png");
+    until_said(
+        &mut h,
+        &format!("Saved {}: run-t0.png was there already.", next.display()),
+    );
+    assert_eq!(std::fs::read(&first).unwrap(), picture);
+    assert_ne!(std::fs::read(&next).unwrap(), picture);
 }

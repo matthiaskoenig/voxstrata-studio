@@ -11,8 +11,9 @@
 use std::collections::BTreeMap;
 
 use crate::document::{
-    Axis, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Note, Panel, RangeMode, Shared,
-    Side, SliceState, Source, Theme, VectorOverlay, VesselColour, VesselStyle, View2d, ViewKind,
+    Axis, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Note, Panel, Projection,
+    RangeMode, Shared, Side, SliceState, Source, Theme, VectorOverlay, VesselColour, VesselStyle,
+    View2d, ViewKind,
 };
 
 /// The most panels a link holds (`p1.` to `p16.`).
@@ -34,6 +35,11 @@ pub const NAMES: &[&str] = &[
     "clip",
     "side",
     "tissue.opacity",
+    "volume.opacity",
+    "volume.density",
+    "volume.projection",
+    "volume.step",
+    "volume.moving",
     "vessels.trees",
     "vessels.opacity",
     "vessels.whole",
@@ -189,6 +195,11 @@ fn share_text(v: f32) -> String {
     format!("{}", (f64::from(v) * 100.0).round() / 100.0)
 }
 
+/// `v` to 0.001, as the volume's look is written.
+fn thousandth(v: f32) -> String {
+    format!("{}", (f64::from(v) * 1000.0).round() / 1000.0)
+}
+
 /// The names of a list (`a,b`), `none` for none.
 fn names(text: &str) -> Vec<String> {
     if text == "none" {
@@ -249,6 +260,11 @@ const THEMES: &[(&str, Theme)] = &[
     ("dark", Theme::Dark),
     ("contrast", Theme::Contrast),
 ];
+const PROJECTIONS: &[(&str, Projection)] = &[
+    ("composite", Projection::Composite),
+    ("maximum", Projection::Maximum),
+];
+const MOVING: &[(&str, bool)] = &[("adaptive", false), ("full", true)];
 const AXES: &[(&str, Axis)] = &[("x", Axis::X), ("y", Axis::Y), ("z", Axis::Z)];
 
 /// Who gave the names and values a document is read from, as its notes name it: a link (the
@@ -636,6 +652,46 @@ fn read_shared(
         "tissue.opacity" => match share(value) {
             Some(v) => s.tissue_opacity = v,
             None => said = bad("a share from 0 to 1", "the tissue is opaque"),
+        },
+        "volume.opacity" => match value.split_once(',').map(|(a, b)| (share(a), share(b))) {
+            Some((Some(from), Some(full))) if from < full => s.volume.opacity = Some([from, full]),
+            _ => {
+                said = bad(
+                    "two shares from 0 to 1 joined by a comma, the first below the second",
+                    "the default opacity is shown",
+                )
+            }
+        },
+        "volume.density" => match number(value).filter(|v| *v > 0.0 && *v <= 1.0) {
+            Some(v) => s.volume.density = Some(v as f32),
+            None => {
+                said = bad(
+                    "a number above 0 and at most 1",
+                    "the store's own density is shown",
+                )
+            }
+        },
+        "volume.projection" => match word(value, PROJECTIONS) {
+            Some(v) => s.volume.projection = v,
+            None => said = bad("composite or maximum", "the volume is composited"),
+        },
+        "volume.step" => match number(value).filter(|v| (0.25..=2.0).contains(v)) {
+            Some(v) => s.volume.step = Some(v as f32),
+            None => {
+                said = bad(
+                    "a number of voxels from 0.25 to 2",
+                    "the step is half a voxel",
+                )
+            }
+        },
+        "volume.moving" => match word(value, MOVING) {
+            Some(v) => s.volume.full_moving = v,
+            None => {
+                said = bad(
+                    "adaptive or full",
+                    "a moving volume is as fine as the frame budget allows",
+                )
+            }
         },
         "vessels.trees" => s.trees = Some(names(value)),
         "vessels.opacity" => match share(value) {
@@ -1083,6 +1139,28 @@ impl Document {
         }
         if s.tissue_opacity != d.tissue_opacity {
             put("tissue.opacity", share_text(s.tissue_opacity));
+        }
+        let v = &s.volume;
+        if let Some([from, full]) = v.opacity {
+            put(
+                "volume.opacity",
+                format!("{},{}", thousandth(from), thousandth(full)),
+            );
+        }
+        if let Some(density) = v.density {
+            put("volume.density", four_digits(density.into()));
+        }
+        if v.projection != d.volume.projection {
+            put(
+                "volume.projection",
+                word_of(v.projection, PROJECTIONS).to_owned(),
+            );
+        }
+        if let Some(step) = v.step {
+            put("volume.step", thousandth(step));
+        }
+        if v.full_moving != d.volume.full_moving {
+            put("volume.moving", word_of(v.full_moving, MOVING).to_owned());
         }
         if let Some(trees) = &s.trees {
             put("vessels.trees", names_text(trees));

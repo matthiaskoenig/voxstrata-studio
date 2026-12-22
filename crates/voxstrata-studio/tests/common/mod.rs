@@ -2,13 +2,18 @@
 
 use std::time::{Duration, Instant};
 
-use egui_kittest::{Harness, SnapshotOptions, SnapshotResult};
+use egui_kittest::{Harness, SnapshotResult};
 use voxstrata_studio::StudioApp;
+
+#[allow(dead_code, reason = "not every test asks")]
+#[path = "../../../voxstrata-ui/tests/picture/mod.rs"]
+pub mod picture;
 
 /// Step until every brick the views asked for arrived and was drawn and the interface rests
 /// (no animation, no popup opening, no repaint asked for). A software rasterizer (WARP on
 /// Windows CI) takes far more frames for that than a harness's `max_steps`, and up to minutes
 /// (`VOXSTRATA_SETTLE_S` seconds, 300 by default).
+#[allow(dead_code, reason = "not every test asks")]
 pub fn settle(h: &mut Harness<'static, StudioApp>) {
     let start = Instant::now();
     while start.elapsed()
@@ -37,29 +42,19 @@ pub fn settle(h: &mut Harness<'static, StudioApp>) {
     );
 }
 
-/// The picture `h` draws compared with its snapshot `name`, as `Harness::try_snapshot` does,
-/// where the tests draw on a software rasterizer: the snapshots were made on one (lavapipe). On
-/// a GPU (`WGPU_ADAPTER_NAME`, see `voxstrata_studio::test_adapter`) the picture is drawn, which
-/// has to succeed, and not compared: its pixels differ a little by the adapter.
+/// The picture `h` draws compared with its snapshot `name` ([`picture::compare`]), where the
+/// tests draw on a software rasterizer: the snapshots were made on one (lavapipe). On a GPU
+/// (`WGPU_ADAPTER_NAME`, see `voxstrata_studio::test_adapter`) the picture is drawn, which has
+/// to succeed, and not compared: its pixels differ a little by the adapter.
 #[allow(dead_code, reason = "not every test asks")]
 pub fn try_snapshot<S>(h: &mut Harness<'_, S>, name: &str) -> SnapshotResult {
-    match drawn_uncompared(h, name) {
-        true => Ok(()),
-        false => h.try_snapshot(name),
+    if drawn_uncompared(h, name) {
+        return Ok(());
     }
-}
-
-/// [`try_snapshot`] within `options`, as `Harness::try_snapshot_options` does.
-#[allow(dead_code, reason = "not every test asks")]
-pub fn try_snapshot_options<S>(
-    h: &mut Harness<'_, S>,
-    name: &str,
-    options: &SnapshotOptions,
-) -> SnapshotResult {
-    match drawn_uncompared(h, name) {
-        true => Ok(()),
-        false => h.try_snapshot_options(name, options),
-    }
+    let drawn = h
+        .render()
+        .unwrap_or_else(|e| panic!("the picture of {name}: {e}"));
+    picture::compare(&drawn, name)
 }
 
 /// Whether the tests draw on a GPU: then the picture of `h` is drawn here, and `name` is said

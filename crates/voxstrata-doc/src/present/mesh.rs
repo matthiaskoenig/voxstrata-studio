@@ -1563,7 +1563,7 @@ impl Presenter {
                         let volume = super::mesh_volume::volume_layer(
                             source.zip(self.ids.get(name).copied()),
                             refused,
-                            &look.volume,
+                            &look.volume.with(&doc.shared.volume),
                             (view.panel, id),
                             time,
                             scale,

@@ -8,6 +8,7 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_ui::widgets::ToastKind;
 
 use super::Studio;
+use super::inputs::{free_path, is_there};
 
 /// What makes an export's batch, on the export's thread.
 pub(super) type ExportBatch =
@@ -77,7 +78,11 @@ impl Studio {
                 }
             };
             let result = if movie {
-                let path = dir.join(format!("{name}.mp4"));
+                // (without ffmpeg the movie is a folder of frames: neither is there yet)
+                let file = format!("{name}.mp4");
+                let path = free_path(&dir, &file, |p| {
+                    is_there(p) || is_there(&voxstrata_batch::frames_dir(p))
+                });
                 pollster::block_on(voxstrata_batch::movie_of(
                     &mut batch,
                     size,
@@ -88,15 +93,16 @@ impl Studio {
                 ))
                 .map(|made| match made {
                     voxstrata_batch::MovieOutput::Mp4(p)
-                    | voxstrata_batch::MovieOutput::Frames(p) => p.display().to_string(),
+                    | voxstrata_batch::MovieOutput::Frames(p) => (p, file),
                 })
                 .map_err(|e| e.to_string())
             } else {
-                let path = dir.join(format!("{name}-t{time}.png"));
+                let file = format!("{name}-t{time}.png");
+                let path = free_path(&dir, &file, is_there);
                 pollster::block_on(batch.frame(size, None))
                     .map_err(|e| e.to_string())
                     .and_then(|picture| picture.save(&path).map_err(|e| e.to_string()))
-                    .map(|()| path.display().to_string())
+                    .map(|()| (path, file))
             };
             let _ = sender.send(result);
             ctx.request_repaint();

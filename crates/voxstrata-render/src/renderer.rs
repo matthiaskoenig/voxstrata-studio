@@ -470,6 +470,11 @@ impl Renderer {
         }
     }
 
+    /// How many of the open views ([`Renderer::keep_views`]) drew volume `id` by its rays.
+    pub fn volume_views(&self, id: VolumeId) -> usize {
+        self.volumes.views_of(id)
+    }
+
     /// The volumes their rays draw from coarser levels than a voxel a pixel, so that the bricks
     /// they need fit in their share of the atlas ([`RenderScene::volume_bricks`]), with by how
     /// many levels; by id.
@@ -671,6 +676,7 @@ impl Renderer {
         self.targets.retain(|v, _| views.contains(v));
         self.held.retain(|v| views.contains(v));
         self.slides.keep_views(views);
+        self.volumes.keep_views(views);
     }
 
     /// A renderer for a GPU with explicit budgets.

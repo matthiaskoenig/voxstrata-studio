@@ -135,6 +135,27 @@ impl Default for VolumeLook {
     }
 }
 
+impl VolumeLook {
+    /// This look, the store's own, with what a document's `set` sets.
+    pub fn with(self, set: &crate::VolumeSettings) -> VolumeLook {
+        let opacity = set.opacity.map_or(self.opacity, |[from, full]| {
+            let from = from.clamp(0.0, 0.99);
+            [from, full.clamp(from + 0.001, 1.0)]
+        });
+        VolumeLook {
+            density: set
+                .density
+                .map_or(self.density, |v| v.clamp(f32::MIN_POSITIVE, 1.0)),
+            opacity,
+            mode: match set.projection {
+                crate::Projection::Composite => VolumeMode::Composite,
+                crate::Projection::Maximum => VolumeMode::Mip,
+            },
+            step: set.step.map_or(self.step, |v| v.clamp(0.25, 2.0)),
+        }
+    }
+}
+
 /// The views' density of a volume of `grid`: about the same look at any size, an optical depth
 /// of a few across the grid.
 pub fn volume_density(grid: &VolumeGrid) -> f32 {

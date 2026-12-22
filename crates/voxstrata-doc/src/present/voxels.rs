@@ -156,7 +156,7 @@ impl Presenter {
                     along.label()
                 )))),
                 (Mode3d::Volume, None) => {
-                    let look = self.look.volume;
+                    let look = self.look.volume.with(&doc.shared.volume);
                     layers.push(Layer {
                         id: first_layer,
                         visible: true,

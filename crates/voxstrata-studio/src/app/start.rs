@@ -273,9 +273,6 @@ impl StudioApp {
     /// Open the store shown again: it was made again since. Its view stays, on the server's
     /// list too; where it does not open, why shows over the views, with Retry.
     pub(super) fn open_again(&mut self, ctx: &egui::Context) {
-        if self.opening.is_some() {
-            return;
-        }
         let Some(address) = self.studio.as_ref().and_then(|s| s.dataset.address.clone()) else {
             return;
         };
@@ -306,9 +303,18 @@ impl StudioApp {
         std::thread::spawn(move || pollster::block_on(open));
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(open);
-        self.form.clear();
-        if let Some(view) = &mut self.server {
-            view.set_opening(path.clone());
+        if !again {
+            // (a store opened again by itself leaves why another did not open where it is said)
+            self.form.clear();
+            if let Some(view) = &mut self.server {
+                view.set_opening(path.clone());
+            }
+            // another asked for while the one shown opens again: that waits, and is found again
+            if self.opening.as_ref().is_some_and(|o| o.again)
+                && let Some(s) = &mut self.studio
+            {
+                s.refresh.ask();
+            }
         }
         self.opening = Some(Opening {
             address,
@@ -401,17 +407,15 @@ impl StudioApp {
     /// The view of the store shown, for the store made again in its place: a view at the last
     /// time written follows the new run from its own.
     fn link_again(&self) -> PageLink {
-        let mut document = self.link_document();
-        if let Some(s) = &self.studio
-            && s.time + 1 >= s.times_written()
-        {
+        let Some(s) = &self.studio else {
+            return PageLink::read("");
+        };
+        // the store's own, whatever the window shows: the server's list may be over it
+        let mut document = s.link_document();
+        if s.time + 1 >= s.times_written() {
             document.shared.time = None;
         }
-        let base = self
-            .studio
-            .as_ref()
-            .map_or_else(|| voxstrata_doc::Document::new(None), |s| s.link_defaults());
-        PageLink::read(&document.to_query_over(&base))
+        PageLink::read(&document.to_query_over(&s.link_defaults()))
     }
 
     /// Open `address` as typed: a store, a server whose stores to list, or a directory of this

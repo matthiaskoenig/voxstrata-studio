@@ -73,7 +73,7 @@ fn arrows_on(opacity: f32, scale: Scale) -> LayerKind {
 #[test]
 fn arrows_opacity_0_draws_none() {
     let drawn = picture(arrows(1.0), 0.0);
-    common::assert_golden(&common::gpu(), "arrows", &drawn, 2, 0.002);
+    common::assert_golden(&common::gpu(), "arrows", &drawn);
     // the slow arrow in magma at 0.4 (a red violet), the fast one in its light yellow; the
     // image's rows go down
     let brightest = |y0: u32| {

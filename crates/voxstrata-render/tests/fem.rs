@@ -208,7 +208,7 @@ fn renders_a_nodal_field() {
     let t = (64.0 + 128.0 + 256.0) / 3.0 / 1024.0;
     let (px, py) = pixel(13.33, 10.67, 64);
     assert!(close(rgb(&img, px, py), colour(Colormap::Viridis, t), 3));
-    common::assert_golden(&gpu, "fem_nodal", &img, 3, 0.01);
+    common::assert_golden(&gpu, "fem_nodal", &img);
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn renders_cell_values_flat() {
             }
         }
     }
-    common::assert_golden(&gpu, "fem_cells", &img, 3, 0.01);
+    common::assert_golden(&gpu, "fem_cells", &img);
     // a cell's value indexes by the triangle's cell: two triangles of one cell show one colour
     let mut shared = g.clone();
     shared.cell_of = (0..32).map(|t| t / 2).collect();
@@ -499,7 +499,7 @@ fn boundary_colours_match_the_colormap_under_the_headlight() {
         vec![layer(cube)],
         96,
     );
-    common::assert_golden(&gpu, "fem_cube", &img, 3, 0.01);
+    common::assert_golden(&gpu, "fem_cube", &img);
 }
 
 /// The boundary of the cube 0..16, each face two triangles wound outward; its edges are the
@@ -569,7 +569,7 @@ fn edges_fade_with_size() {
     let (large, img) = darkest(&mut r, 2, EdgeStyle::All);
     assert!(large > 0.2, "large triangles draw their edges: {large}");
     assert!(close(rgb(&img, 16, 40), base, 1), "inside a triangle");
-    common::assert_golden(&gpu, "fem_edges", &img, 3, 0.01);
+    common::assert_golden(&gpu, "fem_edges", &img);
     // squares of 6 px: fainter; of 2 px: none, so a dense mesh is not dark
     let (middle, _) = darkest(&mut r, 11, EdgeStyle::All);
     let (small, _) = darkest(&mut r, 32, EdgeStyle::All);

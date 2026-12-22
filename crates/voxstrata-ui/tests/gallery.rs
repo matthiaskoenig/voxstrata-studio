@@ -1,6 +1,9 @@
 //! The gallery in every theme, as snapshots (made on lavapipe, compared on Linux CI), and the
 //! components operated through the accessibility tree.
 
+#[allow(dead_code, reason = "tests/pictures.rs asks for the rest")]
+mod picture;
+
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotResults};
@@ -56,7 +59,8 @@ fn the_gallery_in_every_theme() {
     ] {
         let mut h = harness(kind);
         h.run();
-        results.add(h.try_snapshot(name));
+        let picture = h.render().expect("the gallery");
+        results.add(picture::compare(&picture, name));
         results.extend_harness(&mut h);
     }
     check(results);

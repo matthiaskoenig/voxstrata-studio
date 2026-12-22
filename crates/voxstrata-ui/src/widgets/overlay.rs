@@ -45,6 +45,50 @@ pub fn overlay_rect(ctx: &egui::Context, view: Rect, corner: Corner, id: Id) -> 
     Some(Rect::from_min_size(placed(view, corner, size), size))
 }
 
+/// Draw what `ui` holds for a dark view, in every theme.
+fn on_dark(ui: &mut Ui) {
+    // overlays sit on dark views in every theme: their text is light, their fields
+    // and buttons dark (egui's widgets by these visuals, the kit's by `theme_in`)
+    let o = theme(ui.ctx()).on_overlay().palette;
+    let v = &mut ui.style_mut().visuals;
+    v.dark_mode = true;
+    v.override_text_color = Some(o.text);
+    v.weak_text_color = Some(o.muted);
+    v.extreme_bg_color = o.control;
+    v.text_edit_bg_color = Some(o.control);
+    v.faint_bg_color = o.raised;
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.fg_stroke.color = o.text;
+    }
+    for (w, fill, line) in [
+        (&mut v.widgets.inactive, o.control, o.line),
+        (&mut v.widgets.hovered, o.control_hover, o.muted),
+        (&mut v.widgets.active, o.control_hover, o.muted),
+        (&mut v.widgets.open, o.control, o.line),
+    ] {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.bg_stroke.color = line;
+    }
+    v.widgets.noninteractive.bg_stroke.color = o.line;
+}
+
+/// What `content` draws over a view in the space `builder` gives, without an overlay's ground:
+/// views are dark in every theme, and its words and buttons are made for that.
+pub fn over_view<R>(ui: &mut Ui, builder: UiBuilder, content: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(builder.with_class(crate::ON_OVERLAY), |ui| {
+        on_dark(ui);
+        content(ui)
+    })
+    .inner
+}
+
 /// An overlay in `corner` of `view` (the view's rect), [`OVERLAY_INSET`] in from its edges. Its
 /// content is laid out left to right.
 pub fn overlay<R>(
@@ -78,36 +122,7 @@ pub fn overlay<R>(
                 color: p.shadow,
             })
             .show(ui, |ui| {
-                // overlays sit on dark views in every theme: their text is light, their fields
-                // and buttons dark (egui's widgets by these visuals, the kit's by `theme_in`)
-                let o = t.on_overlay().palette;
-                let v = &mut ui.style_mut().visuals;
-                v.dark_mode = true;
-                v.override_text_color = Some(o.text);
-                v.weak_text_color = Some(o.muted);
-                v.extreme_bg_color = o.control;
-                v.text_edit_bg_color = Some(o.control);
-                v.faint_bg_color = o.raised;
-                for w in [
-                    &mut v.widgets.noninteractive,
-                    &mut v.widgets.inactive,
-                    &mut v.widgets.hovered,
-                    &mut v.widgets.active,
-                    &mut v.widgets.open,
-                ] {
-                    w.fg_stroke.color = o.text;
-                }
-                for (w, fill, line) in [
-                    (&mut v.widgets.inactive, o.control, o.line),
-                    (&mut v.widgets.hovered, o.control_hover, o.muted),
-                    (&mut v.widgets.active, o.control_hover, o.muted),
-                    (&mut v.widgets.open, o.control, o.line),
-                ] {
-                    w.bg_fill = fill;
-                    w.weak_bg_fill = fill;
-                    w.bg_stroke.color = line;
-                }
-                v.widgets.noninteractive.bg_stroke.color = o.line;
+                on_dark(ui);
                 // an overlay's text is not selected: over a view, the pointer under it is the
                 // view's (its probe reads on, a click there is the view's)
                 ui.style_mut().interaction.selectable_labels = false;

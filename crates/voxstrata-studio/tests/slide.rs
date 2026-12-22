@@ -194,10 +194,16 @@ fn slide_under_mesh_aligned() {
     let mut results = egui_kittest::SnapshotResults::new();
     h.event(egui::Event::PointerGone);
     settle(&mut h);
+    // (how many frames it took differs)
+    h.state_mut().clear_frame_times();
+    h.step();
     results.add(common::try_snapshot(&mut h, "studio_slide_under_mesh"));
     h.state_mut().set_light();
     h.event(egui::Event::PointerGone);
     settle(&mut h);
+    // (how many frames it took differs)
+    h.state_mut().clear_frame_times();
+    h.step();
     results.add(common::try_snapshot(
         &mut h,
         "studio_slide_under_mesh_light",

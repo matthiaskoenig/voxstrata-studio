@@ -52,6 +52,11 @@ attributes.
 | `clip` | Whether the 3D cutaway is clipped by the slice: `1` or `0`. | `1` |
 | `side` | The side of the slice that is cut away: `below` or `above`. | `below` |
 | `tissue.opacity` | The tissue's opacity, from 0 to 1. | `1` |
+| `volume.opacity` | Where in the colour range the volume view's opacity starts and where it is full, `from,full`: two shares from 0 to 1, the first below the second. | `0.04,0.9` |
+| `volume.density` | The opacity of a voxel where it is full, above 0 and at most 1. | the store's own (by its size) |
+| `volume.projection` | How the rays make the volume view's picture: `composite`, or `maximum` (the largest value along each). | `composite` |
+| `volume.step` | The rays' step in voxels, from 0.25 to 2. | `0.5` |
+| `volume.moving` | The volume while the camera moves: `adaptive` (as fine as the frame budget allows) or `full`. | `adaptive` |
 | `vessels.trees` | The vessel trees shown, by name (`none`: none). | all |
 | `vessels.opacity` | The vessels' opacity, from 0 to 1. | `1` |
 | `vessels.whole` | Whether the trees are drawn whole, rather than cut by the store's box: `1` or `0`. | `0` |

@@ -81,7 +81,7 @@ fn points_are_spheres_of_their_size_in_their_labels_colours() {
         layer(PointColour::Label(vec![RED, GREEN, BLUE])),
         from_above(),
     );
-    common::assert_golden(&common::gpu(), "points", &img, 2, 0.002);
+    common::assert_golden(&common::gpu(), "points", &img);
     // each point's centre in its label's colour, lit full at the centre
     let centre = |x: u32| img.get_pixel(x, 31).0;
     let (r, g, b) = (centre(12), centre(32), centre(52));

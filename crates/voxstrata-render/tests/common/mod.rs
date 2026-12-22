@@ -17,9 +17,15 @@ fn mode() -> String {
     std::env::var("VOXSTRATA_GOLDEN").unwrap_or_else(|_| "compare".into())
 }
 
-/// Compare `image` with `tests/golden/<name>.png`: at most `max_bad` of the pixels may differ by
-/// more than `tolerance` in a channel. Writes `<name>.new.png` next to it when they differ.
-pub fn assert_golden(gpu: &Gpu, name: &str, image: &image::RgbaImage, tolerance: u8, max_bad: f64) {
+/// By how much a channel may differ, of 255.
+const LEVELS: u8 = 3;
+/// How many pixels may differ by more: a few on an edge fall to the other side with another
+/// rasterizer. A share of the picture would let an outline change.
+const PIXELS: usize = 12;
+
+/// Compare `image` with `tests/golden/<name>.png`: at most [`PIXELS`] may differ by more than
+/// [`LEVELS`] in a channel. Writes `<name>.new.png` next to it when they differ.
+pub fn assert_golden(gpu: &Gpu, name: &str, image: &image::RgbaImage) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(format!("{name}.png"));
@@ -52,17 +58,14 @@ pub fn assert_golden(gpu: &Gpu, name: &str, image: &image::RgbaImage, tolerance:
         .filter(|(a, b)| {
             a.0.iter()
                 .zip(b.0.iter())
-                .any(|(x, y)| x.abs_diff(*y) > tolerance)
+                .any(|(x, y)| x.abs_diff(*y) > LEVELS)
         })
         .count();
-    let fraction = bad as f64 / (image.width() * image.height()) as f64;
-    if fraction > max_bad {
+    if bad > PIXELS {
         let new = path.with_extension("new.png");
         image.save(&new).expect("new image written");
         panic!(
-            "golden {name}: {:.3}% of the pixels differ (allowed {:.3}%); see {}",
-            fraction * 100.0,
-            max_bad * 100.0,
+            "golden {name}: {bad} pixels differ (allowed {PIXELS}); see {}",
             new.display()
         );
     }

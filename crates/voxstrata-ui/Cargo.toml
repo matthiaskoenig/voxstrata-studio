@@ -14,6 +14,7 @@ egui-phosphor.workspace = true
 eframe.workspace = true
 egui_kittest.workspace = true
 image.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

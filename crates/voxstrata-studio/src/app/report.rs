@@ -102,6 +102,14 @@ impl StudioApp {
             Some((_, other)) => serde_json::json!({ "text": other.text() }),
             None => serde_json::Value::Null,
         };
+        let look = s.volume_look();
+        let to = |v: f32| (f64::from(v) * 1000.0).round() / 1000.0;
+        let volume = serde_json::json!({
+            "opacity": look.opacity.map(to),
+            "density": to(look.density),
+            "step": to(look.step),
+            "projection": s.doc.shared.volume.projection,
+        });
         // the page's CSS pixels
         let css = |r: egui::Rect| {
             let z = s.marks.zoom;
@@ -196,7 +204,7 @@ impl StudioApp {
                 serde_json::Value::Object(kinds)
             })
             .collect();
-        serde_json::json!({
+        let mut report = serde_json::json!({
             "store": s.dataset.name,
             "run": run,
             // the output times the store holds so far
@@ -263,6 +271,9 @@ impl StudioApp {
             "frames": self.base.ctx.cumulative_frame_nr(),
             // each panel's camera (its 3D view's), the angles in degrees
             "cameras": s.views.iter().map(|v| v.state()).collect::<Vec<_>>(),
-        })
+        });
+        // how the volume views draw, to 0.001
+        report["volume"] = volume;
+        report
     }
 }

@@ -131,7 +131,7 @@ fn a_z_slice_is_drawn_with_y_down() {
     assert!(close(rgb(&img, 88, 1), colour(0.3), 2));
     assert!(close(rgb(&img, 1, 58), colour(0.7), 2));
     assert!(close(rgb(&img, 88, 58), colour(1.0), 2));
-    common::assert_golden(&gpu, "slice_z", &img, 2, 0.0);
+    common::assert_golden(&gpu, "slice_z", &img);
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn across_x_or_y_z_points_up() {
     assert!(close(rgb(&img, 1, 38), colour(0.0), 2), "bottom left");
     assert!(close(rgb(&img, 78, 38), colour(0.3), 2), "bottom right");
     assert!(close(rgb(&img, 1, 1), colour(0.7), 2), "top left");
-    common::assert_golden(&gpu, "slice_x", &img, 2, 0.0);
+    common::assert_golden(&gpu, "slice_x", &img);
     // across y: x to the right, z upwards
     let f = |[x, _, z]: [u32; 3]| ramp(x, 30, z, 10);
     let mut r = renderer(&gpu, grid, 0, &f);
@@ -165,7 +165,7 @@ fn across_x_or_y_z_points_up() {
     assert!(close(rgb(&img, 1, 38), colour(0.0), 2), "bottom left");
     assert!(close(rgb(&img, 118, 38), colour(0.3), 2), "bottom right");
     assert!(close(rgb(&img, 1, 1), colour(0.7), 2), "top left");
-    common::assert_golden(&gpu, "slice_y", &img, 2, 0.0);
+    common::assert_golden(&gpu, "slice_y", &img);
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn voxel_edges_are_hidden_below_4_px() {
             assert!(close(rgb(&small, i, j), colour(f([i / 3, j / 3, 0])), 2));
         }
     }
-    common::assert_golden(&gpu, "slice_edges_3px", &small, 2, 0.0);
+    common::assert_golden(&gpu, "slice_edges_3px", &small);
     // 5 px a voxel: the pixels at the voxels' borders are darker, the middle ones are not
     let large = at(&mut renderer, 5);
     let middle = rgb(&large, 12, 12);
@@ -224,7 +224,7 @@ fn voxel_edges_are_hidden_below_4_px() {
             .all(|(b, c)| b < c),
         "{border:?}"
     );
-    common::assert_golden(&gpu, "slice_edges_5px", &large, 2, 0.0);
+    common::assert_golden(&gpu, "slice_edges_5px", &large);
 }
 
 #[test]

@@ -448,6 +448,17 @@ fn the_stored_inputs_are_saved_from_the_record() {
     until_said(&mut h, &format!("Saved {}.", file.display()));
     assert_eq!(std::fs::read(&file).unwrap(), b"{\"study\": 1}");
     settle(&mut h);
+    // a file of its name in the folder is the reader's: it is left as it is
+    std::fs::write(&file, b"mine").unwrap();
+    h.get_by_label("Save study.json").click();
+    let free = saved.join("study-1.json");
+    until_said(
+        &mut h,
+        &format!("Saved {}: study.json was there already.", free.display()),
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+    assert_eq!(std::fs::read(&free).unwrap(), b"{\"study\": 1}");
+    settle(&mut h);
     // one which the store lost says so
     std::fs::remove_file(path.join("inputs/study.json")).unwrap();
     std::fs::remove_file(&file).unwrap();
@@ -492,6 +503,8 @@ fn about_this_run_fits_a_phone() {
         assert!(right.min.y > left.max.y && (right.min.x - left.min.x).abs() < 1.0);
         if let Some(name) = name {
             snapshot(&mut h, &mut results, name);
+            h.state_mut().set_light();
+            snapshot(&mut h, &mut results, &format!("{name}_light"));
         }
     }
     compare(results);

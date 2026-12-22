@@ -26,7 +26,7 @@ use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid, VolumeLimits};
 use voxstrata_render::{Gpu, MeshId, RenderScene, Renderer, Tube, VolumeId};
 
-pub use movie::{MovieOutput, movie, movie_of};
+pub use movie::{MovieOutput, frames_dir, movie, movie_of};
 
 /// The rounds of reading and drawing a frame may take before it counts as unable to settle.
 const MAX_ROUNDS: usize = 4096;

@@ -682,7 +682,7 @@ fn phase_bars(ui: &mut Ui, phases_s: &BTreeMap<String, f64>) {
                 ui.label(RichText::new(*name).color(t.palette.muted));
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(120.0, 10.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 2.0, t.palette.control);
+                ui.painter().rect_filled(rect, 2.0, t.palette.raised);
                 let share = if longest > 0.0 {
                     (s / longest) as f32
                 } else {

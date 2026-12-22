@@ -17,8 +17,9 @@ mod schema;
 
 pub use document::{
     Axis, BrowserRun, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Note, Panel,
-    PanelSettings, RangeMode, Shared, Side, SliceState, Source, Theme, VectorOverlay, VesselColour,
-    VesselStyle, View2d, ViewFormat, ViewKind, nearest_time, resolve_var,
+    PanelSettings, Projection, RangeMode, Shared, Side, SliceState, Source, Theme, VectorOverlay,
+    VesselColour, VesselStyle, View2d, ViewFormat, ViewKind, VolumeSettings, nearest_time,
+    resolve_var,
 };
 pub use query::LINK_POINT_REACH;
 pub use schema::schema;

@@ -167,7 +167,7 @@ fn flip_shows_the_other_side() {
             1,
             (128, 128),
         ));
-        common::assert_golden(&gpu, name, &img, 3, 0.01);
+        common::assert_golden(&gpu, name, &img);
     }
 }
 
@@ -198,7 +198,7 @@ fn clip_off_shows_the_whole_surface() {
         1,
         (128, 128),
     ));
-    common::assert_golden(&gpu, "cutaway_whole", &img, 3, 0.01);
+    common::assert_golden(&gpu, "cutaway_whole", &img);
 }
 
 #[test]

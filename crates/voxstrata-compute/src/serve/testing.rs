@@ -71,6 +71,8 @@ struct State {
     streams: Vec<Sender<Option<String>>>,
     /// Whether it is down: every connection closed without an answer.
     down: bool,
+    /// It keeps waiting what is asked of a path with this in it.
+    held: Option<String>,
     /// The status and words of the refusal of every run asked for, if any.
     refuses_runs: Option<(u16, String)>,
 }
@@ -125,6 +127,11 @@ impl FakeServe {
         if down {
             self.drop_streams();
         }
+    }
+
+    /// Keep waiting what is asked from now on of a path with `part` in it (none: answer it all).
+    pub fn hold(&self, part: Option<&str>) {
+        self.state.lock().expect("the fake").held = part.map(str::to_owned);
     }
 
     /// Refuse every run asked for from now on, with `status` and `message` (none: start them).
@@ -255,6 +262,16 @@ fn serve(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
     let Some(request) = read_request(&stream) else {
         return;
     };
+    let held = || {
+        let held = state.lock().expect("the fake").held.clone();
+        held.is_some_and(|part| request.path.contains(&part))
+    };
+    while held() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if state.lock().expect("the fake").down {
+        return;
+    }
     let token = state.lock().expect("the fake").token.clone();
     if let Some(token) = token
         && request.header("authorization") != Some(&format!("Bearer {token}"))

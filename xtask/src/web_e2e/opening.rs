@@ -59,6 +59,11 @@ pub fn checks(
             object_storage(base, &other, out)
         });
     }
+    if Path::new(VOXELS).exists() {
+        run("the_volumes_look_stays_after_a_reload", &|| {
+            volumes_look(base, out)
+        });
+    }
     run("a_store_opens_from_a_local_folder", &|| {
         local_folder(base, out)
     });
@@ -210,6 +215,41 @@ fn object_storage(base: &str, other: &str, out: &Path) -> Result<(), String> {
         console_clean()?;
     }
     Ok(())
+}
+
+/// The volume view of a link with its opacity and density, its projection changed from the
+/// palette: the address takes it, and a reload shows the same view.
+fn volumes_look(base: &str, out: &Path) -> Result<(), String> {
+    open(&format!(
+        "{base}?store={base}voxels.zarr&p1.view=3d&p1.mode=volume\
+         &volume.opacity=0.3,0.7&volume.density=0.4&volume.step=0.25"
+    ))?;
+    let drawn =
+        |s: &Value| s["store"].is_string() && settled(s) && s["uploads"].as_u64().unwrap_or(0) > 0;
+    let s = wait_for("the volume is drawn", Duration::from_secs(120), drawn)?;
+    let look = |projection: &str| {
+        serde_json::json!({ "opacity": [0.3, 0.7], "density": 0.4, "step": 0.25,
+                            "projection": projection })
+    };
+    if s["volume"] != look("composite") {
+        return Err(format!("the link's look: {}", s["volume"]));
+    }
+    axi(&["press", "Control+k"])?;
+    std::thread::sleep(Duration::from_millis(500));
+    axi(&["type", "Maximum intensity"])?;
+    std::thread::sleep(Duration::from_millis(500));
+    axi(&["press", "Enter"])?;
+    let address = address_once("the projection in the address", |q| {
+        q.contains("volume.projection=maximum")
+    })?;
+    picture(out, "e2e-volume-look.png");
+    let s = reload(drawn)?;
+    picture(out, "e2e-volume-look-reload.png");
+    if s["volume"] != look("maximum") {
+        return Err(format!("after a reload of {address}: {}", s["volume"]));
+    }
+    address_once("the same address", |q| q == address)?;
+    console_clean()
 }
 
 /// The files below `dir`, by their paths in it.

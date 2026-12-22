@@ -121,7 +121,7 @@ fn a_fully_resident_ball_matches_its_golden_image() {
         [0, 0, 0, 255],
         "the corner shows the background"
     );
-    common::assert_golden(&gpu, "volume_ball", &img, 3, 0.01);
+    common::assert_golden(&gpu, "volume_ball", &img);
 }
 
 #[test]
@@ -464,6 +464,18 @@ fn the_feedback_of_every_view_drawn_in_a_frame_arrives() {
         requests.iter().any(|(_, k)| k.level == 0),
         "the close view's misses: {requests:?}"
     );
+}
+
+#[test]
+fn a_view_closed_is_forgotten_by_the_volume_it_showed() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let s = two_views();
+    r.render_view(&gpu, &s, 1, (64, 64));
+    r.render_view(&gpu, &s, 2, (64, 64));
+    assert_eq!(r.volume_views(VOLUME), 2);
+    r.keep_views(&[2]);
+    assert_eq!(r.volume_views(VOLUME), 1, "the closed view stays");
 }
 
 #[test]

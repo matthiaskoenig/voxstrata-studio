@@ -105,13 +105,7 @@ fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
     h.state_mut().clear_frame_times();
     h.step();
     let mut results = SnapshotResults::new();
-    // the arrows' and lines' antialiased edges differ by a level or two between software
-    // rasterizers (llvmpipe of another LLVM): a threshold of 2 rather than 0.6
-    results.add(common::try_snapshot_options(
-        &mut h,
-        "studio_flow",
-        &egui_kittest::SnapshotOptions::new().threshold(2.0),
-    ));
+    results.add(common::try_snapshot(&mut h, "studio_flow"));
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
         let _ = results.into_inner();
     } else {
@@ -248,11 +242,12 @@ fn a_cutaway_draws_its_flow_on_every_face() {
     settle(&mut h);
     h.state_mut().clear_frame_times();
     h.step();
-    results.add(common::try_snapshot_options(
-        &mut h,
-        "studio_flow_3d",
-        &egui_kittest::SnapshotOptions::new().threshold(2.0),
-    ));
+    results.add(common::try_snapshot(&mut h, "studio_flow_3d"));
+    h.state_mut().set_light();
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    results.add(common::try_snapshot(&mut h, "studio_flow_3d_light"));
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
         let _ = results.into_inner();
     } else {
