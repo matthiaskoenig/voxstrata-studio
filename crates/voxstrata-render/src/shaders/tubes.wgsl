@@ -32,6 +32,9 @@ const AMBIENT: f32 = 0.4;
 // The least width of a tube on the screen, px.
 const MIN_WIDTH_PX: f32 = 1.0;
 const DIFFUSE: f32 = 0.6;
+// How far a cap is drawn in front of the cut face it lies on, in depth: as a surface on another
+// (fem.wgsl), less than the lines on a surface (glyphs.wgsl), which are drawn over it.
+const ON_SURFACE: f32 = 1e-5;
 // Where a piece not drawn is put: past the near plane, so nothing of it is rasterised.
 const NOWHERE: vec4<f32> = vec4<f32>(0.0, 0.0, -2.0, 1.0);
 
@@ -307,7 +310,9 @@ fn fs_tube(in: TubeOut) -> Lit {
     let opacity = u.hi.w;
     var out: Lit;
     out.colour = vec4<f32>(rgb * opacity, opacity);
-    out.depth = depth;
+    // a cap lies on the tissue's cut face (or its boundary at the box): in front of it, or the
+    // two would show by turns, pixel by pixel
+    out.depth = select(depth, max(depth - ON_SURFACE, 0.0), cut);
     return out;
 }
 

@@ -443,3 +443,119 @@ fn a_tube_thinner_than_a_pixel_is_drawn_solid_at_least_a_pixel_wide() {
     assert_eq!(solid(&img, 27..37), Vec::<u32>::new(), "perspective: gaps");
     assert!((27..37).all(|x| column(&img, x) <= 2));
 }
+
+/// Vessels in tissue of finite elements: their caps lie on the plane of the tissue's cut face,
+/// at its depth but for rounding. They show whole over it, opaque and see-through, as the
+/// presenter draws them in perspective at the scale of a liver's block (um).
+#[test]
+fn the_caps_of_tubes_are_whole_on_the_cut_face_of_a_mesh() {
+    use voxstrata_render::{Axis, EdgeStyle, FemGeometry, FemLayer, FemValues};
+    const CUT: u64 = 9;
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let (side, z) = (100_000.0f32, 10_000.0f32);
+    // the cut face, a lattice of 40 by 40 squares
+    let n = 40u32;
+    let at = |i: u32| side * i as f32 / n as f32;
+    let positions: Vec<[f32; 3]> = (0..=n)
+        .flat_map(|j| (0..=n).map(move |i| [at(i), at(j), z]))
+        .collect();
+    let triangles: Vec<[u32; 3]> = (0..n)
+        .flat_map(|j| (0..n).map(move |i| i + j * (n + 1)))
+        .flat_map(|a| [[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]])
+        .collect();
+    let count = triangles.len();
+    let values = vec![0.5; positions.len()];
+    r.add_fem(
+        &gpu,
+        CUT,
+        &FemGeometry {
+            positions,
+            triangles,
+            cell_of: vec![0; count],
+            tags: vec![0; count],
+            boundary: count as u32,
+            edges: Vec::new(),
+        },
+    )
+    .expect("the cut face");
+    r.set_fem_values(&gpu, CUT, FemValues::Nodal(&values))
+        .expect("its values");
+    // a vessel along the diagonal, its axis in the plane
+    // wide enough that the pixel at a point well inside its cap has its centre in the cap too (a
+    // pixel is up to 4 mm of the plane here)
+    let radius = 10_000.0;
+    r.add_tubes(
+        &gpu,
+        TUBES,
+        &[Tube {
+            a: Vec3::new(20_000.0, 20_000.0, z),
+            b: Vec3::new(80_000.0, 80_000.0, z),
+            radius,
+            tree: 0,
+            value: 0.0,
+        }],
+    );
+    let middle = Vec3::new(50_000.0, 50_000.0, z);
+    let camera = Camera {
+        eye: middle + Vec3::new(-60_000.0, -150_000.0, 80_000.0),
+        target: middle,
+        up: Vec3::Z,
+        projection: Projection::Perspective {
+            fov_y: 0.6,
+            near: 1_000.0,
+            far: 1_000_000.0,
+        },
+    };
+    let face = FemLayer {
+        fem: CUT,
+        scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+        colormap: Colormap::Grey,
+        edges: EdgeStyle::Off,
+        tags_shown: 0,
+        tag_tint: false,
+        tag_colours: Vec::new(),
+        lit: false,
+        opacity: 1.0,
+        clip: None,
+        missing: [0.0; 4],
+        on_surface: false,
+    };
+    let view_proj = camera.view_proj(1.0);
+    for opacity in [1.0, 0.8] {
+        let vessel = TubesLayer {
+            opacity,
+            clip: Some(Clip::across(Axis::Z, z, Side::Below)),
+            ..tubes(by_tree())
+        };
+        let img = capture(
+            &gpu,
+            &mut r,
+            &scene(
+                camera,
+                vec![
+                    layer(1, LayerKind::Fem(face.clone())),
+                    layer(2, LayerKind::Tubes(vessel)),
+                ],
+            ),
+        );
+        // every pixel over the cap's inside is the vessel's
+        let (mut inside, mut missed) = (0, 0);
+        let across = Vec3::new(1.0, -1.0, 0.0).normalize() * radius;
+        for along in 0..200u8 {
+            for side in -7..=7i8 {
+                let s = 25_000.0 + 50_000.0 * f32::from(along) / 199.0;
+                let p = Vec3::new(s, s, z) + across * (f32::from(side) / 10.0);
+                let ndc = view_proj.project_point3(p);
+                let (x, y) = (32.0 * (1.0 + ndc.x), 32.0 * (1.0 - ndc.y));
+                let c = img.get_pixel(x as u32, y as u32).0;
+                inside += 1;
+                missed += usize::from(u16::from(c[0]) < u16::from(c[1]) + 60);
+            }
+        }
+        assert_eq!(
+            missed, 0,
+            "of {inside} points of the cap, opacity {opacity}"
+        );
+    }
+}
