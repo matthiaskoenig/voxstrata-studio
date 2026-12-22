@@ -248,6 +248,14 @@ impl StudioApp {
     ) {
         let (sender, opened) = mpsc::channel();
         let wake = ctx.clone();
+        // wanted from here: an open replaced (stopped and run again as it opened) is let go
+        crate::live_voxels::hold(run);
+        if let Some(page) = &mut self.run
+            && let Some((before, _, _)) = page.opening.take()
+            && before != run
+        {
+            crate::live_voxels::release(before);
+        }
         let opening = Dataset::open_live(store, run, scene.title().to_owned(), scene.in_3d());
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {

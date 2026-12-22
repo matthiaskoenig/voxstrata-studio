@@ -8,7 +8,7 @@
 //! again: a brick of a time past what it knew is read once more after a refresh, so that a time
 //! the page counts as written is never refused as unwritten elsewhere.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use voxstrata_data::volume::BrickSource;
@@ -22,9 +22,36 @@ use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid};
 /// other.
 static PAGE: Mutex<BTreeMap<u32, MemoryStore>> = Mutex::new(BTreeMap::new());
 
+/// The runs whose stores their owners want, from the open of each asked ([`hold`]) until
+/// it is let go ([`release`]): an open which ends after its run was let go keeps nothing.
+static HELD: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+
 /// Hold `store` as the voxel store of the page's run `run`, beside the other runs' held.
 pub fn set(run: u32, store: MemoryStore) {
+    hold(run);
     PAGE.lock().expect("the page's runs").insert(run, store);
+}
+
+/// Want run `run`'s store, by its owner, as it asks the store opened: [`keep`] keeps it then.
+pub fn hold(run: u32) {
+    HELD.lock().expect("the runs held").insert(run);
+}
+
+/// Whether run `run`'s store is wanted ([`hold`]), not let go since.
+pub fn held(run: u32) -> bool {
+    HELD.lock().expect("the runs held").contains(&run)
+}
+
+/// Hold `store` as run `run`'s, as its open asked ([`hold`]): `false`, keeping nothing, where
+/// the run was let go while it opened.
+pub fn keep(run: u32, store: MemoryStore) -> bool {
+    let held = HELD.lock().expect("the runs held");
+    if held.contains(&run) {
+        PAGE.lock().expect("the page's runs").insert(run, store);
+        true
+    } else {
+        false
+    }
 }
 
 /// The voxel store of the page's run `run`, where this instance holds it.
@@ -37,7 +64,12 @@ pub fn store_of(run: u32) -> Option<MemoryStore> {
 /// what is open of it here; on the web the mesh worker is told to close it too
 /// ([`crate::mesh_worker::ToMesh::CloseLive`]).
 pub fn release(run: u32) {
-    PAGE.lock().expect("the page's runs").remove(&run);
+    {
+        // (with the hold, so that an open keeping it meanwhile is let go too)
+        let mut held = HELD.lock().expect("the runs held");
+        held.remove(&run);
+        PAGE.lock().expect("the page's runs").remove(&run);
+    }
     crate::mesh_worker::release_live(run);
     close(run);
     #[cfg(target_arch = "wasm32")]
@@ -57,7 +89,17 @@ pub fn release_all() {
         .keys()
         .copied()
         .collect();
-    for run in runs.into_iter().chain(crate::mesh_worker::live_runs()) {
+    let held: Vec<u32> = HELD
+        .lock()
+        .expect("the runs held")
+        .iter()
+        .copied()
+        .collect();
+    for run in runs
+        .into_iter()
+        .chain(held)
+        .chain(crate::mesh_worker::live_runs())
+    {
         release(run);
     }
     OPEN.lock().expect("the open stores").clear();

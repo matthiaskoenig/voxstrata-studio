@@ -539,3 +539,18 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+#[test]
+fn a_store_closed_while_no_mesh_worker_runs_starts_none() {
+    // a worker started for it would hold nothing to close: answered at once
+    assert!(ToMesh::is_idle_close(&encode(&ToMesh::CloseLive {
+        run: 3
+    })));
+    for other in [
+        ToMesh::OpenLive { run: 3 },
+        ToMesh::Refresh,
+        ToMesh::Make(MeshWant::Geometry(GeometryKey::Surface)),
+    ] {
+        assert!(!ToMesh::is_idle_close(&encode(&other)), "{other:?}");
+    }
+}

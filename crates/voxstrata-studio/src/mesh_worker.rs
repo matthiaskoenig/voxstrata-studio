@@ -277,6 +277,15 @@ impl ToMesh {
     pub fn is_open(bytes: &[u8]) -> bool {
         matches!(bytes.first(), Some(0 | 1))
     }
+
+    /// Whether `bytes` (a message's) are a [`ToMesh::CloseLive`]: where no worker runs, there is
+    /// nothing to close, and none is started for it (answered [`FromMesh::Done`] at once).
+    pub fn is_idle_close(bytes: &[u8]) -> bool {
+        matches!(
+            crate::bridge::decode::<ToMesh>(bytes),
+            Ok(ToMesh::CloseLive { .. })
+        )
+    }
 }
 
 /// How long the page waits for the mesh worker's answer to a message, since it was sent or the

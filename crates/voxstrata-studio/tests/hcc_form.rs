@@ -1392,6 +1392,11 @@ fn the_memory_limits_are_clamped_to_the_pages_budget_and_wasm32() {
     let (mut h, _worker) = harness("scene=hcc&hcc.memory=4096");
     ready(&mut h);
     assert_eq!(
+        h.state().messages_shown(),
+        1,
+        "the note said once (as the panel is made, not again as its view is shown)"
+    );
+    assert_eq!(
         h.get_by_role_and_label(Role::ComboBox, "Engine memory")
             .value()
             .as_deref(),
@@ -1462,4 +1467,66 @@ fn the_categorical_map_is_offered_for_states_alone() {
           viridis is shown."
         ]
     );
+}
+
+#[test]
+fn a_run_stopped_and_run_again_while_its_store_opens_leaves_only_the_new_runs_store() {
+    let (mut h, worker) = harness("scene=hcc&hcc.days=1&hcc.grid=10");
+    ready(&mut h);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    // the first run's store is made, and its open asked, as the reader stops and runs again:
+    // both opens asked in one frame, the first replaced before it opened
+    worker.set_up();
+    h.state_mut().run_panel_mut().unwrap().update();
+    let first = h.state_mut().run_panel_mut().unwrap().run();
+    h.state_mut().run_panel_mut().unwrap().stop();
+    h.state_mut().run_panel_mut().unwrap().start();
+    let second = h.state_mut().run_panel_mut().unwrap().run();
+    assert_ne!(first, second);
+    let plan = worker.set_up();
+    h.state_mut().run_panel_mut().unwrap().update();
+    worker.frame(&plan, 0);
+    until(&mut h, 20, "the new run's store shown", |a| {
+        a.times_written() == Some(1)
+    });
+    // the replaced open's store is let go (natively the mesh worker's link to it is the opening
+    // thread's, gone with it; on the web the same hold keeps the link from being made)
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(
+        (
+            voxstrata_studio::live_voxels::store_of(first).is_some(),
+            voxstrata_studio::live_voxels::store_of(second).is_some()
+        ),
+        (false, true),
+        "only the current run's store is held"
+    );
+    drop(h);
+    assert!(voxstrata_studio::live_voxels::store_of(second).is_none());
+}
+
+#[test]
+fn an_open_whose_run_was_let_go_meanwhile_keeps_nothing() {
+    let plan = plan(HccSettings {
+        grid: 10,
+        ..HccSettings::DEMO
+    });
+    let run = 910_101;
+    voxstrata_studio::live_voxels::hold(run);
+    let opening = voxstrata_studio::Dataset::open_live(
+        store_of_value(&plan, 1.0),
+        run,
+        "HCC tumour".to_owned(),
+        true,
+    );
+    // let go before the open got to keep it
+    voxstrata_studio::live_voxels::release(run);
+    let why = pollster::block_on(opening).err();
+    assert_eq!(
+        why.as_deref(),
+        Some("the run was let go as its store opened")
+    );
+    assert!(voxstrata_studio::live_voxels::store_of(run).is_none());
 }

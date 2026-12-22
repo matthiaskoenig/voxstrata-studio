@@ -1123,9 +1123,13 @@ impl StudioApp {
         self.studio.as_ref()?.dataset.remote_mesh.clone()
     }
 
-    /// The number of messages (toasts) the window has shown so far.
+    /// The number of messages (toasts) the window has shown so far: its store's, or the
+    /// window's before a store opens (a run's page).
     pub fn messages_shown(&self) -> usize {
-        self.st().toasts.added()
+        match &self.studio {
+            Some(s) => s.toasts.added(),
+            None => self.toasts.added(),
+        }
     }
 
     /// Forget the frame times so far (their number depends on how fast bricks arrived: pictures

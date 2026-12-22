@@ -75,6 +75,10 @@ pub struct Dataset {
     pub live: bool,
 }
 
+/// Why the open of a run's store kept nothing: its run was let go while it opened (stopped and
+/// run again, or its page let go).
+const LET_GO: &str = "the run was let go as its store opened";
+
 impl Dataset {
     /// A dataset of one field of `source`.
     pub fn new(
@@ -205,7 +209,9 @@ impl Dataset {
         {
             // read here, and by the mesh worker through the page (its bricks for the render
             // worker); a native window's host reads it here too
-            crate::live_voxels::set(run, store.clone());
+            if !crate::live_voxels::keep(run, store.clone()) {
+                return Err(LET_GO.to_owned());
+            }
             crate::mesh_worker::set_live_store(run, store.clone());
             let result = ResultStore::open(Arc::new(store))
                 .await
@@ -214,6 +220,9 @@ impl Dataset {
             // the render worker reads its bricks through the mesh worker: started first
             #[cfg(target_arch = "wasm32")]
             if let Some(ask) = crate::mesh_worker::mesh_link() {
+                if !crate::live_voxels::held(run) {
+                    return Err(LET_GO.to_owned());
+                }
                 crate::mesh_worker::start_for_live_voxels(ask, run, &dataset.field).await?;
             }
             dataset.opens_in_3d = in_3d;
@@ -221,6 +230,9 @@ impl Dataset {
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(ask) = crate::mesh_worker::mesh_link() {
+            if !crate::live_voxels::held(run) {
+                return Err(LET_GO.to_owned());
+            }
             crate::mesh_worker::set_live_store(run, store);
             let remote = crate::mesh_worker::RemoteMesh::open_live(run, ask).await?;
             let mut dataset = Dataset::of_remote_mesh(name, Arc::new(remote), None)?;

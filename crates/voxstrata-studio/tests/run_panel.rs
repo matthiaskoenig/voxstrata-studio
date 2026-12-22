@@ -1152,3 +1152,87 @@ fn the_arrow_keys_step_a_whole_input_only_while_it_may_change() {
         "a held form takes no step of a screen reader"
     );
 }
+
+/// The element's attributes `pairs`, as its link.
+fn attributes(pairs: &[(&str, &str)]) -> PageLink {
+    PageLink::of_element(
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    )
+}
+
+#[test]
+fn an_attribute_change_takes_only_the_inputs_it_changed_and_keeps_the_readers_edits() {
+    let (mut h, _worker) = harness("scene=lobule2d&lobule.seed=7", isolated());
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    // the reader's edit, not run yet
+    h.get_by_role_and_label(Role::SpinButton, "Rings")
+        .increment_accesskit();
+    h.step();
+    assert_eq!(panel(&h).browser_run().lobule.rings, Some(1));
+    // another of Studio's attributes changed: the reader's edit is kept
+    assert!(h.state_mut().show_link(attributes(&[
+        ("scene", "lobule2d"),
+        ("lobule.seed", "7"),
+        ("theme", "dark"),
+    ])));
+    h.step();
+    let asked = panel(&h).browser_run().lobule;
+    assert_eq!((asked.rings, asked.seed), (Some(1), Some(7)));
+    // the radius changed: taken, the reader's rings kept
+    assert!(h.state_mut().show_link(attributes(&[
+        ("scene", "lobule2d"),
+        ("lobule.seed", "7"),
+        ("lobule.radius", "250"),
+        ("theme", "dark"),
+    ])));
+    h.step();
+    let asked = panel(&h).browser_run().lobule;
+    assert_eq!(
+        (asked.radius_um, asked.rings, asked.seed),
+        (Some(250.0), Some(1), Some(7))
+    );
+    // an attribute taken away: its input back at the demo's
+    assert!(h.state_mut().show_link(attributes(&[
+        ("scene", "lobule2d"),
+        ("lobule.radius", "250"),
+        ("theme", "dark"),
+    ])));
+    h.step();
+    let asked = panel(&h).browser_run().lobule;
+    assert_eq!(
+        (asked.radius_um, asked.rings, asked.seed),
+        (Some(250.0), Some(1), None)
+    );
+}
+
+#[test]
+fn an_attribute_changed_during_a_run_is_the_next_runs_input() {
+    let (mut h, worker) = started("scene=lobule2d");
+    // changed as the run goes: the run keeps its own
+    assert!(h.state_mut().show_link(attributes(&[
+        ("scene", "lobule2d"),
+        ("lobule.radius", "250"),
+    ])));
+    h.step();
+    assert_eq!(panel(&h).browser_run().lobule.radius_um, None);
+    worker.meshed();
+    for i in 0..TIMES.len() {
+        worker.frame(i, 3);
+    }
+    worker.post(RunMessage::Done { seconds: 1.0 });
+    until(&mut h, 20, "the run done", |a| {
+        a.run_panel().unwrap().phase() == Phase::Done
+    });
+    // the next run's input, as the docs say
+    assert_eq!(panel(&h).browser_run().lobule.radius_um, Some(250.0));
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    let script = worker.script.lock().unwrap();
+    assert_eq!(script.started.len(), 2);
+    assert_eq!(script.started[0].lobule.radius_um, 300.0);
+    assert_eq!(script.started[1].lobule.radius_um, 250.0);
+}

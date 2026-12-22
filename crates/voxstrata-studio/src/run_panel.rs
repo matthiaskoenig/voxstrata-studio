@@ -584,6 +584,11 @@ pub struct RunPanel {
     /// Whether a stop takes what the worker posted before it: a run planned then is not let go
     /// on ([`RunMessage::Planned`]).
     stopping: bool,
+    /// The run's inputs the page's link (its element's attributes) named last: a change of the
+    /// link takes those it changed alone ([`RunPanel::take_inputs`]).
+    named: (LobuleRun, voxstrata_doc::hcc::HccRun),
+    /// A change of the link's run inputs while a run went: taken as the run ends.
+    waiting: Option<(LobuleRun, voxstrata_doc::hcc::HccRun)>,
     /// What the last download said (none: none was asked for).
     saved: Option<Result<String, String>>,
 }
@@ -643,6 +648,30 @@ fn grouped(n: u64) -> String {
         out.push(d);
     }
     out
+}
+
+/// `shown` (the inputs the form shows, as a link names them) with what `to` changed of `was`
+/// (the link's last): each field `to` names anew, or no longer, taken; the rest kept.
+fn changed<T>(shown: &T, was: &T, to: &T) -> T
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + Clone,
+{
+    let object = |v: &T| match serde_json::to_value(v) {
+        Ok(Value::Object(o)) => o,
+        _ => serde_json::Map::new(),
+    };
+    let (mut taken, was, to_names) = (object(shown), object(was), object(to));
+    let keys: std::collections::BTreeSet<&String> = was.keys().chain(to_names.keys()).collect();
+    for key in keys {
+        let (before, after) = (was.get(key), to_names.get(key));
+        if before.filter(|v| !v.is_null()) != after.filter(|v| !v.is_null()) {
+            match after {
+                Some(v) => taken.insert(key.clone(), v.clone()),
+                None => taken.remove(key),
+            };
+        }
+    }
+    serde_json::from_value(Value::Object(taken)).unwrap_or_else(|_| to.clone())
 }
 
 /// `settings` within what a page of `page_bytes` holds ([`HccSettings::within`]): what the
@@ -738,6 +767,8 @@ impl RunPanel {
             voxels: None,
             started_at: 0.0,
             stopping: false,
+            named: (link.view.run.lobule.clone(), link.view.run.hcc.clone()),
+            waiting: None,
             saved: None,
         }
     }
@@ -844,17 +875,34 @@ impl RunPanel {
         std::mem::take(&mut self.actions)
     }
 
-    /// Take the inputs of `link` (an element's attributes changed, its scene the same): the
-    /// lobule's, the duration and the HCC demo's, for the next run (a run going keeps its own).
+    /// Take the run inputs of `link` (an element's attributes changed, its scene the same) for
+    /// the next run: of the lobule's, the duration and the HCC demo's, those whose attributes
+    /// changed alone, the reader's other edits kept; while a run goes, as it ends (the run
+    /// keeps its own).
     pub fn take_inputs(&mut self, link: &PageLink) {
+        let named = (link.view.run.lobule.clone(), link.view.run.hcc.clone());
         if self.phase.running() {
-            return;
+            self.waiting = Some(named);
+        } else {
+            self.follow(named);
         }
-        let run = &link.view.run;
-        self.lobule = Lobule::of(&run.lobule);
-        self.minutes = run.lobule.minutes.unwrap_or(DEMO_MINUTES);
-        let held = held_by_the_page(HccSettings::of(&run.hcc), self.keep_bytes, &mut self.notes);
-        self.set_hcc(held);
+    }
+
+    /// Take the run inputs `named` of the page's link, those changed since it named them last.
+    fn follow(&mut self, (lobule, hcc): (LobuleRun, voxstrata_doc::hcc::HccRun)) {
+        let shown = self.lobule.link(self.minutes);
+        let taken = changed(&shown, &self.named.0, &lobule);
+        if taken != shown {
+            self.lobule = Lobule::of(&taken);
+            self.minutes = taken.minutes.unwrap_or(DEMO_MINUTES);
+        }
+        let shown = self.hcc.link();
+        let taken = changed(&shown, &self.named.1, &hcc);
+        if taken != shown {
+            let held = held_by_the_page(HccSettings::of(&taken), self.keep_bytes, &mut self.notes);
+            self.set_hcc(held);
+        }
+        self.named = (lobule, hcc);
     }
 
     /// The number of the panel's last run (0: none yet); a page's runs are numbered apart from
@@ -1030,6 +1078,12 @@ impl RunPanel {
     /// window is to do.
     pub fn update(&mut self) {
         self.take_messages();
+        // the link's inputs changed while the run went: the next run's
+        if !self.phase.running()
+            && let Some(named) = self.waiting.take()
+        {
+            self.follow(named);
+        }
     }
 
     fn take_messages(&mut self) {

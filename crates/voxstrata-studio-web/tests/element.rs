@@ -198,3 +198,28 @@ fn what_the_window_tells_is_an_event_of_the_element_never_with_a_token() {
         assert_eq!(get(&detail, "kind"), said);
     }
 }
+
+#[wasm_bindgen_test]
+async fn a_store_let_go_while_no_mesh_worker_runs_starts_none() {
+    use voxstrata_studio_web::mesh;
+    // a worker script of this page's origin, which answers nothing
+    let parts = js_sys::Array::of1(&JsValue::from_str(""));
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type("text/javascript");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).unwrap();
+    let script = web_sys::Url::create_object_url_with_blob(&blob).unwrap();
+    mesh::start(&JsValue::NULL, &script);
+    assert!(!mesh::worker_running(), "none before a message needs one");
+    // a run's store let go: the mesh worker told, on the next turn of the page's loop
+    voxstrata_studio::live_voxels::release(5);
+    let turn = js_sys::Promise::new(&mut |done, _| {
+        let _ = web_sys::window()
+            .unwrap()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&done, 50);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(turn).await;
+    let started = mesh::worker_running();
+    mesh::let_go();
+    let _ = web_sys::Url::revoke_object_url(&script);
+    assert!(!started, "a store let go starts no mesh worker");
+}

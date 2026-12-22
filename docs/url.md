@@ -293,10 +293,11 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   change of them leaves the view as the reader set it. What Studio does not know is said in the
   element's `error` event and in the console, in the words of [What is said](#what-is-said)
   with "The element's" for "The link's", and left out. A change of Studio's attributes shows
-  their view, in place for the store shown (on a run's page, `lobule.*` and `hcc.*` are the next
-  run's inputs; a run going keeps its own); another store starts the element anew, as does a
-  change of an element that could not start (a store corrected). A name added later that
-  Studio does not know is said as the element next starts. `render` and `synthetic` are the
+  their view, in place for the store shown (on a run's page, the `lobule.*` and `hcc.*` changed
+  are the next run's inputs, the reader's other edits of the form kept; a run going keeps its
+  own, and a change made while it goes is taken as it ends); another store starts the element
+  anew, as does a change of an element that could not start (a store corrected). A name added
+  later that Studio does not know is said as the element next starts. `render` and `synthetic` are the
   element's options, as they are the page's (`coi` is not: the page's isolation is the page's).
 - **Events** (they do not bubble): `change`, once the view is first shown and on each change of
   it (as often as the page's address would be written), with `detail.query` (the link's query,

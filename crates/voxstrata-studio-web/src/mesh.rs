@@ -139,6 +139,15 @@ pub fn start(module: &JsValue, script: &str) {
     voxstrata_studio::mesh_worker::set_mesh_link(ask);
 }
 
+/// Whether a mesh worker runs now (one is started for the first message that needs it).
+pub fn worker_running() -> bool {
+    LINK.with(|l| {
+        l.borrow()
+            .as_ref()
+            .is_some_and(|link| link.worker.is_some())
+    })
+}
+
 /// Let the mesh worker go (its element is let go): the watch for answers stopped, the worker
 /// terminated, each message waiting for it failed; the next [`start`] begins anew.
 pub fn let_go() {
@@ -454,6 +463,16 @@ impl std::future::Future for Asked {
 /// Send `request` (a [`ToMesh`]'s bytes) to the worker, started (and given the store) where it
 /// is not running; its answer.
 fn ask(request: Vec<u8>) -> Answered {
+    let idle = LINK.with(|l| {
+        l.borrow()
+            .as_ref()
+            .is_some_and(|link| link.worker.is_none())
+    });
+    if idle && ToMesh::is_idle_close(&request) {
+        // nothing open to close where no worker runs: none started for it
+        let done = voxstrata_studio::bridge::encode(&FromMesh::Done);
+        return Box::pin(std::future::ready(Ok(done)));
+    }
     let sent = LINK.with(|l| {
         let mut l = l.borrow_mut();
         let link = l.as_mut().ok_or("no mesh worker")?;
