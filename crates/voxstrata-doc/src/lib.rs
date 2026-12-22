@@ -9,6 +9,7 @@ mod document;
 mod flow;
 pub mod format;
 pub mod hcc;
+pub mod lobule;
 pub mod present;
 pub mod query;
 pub mod said;

@@ -195,14 +195,28 @@ fn tissue_ui(ui: &mut Ui, s: &mut HccSettings) {
 /// most `keep_bytes` (the page's).
 pub fn limits_ui(ui: &mut Ui, s: &mut HccSettings, idle: bool, keep_bytes: u64) {
     ui.add_enabled_ui(idle, |ui| {
-        pick(ui, "Engine memory", &mut s.engine_mib, &ENGINE_MIB, mib);
+        // each at most what the page holds (the web's host budget)
         let page = (keep_bytes >> 20) as u32;
-        let keep: Vec<u32> = KEEP_MIB
-            .iter()
-            .copied()
-            .filter(|k| *k <= page.max(KEEP_MIB[0]))
-            .collect();
-        pick(ui, "Result memory", &mut s.keep_mib, &keep, mib);
+        let within = |list: &[u32]| -> Vec<u32> {
+            list.iter()
+                .copied()
+                .filter(|k| *k <= page.max(list[0]))
+                .collect()
+        };
+        pick(
+            ui,
+            "Engine memory",
+            &mut s.engine_mib,
+            &within(&ENGINE_MIB),
+            mib,
+        );
+        pick(
+            ui,
+            "Result memory",
+            &mut s.keep_mib,
+            &within(&KEEP_MIB),
+            mib,
+        );
     });
     *s = s.bounded();
 }

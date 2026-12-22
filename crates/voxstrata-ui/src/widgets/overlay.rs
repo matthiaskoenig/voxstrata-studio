@@ -78,7 +78,7 @@ pub fn overlay<R>(
                 color: p.shadow,
             })
             .show(ui, |ui| {
-                // overlays sit on dark views in every theme: their text is light, their fields
+                // overlays are dark in every theme (on any view): their text is light, their fields
                 // and buttons dark (egui's widgets by these visuals, the kit's by `theme_in`)
                 let o = t.on_overlay().palette;
                 let v = &mut ui.style_mut().visuals;
@@ -190,11 +190,17 @@ pub fn scale_bar_backed(ui: &mut Ui, pixels: f32, label: &str) -> Response {
 fn bar(ui: &mut Ui, pixels: f32, label: &str, backed: bool) -> Response {
     let t = theme_in(ui);
     let p = t.palette;
+    // its ink: an overlay's on a backing or a dark view, the chrome's text on a light view
+    let ink = if backed || t.dark_view() {
+        p.overlay_text
+    } else {
+        p.text
+    };
     let g = galley(
         ui,
         label,
         FontId::monospace(t.text.small),
-        p.overlay_text,
+        ink,
         weight::REGULAR,
     );
     let (rect, response) = ui.allocate_exact_size(
@@ -217,16 +223,11 @@ fn bar(ui: &mut Ui, pixels: f32, label: &str, backed: bool) -> Response {
             egui::StrokeKind::Inside,
         );
     }
-    ui.painter().galley(
-        pos2(rect.center().x - g.size().x / 2.0, rect.top()),
-        g,
-        p.overlay_text,
-    );
+    ui.painter()
+        .galley(pos2(rect.center().x - g.size().x / 2.0, rect.top()), g, ink);
     let y = rect.bottom() - 1.0;
     let x0 = rect.center().x - pixels / 2.0;
-    ui.painter().line_segment(
-        [pos2(x0, y), pos2(x0 + pixels, y)],
-        Stroke::new(2.0, p.overlay_text),
-    );
+    ui.painter()
+        .line_segment([pos2(x0, y), pos2(x0 + pixels, y)], Stroke::new(2.0, ink));
     response
 }

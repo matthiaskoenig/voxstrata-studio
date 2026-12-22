@@ -51,7 +51,10 @@ pub const NAMES: &[&str] = &[
 /// (`p<number>.` and one of [`PANEL_NAMES`]), whatever its number.
 pub fn is_name(name: &str) -> bool {
     let name = name.trim();
-    if NAMES.contains(&name) || crate::hcc::NAMES.contains(&name) {
+    if NAMES.contains(&name)
+        || crate::hcc::NAMES.contains(&name)
+        || crate::lobule::NAMES.contains(&name)
+    {
         return true;
     }
     name.strip_prefix('p')
@@ -231,7 +234,6 @@ const MAPS: &[(&str, Colormap)] = &[
     ("magma", Colormap::Magma),
     ("diverging", Colormap::Diverging),
     ("grey", Colormap::Grey),
-    ("categorical", Colormap::Categorical),
 ];
 const SCALES: &[(&str, bool)] = &[("linear", false), ("log", true)];
 const STYLES: &[(&str, VesselStyle)] = &[
@@ -301,6 +303,68 @@ fn not(given: Given, name: &str, value: &str, expected: &str, instead: &str) -> 
         "{} {name}={value} is not {expected}, so {instead}.",
         given.of()
     ))
+}
+
+/// The inputs of a demo a link gave, by group (0: the HCC demo's `hcc.*`, 1: the 2D lobule's
+/// own `lobule.*`, 2: the lobule scenes' `lobule.minutes`), and what is said of them: theirs
+/// only where their scene runs.
+#[derive(Default)]
+struct Inputs {
+    /// The names given, each once, in their order.
+    given: Vec<String>,
+    /// What is said of their values.
+    notes: Vec<Note>,
+}
+
+impl Inputs {
+    /// The scenes of the lobule demo.
+    const LOBULE_SCENES: [&str; 3] = ["lobule2d", "slab3d", "slab3d150"];
+
+    /// The group of the input `name`; none: it is no demo's input.
+    fn group(name: &str) -> Option<usize> {
+        if crate::hcc::NAMES.contains(&name) {
+            Some(0)
+        } else if crate::lobule::LOBULE_NAMES.contains(&name) {
+            Some(1)
+        } else if crate::lobule::NAMES.contains(&name) {
+            Some(2)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the inputs of `group` are kept on the page of `scene`.
+    fn kept(group: usize, scene: &str) -> bool {
+        match group {
+            0 => scene == "hcc",
+            1 => scene == "lobule2d",
+            _ => Inputs::LOBULE_SCENES.contains(&scene),
+        }
+    }
+
+    /// What `given`'s inputs `names` of `group` say on a page which is not their scene's.
+    fn elsewhere(group: usize, given: Given, names: &[String]) -> Note {
+        let (whose, scenes) = match group {
+            0 => ("the HCC demo's", "scene=hcc"),
+            1 => ("the 2D lobule's", "scene=lobule2d"),
+            _ => ("the lobule demo's", "scene=lobule2d, slab3d or slab3d150"),
+        };
+        let listed = match names {
+            [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => names.join(""),
+        };
+        Note::new(if names.len() == 1 {
+            format!(
+                "{} {listed} is {whose} input ({scenes}), so it is left out.",
+                given.of()
+            )
+        } else {
+            format!(
+                "{} {listed} are {whose} inputs ({scenes}), so they are left out.",
+                given.of()
+            )
+        })
+    }
 }
 
 /// What `given`'s `name` says where it is not a setting Studio knows.
@@ -630,6 +694,11 @@ fn read_shared(
                 said = bad(&expected, &instead);
             }
         }
+        name if crate::lobule::NAMES.contains(&name) => {
+            if let Err((expected, instead)) = crate::lobule::read(&mut d.run.lobule, name, value) {
+                said = bad(&expected, &instead);
+            }
+        }
         _ => notes.push(unknown(given, name)),
     }
     notes.extend(said);
@@ -754,6 +823,8 @@ impl Document {
         let mut panels: BTreeMap<usize, Panel> = BTreeMap::new();
         let mut past: Vec<usize> = Vec::new();
         let mut frame = None;
+        // a demo's inputs given, and what is said of them: theirs only on its pages
+        let mut inputs: [Inputs; 3] = Default::default();
         for (name, value) in pairs {
             let (name, value) = (name.as_ref().trim(), value.as_ref());
             if let Some((number, own)) = panel_name(name) {
@@ -790,7 +861,37 @@ impl Document {
                 }
                 continue;
             }
+            if let Some(group) = Inputs::group(name) {
+                let inputs = &mut inputs[group];
+                if !inputs.given.iter().any(|g| g == name) {
+                    inputs.given.push(name.to_owned());
+                }
+                read_shared(given, name, value, &mut d, &mut frame, &mut inputs.notes);
+                continue;
+            }
             read_shared(given, name, value, &mut d, &mut frame, &mut notes);
+        }
+        let scene = d.run.scene.clone().unwrap_or_default();
+        for (group, inputs) in inputs.into_iter().enumerate() {
+            if Inputs::kept(group, &scene) {
+                notes.extend(inputs.notes);
+                continue;
+            }
+            if inputs.given.is_empty() {
+                continue;
+            }
+            match group {
+                0 => d.run.hcc = crate::hcc::HccRun::default(),
+                1 => {
+                    let minutes = d.run.lobule.minutes;
+                    d.run.lobule = crate::lobule::LobuleRun {
+                        minutes,
+                        ..Default::default()
+                    };
+                }
+                _ => d.run.lobule.minutes = None,
+            }
+            notes.push(Inputs::elsewhere(group, given, &inputs.given));
         }
         if !panels.is_empty() {
             d.panels = panels.into_values().collect();
@@ -840,8 +941,18 @@ impl Document {
         if let Some(n) = self.run.workers {
             put("workers", n.to_string());
         }
-        for (name, value) in crate::hcc::written(&self.run.hcc) {
-            put(name, value);
+        // (a demo's inputs only on its pages)
+        let scene = self.run.scene.as_deref().unwrap_or_default();
+        if Inputs::kept(0, scene) {
+            for (name, value) in crate::hcc::written(&self.run.hcc) {
+                put(name, value);
+            }
+        }
+        for (name, value) in crate::lobule::written(&self.run.lobule) {
+            let group = Inputs::group(name).unwrap_or_default();
+            if Inputs::kept(group, scene) {
+                put(name, value);
+            }
         }
         let many = self.panels.len() > 1;
         let default = base
@@ -861,7 +972,9 @@ impl Document {
             if s.mode != default.mode {
                 put("mode", word_of(s.mode, MODES).to_owned());
             }
-            if s.colormap != default.colormap {
+            // (the categorical map is drawn for an image of states whatever the panel's: a link
+            // does not name it)
+            if s.colormap != default.colormap && s.colormap != Colormap::Categorical {
                 put("map", word_of(s.colormap, MAPS).to_owned());
             }
             if s.range != default.range {

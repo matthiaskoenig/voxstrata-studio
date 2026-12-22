@@ -71,6 +71,8 @@ pub struct BrowserRun {
     pub workers: Option<u32>,
     /// The HCC demo's inputs (`hcc.*`): none named, its defaults.
     pub hcc: crate::hcc::HccRun,
+    /// The lobule demo's inputs (`lobule.*`): none named, its defaults.
+    pub lobule: crate::lobule::LobuleRun,
 }
 
 /// One panel: a variable and how it is drawn.

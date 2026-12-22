@@ -385,7 +385,12 @@ pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), St
     );
     run(
         "the_run_worker_of_an_element_taken_out_ends",
-        run_taken_out(&page),
+        run_taken_out(&page, r#"scene="lobule2d""#),
+        &[],
+    );
+    run(
+        "the_hcc_run_worker_of_an_element_taken_out_ends",
+        run_taken_out(&page, r#"scene="hcc" hcc.grid="40" hcc.days="28""#),
         &[],
     );
     run(
@@ -1604,11 +1609,14 @@ fn run_in_the_element(page: &str) -> Result<(), String> {
     address_untouched()
 }
 
-/// the_run_worker_of_an_element_taken_out_ends: an element taken out while its run goes ends
-/// its run worker with its other workers.
-fn run_taken_out(page: &str) -> Result<(), String> {
+/// the_run_worker_of_an_element_taken_out_ends (the lobule's run), and
+/// the_hcc_run_worker_of_an_element_taken_out_ends: an element of `attributes` taken out while
+/// its run goes ends its run worker with its other workers.
+fn run_taken_out(page: &str, attributes: &str) -> Result<(), String> {
     open(page)?;
-    put(r#"<voxstrata-studio id="r" scene="lobule2d"></voxstrata-studio>"#)?;
+    put(&format!(
+        r#"<voxstrata-studio id="r" {attributes}></voxstrata-studio>"#
+    ))?;
     let s = wait_on(
         "r",
         "the element ready to run",
@@ -1620,7 +1628,7 @@ fn run_taken_out(page: &str) -> Result<(), String> {
         "r",
         "the element's run going",
         Duration::from_secs(60),
-        |s| matches!(run_phase(s), "loading" | "meshing" | "running"),
+        |s| matches!(run_phase(s), "meshing" | "setting up" | "running"),
     )?;
     // taken out as it runs: in one go, so that the run cannot end in between
     let out = eval(
@@ -1633,7 +1641,7 @@ fn run_taken_out(page: &str) -> Result<(), String> {
     if out["alive"] != 1
         || !matches!(
             out["phase"].as_str(),
-            Some("loading" | "meshing" | "running")
+            Some("meshing" | "setting up" | "running")
         )
     {
         return Err(format!(

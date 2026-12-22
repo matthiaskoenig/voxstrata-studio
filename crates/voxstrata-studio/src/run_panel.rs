@@ -28,6 +28,7 @@ use std::sync::Arc;
 use egui::{Color32, Rect, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
 use voxstrata_doc::BrowserRun;
+use voxstrata_doc::lobule::LobuleRun;
 use voxstrata_io::zarr3::MemoryStore;
 use voxstrata_ui::widgets::{primary_button, section, segmented};
 use voxstrata_ui::{icons, text, theme_in, weight};
@@ -200,7 +201,48 @@ impl Lobule {
         wall_um: 20.0,
         interior_um: 50.0,
     };
+
+    /// The 2D lobule of a link's `lobule.*`: the demo's where it names none.
+    pub fn of(run: &LobuleRun) -> Lobule {
+        let d = Lobule::DEMO;
+        Lobule {
+            radius_um: run.radius_um.unwrap_or(d.radius_um),
+            rings: run.rings.unwrap_or(d.rings),
+            jitter: run.jitter.unwrap_or(d.jitter),
+            seed: run.seed.unwrap_or(d.seed),
+            central_um: run.central_um.unwrap_or(d.central_um),
+            portal_um: run.portal_um.unwrap_or(d.portal_um),
+            wall_um: run.wall_um.unwrap_or(d.wall_um),
+            interior_um: run.interior_um.unwrap_or(d.interior_um),
+        }
+    }
+
+    /// The link's `lobule.*` of the lobule and the duration `minutes`: each away from the
+    /// demo's, a length to whole um and the jitter to a hundredth (as the panel shows them).
+    pub fn link(&self, minutes: u32) -> LobuleRun {
+        let d = Lobule::DEMO;
+        let at = |v: f64, decimals: i32| {
+            let scale = 10f64.powi(decimals);
+            (v * scale).round() / scale
+        };
+        let away =
+            |v: f64, of: f64, decimals: i32| (at(v, decimals) != of).then(|| at(v, decimals));
+        LobuleRun {
+            radius_um: away(self.radius_um, d.radius_um, 0),
+            rings: (self.rings != d.rings).then_some(self.rings),
+            jitter: away(self.jitter, d.jitter, 2),
+            seed: (self.seed != d.seed).then_some(self.seed),
+            central_um: away(self.central_um, d.central_um, 0),
+            portal_um: away(self.portal_um, d.portal_um, 0),
+            wall_um: away(self.wall_um, d.wall_um, 0),
+            interior_um: away(self.interior_um, d.interior_um, 0),
+            minutes: (minutes != DEMO_MINUTES).then_some(minutes),
+        }
+    }
 }
+
+/// The minutes a lobule run simulates where a link names none.
+pub const DEMO_MINUTES: u32 = 30;
 
 /// What a run is asked to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -356,6 +398,16 @@ pub struct VoxelFrame {
     pub mode: Mode,
 }
 
+/// Why a run could not go on which is not voxstrata's (whose errors are
+/// [`RunMessage::Failed`]): each its own advice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Broken {
+    /// The demo's files of the bundle could not be read, or are not what Studio reads.
+    Bundle(String),
+    /// The run's worker could not be started, took no message, or stopped.
+    Worker(String),
+}
+
 /// What a run's worker posted, in its order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunMessage {
@@ -371,6 +423,9 @@ pub enum RunMessage {
     Chunks(Vec<(String, Vec<u8>)>),
     /// The store holds this many output times, its chunks above.
     Written(u32),
+    /// The voxel run is made of the bundle's files (its worker not started): the page keeps
+    /// what it keeps, or refuses it ([`Runner::proceed`]).
+    Planned(Arc<HccPlan>),
     /// voxstrata is loaded: the voxel run sets up.
     SettingUp,
     /// The voxel run is set up: its store may be made.
@@ -382,8 +437,10 @@ pub enum RunMessage {
         /// Since the run started, s.
         seconds: f64,
     },
-    /// The run failed: voxstrata's message, or why the worker stopped.
+    /// The run failed: voxstrata's message.
     Failed(String),
+    /// The run could not go on, not by voxstrata.
+    Broken(Broken),
 }
 
 /// A run: on the web the run worker.
@@ -394,6 +451,9 @@ pub trait Runner {
     fn stop(&mut self);
     /// What the worker posted since the last call, in its order.
     fn take(&mut self) -> Vec<RunMessage>;
+    /// Start the worker of the run planned ([`RunMessage::Planned`]): the page keeps what it
+    /// will keep.
+    fn proceed(&mut self) {}
     /// Save `parts`, joined, as the file `name` the reader downloads (a run's archive); why
     /// not, where it cannot.
     fn save(&mut self, name: &str, parts: &[crate::zip::Part]) -> Result<(), String> {
@@ -525,6 +585,13 @@ pub struct RunPanel {
     saved: Option<Result<String, String>>,
 }
 
+/// The number of the next run in this page (in this process): each past every earlier one's,
+/// whichever panel runs it, so that what the page holds of a run is never taken for another's.
+fn next_run() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The status of a panel ready to run `scene`.
 fn ready_status(scene: Scene) -> String {
     if scene.is_hcc() {
@@ -602,12 +669,9 @@ impl RunPanel {
         RunPanel {
             runner,
             scene,
-            lobule: if scene.is_slab() {
-                Lobule::SLAB
-            } else {
-                Lobule::DEMO
-            },
-            minutes: 30,
+            // (a slab's own lobule is fixed: this is the 2D lobule's, for the panel's choice)
+            lobule: Lobule::of(&link.view.run.lobule),
+            minutes: link.view.run.lobule.minutes.unwrap_or(DEMO_MINUTES),
             cores,
             max_cores: threads.max(cores),
             threads,
@@ -650,6 +714,13 @@ impl RunPanel {
                 self.hcc.link()
             } else {
                 Default::default()
+            },
+            lobule: if self.scene.is_hcc() {
+                Default::default()
+            } else if self.scene.is_slab() {
+                self.lobule.link(self.minutes).of_slab()
+            } else {
+                self.lobule.link(self.minutes)
             },
         }
     }
@@ -785,7 +856,8 @@ impl RunPanel {
             },
             minutes: self.minutes,
             cores: self.planned().cores,
-            hcc: self.hcc,
+            // the limits within what the page holds (the link keeps the reader's)
+            hcc: self.hcc.within(self.keep_bytes),
         }
     }
 
@@ -795,7 +867,7 @@ impl RunPanel {
             return;
         }
         let request = self.request();
-        self.run += 1;
+        self.run = next_run();
         self.store = Some(MemoryStore::new());
         self.opened = false;
         self.progress = None;
@@ -958,6 +1030,8 @@ impl RunPanel {
                 self.meshed = Some(meshed);
             }
             RunMessage::Progress(progress) => self.held = Some(progress),
+            RunMessage::Planned(plan) => self.keep_or_refuse(&plan),
+            RunMessage::Broken(broken) => self.broken(&broken),
             RunMessage::SettingUp => {
                 self.phase = Phase::SettingUp;
                 let grid = self.asked.as_ref().map_or(self.hcc, |a| a.hcc).grid;
@@ -1020,13 +1094,35 @@ impl RunPanel {
     fn fail(&mut self, why: &str) {
         let scene = self.asked.as_ref().map_or(self.scene, |a| a.scene);
         let then = if scene.is_hcc() {
-            "Change the inputs and run again."
+            if why.contains("memory.maximumPages") || why.contains("out of memory") {
+                // the engine's memory: the limit the page allows, or less to hold
+                format!(
+                    "Raise the engine memory (up to {}), or choose a smaller grid.",
+                    crate::hcc_form::mib((self.keep_bytes >> 20) as u32)
+                )
+            } else {
+                "Change the inputs and run again.".to_owned()
+            }
         } else if scene.is_slab() {
-            "Run it again, or choose another scene."
+            "Run it again, or choose another scene.".to_owned()
         } else {
-            "Change the lobule and run again."
+            "Change the lobule and run again.".to_owned()
         };
         self.end(format!("The run failed: {}. {then}", clause(why)));
+    }
+
+    /// The run could not go on, not by voxstrata: said, with what to do about it.
+    fn broken(&mut self, broken: &Broken) {
+        self.end(match broken {
+            Broken::Bundle(why) => format!(
+                "The run could not start: {}. Reload the page to read the demo's files again.",
+                clause(why)
+            ),
+            Broken::Worker(why) => format!(
+                "The run failed: {}. Run it again; if it fails again, reload the page.",
+                clause(why)
+            ),
+        });
     }
 
     /// End the run as failed, saying `status`: its worker (and its kernel workers) ended, what

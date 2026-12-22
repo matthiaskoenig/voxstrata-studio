@@ -9,6 +9,34 @@ use wasm_bindgen::JsCast;
 /// How long the object URL of a file saved is kept, ms: the browser reads the blob first.
 const KEEP_URL_MS: i32 = 60_000;
 
+/// The bytes of the parts a piece of the file holds at most: the browser copies each piece
+/// into its blob store as it is made.
+const PIECE_BYTES: usize = 8 << 20;
+
+/// A `Blob` of `parts`, joined, made without a copy of them all in the page's JavaScript: the
+/// parts are copied out of wasm's memory a piece at a time, each piece copied by the browser
+/// into a `Blob` of its own at once (its JavaScript copy let go), and the file a `Blob` of
+/// those, which the browser joins without copying them again. Besides the store and the blobs,
+/// at most a piece is held.
+fn blob_of(
+    parts: &[voxstrata_studio::zip::Part],
+    options: &web_sys::BlobPropertyBag,
+) -> Result<web_sys::Blob, wasm_bindgen::JsValue> {
+    let pieces = Array::new();
+    let mut piece = Array::new();
+    let mut held = 0;
+    for (i, part) in parts.iter().enumerate() {
+        piece.push(&Uint8Array::from(&part[..]).into());
+        held += part.len();
+        if held >= PIECE_BYTES || i + 1 == parts.len() {
+            pieces.push(&web_sys::Blob::new_with_u8_array_sequence(&piece)?.into());
+            piece = Array::new();
+            held = 0;
+        }
+    }
+    web_sys::Blob::new_with_blob_sequence_and_options(&pieces, options)
+}
+
 /// Save `parts`, joined, as the file `name` of type `mime`; why not, where the browser refused.
 pub fn save(name: &str, mime: &str, parts: &[voxstrata_studio::zip::Part]) -> Result<(), String> {
     let refused = |what: &str, e: wasm_bindgen::JsValue| {
@@ -17,14 +45,9 @@ pub fn save(name: &str, mime: &str, parts: &[voxstrata_studio::zip::Part]) -> Re
     };
     let window = web_sys::window().ok_or("this page has no window")?;
     let document = window.document().ok_or("this page has no document")?;
-    let blobs = Array::new();
-    for part in parts {
-        blobs.push(&Uint8Array::from(&part[..]));
-    }
     let options = web_sys::BlobPropertyBag::new();
     options.set_type(mime);
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&blobs, &options)
-        .map_err(|e| refused("the file", e))?;
+    let blob = blob_of(parts, &options).map_err(|e| refused("the file", e))?;
     let url = web_sys::Url::create_object_url_with_blob(&blob)
         .map_err(|e| refused("the file's address", e))?;
     let anchor: web_sys::HtmlAnchorElement = document

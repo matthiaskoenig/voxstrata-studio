@@ -3,6 +3,9 @@
 //! under the inputs where the form is taller than a window; the bar of a narrow window; and
 //! the rows of its inputs.
 
+use egui::accesskit::Action;
+use egui::{Key, Modifiers};
+
 use super::*;
 
 impl RunPanel {
@@ -410,7 +413,39 @@ pub(crate) fn whole(
     range: std::ops::RangeInclusive<u32>,
 ) -> egui::Response {
     input(ui, label, |ui| {
-        ui.add(egui::DragValue::new(value).range(range).speed(0.1))
+        // a step of the keys and of a screen reader is a whole one (the drag's, slower, a
+        // tenth: egui's own step would round back to the value)
+        let id = ui.next_auto_id();
+        let focused = ui.memory(|m| m.has_focus(id));
+        let steps = ui.input_mut(|i| {
+            let mut steps = 0i64;
+            i.consume_accesskit_action_requests(id, |r| match r.action {
+                Action::Increment => {
+                    steps += 1;
+                    true
+                }
+                Action::Decrement => {
+                    steps -= 1;
+                    true
+                }
+                _ => false,
+            });
+            if focused {
+                steps += i.count_and_consume_key(Modifiers::NONE, Key::ArrowUp) as i64
+                    - i.count_and_consume_key(Modifiers::NONE, Key::ArrowDown) as i64;
+            }
+            steps
+        });
+        if steps != 0 {
+            let stepped = (i64::from(*value) + steps)
+                .clamp(i64::from(*range.start()), i64::from(*range.end()));
+            *value = stepped as u32;
+        }
+        let mut response = ui.add(egui::DragValue::new(value).range(range).speed(0.1));
+        if steps != 0 {
+            response.mark_changed();
+        }
+        response
     })
 }
 

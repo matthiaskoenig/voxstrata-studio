@@ -27,8 +27,8 @@ use std::sync::Arc;
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
 use voxstrata_studio::hcc_plan::HccPlan;
 use voxstrata_studio::run_panel::{
-    Isolation, Meshed, Mode, Progress, RunMessage, RunRequest, Runner, VoxelFrame, VoxelSetup,
-    worker_why,
+    Broken, Isolation, Meshed, Mode, Progress, RunMessage, RunRequest, Runner, VoxelFrame,
+    VoxelSetup, worker_why,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -36,6 +36,27 @@ use wasm_bindgen::prelude::*;
 thread_local! {
     /// Whether the next run's kernel workers are to fail as they start (for the page's tests).
     static FAIL_POOL: Cell<bool> = const { Cell::new(false) };
+    /// Whether an HCC run's loading is held before it reads the bundle (for the page's tests).
+    static HOLD_LOADING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Hold an HCC run in its loading (`hold`), before it reads the bundle's study, or let it go on
+/// (for the page's tests: a stop meanwhile must cancel the run before its worker).
+pub fn hold_loading(hold: bool) {
+    HOLD_LOADING.with(|h| h.set(hold));
+}
+
+/// Wait `ms`.
+async fn sleep(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let set = Reflect::get(&js_sys::global(), &"setTimeout".into())
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+        if let Some(set) = set {
+            let _ = set.call2(&JsValue::NULL, &resolve, &JsValue::from(ms));
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
 /// Have the next run's kernel workers fail as they start, as a browser which cannot start them
@@ -85,7 +106,12 @@ pub struct LiveRun {
     /// Counts the runs started and stopped: a run made ready off the frame (the HCC demo's,
     /// its files read) starts only if none was since.
     generation: Rc<Cell<u32>>,
+    /// The worker's script and the message of a run planned, until the panel proceeds.
+    pending: Rc<RefCell<Option<Pending>>>,
 }
+
+/// The worker's script and the message which asks it for a run.
+type Pending = (String, Result<Object, JsValue>);
 
 impl LiveRun {
     /// Runs of the worker `script`, voxstrata's bundle at `bundle`, on a page of `isolation`
@@ -102,11 +128,13 @@ impl LiveRun {
             running: Rc::new(RefCell::new(None)),
             posted,
             generation: Rc::new(Cell::new(0)),
+            pending: Rc::new(RefCell::new(None)),
         }
     }
 
     /// End the run worker, if one runs.
     fn end(&mut self) {
+        self.pending.borrow_mut().take();
         end(&self.running);
     }
 }
@@ -138,7 +166,9 @@ fn spawn(script: &str, posted: &Rc<RefCell<Posted>>) -> Result<Running, JsValue>
             match message_of(&data, plan) {
                 Ok(Some(message)) => posted.messages.push_back(message),
                 Ok(None) => {}
-                Err(why) => posted.messages.push_back(RunMessage::Failed(why)),
+                Err(why) => posted
+                    .messages
+                    .push_back(RunMessage::Broken(Broken::Worker(why))),
             }
         });
     let posted = posted.clone();
@@ -154,7 +184,7 @@ fn spawn(script: &str, posted: &Rc<RefCell<Posted>>) -> Result<Running, JsValue>
             posted
                 .borrow_mut()
                 .messages
-                .push_back(RunMessage::Failed(why));
+                .push_back(RunMessage::Broken(Broken::Worker(why)));
         });
     worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
     worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
@@ -176,7 +206,7 @@ fn post_run(
         posted
             .borrow_mut()
             .messages
-            .push_back(RunMessage::Failed(why.to_owned()));
+            .push_back(RunMessage::Broken(Broken::Worker(why.to_owned())));
     };
     let running = match spawn(script, posted) {
         Ok(running) => running,
@@ -232,12 +262,15 @@ impl Runner for LiveRun {
         }
         // the study is read and made first: a stop meanwhile ends the run before its worker
         let (script, bundle, request) = (self.script.clone(), self.bundle.clone(), request.clone());
-        let (posted, running, now) = (
+        let (posted, pending, now) = (
             self.posted.clone(),
-            self.running.clone(),
+            self.pending.clone(),
             self.generation.clone(),
         );
         wasm_bindgen_futures::spawn_local(async move {
+            while HOLD_LOADING.with(Cell::get) && now.get() == generation {
+                sleep(50).await;
+            }
             let plan = hcc::plan(request.hcc, &bundle).await;
             if now.get() != generation {
                 return;
@@ -248,24 +281,35 @@ impl Runner for LiveRun {
                     posted
                         .borrow_mut()
                         .messages
-                        .push_back(RunMessage::Failed(why));
+                        .push_back(RunMessage::Broken(Broken::Bundle(why)));
                     return;
                 }
             };
-            posted.borrow_mut().plan = Some(plan.clone());
+            // the panel keeps it, or refuses it, before its worker starts (`proceed`)
             let message = hcc::message(&request, &plan, &bundle);
-            *running.borrow_mut() = post_run(&script, &posted, message);
+            *pending.borrow_mut() = Some((script, message));
+            let mut posted = posted.borrow_mut();
+            posted.plan = Some(plan.clone());
+            posted.messages.push_back(RunMessage::Planned(plan));
         });
     }
 
     fn stop(&mut self) {
         self.generation.set(self.generation.get().wrapping_add(1));
+        self.pending.borrow_mut().take();
         self.end();
         self.posted.borrow_mut().messages.clear();
     }
 
     fn save(&mut self, name: &str, parts: &[voxstrata_studio::zip::Part]) -> Result<(), String> {
         crate::download::save(name, "application/zip", parts)
+    }
+
+    fn proceed(&mut self) {
+        let Some((script, message)) = self.pending.borrow_mut().take() else {
+            return;
+        };
+        *self.running.borrow_mut() = post_run(&script, &self.posted, message);
     }
 
     fn take(&mut self) -> Vec<RunMessage> {

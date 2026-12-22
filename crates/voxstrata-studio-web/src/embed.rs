@@ -106,6 +106,12 @@ impl WebHandle {
         crate::run::fail_next_pool();
     }
 
+    /// Hold an HCC run in its loading, before it reads the bundle, or let it go on (`hold`
+    /// false) (for the page's tests: a stop while it loads cancels it).
+    pub fn hold_run_loading(&self, hold: bool) {
+        crate::run::hold_loading(hold);
+    }
+
     /// Lose the mesh worker's device (for the page's tests): it makes the next pieces on a
     /// new one.
     pub fn lose_mesh_device(&self) {

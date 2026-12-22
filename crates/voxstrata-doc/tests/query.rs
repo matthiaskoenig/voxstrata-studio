@@ -687,3 +687,70 @@ fn a_store_urls_own_query_stays_part_of_it() {
     assert_eq!(back.source, d.source);
     assert_eq!(back.shared.time, Some(2.0));
 }
+
+#[test]
+fn the_hcc_demos_inputs_are_left_out_of_other_pages() {
+    // a store's page, and the lobule's run: hcc.* does nothing there, said once and left out
+    for (query, page) in [
+        (
+            "store=http%3A%2F%2Fh%2Fr.zarr&hcc.dose=5&hcc.grid=40",
+            "store=http://h/r.zarr",
+        ),
+        ("hcc.grid=40&scene=lobule2d&hcc.dose=12", "scene=lobule2d"),
+    ] {
+        let (d, notes) = notes_of(query);
+        assert_eq!(
+            notes,
+            [format!(
+                "The link's {} are the HCC demo's inputs (scene=hcc), so they are left out.",
+                if query.starts_with("store") {
+                    "hcc.dose and hcc.grid"
+                } else {
+                    "hcc.grid and hcc.dose"
+                }
+            )],
+            "{query}"
+        );
+        assert!(d.run.hcc.is_empty(), "{query}");
+        assert_eq!(d.to_query(), page, "{query}");
+    }
+    // one, out of bounds too: left out, not read
+    let (_, notes) = notes_of("scene=slab3d&hcc.dose=99");
+    assert_eq!(
+        notes,
+        ["The link's hcc.dose is the HCC demo's input (scene=hcc), so it is left out."]
+    );
+    // the HCC demo's page keeps them, wherever its scene comes
+    let (d, notes) = notes_of("hcc.grid=40&scene=hcc&hcc.dose=12");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(d.to_query(), "scene=hcc&hcc.grid=40&hcc.dose=12");
+}
+
+#[test]
+fn the_lobule_demos_inputs_are_read_within_their_bounds_on_its_pages() {
+    let (d, notes) = notes_of("scene=lobule2d&lobule.rings=9&lobule.jitter=0.123&lobule.minutes=0");
+    assert_eq!(
+        notes,
+        [
+            "The link's lobule.rings=9 is not a whole number of rings from 0 to 4, so the lobule \
+             has none.",
+            "The link's lobule.minutes=0 is not a whole number of minutes from 1 to 1440, so 30 \
+             min run."
+        ]
+    );
+    assert_eq!(d.run.lobule.jitter, Some(0.12));
+    assert_eq!(d.to_query(), "scene=lobule2d&lobule.jitter=0.12");
+    // another page: left out
+    let (d, notes) = notes_of("scene=hcc&lobule.radius=200&lobule.minutes=60");
+    assert_eq!(
+        notes,
+        [
+            "The link's lobule.radius is the 2D lobule's input (scene=lobule2d), so it is left \
+             out.",
+            "The link's lobule.minutes is the lobule demo's input (scene=lobule2d, slab3d or \
+             slab3d150), so it is left out."
+        ]
+    );
+    assert!(d.run.lobule.is_empty());
+    assert_eq!(d.to_query(), "scene=hcc");
+}

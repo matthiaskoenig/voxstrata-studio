@@ -146,7 +146,7 @@ fn word_of<T: PartialEq + Copy>(value: T, words: &[(&'static str, T)]) -> &'stat
 }
 
 /// A finite number within `(lo, hi)`.
-fn within(text: &str, (lo, hi): (f64, f64)) -> Option<f64> {
+pub(crate) fn within(text: &str, (lo, hi): (f64, f64)) -> Option<f64> {
     text.trim()
         .parse::<f64>()
         .ok()
@@ -171,7 +171,7 @@ fn among(text: &str, choices: &[u32]) -> Option<u32> {
 }
 
 /// The list of `choices` as a sentence says it: "10, 15 or 20".
-fn listed(choices: &[u32]) -> String {
+pub(crate) fn listed(choices: &[u32]) -> String {
     let words: Vec<String> = choices.iter().map(u32::to_string).collect();
     match words.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),

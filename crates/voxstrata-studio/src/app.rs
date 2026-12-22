@@ -2873,7 +2873,11 @@ impl Studio {
                 "Export movie of every time (MP4)",
             ),
         ]);
-        for map in Colormap::ALL {
+        // (the categorical map is an image of states' own, never chosen)
+        for map in Colormap::ALL
+            .into_iter()
+            .filter(|m| *m != Colormap::Categorical)
+        {
             out.push(Command::new(
                 &format!("colormap.{}", map.label()),
                 "Rendering",
@@ -3613,7 +3617,12 @@ impl Studio {
                     .selected_text(colormap.label())
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
-                        for map in Colormap::ALL {
+                        // (the categorical map is for states alone: a measure's values are
+                        // not categories)
+                        for map in Colormap::ALL
+                            .into_iter()
+                            .filter(|m| *m != Colormap::Categorical)
+                        {
                             ui.selectable_value(&mut colormap, map, map.label());
                         }
                     })
@@ -4099,8 +4108,8 @@ impl Studio {
         self.presenter.look.bounds = self
             .bounds_visible
             .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
-        // the tags' colours stand out on the views' background (dark in either theme)
-        self.presenter.look.tags = crate::mesh::tag_colours();
+        // the tags' colours stand out on the views' background (the theme's)
+        self.presenter.look.tags = crate::mesh::tag_colours(&voxstrata_ui::theme_in(ui));
         // a surface whose values could not be read: bare, in the theme's neutral
         self.presenter.look.bare = linear(voxstrata_ui::theme_in(ui).palette.muted);
         for (id, why) in self.stage.take_volume_refusals() {

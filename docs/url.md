@@ -65,7 +65,8 @@ attributes.
 | `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |
 | `scene` | A run in the browser (see [A run in the browser](#a-run-in-the-browser)) of the lobule demo: `lobule2d` (the lobule in 2D, of the run panel's parameters), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high); or of the HCC demo: `hcc` (a tumour in a box of liver voxels, see [The HCC demo](#the-hcc-demo)). Without a store. | none |
 | `workers` | For a run in the browser: the kernel workers of its pool, 0 to 256; the run is on one core more (its own worker computes too), so `workers=0` runs on one core. | the machine's cores, less one |
-| `hcc.*` | The HCC demo's inputs (`scene=hcc`): see [The HCC demo](#the-hcc-demo). | the demo's |
+| `lobule.*` | The lobule demo's inputs (`scene=lobule2d`; a slab's lobule is fixed, so a slab takes `lobule.minutes` alone): see [A run in the browser](#a-run-in-the-browser). On another page they are said and left out. | the demo's |
+| `hcc.*` | The HCC demo's inputs (`scene=hcc`): see [The HCC demo](#the-hcc-demo). On another page they are said and left out. | the demo's |
 
 ## A panel
 
@@ -76,7 +77,7 @@ Each name follows the panel's `pN.`.
 | `var` | The variable, by its name or a prefix of it. | the store's first |
 | `view` | `2d` or `3d`. | `2d` |
 | `mode` | The 3D mode: `cutaway`, `iso` or `volume`. | `cutaway` |
-| `map` | The colormap: `viridis`, `cividis`, `magma`, `diverging`, `grey` or `categorical`. An image of states (whose store names its categories) is drawn in the categorical map whatever the panel's. | `viridis` |
+| `map` | The colormap: `viridis`, `cividis`, `magma`, `diverging` or `grey`. An image of states (whose store names its categories) is drawn in the categorical map whatever the panel's, and only it: the categorical map is neither offered for a measure nor named by a link. | `viridis` |
 | `range` | The colour range: `all` (over all times), `time` (this time) or `lo,hi`. | `all` |
 | `scale` | `linear` or `log`. | `linear` |
 | `iso` | Up to 3 iso levels, each a number, `off`, or empty for one of the store's own: `iso=,0.5,off`. | the store's own |
@@ -119,6 +120,7 @@ these:
 - The link's panel 17 is past the 16 panels Studio shows, so it is left out.
 - The link's budget=abc is not a whole number of MiB above 0, so the device's own budget is
   used.
+- The link's hcc.dose and hcc.grid are the HCC demo's inputs (scene=hcc), so they are left out.
 
 ## The token
 
@@ -171,6 +173,25 @@ duration in minutes and the cores; Run and Stop; and where the run is: `settling
 `loading`, `meshing`, `running`, `done`, `stopped` or `failed`, with its progress, the cores it
 is on and the time its cells and its transport took. A slab's lobule is fixed.
 
+Each input of the panel is a name of the link, written in the page's address while it is away
+from the demo's default, so that a reload (or the link copied) runs the same; a value out of
+bounds is said, and the default used:
+
+| Name | Value | Default |
+|---|---|---|
+| `lobule.radius` | The lobule's radius, whole um, 100 to 600. | `300` |
+| `lobule.rings` | The rings of neighbouring lobules, 0 to 4. | `0` |
+| `lobule.jitter` | How far the veins are moved, a fraction of the radius to a hundredth, 0 to 0.25. | `0` |
+| `lobule.seed` | The seed of the jitter, 0 to 9999. | `0` |
+| `lobule.central` | The central vein's radius, whole um, 1 to 200. | `30` |
+| `lobule.portal` | The portal veins' radius, whole um, 1 to 200. | `25` |
+| `lobule.wall` | The mesh's element size at the veins' walls, whole um, 2 to 100. | `8` |
+| `lobule.interior` | The mesh's element size inside, whole um, 2 to 200. | `30` |
+| `lobule.minutes` | The time simulated, whole minutes, 1 to 1440 (a slab's too). | `30` |
+
+The lobule's own (all but `lobule.minutes`) are the 2D lobule's: a slab's page says them and
+leaves them out.
+
 The run's store opens once its mesh is made, and the view follows it as its output times come:
 the time bar fills, the newest time is shown (until the reader goes back to an earlier one), and
 a pinned point's course grows. Stop ends the run and keeps the times computed; a stop while
@@ -213,8 +234,16 @@ holds the form's values as they change, so a reload runs the same inputs:
 | `hcc.seed` | The seed of the exclusive model's events, 0 to 4294967295. | `42` |
 | `hcc.events` | The interval of the exclusive model's events, min: 15, 30, 60, 120, 180 or 360. | `60` |
 | `hcc.init` | How the exclusive model's tumour starts: `burden` (the study's share of tumour cells) or `dense` (every voxel of the ellipsoid). | `burden` |
-| `hcc.memory` | The engine's memory limit, MiB: 128, 256, 512, 1024, 2048 or 4096. | `1024` |
+| `hcc.memory` | The engine's memory limit, MiB: 128, 256, 512, 1024, 2048 or 4096 (see below). | `1024` |
 | `hcc.keep` | The result's memory limit, MiB: 64, 128, 256, 512 or 1024 (at most the page's 1 GiB). | `1024` |
+
+The engine's memory is its wasm memory's maximum (`memory.maximumPages`, of 64 KiB). The bundle
+takes any number of pages from 1 to 65536 and lists no limits of its own, so the form offers the
+powers of two from 128 MiB to 4096 MiB, wasm32's whole address space: a list keeps the link's
+values few, and a step of the form a doubling. Both
+limits are clamped to what the page holds: the form offers only those within the page's budget
+of output times (1 GiB on the web), a run asks for at most that (a link's larger one is run at
+the largest within it) and never for more than wasm32's 65536 pages.
 
 The exclusive model writes an output time at 0, 6 h and each day; the continuous model those of
 its study up to the duration. The page reads the bundle's study and scene (`live/hcc/`) and makes
@@ -229,8 +258,11 @@ cleared) are an image of categories (the attribute `categories` of its group nam
 in the categorical map, each state its own colour, named in a key in place of the colour bar and
 by the probe. Besides the run's phases, the panel says the engine's memory and its limit, the
 cell model's groups, and the voxels in each state with the events so far. A run whose output
-times would take more than the result's limit, or the page's 1 GiB, is refused once it is set up,
-saying what to change.
+times would take more than the result's limit, or the page's 1 GiB, is refused as soon as it is
+planned, before its worker starts, saying what to change. A failure says what to do about it:
+the demo's files which could not be read, reload the page; the run's worker which failed, run it
+again; the engine out of its memory, raise its limit or choose a smaller grid; another error of
+voxstrata's, change the inputs.
 
 Download ZIP saves the run's store, `result.zarr/`, once a time is computed and the run is not
 going: its images, the exclusive model's lineage exactly as uint32 (`diagnostics/clone`,
@@ -240,7 +272,9 @@ cell model and the composition the run read, the study as the engine resolved it
 (`study.resolved.json`), the limits asked for (`resources.json`) and what the run took
 (`runtime.json`: its status, threads, memory, output times, events and phases). The archive is
 saved through the page (a `Blob` and a link's `download`), never touching its address or its
-history, in an element as in the page.
+history, in an element as in the page. The `Blob` is made of pieces of at most 8 MiB, each
+copied out of the page's memory and into the browser's at once, so that saving holds about one
+copy of the archive besides the run's store.
 
 ## The element
 

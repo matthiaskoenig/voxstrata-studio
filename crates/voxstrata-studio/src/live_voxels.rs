@@ -20,12 +20,19 @@ use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid};
 /// The store of the page's run, by its number: the last run's.
 static PAGE: Mutex<Option<(u32, MemoryStore)>> = Mutex::new(None);
 
-/// Hold `store` as the voxel store of the page's run `run` (in place of the last run's).
+/// Hold `store` as the voxel store of the page's run `run` (in place of the last run's, whose
+/// stores open here are let go).
 pub fn set(run: u32, store: MemoryStore) {
     *PAGE.lock().expect("the page's run") = Some((run, store));
+    let_go_before(run);
+}
+
+/// Let the stores of the runs before `run` go: a run's number is past every earlier one's
+/// ([`crate::run_panel::RunPanel`] numbers them in the page).
+fn let_go_before(run: u32) {
     OPEN.lock()
         .expect("the open stores")
-        .retain(|(r, _), _| *r == run);
+        .retain(|(r, _), _| *r >= run);
 }
 
 /// The voxel store of the page's run `run`, where this instance holds it.
@@ -50,6 +57,19 @@ type Opened = std::collections::BTreeMap<
 /// The stores of the page's run open here.
 static OPEN: Mutex<Opened> = Mutex::new(std::collections::BTreeMap::new());
 
+/// The runs whose stores are open here, each once (for tests: only the page's current run's
+/// stay).
+pub fn open_runs() -> Vec<u32> {
+    let mut runs: Vec<u32> = OPEN
+        .lock()
+        .expect("the open stores")
+        .keys()
+        .map(|(run, _)| *run)
+        .collect();
+    runs.dedup();
+    runs
+}
+
 /// The store of run `run` as this instance reads it: the page's own where it holds it, else
 /// through `read`, which asks the page.
 async fn result_store(run: u32, read: Reads) -> Result<Arc<ResultStore>, DataError> {
@@ -71,6 +91,8 @@ async fn result_store(run: u32, read: Reads) -> Result<Arc<ResultStore>, DataErr
         }
     };
     let store = Arc::new(ResultStore::open(backing).await.map_err(io_error)?);
+    // (the mesh worker learns of a new run here, as the render worker first asks of it)
+    let_go_before(run);
     OPEN.lock()
         .expect("the open stores")
         .entry((run, through_page))

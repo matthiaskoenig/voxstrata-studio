@@ -25,6 +25,10 @@ struct Script {
     stops: u32,
     posted: VecDeque<RunMessage>,
     saved: Vec<(String, Vec<u8>)>,
+    /// How many runs planned were let start their worker.
+    proceeded: u32,
+    /// Why a save fails, where it is to.
+    refuse_save: Option<String>,
 }
 
 /// A run whose worker's messages the test gives.
@@ -45,9 +49,17 @@ impl Runner for FakeRun {
         self.0.lock().unwrap().posted.drain(..).collect()
     }
 
+    fn proceed(&mut self) {
+        self.0.lock().unwrap().proceeded += 1;
+    }
+
     fn save(&mut self, name: &str, parts: &[voxstrata_studio::zip::Part]) -> Result<(), String> {
+        let mut script = self.0.lock().unwrap();
+        if let Some(why) = script.refuse_save.clone() {
+            return Err(why);
+        }
         let bytes = voxstrata_studio::zip::joined(parts);
-        self.0.lock().unwrap().saved.push((name.to_owned(), bytes));
+        script.saved.push((name.to_owned(), bytes));
         Ok(())
     }
 }
@@ -87,6 +99,43 @@ fn exclusive_study() -> Value {
     })
 }
 
+/// The bundle's continuous study, as far as the form changes it: its tumour three spheres
+/// (the shares of its populations), its output times every 6 h and each day.
+fn continuous_study() -> Value {
+    let sphere = |id: &str, inside: f64| {
+        json!({"id": id, "center_um": [1500, 1500, 1500], "radius_um": 500.0,
+               "inside": inside, "outside": 0.0})
+    };
+    json!({
+        "version": "study/1",
+        "scene": "scene.json",
+        "fields": [{
+            "id": "lenvatinib",
+            "porosity": 0.2,
+            "boundaries": [
+                {"tag": "x_min", "dirichlet": 4e-6},
+                {"tag": "x_max", "dirichlet": 0.0},
+            ],
+        }],
+        "cells": {"model": "hcc_lenvatinib.xml", "split_step": 21600},
+        "voxel": {
+            "cell_outputs": ["f_voxel_ext", "f_voxel_sensitive", "f_voxel_resistant"],
+            "fluxes": ["lenvatinib"],
+            "initial_states": [
+                sphere("f_sensitive", 0.13),
+                sphere("f_resistant", 0.07),
+                sphere("f_dead", 0.0),
+            ],
+        },
+        "time": {"end": 14_515_200, "dt": 10800.0,
+                 "outputs": [0, 21600, 43200, 64800, 86400, 172800, 259200]},
+        "perfusion": {"boundaries": [
+            {"tag": "x_min", "pressure": 60.0},
+            {"tag": "x_max", "pressure": 0.0},
+        ]},
+    })
+}
+
 /// The bundle's scene: the box of 3 mm.
 fn scene() -> Value {
     json!({
@@ -97,12 +146,17 @@ fn scene() -> Value {
     })
 }
 
-/// The run of `settings`, of the bundle's files.
+/// The run of `settings`, of the bundle's files (the study of its model).
 fn plan(settings: HccSettings) -> Arc<HccPlan> {
+    let study = if settings.exclusive() {
+        exclusive_study()
+    } else {
+        continuous_study()
+    };
     Arc::new(
         HccPlan::configure(
             settings,
-            &exclusive_study(),
+            &study,
             &scene(),
             "<sbml/>",
             "{\"composition\": 1}",
@@ -149,9 +203,16 @@ impl Worker {
         }
     }
 
-    /// The worker set the run up.
-    fn set_up(&self) -> Arc<HccPlan> {
+    /// The page planned the run (of the bundle's files), before its worker.
+    fn planned(&self) -> Arc<HccPlan> {
         let plan = plan(self.asked().hcc);
+        self.post(RunMessage::Planned(plan.clone()));
+        plan
+    }
+
+    /// The page planned the run and the worker set it up.
+    fn set_up(&self) -> Arc<HccPlan> {
+        let plan = self.planned();
         self.post(RunMessage::SettingUp);
         self.post(RunMessage::VoxelSetup(Box::new(VoxelSetup {
             plan: plan.clone(),
@@ -174,12 +235,17 @@ impl Worker {
         plan
     }
 
-    /// Output time `t` of `plan`, whole: the states those of the tumour's ellipsoid (its
-    /// core resistant), its lineage above 2^24, `t + 1` events.
+    /// Output time `t` of `plan`, whole: the states those of the tumour's ellipsoid as the
+    /// study run says it (an engine's, not the form's; its core resistant), its lineage above
+    /// 2^24, `t + 1` events.
     fn frame(&self, plan: &HccPlan, t: usize) {
         let n = plan.grid();
         let h = plan.settings.voxel_um();
-        let region = tumour_region(plan.settings.axes_um, plan.settings.rotation_deg);
+        let of = |key: &str| -> [f64; 3] {
+            serde_json::from_value(plan.study["voxel"]["exclusive"][key].clone())
+                .unwrap_or([f64::NAN; 3])
+        };
+        let region = tumour_region(of("semiaxes_um"), of("rotation_deg"));
         let state: Vec<f32> = (0..n * n * n)
             .map(|i| {
                 let (x, y, z) = (i % n, (i / n) % n, i / (n * n));
@@ -641,17 +707,57 @@ fn an_hcc_run_offers_vectors_and_draws_its_states_in_their_colours() {
         h.step();
     }
     assert!(shows(&h, "Resistant tumour"), "the key names the states");
-    // a time past those written says so, and draws nothing as a value
+    // the time written draws its states
+    drawn(&mut h);
+    let (shown, hidden) = with_and_without(&mut h);
+    assert!(
+        differ(&shown, &hidden) > 1000,
+        "the states of the time written"
+    );
+    // a time past those written says so, and draws nothing as a value: the picture with the
+    // volume shown is the picture without it
     h.state_mut().set_time(2);
-    for _ in 0..5 {
+    drawn(&mut h);
+    assert!(shows(&h, "Not written at this time."));
+    let (shown, hidden) = with_and_without(&mut h);
+    assert_eq!(differ(&shown, &hidden), 0, "nothing of a time not written");
+}
+
+/// Step until the views drew what they asked for.
+fn drawn(h: &mut Harness<'static, StudioApp>) {
+    until(h, 60, "the views drawn", |a| a.settled());
+    for _ in 0..3 {
         h.step();
     }
-    assert!(shows(&h, "Not written at this time."));
+    until(h, 60, "the views drawn", |a| a.settled());
+}
+
+/// The first panel's picture with its volume shown, and without.
+fn with_and_without(h: &mut Harness<'static, StudioApp>) -> (image::RgbaImage, image::RgbaImage) {
+    let shown = h.state_mut().capture_panel(0).expect("the panel");
+    h.get_by_label("Show volume").click();
+    drawn(h);
+    let hidden = h.state_mut().capture_panel(0).expect("the panel");
+    h.get_by_label("Show volume").click();
+    drawn(h);
+    (shown, hidden)
+}
+
+/// The pixels of `a` and `b` that differ.
+fn differ(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
+    assert_eq!(a.dimensions(), b.dimensions());
+    a.pixels().zip(b.pixels()).filter(|(p, q)| p != q).count()
 }
 
 #[test]
 fn the_initial_tumour_is_an_ellipsoid_with_a_resistant_core() {
-    let (mut h, worker, plan) = running("scene=hcc&hcc.days=1");
+    // an ellipsoid away from the bundle's study's: the run's study is the form's
+    let (mut h, worker, plan) =
+        running("scene=hcc&hcc.days=1&hcc.axes=900,250,400&hcc.rotation=0,15,-60");
+    let exclusive = &plan.study["voxel"]["exclusive"];
+    assert_eq!(exclusive["semiaxes_um"], json!([900.0, 250.0, 400.0]));
+    assert_eq!(exclusive["rotation_deg"], json!([0.0, 15.0, -60.0]));
+    assert_eq!(exclusive["center_um"], json!([1500, 1500, 1500]));
     worker.frame(&plan, 0);
     until(&mut h, 20, "the first output time", |a| {
         a.times_written() == Some(1)
@@ -672,7 +778,8 @@ fn the_initial_tumour_is_an_ellipsoid_with_a_resistant_core() {
 }
 
 #[test]
-fn a_run_which_would_keep_more_than_the_page_holds_is_refused() {
+fn a_run_which_would_keep_more_than_the_page_holds_is_refused_before_its_worker() {
+    // the page's own budget: refused once planned, its worker never started
     let (mut h, worker) = harness("scene=hcc&hcc.grid=60");
     ready(&mut h);
     h.state_mut()
@@ -681,19 +788,210 @@ fn a_run_which_would_keep_more_than_the_page_holds_is_refused() {
         .keep_at_most(64 << 20);
     h.get_by_role_and_label(Role::Button, "Run").click();
     h.step();
-    worker.set_up();
+    worker.planned();
     until(&mut h, 20, "the run refused", |a| {
         a.run_panel().unwrap().phase() == Phase::Failed
     });
+    assert_eq!(
+        worker.script.lock().unwrap().proceeded,
+        0,
+        "refused before its worker starts"
+    );
+    let status = panel(&h).status().to_owned();
+    assert!(
+        status.starts_with("The run would keep ")
+            && status.ends_with(
+                "more than the 64.0\u{a0}MiB this page keeps: choose a smaller grid or a \
+                 shorter duration."
+            ),
+        "{status}"
+    );
+    assert!(worker.script.lock().unwrap().stops >= 1, "its run ends");
+    // the result's own limit, lower than the page's: raise it, or keep less
+    let (mut h, worker) = harness("scene=hcc&hcc.grid=60&hcc.keep=64");
+    ready(&mut h);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.planned();
+    until(&mut h, 20, "the run refused", |a| {
+        a.run_panel().unwrap().phase() == Phase::Failed
+    });
+    assert_eq!(worker.script.lock().unwrap().proceeded, 0);
     let status = panel(&h).status().to_owned();
     assert!(
         status.ends_with(
-            "more than the 64.0\u{a0}MiB this page keeps: choose a smaller grid or a shorter \
-             duration."
+            "more than its result limit of 64.0\u{a0}MiB: raise the limit (up to \
+             1.00\u{a0}GiB), or choose a smaller grid or a shorter duration."
         ),
         "{status}"
     );
-    assert!(worker.script.lock().unwrap().stops >= 1, "its worker ends");
+    // within both, the run goes on to its worker
+    let (mut h, worker) = harness("scene=hcc&hcc.grid=10&hcc.days=1");
+    ready(&mut h);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.planned();
+    until(&mut h, 20, "the run let go on", |_| {
+        worker.script.lock().unwrap().proceeded == 1
+    });
+    assert_eq!(panel(&h).phase(), Phase::Loading);
+}
+
+#[test]
+fn each_failure_says_what_to_do_about_it() {
+    use voxstrata_studio::run_panel::Broken;
+    let failed = |link: &str, message: RunMessage| {
+        let (mut h, worker) = harness(link);
+        ready(&mut h);
+        h.get_by_role_and_label(Role::Button, "Run").click();
+        h.step();
+        worker.post(message);
+        until(&mut h, 20, "the run failed", |a| {
+            a.run_panel().unwrap().phase() == Phase::Failed
+        });
+        panel(&h).status().to_owned()
+    };
+    // the demo's files: not the inputs' doing
+    assert_eq!(
+        failed(
+            "scene=hcc",
+            RunMessage::Broken(Broken::Bundle(
+                "voxstrata/live/hcc/exclusive/scene.json could not be read (404)".into()
+            ))
+        ),
+        "The run could not start: voxstrata/live/hcc/exclusive/scene.json could not be read \
+         (404). Reload the page to read the demo's files again."
+    );
+    // the worker
+    assert_eq!(
+        failed(
+            "scene=hcc",
+            RunMessage::Broken(Broken::Worker("the run's worker stopped".into()))
+        ),
+        "The run failed: the run's worker stopped. Run it again; if it fails again, reload the \
+         page."
+    );
+    // voxstrata out of the engine's memory: raise it, or a smaller grid
+    assert_eq!(
+        failed(
+            "scene=hcc&hcc.memory=256",
+            RunMessage::Failed(
+                "voxstrata.wasm needs more memory than its maximum of 4096 wasm pages (256 MiB, \
+                 memory.maximumPages): an allocation failed with 250 MiB in use"
+                    .into()
+            )
+        ),
+        "The run failed: voxstrata.wasm needs more memory than its maximum of 4096 wasm pages \
+         (256 MiB, memory.maximumPages): an allocation failed with 250 MiB in use. Raise the \
+         engine memory (up to 1\u{a0}GiB), or choose a smaller grid."
+    );
+    // another error of voxstrata's: of the inputs
+    assert_eq!(
+        failed(
+            "scene=hcc",
+            RunMessage::Failed("the study's time step is not positive".into())
+        ),
+        "The run failed: the study's time step is not positive. Change the inputs and run again."
+    );
+}
+
+#[test]
+fn the_panels_messages_are_its_own() {
+    // setting up
+    let (mut h, worker) = harness("scene=hcc&hcc.grid=10&hcc.days=1");
+    ready(&mut h);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.planned();
+    worker.post(RunMessage::SettingUp);
+    until(&mut h, 20, "setting up", |a| {
+        a.run_panel().unwrap().phase() == Phase::SettingUp
+    });
+    assert_eq!(
+        panel(&h).status(),
+        "Setting up the simulation of 10³ voxels…"
+    );
+    // a save which fails says so, and what to do
+    let plan = plan(worker.asked().hcc);
+    worker.post(RunMessage::VoxelSetup(Box::new(VoxelSetup {
+        plan: plan.clone(),
+        times: plan.times.clone(),
+        memory_bytes: 1 << 20,
+        grouped_cells: 1,
+        engine: json!({"version": "0.3.0-rc.1"}),
+        resolved: plan.study.clone(),
+        loaded_s: 0.1,
+        seconds: 0.2,
+        mode: Mode {
+            cores: 8,
+            why: None,
+        },
+    })));
+    worker.frame(&plan, 0);
+    worker.post(RunMessage::Done { seconds: 1.0 });
+    until(&mut h, 20, "done", |a| {
+        a.run_panel().unwrap().phase() == Phase::Done
+    });
+    worker.script.lock().unwrap().refuse_save = Some("the browser refused the file".into());
+    h.get_by_role_and_label(Role::Button, "Download ZIP")
+        .click();
+    h.step();
+    assert_eq!(
+        panel(&h).saved(),
+        Some(&Err(
+            "The archive could not be saved: the browser refused the file. Try again.".to_owned()
+        ))
+    );
+    h.step();
+    assert!(shows(
+        &h,
+        "The archive could not be saved: the browser refused the file. Try again."
+    ));
+    // the link's notes of the HCC demo's inputs out of bounds
+    let notes = |q: &str| -> Vec<String> {
+        PageLink::read(q)
+            .notes
+            .iter()
+            .map(|n| n.text.clone())
+            .collect()
+    };
+    for (q, said) in [
+        (
+            "hcc.rotation=0,0,200",
+            "The link's hcc.rotation=0,0,200 is not three angles from -180 to 180 degrees, so the tumour is turned 30 degrees about z.",
+        ),
+        (
+            "hcc.flow=pumped",
+            "The link's hcc.flow=pumped is not convection or diffusion, so the drug comes by convection.",
+        ),
+        (
+            "hcc.pressure=500",
+            "The link's hcc.pressure=500 is not a pressure from 0 to 200 Pa, so 60 Pa is used.",
+        ),
+        (
+            "hcc.seed=-1",
+            "The link's hcc.seed=-1 is not a whole number from 0 to 4294967295, so the seed 42 is used.",
+        ),
+        (
+            "hcc.events=45",
+            "The link's hcc.events=45 is not an interval of 15, 30, 60, 120, 180 or 360 min, so events come every 60 min.",
+        ),
+        (
+            "hcc.init=sparse",
+            "The link's hcc.init=sparse is not burden or dense, so the study's burden is seeded.",
+        ),
+        (
+            "hcc.memory=3000",
+            "The link's hcc.memory=3000 is not an engine memory of 128, 256, 512, 1024, 2048 or 4096 MiB, so the engine may use 1024 MiB.",
+        ),
+        (
+            "hcc.keep=2048",
+            "The link's hcc.keep=2048 is not a result limit of 64, 128, 256, 512 or 1024 MiB, so the result may take 1024 MiB.",
+        ),
+    ] {
+        let got = notes(&format!("scene=hcc&{q}"));
+        assert_eq!(got, [said], "{q}");
+    }
 }
 
 #[test]
@@ -765,4 +1063,291 @@ fn a_run_stopped_between_frames_keeps_them_and_says_so_in_its_archive() {
     assert_eq!(runtime["output_times"], 2);
     let root = json_of(&files["result.zarr/zarr.json"]);
     assert_eq!(root["attributes"]["voxstrata"]["written"], 2);
+}
+
+#[test]
+fn the_continuous_model_plans_its_ellipsoid_and_stores_its_flow_once() {
+    // the plan: the form's ellipsoid in place of each of the study's spheres, the flow fixed
+    // (the continuous model's material does not move the fluid), the study's times to the end
+    let settings = HccSettings {
+        model: HccModel::Continuous,
+        grid: 10,
+        days: 1,
+        axes_um: [700.0, 300.0, 450.0],
+        rotation_deg: [10.0, -20.0, 45.0],
+        ..HccSettings::DEMO
+    };
+    let p = plan(settings);
+    let states = p.study["voxel"]["initial_states"].as_array().unwrap();
+    assert_eq!(states.len(), 3);
+    for state in states {
+        assert_eq!(
+            state["semiaxes_um"],
+            json!([700.0, 300.0, 450.0]),
+            "{state}"
+        );
+        assert_eq!(state["rotation_deg"], json!([10.0, -20.0, 45.0]), "{state}");
+        assert!(state.get("radius_um").is_none(), "the sphere goes: {state}");
+        assert_eq!(state["center_um"], json!([1500, 1500, 1500]));
+    }
+    assert!(p.study["voxel"].get("exclusive").is_none());
+    assert_eq!(p.times, [0.0, 21_600.0, 43_200.0, 64_800.0, 86_400.0]);
+    assert_eq!(p.study["time"]["end"], json!(86_400.0));
+    assert!(p.lineage.is_empty(), "no lineage in the continuous model");
+    assert_eq!(p.inputs.model.name, "hcc_lenvatinib.xml");
+    let fixed: Vec<&str> = p
+        .images
+        .iter()
+        .filter(|i| !i.timed)
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(
+        fixed,
+        ["pressure", "velocity_x", "velocity_y", "velocity_z"]
+    );
+    assert!(p.images.iter().all(|i| i.categories.is_empty()));
+    assert!(p.images.iter().any(|i| i.name == "cells.f_voxel_sensitive"));
+
+    // the run: its store opens in 3D in a map of measures, each time written as it comes
+    let (mut h, worker, plan) = running(
+        "scene=hcc&hcc.model=continuous&hcc.days=1&hcc.grid=10&hcc.axes=700,300,450&hcc.rotation=10,-20,45",
+    );
+    assert_eq!(*plan, *p, "the page runs the plan of its link");
+    for t in 0..plan.times.len() {
+        worker.frame(&plan, t);
+    }
+    worker.post(RunMessage::Done { seconds: 2.0 });
+    until(&mut h, 20, "the run done", |a| {
+        a.run_panel().unwrap().phase() == Phase::Done && a.times_written() == Some(5)
+    });
+    for _ in 0..10 {
+        h.step();
+    }
+    let report = h.state().report();
+    assert_eq!(report["panel_views"][0], "3d", "{report}");
+    assert_eq!(report["panel_variables"][0], "lenvatinib");
+    assert_eq!(report["panel_maps"][0], "viridis");
+    assert_eq!(report["times"], 5);
+    assert!(
+        panel(&h).states_line().is_empty(),
+        "no states in the continuous model"
+    );
+
+    // its archive: the flow once, of the first time; the rest at each time
+    h.get_by_role_and_label(Role::Button, "Download ZIP")
+        .click();
+    h.step();
+    let (name, zip) = worker
+        .script
+        .lock()
+        .unwrap()
+        .saved
+        .pop()
+        .expect("an archive");
+    assert_eq!(name, "hcc-continuous-10.zip");
+    let files = unzip(&zip);
+    let chunks = |image: &str| -> Vec<&String> {
+        files
+            .keys()
+            .filter(|k| k.starts_with(&format!("result.zarr/{image}/0/c/")))
+            .collect()
+    };
+    for image in ["properties/pressure", "properties/velocity_x"] {
+        assert_eq!(
+            chunks(image),
+            [&format!("result.zarr/{image}/0/c/0/0/0")],
+            "{image}"
+        );
+    }
+    let pressure = &files["result.zarr/properties/pressure/0/c/0/0/0"];
+    let (values, _) = pressure.as_chunks::<4>();
+    assert_eq!(
+        f32::from_le_bytes(values[3]),
+        3.0 / 1e4,
+        "the first time's values"
+    );
+    assert_eq!(chunks("fields/cells.f_voxel_sensitive").len(), 5);
+    assert!(!files.keys().any(|k| k.contains("/diagnostics/cell_id")));
+    let store = voxstrata_io::zarr3::MemoryStore::new();
+    for (k, v) in &files {
+        store.insert(k.strip_prefix("result.zarr/").unwrap(), v.clone());
+    }
+    let opened =
+        pollster::block_on(voxstrata_io::result5::ResultStore::open(Arc::new(store))).unwrap();
+    assert_eq!(opened.written(), 5);
+    let pressure = opened
+        .images()
+        .iter()
+        .find(|i| i.name == "pressure")
+        .expect("the pressure");
+    assert_eq!(pressure.kind, voxstrata_data::ImageKind::Property);
+    let field = pollster::block_on(opened.field("pressure")).expect("the pressure reads");
+    assert_eq!(field.grid().dims, [10, 10, 10]);
+}
+
+/// A `result/5` store of `plan` set up, its first output time written.
+fn store_of(plan: &Arc<HccPlan>) -> voxstrata_io::zarr3::MemoryStore {
+    let store = voxstrata_io::zarr3::MemoryStore::new();
+    let setup = VoxelSetup {
+        plan: plan.clone(),
+        times: plan.times.clone(),
+        memory_bytes: 1 << 20,
+        grouped_cells: 1,
+        engine: json!({"version": "0.3.0-rc.1"}),
+        resolved: plan.study.clone(),
+        loaded_s: 0.1,
+        seconds: 0.2,
+        mode: Mode {
+            cores: 1,
+            why: None,
+        },
+    };
+    let mut writer =
+        voxstrata_studio::hcc_store::HccStore::create(store.clone(), &setup, &json!({}), 0.0)
+            .expect("the store set up");
+    let n = plan.grid().pow(3);
+    writer
+        .append(&VoxelFrame {
+            index: 0,
+            time_s: 0.0,
+            images: plan.images.iter().map(|_| vec![1.0; n]).collect(),
+            lineage: plan.lineage.iter().map(|_| vec![1; n]).collect(),
+            events: json!([]),
+            balance: json!({}),
+            memory_bytes: 1 << 20,
+            simulation_s: 0.1,
+            seconds: 0.3,
+            mode: Mode {
+                cores: 1,
+                why: None,
+            },
+        })
+        .expect("the first time written");
+    store
+}
+
+/// A read of the mesh worker's, answered by the page's run's store of this thread.
+fn read_of_the_page(
+    ask: voxstrata_studio::mesh_worker::LiveAsk,
+) -> voxstrata_studio::mesh_worker::LiveReading {
+    Box::pin(async move { voxstrata_studio::mesh_worker::answer_live(&ask) })
+}
+
+#[test]
+fn the_mesh_worker_keeps_only_the_current_runs_store_open() {
+    // the mesh worker reads the page's run through the page; a new run's store takes the place
+    // of the last one's, whose store and fields it lets go
+    let plan = plan(HccSettings {
+        grid: 10,
+        days: 1,
+        ..HccSettings::DEMO
+    });
+    let (first, second) = (900_001, 900_002);
+    let read: voxstrata_studio::mesh_worker::ReadFn = read_of_the_page;
+    voxstrata_studio::mesh_worker::set_live_store(first, store_of(&plan));
+    let opened = pollster::block_on(voxstrata_studio::live_voxels::field(
+        first,
+        "lenvatinib",
+        Some(read),
+    ));
+    assert!(opened.is_ok(), "the first run's field opens");
+    assert!(voxstrata_studio::live_voxels::open_runs().contains(&first));
+    voxstrata_studio::mesh_worker::set_live_store(second, store_of(&plan));
+    let opened = pollster::block_on(voxstrata_studio::live_voxels::field(
+        second,
+        "lenvatinib",
+        Some(read),
+    ));
+    assert!(opened.is_ok(), "the second run's field opens");
+    let open = voxstrata_studio::live_voxels::open_runs();
+    assert!(open.contains(&second), "{open:?}");
+    assert!(
+        !open.contains(&first),
+        "the last run's store is let go: {open:?}"
+    );
+}
+
+#[test]
+fn the_memory_limits_are_clamped_to_the_pages_budget_and_wasm32() {
+    // a link may name any of the lists; wasm32 holds at most 65536 pages of 64 KiB (4 GiB)
+    let fake = || Box::new(FakeRun(Arc::new(Mutex::new(Script::default()))));
+    let panel = RunPanel::new(
+        fake(),
+        &PageLink::read("scene=hcc&hcc.memory=4096&hcc.keep=1024"),
+        8,
+    );
+    let big = *panel.hcc();
+    assert_eq!((big.engine_mib, big.keep_mib), (4096, 1024));
+    assert_eq!(big.engine_pages(), 65_536, "4 GiB is wasm32's whole memory");
+    let past = HccSettings {
+        engine_mib: 1 << 20,
+        ..HccSettings::DEMO
+    }
+    .bounded();
+    assert!(past.engine_pages() <= 65_536, "{past:?}");
+    // a run asks at most what the page keeps, of the engine's memory and of the result's
+    let (mut h, worker) = harness("scene=hcc&hcc.memory=4096&hcc.keep=1024&hcc.grid=10");
+    ready(&mut h);
+    h.state_mut()
+        .run_panel_mut()
+        .unwrap()
+        .keep_at_most(256 << 20);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    let asked = worker.asked().hcc;
+    assert_eq!(
+        (asked.engine_mib, asked.keep_mib),
+        (256, 256),
+        "the limits within the page's 256 MiB"
+    );
+    assert_eq!(asked.engine_pages(), 256 * 16);
+    // the link keeps what the reader chose
+    assert!(
+        h.state().link().contains("hcc.memory=4096"),
+        "{}",
+        h.state().link()
+    );
+}
+
+#[test]
+fn the_categorical_map_is_offered_for_states_alone() {
+    let (mut h, worker, plan) = running("scene=hcc&hcc.days=1&hcc.grid=10");
+    worker.frame(&plan, 0);
+    until(&mut h, 20, "the first output time", |a| {
+        a.times_written() == Some(1)
+    });
+    // a measure (the drug): its maps are of measures, no categories among them
+    h.get_by_role_and_label(Role::ComboBox, "Colour map")
+        .click();
+    h.run();
+    for map in ["viridis", "magma", "grey"] {
+        assert!(h.query_by_label(map).is_some(), "{map} is offered");
+    }
+    assert!(
+        h.query_by_label("categorical").is_none(),
+        "a measure is not binned into categories"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run();
+    // the states: drawn in their categories, their key in place of the list of maps
+    h.state_mut().document_mut().panels[0].variable = "cells.state".to_owned();
+    until(&mut h, 20, "the states shown", |a| {
+        a.report()["panel_maps"][0] == "categorical"
+    });
+    h.run();
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, "Colour map")
+            .is_none()
+    );
+    assert!(shows(&h, "Sensitive tumour"));
+    // nor does a link name it
+    let link = PageLink::read("scene=hcc&p1.map=categorical");
+    let notes: Vec<&str> = link.notes.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(
+        notes,
+        [
+            "The link's p1.map=categorical is not viridis, cividis, magma, diverging or grey, so \
+          viridis is shown."
+        ]
+    );
 }

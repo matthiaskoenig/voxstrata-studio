@@ -12,8 +12,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use voxstrata_io::testing::{Result4Builder, TotalSpec};
 use voxstrata_studio::run_panel::{
-    Isolation, KEEP_BYTES, Meshed, Mode, Phase, Progress, RunMessage, RunPanel, RunRequest, Runner,
-    Scene, worker_why,
+    Isolation, KEEP_BYTES, Lobule, Meshed, Mode, Phase, Progress, RunMessage, RunPanel, RunRequest,
+    Runner, Scene, worker_why,
 };
 use voxstrata_studio::{PageLink, StudioApp};
 
@@ -992,4 +992,93 @@ fn the_totals_legend_goes_under_the_lanes_where_the_pane_is_too_narrow_for_both(
         h.key_press(egui::Key::Escape);
         h.step();
     }
+}
+
+#[test]
+fn the_lobule_runs_inputs_are_in_the_address_and_a_reload_restores_them() {
+    let query = "scene=lobule2d&lobule.radius=250&lobule.rings=2&lobule.jitter=0.15&\
+                 lobule.seed=7&lobule.central=40&lobule.portal=20&lobule.wall=10&\
+                 lobule.interior=40&lobule.minutes=60";
+    let link = PageLink::read(query);
+    assert!(link.notes.is_empty(), "{:?}", link.notes);
+    let (mut h, worker) = harness(query, isolated());
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    // the address the page writes is the link's: a reload runs the same
+    h.step();
+    let address = h.state().link();
+    assert!(address.ends_with(&format!("?{query}")), "{address}");
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    {
+        let script = worker.script.lock().unwrap();
+        let asked = &script.started[0];
+        assert_eq!(asked.minutes, 60);
+        let l = asked.lobule;
+        assert_eq!(
+            (l.radius_um, l.rings, l.jitter, l.seed),
+            (250.0, 2, 0.15, 7)
+        );
+        assert_eq!(
+            (l.central_um, l.portal_um, l.wall_um, l.interior_um),
+            (40.0, 20.0, 10.0, 40.0)
+        );
+    }
+    // a change in the form goes in the address
+    h.get_by_role_and_label(Role::Button, "Stop").click();
+    h.step();
+    until(&mut h, 10, "the run stopped", |a| {
+        a.run_panel().unwrap().phase() != Phase::Loading
+    });
+    h.get_by_role_and_label(Role::SpinButton, "Rings")
+        .increment_accesskit();
+    h.step();
+    h.step();
+    assert_eq!(
+        h.get_by_role_and_label(Role::SpinButton, "Rings")
+            .value()
+            .as_deref(),
+        Some("3"),
+        "a screen reader's step is a whole ring"
+    );
+    let address = h.state().link();
+    assert!(address.contains("lobule.rings=3"), "{address}");
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::SpinButton, "Rings")
+            .decrement_accesskit();
+        h.step();
+    }
+    h.step();
+    assert_eq!(
+        h.get_by_role_and_label(Role::SpinButton, "Rings")
+            .value()
+            .as_deref(),
+        Some("1")
+    );
+    // a slab's lobule is fixed: its duration is kept, the 2D lobule's inputs left out
+    let link = PageLink::read("scene=slab3d&lobule.radius=250&lobule.minutes=90");
+    let notes: Vec<&str> = link.notes.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(
+        notes,
+        ["The link's lobule.radius is the 2D lobule's input (scene=lobule2d), so it is left out."]
+    );
+    let (mut h, worker) = harness(
+        "scene=slab3d&lobule.radius=250&lobule.minutes=90",
+        isolated(),
+    );
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    h.step();
+    let address = h.state().link();
+    assert!(
+        address.ends_with("?scene=slab3d&lobule.minutes=90"),
+        "{address}"
+    );
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    let script = worker.script.lock().unwrap();
+    assert_eq!(script.started[0].minutes, 90);
+    assert_eq!(script.started[0].lobule, Lobule::SLAB);
 }

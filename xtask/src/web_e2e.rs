@@ -16,6 +16,7 @@
 
 mod element;
 mod hcc;
+mod png;
 mod run;
 
 use std::path::Path;
@@ -56,6 +57,18 @@ const CHROME_ARGS: &str =
 
 const SESSION: &str = "voxstrata-web-e2e";
 
+/// The port of the session's browser for the DevTools protocol (a free one, chosen once): the
+/// checks which need what chrome-devtools-axi does not say (where downloads go) speak to the
+/// browser there.
+fn debugging_port() -> u16 {
+    static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *PORT.get_or_init(|| {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map_or(9333, |a| a.port())
+    })
+}
+
 /// Runs chrome-devtools-axi in this E2E's own session.
 fn axi(args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("npx");
@@ -64,7 +77,10 @@ fn axi(args: &[&str]) -> Result<String, String> {
         .args(args)
         .env("CHROME_DEVTOOLS_AXI_SESSION", SESSION);
     if std::env::var_os("CHROME_DEVTOOLS_AXI_CHROME_ARGS").is_none() {
-        command.env("CHROME_DEVTOOLS_AXI_CHROME_ARGS", CHROME_ARGS);
+        command.env(
+            "CHROME_DEVTOOLS_AXI_CHROME_ARGS",
+            format!("{CHROME_ARGS} --remote-debugging-port={}", debugging_port()),
+        );
     }
     let out = command
         .output()
@@ -276,9 +292,17 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     let base = format!("http://127.0.0.1:{port}/");
     let mut m = Measured::default();
     let mut failed = Vec::new();
+    // a browser of this run's own (its debugging port this run's)
+    let _ = axi(&["stop"]);
     if only_hcc {
         let _ = axi(&["stop"]);
-        let result = hcc::checks(&base, &out, &mut failed);
+        // `hcc <part of a check's name>`: that check alone
+        let only = args
+            .iter()
+            .skip_while(|a| *a != "hcc")
+            .nth(1)
+            .map(String::as_str);
+        let result = hcc::checks(&base, &out, &mut failed, only);
         let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");

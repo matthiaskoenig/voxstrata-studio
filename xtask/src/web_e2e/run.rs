@@ -128,7 +128,7 @@ pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), St
         devtools_request(base),
     );
     run("the_run_page_holds_at_390_and_1280_px", holds(base, out));
-    super::hcc::checks(base, out, failed)?;
+    super::hcc::checks(base, out, failed, None)?;
     let _ = axi(&["emulate", "--viewport", "1280x900x1"]);
     Ok(())
 }

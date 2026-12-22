@@ -177,7 +177,7 @@ fn a_row_too_narrow_keeps_its_kind_whole_and_shortens_its_label() {
 
 #[test]
 fn a_field_on_an_overlay_is_dark_in_every_theme() {
-    // overlays sit on the views, dark in every theme: a field on one is dark, its text light
+    // overlays are dark in every theme, on any view: a field on one is dark, its text light
     for kind in [ThemeKind::GraphiteDark, ThemeKind::GraphiteLight] {
         let mut h = Harness::builder()
             .with_size([240.0, 120.0])
@@ -404,8 +404,9 @@ fn a_backed_scale_bar_reads_on_a_light_picture() {
             });
         h.run();
         let image = h.render().expect("the picture");
-        // the darkest pixel of each half: the bare bar's light ink is lost on white, the
-        // backed one sits on the overlays' dark fill
+        // the darkest pixel of each half: the bare bar's ink is its view's (light on the dark
+        // theme's views, lost on white; dark on the light theme's), the backed one sits on the
+        // overlays' dark fill
         let darkest = |x0: u32, x1: u32| {
             (x0..x1)
                 .flat_map(|x| (0..image.height()).map(move |y| (x, y)))
@@ -417,7 +418,11 @@ fn a_backed_scale_bar_reads_on_a_light_picture() {
                 .unwrap_or(0)
         };
         let w = image.width();
-        assert!(darkest(0, w / 2) > 450, "{kind:?}: the bare bar is light");
+        if kind == ThemeKind::GraphiteDark {
+            assert!(darkest(0, w / 2) > 450, "{kind:?}: the bare bar is light");
+        } else {
+            assert!(darkest(0, w / 2) < 200, "{kind:?}: the bare bar is dark");
+        }
         assert!(
             darkest(w / 2, w) < 300,
             "{kind:?}: the backed bar is on a dark backing"

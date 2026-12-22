@@ -50,6 +50,9 @@ const EXCLUSIVE_CELLS: [&str; 7] = [
 /// images are float32 previews, exact only below 2^24.
 pub const LINEAGE: [&str; 3] = ["clone", "parent", "cell_id"];
 
+/// The most a wasm32 memory holds, in pages of 64 KiB (4 GiB): the engine's limit at most.
+pub const WASM32_PAGES: u32 = 65_536;
+
 /// The axes of the vectors, x y z.
 const AXES: [&str; 3] = ["x", "y", "z"];
 
@@ -200,9 +203,32 @@ impl HccSettings {
         u64::from(self.keep_mib) << 20
     }
 
-    /// The engine's memory in pages of 64 KiB (`memory.maximumPages`).
+    /// The engine's memory in pages of 64 KiB (`memory.maximumPages`), at most wasm32's.
     pub fn engine_pages(&self) -> u32 {
-        self.engine_mib * 16
+        self.engine_mib.saturating_mul(16).min(WASM32_PAGES)
+    }
+
+    /// The settings a run asks for in a page which holds `page_bytes` (the web's host budget):
+    /// the engine's memory and the result's each at most that, the largest of its list within
+    /// it (the list's least where none is).
+    pub fn within(self, page_bytes: u64) -> HccSettings {
+        let page = u32::try_from(page_bytes >> 20).unwrap_or(u32::MAX);
+        let at_most = |v: u32, list: &[u32]| {
+            if v <= page {
+                v
+            } else {
+                list.iter()
+                    .copied()
+                    .filter(|c| *c <= page)
+                    .max()
+                    .unwrap_or(list[0])
+            }
+        };
+        HccSettings {
+            engine_mib: at_most(self.engine_mib, &ENGINE_MIB),
+            keep_mib: at_most(self.keep_mib, &KEEP_MIB),
+            ..self
+        }
     }
 
     /// The files of the bundle the run is made of (under its `live/hcc/`): the study, the

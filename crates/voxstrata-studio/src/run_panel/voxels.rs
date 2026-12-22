@@ -173,28 +173,50 @@ impl RunPanel {
 
     /// The voxel run is set up: refused where its store would keep more than the page (or its
     /// result limit) holds, else its store made and opened.
-    pub(super) fn set_up(&mut self, setup: VoxelSetup) {
-        let plan = setup.plan.clone();
+    /// The voxel run planned, its worker not started: refused where its output times would
+    /// take more than the result's limit or the page holds (before voxstrata loads), else let
+    /// go on.
+    pub(super) fn keep_or_refuse(&mut self, plan: &HccPlan) {
+        if self.phase != Phase::Loading {
+            return;
+        }
+        if let Some(refusal) = self.refusal(plan) {
+            self.end(refusal);
+            return;
+        }
+        self.runner.proceed();
+    }
+
+    /// Why the page refuses to keep the output times of `plan` (none: it keeps them).
+    fn refusal(&self, plan: &HccPlan) -> Option<String> {
         let keeps = plan.bytes_kept();
         let limit = plan.settings.keep_bytes();
-        if keeps > self.keep_bytes.min(limit) {
-            self.end(if limit < self.keep_bytes {
-                format!(
-                    "The run would keep {} of output times, more than its result limit of {}: \
-                     raise the limit (up to {}), or choose a smaller grid or a shorter duration.",
-                    format_bytes(keeps),
-                    format_bytes(limit),
-                    format_bytes(self.keep_bytes)
-                )
-            } else {
-                format!(
-                    "The run would keep {} of output times, more than the {} this page keeps: \
-                     {}.",
-                    format_bytes(keeps),
-                    format_bytes(self.keep_bytes),
-                    Scene::Hcc.smaller()
-                )
-            });
+        if keeps <= self.keep_bytes.min(limit) {
+            return None;
+        }
+        Some(if limit < self.keep_bytes {
+            format!(
+                "The run would keep {} of output times, more than its result limit of {}: \
+                 raise the limit (up to {}), or choose a smaller grid or a shorter duration.",
+                format_bytes(keeps),
+                format_bytes(limit),
+                format_bytes(self.keep_bytes)
+            )
+        } else {
+            format!(
+                "The run would keep {} of output times, more than the {} this page keeps: {}.",
+                format_bytes(keeps),
+                format_bytes(self.keep_bytes),
+                Scene::Hcc.smaller()
+            )
+        })
+    }
+
+    pub(super) fn set_up(&mut self, setup: VoxelSetup) {
+        let plan = setup.plan.clone();
+        // (planned and kept before its worker; a plan which is not that one is refused here)
+        if let Some(refusal) = self.refusal(&plan) {
+            self.end(refusal);
             return;
         }
         let Some(store) = self.store.clone() else {
