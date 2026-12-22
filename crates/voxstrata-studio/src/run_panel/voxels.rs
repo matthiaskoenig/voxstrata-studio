@@ -171,13 +171,11 @@ impl RunPanel {
         v.writer.finish(&runtime, ended);
     }
 
-    /// The voxel run is set up: refused where its store would keep more than the page (or its
-    /// result limit) holds, else its store made and opened.
     /// The voxel run planned, its worker not started: refused where its output times would
     /// take more than the result's limit or the page holds (before voxstrata loads), else let
-    /// go on.
+    /// go on; never where it is being stopped.
     pub(super) fn keep_or_refuse(&mut self, plan: &HccPlan) {
-        if self.phase != Phase::Loading {
+        if self.phase != Phase::Loading || self.stopping {
             return;
         }
         if let Some(refusal) = self.refusal(plan) {
@@ -212,6 +210,9 @@ impl RunPanel {
         })
     }
 
+    /// The voxel run is set up: its store made and opened, its first output time on the way;
+    /// refused (as when it was planned) where its store would keep more than the page or its
+    /// result limit holds.
     pub(super) fn set_up(&mut self, setup: VoxelSetup) {
         let plan = setup.plan.clone();
         // (planned and kept before its worker; a plan which is not that one is refused here)

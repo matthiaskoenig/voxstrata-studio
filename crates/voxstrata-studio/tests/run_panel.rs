@@ -1082,3 +1082,73 @@ fn the_lobule_runs_inputs_are_in_the_address_and_a_reload_restores_them() {
     assert_eq!(script.started[0].minutes, 90);
     assert_eq!(script.started[0].lobule, Lobule::SLAB);
 }
+
+#[test]
+fn an_elements_changed_lobule_attributes_are_the_next_runs() {
+    let attributes = |pairs: &[(&str, &str)]| {
+        PageLink::of_element(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+        )
+    };
+    let (mut h, worker) = harness("scene=lobule2d", isolated());
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    // the element's attributes changed: the same scene, shown in place, its inputs taken
+    let changed = attributes(&[
+        ("scene", "lobule2d"),
+        ("lobule.radius", "250"),
+        ("lobule.minutes", "45"),
+    ]);
+    assert!(h.state_mut().show_link(changed));
+    h.step();
+    let asked = panel(&h).browser_run().lobule;
+    assert_eq!((asked.radius_um, asked.minutes), (Some(250.0), Some(45)));
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    let script = worker.script.lock().unwrap();
+    assert_eq!(script.started[0].lobule.radius_um, 250.0);
+    assert_eq!(script.started[0].minutes, 45);
+}
+
+#[test]
+fn the_arrow_keys_step_a_whole_input_only_while_it_may_change() {
+    let (mut h, _worker) = harness("scene=lobule2d", isolated());
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    let rings = |h: &Harness<'static, StudioApp>| {
+        h.get_by_role_and_label(Role::SpinButton, "Rings")
+            .value()
+            .unwrap_or_default()
+    };
+    h.get_by_role_and_label(Role::SpinButton, "Rings").focus();
+    // (as the window does: each frame asked for drawn)
+    h.run();
+    h.key_press(egui::Key::ArrowUp);
+    h.step();
+    h.key_press(egui::Key::ArrowUp);
+    h.step();
+    assert_eq!(rings(&h), "2", "two whole steps up");
+    h.key_press(egui::Key::ArrowDown);
+    h.step();
+    assert_eq!(rings(&h), "1");
+    // a run starts with the field focused: the form is held, the keys step nothing
+    h.state_mut().run_panel_mut().unwrap().start();
+    h.key_press(egui::Key::ArrowUp);
+    h.step();
+    h.step();
+    assert_eq!(rings(&h), "1", "a held form takes no key");
+    // nor a screen reader's step
+    h.get_by_role_and_label(Role::SpinButton, "Rings")
+        .increment_accesskit();
+    h.step();
+    h.step();
+    assert_eq!(
+        rings(&h),
+        "1",
+        "a held form takes no step of a screen reader"
+    );
+}

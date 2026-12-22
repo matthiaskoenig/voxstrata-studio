@@ -525,7 +525,7 @@ pub enum RunAction {
     Refresh,
 }
 
-pub(crate) use view::{input, number, whole};
+pub(crate) use view::{input, number, row, whole};
 use voxels::VoxelRun;
 
 /// Where the panel's buttons and the panel are, for a page's tests.
@@ -581,6 +581,9 @@ pub struct RunPanel {
     voxels: Option<VoxelRun>,
     /// When the run started, s since the Unix epoch.
     started_at: f64,
+    /// Whether a stop takes what the worker posted before it: a run planned then is not let go
+    /// on ([`RunMessage::Planned`]).
+    stopping: bool,
     /// What the last download said (none: none was asked for).
     saved: Option<Result<String, String>>,
 }
@@ -642,6 +645,39 @@ fn grouped(n: u64) -> String {
     out
 }
 
+/// `settings` within what a page of `page_bytes` holds ([`HccSettings::within`]): what the
+/// form shows and the run asks; a limit of the link's lowered is said in `notes`.
+fn held_by_the_page(
+    settings: HccSettings,
+    page_bytes: u64,
+    notes: &mut Vec<String>,
+) -> HccSettings {
+    let held = settings.within(page_bytes);
+    let page = page_bytes >> 20;
+    for (name, asked, kept, what) in [
+        (
+            "memory",
+            settings.engine_mib,
+            held.engine_mib,
+            "the engine may use",
+        ),
+        (
+            "keep",
+            settings.keep_mib,
+            held.keep_mib,
+            "the result may take",
+        ),
+    ] {
+        if kept != asked {
+            notes.push(format!(
+                "The link's hcc.{name}={asked} is more than the {page} MiB this page holds, so \
+                 {what} {kept} MiB."
+            ));
+        }
+    }
+    held
+}
+
 /// `message` as the end of a sentence: no stop of its own.
 pub(crate) fn clause(message: &str) -> &str {
     message.trim().trim_end_matches('.')
@@ -664,6 +700,7 @@ impl RunPanel {
             }
             None => Scene::Lobule2d,
         };
+        let hcc = held_by_the_page(HccSettings::of(&link.view.run.hcc), KEEP_BYTES, &mut notes);
         let threads = threads.max(1);
         let cores = link.view.run.workers.map_or(threads, |w| w + 1);
         RunPanel {
@@ -697,9 +734,10 @@ impl RunPanel {
                 dose: Rect::NOTHING,
                 panel: Rect::NOTHING,
             },
-            hcc: HccSettings::of(&link.view.run.hcc),
+            hcc,
             voxels: None,
             started_at: 0.0,
+            stopping: false,
             saved: None,
         }
     }
@@ -806,6 +844,25 @@ impl RunPanel {
         std::mem::take(&mut self.actions)
     }
 
+    /// Take the inputs of `link` (an element's attributes changed, its scene the same): the
+    /// lobule's, the duration and the HCC demo's, for the next run (a run going keeps its own).
+    pub fn take_inputs(&mut self, link: &PageLink) {
+        if self.phase.running() {
+            return;
+        }
+        let run = &link.view.run;
+        self.lobule = Lobule::of(&run.lobule);
+        self.minutes = run.lobule.minutes.unwrap_or(DEMO_MINUTES);
+        let held = held_by_the_page(HccSettings::of(&run.hcc), self.keep_bytes, &mut self.notes);
+        self.set_hcc(held);
+    }
+
+    /// The number of the panel's last run (0: none yet); a page's runs are numbered apart from
+    /// every other's.
+    pub fn run(&self) -> u32 {
+        self.run
+    }
+
     /// Whether the run's store is the run `run`'s (a later run replaced it).
     pub fn is_current(&self, run: u32) -> bool {
         self.run == run
@@ -814,6 +871,9 @@ impl RunPanel {
     /// Hold the run's store to `bytes` (tests: less than [`KEEP_BYTES`]).
     pub fn keep_at_most(&mut self, bytes: u64) {
         self.keep_bytes = bytes;
+        if !self.phase.running() {
+            self.hcc = self.hcc.within(bytes);
+        }
     }
 
     /// The mode of a run of the cores chosen.
@@ -889,8 +949,11 @@ impl RunPanel {
         if !self.phase.running() {
             return;
         }
-        // what the worker posted before the stop is the run's
+        // what the worker posted before the stop is the run's (but a plan: its worker never
+        // starts)
+        self.stopping = true;
         self.take_messages();
+        self.stopping = false;
         if !self.phase.running() {
             return;
         }
@@ -1095,11 +1158,30 @@ impl RunPanel {
         let scene = self.asked.as_ref().map_or(self.scene, |a| a.scene);
         let then = if scene.is_hcc() {
             if why.contains("memory.maximumPages") || why.contains("out of memory") {
-                // the engine's memory: the limit the page allows, or less to hold
-                format!(
-                    "Raise the engine memory (up to {}), or choose a smaller grid.",
-                    crate::hcc_form::mib((self.keep_bytes >> 20) as u32)
-                )
+                // the engine's memory: more, where the page allows it, or less to hold
+                let most = HccSettings {
+                    engine_mib: u32::MAX,
+                    ..HccSettings::DEMO
+                }
+                .bounded()
+                .within(self.keep_bytes)
+                .engine_mib;
+                let asked = self
+                    .asked
+                    .as_ref()
+                    .map_or(self.hcc.engine_mib, |a| a.hcc.engine_mib);
+                if asked < most {
+                    format!(
+                        "Raise the engine memory (up to {}), or choose a smaller grid.",
+                        crate::hcc_form::mib(most)
+                    )
+                } else {
+                    format!(
+                        "Its engine memory is the most this page allows ({}): choose a smaller \
+                         grid.",
+                        crate::hcc_form::mib(most)
+                    )
+                }
             } else {
                 "Change the inputs and run again.".to_owned()
             }

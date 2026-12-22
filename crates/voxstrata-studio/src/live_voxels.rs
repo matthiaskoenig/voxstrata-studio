@@ -8,7 +8,7 @@
 //! again: a brick of a time past what it knew is read once more after a refresh, so that a time
 //! the page counts as written is never refused as unwritten elsewhere.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use voxstrata_data::volume::BrickSource;
@@ -17,31 +17,58 @@ use voxstrata_io::result5::ResultStore;
 use voxstrata_io::zarr3::{MemoryStore, Store};
 use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid};
 
-/// The store of the page's run, by its number: the last run's.
-static PAGE: Mutex<Option<(u32, MemoryStore)>> = Mutex::new(None);
+/// The stores of the page's runs, by run: each held until its owner releases it
+/// ([`release`]), so that runs open at once (two elements', two panels') never evict each
+/// other.
+static PAGE: Mutex<BTreeMap<u32, MemoryStore>> = Mutex::new(BTreeMap::new());
 
-/// Hold `store` as the voxel store of the page's run `run` (in place of the last run's, whose
-/// stores open here are let go).
+/// Hold `store` as the voxel store of the page's run `run`, beside the other runs' held.
 pub fn set(run: u32, store: MemoryStore) {
-    *PAGE.lock().expect("the page's run") = Some((run, store));
-    let_go_before(run);
-}
-
-/// Let the stores of the runs before `run` go: a run's number is past every earlier one's
-/// ([`crate::run_panel::RunPanel`] numbers them in the page).
-fn let_go_before(run: u32) {
-    OPEN.lock()
-        .expect("the open stores")
-        .retain(|(r, _), _| *r >= run);
+    PAGE.lock().expect("the page's runs").insert(run, store);
 }
 
 /// The voxel store of the page's run `run`, where this instance holds it.
 pub fn store_of(run: u32) -> Option<MemoryStore> {
-    PAGE.lock()
-        .expect("the page's run")
-        .as_ref()
-        .filter(|(r, _)| *r == run)
-        .map(|(_, s)| s.clone())
+    PAGE.lock().expect("the page's runs").get(&run).cloned()
+}
+
+/// Let run `run`'s store go, by its owner (the run's page shows another run, or is let go):
+/// the page's copy, the mesh worker's link to it ([`crate::mesh_worker::release_live`]), and
+/// what is open of it here; on the web the mesh worker is told to close it too
+/// ([`crate::mesh_worker::ToMesh::CloseLive`]).
+pub fn release(run: u32) {
+    PAGE.lock().expect("the page's runs").remove(&run);
+    crate::mesh_worker::release_live(run);
+    close(run);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(ask) = crate::mesh_worker::mesh_link() {
+        let message = crate::bridge::encode(&crate::mesh_worker::ToMesh::CloseLive { run });
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = ask(message).await;
+        });
+    }
+}
+
+/// Let every run's store go (the page or its element is let go).
+pub fn release_all() {
+    let runs: Vec<u32> = PAGE
+        .lock()
+        .expect("the page's runs")
+        .keys()
+        .copied()
+        .collect();
+    for run in runs.into_iter().chain(crate::mesh_worker::live_runs()) {
+        release(run);
+    }
+    OPEN.lock().expect("the open stores").clear();
+}
+
+/// Close what is open here of run `run`'s store (its fields; the mesh worker's, as the page
+/// asks: [`crate::mesh_worker::ToMesh::CloseLive`]).
+pub fn close(run: u32) {
+    OPEN.lock()
+        .expect("the open stores")
+        .retain(|(r, _), _| *r != run);
 }
 
 /// Where a reader reads the run's store: of its own memory, or asking the page.
@@ -57,8 +84,8 @@ type Opened = std::collections::BTreeMap<
 /// The stores of the page's run open here.
 static OPEN: Mutex<Opened> = Mutex::new(std::collections::BTreeMap::new());
 
-/// The runs whose stores are open here, each once (for tests: only the page's current run's
-/// stay).
+/// The runs whose stores are open here, each once (for tests: a run released is not among
+/// them).
 pub fn open_runs() -> Vec<u32> {
     let mut runs: Vec<u32> = OPEN
         .lock()
@@ -91,8 +118,6 @@ async fn result_store(run: u32, read: Reads) -> Result<Arc<ResultStore>, DataErr
         }
     };
     let store = Arc::new(ResultStore::open(backing).await.map_err(io_error)?);
-    // (the mesh worker learns of a new run here, as the render worker first asks of it)
-    let_go_before(run);
     OPEN.lock()
         .expect("the open stores")
         .entry((run, through_page))

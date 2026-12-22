@@ -40,6 +40,20 @@ pub(super) struct RunPage {
     pub(super) timeline: egui::Rect,
 }
 
+/// The page owns the stores of its runs it opened ([`crate::live_voxels::set`]): it lets
+/// each go as another run's takes its place, and every one it holds as it is let go itself
+/// (the window closed, the element taken out). Runs of other pages (elements) are theirs.
+impl Drop for RunPage {
+    fn drop(&mut self) {
+        if let Some((run, _)) = self.shown {
+            crate::live_voxels::release(run);
+        }
+        if let Some((run, ..)) = &self.opening {
+            crate::live_voxels::release(*run);
+        }
+    }
+}
+
 impl RunPage {
     /// What the page's run asks for, as a link names it.
     fn browser_run(&self) -> BrowserRun {
@@ -264,6 +278,7 @@ impl StudioApp {
             Ok(Ok(dataset)) => dataset,
             Ok(Err(why)) => {
                 page.opening = None;
+                crate::live_voxels::release(run);
                 let ctx = self.base.ctx.clone();
                 self.note(
                     &ctx,
@@ -284,11 +299,17 @@ impl StudioApp {
         page.opening = None;
         // a later run's store replaces this one
         if !page.panel.is_current(run) {
+            crate::live_voxels::release(run);
             return;
         }
         let same = page.shown.is_some_and(|(_, shown)| shown == scene);
         let kept = page.link.take();
-        page.shown = Some((run, scene));
+        // the run shown before is let go as this one takes its place
+        if let Some((before, _)) = page.shown.replace((run, scene))
+            && before != run
+        {
+            crate::live_voxels::release(before);
+        }
         let link = match kept {
             Some(link) => link,
             None if same && self.studio.is_some() => PageLink::read(&self.link_query()),

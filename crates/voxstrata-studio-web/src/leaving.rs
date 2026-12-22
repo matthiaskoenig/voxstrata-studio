@@ -32,6 +32,8 @@ pub fn stop_workers() {
     for worker in WORKERS.with(|w| std::mem::take(&mut *w.borrow_mut())) {
         worker.terminate();
     }
+    // the runs' stores go with their workers (the run stops, its times with it)
+    voxstrata_studio::live_voxels::release_all();
 }
 
 /// Stop the page's workers when it goes into the back/forward cache (the page loads itself

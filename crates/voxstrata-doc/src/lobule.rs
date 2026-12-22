@@ -113,7 +113,7 @@ pub(crate) fn read(run: &mut LobuleRun, name: &str, value: &str) -> Result<(), (
     match name {
         "lobule.radius" => match within(value, RADIUS_UM) {
             Some(v) => run.radius_um = Some(um(v)),
-            None => return bad("a radius from 100 to 600 um", "the lobule is 300 um across"),
+            None => return bad("a radius from 100 to 600 um", "the radius is 300 um"),
         },
         "lobule.rings" => match whole(value, RINGS) {
             Some(v) => run.rings = Some(v),
@@ -129,11 +129,21 @@ pub(crate) fn read(run: &mut LobuleRun, name: &str, value: &str) -> Result<(), (
         },
         "lobule.central" => match within(value, VEIN_UM) {
             Some(v) => run.central_um = Some(um(v)),
-            None => return bad("a radius from 1 to 200 um", "the central vein is 30 um"),
+            None => {
+                return bad(
+                    "a radius from 1 to 200 um",
+                    "the central vein's radius is 30 um",
+                );
+            }
         },
         "lobule.portal" => match within(value, VEIN_UM) {
             Some(v) => run.portal_um = Some(um(v)),
-            None => return bad("a radius from 1 to 200 um", "the portal veins are 25 um"),
+            None => {
+                return bad(
+                    "a radius from 1 to 200 um",
+                    "the portal veins' radius is 25 um",
+                );
+            }
         },
         "lobule.wall" => match within(value, WALL_UM) {
             Some(v) => run.wall_um = Some(um(v)),
@@ -150,7 +160,12 @@ pub(crate) fn read(run: &mut LobuleRun, name: &str, value: &str) -> Result<(), (
         },
         "lobule.minutes" => match whole(value, MINUTES) {
             Some(v) => run.minutes = Some(v),
-            None => return bad("a whole number of minutes from 1 to 1440", "30 min run"),
+            None => {
+                return bad(
+                    "a whole number of minutes from 1 to 1440",
+                    "the run is 30 min",
+                );
+            }
         },
         _ => {}
     }

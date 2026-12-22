@@ -838,6 +838,24 @@ fn a_run_which_would_keep_more_than_the_page_holds_is_refused_before_its_worker(
 }
 
 #[test]
+fn a_run_stopped_with_its_plan_on_the_way_never_starts_its_worker() {
+    // the plan came in the frame before Stop: the stop takes it, and the run is not let go on
+    let (mut h, worker) = harness("scene=hcc&hcc.grid=10&hcc.days=1");
+    ready(&mut h);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.planned();
+    h.state_mut().run_panel_mut().unwrap().stop();
+    h.step();
+    assert_eq!(panel(&h).phase(), Phase::Stopped);
+    assert_eq!(
+        worker.script.lock().unwrap().proceeded,
+        0,
+        "a stopped run never starts its worker"
+    );
+}
+
+#[test]
 fn each_failure_says_what_to_do_about_it() {
     use voxstrata_studio::run_panel::Broken;
     let failed = |link: &str, message: RunMessage| {
@@ -884,6 +902,20 @@ fn each_failure_says_what_to_do_about_it() {
         "The run failed: voxstrata.wasm needs more memory than its maximum of 4096 wasm pages \
          (256 MiB, memory.maximumPages): an allocation failed with 250 MiB in use. Raise the \
          engine memory (up to 1\u{a0}GiB), or choose a smaller grid."
+    );
+    // already at the most the page allows: a smaller grid alone helps
+    assert_eq!(
+        failed(
+            "scene=hcc&hcc.grid=60",
+            RunMessage::Failed(
+                "voxstrata.wasm needs more memory than its maximum of 16384 wasm pages (1024 \
+                 MiB, memory.maximumPages)"
+                    .into()
+            )
+        ),
+        "The run failed: voxstrata.wasm needs more memory than its maximum of 16384 wasm pages \
+         (1024 MiB, memory.maximumPages). Its engine memory is the most this page allows \
+         (1\u{a0}GiB): choose a smaller grid."
     );
     // another error of voxstrata's: of the inputs
     assert_eq!(
@@ -1185,8 +1217,9 @@ fn the_continuous_model_plans_its_ellipsoid_and_stores_its_flow_once() {
     assert_eq!(field.grid().dims, [10, 10, 10]);
 }
 
-/// A `result/5` store of `plan` set up, its first output time written.
-fn store_of(plan: &Arc<HccPlan>) -> voxstrata_io::zarr3::MemoryStore {
+/// A `result/5` store of `plan` set up, its first output time written, each image's voxels
+/// `value`.
+fn store_of_value(plan: &Arc<HccPlan>, value: f32) -> voxstrata_io::zarr3::MemoryStore {
     let store = voxstrata_io::zarr3::MemoryStore::new();
     let setup = VoxelSetup {
         plan: plan.clone(),
@@ -1210,7 +1243,7 @@ fn store_of(plan: &Arc<HccPlan>) -> voxstrata_io::zarr3::MemoryStore {
         .append(&VoxelFrame {
             index: 0,
             time_s: 0.0,
-            images: plan.images.iter().map(|_| vec![1.0; n]).collect(),
+            images: plan.images.iter().map(|_| vec![value; n]).collect(),
             lineage: plan.lineage.iter().map(|_| vec![1; n]).collect(),
             events: json!([]),
             balance: json!({}),
@@ -1233,60 +1266,145 @@ fn read_of_the_page(
     Box::pin(async move { voxstrata_studio::mesh_worker::answer_live(&ask) })
 }
 
+/// The first brick's first value of field `field` of run `run`'s store, read here (through
+/// the page where `read`).
+fn first_value(
+    run: u32,
+    field: &str,
+    read: Option<voxstrata_studio::mesh_worker::ReadFn>,
+) -> Result<f32, String> {
+    let key = voxstrata_render::volume::BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    pollster::block_on(voxstrata_studio::live_voxels::brick(run, field, key, read))
+        .map(|b| b.texels[0])
+        .map_err(|e| e.to_string())
+}
+
 #[test]
-fn the_mesh_worker_keeps_only_the_current_runs_store_open() {
-    // the mesh worker reads the page's run through the page; a new run's store takes the place
-    // of the last one's, whose store and fields it lets go
+fn two_runs_open_at_once_each_read_their_own_store() {
+    // two elements' runs (or two panels'): each read by its run, neither evicting the other,
+    // as the page holds them and as the mesh worker reads them through the page
     let plan = plan(HccSettings {
         grid: 10,
         days: 1,
         ..HccSettings::DEMO
     });
-    let (first, second) = (900_001, 900_002);
     let read: voxstrata_studio::mesh_worker::ReadFn = read_of_the_page;
-    voxstrata_studio::mesh_worker::set_live_store(first, store_of(&plan));
-    let opened = pollster::block_on(voxstrata_studio::live_voxels::field(
-        first,
-        "lenvatinib",
-        Some(read),
-    ));
-    assert!(opened.is_ok(), "the first run's field opens");
-    assert!(voxstrata_studio::live_voxels::open_runs().contains(&first));
-    voxstrata_studio::mesh_worker::set_live_store(second, store_of(&plan));
-    let opened = pollster::block_on(voxstrata_studio::live_voxels::field(
-        second,
-        "lenvatinib",
-        Some(read),
-    ));
-    assert!(opened.is_ok(), "the second run's field opens");
-    let open = voxstrata_studio::live_voxels::open_runs();
-    assert!(open.contains(&second), "{open:?}");
-    assert!(
-        !open.contains(&first),
-        "the last run's store is let go: {open:?}"
+    let (a, b) = (910_001, 910_002);
+    voxstrata_studio::mesh_worker::set_live_store(a, store_of_value(&plan, 1.0));
+    voxstrata_studio::live_voxels::set(a, store_of_value(&plan, 1.0));
+    assert_eq!(first_value(a, "lenvatinib", Some(read)), Ok(1.0));
+    assert_eq!(first_value(a, "lenvatinib", None), Ok(1.0));
+    voxstrata_studio::mesh_worker::set_live_store(b, store_of_value(&plan, 2.0));
+    voxstrata_studio::live_voxels::set(b, store_of_value(&plan, 2.0));
+    assert_eq!(first_value(b, "lenvatinib", Some(read)), Ok(2.0));
+    assert_eq!(first_value(b, "lenvatinib", None), Ok(2.0));
+    // the first run still reads its own, through the page and here
+    assert_eq!(
+        first_value(a, "lenvatinib", Some(read)),
+        Ok(1.0),
+        "the first run's store, read through the page, after the second's opened"
     );
+    assert_eq!(first_value(a, "lenvatinib", None), Ok(1.0));
+    let open = voxstrata_studio::live_voxels::open_runs();
+    assert!(open.contains(&a) && open.contains(&b), "{open:?}");
+    // its owner lets the first go: it is gone, the second reads on
+    voxstrata_studio::live_voxels::release(a);
+    let open = voxstrata_studio::live_voxels::open_runs();
+    assert!(!open.contains(&a) && open.contains(&b), "{open:?}");
+    assert!(voxstrata_studio::live_voxels::store_of(a).is_none());
+    assert!(voxstrata_studio::mesh_worker::live_store(a).is_none());
+    assert!(first_value(a, "lenvatinib", Some(read)).is_err());
+    assert_eq!(first_value(b, "lenvatinib", Some(read)), Ok(2.0));
+    assert_eq!(first_value(b, "lenvatinib", None), Ok(2.0));
+    voxstrata_studio::live_voxels::release(b);
+    assert!(!voxstrata_studio::live_voxels::open_runs().contains(&b));
+}
+
+#[test]
+fn a_new_run_lets_the_last_runs_store_go_as_it_takes_its_place() {
+    let (mut h, worker, plan) = running("scene=hcc&hcc.days=1&hcc.grid=10");
+    worker.frame(&plan, 0);
+    until(&mut h, 20, "the first output time", |a| {
+        a.times_written() == Some(1)
+    });
+    let first = panel(&h).run();
+    assert!(voxstrata_studio::live_voxels::store_of(first).is_some());
+    worker.post(RunMessage::Done { seconds: 1.0 });
+    until(&mut h, 20, "done", |a| {
+        a.run_panel().unwrap().phase() == Phase::Done
+    });
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    let second = panel(&h).run();
+    assert_ne!(first, second);
+    // until the next store shows, the last one's is read
+    assert!(voxstrata_studio::live_voxels::store_of(first).is_some());
+    let plan = worker.set_up();
+    worker.frame(&plan, 0);
+    until(&mut h, 20, "the next store shown", |_| {
+        voxstrata_studio::live_voxels::store_of(second).is_some()
+            && voxstrata_studio::live_voxels::store_of(first).is_none()
+    });
+    assert!(voxstrata_studio::mesh_worker::live_store(first).is_none());
+    // the page let go: its run's store with it
+    drop(h);
+    assert!(voxstrata_studio::live_voxels::store_of(second).is_none());
 }
 
 #[test]
 fn the_memory_limits_are_clamped_to_the_pages_budget_and_wasm32() {
     // a link may name any of the lists; wasm32 holds at most 65536 pages of 64 KiB (4 GiB)
     let fake = || Box::new(FakeRun(Arc::new(Mutex::new(Script::default()))));
-    let panel = RunPanel::new(
-        fake(),
-        &PageLink::read("scene=hcc&hcc.memory=4096&hcc.keep=1024"),
-        8,
+    let four = HccSettings {
+        engine_mib: 4096,
+        ..HccSettings::DEMO
+    };
+    assert_eq!(
+        four.engine_pages(),
+        65_536,
+        "4 GiB is wasm32's whole memory"
     );
-    let big = *panel.hcc();
-    assert_eq!((big.engine_mib, big.keep_mib), (4096, 1024));
-    assert_eq!(big.engine_pages(), 65_536, "4 GiB is wasm32's whole memory");
     let past = HccSettings {
         engine_mib: 1 << 20,
         ..HccSettings::DEMO
     }
     .bounded();
     assert!(past.engine_pages() <= 65_536, "{past:?}");
+    // the form shows what the page runs (its 1 GiB), and says so
+    let mut panel = RunPanel::new(
+        fake(),
+        &PageLink::read("scene=hcc&hcc.memory=4096&hcc.keep=1024"),
+        8,
+    );
+    let held = *panel.hcc();
+    assert_eq!((held.engine_mib, held.keep_mib), (1024, 1024));
+    assert_eq!(
+        panel.take_notes(),
+        [
+            "The link's hcc.memory=4096 is more than the 1024 MiB this page holds, so the engine \
+          may use 1024 MiB."
+        ]
+    );
+    let (mut h, _worker) = harness("scene=hcc&hcc.memory=4096");
+    ready(&mut h);
+    assert_eq!(
+        h.get_by_role_and_label(Role::ComboBox, "Engine memory")
+            .value()
+            .as_deref(),
+        Some("1\u{a0}GiB"),
+        "the form shows the limit run"
+    );
+    assert!(
+        !h.state().link().contains("hcc.memory"),
+        "the address is the run's: {}",
+        h.state().link()
+    );
     // a run asks at most what the page keeps, of the engine's memory and of the result's
-    let (mut h, worker) = harness("scene=hcc&hcc.memory=4096&hcc.keep=1024&hcc.grid=10");
+    let (mut h, worker) = harness("scene=hcc&hcc.memory=1024&hcc.keep=1024&hcc.grid=10");
     ready(&mut h);
     h.state_mut()
         .run_panel_mut()
@@ -1301,12 +1419,6 @@ fn the_memory_limits_are_clamped_to_the_pages_budget_and_wasm32() {
         "the limits within the page's 256 MiB"
     );
     assert_eq!(asked.engine_pages(), 256 * 16);
-    // the link keeps what the reader chose
-    assert!(
-        h.state().link().contains("hcc.memory=4096"),
-        "{}",
-        h.state().link()
-    );
 }
 
 #[test]

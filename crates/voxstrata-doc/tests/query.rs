@@ -734,8 +734,30 @@ fn the_lobule_demos_inputs_are_read_within_their_bounds_on_its_pages() {
         [
             "The link's lobule.rings=9 is not a whole number of rings from 0 to 4, so the lobule \
              has none.",
-            "The link's lobule.minutes=0 is not a whole number of minutes from 1 to 1440, so 30 \
-             min run."
+            "The link's lobule.minutes=0 is not a whole number of minutes from 1 to 1440, so the \
+             run is 30 min."
+        ]
+    );
+    let (_, notes) = notes_of(
+        "scene=lobule2d&lobule.radius=900&lobule.central=0&lobule.portal=300&lobule.wall=1&\
+         lobule.interior=500&lobule.seed=x&lobule.jitter=1",
+    );
+    assert_eq!(
+        notes,
+        [
+            "The link's lobule.radius=900 is not a radius from 100 to 600 um, so the radius is \
+             300 um.",
+            "The link's lobule.central=0 is not a radius from 1 to 200 um, so the central vein's \
+             radius is 30 um.",
+            "The link's lobule.portal=300 is not a radius from 1 to 200 um, so the portal veins' \
+             radius is 25 um.",
+            "The link's lobule.wall=1 is not a size from 2 to 100 um, so the walls' elements are \
+             8 um.",
+            "The link's lobule.interior=500 is not a size from 2 to 200 um, so the interior's \
+             elements are 30 um.",
+            "The link's lobule.seed=x is not a whole number from 0 to 9999, so the seed 0 is used.",
+            "The link's lobule.jitter=1 is not a jitter from 0 to 0.25, so its veins are not \
+             moved."
         ]
     );
     assert_eq!(d.run.lobule.jitter, Some(0.12));

@@ -261,7 +261,12 @@ const NOT_THERE: &[&str] = &[
 ];
 
 /// Run the element's checks: each fails on a console error but the ones it brings about.
-pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), String> {
+pub fn checks(
+    base: &str,
+    out: &Path,
+    failed: &mut Vec<String>,
+    only: Option<&str>,
+) -> Result<(), String> {
     std::fs::write(out.join("element-test.html"), PAGE).map_err(|e| e.to_string())?;
     std::fs::write(out.join("element-no-webgpu.html"), NO_WEBGPU).map_err(|e| e.to_string())?;
     let secret = voxstrata_devhost::LOCKED_TOKEN;
@@ -279,128 +284,136 @@ pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), St
     // first: the driver loses the first page it opens of a server's)
     open("data:text/html,<title>Elements</title>")?;
     axi(&["resize", "1280", "900"])?;
-    let mut run = |name: &str, result: Result<(), String>, brought: &[&str]| {
-        check(name, result.and_then(|()| console_clean(brought)), failed);
+    // (the checks whose name holds `only`, where it is given)
+    let mut run = |name: &str, result: &dyn Fn() -> Result<(), String>, brought: &[&str]| {
+        if only.is_none_or(|o| name.contains(o)) {
+            check(name, result().and_then(|()| console_clean(brought)), failed);
+        }
     };
     run(
         "the_element_takes_the_attributes_of_the_url",
-        takes_the_attributes(base, &page),
+        &|| takes_the_attributes(base, &page),
         &[],
     );
     run(
         "the_pages_own_attributes_leave_the_view_the_reader_set",
-        the_pages_own_attributes(&page),
+        &|| the_pages_own_attributes(&page),
         &[],
     );
     run(
         "the_element_fires_change_with_the_query_and_document",
-        fires_change(&page, out),
+        &|| fires_change(&page, out),
         &[],
     );
     run(
         "a_narrow_element_sizes_its_canvas_by_its_own_width",
-        narrow(&page, out),
+        &|| narrow(&page, out),
         &[],
     );
     run(
         "an_element_fitted_to_its_content_is_640_px_wide_and_no_wider_than_its_container",
-        fitted(&page, out),
+        &|| fitted(&page, out),
         &[],
     );
     run(
         "a_hidden_element_draws_nothing_until_it_is_shown",
-        hidden(&page),
+        &|| hidden(&page),
         &[],
     );
     run(
         "the_element_follows_the_pages_color_scheme",
-        follows_the_scheme(&page, out),
+        &|| follows_the_scheme(&page, out),
         &[],
     );
     run(
         "the_element_follows_the_systems_color_scheme_unless_its_theme_names_one",
-        follows_the_system(&page),
+        &|| follows_the_system(&page),
         &[],
     );
     run(
         "two_elements_of_different_stores_draw_and_one_failing_leaves_the_others",
-        two_elements(base, &page, out),
+        &|| two_elements(base, &page, out),
         NOT_THERE,
     );
     run(
         "an_element_that_could_not_start_starts_once_its_attributes_are_corrected",
-        corrected(base, &page),
+        &|| corrected(base, &page),
         NOT_THERE,
     );
     run(
         "a_failure_that_happens_again_is_told_again",
-        told_again(base, &page),
+        &|| told_again(base, &page),
         NOT_THERE,
     );
     run(
         "an_element_taken_out_lets_its_workers_and_device_go_and_put_back_shows_its_view",
-        taken_out(&page),
+        &|| taken_out(&page),
         &[],
     );
     run(
         "an_instance_used_again_shows_only_the_next_elements_store",
-        used_again(base, &page),
+        &|| used_again(base, &page),
         &[],
     );
     run(
         "an_element_in_a_page_left_for_the_back_forward_cache_draws_again_on_return",
-        back_forward(base, &page),
+        &|| back_forward(base, &page),
         &[],
     );
     run(
         "a_locked_store_is_read_with_the_token_property_which_is_never_shown",
-        token(base, &page),
+        &|| token(base, &page),
         &[],
     );
     run(
         "a_token_set_before_the_element_is_defined_opens_its_store",
-        token_set_early(base),
+        &|| token_set_early(base),
         &[],
     );
     run(
         "a_token_typed_in_the_element_is_kept_in_its_property_never_shown",
-        token_typed(&page, &server),
+        &|| token_typed(&page, &server),
         // the server's list asked for without the token: refused, as it asks for it
         &["status of 401"],
     );
     run(
         "the_pages_focus_stays_where_it_is_as_an_element_starts",
-        focus(base, &page),
+        &|| focus(base, &page),
         &[],
     );
     run(
         "the_wheel_scrolls_the_page_and_zooms_with_ctrl_or_once_the_element_is_clicked",
-        wheel(&page, out),
+        &|| wheel(&page, out),
         &[],
     );
     run(
         "a_run_in_the_element_takes_its_scene_and_workers_and_says_why_it_is_on_one_core",
-        run_in_the_element(&page),
+        &|| run_in_the_element(&page),
         &[],
     );
     run(
         "the_run_worker_of_an_element_taken_out_ends",
-        run_taken_out(&page, r#"scene="lobule2d""#),
+        &|| run_taken_out(&page, r#"scene="lobule2d""#),
         &[],
     );
     run(
         "the_hcc_run_worker_of_an_element_taken_out_ends",
-        run_taken_out(&page, r#"scene="hcc" hcc.grid="40" hcc.days="28""#),
+        &|| run_taken_out(&page, r#"scene="hcc" hcc.grid="40" hcc.days="28""#),
         &[],
     );
     run(
         "an_hcc_run_in_the_element_saves_its_archive",
-        hcc_in_the_element(&page),
+        &|| hcc_in_the_element(&page),
+        &[],
+    );
+    run(
+        "two_hcc_elements_run_at_once_each_reading_its_own_store",
+        &|| two_hcc_runs(&page),
         &[],
     );
     run(
         "an_element_without_webgpu_says_what_it_needs",
-        no_webgpu(base),
+        &|| no_webgpu(base),
         &["WebGPU is not available"],
     );
     Ok(())
@@ -1653,6 +1666,115 @@ fn run_taken_out(page: &str, attributes: &str) -> Result<(), String> {
     if (made, ended) != (1, 1) {
         return Err(format!(
             "taken out, the element should end its run worker: {made} made, {ended} ended"
+        ));
+    }
+    address_untouched()
+}
+
+/// two_hcc_elements_run_at_once_each_reading_its_own_store: two elements of the HCC demo on
+/// one page run at once (one a control without drug), each drawing and following its own
+/// store as its times come; the first, seeked back to its first time after the second
+/// started, reads it; taken out, the second ends its run worker alone, and the first runs on
+/// to its end and still reads its times.
+fn two_hcc_runs(page: &str) -> Result<(), String> {
+    open(page)?;
+    put(concat!(
+        r#"<voxstrata-studio id="a" scene="hcc" hcc.grid="30" hcc.days="14"></voxstrata-studio>"#,
+        r#"<voxstrata-studio id="b" scene="hcc" hcc.grid="30" hcc.days="14" hcc.dose="0">"#,
+        r#"</voxstrata-studio>"#
+    ))?;
+    let ready = |id: &str| {
+        wait_on(
+            id,
+            "the element ready to run",
+            Duration::from_secs(120),
+            |s| run_phase(s) == "ready",
+        )
+    };
+    let (a, b) = (ready("a")?, ready("b")?);
+    press_in("a", &a, "run")?;
+    press_in("b", &b, "run")?;
+    let written = |s: &Value| s["written"].as_u64().unwrap_or(0);
+    // both going at once, each with a time of its own drawn
+    let start = Instant::now();
+    let (a, b) = loop {
+        let (a, b) = (stats_of("a")?, stats_of("b")?);
+        if run_phase(&a) == "running"
+            && run_phase(&b) == "running"
+            && written(&a) >= 2
+            && written(&b) >= 2
+        {
+            break (a, b);
+        }
+        if matches!(run_phase(&a), "done" | "failed") || matches!(run_phase(&b), "done" | "failed")
+        {
+            return Err(format!(
+                "both elements should run at once: a {} ({} written), b {} ({} written)",
+                a["run"],
+                written(&a),
+                b["run"],
+                written(&b)
+            ));
+        }
+        if start.elapsed() > Duration::from_secs(300) {
+            return Err(format!(
+                "both elements' runs should go: a {}, b {}",
+                a["run"], b["run"]
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let times = |s: &Value| s["times"].as_u64().unwrap_or(0) as usize;
+    // the first, back at its first time, reads it from its own store
+    seek_in("a", &a, 0, times(&a))?;
+    let back = wait_on(
+        "a",
+        "the first element back at its first time",
+        Duration::from_secs(60),
+        |s| s["time"] == 0 && drawn(s),
+    )?;
+    if run_phase(&b) != "running" || !run_phase(&back).starts_with("run") {
+        return Err(format!(
+            "both should still run: a {}, b {}",
+            back["run"], b["run"]
+        ));
+    }
+    // the second taken out: its run worker alone ends
+    let (made, ended) = run_workers()?;
+    eval("() => { document.getElementById('b').remove(); return 1 }")?;
+    let (made_after, ended_after) = wait_until(run_workers, |(_, e)| *e > ended)?;
+    if (made_after, ended_after) != (made, ended + 1) {
+        return Err(format!(
+            "taken out, the second should end its run worker alone: {made} made, {ended} \
+             ended, then {made_after} made, {ended_after} ended"
+        ));
+    }
+    let done = wait_on(
+        "a",
+        "the first element's run",
+        Duration::from_secs(600),
+        |s| matches!(run_phase(s), "done" | "failed"),
+    )?;
+    if run_phase(&done) != "done" || written(&done) as usize != times(&done) {
+        return Err(format!(
+            "the first should run to its end with the second gone: {}",
+            done["run"]
+        ));
+    }
+    // and still reads its times: its first, then its last
+    for index in [0, times(&done) - 1] {
+        seek_in("a", &done, index, times(&done))?;
+        wait_on(
+            "a",
+            "the first element's time read",
+            Duration::from_secs(60),
+            |s| s["time"] == index && drawn(s),
+        )?;
+    }
+    let errors = events("a", "error")?;
+    if !errors.is_empty() {
+        return Err(format!(
+            "the first element should read its store: {errors:?}"
         ));
     }
     address_untouched()

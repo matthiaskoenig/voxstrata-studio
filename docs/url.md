@@ -242,8 +242,9 @@ takes any number of pages from 1 to 65536 and lists no limits of its own, so the
 powers of two from 128 MiB to 4096 MiB, wasm32's whole address space: a list keeps the link's
 values few, and a step of the form a doubling. Both
 limits are clamped to what the page holds: the form offers only those within the page's budget
-of output times (1 GiB on the web), a run asks for at most that (a link's larger one is run at
-the largest within it) and never for more than wasm32's 65536 pages.
+of output times (1 GiB on the web), a run asks for at most that and never for more than wasm32's
+65536 pages. A link's larger one is shown and run at the largest within it, with a note saying
+so, and the address then names the limit run.
 
 The exclusive model writes an output time at 0, 6 h and each day; the continuous model those of
 its study up to the duration. The page reads the bundle's study and scene (`live/hcc/`) and makes
@@ -292,7 +293,8 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   change of them leaves the view as the reader set it. What Studio does not know is said in the
   element's `error` event and in the console, in the words of [What is said](#what-is-said)
   with "The element's" for "The link's", and left out. A change of Studio's attributes shows
-  their view, in place for the store shown; another store starts the element anew, as does a
+  their view, in place for the store shown (on a run's page, `lobule.*` and `hcc.*` are the next
+  run's inputs; a run going keeps its own); another store starts the element anew, as does a
   change of an element that could not start (a store corrected). A name added later that
   Studio does not know is said as the element next starts. `render` and `synthetic` are the
   element's options, as they are the page's (`coi` is not: the page's isolation is the page's).

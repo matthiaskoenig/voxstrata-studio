@@ -90,7 +90,16 @@ fn continuous(base: &str, out: &Path) -> Result<(), String> {
     ))?;
     eval(COUNT_RUN_WORKERS)?;
     press(&s, "run")?;
-    let done = ended(Duration::from_secs(600))?;
+    let ended = ended(Duration::from_secs(600))?;
+    // a run this short may end before its store opens: its times, once it shows
+    let done = if phase(&ended) == "done" {
+        wait("the continuous run's store", Duration::from_secs(60), |s| {
+            s["times"].as_u64().unwrap_or(0) > 0
+        })
+        .unwrap_or(ended)
+    } else {
+        ended
+    };
     let times = done["times"].as_u64().unwrap_or(0);
     if phase(&done) != "done" || times < 3 || written(&done) != times {
         return Err(format!(
@@ -167,7 +176,8 @@ fn stopped_loading(base: &str) -> Result<(), String> {
         || written(&after) != 0
     {
         return Err(format!(
-            "a run stopped while loading should be cancelled ({made} workers made,              {ended_workers} ended): {after}"
+            "a run stopped while loading should be cancelled ({made} workers made, \
+             {ended_workers} ended): {after}"
         ));
     }
     press(&after, "run")?;
@@ -284,6 +294,23 @@ console.log(JSON.stringify({ state, name }));
 ws.close();
 process.exit(0);
 "#;
+
+/// A scratch folder, emptied as it is made and taken away as it goes (a check which fails
+/// leaves none).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(dir: PathBuf) -> Scratch {
+        let _ = std::fs::remove_dir_all(&dir);
+        Scratch(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// What the browser downloads as `save` runs, saved into the scratch folder `dir`: the file's
 /// path. The browser is told where over the DevTools protocol (Node speaks it).
@@ -423,8 +450,8 @@ fn states(base: &str, out: &Path) -> Result<(), String> {
     // page's address and history as they were
     let before = eval("() => [location.href, history.length]")?;
     // (a scratch folder beside the served one, emptied first and taken away after)
-    let dir = out.with_file_name("web-e2e-downloads");
-    let _ = std::fs::remove_dir_all(&dir);
+    let scratch = Scratch::new(out.with_file_name("web-e2e-downloads"));
+    let dir = scratch.0.clone();
     let file = downloaded(&dir, || press(&drawn, "download"))?;
     let saved = wait("the archive saved", Duration::from_secs(60), |s| {
         !hcc_of(s)["saved"].is_null()
@@ -439,7 +466,7 @@ fn states(base: &str, out: &Path) -> Result<(), String> {
         ));
     }
     let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(scratch);
     let names = zip_names(&bytes)?;
     let zip = format!("{} entries", names.len());
     let wanted = [

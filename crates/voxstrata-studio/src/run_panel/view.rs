@@ -416,32 +416,56 @@ pub(crate) fn whole(
         // a step of the keys and of a screen reader is a whole one (the drag's, slower, a
         // tenth: egui's own step would round back to the value)
         let id = ui.next_auto_id();
-        let focused = ui.memory(|m| m.has_focus(id));
-        let steps = ui.input_mut(|i| {
-            let mut steps = 0i64;
-            i.consume_accesskit_action_requests(id, |r| match r.action {
-                Action::Increment => {
-                    steps += 1;
-                    true
+        // (a field held, as the form is while a run goes, takes no step)
+        let enabled = ui.is_enabled();
+        let focused = enabled && ui.memory(|m| m.has_focus(id));
+        let steps = if !enabled {
+            0
+        } else {
+            ui.input_mut(|i| {
+                let mut steps = 0i64;
+                i.consume_accesskit_action_requests(id, |r| match r.action {
+                    Action::Increment => {
+                        steps += 1;
+                        true
+                    }
+                    Action::Decrement => {
+                        steps -= 1;
+                        true
+                    }
+                    _ => false,
+                });
+                if focused {
+                    steps += i.count_and_consume_key(Modifiers::NONE, Key::ArrowUp) as i64
+                        - i.count_and_consume_key(Modifiers::NONE, Key::ArrowDown) as i64;
                 }
-                Action::Decrement => {
-                    steps -= 1;
-                    true
-                }
-                _ => false,
-            });
-            if focused {
-                steps += i.count_and_consume_key(Modifiers::NONE, Key::ArrowUp) as i64
-                    - i.count_and_consume_key(Modifiers::NONE, Key::ArrowDown) as i64;
-            }
-            steps
-        });
+                steps
+            })
+        };
         if steps != 0 {
             let stepped = (i64::from(*value) + steps)
                 .clamp(i64::from(*range.start()), i64::from(*range.end()));
             *value = stepped as u32;
         }
         let mut response = ui.add(egui::DragValue::new(value).range(range).speed(0.1));
+        if enabled && ui.memory(|m| m.has_focus(id)) {
+            // the arrows up and down step the value, never move the focus to another field (set
+            // after the field, whose text edit sets a filter of its own; egui keeps it from the
+            // field's second frame focused, which is drawn at once, before a key comes)
+            if !ui.memory(|m| m.had_focus_last_frame(id)) {
+                ui.ctx().request_repaint();
+            }
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+        }
         if steps != 0 {
             response.mark_changed();
         }
@@ -455,20 +479,29 @@ pub(crate) fn input(
     label: &str,
     add: impl FnOnce(&mut Ui) -> egui::Response,
 ) -> egui::Response {
-    let t = theme_in(ui);
-    let response = ui
-        .horizontal(|ui| {
-            ui.set_min_height(t.sizes.control);
-            ui.label(RichText::new(label).color(t.palette.muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_sized([72.0, t.sizes.control], |ui: &mut Ui| add(ui))
-            })
-            .inner
-        })
-        .inner;
+    let response = row(ui, label, add);
     let name = label.to_owned();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &name));
     response
+}
+
+/// A row of the panel: `label`, then its input, at the row's right (read out as the input
+/// says itself).
+pub(crate) fn row(
+    ui: &mut Ui,
+    label: &str,
+    add: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let t = theme_in(ui);
+    ui.horizontal(|ui| {
+        ui.set_min_height(t.sizes.control);
+        ui.label(RichText::new(label).color(t.palette.muted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_sized([72.0, t.sizes.control], |ui: &mut Ui| add(ui))
+        })
+        .inner
+    })
+    .inner
 }
 
 /// That the run is the page's: it goes with the page.
@@ -485,4 +518,55 @@ fn leaving_note(ui: &mut Ui) {
         )
         .wrap(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// A whole input of `value` (0 to 4), enabled where `enabled`.
+    fn field(value: u32, enabled: bool) -> Harness<'static, u32> {
+        Harness::new_ui_state(
+            move |ui, value: &mut u32| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    super::whole(ui, "Rings", value, 0..=4);
+                });
+            },
+            value,
+        )
+    }
+
+    #[test]
+    fn a_whole_input_steps_by_its_arrow_keys_and_a_screen_reader_while_enabled() {
+        let mut h = field(1, true);
+        h.get_by_role_and_label(Role::SpinButton, "Rings").focus();
+        h.run();
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+        assert_eq!(*h.state(), 3, "two whole steps up");
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        assert_eq!(*h.state(), 2);
+        h.get_by_role_and_label(Role::SpinButton, "Rings")
+            .increment_accesskit();
+        h.run();
+        assert_eq!(*h.state(), 3, "a screen reader's step");
+    }
+
+    #[test]
+    fn a_held_whole_input_takes_no_step() {
+        let mut h = field(1, false);
+        h.get_by_role_and_label(Role::SpinButton, "Rings")
+            .increment_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, "Rings").focus();
+        h.run();
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+        assert_eq!(*h.state(), 1, "a held field keeps its value");
+    }
 }

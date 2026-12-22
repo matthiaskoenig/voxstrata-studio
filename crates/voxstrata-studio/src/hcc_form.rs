@@ -33,7 +33,7 @@ fn choose<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]
 /// A row of `label` and a list of `choices` of `value`, each said by `text`.
 fn pick(ui: &mut Ui, label: &str, value: &mut u32, choices: &[u32], text: impl Fn(u32) -> String) {
     let id = ui.scope_id().with(label);
-    input(ui, label, |ui| {
+    let response = crate::run_panel::row(ui, label, |ui| {
         egui::ComboBox::from_id_salt(id)
             .width(72.0)
             .selected_text(text(*value))
@@ -43,6 +43,13 @@ fn pick(ui: &mut Ui, label: &str, value: &mut u32, choices: &[u32], text: impl F
                 }
             })
             .response
+    });
+    // read out as a list, its choice its value
+    let shown = text(*value);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label);
+        info.current_text_value = Some(shown.clone());
+        info
     });
 }
 

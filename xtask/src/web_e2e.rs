@@ -57,16 +57,64 @@ const CHROME_ARGS: &str =
 
 const SESSION: &str = "voxstrata-web-e2e";
 
-/// The port of the session's browser for the DevTools protocol (a free one, chosen once): the
-/// checks which need what chrome-devtools-axi does not say (where downloads go) speak to the
-/// browser there.
+/// The port of the session's browser for the DevTools protocol: the checks which need what
+/// chrome-devtools-axi does not say (where downloads go) speak to the browser there. The one
+/// `CHROME_DEVTOOLS_AXI_CHROME_ARGS` names (`--remote-debugging-port=`), else a free one,
+/// chosen once.
 fn debugging_port() -> u16 {
     static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
     *PORT.get_or_init(|| {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .map_or(9333, |a| a.port())
+        let named = std::env::var("CHROME_DEVTOOLS_AXI_CHROME_ARGS")
+            .ok()
+            .and_then(|args| {
+                args.split_whitespace()
+                    .find_map(|a| a.strip_prefix("--remote-debugging-port=")?.parse().ok())
+            });
+        named.unwrap_or_else(|| {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|l| l.local_addr())
+                .map_or(9333, |a| a.port())
+        })
     })
+}
+
+/// The browser's arguments of this E2E's session: the environment's
+/// (`CHROME_DEVTOOLS_AXI_CHROME_ARGS`) or [`CHROME_ARGS`], with the DevTools protocol's port
+/// ([`debugging_port`]) where they name none.
+fn chrome_args() -> String {
+    with_port(
+        std::env::var("CHROME_DEVTOOLS_AXI_CHROME_ARGS").ok(),
+        debugging_port(),
+    )
+}
+
+/// The browser's arguments `given` (else [`CHROME_ARGS`]), with the DevTools protocol's `port`
+/// where they name none.
+fn with_port(given: Option<String>, port: u16) -> String {
+    let args = given.unwrap_or_else(|| CHROME_ARGS.to_owned());
+    if args.contains("--remote-debugging-port=") {
+        args
+    } else {
+        format!("{args} --remote-debugging-port={port}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_browser_is_always_given_a_debugging_port() {
+        // the download check speaks to the browser there, whatever the environment asks
+        assert_eq!(
+            super::with_port(Some("--use-angle=vulkan".into()), 9555),
+            "--use-angle=vulkan --remote-debugging-port=9555"
+        );
+        assert!(super::with_port(None, 9555).ends_with(" --remote-debugging-port=9555"));
+        // one named is the one used
+        assert_eq!(
+            super::with_port(Some("--remote-debugging-port=9444".into()), 9555),
+            "--remote-debugging-port=9444"
+        );
+    }
 }
 
 /// Runs chrome-devtools-axi in this E2E's own session.
@@ -75,13 +123,8 @@ fn axi(args: &[&str]) -> Result<String, String> {
     command
         .args(["-y", "chrome-devtools-axi"])
         .args(args)
-        .env("CHROME_DEVTOOLS_AXI_SESSION", SESSION);
-    if std::env::var_os("CHROME_DEVTOOLS_AXI_CHROME_ARGS").is_none() {
-        command.env(
-            "CHROME_DEVTOOLS_AXI_CHROME_ARGS",
-            format!("{CHROME_ARGS} --remote-debugging-port={}", debugging_port()),
-        );
-    }
+        .env("CHROME_DEVTOOLS_AXI_SESSION", SESSION)
+        .env("CHROME_DEVTOOLS_AXI_CHROME_ARGS", chrome_args());
     let out = command
         .output()
         .map_err(|e| format!("chrome-devtools-axi could not start (npx: {e})"))?;
@@ -273,8 +316,8 @@ fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
     }
 }
 
-/// `cargo xtask web-e2e [element | run | hcc]`: every check, or the element's, the runs' or the
-/// HCC demo's alone.
+/// `cargo xtask web-e2e [element [<name>] | run | hcc [<name>]]`: every check, or the element's,
+/// the runs' or the HCC demo's alone (those whose name holds `<name>`, where it is given).
 pub fn web_e2e(args: &[String]) -> ExitCode {
     let only_element = args.iter().any(|a| a == "element");
     let only_runs = args.iter().any(|a| a == "run");
@@ -295,7 +338,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     // a browser of this run's own (its debugging port this run's)
     let _ = axi(&["stop"]);
     if only_hcc {
-        let _ = axi(&["stop"]);
         // `hcc <part of a check's name>`: that check alone
         let only = args
             .iter()
@@ -319,18 +361,26 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         }
         return verdict(&failed);
     }
-    check(
-        "the_elements_wasm_tests_pass_in_chrome",
-        wasm_tests(),
-        &mut failed,
-    );
+    // `element <part of a check's name>`: that check alone
+    let only = args
+        .iter()
+        .skip_while(|a| *a != "element")
+        .nth(1)
+        .map(String::as_str);
+    if only.is_none_or(|o| "the_elements_wasm_tests_pass_in_chrome".contains(o)) {
+        check(
+            "the_elements_wasm_tests_pass_in_chrome",
+            wasm_tests(),
+            &mut failed,
+        );
+    }
     let result = if only_element {
         let _ = axi(&["stop"]);
         Ok(())
     } else {
         drive(&base, &out, &mut m, &mut failed).and_then(|()| run::checks(&base, &out, &mut failed))
     };
-    let result = result.and_then(|()| element::checks(&base, &out, &mut failed));
+    let result = result.and_then(|()| element::checks(&base, &out, &mut failed, only));
     let _ = axi(&["stop"]);
     if let Err(why) = result {
         println!("FAIL the run stopped: {why}");

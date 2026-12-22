@@ -749,6 +749,10 @@ async fn answer(request: ToMesh) -> FromMesh {
             voxstrata_studio::live_voxels::brick(*run, field, *key, Some(read_from_the_page)).await,
         );
     }
+    if let ToMesh::CloseLive { run } = &request {
+        voxstrata_studio::live_voxels::close(*run);
+        return FromMesh::Done;
+    }
     let opening = match &request {
         ToMesh::Open { url, token } => {
             let (url, token) = (url.clone(), token.clone());

@@ -51,24 +51,30 @@ pub(crate) fn mesh_link() -> Option<AskFn> {
 }
 
 thread_local! {
-    static LIVE: std::cell::RefCell<Option<(u32, voxstrata_io::zarr3::MemoryStore)>> =
-        const { std::cell::RefCell::new(None) };
+    static LIVE: std::cell::RefCell<
+        std::collections::BTreeMap<u32, voxstrata_io::zarr3::MemoryStore>,
+    > = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
-/// Have the mesh worker read the store `store` of the page's run `run` through the page (in
-/// place of the last run's): [`ToMesh::OpenLive`].
+/// Have the mesh worker read the store `store` of the page's run `run` through the page,
+/// beside the other runs' ([`ToMesh::OpenLive`]), until it is released ([`release_live`]).
 pub fn set_live_store(run: u32, store: voxstrata_io::zarr3::MemoryStore) {
-    LIVE.with(|l| *l.borrow_mut() = Some((run, store)));
+    LIVE.with(|l| l.borrow_mut().insert(run, store));
 }
 
-/// The store of the page's run `run`, while it is the one the mesh worker reads.
+/// The store of the page's run `run`, while the mesh worker may read it.
 pub fn live_store(run: u32) -> Option<voxstrata_io::zarr3::MemoryStore> {
-    LIVE.with(|l| {
-        l.borrow()
-            .as_ref()
-            .filter(|(r, _)| *r == run)
-            .map(|(_, s)| s.clone())
-    })
+    LIVE.with(|l| l.borrow().get(&run).cloned())
+}
+
+/// Let the mesh worker's reads of run `run`'s store go ([`crate::live_voxels::release`]).
+pub fn release_live(run: u32) {
+    LIVE.with(|l| l.borrow_mut().remove(&run));
+}
+
+/// The runs whose stores the mesh worker may read.
+pub fn live_runs() -> Vec<u32> {
+    LIVE.with(|l| l.borrow().keys().copied().collect())
 }
 
 /// What of a key the mesh worker reads from the page's run's store.
@@ -255,6 +261,12 @@ pub enum ToMesh {
         field: String,
         /// The brick.
         key: BrickKey,
+    },
+    /// Close what the worker opened of the store of the page's run `run`: its owner let it go
+    /// ([`crate::live_voxels::release`]).
+    CloseLive {
+        /// The page's run.
+        run: u32,
     },
 }
 
@@ -1232,6 +1244,10 @@ impl MeshServer {
             // (answered before a mesh store is asked: the page's voxels are not a mesh's)
             ToMesh::LiveBrick { run, field, key } => {
                 FromMesh::Brick(crate::live_voxels::brick(run, &field, key, None).await)
+            }
+            ToMesh::CloseLive { run } => {
+                crate::live_voxels::close(run);
+                FromMesh::Done
             }
             // read on the CPU: no device to lose
             ToMesh::Points(want) => FromMesh::Points(self.volumes.read_points(&want).await),

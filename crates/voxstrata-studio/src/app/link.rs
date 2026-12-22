@@ -47,6 +47,7 @@ pub fn element_attributes() -> Vec<String> {
     NAMES
         .iter()
         .chain(voxstrata_doc::hcc::NAMES)
+        .chain(voxstrata_doc::lobule::NAMES)
         .chain(PAGE_OPTIONS)
         .chain(&["token"])
         .map(|name| (*name).to_owned())
@@ -398,6 +399,10 @@ impl StudioApp {
         let ctx = self.base.ctx.clone();
         for note in &link.notes {
             self.note(&ctx, ToastKind::Warning, note.text.clone());
+        }
+        // a run's page: its inputs (the element's attributes) are the next run's
+        if let Some(run) = &mut self.run {
+            run.panel.take_inputs(&link);
         }
         match &mut self.studio {
             Some(s) => s.take_link(&link, token, !reduced),
@@ -901,6 +906,8 @@ mod tests {
             "token",
             "hcc.dose",
             "hcc.grid",
+            "lobule.radius",
+            "lobule.minutes",
             "p1.var",
             "p16.vessels.colour",
         ] {
@@ -909,10 +916,15 @@ mod tests {
         for page in ["class", "style", "hidden", "id", "p17.var", "data-x"] {
             assert!(!names.iter().any(|n| n == page), "{page}");
         }
-        // the link's names, the HCC demo's, the page's options, the token, and each panel's
+        // the link's names, the HCC demo's and the lobule's, the page's options, the token, and
+        // each panel's
         assert_eq!(
             names.len(),
-            25 + voxstrata_doc::hcc::NAMES.len() + 2 + 1 + 16 * 16
+            25 + voxstrata_doc::hcc::NAMES.len()
+                + voxstrata_doc::lobule::NAMES.len()
+                + 2
+                + 1
+                + 16 * 16
         );
     }
 
