@@ -90,6 +90,8 @@ struct Marks {
     copy_link: egui::Rect,
     /// The timeline's panel (nothing: none).
     timeline: egui::Rect,
+    /// The totals' pane (nothing: none drawn).
+    totals: egui::Rect,
 }
 
 impl Default for Marks {
@@ -102,6 +104,7 @@ impl Default for Marks {
             back: egui::Rect::NOTHING,
             copy_link: egui::Rect::NOTHING,
             timeline: egui::Rect::NOTHING,
+            totals: egui::Rect::NOTHING,
         }
     }
 }
@@ -1488,6 +1491,10 @@ impl Studio {
         s.show_source();
         // a store still being written opens at its last time written: the run as it goes
         s.time = s.opens_at();
+        // a run's totals show what flows in through its portal veins beside the amounts
+        if s.dataset.live {
+            s.totals.show_inflow_through(crate::run_panel::PORTAL_TAG);
+        }
         s
     }
 }
@@ -1772,6 +1779,7 @@ impl Studio {
         let t = theme_in(ui);
         let p = t.palette;
         let rect = ui.available_rect_before_wrap();
+        self.marks.totals = rect;
         ui.painter().rect(
             rect,
             t.radii.control,

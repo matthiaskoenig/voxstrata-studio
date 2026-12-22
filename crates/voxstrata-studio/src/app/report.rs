@@ -40,9 +40,15 @@ impl StudioApp {
                 .iter()
                 .map(|(path, r)| serde_json::json!({ "path": path, "rect": page(*r) }))
                 .collect();
+            // the time bar a run's page holds for its store
+            let timeline = self
+                .run
+                .as_ref()
+                .map_or(egui::Rect::NOTHING, |r| r.timeline);
             return serde_json::json!({
                 "store": null,
                 "run": run,
+                "places": { "timeline": page(timeline) },
                 "written": 0,
                 "settled": self.settled(),
                 "theme": theme,
@@ -111,6 +117,7 @@ impl StudioApp {
             "back": css(s.marks.back),
             "copy_link": css(s.marks.copy_link),
             "timeline": css(s.marks.timeline),
+            "totals": css(s.marks.totals),
             "panels": panels,
             "view_toggles": toggles,
         });

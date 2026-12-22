@@ -13,6 +13,9 @@ use voxstrata_ui::theme_in;
 use crate::dataset::StoreInfo;
 use crate::reads::Reads;
 
+/// What the legend shows of a total with no value at the time shown.
+pub const NO_VALUE: &str = "–";
+
 /// The most totals plotted at once.
 pub const MAX_TOTALS: usize = 8;
 
@@ -229,10 +232,11 @@ pub fn index_at(time: &[f64], t: f64) -> Option<usize> {
     time.iter().rposition(|&x| x <= t + tolerance)
 }
 
-/// The totals first shown: the fields' amounts (not the cells' states), at most
-/// [`MAX_TOTALS`]; else the first total.
-pub fn first_shown(totals: &Totals) -> Vec<usize> {
-    let amounts: Vec<usize> = totals
+/// The totals first shown: the fields' amounts (not the cells' states), then, where the boundary
+/// tag `inflow` is named (a run's portal veins), what flows in through it of the first field
+/// (what the veins bring), at most [`MAX_TOTALS`]; else the first total.
+pub fn first_shown(totals: &Totals, inflow: Option<&str>) -> Vec<usize> {
+    let mut amounts: Vec<usize> = totals
         .series
         .iter()
         .enumerate()
@@ -240,6 +244,17 @@ pub fn first_shown(totals: &Totals) -> Vec<usize> {
         .map(|(i, _)| i)
         .take(MAX_TOTALS)
         .collect();
+    let first_field = amounts
+        .first()
+        .and_then(|&i| totals.series[i].name.strip_suffix(".amount"));
+    if let Some(name) = inflow
+        .zip(first_field)
+        .map(|(tag, f)| format!("{f}.inflow.{tag}"))
+        && let Some(i) = totals.series.iter().position(|s| s.name == name)
+        && amounts.len() < MAX_TOTALS
+    {
+        amounts.push(i);
+    }
     if amounts.is_empty() && !totals.series.is_empty() {
         vec![0]
     } else {
@@ -303,6 +318,9 @@ pub struct TotalsView {
     chosen: bool,
     /// The slot highlighted (its legend entry or line pointed at or focused).
     highlighted: Option<usize>,
+    /// The boundary tag whose inflows are shown first, beside the amounts (a run's portal
+    /// veins).
+    inflow: Option<String>,
 }
 
 impl TotalsView {
@@ -313,6 +331,7 @@ impl TotalsView {
         if id != self.store {
             *self = TotalsView {
                 store: id,
+                inflow: self.inflow.take(),
                 ..TotalsView::default()
             };
         }
@@ -355,10 +374,19 @@ impl TotalsView {
         }
         if !self.chosen && !totals.series.is_empty() {
             self.chosen = true;
-            for (slot, i) in first_shown(totals).into_iter().enumerate() {
+            for (slot, i) in first_shown(totals, self.inflow.as_deref())
+                .into_iter()
+                .enumerate()
+            {
                 self.slots[slot] = Some(totals.series[i].name.clone());
             }
         }
+    }
+
+    /// Show first, beside each field's amount, what flows in of it through the boundary tag
+    /// `tag` (a run's portal veins).
+    pub fn show_inflow_through(&mut self, tag: &str) {
+        self.inflow = Some(tag.to_owned());
     }
 
     /// Read again at the next poll.
@@ -720,10 +748,13 @@ impl TotalsView {
                                 let Some(s) = series[slot].map(|i| &totals.series[i]) else {
                                     continue;
                                 };
+                                // a dash where the total has no value at the
+                                // time shown (a run before its first output time)
                                 let value = at
                                     .and_then(|k| s.values.get(k))
                                     .map(|&v| format_total(v, &s.units, &lane.units))
-                                    .unwrap_or_default();
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or_else(|| NO_VALUE.to_owned());
                                 let response = legend_entry(ui, slot, s, &value, dark);
                                 if response.hovered() || response.has_focus() {
                                     highlighted = Some(slot);

@@ -510,12 +510,12 @@ fn read_shared(
         "workers" => match value
             .parse::<u32>()
             .ok()
-            .filter(|n| (1..=MAX_WORKERS).contains(n))
+            .filter(|n| (0..=MAX_WORKERS).contains(n))
         {
             Some(n) => d.run.workers = Some(n),
             None => {
                 said = bad(
-                    &format!("a whole number of workers from 1 to {MAX_WORKERS}"),
+                    &format!("a whole number of workers from 0 to {MAX_WORKERS}"),
                     "as many as the machine offers are used",
                 )
             }

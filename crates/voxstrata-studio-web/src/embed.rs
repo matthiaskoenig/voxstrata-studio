@@ -100,6 +100,12 @@ impl WebHandle {
         crate::mesh::slow(deadline_ms, cap_ms, busy_ms);
     }
 
+    /// Have the next run's kernel workers fail as they start (for the page's tests): that run
+    /// is on one core and says why, the run after it starts them again.
+    pub fn fail_kernel_pool(&self) {
+        crate::run::fail_next_pool();
+    }
+
     /// Lose the mesh worker's device (for the page's tests): it makes the next pieces on a
     /// new one.
     pub fn lose_mesh_device(&self) {
@@ -128,11 +134,16 @@ enum Opening {
     Dataset(Dataset),
     /// A server, its stores and runs.
     Server(voxstrata_studio::Url),
-    /// A run in the browser.
-    Run,
+    /// A run in the browser, and its panel.
+    Run(Box<RunPanel>),
 }
 
-async fn opening(link: &PageLink, token: Option<String>) -> Result<Opening, String> {
+/// What `link` opens, read with `token`; a run's panel made by `run_panel`.
+async fn opening(
+    link: &PageLink,
+    token: Option<String>,
+    run_panel: impl FnOnce() -> RunPanel,
+) -> Result<Opening, String> {
     let server = |url: &str| {
         voxstrata_studio::Url::parse(url)
             .map(Opening::Server)
@@ -154,7 +165,7 @@ async fn opening(link: &PageLink, token: Option<String>) -> Result<Opening, Stri
                 None => Err(why),
             },
         },
-        Opens::Run(_) => Ok(Opening::Run),
+        Opens::Run(_) => Ok(Opening::Run(Box::new(run_panel()))),
         Opens::Synthetic => {
             let edge = link
                 .option("synthetic")
@@ -221,7 +232,16 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
     let window = web_sys::window().ok_or("no window")?;
     // a mesh store is read in the mesh worker, its pieces made there
     crate::mesh::start(&module, &format!("{base}/mesh-worker.js"));
-    let opened = match opening(&page, token.clone()).await {
+    // a run's panel, its runs in the run worker
+    let run_panel = || {
+        let live = crate::run::LiveRun::new(
+            &format!("{base}/run-worker.js"),
+            &format!("{base}/voxstrata"),
+            isolation,
+        );
+        RunPanel::new(Box::new(live), &page, threads(&window).max(1.0) as u32)
+    };
+    let opened = match opening(&page, token.clone(), run_panel).await {
         Ok(d) => d,
         Err(e) => {
             let said = format!("The store could not be opened: {e}");
@@ -255,15 +275,6 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
         pool::start(&module, size, &format!("{base}/decode-worker.js"))?;
     }
     let ticks = link.as_ref().map(|l| l.ticks());
-    // a run's panel, its runs in the run worker
-    let run_panel = matches!(opened, Opening::Run).then(|| {
-        let live = crate::run::LiveRun::new(
-            &format!("{base}/run-worker.js"),
-            &format!("{base}/voxstrata"),
-            isolation,
-        );
-        RunPanel::new(Box::new(live), &page, threads(&window).max(1.0) as u32)
-    });
     let mut options = eframe::WebOptions::default();
     if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
         setup.device_descriptor = Arc::new(Gpu::device_descriptor);
@@ -280,23 +291,19 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                     Some(link) => {
                         link.attach(&cc.egui_ctx, cc.embedded_views().container().ok());
                         let link: Rc<dyn Link> = link;
-                        match (opened, run_panel) {
-                            (_, Some(panel)) => StudioApp::run_with_link(cc, panel, link)?,
-                            (Opening::Dataset(dataset), None) => {
-                                StudioApp::with_link(cc, dataset, link)?
-                            }
+                        match opened {
+                            Opening::Run(panel) => StudioApp::run_with_link(cc, *panel, link)?,
+                            Opening::Dataset(dataset) => StudioApp::with_link(cc, dataset, link)?,
                             // the token is the tab's: in its memory, never on disk
-                            (Opening::Server(url), None) => {
+                            Opening::Server(url) => {
                                 StudioApp::server_with_link(cc, url, token, link)?
                             }
-                            (Opening::Run, None) => unreachable!("a run has its panel"),
                         }
                     }
-                    None => match (opened, run_panel) {
-                        (_, Some(panel)) => StudioApp::run(cc, panel)?,
-                        (Opening::Dataset(dataset), None) => StudioApp::new(cc, dataset)?,
-                        (Opening::Server(url), None) => StudioApp::server(cc, url, token)?,
-                        (Opening::Run, None) => unreachable!("a run has its panel"),
+                    None => match opened {
+                        Opening::Run(panel) => StudioApp::run(cc, *panel)?,
+                        Opening::Dataset(dataset) => StudioApp::new(cc, dataset)?,
+                        Opening::Server(url) => StudioApp::server(cc, url, token)?,
                     }
                     .with_render_note(crate::ON_THE_MAIN_THREAD),
                 };

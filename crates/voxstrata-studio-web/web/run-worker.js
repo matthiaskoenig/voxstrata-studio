@@ -129,24 +129,28 @@ async function fetched(url, how) {
 }
 
 /**
- * The kernel pool of `workers` workers and the cores the run is on; one core, and why, where
- * the pool cannot start.
+ * The kernel pool of `workers` workers and the cores the run is on; one core, and why (a word
+ * the page says in its own: `not-isolated`, `pool-failed`), where the pool cannot start.
+ * `fail` makes its workers fail as they start (the page's tests).
  */
-async function pooled(api, bundle, workers) {
+async function pooled(api, bundle, workers, fail) {
   if (workers < 1) return { pool: null, cores: 1, why: "" };
   if (!self.crossOriginIsolated || typeof SharedArrayBuffer === "undefined") {
-    return { pool: null, cores: 1, why: "the page is not cross-origin isolated" };
+    return { pool: null, cores: 1, why: "not-isolated" };
   }
   try {
     const pool = await api.createKernelPool({
       workers,
-      spawn: () => new Worker(new URL(`${bundle}/kernel-worker.mjs`), { type: "module" }),
+      spawn: () => {
+        if (fail) throw new Error("the page's test stopped the kernel workers");
+        return new Worker(new URL(`${bundle}/kernel-worker.mjs`), { type: "module" });
+      },
       stallSeconds: 10,
     });
     return { pool, cores: workers + 1, why: "" };
   } catch (error) {
     console.warn(`The kernel workers did not start: ${messageOf(error)}`);
-    return { pool: null, cores: 1, why: "the kernel workers did not start" };
+    return { pool: null, cores: 1, why: "pool-failed" };
   }
 }
 
@@ -168,7 +172,8 @@ async function run(ask) {
     time: { ...demo.time, end: ask.study.end, outputs: outputs(ask.study.end, ask.study.every) },
   };
   post({ type: "meshing" });
-  const { pool, cores, why } = await pooled(api, bundle, ask.workers);
+  const { pool, cores, why } = await pooled(api, bundle, ask.workers, ask.failPool === true);
+  running.pool = pool;
   const sim = await api.createSimulation({ ...modules, sbml, scene, study, pool });
   const m = sim.meta;
   const T = sim.times.length;
@@ -296,10 +301,18 @@ async function run(ask) {
 
 let asked = false;
 
+/** What the run holds which ends with it: its kernel pool. */
+const running = { pool: null };
+
 self.addEventListener("message", (event) => {
   const ask = event.data;
   // one run a worker: the page starts another for the next
   if (!ask || ask.type !== "run" || asked) return;
   asked = true;
-  run(ask).catch((error) => post({ type: "failed", message: messageOf(error) }));
+  run(ask).catch((error) => {
+    // a run failed lets its kernel workers go (the page ends this worker too)
+    running.pool?.terminate();
+    running.pool = null;
+    post({ type: "failed", message: messageOf(error) });
+  });
 });

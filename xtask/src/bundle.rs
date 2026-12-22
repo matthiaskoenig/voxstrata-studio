@@ -4,9 +4,13 @@
 //!
 //! The bundle is the release's (the npm package every voxstrata release publishes), fetched once
 //! into a cache (`VOXSTRATA_WASM_CACHE`, else `<target>/voxstrata-wasm`) and checked against its
-//! sha256 in `xtask/wasm-bundle.sha256`. Where the tag has no release, the bundle is built from
-//! the tag with voxstrata's `scripts/wasm/build.sh` (outside this repository) and given as
-//! `VOXSTRATA_WASM_DIR`, the directory of its package, whose version must be the tag's.
+//! sha256 in `xtask/wasm-bundle.sha256`. Where the tag has no release (npm has no package of its
+//! version), the bundle is built from the tag as voxstrata's CI builds it: the tag checked out
+//! into the cache (`src/voxstrata-<tag>`, never a checkout of the reader's), its dependencies,
+//! the release voxstrata, the browser build (`scripts/wasm/build.sh`) and the packages
+//! (`scripts/contract/build.sh`), whose `voxstrata-wasm-<version>.tgz` is checked against the
+//! same sha256 and cached as the release's would be. `VOXSTRATA_WASM_DIR`, the directory of a
+//! package built by hand, overrides both; its version must be the tag's.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,21 +20,35 @@ use sha2::Digest;
 /// The file of the bundles' sha256 sums (`<sha256>  wasm-<version>.tgz` a line).
 const SUMS: &str = "wasm-bundle.sha256";
 
-/// The voxstrata tag of the workspace: that of its `contracts` dependency.
-pub fn tag() -> Result<String, String> {
+/// The workspace's line of its `contracts` dependency (voxstrata's).
+fn contracts_line() -> Result<String, String> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml");
     let text =
         std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let line = text
-        .lines()
+    text.lines()
         .find(|l| l.trim_start().starts_with("contracts =") && l.contains("voxstrata"))
-        .ok_or("the workspace's Cargo.toml has no contracts of voxstrata")?;
-    let tag = line
-        .split("tag = \"")
+        .map(str::to_owned)
+        .ok_or_else(|| "the workspace's Cargo.toml has no contracts of voxstrata".to_owned())
+}
+
+/// The value of `key = "..."` in the dependency line `line`.
+fn value_of(line: &str, key: &str) -> Option<String> {
+    line.split(&format!("{key} = \""))
         .nth(1)
         .and_then(|rest| rest.split('"').next())
-        .ok_or("the contracts of the workspace's Cargo.toml name no tag")?;
-    Ok(tag.to_owned())
+        .map(str::to_owned)
+}
+
+/// The voxstrata tag of the workspace: that of its `contracts` dependency.
+pub fn tag() -> Result<String, String> {
+    value_of(&contracts_line()?, "tag")
+        .ok_or_else(|| "the contracts of the workspace's Cargo.toml name no tag".to_owned())
+}
+
+/// voxstrata's repository: that of the workspace's `contracts` dependency.
+fn repository() -> Result<String, String> {
+    value_of(&contracts_line()?, "git")
+        .ok_or_else(|| "the contracts of the workspace's Cargo.toml name no git".to_owned())
 }
 
 /// The version of the npm package of `tag` (`v0.3.0-rc.1`: `0.3.0-rc.1`).
@@ -69,25 +87,50 @@ fn cache(target: &Path) -> PathBuf {
         .map_or_else(|| target.join("voxstrata-wasm"), PathBuf::from)
 }
 
-/// The release's tarball of `version`: from the cache, else fetched into it; checked.
-fn tarball(target: &Path, version: &str) -> Result<Vec<u8>, String> {
-    let expected = expected_sum(version)?;
-    let dir = cache(target);
-    let path = dir.join(format!("wasm-{version}.tgz"));
-    if let Ok(bytes) = std::fs::read(&path)
-        && sum(&bytes) == expected
-    {
-        return Ok(bytes);
+/// What npm answered for the release's tarball of a version.
+#[derive(Debug)]
+enum Release {
+    /// Its bytes.
+    Found(Vec<u8>),
+    /// npm has no package of the version: the tag has no release.
+    Missing,
+}
+
+/// Where the bundle of the tag comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// The cache's tarball (the release's, or one built before), its sha256 the one pinned.
+    Cached,
+    /// The release's, fetched.
+    Release,
+    /// Built from the tag.
+    Built,
+}
+
+/// Where the bundle comes from: the cache where it holds the tarball pinned, else the release
+/// where npm has it, else a build from the tag.
+fn choose(
+    cached: bool,
+    release: impl FnOnce() -> Result<Release, String>,
+) -> Result<(Source, Option<Vec<u8>>), String> {
+    if cached {
+        return Ok((Source::Cached, None));
     }
+    Ok(match release()? {
+        Release::Found(bytes) => (Source::Release, Some(bytes)),
+        Release::Missing => (Source::Built, None),
+    })
+}
+
+/// The release's tarball of `version` from npm, or that npm has none.
+fn fetch_release(version: &str) -> Result<Release, String> {
     let url = format!("https://registry.npmjs.org/@voxstrata/wasm/-/wasm-{version}.tgz");
     println!("fetching {url}");
-    let mut response = ureq::get(&url).call().map_err(|e| {
-        format!(
-            "{url}: {e}. Where voxstrata has no release of this version, build its bundle from \
-             the tag with voxstrata's scripts/wasm/build.sh and give its package directory as \
-             VOXSTRATA_WASM_DIR"
-        )
-    })?;
+    let mut response = match ureq::get(&url).call() {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(404)) => return Ok(Release::Missing),
+        Err(e) => return Err(format!("{url}: {e}")),
+    };
     let mut bytes = Vec::new();
     response
         .body_mut()
@@ -96,15 +139,102 @@ fn tarball(target: &Path, version: &str) -> Result<Vec<u8>, String> {
         .reader()
         .read_to_end(&mut bytes)
         .map_err(|e| format!("{url}: {e}"))?;
+    Ok(Release::Found(bytes))
+}
+
+/// Run `program` with `args` in `dir`, its environment voxstrata's own (none of this
+/// workspace's Cargo target), temporary files in `tmp`.
+fn step(dir: &Path, tmp: &Path, program: &str, args: &[&str]) -> Result<(), String> {
+    println!("{}: {program} {}", dir.display(), args.join(" "));
+    let status = std::process::Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env_remove("CARGO_TARGET_DIR")
+        .env("TMPDIR", tmp)
+        .status()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{program} {} in {}: {status}",
+            args.join(" "),
+            dir.display()
+        ))
+    }
+}
+
+/// The tarball of `version` built from voxstrata's `tag` of `repository`, checked out into
+/// `dir/src` (a checkout of its own), as voxstrata's CI builds its packages.
+fn build(dir: &Path, repository: &str, tag: &str, version: &str) -> Result<Vec<u8>, String> {
+    let src = dir.join("src").join(format!("voxstrata-{tag}"));
+    let tmp = dir.join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    if !src.join(".git").exists() {
+        let parent = src.parent().unwrap_or(dir);
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        let to = src.to_string_lossy();
+        step(
+            parent,
+            &tmp,
+            "git",
+            &["clone", "--depth", "1", "--branch", tag, repository, &to],
+        )?;
+    }
+    let env = ". deps/install/native-check/env.sh";
+    step(&src, &tmp, "scripts/deps/build-native.sh", &["check"])?;
+    step(&src, &tmp, "scripts/deps/build-wasi.sh", &[])?;
+    step(
+        &src,
+        &tmp,
+        "bash",
+        &[
+            "-c",
+            &format!("{env} && cargo build --release --locked -p voxstrata"),
+        ],
+    )?;
+    step(&src, &tmp, "scripts/wasm/build.sh", &[])?;
+    step(
+        &src,
+        &tmp,
+        "bash",
+        &[
+            "-c",
+            &format!("{env} && scripts/contract/build.sh target/release/voxstrata target/contract"),
+        ],
+    )?;
+    let built = src
+        .join("target/contract/packages")
+        .join(format!("voxstrata-wasm-{version}.tgz"));
+    std::fs::read(&built).map_err(|e| format!("{}: {e}", built.display()))
+}
+
+/// The tarball of the tag's `version`: from the cache, else the release's, else built from the
+/// tag; checked against its sha256 and cached. How it came.
+fn tarball(target: &Path, tag: &str, version: &str) -> Result<(Vec<u8>, Source), String> {
+    let expected = expected_sum(version)?;
+    let dir = cache(target);
+    let path = dir.join(format!("wasm-{version}.tgz"));
+    let kept = std::fs::read(&path).ok().filter(|b| sum(b) == expected);
+    let (source, fetched) = choose(kept.is_some(), || fetch_release(version))?;
+    let bytes = match (source, fetched, kept) {
+        (Source::Cached, _, Some(bytes)) => return Ok((bytes, Source::Cached)),
+        (Source::Release, Some(bytes), _) => bytes,
+        _ => {
+            println!("@voxstrata/wasm {version} has no release: building it from {tag}");
+            build(&dir, &repository()?, tag, version)?
+        }
+    };
     let got = sum(&bytes);
     if got != expected {
         return Err(format!(
-            "{url}: its sha256 is {got}, not the {expected} of xtask/{SUMS}"
+            "@voxstrata/wasm {version} ({source:?}): its sha256 is {got}, not the {expected} of \
+             xtask/{SUMS}"
         ));
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(bytes)
+    Ok((bytes, source))
 }
 
 /// Unpack the npm tarball `bytes` (its files under `package/`) into `into`.
@@ -188,9 +318,13 @@ pub fn put(target: &Path, out: &Path) -> Result<String, String> {
             dir.display()
         ));
     }
-    let bytes = tarball(target, version)?;
+    let (bytes, source) = tarball(target, &tag, version)?;
     unpack(&bytes, &to)?;
-    Ok(format!("@voxstrata/wasm {version}, the release of {tag}"))
+    Ok(match source {
+        Source::Built => format!("@voxstrata/wasm {version}, built from {tag}"),
+        Source::Release => format!("@voxstrata/wasm {version}, the release of {tag}"),
+        Source::Cached => format!("@voxstrata/wasm {version} of {tag}, as cached"),
+    })
 }
 
 #[cfg(test)]
@@ -202,6 +336,38 @@ mod tests {
         let tag = tag().unwrap();
         assert!(tag.starts_with('v'), "{tag}");
         assert!(expected_sum(version(&tag)).is_ok(), "a sum for {tag}");
+    }
+
+    #[test]
+    fn the_repository_is_the_one_of_the_contracts() {
+        assert_eq!(
+            repository().unwrap(),
+            "https://github.com/matthiaskoenig/voxstrata"
+        );
+    }
+
+    #[test]
+    fn a_bundle_comes_from_the_cache_else_the_release_else_a_build_of_the_tag() {
+        let asked = std::cell::Cell::new(0);
+        let ask = |answer: Release| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                Ok(answer)
+            }
+        };
+        // the cache holds the tarball pinned: npm is not asked
+        let (source, _) = choose(true, ask(Release::Missing)).unwrap();
+        assert_eq!((source, asked.get()), (Source::Cached, 0));
+        // the release found: its bytes
+        let (source, bytes) = choose(false, ask(Release::Found(vec![1, 2]))).unwrap();
+        assert_eq!((source, bytes), (Source::Release, Some(vec![1, 2])));
+        // no release of the version: built from the tag
+        let (source, bytes) = choose(false, ask(Release::Missing)).unwrap();
+        assert_eq!((source, bytes), (Source::Built, None));
+        // npm out of reach: said, nothing built
+        let failed = choose(false, || Err("registry.npmjs.org: no network".to_owned()));
+        assert_eq!(failed.unwrap_err(), "registry.npmjs.org: no network");
     }
 
     #[test]

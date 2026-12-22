@@ -64,7 +64,7 @@ attributes.
 | `theme` | `light`, `dark` or `contrast`. | the system's |
 | `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |
 | `scene` | A run in the browser of the lobule demo (see [A run in the browser](#a-run-in-the-browser)): `lobule2d` (the lobule in 2D, of the run panel's parameters), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high). Without a store. | none |
-| `workers` | For a run in the browser: the kernel workers of its pool, 1 to 256; the run is on one core more (its own worker computes too). | the machine's cores, less one |
+| `workers` | For a run in the browser: the kernel workers of its pool, 0 to 256; the run is on one core more (its own worker computes too), so `workers=0` runs on one core. | the machine's cores, less one |
 
 ## A panel
 
@@ -174,15 +174,22 @@ The run's store opens once its mesh is made, and the view follows it as its outp
 the time bar fills, the newest time is shown (until the reader goes back to an earlier one), and
 a pinned point's course grows. Stop ends the run and keeps the times computed; a stop while
 voxstrata loads ends it with nothing. An error of voxstrata is shown with its message, and a new
-run may start. The store is held in the page's memory, at most 1 GiB of output times (the web's
-host budget): a run which would keep more is refused once its mesh is made. Leaving the page
-stops the run, and its times go with it.
+run may start, as may one after an error which came once times were computed (those stay). The
+store is held in the page's memory, at most 1 GiB of output times (the web's host budget): a run
+which would keep more is refused once its mesh is made, with what to change. A run which ends,
+fails or is refused ends its worker and its kernel workers. Leaving the page (or taking the
+element out of its page) stops the run, and its times go with it. The totals show each field's
+amount in mol and what flows in of the first (the substrate) through the portal veins, a dash
+before the first output time.
 
 The run's kernel workers need a cross-origin isolated page. Studio's page is made one by its
-service worker (`coi.js`), which it registers for a run and then loads once more. Where the page
+service worker (`coi.js`), which it registers for a run and then loads once more. The service
+worker answers only the navigation to a run and the scripts of its workers; every other request
+(a store's or a slide's reads of ranges) passes it by as if it were not there. Where the page
 cannot be isolated (`coi=0`, a browser without service workers, a service worker which did not
-start, or a pool which did not start), the run is on one core and the panel says why. An element
-runs with its page's isolation: it never isolates its page itself.
+start, or a pool which did not start), the run is on one core and the panel says why; a pool
+which did not start is tried again by the next run. An element runs with its page's isolation:
+it never isolates its page itself.
 
 ## The element
 

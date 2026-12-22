@@ -6,7 +6,7 @@
 // The page registers it for a run (index.html) and loads once more when it takes control
 // (guarded in sessionStorage, so a page it cannot isolate stays on one core and never loads in a
 // loop). `coi=0` in the page's query leaves the page as the server sends it, not isolated. Other
-// pages of the folder (a store, a server) are left as they are too.
+// pages of the folder (a store, a server) are left as they are too, and their requests pass by.
 //
 // Each resource of an isolated page must be of its origin or opt in: Cross-Origin-Embedder-Policy
 // require-corp blocks a resource of another origin which sends neither CORP nor CORS.
@@ -37,14 +37,39 @@ function isARun(url) {
   return url.searchParams.has("scene") && url.searchParams.get("coi") !== "0";
 }
 
+/**
+ * Whether the worker script `request` is to be isolated: asked by a run's page, or by a worker
+ * (a run's run worker its kernel workers, a render worker its decode workers): a worker of an
+ * isolated worker may only start where its response says it is isolated too, and a worker
+ * cannot tell whose page it serves, so every worker's own workers are isolated (which only
+ * holds their reads of other origins to CORS, as Studio's reads are). Who asked is the
+ * request's referrer: of the same origin, the whole address of the page or of the worker.
+ */
+function toIsolate(request) {
+  if (!request.referrer || request.referrer === "about:client") return false;
+  const by = new URL(request.referrer);
+  return by.origin === origin && (isARun(by) || by.pathname.endsWith(".js"));
+}
+
+// Only two kinds of request are answered here: the navigation to a run, whose page is to be
+// isolated, and the script of a worker, which a page isolated may start only where its response
+// says it is isolated too. Every other request (a store's chunks and a slide's tiles read in
+// ranges, the page's scripts and modules) goes to the network as if no service worker were
+// there: its range, its 206 and its body as they stream are the server's.
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
   // of another origin: not this worker's to answer
   if (url.origin !== origin) return;
-  // a page which is no run, or one which asks not to be isolated
-  if (request.mode === "navigate" && !isARun(url)) return;
-  // a request of the developer tools which a service worker may not fetch
-  if (request.cache === "only-if-cached" && request.mode !== "same-origin") return;
-  event.respondWith(fetch(request).then(isolated));
+  if (request.mode === "navigate") {
+    // a page which is no run, or one which asks not to be isolated
+    if (isARun(url)) event.respondWith(fetch(request).then(isolated));
+    return;
+  }
+  if (
+    (request.destination === "worker" || request.destination === "sharedworker") &&
+    toIsolate(request)
+  ) {
+    event.respondWith(fetch(request).then(isolated));
+  }
 });

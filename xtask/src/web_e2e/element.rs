@@ -22,7 +22,8 @@ use serde_json::Value;
 use super::{DOUBLE_CLICK_MS, axi, check, console_errors, eval, open, rect};
 
 /// The page the elements are put in: a column of a docs page's width, with what the checks
-/// read: each worker the page starts (and whether it was terminated), each device destroyed,
+/// read: each worker the page starts (its script, and whether it was terminated), each device
+/// destroyed, each service worker registered,
 /// each event of an element (heard on the way down: they do not bubble); `e2e.hold` makes the
 /// adapters asked for late.
 const PAGE: &str = r#"<!DOCTYPE html>
@@ -48,7 +49,7 @@ const PAGE: &str = r#"<!DOCTYPE html>
     }
     const Made = window.Worker;
     window.Worker = class extends Made {
-      constructor(...args) { super(...args); this.terminated = false; e2e.workers.push(this); }
+      constructor(...args) { super(...args); this.url = String(args[0]); this.terminated = false; e2e.workers.push(this); }
       terminate() { this.terminated = true; super.terminate(); }
     };
     // an adapter asked for while `e2e.hold` is set comes that many ms late (a slow start)
@@ -70,6 +71,15 @@ const PAGE: &str = r#"<!DOCTYPE html>
         if (e.target?.localName === "voxstrata-studio")
           e2e.events.push({ id: e.target.id, kind, detail: e.detail, at: performance.now() });
       }, true);
+    }
+    // a service worker registered by the page (an element never registers one)
+    e2e.registered = [];
+    if (window.ServiceWorkerContainer) {
+      const register = ServiceWorkerContainer.prototype.register;
+      ServiceWorkerContainer.prototype.register = function (...args) {
+        e2e.registered.push(String(args[0]));
+        return register.apply(this, args);
+      };
     }
     window.e2e.loaded = location.href;
     window.e2e.history = history.length;
@@ -366,6 +376,16 @@ pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), St
     run(
         "the_wheel_scrolls_the_page_and_zooms_with_ctrl_or_once_the_element_is_clicked",
         wheel(&page, out),
+        &[],
+    );
+    run(
+        "a_run_in_the_element_takes_its_scene_and_workers_and_says_why_it_is_on_one_core",
+        run_in_the_element(&page),
+        &[],
+    );
+    run(
+        "the_run_worker_of_an_element_taken_out_ends",
+        run_taken_out(&page),
         &[],
     );
     run(
@@ -1494,4 +1514,133 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
         return Err("the focus gone, the wheel alone should leave the view".into());
     }
     Ok(())
+}
+
+/// The run workers of the page, and how many of them were terminated.
+fn run_workers() -> Result<(u64, u64), String> {
+    let w = eval(
+        "() => { const r = e2e.workers.filter(w => w.url.includes('run-worker.js')); return JSON.stringify([r.length, r.filter(w => w.terminated).length]) }",
+    )?;
+    Ok((w[0].as_u64().unwrap_or(0), w[1].as_u64().unwrap_or(0)))
+}
+
+/// The run panel of the element `id`'s stats.
+fn run_phase(s: &Value) -> &str {
+    s["run"]["phase"].as_str().unwrap_or_default()
+}
+
+/// A click on the run button `name` of the element `id`.
+fn press_in(id: &str, s: &Value, name: &str) -> Result<(), String> {
+    let [x0, y0, x1, y1] =
+        rect(&s["run"]["places"][name]).ok_or_else(|| format!("no {name} button: {s}"))?;
+    click_in(id, 0.5 * (x0 + x1), 0.5 * (y0 + y1))
+}
+
+/// a_run_in_the_element_takes_its_scene_and_workers_and_says_why_it_is_on_one_core: an element
+/// of `scene` and `workers` is the page of that run (its link keeps both); in a page which is
+/// not cross-origin isolated it plans one core and says why, runs on it to the end, and ends
+/// its run worker; it registers no service worker, and the page's address and history stay as
+/// they were.
+fn run_in_the_element(page: &str) -> Result<(), String> {
+    open(page)?;
+    let workers_before = eval(
+        "async () => navigator.serviceWorker ? (await navigator.serviceWorker.getRegistrations()).length : 0",
+    )?;
+    put(r#"<voxstrata-studio id="r" scene="lobule2d" workers="3"></voxstrata-studio>"#)?;
+    let s = wait_on(
+        "r",
+        "the element ready to run",
+        Duration::from_secs(120),
+        |s| run_phase(s) == "ready",
+    )?;
+    if eval("() => self.crossOriginIsolated")? == true {
+        return Err("the element's page should not be isolated".to_owned());
+    }
+    let why = "1 core: the page this view is in is not cross-origin isolated";
+    if s["run"]["scene"] != "lobule2d" || s["run"]["mode"] != why {
+        return Err(format!(
+            "the element should be the lobule's run, saying: {why}; {}",
+            s["run"]
+        ));
+    }
+    let changes = wait_until(|| events("r", "change"), |c| !c.is_empty())?;
+    let query = changes[0]["query"].as_str().unwrap_or_default();
+    if !query.contains("scene=lobule2d") || !query.contains("workers=3") {
+        return Err(format!(
+            "the element's link should keep its scene and workers: {query}"
+        ));
+    }
+    press_in("r", &s, "run")?;
+    let done = wait_on("r", "the element's run", Duration::from_secs(300), |s| {
+        matches!(run_phase(s), "done" | "failed")
+    })?;
+    if run_phase(&done) != "done" || done["run"]["mode"] != why || done["written"] != 31 {
+        return Err(format!(
+            "the element's run should end on one core, its 31 output times shown: {}",
+            done["run"]
+        ));
+    }
+    let (made, ended) = run_workers()?;
+    if (made, ended) != (1, 1) {
+        return Err(format!(
+            "the element's run done should end its worker: {made} made, {ended} ended"
+        ));
+    }
+    let registered = eval("() => JSON.stringify(e2e.registered)")?;
+    let workers_after = eval(
+        "async () => navigator.serviceWorker ? (await navigator.serviceWorker.getRegistrations()).length : 0",
+    )?;
+    if registered.as_array().is_none_or(|r| !r.is_empty()) || workers_after != workers_before {
+        return Err(format!(
+            "the element should register no service worker: {registered}, \
+             {workers_before} then {workers_after} registered"
+        ));
+    }
+    address_untouched()
+}
+
+/// the_run_worker_of_an_element_taken_out_ends: an element taken out while its run goes ends
+/// its run worker with its other workers.
+fn run_taken_out(page: &str) -> Result<(), String> {
+    open(page)?;
+    put(r#"<voxstrata-studio id="r" scene="lobule2d"></voxstrata-studio>"#)?;
+    let s = wait_on(
+        "r",
+        "the element ready to run",
+        Duration::from_secs(120),
+        |s| run_phase(s) == "ready",
+    )?;
+    press_in("r", &s, "run")?;
+    let going = wait_on(
+        "r",
+        "the element's run going",
+        Duration::from_secs(60),
+        |s| matches!(run_phase(s), "loading" | "meshing" | "running"),
+    )?;
+    // taken out as it runs: in one go, so that the run cannot end in between
+    let out = eval(
+        "() => { const r = e2e.workers.filter(w => w.url.includes('run-worker.js')); \
+         const phase = JSON.parse(document.getElementById('r').stats()).run.phase; \
+         const alive = r.filter(w => !w.terminated).length; \
+         document.getElementById('r').remove(); \
+         return JSON.stringify({ phase, alive }) }",
+    )?;
+    if out["alive"] != 1
+        || !matches!(
+            out["phase"].as_str(),
+            Some("loading" | "meshing" | "running")
+        )
+    {
+        return Err(format!(
+            "the element's run should go on with its worker as it is taken out: {out}; {}",
+            going["run"]
+        ));
+    }
+    let (made, ended) = wait_until(run_workers, |(made, ended)| made == ended)?;
+    if (made, ended) != (1, 1) {
+        return Err(format!(
+            "taken out, the element should end its run worker: {made} made, {ended} ended"
+        ));
+    }
+    address_untouched()
 }

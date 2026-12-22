@@ -15,16 +15,28 @@
 
 pub mod lobule;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use voxstrata_studio::run_panel::{
-    Isolation, Meshed, Mode, Progress, RunMessage, RunRequest, Runner,
+    Isolation, Meshed, Mode, Progress, RunMessage, RunRequest, Runner, worker_why,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
+
+thread_local! {
+    /// Whether the next run's kernel workers are to fail as they start (for the page's tests).
+    static FAIL_POOL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Have the next run's kernel workers fail as they start, as a browser which cannot start them
+/// would (for the page's tests): that run is on one core and says why, and the one after it
+/// starts them again.
+pub fn fail_next_pool() {
+    FAIL_POOL.with(|f| f.set(true));
+}
 
 /// Whether this page (or the worker) is cross-origin isolated.
 pub fn isolated() -> bool {
@@ -171,6 +183,9 @@ impl Runner for LiveRun {
         if let Some(modules) = &self.posted.borrow().modules {
             let _ = Reflect::set(&message, &"modules".into(), modules);
         }
+        if FAIL_POOL.with(|f| f.replace(false)) {
+            let _ = Reflect::set(&message, &"failPool".into(), &true.into());
+        }
         if let Err(e) = running.worker.post_message(&message) {
             web_sys::console::error_1(&e);
             fail("the run's worker took no message; reload the page to try again".into());
@@ -201,13 +216,13 @@ fn number(object: &JsValue, name: &str) -> f64 {
     field(object, name).as_f64().unwrap_or(f64::NAN)
 }
 
-/// The cores of a message of the worker's (`cores`, and `why` one).
+/// The cores of a message of the worker's (`cores`, and the word `why` one, [`worker_why`]).
 fn mode_of(data: &JsValue) -> Mode {
     Mode {
         cores: field(data, "cores")
             .as_f64()
             .map_or(1, |c| c.max(1.0) as u32),
-        why: field(data, "why").as_string().filter(|w| !w.is_empty()),
+        why: field(data, "why").as_string().and_then(|w| worker_why(&w)),
     }
 }
 

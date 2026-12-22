@@ -3,9 +3,11 @@
 //! follows the run's store as the output times come: the time bar fills and follows the newest,
 //! a pinned point's course grows; the 3D slab opens in the 3D view with its first output time,
 //! and a stop keeps what was computed; without isolation (`?coi=0`) the run is on one core and
-//! says why; the page holds still at 390 px and 1280 px as the output times come, in the light
-//! and the dark theme. Every check fails on a console error. `cargo xtask web-e2e run` runs
-//! these alone.
+//! says why; where its kernel workers do not start the run is on one core, says why, and the
+//! next run starts them; the run worker ends with its run and as the page is left; the page's
+//! service worker lets a range read by, its 206 intact; the page holds still at 390 px and
+//! 1280 px from before its first output time to its last, in the light and the dark theme.
+//! Every check fails on a console error. `cargo xtask web-e2e run` runs these alone.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -53,8 +55,8 @@ fn glance() -> Result<Value, String> {
          return { written: s.written ?? 0, time: s.time ?? 0, playing: !!s.playing, \
          times: s.times ?? 0, phase: s.run?.phase ?? '', \
          layout: { panel: s.run?.places?.panel, run: s.run?.places?.run, \
-         panels: s.places?.panels, timeline: s.places?.timeline, \
-         page: [innerWidth, d.scrollWidth] } } }",
+         timeline: s.places?.timeline, page: [innerWidth, d.scrollWidth] }, \
+         store: { panels: s.places?.panels ?? null, totals: s.places?.totals ?? null } } }",
     )
 }
 
@@ -104,6 +106,18 @@ pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), St
     run(
         "without_isolation_the_run_uses_one_core_and_says_why",
         one_core(base, out),
+    );
+    run(
+        "a_pool_which_does_not_start_leaves_the_run_on_one_core_and_the_next_starts_it",
+        no_pool(base),
+    );
+    run(
+        "the_run_worker_ends_with_its_run_and_as_the_page_is_left",
+        worker_ends(base),
+    );
+    run(
+        "a_range_read_passes_the_service_worker_by_with_its_206",
+        range_read(base),
     );
     run("the_run_page_holds_at_390_and_1280_px", holds(base, out));
     let _ = axi(&["emulate", "--viewport", "1280x900x1"]);
@@ -267,14 +281,18 @@ fn one_core(base: &str, out: &Path) -> Result<(), String> {
 }
 
 /// the_run_page_holds_at_390_and_1280_px: on a phone and a desktop, in the dark and the light
-/// theme, the run panel (or its bar), the views and the time bar stay where they are from the
-/// first output time to the last (the layout looked at as each comes), and the page is never
-/// wider than its window.
+/// theme, the run panel (or its bar), its buttons and the time bar stay where they were before
+/// the run, the views and the totals where the store opened them (before its first output time)
+/// to the last output time (the layout looked at as each comes), and the page is never wider
+/// than its window.
 fn holds(base: &str, out: &Path) -> Result<(), String> {
     // (a phone's device pixel ratio of 1: the browser's emulation of a ratio above 1 tells the
     // canvas's size in device pixels as its CSS size, and egui then lays out a third of the
     // window; a real ratio of 3, --force-device-scale-factor=3, lays out as at 1)
     for (viewport, name) in [("1280x800x1", "1280"), ("390x844x1,mobile,touch", "390")] {
+        // emulated on a page at rest (a store's page drawing may keep the driver past its
+        // deadline)
+        open("data:text/html,<title>Runs</title>")?;
         axi(&["emulate", "--viewport", viewport])?;
         for theme in ["dark", "light"] {
             let s = ready(&format!("{base}?scene=lobule2d&theme={theme}"))?;
@@ -283,12 +301,17 @@ fn holds(base: &str, out: &Path) -> Result<(), String> {
                 &out.join(format!("e2e-run-{name}-{theme}-ready.png"))
                     .to_string_lossy(),
             ]);
-            press(&s, "run")?;
-            let first = wait("the first output time", Duration::from_secs(120), |s| {
-                written(s) >= 1 || phase(s) == "failed"
-            })?;
+            // the panel, its buttons and the time bar held for the run's store, before the run
             let placed = glance()?["layout"].clone();
-            let mut seen = vec![written(&first)];
+            if placed["timeline"].is_null() {
+                return Err(format!(
+                    "at {name} px ({theme}) the time bar should be held before the run: {placed}"
+                ));
+            }
+            press(&s, "run")?;
+            // the views and the totals from when the store opens (before its first output time)
+            let mut store: Option<Value> = None;
+            let mut seen = Vec::new();
             let start = Instant::now();
             let last = loop {
                 let g = glance()?;
@@ -296,14 +319,30 @@ fn holds(base: &str, out: &Path) -> Result<(), String> {
                 let w = g["written"].as_u64().unwrap_or(0);
                 if *now != placed {
                     return Err(format!(
-                        "at {name} px ({theme}) the page moved as output times came: {placed} \
+                        "at {name} px ({theme}) the page moved as the run went: {placed} \
                          then, at {w} written, {now}"
                     ));
+                }
+                if g["store"]["panels"]
+                    .as_array()
+                    .is_some_and(|p| !p.is_empty())
+                {
+                    match &store {
+                        None => store = Some(g["store"].clone()),
+                        Some(first) if *first != g["store"] => {
+                            return Err(format!(
+                                "at {name} px ({theme}) the views or the totals moved as output \
+                                 times came: {first} then, at {w} written, {}",
+                                g["store"]
+                            ));
+                        }
+                        Some(_) => {}
+                    }
                 }
                 if seen.last() != Some(&w) {
                     seen.push(w);
                 }
-                if g["phase"] != "running" {
+                if g["phase"] == "done" || g["phase"] == "failed" {
                     break stats()?;
                 }
                 if start.elapsed() > Duration::from_secs(300) {
@@ -311,7 +350,7 @@ fn holds(base: &str, out: &Path) -> Result<(), String> {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             };
-            if phase(&last) != "done" || seen.len() < 2 {
+            if phase(&last) != "done" || seen.len() < 2 || store.is_none() {
                 return Err(format!(
                     "at {name} px ({theme}) the run should end, its times looked at as they \
                      came: {seen:?}; {last}"
@@ -324,13 +363,161 @@ fn holds(base: &str, out: &Path) -> Result<(), String> {
             ]);
             let window = placed["page"][0].as_f64().unwrap_or(0.0);
             let wide = placed["page"][1].as_f64().unwrap_or(f64::MAX);
-            if wide > window || placed["panels"].as_array().is_none_or(Vec::is_empty) {
+            let opened = store.unwrap_or_default();
+            if wide > window || opened["totals"].is_null() {
                 return Err(format!(
-                    "at {name} px ({theme}) the page should fit its window and show a view: \
-                     {placed}"
+                    "at {name} px ({theme}) the page should fit its window and show the totals: \
+                     {placed} {opened}"
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// The run workers the page made, and those it ended (counted in the tab's session storage,
+/// which outlives the page): `new Worker` and `terminate` watched from now on.
+const COUNT_RUN_WORKERS: &str = "() => { \
+    if (window.e2e_counting) return 1; window.e2e_counting = true; \
+    sessionStorage.setItem('e2e_run_made', '0'); sessionStorage.setItem('e2e_run_ended', '0'); \
+    const add = (k) => sessionStorage.setItem(k, String(Number(sessionStorage.getItem(k)) + 1)); \
+    const Made = window.Worker; const runs = new WeakSet(); \
+    window.Worker = class extends Made { constructor(...a) { super(...a); \
+      if (String(a[0]).includes('run-worker.js')) { runs.add(this); add('e2e_run_made'); } } }; \
+    const end = Made.prototype.terminate; \
+    Made.prototype.terminate = function () { \
+      if (runs.has(this)) { runs.delete(this); add('e2e_run_ended'); } return end.call(this); }; \
+    return 1 }";
+
+/// The run workers made and ended since [`COUNT_RUN_WORKERS`].
+fn run_workers() -> Result<(u64, u64), String> {
+    let n = eval(
+        "() => [Number(sessionStorage.getItem('e2e_run_made')), Number(sessionStorage.getItem('e2e_run_ended'))]",
+    )?;
+    Ok((n[0].as_u64().unwrap_or(0), n[1].as_u64().unwrap_or(0)))
+}
+
+/// a_pool_which_does_not_start_leaves_the_run_on_one_core_and_the_next_starts_it: the kernel
+/// workers of a run made to fail as they start (as a browser which cannot start them): the run
+/// goes on on one core and says why and what to do; the next run starts them and is on all
+/// cores.
+fn no_pool(base: &str) -> Result<(), String> {
+    let s = ready(&format!("{base}?scene=lobule2d"))?;
+    let cores = eval("() => navigator.hardwareConcurrency")?
+        .as_u64()
+        .unwrap_or(1);
+    if !isolated()? || cores < 2 {
+        return Err(format!(
+            "the check needs an isolated page on more than one core: {cores} cores"
+        ));
+    }
+    eval("() => { window.studio.fail_kernel_pool(); return 1 }")?;
+    press(&s, "run")?;
+    let done = wait("the run without its pool", Duration::from_secs(300), |s| {
+        phase(s) == "done" || phase(s) == "failed"
+    })?;
+    let why = "1 core: the kernel workers did not start; Run tries them again";
+    if phase(&done) != "done" || run_of(&done)["mode"] != why {
+        return Err(format!(
+            "the run should end on one core, saying: {why}; {}",
+            run_of(&done)
+        ));
+    }
+    press(&done, "run")?;
+    let again = wait("the next run", Duration::from_secs(300), |s| {
+        phase(s) == "done" || phase(s) == "failed"
+    })?;
+    if phase(&again) != "done" || run_of(&again)["mode"] != format!("{cores} cores") {
+        return Err(format!(
+            "the next run should start its kernel workers, on {cores} cores: {}",
+            run_of(&again)
+        ));
+    }
+    Ok(())
+}
+
+/// the_run_worker_ends_with_its_run_and_as_the_page_is_left: a run done ends its worker (whose
+/// memory, idle, would stay); a page left while it runs goes into the back/forward cache with
+/// its run worker ended, and is loaded again when shown from there.
+fn worker_ends(base: &str) -> Result<(), String> {
+    let search = "?scene=slab3d150";
+    let s = ready(&format!("{base}?scene=lobule2d"))?;
+    eval(COUNT_RUN_WORKERS)?;
+    press(&s, "run")?;
+    wait("the run", Duration::from_secs(300), |s| {
+        phase(s) == "done" || phase(s) == "failed"
+    })?;
+    let (made, ended) = run_workers()?;
+    if (made, ended) != (1, 1) {
+        return Err(format!(
+            "a run done should end its worker: {made} made, {ended} ended"
+        ));
+    }
+    // left while the slab meshes (some seconds): its worker ends as the page goes
+    let s = ready(&format!("{base}{search}"))?;
+    eval(COUNT_RUN_WORKERS)?;
+    super::mark_the_page()?;
+    press(&s, "run")?;
+    wait("the slab's run going", Duration::from_secs(60), |s| {
+        matches!(phase(s), "meshing" | "running")
+    })?;
+    let (made, ended) = run_workers()?;
+    if (made, ended) != (1, 0) {
+        return Err(format!(
+            "the slab's run should have its worker: {made} made, {ended} ended"
+        ));
+    }
+    open(&format!("{base}?synthetic=32"))?;
+    wait("the next page draws", Duration::from_secs(60), |s| {
+        s["settled"] == true
+    })?;
+    axi(&["back"])?;
+    super::back_on(search, |s| phase(s) == "ready")?;
+    let (made, ended) = run_workers()?;
+    if (made, ended) != (1, 1) {
+        return Err(format!(
+            "the page left should end its run worker: {made} made, {ended} ended"
+        ));
+    }
+    Ok(())
+}
+
+/// a_range_read_passes_the_service_worker_by_with_its_206: on a run's page (its service worker
+/// in control) and on a store's page of the same folder, which it controls too, a read of a
+/// range of a host which answers ranges (the test host's `gzip/`, as nginx) gets the server's
+/// 206, its range and its body as it streams, none of the service worker's headers.
+fn range_read(base: &str) -> Result<(), String> {
+    const READ: &str = "async () => { \
+        const r = await fetch('gzip/voxstrata/voxstrata.wasm', { headers: { Range: 'bytes=10-1033' } }); \
+        let n = 0; const reader = r.body.getReader(); \
+        for (;;) { const { done, value } = await reader.read(); if (done) break; n += value.length; } \
+        return { controlled: !!navigator.serviceWorker.controller, status: r.status, \
+          range: r.headers.get('content-range'), bytes: n, \
+          coep: r.headers.get('cross-origin-embedder-policy') } }";
+    let ok = |page: &str| -> Result<(), String> {
+        let read = eval(READ)?;
+        let range = read["range"].as_str().unwrap_or_default();
+        if read["controlled"] != true
+            || read["status"] != 206
+            || read["bytes"] != 1024
+            || !range.starts_with("bytes 10-1033/")
+            || !read["coep"].is_null()
+        {
+            return Err(format!(
+                "on {page} a range read should pass the service worker by, its 206 the \
+                 server's: {read}"
+            ));
+        }
+        Ok(())
+    };
+    ready(&format!("{base}?scene=lobule2d"))?;
+    ok("a run's page")?;
+    open(&format!("{base}?synthetic=32"))?;
+    wait("the store's page draws", Duration::from_secs(60), |s| {
+        s["settled"] == true
+    })?;
+    if isolated()? {
+        return Err("a page which is no run should not be isolated".to_owned());
+    }
+    ok("a store's page")
 }

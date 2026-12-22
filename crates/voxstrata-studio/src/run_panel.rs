@@ -20,10 +20,25 @@ use voxstrata_io::zarr3::MemoryStore;
 use voxstrata_ui::widgets::{primary_button, section, segmented};
 use voxstrata_ui::{icons, text, theme_in, weight};
 
+use crate::about::format_bytes;
 use crate::app::PageLink;
 
 /// The bytes of output times a run in the browser keeps at most: the host budget of the web.
 pub const KEEP_BYTES: u64 = 1 << 30;
+
+/// The boundary tag of the portal veins in every scene of a run: its totals show what flows in
+/// through it.
+pub const PORTAL_TAG: &str = "portal_wall";
+
+/// Why a run's worker is on one core, by the word it posts: `not-isolated` (its page is not
+/// cross-origin isolated), `pool-failed` (its kernel workers did not start); none for another.
+pub fn worker_why(word: &str) -> Option<String> {
+    match word {
+        "not-isolated" => Some("the page is not cross-origin isolated".to_owned()),
+        "pool-failed" => Some("the kernel workers did not start; Run tries them again".to_owned()),
+        _ => None,
+    }
+}
 
 /// The scene of a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +95,15 @@ impl Scene {
     /// What is meshed: "lobule" or "slab".
     fn noun(self) -> &'static str {
         if self.is_slab() { "slab" } else { "lobule" }
+    }
+
+    /// What a run of the scene which would keep too much may change.
+    fn smaller(self) -> &'static str {
+        match self {
+            Scene::Lobule2d => "choose fewer rings, coarser mesh sizes or a shorter duration",
+            Scene::Slab3d => "choose a shorter duration",
+            Scene::Slab3d150 => "choose the 75 µm slab or a shorter duration",
+        }
     }
 
     /// What the panel says of a slab: its size and the memory its run takes.
@@ -427,7 +451,7 @@ fn grouped(n: u64) -> String {
 }
 
 /// `message` as the end of a sentence: no stop of its own.
-fn clause(message: &str) -> &str {
+pub(crate) fn clause(message: &str) -> &str {
     message.trim().trim_end_matches('.')
 }
 
@@ -490,17 +514,29 @@ impl RunPanel {
         self.phase
     }
 
+    /// The minutes the next run simulates.
+    pub fn minutes(&self) -> u32 {
+        self.minutes
+    }
+
     /// The scene chosen.
     pub fn scene(&self) -> Scene {
         self.scene
     }
 
-    /// The workers of the next run's pool as a link names them (`workers=`): none where they
-    /// are the machine's.
+    /// The workers of the next run's pool as a link names them (`workers=`, 0 for a run on
+    /// one core): none where the cores are the machine's.
     pub fn workers(&self) -> Option<u32> {
-        (self.cores != self.threads)
-            .then(|| self.cores.saturating_sub(1))
-            .filter(|w| *w >= 1)
+        (self.cores != self.threads).then(|| self.cores.saturating_sub(1))
+    }
+
+    /// Choose the cores of the next run, as the Cores input does (at least one, at most the
+    /// machine's or the link's).
+    pub fn choose_cores(&mut self, cores: u32) {
+        self.cores = cores.clamp(1, self.max_cores);
+        if !self.phase.running() {
+            self.mode = self.planned();
+        }
     }
 
     /// One sentence of where the run is.
@@ -724,12 +760,13 @@ impl RunPanel {
                     .bytes_per_time
                     .saturating_mul(u64::from(meshed.times));
                 if keeps > self.keep_bytes {
-                    self.runner.stop();
-                    self.fail(&format!(
-                        "it would keep {:.1} GB of output times, more than the {:.1} GB this \
-                         page keeps: choose fewer rings or a shorter duration",
-                        keeps as f64 / 1e9,
-                        self.keep_bytes as f64 / 1e9
+                    let scene = self.asked.as_ref().map_or(self.scene, |a| a.scene);
+                    self.end(format!(
+                        "The run would keep {} of output times, more than the {} this page \
+                         keeps: {}.",
+                        format_bytes(keeps),
+                        format_bytes(self.keep_bytes),
+                        scene.smaller()
                     ));
                     return;
                 }
@@ -773,6 +810,8 @@ impl RunPanel {
                 }
             }
             RunMessage::Done { seconds } => {
+                // its worker idle holds the memory of its run: it ends
+                self.runner.stop();
                 self.phase = Phase::Done;
                 if let Some(t) = &mut self.timings {
                     t[2] = seconds;
@@ -787,16 +826,23 @@ impl RunPanel {
         }
     }
 
-    /// End the run with `why` (voxstrata's message, or the panel's).
+    /// End the run with `why` (voxstrata's message, or the worker's).
     fn fail(&mut self, why: &str) {
-        self.phase = Phase::Failed;
         let slab = self.asked.as_ref().is_some_and(|a| a.scene.is_slab());
         let then = if slab {
             "Run it again, or choose another scene."
         } else {
             "Change the lobule and run again."
         };
-        self.status = format!("The run failed: {}. {then}", clause(why));
+        self.end(format!("The run failed: {}. {then}", clause(why)));
+    }
+
+    /// End the run as failed, saying `status`: its worker (and its kernel workers) ended, what
+    /// its store holds kept.
+    fn end(&mut self, status: String) {
+        self.runner.stop();
+        self.phase = Phase::Failed;
+        self.status = status;
         if self.opened {
             self.actions.push(RunAction::Refresh);
         }

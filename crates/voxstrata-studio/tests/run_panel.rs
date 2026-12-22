@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use voxstrata_io::testing::Result4Builder;
+use voxstrata_io::testing::{Result4Builder, TotalSpec};
 use voxstrata_studio::run_panel::{
-    Isolation, Meshed, Mode, Phase, Progress, RunMessage, RunPanel, RunRequest, Runner, Scene,
+    Isolation, KEEP_BYTES, Meshed, Mode, Phase, Progress, RunMessage, RunPanel, RunRequest, Runner,
+    Scene, worker_why,
 };
 use voxstrata_studio::{PageLink, StudioApp};
 
@@ -78,6 +79,7 @@ fn chunks_of_the_run() -> Vec<Vec<(String, Vec<u8>)>> {
         Result4Builder::squares([4, 3], 10.0, &TIMES)
             .field("S", |t, p| f64::from(t) + p[0] / 40.0)
             .field("P", |t, p| f64::from(t) * p[1] / 30.0)
+            .totals(totals_written(n))
             .written(n)
             .write(&at);
         let now = files(&at);
@@ -90,6 +92,26 @@ fn chunks_of_the_run() -> Vec<Vec<(String, Vec<u8>)>> {
         before = now;
     }
     steps
+}
+
+/// The run's totals with `n` output times written (NaN past them), as voxstrata writes them:
+/// the fields' amounts and what flows in of them through each boundary tag.
+fn totals_written(n: u32) -> Vec<TotalSpec> {
+    let series = |name: &str, units: &str, at: fn(usize) -> f64| TotalSpec {
+        name: name.to_owned(),
+        long_name: None,
+        units: units.to_owned(),
+        values: (0..TIMES.len())
+            .map(|k| if k < n as usize { at(k) } else { f64::NAN })
+            .collect(),
+    };
+    vec![
+        series("S.amount", "mM*um^2", |k| 900.0 + 5e4 * k as f64),
+        series("S.inflow.portal_wall", "mM*um^2/s", |k| 3e4 + k as f64),
+        series("S.inflow.central_wall", "mM*um^2/s", |k| -2e4 - k as f64),
+        series("P.amount", "mM*um^2", |k| 130.0 * k as f64),
+        series("P.inflow.portal_wall", "mM*um^2/s", |k| -0.2 * k as f64),
+    ]
 }
 
 /// The fake run's worker, and the chunks of its steps.
@@ -449,6 +471,10 @@ fn the_link_names_the_scene_and_the_workers_of_the_run() {
     let panel = RunPanel::new(fake(), &PageLink::read("scene=slab3d150&workers=15"), 8);
     assert_eq!(panel.mode_line(), "16 cores");
     assert_eq!(panel.workers(), Some(15));
+    // none: one core
+    let panel = RunPanel::new(fake(), &PageLink::read("scene=lobule2d&workers=0"), 8);
+    assert_eq!(panel.mode_line(), "1 core");
+    assert_eq!(panel.workers(), Some(0));
     // none named: the machine's cores, which the link leaves out
     let panel = RunPanel::new(fake(), &PageLink::read("scene=lobule2d"), 8);
     assert_eq!(panel.mode_line(), "8 cores");
@@ -499,4 +525,402 @@ fn a_page_not_isolated_says_why_its_run_is_on_one_core() {
         panel.mode_line(),
         "1 core: this browser cannot isolate the page (it has no service workers)"
     );
+}
+
+/// Step until the views drew what they asked for (a run going on asks for frames all along).
+fn drawn(h: &mut Harness<'static, StudioApp>) {
+    until(h, 60, "the views drawn", |a| a.settled());
+    for _ in 0..3 {
+        h.step();
+    }
+    until(h, 60, "the views drawn", |a| a.settled());
+}
+
+/// A page ready to run `link` and its run started.
+fn started(link: &str) -> (Harness<'static, StudioApp>, Worker) {
+    let (mut h, worker) = harness(link, isolated());
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    (h, worker)
+}
+
+#[test]
+fn a_run_done_or_failed_ends_its_worker() {
+    // done: its worker, idle, would hold the memory of the run
+    let (mut h, worker) = started("scene=lobule2d");
+    worker.meshed();
+    for i in 0..TIMES.len() {
+        worker.frame(i, 3);
+    }
+    worker.post(RunMessage::Done { seconds: 1.0 });
+    until(&mut h, 20, "the run done", |a| {
+        a.run_panel().unwrap().phase() == Phase::Done
+    });
+    assert_eq!(
+        worker.script.lock().unwrap().stops,
+        1,
+        "a run done ends its worker"
+    );
+    // failed: its worker and its kernel workers end too
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.post(RunMessage::Meshing);
+    worker.post(RunMessage::Failed(
+        "the scene could not be meshed".to_owned(),
+    ));
+    until(&mut h, 20, "the run failed", |a| {
+        a.run_panel().unwrap().phase() == Phase::Failed
+    });
+    assert_eq!(
+        worker.script.lock().unwrap().stops,
+        2,
+        "a run failed ends its worker"
+    );
+}
+
+#[test]
+fn a_run_which_would_keep_more_than_the_page_holds_is_refused() {
+    let nbsp = '\u{a0}';
+    let (mut h, worker) = harness("scene=lobule2d", isolated());
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    // the run keeps 4 output times of 320 bytes: more than 1000 bytes
+    h.state_mut().run_panel_mut().unwrap().keep_at_most(1000);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.meshed();
+    until(&mut h, 20, "the run refused", |a| {
+        a.run_panel().unwrap().phase() == Phase::Failed
+    });
+    assert_eq!(
+        panel(&h).status(),
+        format!(
+            "The run would keep 1.25{nbsp}KiB of output times, more than the 1000{nbsp}B this \
+             page keeps: choose fewer rings, coarser mesh sizes or a shorter duration."
+        )
+    );
+    assert_eq!(worker.script.lock().unwrap().stops, 1, "its worker ends");
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(written(&h), None, "nothing of a run refused opens");
+    // within what the page keeps, a new run works
+    h.state_mut()
+        .run_panel_mut()
+        .unwrap()
+        .keep_at_most(KEEP_BYTES);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.meshed();
+    worker.frame(0, 3);
+    until(&mut h, 20, "the new run's first frame", |a| {
+        a.times_written() == Some(1)
+    });
+    assert_eq!(panel(&h).phase(), Phase::Running);
+
+    // a slab's rings are fixed: it is told what it may change
+    let (mut h, worker) = harness("scene=slab3d150", isolated());
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    h.state_mut().run_panel_mut().unwrap().keep_at_most(1000);
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.meshed();
+    until(&mut h, 20, "the slab's run refused", |a| {
+        a.run_panel().unwrap().phase() == Phase::Failed
+    });
+    assert!(
+        panel(&h)
+            .status()
+            .ends_with("this page keeps: choose the 75 µm slab or a shorter duration."),
+        "{}",
+        panel(&h).status()
+    );
+}
+
+#[test]
+fn a_run_stopped_after_its_mesh_says_nothing_was_computed() {
+    let (mut h, worker) = started("scene=lobule2d");
+    worker.meshed();
+    until(&mut h, 20, "the run's store open", |a| {
+        a.times_written() == Some(0)
+    });
+    h.get_by_role_and_label(Role::Button, "Stop").click();
+    h.step();
+    assert_eq!(panel(&h).phase(), Phase::Stopped);
+    assert_eq!(
+        panel(&h).status(),
+        "Stopped before the first output time: nothing was computed."
+    );
+    h.step();
+    assert!(shows(
+        &h,
+        "Stopped before the first output time: nothing was computed."
+    ));
+}
+
+#[test]
+fn a_store_of_a_run_which_cannot_be_opened_is_said() {
+    let (mut h, worker) = started("scene=lobule2d");
+    worker.post(RunMessage::Meshing);
+    worker.post(RunMessage::Chunks(vec![(
+        "zarr.json".to_owned(),
+        b"{ not a store".to_vec(),
+    )]));
+    worker.post(RunMessage::Written(0));
+    // why the store cannot be opened, as the window is told it
+    let store = voxstrata_io::zarr3::MemoryStore::new();
+    store.insert("zarr.json", b"{ not a store".to_vec());
+    let why = pollster::block_on(voxstrata_studio::Dataset::open_live(
+        store,
+        1,
+        "2D lobule".to_owned(),
+        false,
+    ))
+    .err()
+    .expect("a store of no root");
+    let said = format!(
+        "The run's store could not be opened: {}. Run it again.",
+        why.trim().trim_end_matches('.')
+    );
+    assert!(!said.contains(".."), "{said}");
+    let start = Instant::now();
+    while !shows(&h, &said) {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the window should say: {said}"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_workers_reasons_for_one_core_say_what_to_do() {
+    assert_eq!(
+        worker_why("not-isolated").as_deref(),
+        Some("the page is not cross-origin isolated")
+    );
+    assert_eq!(
+        worker_why("pool-failed").as_deref(),
+        Some("the kernel workers did not start; Run tries them again")
+    );
+    assert_eq!(worker_why(""), None);
+    // the worker's reason shows in the mode line of its run
+    let (mut h, worker) = started("scene=lobule2d");
+    worker.post(RunMessage::Meshing);
+    worker.post(RunMessage::Meshed(Meshed {
+        elements: 24,
+        dimension: 2,
+        quality_deg: 30.0,
+        seconds: 0.4,
+        bytes_per_time: 320,
+        times: TIMES.len() as u32,
+        mode: Mode {
+            cores: 1,
+            why: worker_why("pool-failed"),
+        },
+    }));
+    until(&mut h, 20, "the run meshed", |a| {
+        a.run_panel().unwrap().phase() == Phase::Running
+    });
+    assert_eq!(
+        panel(&h).mode_line(),
+        "1 core: the kernel workers did not start; Run tries them again"
+    );
+    h.step();
+    assert!(shows(
+        &h,
+        "1 core: the kernel workers did not start; Run tries them again"
+    ));
+}
+
+#[test]
+fn a_run_failing_after_its_frames_keeps_them_and_a_new_run_works() {
+    let (mut h, worker) = started("scene=lobule2d");
+    worker.meshed();
+    worker.frame(0, 3);
+    worker.frame(1, 3);
+    worker.post(RunMessage::Failed(
+        "the linear solve did not converge".to_owned(),
+    ));
+    until(&mut h, 20, "the run failed", |a| {
+        a.run_panel().unwrap().phase() == Phase::Failed
+    });
+    assert_eq!(
+        panel(&h).status(),
+        "The run failed: the linear solve did not converge. Change the lobule and run again."
+    );
+    until(&mut h, 20, "the frames computed shown", |a| {
+        a.times_written() == Some(2)
+    });
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(written(&h), Some(2), "the frames computed stay");
+    assert_eq!(panel(&h).progress(), Some((2, 4)));
+    assert_eq!(h.state().store_name(), Some("2D lobule"));
+    // a new run works, its store in place of the last
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    h.step();
+    worker.meshed();
+    worker.frame(0, 3);
+    worker.post(RunMessage::Done { seconds: 0.9 });
+    until(&mut h, 20, "the new run done", |a| {
+        a.run_panel().unwrap().phase() == Phase::Done
+    });
+    until(&mut h, 20, "the new run's store", |a| {
+        a.times_written() == Some(1)
+    });
+    assert_eq!(panel(&h).progress(), Some((1, 4)));
+}
+
+#[test]
+fn a_time_past_what_the_run_wrote_says_so_and_draws_no_value() {
+    let (mut h, worker) = started("scene=lobule2d");
+    worker.meshed();
+    worker.frame(0, 3);
+    until(&mut h, 20, "the first frame", |a| {
+        a.times_written() == Some(1)
+    });
+    // while the run writes: the time written draws its values
+    drawn(&mut h);
+    let (shown, hidden) = with_and_without(&mut h);
+    assert!(
+        differ(&shown, &hidden) > 1000,
+        "the values of the time written"
+    );
+    // a time not written yet: said, and nothing of it drawn (no NaN as a colour)
+    h.state_mut().set_time(2);
+    drawn(&mut h);
+    let notes = h.state().notes();
+    assert!(
+        notes.iter().any(|n| n == "Not written at this time."),
+        "{notes:?}"
+    );
+    let (shown, hidden) = with_and_without(&mut h);
+    assert_eq!(differ(&shown, &hidden), 0, "nothing of a time not written");
+    assert_eq!(panel(&h).phase(), Phase::Running);
+    // written since, the same time draws its values
+    worker.frame(1, 3);
+    worker.frame(2, 3);
+    until(&mut h, 20, "three frames", |a| a.times_written() == Some(3));
+    h.state_mut().set_time(2);
+    drawn(&mut h);
+    assert!(
+        !h.state()
+            .notes()
+            .iter()
+            .any(|n| n == "Not written at this time."),
+        "{:?}",
+        h.state().notes()
+    );
+    let (shown, hidden) = with_and_without(&mut h);
+    assert!(differ(&shown, &hidden) > 1000, "the values once written");
+}
+
+/// The panel's picture with its values shown and hidden (Show mesh).
+fn with_and_without(h: &mut Harness<'static, StudioApp>) -> (image::RgbaImage, image::RgbaImage) {
+    let shown = h.state_mut().capture_panel(0).expect("the panel");
+    h.get_by_label("Show mesh").click();
+    drawn(h);
+    let hidden = h.state_mut().capture_panel(0).expect("the panel");
+    h.get_by_label("Show mesh").click();
+    drawn(h);
+    (shown, hidden)
+}
+
+/// The pixels of `a` and `b` that differ.
+fn differ(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
+    assert_eq!(a.dimensions(), b.dimensions());
+    a.pixels().zip(b.pixels()).filter(|(p, q)| p != q).count()
+}
+
+/// Where the window's totals pane is (the page's CSS pixels).
+fn totals_pane(h: &Harness<'static, StudioApp>) -> serde_json::Value {
+    h.state().report()["places"]["totals"].clone()
+}
+
+#[test]
+fn a_runs_totals_show_amounts_and_inflow_and_keep_their_size() {
+    let (mut h, worker) = started("scene=lobule2d");
+    worker.meshed();
+    until(&mut h, 20, "the run's store open", |a| {
+        a.times_written() == Some(0)
+    });
+    drawn(&mut h);
+    // before the first output time: the pane is there, at its size
+    let before = totals_pane(&h);
+    assert!(before.is_array(), "the totals pane: {before}");
+    until(&mut h, 20, "the totals read", |a| {
+        !a.totals_shown().is_empty()
+    });
+    drawn(&mut h);
+    assert_eq!(
+        totals_pane(&h),
+        before,
+        "the totals pane keeps its size as they are read"
+    );
+    assert!(
+        shows(&h, "A S amount: –"),
+        "a dash before the first output time"
+    );
+    worker.frame(0, 3);
+    worker.frame(1, 3);
+    until(&mut h, 20, "two frames", |a| a.times_written() == Some(2));
+    until(&mut h, 20, "the totals read", |a| {
+        !a.totals_shown().is_empty()
+    });
+    drawn(&mut h);
+    assert_eq!(totals_pane(&h), before, "the totals pane keeps its size");
+    // the fields' amounts, and what flows in of the first through the portal veins
+    let shown: Vec<String> = h
+        .state()
+        .totals_shown()
+        .into_iter()
+        .map(|(letter, name)| format!("{letter} {name}"))
+        .collect();
+    assert_eq!(
+        shown,
+        ["A S amount", "B P amount", "C S in through portal_wall"]
+    );
+    assert_eq!(
+        h.state().totals_lanes(),
+        2,
+        "a lane of amounts, one of rates"
+    );
+    // in mol with an SI prefix (2D: per um of the lobule's thickness)
+    assert!(
+        h.query_all_by_label_contains("fmol/µm").next().is_some(),
+        "an amount in fmol/µm"
+    );
+}
+
+#[test]
+fn a_run_on_one_core_is_kept_in_the_link() {
+    let (mut h, _worker) = harness("scene=lobule2d", isolated());
+    until(&mut h, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    h.state_mut().run_panel_mut().unwrap().choose_cores(1);
+    h.step();
+    assert_eq!(panel(&h).mode_line(), "1 core");
+    let link = h.state().link();
+    let query = link.split_once('?').map_or(link.as_str(), |(_, q)| q);
+    assert!(query.contains("workers=0"), "one core in the link: {link}");
+    // the page loaded again from its link runs on one core
+    let (mut again, worker) = harness(query, isolated());
+    until(&mut again, 10, "the page settled", |a| {
+        a.run_panel().unwrap().phase() == Phase::Ready
+    });
+    assert_eq!(panel(&again).mode_line(), "1 core");
+    assert_eq!(panel(&again).workers(), Some(0));
+    again.get_by_role_and_label(Role::Button, "Run").click();
+    again.step();
+    assert_eq!(worker.script.lock().unwrap().started[0].cores, 1);
 }

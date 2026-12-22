@@ -14,7 +14,7 @@ use voxstrata_ui::{icons, text, theme, theme_in, weight};
 use super::link::PageLink;
 use super::{Base, NARROW, Studio, StudioApp, empty_state};
 use crate::dataset::Dataset;
-use crate::run_panel::{Phase, RunAction, RunPanel, Scene};
+use crate::run_panel::{Phase, RunAction, RunPanel, Scene, clause};
 
 /// The width of the run panel beside the view.
 const PANEL_WIDTH: f32 = 272.0;
@@ -36,6 +36,8 @@ pub(super) struct RunPage {
     shown: Option<(u32, Scene)>,
     /// Whether the inputs are open in a narrow window.
     narrow_open: bool,
+    /// Where the time bar is held for the run's store before it opens.
+    pub(super) timeline: egui::Rect,
 }
 
 impl RunPage {
@@ -146,6 +148,7 @@ impl StudioApp {
             opening: None,
             shown: None,
             narrow_open: false,
+            timeline: egui::Rect::NOTHING,
         });
         Ok(app)
     }
@@ -251,7 +254,10 @@ impl StudioApp {
                 self.note(
                     &ctx,
                     ToastKind::Error,
-                    format!("The run's store could not be opened: {why}."),
+                    format!(
+                        "The run's store could not be opened: {}. Run it again.",
+                        clause(&why)
+                    ),
                 );
                 return;
             }
@@ -343,6 +349,17 @@ impl StudioApp {
                     );
                 });
             });
+        // the time bar of the run's store, held where it shows once the store opens, so that
+        // nothing moves as it does
+        let minutes = run.panel.minutes();
+        let held = Panel::bottom("timeline")
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ui, |ui| waiting_timeline(ui, scene, minutes));
+        run.timeline = held.response.rect;
         if toggle {
             run.narrow_open = !run.narrow_open;
         }
@@ -361,4 +378,40 @@ impl StudioApp {
             });
         self.toasts.show(&ctx);
     }
+}
+
+/// The time bar of a run's store before it opens, disabled: the slice bar of a slab (shown in
+/// 3D), then the output times of a run of `minutes`, as the store's own shows them.
+fn waiting_timeline(ui: &mut Ui, scene: Scene, minutes: u32) {
+    ui.add_enabled_ui(false, |ui| {
+        if scene.is_slab() {
+            let mut slice = voxstrata_doc::SliceState::default();
+            let mut mode = voxstrata_doc::Mode3d::default();
+            let (mut clip, mut side) = (false, voxstrata_doc::Side::default());
+            let mut tabs = egui::Rect::NOTHING;
+            let three_d = crate::slice_bar::ThreeD {
+                mode: &mut mode,
+                clip: &mut clip,
+                side: &mut side,
+                off: [None; 3],
+                tabs: &mut tabs,
+            };
+            crate::slice_bar::show(ui, &mut slice, [[0.0, 1.0]; 3], true, Some(three_d));
+            ui.add_space(6.0);
+        }
+        let times: Vec<f64> = (0..=minutes).map(|m| f64::from(m) * 60.0).collect();
+        let (mut current, mut playing, mut held) = (0, false, false);
+        let mut speed = 2.0;
+        voxstrata_ui::widgets::Timeline {
+            times: &times,
+            current: &mut current,
+            playing: &mut playing,
+            held: &mut held,
+            speed: &mut speed,
+            resident: &[],
+            coarse: &[],
+            unit: "s",
+        }
+        .show(ui);
+    });
 }
