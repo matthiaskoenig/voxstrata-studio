@@ -36,9 +36,11 @@ fn shows(h: &Harness<'static, StudioApp>, text: &str) -> bool {
     h.query_all_by_label(text).next().is_some()
 }
 
-/// Close within a tenth: the ends of a log scale lie at the edges of a histogram's bins.
-fn about(a: f32, b: f32) -> bool {
-    (a / b - 1.0).abs() < 0.3
+/// Whether `end` is the lower edge of the histogram's bin `value` lies in, where the low end of
+/// most values is set: ten bins a decade, so up to a fifth below the value. (Within 0.1 %.)
+fn bin_of(end: f32, value: f32) -> bool {
+    let edge = 10f32.powf((value.log10() * 10.0).floor() / 10.0);
+    (end / edge - 1.0).abs() < 1e-3
 }
 
 /// A voxel store of two times of 24 x 20 x 9 voxels: `wide` spans six decades at the last time
@@ -133,7 +135,7 @@ fn log_on_voxels_from_0_starts_at_the_low_end_of_most_values() {
         );
         let shown = legend(&h, 0);
         assert!(shown.log, "{range}: {shown:?}");
-        assert!(about(shown.range[0], 2.0), "{range}: {shown:?}");
+        assert!(bin_of(shown.range[0], 2.0), "{range}: {shown:?}");
         assert!(shows(&h, rule), "{range}: the legend names the rule");
     }
 }

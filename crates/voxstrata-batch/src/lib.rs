@@ -468,17 +468,7 @@ impl Batch {
                 clear: self.clears.get(panel).copied().unwrap_or(ViewPort::CLEAR),
             })
             .collect();
-        if !std::mem::replace(&mut self.sampled, true) {
-            for (name, source) in &self.sources {
-                if !source.resampled()
-                    && let Ok(Some(sample)) = voxstrata_pipeline::range::Sample::default()
-                        .read(source.as_ref())
-                        .await
-                {
-                    self.presenter.set_sample(name, sample);
-                }
-            }
-        }
+        self.sample().await?;
         let gpu = self.gpu.clone();
         for _ in 0..MAX_ROUNDS {
             let asked = self.update_flow().await?
@@ -521,6 +511,39 @@ impl Batch {
             self.read(&wanted)?;
         }
         Err(BatchError::NotSettled(self.renderer.settle_report()))
+    }
+
+    /// Take the samples which say whether the images are drawn in log, and where a log range
+    /// from 0 starts, once: of the images a panel draws in anything but linear.
+    ///
+    /// # Errors
+    /// When one could not be read: without it the picture could be in another scale than
+    /// Studio's. The next frame takes them again.
+    async fn sample(&mut self) -> Result<(), BatchError> {
+        if self.sampled {
+            return Ok(());
+        }
+        for (name, source) in &self.sources {
+            let used = self
+                .doc
+                .panels
+                .iter()
+                .any(|p| p.variable == *name && p.settings.log != Some(false));
+            if source.resampled() || !used {
+                continue;
+            }
+            let sample = voxstrata_pipeline::range::Sample::default()
+                .read(source.as_ref())
+                .await
+                .map_err(|e| {
+                    BatchError::Data(format!("the sample of `{name}` for its colour range: {e}"))
+                })?;
+            if let Some(sample) = sample {
+                self.presenter.set_sample(name, sample);
+            }
+        }
+        self.sampled = true;
+        Ok(())
     }
 
     /// The bricks of `wanted` not resident, once each, of times written.

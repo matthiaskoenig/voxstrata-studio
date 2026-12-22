@@ -156,6 +156,83 @@ fn an_image_over_more_than_three_decades_is_drawn_in_log() {
     );
 }
 
+/// A source whose bricks of time `time` cannot be read while `down`.
+struct Down {
+    source: Arc<dyn BrickSource>,
+    time: u32,
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl BrickSource for Down {
+    fn grid(&self) -> VolumeGrid {
+        self.source.grid()
+    }
+    fn times(&self) -> u32 {
+        self.source.times()
+    }
+    fn time_values(&self) -> Vec<f64> {
+        self.source.time_values()
+    }
+    fn value_range(&self) -> [f32; 2] {
+        self.source.value_range()
+    }
+    fn brick(&self, key: BrickKey) -> Result<Vec<f32>, DataError> {
+        if key.time == self.time && self.down.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(DataError::Failed("the disk was busy".into()));
+        }
+        self.source.brick(key)
+    }
+}
+
+/// The sample which says whether an image is drawn in log is of the last time written: where it
+/// cannot be read the picture of another time fails with the reason, instead of coming out in a
+/// scale Studio does not show; asked for again, it is drawn once the read succeeds. An image
+/// whose document says linear needs no sample.
+#[test]
+fn a_picture_whose_sample_cannot_be_read_fails_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.zarr");
+    Result5Builder::new([24, 20, 9], 5.0, &[0.0, 1.0])
+        .field("glucose", "mM", |_, _, _, x| {
+            10f32.powf(-6.0 + 6.0 * x as f32 / 23.0)
+        })
+        .write(&path);
+    let gpu = gpu();
+    let mut doc = document(&path, ViewKind::TwoD);
+    let store = pollster::block_on(ResultStore::open(Arc::new(
+        voxstrata_io::zarr3::FsStore::new(&path),
+    )))
+    .unwrap();
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let source: Arc<dyn BrickSource> = Arc::new(Down {
+        source: pollster::block_on(store.field("glucose")).unwrap(),
+        time: 1,
+        down: down.clone(),
+    });
+    let of = |doc: &Document| {
+        let sources = vec![("glucose".into(), source.clone())];
+        let mut b = Batch::with_sources(&gpu, doc, None, sources).unwrap();
+        b.set_look(voxstrata_batch::default_look(&b_grid(&path)));
+        b
+    };
+    let mut b = of(&doc);
+    let failed = pollster::block_on(b.frame([200, 150], Some(0.0)));
+    let Err(BatchError::Data(why)) = failed else {
+        panic!("a picture was drawn without its sample");
+    };
+    assert!(
+        why.contains("glucose") && why.contains("the disk was busy"),
+        "{why}"
+    );
+    doc.panels[0].settings.log = Some(false);
+    pollster::block_on(of(&doc).frame([200, 150], Some(0.0))).expect("linear needs no sample");
+    down.store(false, std::sync::atomic::Ordering::Relaxed);
+    let again = pollster::block_on(b.frame([200, 150], Some(0.0))).expect("the picture");
+    doc.panels[0].settings.log = Some(true);
+    let log = pollster::block_on(of(&doc).frame([200, 150], Some(0.0))).unwrap();
+    assert!(again == log, "in log, as Studio shows it");
+}
+
 #[test]
 fn movie_without_ffmpeg_writes_numbered_frames() {
     let dir = tempfile::tempdir().unwrap();
