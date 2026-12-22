@@ -8,11 +8,14 @@ it replaces voxstrata-viewer, the slideviz viewer and visfem.
 Its renderer, `voxstrata-render`, is a standalone wgpu crate with no dependency on any UI toolkit,
 on voxstrata or on a file format, for use in other applications.
 
-Status: v0.1.0, milestone M1: parity with voxstrata-viewer for voxel results (result/5
-stores, slices, the 3D cutaway, volume and iso-surfaces, probe and pins, time courses, vessels,
-flow, totals, following a run, the web render worker, headless pictures and movies). The design
-is `docs/superpowers/specs/2026-12-19-voxstrata-render-design.md` in the voxstrata repository;
-the plans are `docs/plans/`, the results of each milestone `docs/results/`.
+Status: v0.1.0 is released (milestone M1, the voxel results); this is milestone M2, not tagged yet:
+parity with voxstrata-viewer. Results of voxels (result/5) and of finite elements (result/4),
+geometries (geometry/1) and slides (OME-Zarr); slices, the 3D cutaway, volume and iso-surfaces,
+probe and pins, time courses, vessels, flow, totals; following a run, the lobule and HCC demos run
+in the browser; the whole view in a link, and the `<voxstrata-studio>` element for other pages;
+headless pictures and movies. `docs/retiring-voxstrata-viewer.md` says what replaces the viewer.
+The design is `docs/superpowers/specs/2026-12-19-voxstrata-render-design.md` in the voxstrata
+repository; the plans are `docs/plans/`, the results of each milestone `docs/results/`.
 
 ## Headless
 
