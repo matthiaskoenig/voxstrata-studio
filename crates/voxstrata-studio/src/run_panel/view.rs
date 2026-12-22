@@ -347,7 +347,7 @@ impl RunPanel {
             rect.left_center() - vec2(0.0, 3.0),
             egui::pos2(rect.right() - room - 8.0, rect.center().y + 3.0),
         );
-        ui.painter().rect_filled(track, 3.0, p.control);
+        ui.painter().rect_filled(track, 3.0, p.line);
         if let Some((w, n)) = self.progress.filter(|(_, n)| *n > 0) {
             let f = (w as f32 / n as f32).clamp(0.0, 1.0);
             let mut done = track;

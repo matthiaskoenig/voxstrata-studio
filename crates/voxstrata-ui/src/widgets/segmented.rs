@@ -57,7 +57,24 @@ pub fn segmented_with(
     width: Option<f32>,
     off: &[Option<&str>],
 ) -> Response {
+    segmented_mixed(ui, selected, options, width, off, None)
+}
+
+/// [`segmented_with`] which may stand for several choices which differ (`mixed`: why): then
+/// no option is shown chosen, the control says why (on hover and as its description), and a
+/// click on any option (the one `selected` too) chooses it, marking the response changed.
+pub fn segmented_mixed(
+    ui: &mut Ui,
+    selected: &mut usize,
+    options: &[&str],
+    width: Option<f32>,
+    off: &[Option<&str>],
+    mixed: Option<&str>,
+) -> Response {
     let why = |i: usize| off.get(i).copied().flatten();
+    // the option shown chosen: none where the choices differ
+    let chosen =
+        |selected: usize| (mixed.is_none() && selected < options.len()).then_some(selected);
     let t = theme_in(ui);
     let p = t.palette;
     let width = width.unwrap_or_else(|| ui.available_width());
@@ -107,11 +124,13 @@ pub fn segmented_with(
     for (i, option) in options.iter().enumerate() {
         let id = response.id.with(i);
         let mut tab = ui.interact(cell(i), id, Sense::click());
-        let on = i == *selected;
+        let on = chosen(*selected) == Some(i);
         let can = why(i).is_none();
         tab.widget_info(|| WidgetInfo::selected(Role::Tab, enabled && can, on, *option));
         if let Some(why) = why(i) {
             tab = tab.on_hover_text(why);
+        } else if let Some(mixed) = mixed {
+            tab = tab.on_hover_text(mixed);
         }
         if tab.clicked() && !on && can {
             *selected = i;
@@ -159,8 +178,15 @@ pub fn segmented_with(
     if let Some(id) = moved_focus {
         ui.memory_mut(|m| m.request_focus(id));
     }
-    let label = options.get(*selected).copied().unwrap_or_default();
+    let label = chosen(*selected)
+        .and_then(|i| options.get(i))
+        .copied()
+        .unwrap_or_default();
     response.widget_info(|| WidgetInfo::selected(Role::TabList, ui.is_enabled(), true, label));
+    if let Some(mixed) = mixed {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(mixed));
+    }
 
     let painter = ui.painter();
     let radius = t.radii.control;
@@ -172,32 +198,34 @@ pub fn segmented_with(
         Stroke::new(1.0, p.line),
         StrokeKind::Inside,
     );
-    // the thumb slides to the selection
-    let x = ui
-        .ctx()
-        .animate_value_with_time(response.id, *selected as f32, t.motion.normal);
-    // between the cells it slides from and to
-    let (from, to) = (
-        cell(x.floor() as usize),
-        cell((x.ceil() as usize).min(n - 1)),
-    );
-    let k = x - x.floor();
-    let thumb = Rect::from_min_max(from.min.lerp(to.min, k), from.max.lerp(to.max, k));
-    let inner = CornerRadius::same(radius.saturating_sub(1));
-    painter.add(
-        Shadow {
-            offset: [0, 1],
-            blur: 3,
-            spread: 0,
-            color: with_alpha(p.shadow, 0.5),
-        }
-        .as_shape(thumb, inner),
-    );
-    painter.rect_filled(thumb, inner, if t.is_dark() { p.panel } else { p.control });
+    // the thumb slides to the selection (none where the choices differ)
+    if let Some(chosen) = chosen(*selected) {
+        let x = ui
+            .ctx()
+            .animate_value_with_time(response.id, chosen as f32, t.motion.normal);
+        // between the cells it slides from and to
+        let (from, to) = (
+            cell(x.floor() as usize),
+            cell((x.ceil() as usize).min(n - 1)),
+        );
+        let k = x - x.floor();
+        let thumb = Rect::from_min_max(from.min.lerp(to.min, k), from.max.lerp(to.max, k));
+        let inner = CornerRadius::same(radius.saturating_sub(1));
+        painter.add(
+            Shadow {
+                offset: [0, 1],
+                blur: 3,
+                spread: 0,
+                color: with_alpha(p.shadow, 0.5),
+            }
+            .as_shape(thumb, inner),
+        );
+        painter.rect_filled(thumb, inner, if t.is_dark() { p.panel } else { p.control });
+    }
     let hover = response.hover_pos();
     for (i, option) in options.iter().enumerate() {
         let c = cell(i);
-        let on = i == *selected;
+        let on = chosen(*selected) == Some(i);
         let hovered = hover.is_some_and(|h| c.contains(h));
         let color = if why(i).is_some() {
             with_alpha(p.muted, 0.45)

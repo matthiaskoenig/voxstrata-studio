@@ -139,6 +139,8 @@ struct Studio {
     side_shown: bool,
     /// Where the Frame time pane's content is (for tests).
     frame_times_rect: Option<egui::Rect>,
+    /// The dock's tabs shown last, by their titles.
+    dock_tabs: Vec<(String, egui::Rect)>,
     /// The top of the Frame time plot's axis as drawn, ms (for tests).
     frame_times_drawn: Option<crate::frame_times::Drawn>,
     /// What each panel's slice keeps clear of its overlays: an export frames its slices alike.
@@ -370,8 +372,8 @@ pub struct StudioApp {
     tree: Tree<Pane>,
     /// Whether the tree has the totals' pane.
     tree_totals: bool,
-    /// Whether the tree's dock is tabbed ([`DOCK_TABBED`]).
-    tree_tabbed: bool,
+    /// How the tree's dock stands ([`DOCK_TABBED`], [`VIEWS_TABBED`]).
+    tree_dock: Dock,
     base: Base,
     /// The store open (none: a server's list only, so far).
     studio: Option<Studio>,
@@ -507,6 +509,22 @@ const NARROW: f32 = 720.0;
 /// (the time courses, the totals) are tabs, not side by side, points: two panes of 300 pt.
 pub const DOCK_TABBED: f32 = 600.0;
 
+/// The height of the window's middle (between its bars) under which the views and the dock's
+/// panes are tabs, the views' first, points: lower, the dock's plots would have no room for
+/// their axes, and the views none for their overlays.
+pub const VIEWS_TABBED: f32 = 320.0;
+
+/// How the window's tiles stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dock {
+    /// The dock's panes side by side under the views.
+    Beside,
+    /// The dock's panes as tabs under the views.
+    Tabbed,
+    /// The views and the dock's panes as tabs, the views' shown.
+    WithViews,
+}
+
 fn workers() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(2).clamp(2, 12))
 }
@@ -574,9 +592,9 @@ impl StudioApp {
     ) -> StudioApp {
         let totals = studio.as_ref().is_some_and(Studio::has_totals);
         StudioApp {
-            tree: layout(totals, false),
+            tree: layout(totals, Dock::Beside),
             tree_totals: totals,
-            tree_tabbed: false,
+            tree_dock: Dock::Beside,
             base,
             showing_server: studio.is_none(),
             studio,
@@ -900,6 +918,11 @@ impl StudioApp {
     /// Show the total `name`, or stop showing it; whether it is shown.
     pub fn toggle_total(&mut self, name: &str) -> bool {
         self.st_mut().totals.toggle(name)
+    }
+
+    /// Where the time courses' plots were drawn last, with their axes.
+    pub fn course_plots(&self) -> Vec<egui::Rect> {
+        self.st().points.plots.clone()
     }
 
     /// The lanes of the totals as drawn last.
@@ -1266,6 +1289,16 @@ impl StudioApp {
             .unwrap_or_default()
     }
 
+    /// Where the totals' pane was drawn last (nothing: none drawn).
+    pub fn totals_rect(&self) -> egui::Rect {
+        self.st().marks.totals
+    }
+
+    /// Where the Frame time plot's area was drawn last (for tests).
+    pub fn frame_times_frame(&self) -> Option<egui::Rect> {
+        self.st().frame_times_drawn.as_ref().map(|d| d.frame)
+    }
+
     /// Where the Frame time pane's content was drawn last (for tests).
     pub fn frame_times_rect(&self) -> Option<egui::Rect> {
         self.st().frame_times_rect
@@ -1491,6 +1524,7 @@ impl Studio {
             legend_aside: Vec::new(),
             side_shown: true,
             frame_times_rect: None,
+            dock_tabs: Vec::new(),
             frame_times_drawn: None,
             clears: Vec::new(),
             dataset,
@@ -1581,16 +1615,23 @@ impl Studio {
     }
 }
 
-/// The panels on top, side by side; below them the time courses and the performance, with
-/// `totals` the run's totals over time, the performance a tab behind them.
 /// The tiles of the window: the views over the dock, whose panes (the time courses, the
-/// totals where the store has them, the frame times) are side by side, or `tabbed` where the
-/// window is too narrow for them (the totals' tab shown first).
-fn layout(totals: bool, tabbed: bool) -> Tree<Pane> {
+/// totals where the store has them, the frame times) are side by side, or tabs where the
+/// window is too narrow for them (the totals' tab shown first); or, where the window is too
+/// low for the views over the dock, the views and the dock's panes as tabs (the views' shown).
+fn layout(totals: bool, dock: Dock) -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let views = tiles.insert_pane(Pane::Views);
     let courses = tiles.insert_pane(Pane::Courses);
     let performance = tiles.insert_pane(Pane::Performance);
+    if dock == Dock::WithViews {
+        let mut panes = vec![views, courses];
+        panes.extend(totals.then(|| tiles.insert_pane(Pane::Totals)));
+        panes.push(performance);
+        let root = tiles.insert_tab_tile(panes);
+        return Tree::new(egui::Id::unique("studio-tiles"), root, tiles);
+    }
+    let tabbed = dock == Dock::Tabbed;
     let dock = if tabbed {
         let mut panes = vec![courses];
         let first = totals.then(|| tiles.insert_pane(Pane::Totals));
@@ -1745,6 +1786,9 @@ fn legend_extras(ui: &mut Ui, parts: &LegendParts, bar_width: f32, room: f32) {
         crate::geometry::key_ui(ui, key, parts.fill, width);
     }
 }
+
+/// Why the 3D view's modes show none chosen: the 3D panels' differ.
+const MODES_DIFFER: &str = "The panels differ: each draws its own mode. Choose one for all.";
 
 /// The width of a panel's colour bar, points.
 const LEGEND_BAR: f32 = 150.0;
@@ -3661,6 +3705,16 @@ impl Studio {
             let mut mode = self.mode();
             let off = slice_bar::modes_off(&self.presenter, &self.doc);
             let values = self.doc.panels.iter().any(|p| !p.variable.is_empty());
+            // the 3D panels' modes, where they differ: none shown chosen
+            let mut modes = self
+                .doc
+                .panels
+                .iter()
+                .filter(|p| p.settings.view == PanelView::ThreeD)
+                .map(|p| p.settings.mode);
+            let first = modes.next();
+            let mixed = modes.any(|m| Some(m) != first).then_some(MODES_DIFFER);
+            let mut chosen = false;
             let shared = &mut self.doc.shared;
             let three_d = any_3d.then_some(slice_bar::ThreeD {
                 mode: &mut mode,
@@ -3668,9 +3722,11 @@ impl Studio {
                 side: &mut shared.side,
                 off,
                 tabs: &mut self.marks.modes,
+                mixed,
+                chosen: &mut chosen,
             });
             slice_bar::show(ui, &mut shared.slice, bounds, values, three_d);
-            if mode != self.mode() {
+            if chosen || mode != self.mode() {
                 self.set_mode(mode);
             }
             ui.add_space(6.0);
@@ -4996,15 +5052,33 @@ impl Studio {
                 }
             });
         }
-        // the probe's readout comes and goes with the pointer: above the time, over the
-        // picture, so that it never moves the fitted slice
+        // the probe's readout comes and goes with the pointer: above the time and the scale
+        // bar's row, over the picture, so that it never moves the fitted slice
         let mut probe_rect = None;
         let time =
             overlay_rect(ui.ctx(), rect, Corner::BottomLeft, oid.with("bl")).filter(|_| shown[0]);
-        let above = time.map_or(rect, |time| {
-            rect.with_max_y(time.top() - CHROME_GAP + OVERLAY_INSET)
-        });
+        let floor = time
+            .map(|t| t.top())
+            .into_iter()
+            .chain(bands.bar_row.map(|r| r.top()))
+            .fold(f32::INFINITY, f32::min);
+        let above = if floor.is_finite() {
+            rect.with_max_y(floor - CHROME_GAP + OVERLAY_INSET)
+        } else {
+            rect
+        };
         if self.reads_on(index) {
+            // in a panel too low for the readout under the title it stands over the title,
+            // which does not show through it
+            let last = overlay_rect(ui.ctx(), above, Corner::BottomLeft, oid.with("probe"));
+            let title = overlay_rect(ui.ctx(), rect, Corner::TopLeft, oid.with("tl"));
+            if let (Some(last), Some(title)) = (last, title)
+                && last.intersects(title)
+            {
+                ui.painter()
+                    .with_clip_rect(rect.intersect(ui.clip_rect()))
+                    .rect_filled(last.union(title), t.radii.control, p.view);
+            }
             overlay(ui, above, Corner::BottomLeft, oid.with("probe"), |ui| {
                 ui.vertical(|ui| self.probe_readout(ui, index));
             });
@@ -5016,8 +5090,10 @@ impl Studio {
         // geometry without moving the fitted slice
         let mut keys_rect = None;
         if let Some(parts) = parts {
-            // the overlay's room: the panel's width but its insets, margins and stroke
-            let room = (rect.width() - 2.0 * OVERLAY_INSET - 18.0).max(0.0);
+            // the overlay's room: the panel's width but its insets, margins and stroke, and the
+            // time's box beside it on the bottom row
+            let beside = time.map_or(0.0, |t| t.width() + CHROME_GAP);
+            let room = (rect.width() - 2.0 * OVERLAY_INSET - 18.0 - beside).max(0.0);
             let bar_width = LEGEND_BAR.min(room);
             let (shown_bar, br) = if body {
                 let bar = overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
@@ -5321,6 +5397,19 @@ impl Behavior<Pane> for Panes<'_> {
         }
     }
 
+    fn on_tab_button(
+        &mut self,
+        tiles: &mut Tiles<Pane>,
+        tile_id: TileId,
+        button_response: egui::Response,
+    ) -> egui::Response {
+        if let Some(egui_tiles::Tile::Pane(pane)) = tiles.get(tile_id) {
+            let title = self.tab_title_for_pane(pane).text().to_owned();
+            self.s.dock_tabs.push((title, button_response.rect));
+        }
+        button_response
+    }
+
     fn simplification_options(&self) -> SimplificationOptions {
         SimplificationOptions {
             all_panes_must_have_tabs: false,
@@ -5563,12 +5652,19 @@ impl StudioApp {
         {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(due));
         }
-        // the dock's panes as tabs where the room left for them is too narrow for two
-        let tabbed = ui.available_width() < DOCK_TABBED;
-        if s.has_totals() != self.tree_totals || tabbed != self.tree_tabbed {
+        // the dock's panes as tabs where the room left for them is too narrow for two, and
+        // beside the views' own tab where it is too low for the views over the dock
+        let dock = if ui.available_height() < VIEWS_TABBED {
+            Dock::WithViews
+        } else if ui.available_width() < DOCK_TABBED {
+            Dock::Tabbed
+        } else {
+            Dock::Beside
+        };
+        if s.has_totals() != self.tree_totals || dock != self.tree_dock {
             self.tree_totals = s.has_totals();
-            self.tree_tabbed = tabbed;
-            self.tree = layout(self.tree_totals, tabbed);
+            self.tree_dock = dock;
+            self.tree = layout(self.tree_totals, dock);
         }
         // a geometry of no rasters has no values to follow over time: no time courses
         let courses = !s.dataset.fields.is_empty();
@@ -5584,6 +5680,7 @@ impl StudioApp {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(6))
             .show(ui, |ui| {
+                s.dock_tabs.clear();
                 self.tree.ui(&mut Panes { s, p }, ui);
             });
         let Some(s) = self.studio.as_mut() else {
@@ -5886,7 +5983,7 @@ impl StudioApp {
             .map(|i| studio.doc.panels[i].variable.clone())
             .collect();
         self.tree_totals = studio.has_totals();
-        self.tree = layout(self.tree_totals, self.tree_tabbed);
+        self.tree = layout(self.tree_totals, self.tree_dock);
         self.studio = Some(studio);
         self.open_path = path;
         self.showing_server = false;

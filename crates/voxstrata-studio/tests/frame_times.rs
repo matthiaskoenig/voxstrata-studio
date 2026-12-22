@@ -209,3 +209,44 @@ fn the_first_frame_is_drawn_whole_inside_the_plot() {
         );
     }
 }
+
+#[test]
+fn a_low_window_shows_the_plot_with_its_axis_in_a_tab() {
+    // a phone's element, 480 pt high: the views and the dock's panes are tabs, the plot has
+    // the height of the window's middle for its axis
+    for size in [[344.0, 480.0], [300.0, 480.0], [640.0, 400.0]] {
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_max_steps(64)
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_eframe(|cc| {
+                StudioApp::new(cc, Dataset::synthetic(32, 1, 2)).expect("the window")
+            });
+        settle(&mut h);
+        h.get_by_label("Performance").click();
+        settle(&mut h);
+        h.state_mut().clear_frame_times();
+        h.state_mut().note_frame_time(16.0);
+        h.step();
+        let pane = h.state().frame_times_rect().expect("the Frame time pane");
+        let frame = h.state().frame_times_frame().expect("the plot");
+        let labels = h.state().frame_times_labels();
+        assert!(
+            pane.height() >= 120.0 && pane.contains_rect(frame) && frame.height() >= 60.0,
+            "at {size:?}: the plot {frame:?} within its pane {pane:?}"
+        );
+        assert!(
+            labels.len() >= 2,
+            "at {size:?}: the axis labelled {labels:?}"
+        );
+        // and the views' tab shows them again
+        h.get_by_label("Views").click();
+        settle(&mut h);
+        assert!(
+            h.state()
+                .panel_chrome(0)
+                .is_some_and(|c| c.panel.height() >= 120.0),
+            "at {size:?}: the view"
+        );
+    }
+}

@@ -249,6 +249,37 @@ fn the_toolbar_shows_a_mixed_state() {
             .iter()
             .all(|p| p.settings.view == ViewKind::ThreeD)
     );
+    // the 3D modes too: none chosen where the panels' differ, and why
+    let tab = |h: &Harness<'static, StudioApp>, label: &str| {
+        h.get_by_role_and_label(Role::Tab, label)
+            .accesskit_node()
+            .toggled()
+    };
+    assert_eq!(tab(&h, "Cutaway"), Some(Toggled::True));
+    h.state_mut().document_mut().panels[1].settings.mode = Mode3d::Iso;
+    settle(&mut h);
+    for label in ["Cutaway", "Iso", "Volume"] {
+        assert_eq!(tab(&h, label), Some(Toggled::False), "{label}");
+    }
+    let said: Vec<String> = h
+        .query_all_by_role(Role::TabList)
+        .filter_map(|n| n.accesskit_node().description().map(|d| d.to_string()))
+        .collect();
+    assert!(
+        said.iter().any(|d| d.contains("differ")),
+        "the modes say why none is chosen: {said:?}"
+    );
+    // a mode chosen (the first panel's too) is every panel's
+    h.get_by_role_and_label(Role::Tab, "Cutaway").click();
+    settle(&mut h);
+    assert_eq!(tab(&h, "Cutaway"), Some(Toggled::True));
+    assert!(
+        h.state()
+            .document()
+            .panels
+            .iter()
+            .all(|p| p.settings.mode == Mode3d::Cutaway)
+    );
 }
 
 #[test]
@@ -294,6 +325,23 @@ fn a_setting_a_panel_cannot_draw_is_disabled_with_the_reason() {
             "{label}"
         );
     }
+    // a store one voxel thick has no 3D view: its panels' view is off, with why
+    let flat_dir = tempfile::tempdir().unwrap();
+    let flat = flat_dir.path().join("flat.zarr");
+    Result5Builder::new([40, 24, 1], 5.0, &[0.0, 1.0])
+        .field("glucose", "mM", |t, _, y, x| (t + x + y) as f32 / 10.0)
+        .field("oxygen", "mM", |t, _, y, x| (t + 2 * x + y) as f32 / 10.0)
+        .write(&flat);
+    let mut h = window(&flat, [1280.0, 800.0]);
+    panels(&mut h, &["glucose", "oxygen"]);
+    h.get_by_role_and_label(Role::Button, "Settings of panel 1")
+        .click();
+    settle(&mut h);
+    let view = h.get_by_role_and_label(Role::TabList, "View of panel 1");
+    assert!(view.accesskit_node().is_disabled(), "the view is off");
+    let said = view.accesskit_node().description().map(|d| d.to_string());
+    let said = said.unwrap_or_default();
+    assert!(said.contains("no 3D view"), "the view: {said:?}");
 }
 
 /// A mesh store of two walls, `septum` and `wall`, and two fields.
@@ -338,6 +386,7 @@ fn each_panel_outlines_its_own_tags() {
     let dir = tempfile::tempdir().unwrap();
     let path = walls(dir.path());
     let mut h = window(&path, [1280.0, 800.0]);
+    h.state_mut().keep_drawn();
     panels(&mut h, &["glucose", "ramp"]);
     h.get_by_role_and_label(Role::Button, "Settings of panel 1")
         .click();
@@ -367,6 +416,26 @@ fn each_panel_outlines_its_own_tags() {
     assert_eq!(
         d.panels[1].settings.tags, None,
         "the other panel keeps its own"
+    );
+    // and each draws its own: the faces' tags shown, one in panel 1, both in panel 2
+    let tags_drawn = |h: &Harness<'static, StudioApp>, panel: usize| {
+        h.state()
+            .layers_drawn(panel)
+            .iter()
+            .filter_map(|l| match &l.kind {
+                voxstrata_render::LayerKind::Fem(f) if l.visible => Some(f.tags_shown),
+                _ => None,
+            })
+            .collect::<Vec<u32>>()
+    };
+    let (one, two) = (tags_drawn(&h, 0), tags_drawn(&h, 1));
+    assert!(
+        !one.is_empty() && one.iter().all(|b| b.count_ones() == 1),
+        "panel 1 outlines the wall alone: {one:?}"
+    );
+    assert!(
+        !two.is_empty() && two.iter().all(|b| b.count_ones() == 2),
+        "panel 2 outlines both: {two:?}"
     );
     h.key_press(egui::Key::Escape);
     settle(&mut h);
@@ -577,44 +646,194 @@ fn three_units() -> (tempfile::TempDir, PathBuf) {
     (dir, path)
 }
 
-/// The least of 1, 2 and 5 times a power of ten whose labels are `spacing` apart over
-/// `bounds` `height` points high, and the values it labels within them.
-fn labelled(bounds: [f64; 2], height: f32, spacing: f32) -> Vec<f64> {
-    let span = bounds[1] - bounds[0];
-    let mut step = 10f64.powf((span / 1000.0).log10().floor());
-    'find: loop {
-        for m in [1.0, 2.0, 5.0] {
-            let s = step * m;
-            if s / span * f64::from(height) >= f64::from(spacing) {
-                step = s;
-                break 'find;
+/// A number as drawn: its text, where it is, its colour and what its drawing is clipped to.
+struct Number {
+    text: String,
+    at: egui::Rect,
+    colour: egui::Color32,
+    clip: egui::Rect,
+}
+
+/// The numbers drawn last (an axis' labels among them).
+fn numbers(h: &Harness<'static, StudioApp>) -> Vec<Number> {
+    fn walk(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<Number>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, out)),
+            egui::Shape::Text(text) => {
+                let said = text.galley.text().replace('\u{2212}', "-");
+                if said.trim().parse::<f64>().is_ok() {
+                    let colour = text
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map_or(text.fallback_color, |s| s.format.color);
+                    let colour = text.override_text_color.unwrap_or(colour);
+                    let colour = colour.gamma_multiply(text.opacity_factor);
+                    out.push(Number {
+                        text: said,
+                        at: text.galley.rect.translate(text.pos.to_vec2()),
+                        colour,
+                        clip,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, clipped.clip_rect, &mut out);
+    }
+    out
+}
+
+/// The labels drawn in the plots at `plots`: a list a plot, each label's text and where it is,
+/// each drawn at full strength (an axis fades the labels it crowds) and, in a plot whole in view,
+/// whole.
+fn labels_in(
+    h: &Harness<'static, StudioApp>,
+    plots: &[egui::Rect],
+    what: &str,
+) -> Vec<Vec<(String, egui::Rect)>> {
+    let mut out = vec![Vec::new(); plots.len()];
+    for Number {
+        text,
+        at,
+        colour,
+        clip,
+    } in numbers(h)
+    {
+        if let Some(k) = plots.iter().position(|p| p.contains(at.center())) {
+            assert_eq!(
+                colour.a(),
+                255,
+                "{what}: the label {text} at {at:?} drawn at full strength ({colour:?})"
+            );
+            assert!(
+                !clip.expand(0.5).contains_rect(plots[k]) || clip.contains_rect(at.shrink(1.0)),
+                "{what}: the label {text} at {at:?} drawn whole within {clip:?}"
+            );
+            out[k].push((text, at));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_lanes_unit_covers_no_line() {
+    // a rate which falls from its greatest at the start, in a lane too short for its unit along
+    // it: the unit's caption stands clear of the line, in whichever corner that is
+    let times: Vec<f64> = (0..=30).map(f64::from).collect();
+    let total = |name: &str, units: &str, f: &dyn Fn(f64) -> f64| TotalSpec {
+        name: name.to_owned(),
+        long_name: Some(name.replace('.', " ")),
+        units: units.to_owned(),
+        values: times.iter().map(|&t| f(t)).collect(),
+    };
+    for (what, sign) in [("falling", 1.0), ("rising", -1.0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rate.zarr");
+        Result5Builder::new([40, 24, 9], 5.0, &times)
+            .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0)
+            .totals(
+                times.clone(),
+                vec![
+                    total("glucose.amount", "fmol/um", &|t| 170.0 * (1.0 - (-t).exp())),
+                    total("glucose.uptake", "fmol/(um*s)", &|t| {
+                        29.8 + sign * 0.1 * (2.0 * (-t / 4.0).exp() - 1.0)
+                    }),
+                ],
+            )
+            .write(&path);
+        let mut h = window(&path, [1280.0, 800.0]);
+        settle(&mut h);
+        let lanes = h.state().totals_drawn_lanes();
+        let lane = lanes.iter().find(|l| !l.along).expect("a lane too short");
+        let caption = h.get_by_label(&lane.units).rect();
+        assert!(!lane.lines.is_empty(), "the lane's line");
+        for line in &lane.lines {
+            for pair in line.windows(2) {
+                for k in 0..=20 {
+                    let at = pair[0].lerp(pair[1], k as f32 / 20.0);
+                    assert!(
+                        !caption.contains(at),
+                        "{what}: the unit at {caption:?} over the line at {at:?}"
+                    );
+                }
             }
         }
-        step *= 10.0;
     }
-    let first = (bounds[0] / step - 1e-9).ceil() as i64;
-    let last = (bounds[1] / step + 1e-9).floor() as i64;
-    (first..=last).map(|k| k as f64 * step).collect()
 }
 
 #[test]
 fn a_short_lane_keeps_its_unit_and_two_labels() {
     let (_dir, path) = three_units();
-    let mut h = window(&path, [1280.0, 800.0]);
-    settle(&mut h);
-    // (all three shown first)
-    assert_eq!(h.state().totals_shown().len(), 3);
-    let lanes = h.state().totals_drawn_lanes();
-    assert_eq!(lanes.len(), 3, "{lanes:?} {:?}", h.state().totals_shown());
-    for lane in &lanes {
-        // its unit along its axis, or over it where the lane is too short for it
+    for size in [
+        [1280.0, 800.0],
+        [1280.0, 640.0],
+        [1280.0, 2000.0],
+        [390.0, 844.0],
+    ] {
+        let mut h = window(&path, size);
+        settle(&mut h);
+        // (all three shown first)
+        assert_eq!(h.state().totals_shown().len(), 3);
+        let lanes = h.state().totals_drawn_lanes();
+        assert_eq!(lanes.len(), 3, "{lanes:?} {:?}", h.state().totals_shown());
+        // the lanes apart, one under the other
+        for pair in lanes.windows(2) {
+            assert!(
+                pair[0].rect.bottom() <= pair[1].rect.top(),
+                "at {size:?}: the lanes apart: {:?} {:?}",
+                pair[0].rect,
+                pair[1].rect
+            );
+        }
+        let rects: Vec<egui::Rect> = lanes.iter().map(|l| l.rect).collect();
+        let labels = labels_in(&h, &rects, &format!("at {size:?}"));
+        // (the lanes in view: where the pane is too low for all of them, they scroll)
+        let pane = h.state().totals_rect();
+        let in_view: Vec<_> = lanes
+            .iter()
+            .zip(&labels)
+            .filter(|(l, _)| pane.contains_rect(l.rect))
+            .collect();
         assert!(
-            lane.along || h.query_by_label(&lane.units).is_some(),
-            "the unit of {lane:?}"
+            !in_view.is_empty(),
+            "at {size:?}: a lane in view of {pane:?}"
         );
-        // two values or more labelled up it (22 pt apart at least, as its labels are)
-        let labels = labelled(lane.bounds, lane.height, 22.0);
-        assert!(labels.len() >= 2, "{lane:?}: {labels:?}");
+        for (lane, labels) in in_view {
+            // its unit along its axis, or as a caption in its own corner
+            if !lane.along {
+                let caption = h.get_by_label(&lane.units).rect();
+                assert!(
+                    lane.rect.contains_rect(caption),
+                    "at {size:?}: the unit of {lane:?} at {caption:?}"
+                );
+            }
+            // two values or more labelled up it, a few however high it is (the time axis' under
+            // the last lane besides)
+            let up: Vec<&String> = labels
+                .iter()
+                .filter(|(_, at)| at.right() < lane.rect.left() + 60.0)
+                .map(|(t, _)| t)
+                .collect();
+            assert!(
+                (2..=voxstrata_studio::axes::MOST_LABELS).contains(&up.len()),
+                "at {size:?}: {lane:?}: {up:?}"
+            );
+        }
+        // no label over another
+        let all: Vec<&(String, egui::Rect)> = labels.iter().flatten().collect();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert!(
+                    !a.1.shrink(0.5).intersects(b.1.shrink(0.5)),
+                    "at {size:?}: the labels {a:?} and {b:?} apart"
+                );
+            }
+        }
     }
 }
 
@@ -798,6 +1017,136 @@ fn a_low_time_course_pane_cuts_no_row_of_its_hint() {
             assert!(
                 at.bottom() <= bar,
                 "at {height}: the hint {at:?} above the bar at {bar}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_narrow_time_course_labels_its_first_and_last_time() {
+    // a run's output times (0 to 1750 s, 29.2 min) in a narrow time course: the time axis
+    // labels its start and its end at least, each at full strength, apart
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lobule.zarr");
+    let times: Vec<f64> = (0..=7).map(|k| f64::from(k) * 250.0).collect();
+    Result5Builder::new([40, 24, 9], 5.0, &times)
+        .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0)
+        .write(&path);
+    let last = 1750.0 / 60.0;
+    for width in [560.0, 700.0, 1100.0, 1150.0, 1280.0] {
+        let mut h = window(&path, [width, 800.0]);
+        settle(&mut h);
+        h.state_mut().pin_points(&[vec![150.0, 20.0, 52.5]]);
+        settle(&mut h);
+        let plots = h.state().course_plots();
+        assert_eq!(plots.len(), 1, "at {width}: the course's plot");
+        let labels = labels_in(&h, &plots, &format!("at {width}"));
+        // the time axis' labels: the lowest row
+        let low = labels[0]
+            .iter()
+            .map(|(_, at)| at.top())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let row: Vec<&(String, egui::Rect)> = labels[0]
+            .iter()
+            .filter(|(_, at)| at.top() >= low - 1.0)
+            .collect();
+        for (i, a) in row.iter().enumerate() {
+            for b in &row[i + 1..] {
+                assert!(
+                    a.1.right() + 4.0 <= b.1.left() || b.1.right() + 4.0 <= a.1.left(),
+                    "at {width}: the labels {a:?} and {b:?} apart"
+                );
+            }
+        }
+        let along: Vec<f64> = row.iter().filter_map(|(t, _)| t.parse().ok()).collect();
+        let lo = along.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            along.len() >= 2 && lo.abs() < 1e-9 && (hi - last).abs() < 0.06,
+            "at {width}: the start and the end along {:?}: {along:?}",
+            plots[0]
+        );
+    }
+}
+
+#[test]
+fn a_small_panel_without_a_side_panel_keeps_its_colour_bar() {
+    // a phone, or an element on a page (no side panel): however small the panel, its colour
+    // bar is over it, whole and within it
+    let (_dir, path) = store(&["glucose"]);
+    for size in [[360.0, 520.0], [300.0, 480.0], [390.0, 844.0]] {
+        let mut h = window(&path, size);
+        settle(&mut h);
+        let legend = h.state().legend(0).expect("the colour bar");
+        let LegendPlace::Panel(at) = legend.place else {
+            panic!("at {size:?}: the colour bar over its panel: {legend:?}");
+        };
+        let panel = h.state().panel_chrome(0).expect("the panel").panel;
+        assert!(
+            panel.contains_rect(at),
+            "at {size:?}: the colour bar {at:?} within its panel {panel:?}"
+        );
+    }
+}
+
+#[test]
+fn four_iso_panels_keep_their_legends() {
+    // the viewer's case: four panels in 3D iso, each legend its three levels over its colour
+    // bar (its tallest and widest): over its panel at 1400 x 900, whole and apart from the
+    // panel's other parts; in the side panel where the panels are too small, apart and in view
+    let (_dir, path) = four_with_totals();
+    let four = ["glucose", "oxygen", "lactate", "urea"];
+    for (size, side) in [([1400.0, 900.0], false), ([1000.0, 640.0], true)] {
+        let mut h = window(&path, size);
+        panels(&mut h, &four);
+        h.state_mut().set_all_3d();
+        for panel in &mut h.state_mut().document_mut().panels {
+            panel.settings.mode = Mode3d::Iso;
+        }
+        h.event(egui::Event::PointerGone);
+        settle(&mut h);
+        let mut in_side = Vec::new();
+        for i in 0..4 {
+            let legend = h
+                .state()
+                .legend(i)
+                .unwrap_or_else(|| panic!("at {size:?}: panel {} has its legend", i + 1));
+            assert_eq!(legend.marks.len(), 3, "at {size:?}: the levels marked");
+            match legend.place {
+                LegendPlace::Panel(rect) => {
+                    let chrome = h.state().panel_chrome(i).expect("the panel");
+                    assert!(
+                        chrome.panel.contains_rect(rect),
+                        "at {size:?}: {rect:?} within its panel {:?}",
+                        chrome.panel
+                    );
+                    common::assert_apart(&h, i, &format!("panel {} at {size:?}", i + 1));
+                }
+                LegendPlace::SidePanel(rect) => {
+                    assert!(rect.left() >= size[0] - 400.0, "at {size:?}: {rect:?}");
+                    for other in &in_side {
+                        assert!(!rect.intersects(*other), "at {size:?}: legends apart");
+                    }
+                    in_side.push(rect);
+                }
+            }
+        }
+        assert_eq!(
+            !in_side.is_empty(),
+            side,
+            "at {size:?}: legends in the side panel {in_side:?}"
+        );
+        // the levels' fields whole: each as wide as its text needs, within the window
+        let fields: Vec<egui::Rect> = h
+            .query_all_by_role(Role::TextInput)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("Iso"))
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(fields.len(), 12, "at {size:?}: three levels a panel");
+        for f in &fields {
+            assert!(
+                f.right() <= size[0] && f.width() >= 40.0,
+                "at {size:?}: a level's field whole: {f:?}"
             );
         }
     }

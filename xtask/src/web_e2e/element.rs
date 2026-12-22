@@ -1054,6 +1054,7 @@ fn fitted(page: &str, out: &Path) -> Result<(), String> {
             "screenshot",
             &out.join("e2e-element-fitted-phone.png").to_string_lossy(),
         ]);
+        frame_times_on_a_phone("d", out)?;
         // two elements starting together: each waits for the one check of the device pixels,
         // however long it takes
         open(page)?;
@@ -1086,6 +1087,52 @@ fn fitted(page: &str, out: &Path) -> Result<(), String> {
     let back = axi(&["emulate", "--viewport", "1280x900x1"]);
     phone?;
     back?;
+    Ok(())
+}
+
+/// the_frame_time_chart_keeps_its_axis_in_a_fitted_element_on_a_phone: the element `id` (on a
+/// phone, fitted) shows its Performance tab when it is clicked: the Frame time plot within its
+/// pane, its axis labelled (two values at least) in the room left of the plot.
+fn frame_times_on_a_phone(id: &str, out: &Path) -> Result<(), String> {
+    let s = stats_of(id)?;
+    let tab = rect(&s["places"]["tabs"]["Performance"]).ok_or_else(|| {
+        format!(
+            "on a phone, the element shows a Performance tab: {}",
+            s["places"]
+        )
+    })?;
+    click_in(id, 0.5 * (tab[0] + tab[2]), 0.5 * (tab[1] + tab[3]))?;
+    let s = wait_on(
+        id,
+        "on a phone, the Performance tab shows its Frame time plot",
+        Duration::from_secs(30),
+        |s| s["frame_times"].is_object(),
+    )?;
+    let f = &s["frame_times"];
+    let (pane, frame) = (rect(&f["pane"]), rect(&f["frame"]));
+    let labels = f["labels"].as_array().map_or(0, Vec::len);
+    let fits = match (pane, frame) {
+        (Some(p), Some(r)) => {
+            r[0] >= p[0] + 20.0
+                && r[2] <= p[2] + 0.5
+                && r[1] >= p[1] - 0.5
+                && r[3] <= p[3] + 0.5
+                && r[2] - r[0] >= 120.0
+                && r[3] - r[1] >= 40.0
+        }
+        _ => false,
+    };
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-element-performance-phone.png")
+            .to_string_lossy(),
+    ]);
+    if !fits || labels < 2 {
+        return Err(format!(
+            "on a phone, the Frame time plot should fit its pane, its axis labelled to its \
+             left: {f}"
+        ));
+    }
     Ok(())
 }
 
@@ -1558,6 +1605,53 @@ fn hint_clear(id: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The hint of the element `id`, overflowing every room clear of the view's overlays (its
+/// `data-fit` "least"), is shown within its panel: never over the bars beside the view (the
+/// time bar, the slice's).
+fn hint_kept_in_its_panel(id: &str, what: &str) -> Result<(), String> {
+    let hint = eval(&format!(
+        "() => {{ const e = document.getElementById('{id}'); const c = e.shadowRoot.querySelector('canvas.studio').getBoundingClientRect(); const h = e.shadowRoot.querySelector('.hint'); const r = h.getBoundingClientRect(); return JSON.stringify({{ shown: h.classList.contains('shown'), fit: h.dataset.fit, at: [r.left - c.left, r.top - c.top, r.right - c.left, r.bottom - c.top] }}) }}"
+    ))?;
+    if hint["shown"] != true || hint["fit"] != "least" {
+        return Err(format!(
+            "{what}: the hint should be shown, overflowing every room: {hint}"
+        ));
+    }
+    let host = &boxes(id)?["host"];
+    let top = host[1].as_f64().unwrap_or(f64::INFINITY);
+    let high = eval("() => innerHeight")?.as_f64().unwrap_or(0.0);
+    if top >= high {
+        return Err(format!(
+            "{what}: the element should be in view for its picture: {host} in {high}"
+        ));
+    }
+    let at = rect(&hint["at"]).ok_or("no hint")?;
+    let s = stats_of(id)?;
+    let panel = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+    if at[0] < panel[0] - 0.5
+        || at[1] < panel[1] - 0.5
+        || at[2] > panel[2] + 0.5
+        || at[3] > panel[3] + 0.5
+    {
+        return Err(format!(
+            "{what}: the hint at {at:?} should lie within its panel at {panel:?}"
+        ));
+    }
+    for key in ["timeline", "modes"] {
+        if let Some(r) = rect(&s["places"][key])
+            && at[0] < r[2]
+            && r[0] < at[2]
+            && at[1] < r[3]
+            && r[1] < at[3]
+        {
+            return Err(format!(
+                "{what}: the hint at {at:?} covers the {key} at {r:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// the_wheel_scrolls_the_page_and_zooms_with_ctrl_or_once_the_element_is_clicked: the wheel
 /// alone over an element's 3D view is the page's (its scroll not prevented, the view as it
 /// was), and the element says how to zoom, over none of the view's overlays (on a phone too);
@@ -1687,6 +1781,33 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
                     .to_string_lossy(),
             ]);
         }
+        // a low element, whose view leaves rooms too low for the hint: it keeps to the room it
+        // overflows least, within its panel, over neither the time bar nor the slice's
+        // (in the place of the one before, its room to scroll removed too: in the picture)
+        eval(
+            "() => { const a = document.getElementById('a'); a.nextElementSibling.remove(); a.remove(); return 1 }",
+        )?;
+        put(
+            r#"<voxstrata-studio id="low" p1.view="3d" style="height: 430px"></voxstrata-studio>"#,
+        )?;
+        let s = wait_on(
+            "low",
+            "on a phone, a low element's 3D view",
+            Duration::from_secs(120),
+            drawn,
+        )?;
+        let [x0, y0, x1, y1] = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+        wheel_at("low", 0.5 * (x0 + x1), 0.5 * (y0 + y1), false)?;
+        std::thread::sleep(Duration::from_millis(300));
+        hint_kept_in_its_panel("low", "on a phone, in a low element")?;
+        // (shown once more for its picture, which takes a while at 3 device pixels)
+        wheel_at("low", 0.5 * (x0 + x1), 0.5 * (y0 + y1), false)?;
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = axi(&[
+            "screenshot",
+            &out.join("e2e-element-wheel-phone-low.png")
+                .to_string_lossy(),
+        ]);
         Ok(())
     })();
     let back = axi(&["emulate", "--viewport", "1280x900x1"]);

@@ -113,11 +113,38 @@ impl RunPage {
                             ..Default::default()
                         }))
                         .show_separator_line(true)
-                        .show(ui, |ui| self.panel.actions_ui(ui));
+                        .show(ui, |ui| {
+                            // as wide as the inputs, which leave their scroll bar's room
+                            Frame::new()
+                                .inner_margin(egui::Margin {
+                                    right: 10,
+                                    ..Default::default()
+                                })
+                                .show(ui, |ui| self.panel.actions_ui(ui));
+                        });
                     self.panel.hold_place(whole);
                 }
+                // a heading the edge would leave without what follows it: the inputs end above
+                // it (where the headings lay in the content in the last frame)
+                let kept = ui.scope_id().with("run-inputs-headings");
+                let (tops, offset): (Vec<[f32; 2]>, f32) =
+                    ui.ctx().data(|d| d.get_temp(kept)).unwrap_or_default();
+                let bottom = offset + ui.available_height();
+                let cut = tops
+                    .iter()
+                    .filter(|[top, under]| {
+                        *top > offset + KEEP_ABOVE && *top < bottom && *under + KEEP_UNDER > bottom
+                    })
+                    .map(|[top, _]| *top)
+                    .fold(f32::INFINITY, f32::min);
+                // (the scroll bar in view without the pointer over the inputs: where they end
+                // between two rows, it alone says that there are more)
+                ui.spacing_mut().scroll.dormant_handle_opacity = 0.6;
+                let before = voxstrata_ui::widgets::headings(ui.ctx()).len();
                 let output = egui::ScrollArea::vertical()
+                    .id_salt("run-inputs")
                     .auto_shrink([false, false])
+                    .max_height(cut - offset - 2.0)
                     .show(ui, |ui| {
                         // clear of the scroll bar, which floats over the panel's right edge
                         Frame::new()
@@ -138,8 +165,24 @@ impl RunPage {
                                 }
                             });
                     });
+                let inner = output.inner_rect;
+                let now = output.state.clamped_offset().y;
+                let tops: Vec<[f32; 2]> = voxstrata_ui::widgets::headings(ui.ctx())
+                    .get(before..)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|r| inner.x_range().contains(r.center().x))
+                    .map(|r| [r.top() - inner.top() + now, r.bottom() - inner.top() + now])
+                    .collect();
+                ui.ctx().data_mut(|d| d.insert_temp(kept, (tops, now)));
                 // a row cut by the edge fades into the panel, where more of the inputs follow
-                voxstrata_ui::widgets::scroll_fades(ui, &output, p.panel);
+                // (an edge above a heading cuts none)
+                voxstrata_ui::widgets::scroll_fades_at(
+                    ui,
+                    &output,
+                    p.panel,
+                    [true, !cut.is_finite()],
+                );
                 self.panel.inputs_rect = Some(output.inner_rect);
             });
     }
@@ -443,12 +486,15 @@ fn waiting_timeline(ui: &mut Ui, scene: Scene, times: &[f64]) {
             let mut mode = voxstrata_doc::Mode3d::default();
             let (mut clip, mut side) = (false, voxstrata_doc::Side::default());
             let mut tabs = egui::Rect::NOTHING;
+            let mut chosen = false;
             let three_d = crate::slice_bar::ThreeD {
                 mode: &mut mode,
                 clip: &mut clip,
                 side: &mut side,
                 off: [None; 3],
                 tabs: &mut tabs,
+                mixed: None,
+                chosen: &mut chosen,
             };
             // (the HCC demo's box is known before its store opens)
             let bounds = if scene.is_hcc() {
@@ -476,3 +522,10 @@ fn waiting_timeline(ui: &mut Ui, scene: Scene, times: &[f64]) {
         .show(ui);
     });
 }
+
+/// The least of the inputs kept in view above a heading the edge would cut from what follows
+/// it, points: where less would be, the edge cuts as it falls.
+const KEEP_ABOVE: f32 = 60.0;
+
+/// The room a heading needs under it in view (a row of what it heads), points.
+const KEEP_UNDER: f32 = 36.0;

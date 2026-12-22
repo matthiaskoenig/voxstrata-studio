@@ -445,7 +445,7 @@ class VoxstrataStudio extends HTMLElement {
   // The hint centred in a room Studio leaves clear over the view at (x, y) of the canvas (its
   // title, tools, notes, time, readout, legend and scale bar uncovered): the first it fits in,
   // as it is or else compact, or the one it overflows least; where Studio says none, centred on
-  // the element.
+  // the element. Its `data-fit` says which: "room", "least" or "none".
   #placeHint(x, y) {
     const handle = this.#run?.handle;
     const rooms = handle ? handle.hint_rooms(x, y) : [];
@@ -459,33 +459,32 @@ class VoxstrataStudio extends HTMLElement {
     for (const compact of [false, true]) {
       hint.classList.toggle("compact", compact);
       for (let i = 0; i + 4 <= rooms.length; i += 4) {
-        const [left, top, right, bottom] = rooms.slice(i, i + 4);
+        const room = rooms.slice(i, i + 4);
+        const [left, top, right, bottom] = room;
         hint.style.inset =
           `${top}px ${frame.clientWidth - right}px ${frame.clientHeight - bottom}px ${left}px`;
         const over = Math.max(0, hint.offsetWidth - (right - left)) +
           Math.max(0, hint.offsetHeight - (bottom - top));
-        if (over < 1) return;
-        if (!least || over < least.over) least = { over, compact, inset: hint.style.inset };
+        if (over < 1) {
+          hint.dataset.fit = "room";
+          return;
+        }
+        if (!least || over < least.over) least = { over, compact, room };
       }
     }
+    hint.dataset.fit = least ? "least" : "none";
     hint.classList.toggle("compact", least?.compact ?? false);
-    hint.style.inset = least ? least.inset : "";
+    hint.style.inset = "";
     if (!least) return;
-    // overflowing its room, it stays within the rooms' bounds (the view's, but its edges):
-    // wrapped to their width, moved into them
-    let [left, top, right, bottom] = rooms.slice(0, 4);
-    for (let i = 4; i + 4 <= rooms.length; i += 4) {
-      left = Math.min(left, rooms[i]);
-      top = Math.min(top, rooms[i + 1]);
-      right = Math.max(right, rooms[i + 2]);
-      bottom = Math.max(bottom, rooms[i + 3]);
-    }
+    // overflowing every room, it keeps to the one it overflows least (never over the bars
+    // beside the view, nor over another room's overlays across): wrapped to its width, its
+    // top at the room's, below it only as far as it must
+    const [left, top, right] = least.room;
     hint.style.maxWidth = `${right - left}px`;
-    const [w, h] = [hint.offsetWidth, hint.offsetHeight];
-    const atLeft = Math.max(left, Math.min(hint.offsetLeft, right - w));
-    const atTop = Math.max(top, Math.min(hint.offsetTop, bottom - h));
     hint.style.margin = "0";
-    hint.style.inset = `${atTop}px auto auto ${atLeft}px`;
+    hint.style.inset = `${top}px auto auto ${left}px`;
+    const w = hint.offsetWidth;
+    hint.style.inset = `${top}px auto auto ${left + Math.max(0, (right - left - w) / 2)}px`;
   }
 
   #say(text) {

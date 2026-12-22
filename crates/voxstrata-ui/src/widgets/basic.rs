@@ -23,7 +23,47 @@ pub fn section(ui: &mut Ui, label: &str) -> Response {
             .variation(b"wght", weight::SEMIBOLD),
     );
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
+    record_heading(ui.ctx(), response.rect);
     response
+}
+
+/// The headings of the sections drawn in a pass, where they are (see [`headings`]).
+#[derive(Clone, Default)]
+struct Headings {
+    pass: u64,
+    rects: Vec<Rect>,
+}
+
+/// The id the headings of a pass are kept under.
+fn headings_id() -> egui::Id {
+    egui::Id::unique("voxstrata-ui-section-headings")
+}
+
+/// Keep where the heading of a section was drawn in this pass.
+fn record_heading(ctx: &egui::Context, rect: Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let headings = d.get_temp_mut_or_default::<Headings>(headings_id());
+        if headings.pass != pass {
+            *headings = Headings {
+                pass,
+                rects: Vec::new(),
+            };
+        }
+        headings.rects.push(rect);
+    });
+}
+
+/// Where the headings of the sections ([`section`]) drawn so far in this pass are, in the order
+/// they were drawn: a scroll area may keep a heading with what follows it.
+pub fn headings(ctx: &egui::Context) -> Vec<Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| {
+        d.get_temp::<Headings>(headings_id())
+            .filter(|h| h.pass == pass)
+            .map(|h| h.rects)
+            .unwrap_or_default()
+    })
 }
 
 /// How a list row is marked.
@@ -570,10 +610,28 @@ pub const SCROLL_FADE: f32 = 20.0;
 /// Fade the edges of the scroll area of `output` into `fill` (the surface under it) where its
 /// content goes on past them: a row cut by the edge fades out rather than ending hard.
 pub fn scroll_fades<R>(ui: &Ui, output: &egui::scroll_area::ScrollAreaOutput<R>, fill: Color32) {
-    let rect = output.inner_rect;
+    scroll_fades_at(ui, output, fill, [true, true]);
+}
+
+/// [`scroll_fades`] at the edges `at` (top, bottom) alone: an edge which falls between two rows
+/// cuts none, and needs none.
+pub fn scroll_fades_at<R>(
+    ui: &Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    fill: Color32,
+    [top_edge, bottom_edge]: [bool; 2],
+) {
+    // the content's width, the scroll bar's room on its right left clear
+    let bar = {
+        let s = &ui.spacing().scroll;
+        s.bar_inner_margin + s.bar_width + s.bar_outer_margin
+    };
+    let rect = output
+        .inner_rect
+        .with_max_x(output.inner_rect.right() - bar);
     let offset = output.state.clamped_offset().y;
-    let more_below = offset + rect.height() < output.content_size.y - 0.5;
-    let more_above = offset > 0.5;
+    let more_below = bottom_edge && offset + rect.height() < output.content_size.y - 0.5;
+    let more_above = top_edge && offset > 0.5;
     let painter = ui.painter_at(rect);
     let fade = |top: f32, bottom: f32, opaque_at_bottom: bool| {
         let clear = with_alpha(fill, 0.0);

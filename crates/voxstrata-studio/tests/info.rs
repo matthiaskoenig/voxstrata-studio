@@ -151,6 +151,22 @@ fn the_totals_plot_shows_a_time_course() {
     settle(&mut h);
     assert_eq!(h.state().totals_lanes(), 2);
     h.get_by_label("C glucose mean in the blood (all): 1.50\u{a0}mM");
+    // the lanes, the time axis and its unit under the last, whole within the pane
+    let pane = h.state().totals_rect();
+    for lane in h.state().totals_drawn_lanes() {
+        assert!(
+            lane.rect.bottom() <= pane.bottom() - 8.0,
+            "the lane {lane:?} within the pane {pane:?} and its margin, none faded at its edge"
+        );
+    }
+    // in the legend, each value stands with its own total's name, not with the next one's
+    let at = |text: &str| h.get_by_role_and_label(Role::Label, text).rect();
+    let (name, value) = (at("glucose in the blood"), at("1.50\u{a0}fmol"));
+    let next = at("glucose in the lumen");
+    assert!(
+        value.top() - name.bottom() + 2.0 <= next.top() - value.bottom(),
+        "the value {value:?} by its name {name:?}, apart from the next {next:?}"
+    );
     snapshot(&mut h, &mut results, "studio_totals");
     compare(results);
 }

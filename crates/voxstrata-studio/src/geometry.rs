@@ -409,10 +409,6 @@ pub fn key_ui(
 /// The colour of an area's fill of `colour` at `opacity` over `under` (the view's), as the
 /// picture draws it: blended in linear light, opaque.
 pub fn area_swatch(colour: egui::Color32, opacity: f32, under: egui::Color32) -> egui::Color32 {
-    if std::env::var("RED").is_ok() {
-        let _ = under;
-        return colour.gamma_multiply(opacity);
-    }
     let over = egui::Rgba::from(colour);
     let under = egui::Rgba::from(under);
     let k = opacity.clamp(0.0, 1.0);

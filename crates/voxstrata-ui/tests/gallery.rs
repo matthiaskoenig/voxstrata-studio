@@ -106,17 +106,6 @@ fn values_read_with_few_digits() {
 }
 
 #[test]
-fn timeline_ticks_sit_between_the_times_they_fall_between() {
-    use voxstrata_ui::widgets::fractional_index;
-    let even = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
-    assert_eq!(fractional_index(&even, 0.5), 0.5);
-    assert_eq!(fractional_index(&even, 5.0), 5.0);
-    assert_eq!(fractional_index(&[0.0, 10.0, 100.0], 55.0), 1.5);
-    assert_eq!(fractional_index(&[0.0, 10.0], 20.0), 1.0);
-    assert_eq!(fractional_index(&[3.0], 3.0), 0.0);
-}
-
-#[test]
 fn a_row_too_narrow_for_its_label_ends_it_in_an_ellipsis_and_gives_it_whole_on_hover() {
     let long = "glucose_uptake_by_the_periportal_hepatocytes";
     let row = |width: f32| {
@@ -693,4 +682,120 @@ fn overlay_text_reads_as_well_in_the_light_theme() {
         light_weak >= 0.9 * dark_weak && light_strong >= 0.9 * dark_strong,
         "the labels' ink, light against dark: {inks:?}"
     );
+}
+
+#[test]
+fn a_scroll_fade_leaves_the_scroll_bar_clear() {
+    // rows past the bottom of a scroll area: the fade over the last one stops short of the
+    // scroll bar's room on the right, where the bar is drawn over the rows as they are
+    let mut h = Harness::builder()
+        .with_size([200.0, 120.0])
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+        .wgpu()
+        .build_ui(|ui| {
+            let fill = voxstrata_ui::theme(ui.ctx()).palette.panel;
+            ui.painter().rect_filled(ui.max_rect(), 0.0, fill);
+            let output = egui::ScrollArea::vertical()
+                .max_height(100.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for _ in 0..10 {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 24.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, 0.0, egui::Color32::from_rgb(200, 40, 40));
+                    }
+                });
+            voxstrata_ui::widgets::scroll_fades(ui, &output, fill);
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("area"), output.inner_rect));
+        });
+    h.run();
+    let area: egui::Rect = h
+        .ctx
+        .data(|d| d.get_temp(egui::Id::unique("area")))
+        .expect("the area");
+    let picture = h.render().expect("a picture");
+    let ppp = h.ctx.pixels_per_point();
+    let y = ((area.bottom() - 1.0) * ppp) as u32;
+    // the content under the fade: the panel's colour; under the bar's room: the row's red
+    // (under the bar's own track)
+    let at = |x: f32| picture.get_pixel((x * ppp) as u32, y).0;
+    let content = at(area.left() + 20.0);
+    let bar = at(area.right() - 1.0);
+    assert!(content[0] < 100, "the last row faded: {content:?}");
+    assert!(
+        bar[0] > 90,
+        "the scroll bar's room clear of the fade: {bar:?}"
+    );
+}
+
+#[test]
+fn a_disabled_play_button_reads_on_a_light_panel() {
+    // a run's time bar before its store opens is disabled: its play button is a quiet control
+    // whose icon reads on it, not a faded accent
+    let place = std::sync::Arc::new(std::sync::Mutex::new(egui::Rect::NOTHING));
+    let seen = place.clone();
+    let mut h = Harness::builder()
+        .with_size([390.0, 80.0])
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteLight))
+        .wgpu()
+        .build_ui(move |ui| {
+            let panel = voxstrata_ui::theme(ui.ctx()).palette.panel;
+            ui.painter()
+                .rect_filled(ui.ctx().content_rect(), 0.0, panel);
+            let times = [0.0, 300.0, 600.0];
+            let (mut current, mut playing, mut held, mut speed) = (0, false, false, 2.0);
+            ui.add_enabled_ui(false, |ui| {
+                let (_, _, places) = voxstrata_ui::widgets::Timeline {
+                    times: &times,
+                    current: &mut current,
+                    playing: &mut playing,
+                    held: &mut held,
+                    speed: &mut speed,
+                    resident: &[],
+                    coarse: &[],
+                    unit: "s",
+                }
+                .show_with_rail(ui);
+                *seen.lock().unwrap() = places[0];
+            });
+        });
+    h.run();
+    let play = *place.lock().unwrap();
+    let picture = h.render().expect("a picture");
+    let ppp = h.ctx.pixels_per_point();
+    let px = |x: f32, y: f32| picture.get_pixel((x * ppp) as u32, (y * ppp) as u32).0;
+    // the button's fill beside its icon, and the icon's most contrast on it
+    let fill = px(play.left() + 4.0, play.center().y);
+    let mut icon = 1.0f32;
+    let mut y = play.center().y - 5.0;
+    while y < play.center().y + 5.0 {
+        let mut x = play.center().x - 5.0;
+        while x < play.center().x + 5.0 {
+            icon = icon.max(contrast(px(x, y), fill));
+            x += 0.5;
+        }
+        y += 0.5;
+    }
+    assert!(icon >= 3.0, "the play icon on its fill: {icon}");
+}
+
+#[test]
+fn timeline_labels_keep_apart_where_the_first_is_wide() {
+    // a run which starts late: five digits a label, the first held at the rail's left end
+    let times: Vec<f64> = (0..40).map(|k| 10_000.0 + 100.0 * f64::from(k)).collect();
+    let width_of = |t: &str| 7.0 * t.chars().count() as f32;
+    for rail in [300.0, 420.0, 640.0, 900.0, 1400.0] {
+        let labels = voxstrata_ui::widgets::time_labels(&times, "s", rail, &width_of);
+        for pair in labels.windows(2) {
+            assert!(
+                pair[1].left >= pair[0].left + pair[0].width + 16.0 - 1e-3,
+                "at {rail}: {:?} and {:?} apart",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
 }

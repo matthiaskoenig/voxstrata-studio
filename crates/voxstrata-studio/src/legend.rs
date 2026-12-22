@@ -35,24 +35,15 @@ pub struct LegendShown {
     pub place: LegendPlace,
 }
 
-/// The least panel (width, height in points) whose legend is drawn over it; a smaller one's
-/// legend goes to the side panel where it is shown.
+/// The least panel (width, height in points) whose legend is drawn over it where the side panel
+/// is shown; a smaller one's legend goes there.
 pub const HOLDS: [f32; 2] = [360.0, 220.0];
 
-/// The least width of a panel whose legend is drawn over it where no side panel is shown to
-/// take it (a phone's), points.
-pub const HOLDS_ALONE: f32 = 200.0;
-
 /// Whether a panel at `rect` holds its legend, the side panel shown or not (`side`): where it is
-/// not, a narrower panel holds it, and a lower one as wide as [`HOLDS`].
+/// not, every panel does (there is nowhere else to show it), its colour bar as narrow as the
+/// panel needs.
 pub fn holds(rect: Rect, side: bool) -> bool {
-    let wide = rect.width() > HOLDS[0];
-    let high = rect.height() >= HOLDS[1];
-    if side {
-        wide && high
-    } else {
-        wide || (rect.width() > HOLDS_ALONE && high)
-    }
+    !side || (rect.width() > HOLDS[0] && rect.height() >= HOLDS[1])
 }
 
 /// The size of a tag's swatch beside its box, points.

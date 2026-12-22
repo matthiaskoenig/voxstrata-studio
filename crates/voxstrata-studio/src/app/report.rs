@@ -137,10 +137,25 @@ impl StudioApp {
             "copy_link": css(s.marks.copy_link),
             "timeline": css(s.marks.timeline),
             "totals": css(s.marks.totals),
+            // the dock's tabs shown, by their titles
+            "tabs": s.dock_tabs.iter().map(|(t, r)| (t.clone(), serde_json::json!(css(*r)))).collect::<serde_json::Map<_, _>>(),
             "panels": panels,
             "view_toggles": toggles,
             "chrome": chrome,
         });
+        // the Frame time plot as drawn last (none: its pane not shown): its pane, its plot's
+        // frame and the values labelled on its axis, ms
+        let frame_times = s
+            .frame_times_drawn
+            .as_ref()
+            .zip(s.frame_times_rect)
+            .map(|(d, pane)| {
+                serde_json::json!({
+                    "pane": css(pane),
+                    "frame": css(d.frame),
+                    "labels": d.labels,
+                })
+            });
         let pins: Vec<serde_json::Value> = s
             .points
             .pins
@@ -237,6 +252,7 @@ impl StudioApp {
             "course_level": s.points.courses.level(),
             "places": places,
             "frame_ms": frame_ms,
+            "frame_times": frame_times,
             // the frames the window ran (an element hidden runs none)
             "frames": self.base.ctx.cumulative_frame_nr(),
             // each panel's camera (its 3D view's), the angles in degrees

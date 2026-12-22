@@ -86,9 +86,18 @@ pub fn settings(ui: &mut Ui, panel: usize, doc: &mut Document, offered: &Offered
         if r.changed() {
             s.view = [ViewKind::TwoD, ViewKind::ThreeD][view];
         }
-        r
-    })
-    .on_disabled_hover_text(three_d_reason.unwrap_or_default());
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::TabList,
+                three_d_reason.is_none(),
+                named("View", Some(n)),
+            )
+        });
+        match three_d_reason {
+            Some(why) => off_because(r, why),
+            None => r,
+        }
+    });
     edges_ui(ui, &mut s, caps, Some(n));
     if caps.vessels && s.view == ViewKind::ThreeD {
         crate::vessels::panel(ui, &mut s, caps.lumen);

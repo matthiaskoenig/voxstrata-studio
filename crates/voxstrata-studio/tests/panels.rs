@@ -728,6 +728,21 @@ fn a_hint_over_a_panel_has_room_clear_of_its_overlays() {
                 "{what}: the readout is drawn"
             );
             let with = h.state().panel_chrome(0).expect("the panel");
+            // the readout over none of the panel's parts at its bottom: the time, the legend,
+            // the scale bar
+            let probe = floating(&h, 0, "probe").expect("the readout");
+            for (key, r) in with
+                .overlays
+                .iter()
+                .filter(|(k, _)| ["bl", "br"].contains(k))
+                .map(|(k, r)| (*k, *r))
+                .chain(with.scale_bar.map(|r| ("scale bar", r)))
+            {
+                assert!(
+                    !probe.intersects(r),
+                    "{what}: the readout {probe:?} over the {key} at {r:?}"
+                );
+            }
             h.hover_at(egui::pos2(1.0, size[1] - 1.0));
             settle(&mut h);
             let away = h.state().panel_chrome(0).expect("the panel");
@@ -765,4 +780,41 @@ fn a_hint_over_a_panel_has_room_clear_of_its_overlays() {
             }
         }
     }
+}
+
+#[test]
+fn a_readout_over_the_title_of_a_low_panel_hides_it() {
+    // a low element's 3D view has no room for the readout under the title: it stands over it
+    // whole, the title not showing through it
+    fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+    let (_dir, path) = store(1);
+    let mut h = harness_of(&path, [296.0, 430.0]);
+    h.state_mut().document_mut().panels[0].settings.view = voxstrata_doc::ViewKind::ThreeD;
+    settle(&mut h);
+    let panel = h.state().panel_chrome(0).expect("the panel").panel;
+    probe_at(&mut h, panel.center());
+    let readout = floating(&h, 0, "probe").expect("the readout");
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, &mut shapes);
+    }
+    let title = shapes
+        .iter()
+        .position(|s| {
+            matches!(s, egui::Shape::Text(t) if t.galley.text() == "glucose"
+                && readout.contains(t.pos + t.galley.rect.center().to_vec2()))
+        })
+        .expect("the title under the readout");
+    assert!(
+        shapes[title..].iter().any(|s| {
+            matches!(s, egui::Shape::Rect(r) if r.fill.a() == 255
+                && r.rect.expand(1.0).contains_rect(readout))
+        }),
+        "an opaque ground under the readout {readout:?}, over the title"
+    );
 }

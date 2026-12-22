@@ -150,7 +150,8 @@ impl Colorbar<'_> {
 
     /// How it is laid out in `ui`: the ends labelled at its ends, a log scale's decades between
     /// them where their labels keep [`LABEL_GAP`] apart, on a row of their own above the note
-    /// (a linear scale's note between its ends, as wide as they leave it).
+    /// (a linear scale's note between its ends where it fits there, its units alone where they
+    /// alone do, else on a row of its own too).
     pub fn layout(&self, ui: &Ui) -> ColorbarLayout {
         let t = theme_in(ui);
         let p = t.palette;
@@ -179,12 +180,28 @@ impl Colorbar<'_> {
         let [lo, hi] = self.range;
         let (lo_text, hi_text) = (format_value(lo), format_value(hi));
         let (lo_size, hi_size) = (size(&lo_text, font.clone()), size(&hi_text, font.clone()));
-        let note = self.note();
-        let note_size = size(&note, FontId::proportional(t.text.caption));
         let side = lo_size.x.max(hi_size.x) + LABEL_GAP;
+        let note_font = FontId::proportional(t.text.caption);
+        // the note between the ends where the bar is wide enough for it; a bar too narrow for
+        // it notes its units alone there (`[mM]`, the panel's title names the quantity) where
+        // they fit, else the whole note on a row of its own under the ends (as a log scale's
+        // always is, its decades taking the row)
+        let mut note = self.note();
+        let mut note_size = size(&note, note_font.clone());
+        if !self.log
+            && self.width < note_size.x + 2.0 * side
+            && let Some(units) = units_of(self.label)
+        {
+            let units_size = size(units, note_font.clone());
+            if self.width >= units_size.x + 2.0 * side {
+                note = units.to_owned();
+                note_size = units_size;
+            }
+        }
         let y = RAMP + 3.0;
         let row = lo_size.y.max(hi_size.y);
-        let width = if self.log {
+        let stacked = self.log || self.width < note_size.x + 2.0 * side;
+        let width = if stacked {
             // the ends and, under them, the note
             self.width
                 .max(note_size.x)
@@ -204,8 +221,8 @@ impl Colorbar<'_> {
                 rect: Rect::from_min_size(pos2(width - hi_size.x, y), hi_size),
             },
         ];
-        let note_rect = if self.log {
-            for decade in decades(lo, hi) {
+        let note_rect = if stacked {
+            for decade in decades(lo, hi).into_iter().filter(|_| self.log) {
                 let Some(x) = self.x_of(decade, width) else {
                     continue;
                 };
@@ -304,6 +321,12 @@ impl Colorbar<'_> {
         }
         response
     }
+}
+
+/// The units a label ends in, bracketed (`[mM]` of `glucose [mM]`); none where it has none.
+fn units_of(label: &str) -> Option<&str> {
+    let start = label.rfind(" [")?;
+    label.ends_with(']').then(|| &label[start + 1..])
 }
 
 /// The decades strictly between `lo` and `hi` (both above 0), ascending.

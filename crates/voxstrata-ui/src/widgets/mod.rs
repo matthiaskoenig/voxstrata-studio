@@ -11,19 +11,18 @@ mod timeline;
 mod toasts;
 
 pub use basic::{
-    ListRow, RowState, SCROLL_FADE, chip, choice_icon_button, dialog, field, icon_button, kbd,
-    off_because, pill, primary_button, scroll_fades, section, switch, value_text,
+    ListRow, RowState, SCROLL_FADE, chip, choice_icon_button, dialog, field, headings, icon_button,
+    kbd, off_because, pill, primary_button, scroll_fades, scroll_fades_at, section, switch,
+    value_text,
 };
 pub use colorbar::{Colorbar, ColorbarLayout, ColorbarTick, colormap_bar, format_value};
 pub use overlay::{
     Corner, OVERLAY_INSET, overlay, overlay_rect, scale_bar, scale_bar_backed, view_toolbar,
 };
 pub use palette::{Command, CommandPalette, fuzzy_score};
-pub use segmented::{segmented, segmented_width, segmented_with};
+pub use segmented::{segmented, segmented_mixed, segmented_width, segmented_with};
 pub use slider::ValueSlider;
-pub use timeline::{
-    TimeLabel, Timeline, TimelineAction, fractional_index, readable_unit, time_labels,
-};
+pub use timeline::{TimeLabel, Timeline, TimelineAction, readable_unit, time_labels};
 pub use toasts::{ToastKind, Toasts};
 
 use egui::{Color32, FontId, Galley, Ui, text::LayoutJob};

@@ -1569,3 +1569,104 @@ fn the_form_cut_by_its_actions_fades_out() {
         );
     }
 }
+
+#[test]
+fn the_form_cut_by_its_actions_keeps_each_heading_with_its_rows() {
+    // at 1280 x 800 the inputs scroll under the actions: no heading ends the view alone, a row
+    // of what it heads at least under it
+    for dark in [true, false] {
+        let (mut h, _worker) = harness("scene=hcc");
+        if !dark {
+            h.state_mut().set_light();
+        }
+        h.set_size(egui::vec2(1280.0, 800.0));
+        ready(&mut h);
+        for _ in 0..6 {
+            h.step();
+        }
+        let rect = panel(&h).inputs_rect().expect("the inputs' scroll area");
+        for name in ["Model", "Drug", "Time", "Tissue"] {
+            for heading in h.query_all_by_role_and_label(Role::Label, name) {
+                let at = heading.rect();
+                if at.top() < rect.bottom() && at.bottom() > rect.top() {
+                    assert!(
+                        rect.bottom() - at.bottom() >= 28.0,
+                        "dark {dark}: the heading {name} at {at:?} alone at the end of {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_form_shows_that_more_of_it_follows() {
+    // at 1280 x 800 the inputs end between two sections: their scroll bar shows, the pointer
+    // elsewhere, that there are more
+    for dark in [true, false] {
+        let (mut h, _worker) = harness("scene=hcc");
+        if !dark {
+            h.state_mut().set_light();
+        }
+        h.set_size(egui::vec2(1280.0, 800.0));
+        ready(&mut h);
+        h.event(egui::Event::PointerGone);
+        for _ in 0..30 {
+            h.step();
+        }
+        let rect = panel(&h).inputs_rect().expect("the inputs' scroll area");
+        let image = h.render().expect("the picture");
+        let ppp = h.ctx.pixels_per_point();
+        let fill = voxstrata_ui::theme(&h.ctx).palette.panel.to_array();
+        let y = ((rect.top() + 20.0) * ppp) as u32;
+        let most = (((rect.right() - 8.0) * ppp) as u32..(rect.right() * ppp) as u32)
+            .map(|x| {
+                let at = image.get_pixel(x, y).0;
+                (0..3).map(|c| at[c].abs_diff(fill[c])).max().unwrap_or(0)
+            })
+            .max();
+        assert!(
+            most > Some(40),
+            "dark {dark}: the scroll bar at the right of {rect:?}: {most:?}"
+        );
+    }
+}
+
+#[test]
+fn the_progress_ends_with_the_inputs_and_its_empty_track_shows() {
+    // the count at the progress' right end stands clear of the panel's edge, with the inputs'
+    // fields, and the track of a run not begun reads on the panel in both themes
+    for dark in [true, false] {
+        let (mut h, _worker) = harness("scene=hcc");
+        if !dark {
+            h.state_mut().set_light();
+        }
+        h.set_size(egui::vec2(1280.0, 800.0));
+        ready(&mut h);
+        for _ in 0..4 {
+            h.step();
+        }
+        let field = h
+            .get_by_role_and_label(Role::SpinButton, "Inlet pressure (Pa)")
+            .rect();
+        let bar = h.get_by_role(Role::ProgressIndicator).rect();
+        let image = h.render().expect("the picture");
+        let ppp = h.ctx.pixels_per_point();
+        let fill = voxstrata_ui::theme(&h.ctx).palette.panel.to_array();
+        let at = image
+            .get_pixel(
+                ((bar.left() + 20.0) * ppp) as u32,
+                (bar.center().y * ppp) as u32,
+            )
+            .0;
+        let off = (0..3).map(|c| at[c].abs_diff(fill[c])).max();
+        assert!(
+            off >= Some(16),
+            "dark {dark}: the empty track {at:?} on {fill:?}"
+        );
+        assert!(
+            (bar.right() - field.right()).abs() <= 1.0,
+            "dark {dark}: the progress {bar:?} ends with the fields {field:?}"
+        );
+    }
+}

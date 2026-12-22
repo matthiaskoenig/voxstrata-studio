@@ -5,7 +5,7 @@
 use egui::{Response, RichText, Ui};
 use voxstrata_doc::present::{Presenter, Setting};
 use voxstrata_doc::{Axis, Document, Mode3d, Side, SliceState, ViewKind};
-use voxstrata_ui::widgets::{ValueSlider, icon_button, segmented, segmented_with, switch};
+use voxstrata_ui::widgets::{ValueSlider, icon_button, segmented, segmented_mixed, switch};
 use voxstrata_ui::{icons, theme_in};
 
 /// The 3D view's controls in the slice bar: the mode of the 3D panels, the clip and its side.
@@ -20,6 +20,10 @@ pub struct ThreeD<'a> {
     pub off: [Option<&'static str>; 3],
     /// Set to where the modes' tabs were drawn.
     pub tabs: &'a mut egui::Rect,
+    /// Why no mode is shown chosen: the 3D panels' modes differ (none: they share `mode`).
+    pub mixed: Option<&'static str>,
+    /// Set where a mode was chosen (for all the panels, the one shown too where they differ).
+    pub chosen: &'a mut bool,
 }
 
 /// Why each 3D mode (cutaway, iso, volume) cannot be drawn in `doc`'s 3D panels (the first's
@@ -84,7 +88,9 @@ pub fn show(
             side,
             off,
             tabs,
-        }) => (Some((mode, off, tabs)), Some((clip, side))),
+            mixed,
+            chosen,
+        }) => (Some((mode, off, tabs, mixed, chosen)), Some((clip, side))),
         None => (None, None),
     };
     let mut axes_changed = false;
@@ -123,27 +129,41 @@ pub fn show(
     response
 }
 
-/// The 3D view's modes: its tabs, each mode which cannot be drawn off.
+/// The 3D view's modes: its tabs, each mode which cannot be drawn off, none chosen where the
+/// panels' modes differ (`mixed`: why); `chosen` set where one is chosen.
+#[allow(clippy::type_complexity)]
 fn show_modes(
     ui: &mut Ui,
-    (mode, off, tabs): (&mut Mode3d, [Option<&'static str>; 3], &mut egui::Rect),
+    (mode, off, tabs, mixed, chosen): (
+        &mut Mode3d,
+        [Option<&'static str>; 3],
+        &mut egui::Rect,
+        Option<&'static str>,
+        &mut bool,
+    ),
 ) {
     let mut index = match mode {
         Mode3d::Cutaway => 0,
         Mode3d::Iso => 1,
         Mode3d::Volume => 2,
     };
-    let shown = segmented_with(
+    let shown = segmented_mixed(
         ui,
         &mut index,
         &["Cutaway", "Iso", "Volume"],
         Some(MODES),
         &off,
-    )
-    .on_hover_text("The 3D view's mode");
+        mixed,
+    );
+    let shown = if mixed.is_none() {
+        shown.on_hover_text("The 3D view's mode")
+    } else {
+        shown
+    };
     *tabs = shown.rect;
     if shown.changed() {
         *mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][index];
+        *chosen = true;
     }
 }
 

@@ -79,6 +79,8 @@ pub(super) struct Points {
     click_pick: Option<PendingPick>,
     /// The point hovered or focused in the legend.
     pub(super) highlighted: Option<u8>,
+    /// Where the time courses' plots were drawn last, with their axes.
+    pub(super) plots: Vec<egui::Rect>,
     /// The point whose marker a tap highlighted, and where it is: a second tap on it removes it,
     /// a tap elsewhere ends the highlight.
     tapped: Option<(u8, [f64; 3])>,
@@ -120,7 +122,6 @@ impl Points {
         })
     }
 
-    /// Whether picks or reads are running.
     /// What keeps the points busy (for a test that waited too long).
     pub(super) fn report(&self) -> String {
         format!(
@@ -136,6 +137,7 @@ impl Points {
         )
     }
 
+    /// Whether picks or reads are running.
     pub(super) fn busy(&self) -> bool {
         self.link.in_flight() > 0
             || self.placing.in_flight() > 0
@@ -699,6 +701,7 @@ impl Studio {
             ui.vertical(|ui| {
                 ui.set_width(plot_width);
                 let lanes = points.lanes.len().max(1);
+                points.plots.clear();
                 let height = ((avail.y - 4.0) / lanes as f32).max(40.0);
                 for (i, lane) in points.lanes.iter().enumerate() {
                     let name = if lane.units.is_empty() {
@@ -710,7 +713,10 @@ impl Studio {
                             voxstrata_doc::format::display_units(&lane.units)
                         )
                     };
-                    egui_plot::Plot::new(("course", i))
+                    let first = lane.times.first().map_or(0.0, |t| t / unit.seconds);
+                    let end = lane.times.last().map_or(0.0, |t| t / unit.seconds);
+                    let top_left = ui.cursor().min;
+                    crate::axes::with_grid(egui_plot::Plot::new(("course", i)))
                         .height(height)
                         .width(plot_width)
                         .allow_drag(false)
@@ -719,23 +725,14 @@ impl Studio {
                         .allow_boxed_zoom(false)
                         .show_background(false)
                         .show_grid([false, true])
-                        .y_grid_spacer(crate::totals::value_grid)
-                        .custom_x_axes(vec![
-                            egui_plot::AxisHints::new_x()
-                                .label(if i + 1 == lanes { unit.name } else { "" })
-                                .formatter(|m, _| axis_label(m.value))
-                                .label_spacing(28.0..=48.0),
-                        ])
-                        .custom_y_axes(vec![
-                            egui_plot::AxisHints::new_y()
-                                .label(name)
-                                .formatter(|m, _| axis_label(m.value))
-                                .min_thickness(48.0)
-                                .label_spacing(
-                                    crate::totals::Y_LABEL_SPACING
-                                        ..=2.0 * crate::totals::Y_LABEL_SPACING,
-                                ),
-                        ])
+                        .y_grid_spacer(crate::axes::value_grid)
+                        .x_grid_spacer(crate::axes::time_grid(first, end))
+                        .custom_x_axes(vec![crate::axes::x_axis(if i + 1 == lanes {
+                            unit.name
+                        } else {
+                            ""
+                        })])
+                        .custom_y_axes(vec![crate::axes::y_axis(name)])
                         .show(ui, |plot| {
                             plot.vline(egui_plot::VLine::new("time shown", shown).color(p.muted));
                             for line in &lane.lines {
@@ -775,6 +772,11 @@ impl Studio {
                                 }
                             }
                         });
+                    // its plot with its axes
+                    points.plots.push(egui::Rect::from_min_max(
+                        top_left,
+                        egui::pos2(top_left.x + plot_width, ui.min_rect().bottom()),
+                    ));
                 }
             });
             ui.vertical(|ui| {

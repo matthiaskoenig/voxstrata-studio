@@ -112,20 +112,29 @@ impl Timeline<'_> {
                 let hover = ui
                     .ctx()
                     .animate_bool_with_time(r.id, r.hovered(), t.motion.fast);
-                let fill = p.accent.lerp_to_gamma(egui::Color32::WHITE, 0.08 * hover);
-                ui.painter()
-                    .circle_filled(rect.center(), rect.width() / 2.0 - 1.0, fill);
                 let icon = if *self.playing {
                     icons::PAUSE
                 } else {
                     icons::PLAY
                 };
-                ui.painter().text(
+                // disabled: a plain control, its icon muted, unfaded (a faded accent reads on
+                // neither theme's panel)
+                let mut painter = ui.painter().clone();
+                let (fill, line, ink) = if ui.is_enabled() {
+                    let fill = p.accent.lerp_to_gamma(egui::Color32::WHITE, 0.08 * hover);
+                    (fill, egui::Stroke::NONE, p.on_accent)
+                } else {
+                    painter.set_opacity(1.0);
+                    (p.control, egui::Stroke::new(1.0, p.line), p.muted)
+                };
+                let radius = rect.width() / 2.0 - 1.0;
+                painter.circle(rect.center(), radius, fill, line);
+                painter.text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     icon,
                     FontId::proportional(13.0),
-                    p.on_accent,
+                    ink,
                 );
                 if r.on_hover_text("Play or pause  (Space)").clicked() {
                     *self.playing = !*self.playing;
@@ -401,8 +410,9 @@ pub struct TimeLabel {
 /// `unit`), each label `width_of` its text wide. The rail spaces the output times evenly (it is
 /// scrubbed by them), so the labels are output times too: every `stride`-th, the stride the
 /// least of 1, 2 or 5 times a power of ten whose labels keep [`LABEL_GAP`] apart, and the last
-/// time with its unit, those before it which would crowd it left out. At uneven steps they never
-/// pile up (as round values placed among the times would, where the times are sparse).
+/// time with its unit, any which would crowd the one before it or the last left out. At uneven
+/// steps they never pile up (as round values placed among the times would, where the times are
+/// sparse).
 pub fn time_labels(
     times: &[f64],
     unit: &str,
@@ -447,34 +457,23 @@ pub fn time_labels(
         .filter(|&s| s as f32 >= need)
         .min()
         .unwrap_or(n);
-    let mut out: Vec<TimeLabel> = (0..n - 1)
-        .step_by(stride)
-        .map(label)
-        .filter(|l| l.left + l.width + LABEL_GAP <= last.left)
-        .collect();
+    // each apart from the one before it (the first, held at the rail's left end, may stand
+    // closer to the second than their centres are) and from the last
+    let mut out: Vec<TimeLabel> = Vec::new();
+    for l in (0..n - 1).step_by(stride).map(label) {
+        let after = out
+            .last()
+            .is_none_or(|p| p.left + p.width + LABEL_GAP <= l.left);
+        if after && l.left + l.width + LABEL_GAP <= last.left {
+            out.push(l);
+        }
+    }
     out.push(last);
     out
 }
 
 /// The least gap between two labels of the timeline, points.
 const LABEL_GAP: f32 = 16.0;
-
-/// Where `value` falls among `times` (ascending) as a fractional index: the scrubber spaces the
-/// output times evenly, so a tick between two of them sits between them in proportion.
-pub fn fractional_index(times: &[f64], value: f64) -> f64 {
-    let n = times.len();
-    if n < 2 {
-        return 0.0;
-    }
-    let j = times.partition_point(|t| *t < value).clamp(1, n - 1);
-    let (a, b) = (times[j - 1], times[j]);
-    let f = if b > a {
-        ((value - a) / (b - a)).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (j - 1) as f64 + f
-}
 
 #[cfg(test)]
 mod readable_tests {

@@ -6,6 +6,7 @@
 
 pub mod about;
 mod app;
+pub mod axes;
 pub mod bridge;
 pub mod categories;
 pub mod chips;

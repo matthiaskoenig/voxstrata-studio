@@ -1039,11 +1039,12 @@ impl Presenter {
         let clear = view.clear;
         let at = |c: f32| f64::from(c.max(0.0));
         // clear of the host's overlays at the top and the bottom where the panel is tall
-        // enough to spare their bands: the slice centred between them (um per point, and how
-        // far the slice's middle is above the panel's, points)
+        // enough to spare their bands (a third of it left between them at least): the slice
+        // centred between them (um per point, and how far the slice's middle is above the
+        // panel's, points)
         let fit = |top: f64, bottom: f64| {
             let mut height = points[1];
-            let shift = if height > 2.0 * (top + bottom) {
+            let shift = if height >= 1.5 * (top + bottom) {
                 height -= top + bottom;
                 0.5 * (bottom - top)
             } else {
