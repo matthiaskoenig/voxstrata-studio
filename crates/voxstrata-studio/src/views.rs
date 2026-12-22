@@ -198,27 +198,56 @@ impl ViewState {
         self.spin.length() > 0.02
     }
 
-    /// Mouse and touch: a drag turns, the secondary button pans,
-    /// the wheel zooms; a release keeps the turn going and lets it slow down.
+    /// Turn as a drag by `d` points does on a view `size` points tall; the rate, radians each
+    /// point.
+    fn turn_by(&mut self, d: Vec2, size: f32) -> Vec2 {
+        let rate = Vec2::new(-d.x, d.y) * (3.0 / size);
+        self.yaw += rate.x;
+        self.pitch = (self.pitch + rate.y).clamp(-1.54, 1.54);
+        rate
+    }
+
+    /// Pan as a drag by `d` points does on a view `size` points tall: the target follows the
+    /// pointer.
+    fn pan_by(&mut self, d: Vec2, size: f32) {
+        let cam = self.camera();
+        let forward = (cam.target - cam.eye).normalize();
+        let right = forward.cross(Vec3::Z).normalize_or(Vec3::X);
+        let up = right.cross(forward);
+        let scale = 1.0 / self.points_per_unit(size);
+        self.target += (-right * d.x + up * d.y) * scale;
+    }
+
+    /// The mouse, touch and the view's keys ([`crate::input::view_keys`]): a drag (of one
+    /// finger) turns, a drag with Shift held or of the secondary button pans, two fingers pan
+    /// and pinch, the wheel zooms, a double click (or tap) resets; a release keeps the turn going
+    /// and lets it slow down. The arrows turn as a drag of [`crate::input::KEY_POINTS`], with
+    /// Shift they pan as far, + and - zoom, Home or 0 resets.
     pub fn interact(&mut self, ui: &Ui, response: &Response) {
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         let size = response.rect.height().max(1.0);
+        let keys = crate::input::view_keys(ui, response);
+        let two = crate::input::two_fingers(ui, response);
+        let shift = ui.input(|i| i.modifiers.shift);
         let mut moved = false;
-        if response.dragged_by(egui::PointerButton::Primary) {
+        if let Some((_, by)) = two {
+            // two fingers: the first one's drag turns nothing
+            self.spin = Vec2::ZERO;
+            if by != Vec2::ZERO {
+                self.pan_by(by, size);
+                moved = true;
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) && !shift {
             let d = response.drag_delta();
-            let rate = Vec2::new(-d.x, d.y) * (3.0 / size);
-            self.yaw += rate.x;
-            self.pitch = (self.pitch + rate.y).clamp(-1.54, 1.54);
+            let rate = self.turn_by(d, size);
             self.spin = rate / dt.max(1e-3);
             moved = d != Vec2::ZERO;
-        } else if response.dragged_by(egui::PointerButton::Secondary) {
+        } else if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Primary)
+        {
             let d = response.drag_delta();
-            let cam = self.camera();
-            let forward = (cam.target - cam.eye).normalize();
-            let right = forward.cross(Vec3::Z).normalize_or(Vec3::X);
-            let up = right.cross(forward);
-            let scale = 1.0 / self.points_per_unit(size);
-            self.target += (-right * d.x + up * d.y) * scale;
+            self.spin = Vec2::ZERO;
+            self.pan_by(d, size);
             moved = d != Vec2::ZERO;
         } else if !response.dragged() && self.spinning() {
             self.yaw += self.spin.x * dt;
@@ -233,7 +262,7 @@ impl ViewState {
         if response.drag_stopped() && ui.input(|i| i.pointer.velocity().length()) < 20.0 {
             self.spin = Vec2::ZERO;
         }
-        if response.hovered() {
+        if response.hovered() || two.is_some() {
             // the wheel, and a pinch (or the wheel with Ctrl or Cmd held, which egui reads as one)
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             if scroll != 0.0 || pinch != 1.0 {
@@ -241,7 +270,21 @@ impl ViewState {
                 moved = true;
             }
         }
-        if response.double_clicked() {
+        if keys.arrows != Vec2::ZERO {
+            let d = keys.arrows * crate::input::KEY_POINTS;
+            self.spin = Vec2::ZERO;
+            if keys.shift {
+                self.pan_by(d, size);
+            } else {
+                self.turn_by(d, size);
+            }
+            moved = true;
+        }
+        if keys.zoom != 0 {
+            self.distance = (self.distance / crate::input::ZOOM_STEP.powi(keys.zoom)).max(1e-3);
+            moved = true;
+        }
+        if response.double_clicked() || keys.fit {
             self.reset();
             moved = true;
         } else if moved {

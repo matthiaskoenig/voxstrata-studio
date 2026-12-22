@@ -62,6 +62,9 @@ pub struct Playback {
     pub time: u32,
     /// The time is being dragged: playback waits.
     pub hold: bool,
+    /// The window is hidden (minimised or occluded, or its page hidden): playback waits, and
+    /// goes on from where it held once shown.
+    pub hidden: bool,
     /// The output times there are (written).
     pub count: u32,
     clock: Option<Clock>,
@@ -98,6 +101,7 @@ impl Playback {
             speed: DEFAULT_SPEED,
             time: 0,
             hold: false,
+            hidden: false,
             count,
             clock: None,
             clock_speed: DEFAULT_SPEED,
@@ -156,7 +160,7 @@ impl Playback {
             self.clock = None;
             return Step::Hold;
         }
-        if self.hold {
+        if self.hold || self.hidden {
             self.clock = None;
             return Step::Hold;
         }

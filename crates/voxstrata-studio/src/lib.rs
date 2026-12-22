@@ -19,6 +19,7 @@ pub mod hcc_form;
 pub mod hcc_plan;
 pub mod hcc_store;
 pub mod host;
+pub mod input;
 pub mod iso_jobs;
 pub mod live_voxels;
 mod loader;

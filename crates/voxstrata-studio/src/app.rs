@@ -1162,6 +1162,21 @@ impl StudioApp {
         self.st_mut().pin_link_points(points);
     }
 
+    /// The number of the point highlighted: in the legend, or by a tap on its marker.
+    pub fn highlighted(&self) -> Option<u8> {
+        self.st().points.highlight()
+    }
+
+    /// Where the probe reads, and on which panel (none: it reads nowhere).
+    pub fn probe_point(&self) -> Option<(usize, [f64; 3])> {
+        match &self.st().points.reading {
+            Some((panel, crate::probe::ProbeReading::Value { position_um, .. })) => {
+                Some((*panel, *position_um))
+            }
+            _ => None,
+        }
+    }
+
     /// The document the window shows.
     pub fn document(&self) -> &Document {
         &self.st().doc
@@ -2819,6 +2834,12 @@ impl Studio {
         // the document holds looping and the speed: a link's, the session's, the timeline's
         self.playback.looping = self.doc.shared.loop_;
         self.playback.speed = self.doc.shared.speed;
+        // nobody sees a window minimised or occluded, nor a page hidden (eframe tells the Page
+        // Visibility API's hidden as occluded): playback waits (a run followed does not)
+        self.playback.hidden = ctx.input(|i| {
+            let v = i.viewport();
+            v.minimized == Some(true) || v.occluded == Some(true)
+        });
         let shown: Vec<(VolumeId, BrickKey)> = self
             .shown_volumes()
             .into_iter()
@@ -2846,7 +2867,7 @@ impl Studio {
 
     fn commands(&self) -> Vec<Command> {
         let mut out = vec![
-            Command::new("view.reset", "View", "Reset cameras").shortcut("Home"),
+            Command::new("view.reset", "View", "Reset cameras"),
             Command::new("link.copy", "View", "Copy link of this view"),
             Command::new("play.toggle", "Time", "Play or pause").shortcut("Space"),
             Command::new("time.first", "Time", "First time"),
@@ -2998,9 +3019,8 @@ impl Studio {
         if pressed(Key::I, Modifiers::COMMAND) {
             self.run(ctx, "panel.right");
         }
-        if pressed(Key::Home, Modifiers::NONE) {
-            self.run(ctx, "view.reset");
-        }
+        // (Home is a view's own key, where it has the focus or the pointer rests on it:
+        // `crate::input`)
     }
 
     // --- chrome -----------------------------------------------------------------------------

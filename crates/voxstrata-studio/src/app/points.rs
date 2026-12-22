@@ -79,6 +79,12 @@ pub(super) struct Points {
     click_pick: Option<PendingPick>,
     /// The point hovered or focused in the legend.
     pub(super) highlighted: Option<u8>,
+    /// The point whose marker a tap highlighted, and where it is: a second tap on it removes it,
+    /// a tap elsewhere ends the highlight.
+    tapped: Option<(u8, [f64; 3])>,
+    /// The panel and pixel of the last tap: the probe reads there while no pointer rests on
+    /// the panels (a finger leaves none behind).
+    tap_probe: Option<(usize, [u32; 2])>,
     /// The point the probe reads the perfusion of while the pointer is away (the one
     /// highlighted in the legend).
     pub(super) at_pin: Option<u8>,
@@ -105,6 +111,15 @@ pub(super) struct Points {
 }
 
 impl Points {
+    /// The point highlighted: in the legend, else by a tap on its marker (while it is pinned).
+    pub(super) fn highlight(&self) -> Option<u8> {
+        self.highlighted.or_else(|| {
+            self.tapped
+                .filter(|(n, at)| self.pins.iter().any(|p| p.number == *n && p.at == *at))
+                .map(|(n, _)| n)
+        })
+    }
+
     /// Whether picks or reads are running.
     /// What keeps the points busy (for a test that waited too long).
     pub(super) fn report(&self) -> String {
@@ -190,7 +205,7 @@ impl Studio {
         // with the pointer away, the perfusion at the point highlighted in the legend
         let at_pin = match points.probe_hit {
             None if readable.has_flow() => points
-                .highlighted
+                .highlight()
                 .and_then(|n| points.pins.iter().find(|p| p.number == n))
                 .copied(),
             _ => None,
@@ -332,8 +347,18 @@ impl Studio {
             })
         };
         let id = voxstrata_doc::present::Presenter::view_id(index);
+        let touch = crate::input::pointer_is_touch(ui.ctx());
         let points = &mut self.points;
-        match response.hover_pos().and_then(pixel) {
+        let hovered = response.hover_pos().and_then(pixel);
+        if hovered.is_some() {
+            // a pointer on a panel: the probe reads under it, not where a tap was
+            points.tap_probe = None;
+        }
+        let tapped_here = points
+            .tap_probe
+            .filter(|(panel, _)| *panel == index)
+            .map(|(_, px)| px);
+        match hovered.or(tapped_here) {
             Some(px) => {
                 let moved = points.last_hover != Some((index, px));
                 if (moved || redrawn) && points.hover.is_none() {
@@ -365,14 +390,39 @@ impl Studio {
             && !response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            // a click on a marker removes its point
+            if touch {
+                // a touch has no pointer resting: the probe reads where it tapped
+                points.tap_probe = pixel(pos).map(|px| (index, px));
+            }
+            // a click on a marker removes its point; a tap (of a fingertip, taken from further
+            // off) highlights it first, and a second tap removes it
+            let reach = if touch {
+                crate::input::TOUCH_REACH
+            } else {
+                MARKER_RADIUS + 1.0
+            };
             if let Some(marker) = markers
                 .iter()
-                .find(|m| m.at.distance(pos) <= MARKER_RADIUS + 1.0)
+                .filter(|m| m.at.distance(pos) <= reach)
+                .min_by(|a, b| a.at.distance(pos).total_cmp(&b.at.distance(pos)))
             {
-                points.pins.remove(marker.number);
+                let number = marker.number;
+                if touch && points.highlight() != Some(number) {
+                    points.tapped = points
+                        .pins
+                        .iter()
+                        .find(|p| p.number == number)
+                        .map(|p| (number, p.at));
+                } else {
+                    points.pins.remove(number);
+                    points.tapped = None;
+                }
                 points.click = None;
                 return;
+            }
+            if touch {
+                // a tap elsewhere ends the highlight of a tap
+                points.tapped = None;
             }
             if let Some(px) = pixel(pos) {
                 points.click = Some(PendingClick {
@@ -422,7 +472,7 @@ impl Studio {
             } else {
                 painter.clone()
             };
-            if self.points.highlighted == Some(pin.number) {
+            if self.points.highlight() == Some(pin.number) {
                 painter.circle_stroke(at, MARKER_RADIUS + 3.0, Stroke::new(2.0, t.palette.text));
             }
             pins::marker(&painter, at, pin.number, colour, hollow);
@@ -675,7 +725,7 @@ impl Studio {
                             plot.vline(egui_plot::VLine::new("time shown", shown).color(p.muted));
                             for line in &lane.lines {
                                 let colour = Pins::colour(line.pin, dark);
-                                let width = if points.highlighted == Some(line.pin) {
+                                let width = if points.highlight() == Some(line.pin) {
                                     2.5
                                 } else {
                                     1.5

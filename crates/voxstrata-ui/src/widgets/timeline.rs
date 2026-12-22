@@ -83,7 +83,7 @@ impl Timeline<'_> {
         let mut action = TimelineAction::None;
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if super::icon_button(ui, icons::SKIP_BACK, "Previous time", Some("Left")).clicked()
+            if super::icon_button(ui, icons::SKIP_BACK, "Previous time", None).clicked()
                 && *self.current > 0
             {
                 *self.current -= 1;
@@ -120,7 +120,7 @@ impl Timeline<'_> {
                 *self.playing = !*self.playing;
                 action = TimelineAction::PlayToggled;
             }
-            if super::icon_button(ui, icons::SKIP_FORWARD, "Next time", Some("Right")).clicked()
+            if super::icon_button(ui, icons::SKIP_FORWARD, "Next time", None).clicked()
                 && *self.current + 1 < n
             {
                 *self.current += 1;
@@ -204,14 +204,39 @@ impl Timeline<'_> {
                     track.mark_changed();
                 }
             }
+            if track.gained_focus() {
+                // egui keeps the arrows for the rail from its second frame with the focus: draw
+                // that frame now, before the next key
+                ui.ctx().request_repaint();
+            }
             if track.has_focus() {
-                let step = ui.input(|i| {
-                    i.key_pressed(egui::Key::ArrowRight) as i64
-                        - i.key_pressed(egui::Key::ArrowLeft) as i64
+                // the arrows step the time and never move the focus; Home is the first time,
+                // End the last (the keys are the rail's alone, not a view's beside it)
+                ui.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        track.id,
+                        egui::EventFilter {
+                            horizontal_arrows: true,
+                            ..Default::default()
+                        },
+                    )
                 });
-                let target =
-                    (*self.current as i64 + step).clamp(0, n.saturating_sub(1) as i64) as usize;
-                if step != 0 && target != *self.current {
+                let last = n.saturating_sub(1) as i64;
+                let target = ui.input_mut(|i| {
+                    let key = |i: &mut egui::InputState, k| {
+                        i.count_and_consume_key(egui::Modifiers::NONE, k) as i64
+                    };
+                    let step = key(i, egui::Key::ArrowRight) - key(i, egui::Key::ArrowLeft);
+                    let mut target = *self.current as i64 + step;
+                    if key(i, egui::Key::Home) > 0 {
+                        target = 0;
+                    }
+                    if key(i, egui::Key::End) > 0 {
+                        target = last;
+                    }
+                    target.clamp(0, last) as usize
+                });
+                if target != *self.current {
                     *self.current = target;
                     action = TimelineAction::Seek;
                 }
