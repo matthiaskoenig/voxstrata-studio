@@ -33,10 +33,8 @@ fn check(results: SnapshotResults) {
 fn the_main_window() {
     let mut h = harness();
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(common::try_snapshot(&mut h, "studio_main_window"));
+    results.add(common::window_snapshot(&mut h, "studio_main_window"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -65,10 +63,8 @@ fn the_3d_panel_opens_on_the_cutaway_with_its_clip() {
     h.get_by_label("Keep the part below the plane").click();
     h.event(egui::Event::PointerGone);
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(common::try_snapshot(&mut h, "studio_cutaway"));
+    results.add(common::window_snapshot(&mut h, "studio_cutaway"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -88,10 +84,8 @@ fn the_iso_mode_draws_three_levels_inside_the_see_through_boundary() {
     );
     h.event(egui::Event::PointerGone);
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(common::try_snapshot(&mut h, "studio_iso"));
+    results.add(common::window_snapshot(&mut h, "studio_iso"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -438,10 +432,8 @@ fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
         std::thread::sleep(Duration::from_millis(20));
     }
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(common::try_snapshot(&mut h, "studio_pinned"));
+    results.add(common::window_snapshot(&mut h, "studio_pinned"));
     results.extend_harness(&mut h);
     check(results);
 }

@@ -102,10 +102,8 @@ fn pressure_lines_and_flow_arrows_draw_on_the_slice() {
     );
     h.event(egui::Event::PointerGone);
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(common::try_snapshot(&mut h, "studio_flow"));
+    results.add(common::window_snapshot(&mut h, "studio_flow"));
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
         let _ = results.into_inner();
     } else {
@@ -240,14 +238,10 @@ fn a_cutaway_draws_its_flow_on_every_face() {
     let mut results = SnapshotResults::new();
     h.event(egui::Event::PointerGone);
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
-    results.add(common::try_snapshot(&mut h, "studio_flow_3d"));
+    results.add(common::window_snapshot(&mut h, "studio_flow_3d"));
     h.state_mut().set_light();
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
-    results.add(common::try_snapshot(&mut h, "studio_flow_3d_light"));
+    results.add(common::window_snapshot(&mut h, "studio_flow_3d_light"));
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
         let _ = results.into_inner();
     } else {

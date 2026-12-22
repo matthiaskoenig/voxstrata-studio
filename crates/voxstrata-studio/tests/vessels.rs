@@ -106,10 +106,8 @@ fn the_trees_are_shown_hidden_and_drawn_as_the_panel_says() {
     assert_eq!(h.state().tubes_drawn(), 1);
     h.event(egui::Event::PointerGone);
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = egui_kittest::SnapshotResults::new();
-    results.add(common::try_snapshot(&mut h, "studio_vessels"));
+    results.add(common::window_snapshot(&mut h, "studio_vessels"));
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
         let _ = results.into_inner();
     } else {

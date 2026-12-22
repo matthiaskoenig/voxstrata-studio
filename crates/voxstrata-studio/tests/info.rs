@@ -103,9 +103,7 @@ fn shown(h: &Harness<'static, StudioApp>) -> Vec<(char, String)> {
 fn snapshot(h: &mut Harness<'static, StudioApp>, results: &mut SnapshotResults, name: &str) {
     h.event(egui::Event::PointerGone);
     settle(h);
-    h.state_mut().clear_frame_times();
-    h.step();
-    results.add(common::try_snapshot(h, name));
+    results.add(common::window_snapshot(h, name));
 }
 
 /// The pictures compared (not on a machine which renders them otherwise).

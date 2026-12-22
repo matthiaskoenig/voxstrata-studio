@@ -381,10 +381,8 @@ fn snapshot(path: &std::path::Path, size: [f32; 2], dark: bool, name: &str) -> S
     settle(&mut h);
     h.event(egui::Event::PointerGone);
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(common::try_snapshot(&mut h, name));
+    results.add(common::window_snapshot(&mut h, name));
     results
 }
 

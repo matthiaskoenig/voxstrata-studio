@@ -65,7 +65,7 @@ fn snapshot_into(
 ) {
     h.event(egui::Event::PointerGone);
     settle(h);
-    results.add(common::try_snapshot(h, name));
+    results.add(common::window_snapshot(h, name));
 }
 
 fn finish(results: egui_kittest::SnapshotResults) {

@@ -535,9 +535,7 @@ fn four_panels_at_1400x900_keep_their_legends() {
         panels(&mut h, &four);
         h.event(egui::Event::PointerGone);
         settle(&mut h);
-        h.state_mut().clear_frame_times();
-        h.step();
-        results.add(common::try_snapshot(&mut h, name));
+        results.add(common::window_snapshot(&mut h, name));
         let mut in_side = Vec::new();
         for i in 0..4 {
             let legend = h
@@ -1007,7 +1005,7 @@ fn a_window_320_wide_keeps_its_bars_whole() {
                 assert!(r.right() <= 320.0 + 0.5 && r.left() >= 0.0, "{part}: {r:?}");
             }
         }
-        results.add(common::try_snapshot(&mut h, name));
+        results.add(common::window_snapshot(&mut h, name));
     }
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
         let _ = results.into_inner();

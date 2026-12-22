@@ -42,6 +42,17 @@ pub fn settle(h: &mut Harness<'static, StudioApp>) {
     );
 }
 
+/// Studio's window compared with its snapshot `name` ([`try_snapshot`]), without the frame times
+/// so far: how many frames it took to settle differs from run to run.
+#[allow(dead_code, reason = "not every test asks")]
+pub fn window_snapshot(h: &mut Harness<'_, StudioApp>, name: &str) -> SnapshotResult {
+    if h.state().store_name().is_some() {
+        h.state_mut().clear_frame_times();
+    }
+    h.step();
+    try_snapshot(h, name)
+}
+
 /// The picture `h` draws compared with its snapshot `name` ([`picture::compare`]), where the
 /// tests draw on a software rasterizer: the snapshots were made on one (lavapipe). On a GPU
 /// (`WGPU_ADAPTER_NAME`, see `voxstrata_studio::test_adapter`) the picture is drawn, which has
