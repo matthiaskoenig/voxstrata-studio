@@ -876,3 +876,46 @@ fn a_mesh_worker_makes_the_perfusion_and_tells_the_trees_the_totals_and_the_reco
         "no work on the mesh on the window's thread"
     );
 }
+
+/// Playback of a mesh store: in 2D, on a slice of a 3D mesh, and in its cutaway, each output
+/// time is shown at the speed, its values drawn, until the first comes again.
+#[test]
+fn a_mesh_store_plays_through_its_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let times = [0.0, 1.0, 2.0, 3.0];
+    let cubes = dir.path().join("cubes.zarr");
+    Result4Builder::cubes([N; 3], H, &times)
+        .field("glucose", |t, p| p[0] + 10.0 * f64::from(t))
+        .write(&cubes);
+    let squares = dir.path().join("squares.zarr");
+    Result4Builder::squares([N; 2], H, &times)
+        .field("glucose", |t, p| p[0] + 10.0 * f64::from(t))
+        .write(&squares);
+    for (path, view) in [(&squares, "2d"), (&cubes, "2d"), (&cubes, "3d")] {
+        let link = format!("?store={}&p1.view={view}&time=0&speed=5", path.display());
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_max_steps(64)
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_eframe(move |cc| StudioApp::open_link(cc, &link).expect("the window"));
+        settle(&mut h);
+        assert_eq!(h.state().time(), 0);
+        h.get_by_role_and_label(Role::Button, "Play").click();
+        let start = Instant::now();
+        let mut seen = vec![0];
+        while seen.len() < 6 {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "{} in {view}: only the times {seen:?} were shown",
+                path.display()
+            );
+            h.step();
+            let t = h.state().time();
+            if seen.last() != Some(&t) {
+                seen.push(t);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(seen, [0, 1, 2, 3, 0, 1], "{view}");
+    }
+}

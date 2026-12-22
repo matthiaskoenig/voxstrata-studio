@@ -927,6 +927,51 @@ impl MeshShown {
         Err(want)
     }
 
+    /// Ask for what the surfaces and iso-surfaces drawn last draw at output time `time`: whether
+    /// all of it is made (or could not be, [`TRIES`] times: its panel says why). None where the
+    /// mesh drew none.
+    fn ready_at(&mut self, time: u32) -> Option<bool> {
+        let frame = self.frame;
+        let var = |key: &str| self.images.iter().map(|(_, v)| v).find(|v| v.key() == key);
+        let at = |v: &MeshVar| if v.timed() { time } else { 0 };
+        let surfaces: Vec<(GeometryKey, String, u32, bool)> = self
+            .fems
+            .iter()
+            .filter(|f| f.used == frame)
+            .filter_map(|f| {
+                let v = var(&f.var)?;
+                let per_cell = voxstrata_pipeline::mesh::drawn_per_cell(v);
+                Some((f.geometry, f.var.clone(), at(v), per_cell))
+            })
+            .collect();
+        let isos: Vec<(String, u32, u32)> = self
+            .isos
+            .iter()
+            .filter(|(_, made)| made.used == frame)
+            .filter_map(|((key, _, level), _)| Some((key.clone(), at(var(key)?), *level)))
+            .collect();
+        if surfaces.is_empty() && isos.is_empty() {
+            return None;
+        }
+        let mut waits = Vec::new();
+        for (geometry, key, time, per_cell) in surfaces {
+            waits.extend(self.drawn_at(geometry, &key, time, per_cell).err());
+        }
+        for key in isos {
+            if !self.isos.contains_key(&key) {
+                let (var, time, level) = key;
+                let want = MeshWant::Iso { var, time, level };
+                self.ask(want.clone(), |_| false);
+                waits.push(want);
+            }
+        }
+        Some(
+            waits
+                .iter()
+                .all(|w| self.failed.get(w).is_some_and(|f| f.1 >= TRIES)),
+        )
+    }
+
     /// Give surface `fem` of `geometry` the values of `var` (`per_cell`: one per cell) at
     /// `time` (else those of the latest time made, while they are made): whether it holds
     /// values, and the want it waits for.
@@ -1329,6 +1374,13 @@ impl Presenter {
         if let Some(m) = &mut self.mesh {
             m.failed.clear();
         }
+    }
+
+    /// Whether the mesh can be shown at output time `time` as it is drawn now (playback steps
+    /// there once it can); what is missing is asked for ([`Presenter::take_mesh_wants`]). None
+    /// where no mesh was drawn.
+    pub fn mesh_ready(&mut self, time: u32) -> Option<bool> {
+        self.mesh.as_mut()?.ready_at(time)
     }
 
     /// Whether everything the mesh panels of the last frame wanted was made and handed to the

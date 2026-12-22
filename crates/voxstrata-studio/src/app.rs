@@ -3385,7 +3385,7 @@ impl Studio {
     }
 
     /// A frame of playback: the next time once its bricks arrived (the bricks shown now, at
-    /// their levels).
+    /// their levels) and what the mesh draws then is made.
     fn play(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         self.playback.count = self.times.len() as u32;
@@ -3412,11 +3412,19 @@ impl Studio {
                     .map(move |k| (v, k))
             })
             .collect();
+        // what the mesh draws at the next time, asked for as soon as this one is shown
+        let next = self
+            .playback
+            .playing
+            .then(|| self.playback.next())
+            .flatten();
+        let mesh = next.and_then(|t| self.presenter.mesh_ready(t));
         let stage = &self.stage;
         let sources = self.volume_sources();
         // the bricks shown now, at the time `t`, of the level it holds
         let ready = |t: u32| {
-            !shown.is_empty()
+            (mesh.is_some() || !shown.is_empty())
+                && mesh.unwrap_or(true)
                 && shown.iter().all(|&(v, k)| {
                     stage.is_resident(v, held_in(&sources, v, BrickKey { time: t, ..k }))
                 })

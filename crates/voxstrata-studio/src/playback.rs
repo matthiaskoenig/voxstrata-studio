@@ -232,6 +232,11 @@ impl Playback {
         waiting.then(|| format!("{cannot}: waiting for the next time."))
     }
 
+    /// The time playback shows next (none: it ends at the one shown).
+    pub fn next(&self) -> Option<u32> {
+        self.after(self.time)
+    }
+
     /// The times to load ahead of the one shown, nearest first: a second's worth at the speed,
     /// at most [`MOST_AHEAD`] and as many as `budget` bytes hold at `bytes_per_time` each.
     pub fn ahead(&self, budget: u64, bytes_per_time: u64) -> Vec<u32> {
