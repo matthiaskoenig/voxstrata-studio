@@ -664,12 +664,21 @@ impl Studio {
         }
         if points.pins.is_empty() {
             ui.add_space(6.0);
-            ui.label(
-                RichText::new(
-                    "Click a point of a view to pin it, up to 8: its time course shows here.",
-                )
-                .color(p.muted),
+            // the rows the pane holds, the last one ending in an ellipsis where it is too low
+            // for all of them (a phone's), never a row cut through
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let rows = (ui.available_height() / ui.fonts_mut(|f| f.row_height(&font)))
+                .floor()
+                .max(1.0) as usize;
+            let mut job = egui::text::LayoutJob::simple(
+                "Click a point of a view to pin it, up to 8: its time course shows here."
+                    .to_owned(),
+                font,
+                p.muted,
+                ui.available_width(),
             );
+            job.wrap.max_rows = rows;
+            ui.label(job);
             return;
         }
         if points.steady_only {
