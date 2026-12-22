@@ -16,6 +16,7 @@ pub mod flow_ui;
 pub mod frame_times;
 pub mod geometry;
 pub mod hcc_form;
+pub mod hcc_plan;
 pub mod hcc_store;
 pub mod host;
 pub mod iso_jobs;

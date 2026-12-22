@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
-use voxstrata_studio::hcc_form::HccPlan;
+use voxstrata_studio::hcc_plan::HccPlan;
 use voxstrata_studio::run_panel::{
     Isolation, Meshed, Mode, Progress, RunMessage, RunRequest, Runner, VoxelFrame, VoxelSetup,
     worker_why,

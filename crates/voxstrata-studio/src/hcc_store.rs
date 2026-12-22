@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use sha2::Digest;
 use voxstrata_io::zarr3::MemoryStore;
 
-use crate::hcc_form::{CENTRE_UM, HccPlan, STATES};
+use crate::hcc_plan::{CENTRE_UM, HccPlan, STATES};
 use crate::run_panel::{VoxelFrame, VoxelSetup};
 
 /// The edge of a chunk of the contract, voxels: a level within it is one chunk.
@@ -149,7 +149,7 @@ impl HccStore {
             return Err("the run's output times are not those the form asked for".to_owned());
         }
         let times = plan.times.len();
-        for input in &plan.inputs {
+        for input in plan.inputs.all() {
             store.insert(&format!("inputs/{}", input.name), input.bytes.clone());
         }
         store.insert("inputs/study.resolved.json", bytes_of(&setup.resolved));
@@ -272,18 +272,15 @@ impl HccStore {
         let voxels = plan.voxels();
         let tissue_um3 = voxels as f64 * h.powi(3);
         let porosity = plan.study["fields"][0]["porosity"].as_f64().unwrap_or(0.0);
-        let input = |k: usize| {
-            plan.inputs
-                .get(k)
-                .map(|i| input_record(&i.name, &i.bytes))
-                .ok_or_else(|| "the run's inputs are missing".to_owned())
-        };
+        let inputs = &plan.inputs;
+        let input =
+            |i: &crate::hcc_plan::InputFile| Ok::<_, String>(input_record(&i.name, &i.bytes));
         let provenance = Provenance {
             simulation: SimulationRecord {
-                scene: input(0)?,
-                study: input(1)?,
+                scene: input(&inputs.scene)?,
+                study: input(&inputs.study)?,
                 vessels: None,
-                cell_model: Some(input(2)?),
+                cell_model: Some(input(&inputs.model)?),
             },
             engine: serde_json::from_value::<EngineRecord>(setup.engine.clone()).unwrap_or(
                 EngineRecord {

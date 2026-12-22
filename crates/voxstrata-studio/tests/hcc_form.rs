@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 use voxstrata_doc::hcc::{HccFlow, HccModel, HccRun};
-use voxstrata_studio::hcc_form::{HccPlan, HccSettings, ImageRead};
+use voxstrata_studio::hcc_plan::{HccPlan, HccSettings, ImageRead};
 use voxstrata_studio::hcc_store::tumour_region;
 use voxstrata_studio::run_panel::{
     Isolation, Mode, Phase, RunMessage, RunPanel, RunRequest, Runner, Scene, VoxelFrame, VoxelSetup,

@@ -420,7 +420,7 @@ fn waiting_timeline(ui: &mut Ui, scene: Scene, times: &[f64]) {
             };
             // (the HCC demo's box is known before its store opens)
             let bounds = if scene.is_hcc() {
-                [[0.0, crate::hcc_form::BOX_UM]; 3]
+                [[0.0, crate::hcc_plan::BOX_UM]; 3]
             } else {
                 [[0.0, 1.0]; 3]
             };

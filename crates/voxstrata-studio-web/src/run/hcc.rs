@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use js_sys::Array;
-use voxstrata_studio::hcc_form::{HccPlan, HccSettings, ImageRead};
+use voxstrata_studio::hcc_plan::{HccPlan, HccSettings, ImageRead};
 use voxstrata_studio::run_panel::RunRequest;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -83,11 +83,7 @@ pub fn message(
         images.push(&read);
     }
     let lineage: Array = plan.lineage.iter().map(JsValue::from).collect();
-    let sbml = plan
-        .inputs
-        .get(2)
-        .map(|i| String::from_utf8_lossy(&i.bytes).into_owned())
-        .unwrap_or_default();
+    let sbml = String::from_utf8_lossy(&plan.inputs.model.bytes).into_owned();
     object(&[
         ("type", "voxels".into()),
         ("bundle", bundle.into()),
