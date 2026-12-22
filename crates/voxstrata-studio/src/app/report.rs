@@ -230,6 +230,12 @@ impl StudioApp {
             // why the first brick which failed for good did
             "failed_why": s.stage.failed().first().map(|(_, _, why)| why.to_string()),
             "mesh_failed": s.presenter.mesh_failures(),
+            // the iso-surfaces of voxels built and kept, by the level of their bricks
+            "iso_built": s
+                .iso_meshes
+                .iter()
+                .map(|(want, _)| serde_json::json!({ "lod": want.lod, "value": want.value }))
+                .collect::<Vec<_>>(),
             // the segments of lines and the arrows drawn, the panels drawing vessel trees
             "flow_drawn": s.flow_drawn,
             // the vector overlays the store offers, by their labels (Off first)

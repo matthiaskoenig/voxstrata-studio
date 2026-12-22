@@ -2707,6 +2707,12 @@ impl Studio {
     /// unwanted ones past [`ISO_MESHES`].
     fn update_iso(&mut self, ctx: &egui::Context) {
         let wants = self.presenter.iso_wants(&self.doc);
+        // the coarser ones which stand in for those not built yet come first, all of them
+        let stand_ins: Vec<IsoWant> = wants
+            .iter()
+            .filter_map(|want| self.presenter.iso_stand_in(want))
+            .collect();
+        let wants: Vec<IsoWant> = stand_ins.into_iter().chain(wants).collect();
         let same = |a: &IsoWant, b: &IsoWant| {
             (&a.variable, a.time, a.lod, a.value.to_bits())
                 == (&b.variable, b.time, b.lod, b.value.to_bits())

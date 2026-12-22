@@ -854,6 +854,25 @@ impl Presenter {
         out
     }
 
+    /// The surface to draw until that of `want` is built: of the store's coarsest level, which
+    /// has the fewest bricks (none: `want` is of it, or is built).
+    pub fn iso_stand_in(&self, want: &IsoWant) -> Option<IsoWant> {
+        let coarsest = self.sources.get(&want.variable)?.grid().levels.max(1) - 1;
+        (u32::from(want.lod) < coarsest && self.iso_built(want, want.lod).is_none()).then(|| {
+            IsoWant {
+                lod: coarsest as u8,
+                ..want.clone()
+            }
+        })
+    }
+
+    /// The surface of `want` built from the bricks of `lod`.
+    fn iso_built(&self, want: &IsoWant, lod: u8) -> Option<IsoDrawn> {
+        self.iso
+            .get(&(want.variable.clone(), want.time, lod, want.value.to_bits()))
+            .copied()
+    }
+
     /// The iso-surface built for `want`.
     pub fn set_iso(&mut self, want: &IsoWant, drawn: IsoDrawn) {
         self.iso.insert(

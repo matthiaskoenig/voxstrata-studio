@@ -97,6 +97,15 @@ fn iso_levels_are_entered_on_the_legend_and_marked() {
         3,
         "the default levels marked: {legend:?}"
     );
+    // each surface built of the coarsest level first, to stand in for the finer one
+    let built: Vec<u64> = h.state().report()["iso_built"]
+        .as_array()
+        .expect("the surfaces")
+        .iter()
+        .filter_map(|s| s["lod"].as_u64())
+        .collect();
+    assert!(built.contains(&0), "{built:?}");
+    assert!(built.iter().any(|&lod| lod > 0), "{built:?}");
     assert!(
         legend
             .marks

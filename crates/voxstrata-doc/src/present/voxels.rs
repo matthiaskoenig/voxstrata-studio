@@ -208,8 +208,17 @@ impl Presenter {
                                 .copied()
                         })
                         .collect();
+                    // (until a surface is built, a coarser one stands in for it)
+                    let stand_in = |value: f32| {
+                        (u32::from(lod) + 1..grid.levels).find_map(|lod| {
+                            self.iso
+                                .get(&(panel.variable.clone(), time, lod as u8, value.to_bits()))
+                                .copied()
+                        })
+                    };
                     for (&(slot, value), d) in levels.iter().zip(&drawn) {
-                        let Some(d) = d.filter(|d| d.triangles > 0) else {
+                        let shown = d.or_else(|| stand_in(value));
+                        let Some(d) = shown.filter(|d| d.triangles > 0) else {
                             continue;
                         };
                         layers.push(Layer {

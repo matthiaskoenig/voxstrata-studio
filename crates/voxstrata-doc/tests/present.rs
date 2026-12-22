@@ -409,6 +409,55 @@ fn the_iso_mode_draws_three_levels_inside_the_see_through_boundary() {
 }
 
 #[test]
+fn a_coarser_surface_stands_in_until_the_finer_one_is_built() {
+    let (mut p, doc) = iso_doc(field());
+    let wants = p.iso_wants(&doc);
+    assert!(wants.iter().all(|w| w.lod == 0));
+    // of the coarsest level, which is there first
+    let stand_ins: Vec<_> = wants.iter().filter_map(|w| p.iso_stand_in(w)).collect();
+    assert_eq!(
+        stand_ins
+            .iter()
+            .map(|w| (w.lod, w.value))
+            .collect::<Vec<_>>(),
+        [(1, 0.25), (1, 0.5), (1, 0.75)]
+    );
+    let drawn = |mesh, complete| IsoDrawn {
+        mesh,
+        triangles: 10,
+        complete,
+        span: Some([0.0, 1.0]),
+    };
+    for (i, want) in stand_ins.iter().enumerate() {
+        p.set_iso(want, drawn(200 + i as u64, false));
+    }
+    let shown = |p: &mut Presenter| {
+        let (scene, _, notes) = p.frame(&doc, &[port()]);
+        assert!(
+            notes.is_empty(),
+            "of the surface asked for alone: {notes:?}"
+        );
+        meshes(&scene).iter().map(|m| m.mesh).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&mut p), [200, 201, 202]);
+    // each gives way as its finer one comes
+    p.set_iso(&wants[1], drawn(101, true));
+    assert_eq!(shown(&mut p), [200, 101, 202]);
+    // a store of one level has no coarser one
+    let (p, doc) = iso_doc(Arc::new(Field(VolumeGrid::new(
+        [40, 30, 20],
+        1,
+        2.0,
+        Vec3::ZERO,
+    ))));
+    assert!(
+        p.iso_wants(&doc)
+            .iter()
+            .all(|w| p.iso_stand_in(w).is_none())
+    );
+}
+
+#[test]
 fn iso_colours_are_their_levels() {
     let (mut p, mut doc) = iso_doc(field());
     build(&mut p, &doc, 10, true, [0.0, 1.0]);
