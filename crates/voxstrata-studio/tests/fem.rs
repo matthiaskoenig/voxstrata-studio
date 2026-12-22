@@ -205,6 +205,39 @@ fn thin_cuts_draw_their_edges_as_one() {
     assert!(edge_pixels(&thin) > 0);
 }
 
+/// A mesh in the cutaway in both themes: its cut face unlit, in the legend's own colours, its
+/// walls tinted by their tags, and under the colour bar the line which says the log's rule.
+#[test]
+fn a_mesh_in_the_cutaway_is_unlit_on_its_cut_and_tinted_on_its_walls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("walls.zarr");
+    Result4Builder::cubes([4, 4, 4], 10.0, &[0.0, 60.0])
+        .field("ramp", |t, p| p[0] / 40.0 + f64::from(t))
+        .facet_tag("inlet", plane_x(4, 0))
+        .facet_tag("outlet", plane_x(4, 4))
+        .facet_tag("septum", plane_x(4, 2))
+        .write(&path);
+    let mut h = window(Dataset::open(&path, Some("ramp")).expect("the store"));
+    {
+        let document = h.state_mut().document_mut();
+        document.panels[0].settings.view = ViewKind::ThreeD;
+        document.panels[0].settings.mode = Mode3d::Cutaway;
+        document.panels[0].settings.log = Some(true);
+    }
+    slice_at(&mut h, 25.0);
+    settle(&mut h);
+    let mut results = egui_kittest::SnapshotResults::new();
+    results.add(common::window_snapshot(&mut h, "studio_mesh_cutaway"));
+    h.state_mut().set_light();
+    settle(&mut h);
+    results.add(common::window_snapshot(&mut h, "studio_mesh_cutaway_light"));
+    if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
+        let _ = results.into_inner();
+    } else {
+        results.unwrap();
+    }
+}
+
 #[test]
 fn edges_and_tags_draw() {
     let dir = tempfile::tempdir().unwrap();

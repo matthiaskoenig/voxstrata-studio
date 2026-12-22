@@ -919,3 +919,84 @@ fn a_mesh_store_plays_through_its_times() {
         assert_eq!(seen, [0, 1, 2, 3, 0, 1], "{view}");
     }
 }
+
+/// Playback of a store still being written, voxels or a mesh, in each view: it holds at the last
+/// time written, whose picture stays, and goes on once the next is written.
+#[test]
+fn playback_holds_at_the_last_time_written_and_goes_on_with_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let times = [0.0, 1.0, 2.0, 3.0];
+    let field = |t: u32, p: [f64; 3]| p[0] + 10.0 * f64::from(t);
+    let cubes = dir.path().join("cubes.zarr");
+    let squares = dir.path().join("squares.zarr");
+    let voxels = dir.path().join("voxels.zarr");
+    let write = |path: &Path, n: u32| {
+        if path == cubes {
+            Result4Builder::cubes([N; 3], H, &times)
+                .field("glucose", field)
+                .written(n)
+                .write(path);
+        } else if path == squares {
+            Result4Builder::squares([N; 2], H, &times)
+                .field("glucose", field)
+                .written(n)
+                .write(path);
+        } else {
+            voxstrata_io::testing::Result5Builder::new([12, 12, 12], 5.0, &times)
+                .field("glucose", "mM", |t, _, _, x| x as f32 + 10.0 * t as f32)
+                .written(n)
+                .write(path);
+        }
+    };
+    for (path, view) in [
+        (&voxels, "2d"),
+        (&voxels, "3d"),
+        (&squares, "2d"),
+        (&cubes, "2d"),
+        (&cubes, "3d"),
+        (&cubes, "3d&p1.mode=iso"),
+        (&cubes, "3d&p1.mode=volume"),
+    ] {
+        write(path, 2);
+        let what = format!("{} in {view}", path.display());
+        let link = format!("?store={}&p1.view={view}&time=0&speed=10", path.display());
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_max_steps(64)
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_eframe(move |cc| StudioApp::open_link(cc, &link).expect("the window"));
+        settle(&mut h);
+        h.get_by_role_and_label(Role::Button, "Play").click();
+        let mut seen = vec![0];
+        let mut play = |h: &mut Harness<'static, StudioApp>, until: u32, wait: Duration| {
+            let start = Instant::now();
+            while start.elapsed() < wait && seen.last() != Some(&until) {
+                h.step();
+                let t = h.state().time() as u32;
+                if seen.last() != Some(&t) {
+                    seen.push(t);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            seen.clone()
+        };
+        assert_eq!(play(&mut h, 1, Duration::from_secs(30)), [0, 1], "{what}");
+        // ten beats of playback
+        assert_eq!(
+            play(&mut h, u32::MAX, Duration::from_secs(1)),
+            [0, 1],
+            "{what}: held at the last time written"
+        );
+        assert!(
+            !has_text(&h, "Not written at this time."),
+            "{what}: the picture stays"
+        );
+        write(path, 4);
+        h.state_mut().refresh();
+        assert_eq!(
+            play(&mut h, 3, Duration::from_secs(30)),
+            [0, 1, 2, 3],
+            "{what}: goes on once written"
+        );
+    }
+}

@@ -85,6 +85,7 @@ fn rings_of(set: &Polygons, tag: u32) -> Arc<[Segment]> {
             a: Vec3::new(a[0] as f32, a[1] as f32, 0.0),
             b: Vec3::new(b[0] as f32, b[1] as f32, 0.0),
             value: 0.0,
+            normal: Vec3::Z,
         })
         .collect()
 }
@@ -99,6 +100,7 @@ fn chains_of(set: &Polygons, tag: u32) -> Arc<[Segment]> {
             a: Vec3::new(w[0][0] as f32, w[0][1] as f32, 0.0),
             b: Vec3::new(w[1][0] as f32, w[1][1] as f32, 0.0),
             value: 0.0,
+            normal: Vec3::Z,
         })
         .collect()
 }

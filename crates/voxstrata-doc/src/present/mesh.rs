@@ -85,6 +85,16 @@ pub enum GeometryKey {
     },
 }
 
+impl GeometryKey {
+    /// The axis its plane lies across (none: it is no cut).
+    fn plane(self) -> Option<voxstrata_render::Axis> {
+        match self {
+            GeometryKey::Surface => None,
+            GeometryKey::Cut { axis, .. } => Some(axis),
+        }
+    }
+}
+
 /// What a mesh panel needs made off the frame.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -475,10 +485,11 @@ pub async fn make(
             let lines = shape
                 .contours(&shape.nodal(&values), &levels)
                 .map_err(|e| failed("pressure lines", e))?;
+            let axis = geometry.plane();
             Ok(MeshMade::Lines(
                 lines
                     .into_iter()
-                    .map(|[a, b]| crate::flow::segment(a, b))
+                    .map(|[a, b]| crate::flow::segment(a, b, axis))
                     .collect(),
             ))
         }
@@ -730,6 +741,8 @@ pub(super) struct MeshShown {
     dim: u8,
     /// The geometries made, the most recent last.
     shapes: Vec<(GeometryKey, Arc<MeshShape>)>,
+    /// The outlines of the tags on them, as they are drawn.
+    outlines: HashMap<(GeometryKey, usize), Arc<[Segment]>>,
     /// The values made by variable and time, the most recent last.
     values: Vec<MadeValues>,
     /// The values at the points of a geometry by geometry, variable and time, the most recent
@@ -739,6 +752,8 @@ pub(super) struct MeshShown {
     /// value above 0).
     leasts: HashMap<(String, u32), Option<f32>>,
     isos: HashMap<(String, u32, u32), IsoMade>,
+    /// What the panels in the iso mode drew surfaces of, with the frame each was last drawn in.
+    isos_of: HashMap<usize, (MeshVar, crate::PanelSettings, u64)>,
     /// The pieces of the perfusion made (pressure lines, arrows, flow lines), the most recent
     /// last, with the frame each was last drawn in.
     flow: Vec<(MeshWant, MeshMade, u64)>,
@@ -783,10 +798,12 @@ impl MeshShown {
             images,
             source,
             shapes: Vec::new(),
+            outlines: HashMap::new(),
             values: Vec::new(),
             on_shapes: Vec::new(),
             leasts: HashMap::new(),
             isos: HashMap::new(),
+            isos_of: HashMap::new(),
             flow: Vec::new(),
             failed: HashMap::new(),
             wants: Vec::new(),
@@ -817,7 +834,7 @@ impl MeshShown {
     /// Ask for `want` unless it is on its way or failed [`TRIES`] times; with `alone`, only
     /// while no other want like it is (the latest of a slider's positions is made, not each).
     fn ask(&mut self, want: MeshWant, alone: impl Fn(&MeshWant) -> bool) {
-        if self.pending(&want) || self.failed.get(&want).is_some_and(|f| f.1 >= TRIES) {
+        if self.pending(&want) || self.gave_up(&want) {
             return;
         }
         if self.in_flight().any(alone) {
@@ -928,48 +945,73 @@ impl MeshShown {
     }
 
     /// Ask for what the surfaces and iso-surfaces drawn last draw at output time `time`: whether
-    /// all of it is made (or could not be, [`TRIES`] times: its panel says why). None where the
-    /// mesh drew none.
+    /// all of it is made (or could not be, [`TRIES`] times: its panel says why). Never at a time
+    /// not written: playback holds at the last one which is. None where the mesh drew none.
     fn ready_at(&mut self, time: u32) -> Option<bool> {
         let frame = self.frame;
         let var = |key: &str| self.images.iter().map(|(_, v)| v).find(|v| v.key() == key);
-        let at = |v: &MeshVar| if v.timed() { time } else { 0 };
-        let surfaces: Vec<(GeometryKey, String, u32, bool)> = self
+        let surfaces: Vec<(GeometryKey, MeshVar)> = self
             .fems
             .iter()
             .filter(|f| f.used == frame)
-            .filter_map(|f| {
-                let v = var(&f.var)?;
-                let per_cell = voxstrata_pipeline::mesh::drawn_per_cell(v);
-                Some((f.geometry, f.var.clone(), at(v), per_cell))
-            })
+            .filter_map(|f| Some((f.geometry, var(&f.var)?.clone())))
             .collect();
-        let isos: Vec<(String, u32, u32)> = self
-            .isos
-            .iter()
-            .filter(|(_, made)| made.used == frame)
-            .filter_map(|((key, _, level), _)| Some((key.clone(), at(var(key)?), *level)))
+        let isos: Vec<(MeshVar, crate::PanelSettings)> = self
+            .isos_of
+            .values()
+            .filter(|(_, _, used)| *used == frame)
+            .map(|(v, settings, _)| (v.clone(), settings.clone()))
             .collect();
         if surfaces.is_empty() && isos.is_empty() {
             return None;
         }
-        let mut waits = Vec::new();
-        for (geometry, key, time, per_cell) in surfaces {
-            waits.extend(self.drawn_at(geometry, &key, time, per_cell).err());
+        let mut drawn = surfaces
+            .iter()
+            .map(|(_, v)| v)
+            .chain(isos.iter().map(|(v, _)| v));
+        if time >= self.source.written() && drawn.any(MeshVar::timed) {
+            return Some(false);
         }
-        for key in isos {
-            if !self.isos.contains_key(&key) {
-                let (var, time, level) = key;
-                let want = MeshWant::Iso { var, time, level };
-                self.ask(want.clone(), |_| false);
-                waits.push(want);
+        let at = |v: &MeshVar| if v.timed() { time } else { 0 };
+        let mut waits = Vec::new();
+        for (geometry, v) in &surfaces {
+            let per_cell = voxstrata_pipeline::mesh::drawn_per_cell(v);
+            waits.extend(self.drawn_at(*geometry, &v.key(), at(v), per_cell).err());
+        }
+        for (v, settings) in &isos {
+            let (key, time) = (v.key(), at(v));
+            // the levels of the range of that time in log start at its least value above 0,
+            // which is known once its values are made
+            let values = MeshWant::Values {
+                var: key.clone(),
+                time,
+            };
+            if settings.range == RangeMode::ThisTime
+                && !self.leasts.contains_key(&(key.clone(), time))
+                && waits.contains(&values)
+                && !self.gave_up(&values)
+            {
+                continue;
+            }
+            for (_, level) in mesh_iso_values(self, settings, v, time) {
+                let level = level.to_bits();
+                if !self.isos.contains_key(&(key.clone(), time, level)) {
+                    let want = MeshWant::Iso {
+                        var: key.clone(),
+                        time,
+                        level,
+                    };
+                    self.ask(want.clone(), |_| false);
+                    waits.push(want);
+                }
             }
         }
-        Some(
-            waits
-                .iter()
-                .all(|w| self.failed.get(w).is_some_and(|f| f.1 >= TRIES)),
-        )
+        Some(waits.iter().all(|w| self.gave_up(w)))
+    }
+
+    /// Whether `want` could not be made [`TRIES`] times.
+    fn gave_up(&self, want: &MeshWant) -> bool {
+        self.failed.get(want).is_some_and(|f| f.1 >= TRIES)
     }
 
     /// Give surface `fem` of `geometry` the values of `var` (`per_cell`: one per cell) at
@@ -1074,6 +1116,7 @@ impl MeshShown {
             .take(drop)
             .collect();
         self.shapes.retain(|(k, _)| !dropped.contains(k));
+        self.outlines.retain(|(k, _), _| !dropped.contains(k));
         self.fresh.clear();
         // the values of each variable: the last few times
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -1194,6 +1237,22 @@ fn mesh_stats(m: &MeshShown, var: &MeshVar, time: u32) -> RangeStats {
         least_positive_this_time: least.map(f64::from),
         histogram: None,
     }
+}
+
+/// The values of the iso-surfaces of variable `var` of the mesh `m` at `time` as `settings` draw
+/// them, with their slots.
+fn mesh_iso_values(
+    m: &MeshShown,
+    settings: &crate::PanelSettings,
+    var: &MeshVar,
+    time: u32,
+) -> Vec<(usize, f32)> {
+    let raw = raw_mesh_range(&settings.range, m.source.as_ref(), var);
+    iso_values(
+        &settings.iso,
+        mesh_scale_of(m, settings, var, time).scale,
+        raw,
+    )
 }
 
 /// The values a variable takes for its colour range: the extent over the times written; 0 to 1
@@ -1632,6 +1691,13 @@ impl Presenter {
                     let Some(segments) = shape.outlines.get(k).filter(|s| !s.is_empty()) else {
                         continue;
                     };
+                    // (made once: the renderer keeps it as long as it is the same)
+                    let outline = m.outlines.entry((geometry, k)).or_insert_with(|| {
+                        segments
+                            .iter()
+                            .map(|&[a, b]| crate::flow::segment(a, b, geometry.plane()))
+                            .collect()
+                    });
                     let colour = look
                         .tags
                         .get(k % look.tags.len().max(1))
@@ -1641,14 +1707,7 @@ impl Presenter {
                         id: first_layer + OUTLINES + k as LayerId,
                         visible: true,
                         kind: LayerKind::Lines(LinesLayer {
-                            segments: segments
-                                .iter()
-                                .map(|&[a, b]| Segment {
-                                    a: a.into(),
-                                    b: b.into(),
-                                    value: 0.0,
-                                })
-                                .collect(),
+                            segments: outline.clone(),
                             colour: LineColour::Fixed(colour),
                             width_px: OUTLINE_PX,
                             halo: Some((look.background, OUTLINE_HALO_PX)),
@@ -1808,10 +1867,14 @@ impl Presenter {
             let height = (f64::from(view.size[1].max(1)) * um_per_px) as f32;
             camera = Camera::slice(render_axis, centre, height);
             let (geometry, style) = if three_d_mesh {
+                // (a cut keeps the vertices on its plane above it, so that on the mesh's lower
+                // bound it meets no cell: there it is made a hair within the mesh)
+                let k = render_axis.index();
+                let within = at.max(lo[k] + 1e-5 * (hi[k] - lo[k]));
                 (
                     GeometryKey::Cut {
                         axis: render_axis,
-                        at: at.to_bits(),
+                        at: within.to_bits(),
                         keeps_plane: false,
                     },
                     EdgeStyle::Boundary,
@@ -1972,7 +2035,9 @@ fn iso_layers(
         );
     }
     let colormap: voxstrata_render::Colormap = p.settings.colormap.into();
-    let levels = iso_values(&p.settings.iso, p.scale, raw);
+    let levels = mesh_iso_values(m, p.settings, p.var, p.time);
+    m.isos_of
+        .insert(p.panel, (p.var.clone(), p.settings.clone(), m.frame));
     // the levels wanted now: an iso-surface of the variable at another level or time on its
     // way holds the next back (the latest levels of a dragged range are made, not each)
     let wanted: Vec<(u32, u32)> = levels

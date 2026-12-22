@@ -18,6 +18,7 @@ fn geometry(sets: usize, areas: usize, chains: usize) -> GeometryShown {
         a: Vec3::ZERO,
         b: Vec3::X,
         value: 0.0,
+        normal: Vec3::Z,
     }]
     .into();
     GeometryShown {

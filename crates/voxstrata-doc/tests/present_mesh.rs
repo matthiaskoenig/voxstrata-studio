@@ -1063,3 +1063,48 @@ fn the_cutaway_tints_its_walls_and_draws_its_cut_face_in_the_legends_colours() {
         "the cut face is not shaded or tinted"
     );
 }
+
+/// With the range of the time shown, the surfaces made ahead of playback are those the next time
+/// draws: at the levels of its range, not of the one shown; linear and in log.
+#[test]
+fn iso_surfaces_made_ahead_are_at_the_levels_of_the_next_times_range() {
+    for log in [false, true] {
+        // from 0 at every time: in log the range starts at the time's least value above 0
+        let store = Result4Builder::cubes([4, 4, 4], 10.0, &[0.0, 60.0])
+            .field("glucose", |t, p| p[0] * (1.0 + 9.0 * f64::from(t)));
+        let mut s = Shown::new(store, &["glucose"]);
+        three_d(&mut s.doc, 0, Mode3d::Iso);
+        s.doc.panels[0].settings.range = voxstrata_doc::RangeMode::ThisTime;
+        s.doc.panels[0].settings.log = Some(log);
+        s.settle();
+        // asked for until ready, as playback does
+        let mut ahead = Vec::new();
+        let mut ready = false;
+        for _ in 0..16 {
+            s.frame();
+            ready = s.presenter.mesh_ready(1) == Some(true);
+            if ready {
+                break;
+            }
+            let jobs = s.presenter.take_mesh_wants();
+            ahead.extend(
+                jobs.iter()
+                    .filter(|j| matches!(j, MeshWant::Iso { .. }))
+                    .cloned(),
+            );
+            s.make(&jobs);
+        }
+        assert!(ready, "the next time can be shown (log {log})");
+        assert_eq!(ahead.len(), 3, "{ahead:?}");
+        // the step: nothing is left to make
+        s.doc.shared.time = Some(60.0);
+        let (scene, jobs) = s.frame();
+        assert!(jobs.is_empty(), "made after the step (log {log}): {jobs:?}");
+        let surfaces = scene
+            .layers
+            .iter()
+            .filter(|l| matches!(l.kind, LayerKind::Mesh(_)))
+            .count();
+        assert_eq!(surfaces, 3, "log {log}");
+    }
+}

@@ -453,7 +453,7 @@ impl Flow {
                     self.contours.entry(k.clone()).or_insert_with(|| {
                         lines_on_slice(&values, levels)
                             .into_iter()
-                            .map(|[a, b]| segment(a, b))
+                            .map(|[a, b]| segment(a, b, Some(k.axis)))
                             .collect()
                     });
                     read.push(k);
@@ -961,12 +961,14 @@ pub(crate) fn say_full(legend: Option<&mut FlowLegend>, full: f32, three_d: bool
     };
 }
 
-/// A segment of a line of no value (not NaN: a scene compares equal to the last).
-pub(crate) fn segment(a: [f32; 3], b: [f32; 3]) -> Segment {
+/// A segment of a line of no value (not NaN: a scene compares equal to the last), on a plane across
+/// `axis` (none: on no plane).
+pub(crate) fn segment(a: [f32; 3], b: [f32; 3], axis: Option<voxstrata_render::Axis>) -> Segment {
     Segment {
         a: a.into(),
         b: b.into(),
         value: 0.0,
+        normal: axis.map_or(glam::Vec3::ZERO, |axis| glam::Vec3::AXES[axis.index()]),
     }
 }
 
@@ -1064,11 +1066,7 @@ impl Flow {
                     .map(|segments| {
                         segments
                             .into_iter()
-                            .map(|[a, b]| Segment {
-                                a: a.into(),
-                                b: b.into(),
-                                value: 0.0,
-                            })
+                            .map(|[a, b]| segment(a, b, Some(plane.axis)))
                             .collect()
                     })
                     .collect()

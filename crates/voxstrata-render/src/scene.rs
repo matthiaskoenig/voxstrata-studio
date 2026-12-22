@@ -209,6 +209,9 @@ pub struct Segment {
     pub b: Vec3,
     /// Its value (its colour by value).
     pub value: f32,
+    /// The normal of the surface it lies on (0: on none): it is drawn over that surface over its
+    /// whole width, also where the surface is seen at an angle.
+    pub normal: Vec3,
 }
 
 /// What colours lines.

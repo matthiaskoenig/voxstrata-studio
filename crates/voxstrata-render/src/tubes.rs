@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{DVec4, Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 use crate::{Camera, Gpu, MAX_TREES, Projection, Tube, TubeColour, TubeStyle, TubesId, TubesLayer};
@@ -20,6 +20,7 @@ struct Uniforms {
     look: [f32; 4],
     look2: [f32; 4],
     trees: [u32; 4],
+    cuts: [[f32; 4]; 7],
     colours: [[f32; 4]; 32],
 }
 
@@ -34,6 +35,31 @@ struct Piece {
 
 /// The colour of a tree past those given (linear).
 const NO_TREE: [f32; 4] = [0.25, 0.25, 0.25, 1.0];
+
+/// The depth of the plane `plane` (m . p = c as (m, c)) on a view of `size` pixels through
+/// `view_proj`, which is linear on the screen: at pixel p it is xyz . (p.x, p.y, 1); w 1, or 0
+/// for a plane seen edge on, which has none.
+fn depth_of(plane: Vec4, view_proj: Mat4, size: (u32, u32)) -> [f32; 4] {
+    let m = DVec4::new(
+        plane.x.into(),
+        plane.y.into(),
+        plane.z.into(),
+        -f64::from(plane.w),
+    );
+    // the plane in clip space
+    let m = view_proj.as_dmat4().inverse().transpose() * m;
+    let [x, y, c] = [m.x, m.y, m.w].map(|v| -v / m.z);
+    let (px, py) = (
+        2.0 / f64::from(size.0.max(1)),
+        -2.0 / f64::from(size.1.max(1)),
+    );
+    let out = [x * px, y * py, c - x + y].map(|v| v as f32);
+    if out.iter().all(|v| v.is_finite()) {
+        [out[0], out[1], out[2], 1.0]
+    } else {
+        [0.0; 4]
+    }
+}
 
 /// Tubes on the GPU, and a copy for picks.
 struct TubeSet {
@@ -296,8 +322,18 @@ impl Tubes {
             // a piece drawn a pixel wide (`MIN_WIDTH_PX`)
             + 4.0 * per_px;
         let (lo, hi) = layer.bounds;
+        let view_proj = camera.view_proj(aspect);
+        let planes = [0, 1, 2]
+            .map(|k| Vec3::AXES[k].extend(lo[k]))
+            .into_iter()
+            .chain([0, 1, 2].map(|k| Vec3::AXES[k].extend(hi[k])))
+            .chain([layer.clip.map_or(Vec4::ZERO, |c| c.half_space().into())]);
+        let mut cuts = [[0.0; 4]; 7];
+        for (cut, plane) in cuts.iter_mut().zip(planes) {
+            *cut = depth_of(plane, view_proj, size);
+        }
         let uniforms = Uniforms {
-            view_proj: camera.view_proj(aspect).to_cols_array(),
+            view_proj: view_proj.to_cols_array(),
             eye: eye.to_array(),
             clip: layer.clip.map_or([0.0; 4], |c| c.half_space()),
             lo: lo
@@ -312,6 +348,7 @@ impl Tubes {
             ],
             look2: [row, reach, per_px, 0.0],
             trees: [layer.visible_trees, 0, 0, 0],
+            cuts,
             colours: tree_colours,
         };
         let buffer = gpu

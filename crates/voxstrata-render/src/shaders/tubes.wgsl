@@ -19,6 +19,10 @@ struct Uniforms {
     look2: vec4<f32>,
     // x: the trees shown, a bit each
     trees: vec4<u32>,
+    // the depth of the planes which cut, on the screen: that at a pixel p is xyz . (p.x, p.y, 1);
+    // w 1, or 0 for a plane seen edge on. The low faces of the box (x, y, z), the high ones, the
+    // clip
+    cuts: array<vec4<f32>, 7>,
     // the trees' colours, linear
     colours: array<vec4<f32>, 32>,
 };
@@ -36,8 +40,7 @@ const DIFFUSE: f32 = 0.6;
 // (fem.wgsl), less than the lines on a surface (glyphs.wgsl), which are drawn over it.
 const ON_SURFACE: f32 = 1e-5;
 // How far the cap of a tree is drawn in front of the next tree's, in depth (of the first eight
-// trees, whose first is still behind the lines): caps which cross lie at one depth but for
-// rounding.
+// trees, whose first is still behind the lines): caps which cross lie at one depth.
 const TREE_STEP: f32 = 1e-6;
 // Where a piece not drawn is put: past the near plane, so nothing of it is rasterised.
 const NOWHERE: vec4<f32> = vec4<f32>(0.0, 0.0, -2.0, 1.0);
@@ -63,6 +66,8 @@ struct TubeOut {
     @location(2) @interpolate(flat) b: vec3<f32>,
     @location(3) @interpolate(flat) tree: u32,
     @location(4) @interpolate(flat) value: f32,
+    // of a piece thinner than a pixel its own radius and half a pixel more, else 0
+    @location(5) @interpolate(flat) thin: vec2<f32>,
 };
 
 struct LineOut {
@@ -88,6 +93,7 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     out.b = p.b;
     out.tree = p.tree;
     out.value = p.value;
+    out.thin = vec2<f32>(0.0);
     if !shown(p.tree) {
         out.position = NOWHERE;
         out.world = vec3<f32>(0.0);
@@ -100,8 +106,14 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     if u.eye.w > 0.5 {
         per_px = per_px * max(distance(a, u.eye.xyz), distance(p.b, u.eye.xyz));
     }
-    let radius = max(p.a_radius.w, MIN_WIDTH_PX * 0.5 * per_px);
+    var radius = max(p.a_radius.w, MIN_WIDTH_PX * 0.5 * per_px);
     out.a_radius = vec4<f32>(a, radius);
+    // its caps are drawn by their share of the pixels they touch, whose middles may lie half a
+    // pixel's diagonal off them
+    if radius > p.a_radius.w {
+        out.thin = vec2<f32>(p.a_radius.w, p.a_radius.w + 0.75 * per_px);
+        radius = max(radius, out.thin.y);
+    }
     // a margin so the box's faces never touch the capsule's silhouette
     let r = radius * 1.02 + 1e-4;
     let along = p.b - a;
@@ -231,6 +243,105 @@ struct Lit {
     @builtin(frag_depth) depth: f32,
 };
 
+// Where a ray first meets what is kept of a capsule.
+struct Met {
+    // whether it does
+    found: bool,
+    t: f32,
+    // whether on a plane which cuts it, which one of `cuts`, and that plane's normal
+    cut: bool,
+    face: u32,
+    normal: vec3<f32>,
+};
+
+fn meet(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, r: f32) -> Met {
+    var met = Met(false, 0.0, false, 0u, vec3<f32>(0.0));
+    let t0 = capsule(ro, rd, pa, pb, r);
+    if t0 < 0.0 {
+        return met;
+    }
+    // where the ray leaves the capsule: the first point seen from past it, the other way
+    let far = t0 + length(pb - pa) + 2.0 * r + 1.0;
+    var ta = t0;
+    var tb = far - capsule(ro + rd * far, -rd, pa, pb, r);
+    // the box
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        if abs(rd[k]) < 1e-12 {
+            if ro[k] < u.lo[k] || ro[k] > u.hi[k] {
+                return met;
+            }
+        } else {
+            let s0 = (u.lo[k] - ro[k]) / rd[k];
+            let s1 = (u.hi[k] - ro[k]) / rd[k];
+            let enter = min(s0, s1);
+            let leave = max(s0, s1);
+            if enter > ta {
+                ta = enter;
+                met.cut = true;
+                met.normal = -sign(rd[k]) * unit(k);
+                met.face = select(k + 3u, k, rd[k] > 0.0);
+            }
+            tb = min(tb, leave);
+        }
+    }
+    // the clip
+    if u.lo.w > 0.5 {
+        let m = u.clip.xyz;
+        let d0 = dot(m, ro) - u.clip.w;
+        let dd = dot(m, rd);
+        if abs(dd) < 1e-12 {
+            if d0 > 0.0 {
+                return met;
+            }
+        } else {
+            let tp = -d0 / dd;
+            if dd > 0.0 {
+                tb = min(tb, tp);
+            } else if tp > ta {
+                ta = tp;
+                met.cut = true;
+                met.normal = normalize(m);
+                met.face = 6u;
+            }
+        }
+    }
+    met.found = ta <= tb;
+    met.t = ta;
+    return met;
+}
+
+// The share of the pixel of the ray `ro`, `rd` which the cap of the capsule on the plane through
+// `hit` across `n` covers, of 16 places over it.
+fn cap_share(
+    ro: vec3<f32>, rd: vec3<f32>, hit: vec3<f32>, n: vec3<f32>,
+    pa: vec3<f32>, pb: vec3<f32>, r: f32,
+) -> f32 {
+    // the screen's axes in the world, and the size of a pixel there at the hit
+    let m = transpose(u.view_proj);
+    var px = u.look2.z;
+    if u.eye.w > 0.5 {
+        px = px * dot(hit - ro, normalize(m[3].xyz));
+    }
+    let right = normalize(m[0].xyz) * px;
+    let up = normalize(m[1].xyz) * px;
+    let ba = pb - pa;
+    var covered = 0.0;
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        let x = (f32(i % 4u) - 1.5) * 0.25;
+        let y = (f32(i / 4u) - 1.5) * 0.25;
+        // the ray there: past the point beside the hit, from the eye or along the view
+        let beside = hit + right * x + up * y;
+        var along = rd;
+        if u.eye.w > 0.5 {
+            along = beside - ro;
+        }
+        let p = beside + along * (dot(n, hit - beside) / dot(n, along));
+        let h = clamp(dot(p - pa, ba) / max(dot(ba, ba), 1e-20), 0.0, 1.0);
+        covered += select(0.0, 1.0, distance(p, pa + ba * h) <= r);
+    }
+    return covered / 16.0;
+}
+
 @fragment
 fn fs_tube(in: TubeOut) -> Lit {
     let pa = in.a_radius.xyz;
@@ -245,73 +356,61 @@ fn fs_tube(in: TubeOut) -> Lit {
         rd = normalize(u.eye.xyz);
         ro = in.world - rd * u.look2.y;
     }
-    let t0 = capsule(ro, rd, pa, pb, r);
-    if t0 < 0.0 {
-        discard;
-    }
-    // where the ray leaves the capsule: the first point seen from past it, the other way
-    let far = t0 + length(pb - pa) + 2.0 * r + 1.0;
-    let t1 = far - capsule(ro + rd * far, -rd, pa, pb, r);
-    var ta = t0;
-    var tb = t1;
-    var cut = false;
-    var cut_normal = vec3<f32>(0.0);
-    // the box
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        if abs(rd[k]) < 1e-12 {
-            if ro[k] < u.lo[k] || ro[k] > u.hi[k] {
-                discard;
-            }
-        } else {
-            let s0 = (u.lo[k] - ro[k]) / rd[k];
-            let s1 = (u.hi[k] - ro[k]) / rd[k];
-            let enter = min(s0, s1);
-            let leave = max(s0, s1);
-            if enter > ta {
-                ta = enter;
-                cut = true;
-                cut_normal = -sign(rd[k]) * unit(k);
-            }
-            tb = min(tb, leave);
+    // a piece thinner than a pixel is drawn a pixel wide, but its cap by the share of the pixel
+    // it covers: a pixel wide it would be a bright speck on the cut face
+    var share = 1.0;
+    var met = Met(false, 0.0, false, 0u, vec3<f32>(0.0));
+    if in.thin.y > 0.0 {
+        met = meet(ro, rd, pa, pb, in.thin.y);
+        if !met.found {
+            discard;
+        }
+        share = 0.0;
+        if met.cut {
+            share = cap_share(ro, rd, ro + rd * met.t, met.normal, pa, pb, in.thin.x);
         }
     }
-    // the clip
-    if u.lo.w > 0.5 {
-        let m = u.clip.xyz;
-        let d0 = dot(m, ro) - u.clip.w;
-        let dd = dot(m, rd);
-        if abs(dd) < 1e-12 {
-            if d0 > 0.0 {
-                discard;
-            }
-        } else {
-            let tp = -d0 / dd;
-            if dd > 0.0 {
-                tb = min(tb, tp);
-            } else if tp > ta {
-                ta = tp;
-                cut = true;
-                cut_normal = normalize(m);
-            }
+    if share == 0.0 || in.thin.y == 0.0 {
+        share = 1.0;
+        met = meet(ro, rd, pa, pb, r);
+        if met.cut && in.thin.y > 0.0 {
+            discard;
+        }
+        // a wider piece cut at its tip or its side may have a cap smaller than a pixel too: one
+        // which covers less than half of a pixel whose middle it covers (at an edge, or it would
+        // be more) fades with what it covers
+        if met.found && met.cut {
+            let of_pixel = cap_share(ro, rd, ro + rd * met.t, met.normal, pa, pb, r);
+            share = min(1.0, 2.0 * of_pixel);
         }
     }
-    if ta > tb {
+    if !met.found {
         discard;
     }
-    let hit = ro + rd * ta;
-    var n = cut_normal;
+    let cut = met.cut;
+    let hit = ro + rd * met.t;
+    var n = met.normal;
     if !cut {
         n = capsule_normal(hit, pa, pb, r);
     }
     let clip = u.view_proj * vec4<f32>(hit, 1.0);
-    let depth = clip.z / clip.w;
+    var depth = clip.z / clip.w;
+    // a cap's depth is its plane's at the pixel, the same to the last bit for every piece: of
+    // the caps of a tree which cover one pixel the last piece's is drawn. That of the hit differs
+    // by the rounding of each piece's own ray, and the caps would mix pixel by pixel.
+    if cut {
+        let plane = u.cuts[met.face];
+        if plane.w > 0.5 {
+            depth = dot(plane.xyz, vec3<f32>(in.position.xy, 1.0));
+        }
+    }
     if depth < 0.0 || depth > 1.0 {
         discard;
     }
     // a cap on the cut face is unlit, as the tissue's cut face is: its colours the legend's
     let light = select(AMBIENT + DIFFUSE * abs(dot(normalize(n), rd)), 1.0, cut);
     let rgb = to_linear(to_srgb(colour(in.tree, in.value)) * light);
-    let opacity = u.hi.w;
+    let opacity = u.hi.w * share;
     var out: Lit;
     out.colour = vec4<f32>(rgb * opacity, opacity);
     let lift = ON_SURFACE + TREE_STEP * f32(7u - min(in.tree, 7u));

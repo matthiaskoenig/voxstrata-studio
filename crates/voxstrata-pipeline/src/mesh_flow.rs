@@ -230,6 +230,7 @@ pub fn rk4_lines(
                     a: p,
                     b: next,
                     value: speed,
+                    normal: Vec3::ZERO,
                 });
                 p = next;
             }

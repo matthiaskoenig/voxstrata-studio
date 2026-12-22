@@ -780,7 +780,8 @@ fn over_data_the_areas_are_outlined_and_the_data_keeps_its_colours() {
             under.len()
         );
         assert!(
-            kept * 10 >= 9 * under.len(),
+            // (the outlines and the mesh's edges are about a tenth of them)
+            kept * 20 >= 17 * under.len(),
             "{what}: {kept} of {} pixels under the areas in the colour map's colours",
             under.len()
         );

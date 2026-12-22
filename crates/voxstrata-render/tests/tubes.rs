@@ -612,3 +612,173 @@ fn where_the_caps_of_two_trees_cross_the_lower_tree_is_in_front() {
         }
     }
 }
+
+/// Two pieces of one tree which meet at a bend on the cut face, of two values: where both caps
+/// cover a pixel one of them is drawn, the same over all of them, never the two mixed pixel by
+/// pixel. On a clip across an axis, on an oblique view of it and where the box cuts them; in
+/// perspective and orthographic.
+#[test]
+fn where_two_pieces_of_a_tree_meet_on_a_cut_one_cap_is_drawn() {
+    use voxstrata_render::Axis;
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let z = 10_000.0f32;
+    let middle = Vec3::new(50_000.0, 50_000.0, z);
+    let piece = |along: Vec3, value: f32| Tube {
+        a: middle - along * 0.3,
+        b: middle + along,
+        radius: 14_000.0,
+        tree: 0,
+        value,
+    };
+    r.add_tubes(
+        &gpu,
+        TUBES,
+        &[
+            piece(Vec3::new(30_000.0, 21_000.0, 0.0), 0.0),
+            piece(Vec3::new(-28_000.0, 24_000.0, 0.0), 1.0),
+        ],
+    );
+    let eye = middle + Vec3::new(-60_000.0, -150_000.0, 80_000.0);
+    let perspective = Projection::Perspective {
+        fov_y: 0.3,
+        near: 1_000.0,
+        far: 1_000_000.0,
+    };
+    let orthographic = Projection::Orthographic {
+        height: 60_000.0,
+        near: 1_000.0,
+        far: 1_000_000.0,
+    };
+    let clip = Some(Clip::across(Axis::Z, z, Side::Below));
+    let whole = (Vec3::splat(-1e6), Vec3::splat(1e6));
+    let boxed = (Vec3::splat(-1e6), Vec3::new(1e6, 1e6, z));
+    let values = TubeColour::Value {
+        scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+        colormap: Colormap::Grey,
+        trees: Vec::new(),
+    };
+    for (clip, bounds) in [(clip, whole), (None, boxed)] {
+        for projection in [perspective, orthographic] {
+            for turn in 0..8 {
+                let (sin, cos) = (turn as f32 * 0.37).sin_cos();
+                let from = eye - middle;
+                let camera = Camera {
+                    eye: middle
+                        + Vec3::new(
+                            from.x * cos - from.y * sin,
+                            from.x * sin + from.y * cos,
+                            from.z,
+                        ),
+                    target: middle,
+                    up: Vec3::Z,
+                    projection,
+                };
+                let vessels = TubesLayer {
+                    clip,
+                    bounds,
+                    ..tubes(values.clone())
+                };
+                let img = capture(
+                    &gpu,
+                    &mut r,
+                    &scene(camera, vec![layer(1, LayerKind::Tubes(vessels))]),
+                );
+                // both caps cover a disc of the radius around the joint
+                let view_proj = camera.view_proj(1.0);
+                let mut seen = std::collections::BTreeMap::new();
+                for y in 0..64u32 {
+                    for x in 0..64u32 {
+                        let ndc = Vec3::new(
+                            (x as f32 + 0.5) / 32.0 - 1.0,
+                            1.0 - (y as f32 + 0.5) / 32.0,
+                            0.0,
+                        );
+                        let inverse = view_proj.inverse();
+                        let near = inverse.project_point3(ndc);
+                        let far = inverse.project_point3(ndc.with_z(1.0));
+                        let at = near + (far - near) * ((z - near.z) / (far.z - near.z));
+                        if at.distance(middle) < 12_000.0 {
+                            *seen.entry(img.get_pixel(x, y).0[0]).or_insert(0) += 1;
+                        }
+                    }
+                }
+                assert!(
+                    seen.values().sum::<i32>() > 50 && seen.len() == 1,
+                    "clip {}, {projection:?}, turn {turn}: the greys at the joint {seen:?}",
+                    clip.is_some()
+                );
+            }
+        }
+    }
+}
+
+/// The light a pixel's channel stands for, linear: what a share of the pixel covered adds up in.
+fn linear(c: u8) -> f32 {
+    let c = f32::from(c) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The caps of vessels thinner than a pixel on a cut: each pixel takes the vessel's colour by the
+/// share of it the cap covers, so a cap looks as large as it is, whether the plane cuts the
+/// vessel across (a dot) or along (a sliver). Drawn a pixel wide it would be a bright speck.
+#[test]
+fn the_cap_of_a_vessel_thinner_than_a_pixel_covers_its_share() {
+    use voxstrata_render::Axis;
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    // a pixel is 1 um
+    let perspective = Camera {
+        eye: Vec3::new(0.0, 0.0, 400.0),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        projection: Projection::Perspective {
+            fov_y: 2.0 * (32.0f32 / 400.0).atan(),
+            near: 1.0,
+            far: 1000.0,
+        },
+    };
+    for camera in [looking(Vec3::Z, 64.0), perspective] {
+        for (radius, slope) in [(0.3f32, 10.0f32), (0.25, 0.05), (0.15, 0.1)] {
+            let mut shown = 0.0;
+            let places = 24;
+            for k in 0..places {
+                // at places all over a pixel
+                let at = Vec3::new(k as f32 * 0.37 % 1.0, k as f32 * 0.61 % 1.0, 0.0);
+                let along = Vec3::new(0.8, 0.6, slope).normalize() * 25.0;
+                r.add_tubes(
+                    &gpu,
+                    TUBES,
+                    &[Tube {
+                        a: at - along,
+                        b: at + along,
+                        radius,
+                        tree: 0,
+                        value: 0.0,
+                    }],
+                );
+                let mut vessel = tubes(by_tree());
+                vessel.clip = Some(Clip::across(Axis::Z, 0.0, Side::Below));
+                // the tissue under the cut, which hides the rest of the vessel
+                vessel.bounds.0.z = -1e-3;
+                let img = capture(
+                    &gpu,
+                    &mut r,
+                    &scene(camera, vec![layer(1, LayerKind::Tubes(vessel))]),
+                );
+                shown += img.pixels().map(|p| linear(p.0[0])).sum::<f32>() / places as f32;
+            }
+            // the ellipse the plane cuts
+            let sine = slope / slope.hypot(1.0);
+            let area = std::f32::consts::PI * radius * radius / sine;
+            assert!(
+                (shown / area - 1.0).abs() < 0.15,
+                "radius {radius}, slope {slope}: {shown} px drawn of {area}"
+            );
+        }
+    }
+}

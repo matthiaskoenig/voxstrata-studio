@@ -217,6 +217,63 @@ fn values_not_known_are_said_and_shown_as_the_default() {
     assert_eq!(d.to_query(), "p1.iso=1,,3");
 }
 
+/// The edges, the tags, the flow lines and the vessels' style and colour are each panel's own in
+/// the address, and a value not known of each is said, the panel shown by the default.
+#[test]
+fn edges_tags_flow_lines_and_vessels_are_each_panels_own() {
+    let query = "p1.var=S&p1.edges=1&p1.tags=portal,central&p1.lines.flow=1&p1.vessels=lines\
+                 &p1.vessels.colour=tree&p2.var=P&p2.edges=0&p2.tags=none&p2.vessels=off";
+    let (d, notes) = notes_of(query);
+    assert_eq!(notes, Vec::<String>::new());
+    let of = |k: usize| {
+        let s = &d.panels[k].settings;
+        (
+            s.edges,
+            s.tags.clone(),
+            s.flow_lines,
+            s.vessel_style,
+            s.vessel_colour,
+        )
+    };
+    let default = PanelSettings::default();
+    assert_eq!(
+        of(0),
+        (
+            Some(true),
+            Some(vec!["portal".to_owned(), "central".to_owned()]),
+            true,
+            VesselStyle::Lines,
+            VesselColour::Tree
+        )
+    );
+    assert_eq!(
+        of(1),
+        (
+            Some(false),
+            Some(Vec::new()),
+            default.flow_lines,
+            VesselStyle::Off,
+            default.vessel_colour
+        )
+    );
+    assert_eq!(notes_of(&d.to_query()).0, d, "and written again");
+    let (d, notes) = notes_of(
+        "p1.var=S&p2.var=P&p2.edges=thick&p2.lines.flow=many&p2.vessels=pipes&p2.vessels.colour=red",
+    );
+    assert_eq!(d.panels[1].settings, default);
+    assert_eq!(
+        notes,
+        [
+            "The link's p2.edges=thick is not 1 or 0, so the store's own edges are shown.",
+            "The link's p2.lines.flow=many is not 1 or 0, so the flow lines are off.",
+            "The link's p2.vessels=pipes is not tubes, lines or off, so the vessels are drawn as \
+             tubes.",
+            "The link's p2.vessels.colour=red is not lumen or tree, so the lumen colours the \
+             vessels.",
+        ]
+    );
+}
+
 #[test]
 fn names_not_known_are_said_and_left_out() {
     let (d, notes) = notes_of("store=/a/result.zarr&zoom=2&p1.colour=red&vars=S");

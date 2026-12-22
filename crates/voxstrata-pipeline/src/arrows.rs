@@ -566,6 +566,7 @@ pub async fn lines_from_slice(
                     a: p,
                     b: next,
                     value: speed,
+                    normal: Vec3::ZERO,
                 });
                 p = next;
             }
