@@ -117,6 +117,12 @@ fn the_header_never_runs_past_the_pane() {
                     .expect("the window")
             });
         settle(&mut h);
+        // a window too narrow for the panes side by side shows them as tabs: the frame
+        // times' asked for
+        if h.state().frame_times_rect().is_none() {
+            h.get_by_label("Performance").click();
+            settle(&mut h);
+        }
         h.state_mut().clear_frame_times();
         // a slow frame: the header shows its time
         h.state_mut().note_frame_time(1250.0);

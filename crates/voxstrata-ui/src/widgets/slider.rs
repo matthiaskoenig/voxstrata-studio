@@ -201,7 +201,13 @@ impl<'a> ValueSlider<'a> {
                 with_alpha(p.shadow, 0.6),
                 Stroke::NONE,
             );
-            painter.circle_filled(pos2(x, cy), 7.0, egui::Color32::WHITE);
+            // white, edged where the panel is light (else it is lost on it)
+            let edge = if th.is_dark() {
+                Stroke::NONE
+            } else {
+                Stroke::new(1.0, p.muted)
+            };
+            painter.circle(pos2(x, cy), 7.0, egui::Color32::WHITE, edge);
             if response.has_focus() {
                 painter.circle_stroke(pos2(x, cy), 9.0, Stroke::new(1.5, p.accent));
             }

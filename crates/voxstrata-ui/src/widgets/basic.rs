@@ -262,6 +262,67 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, shortcut: Option<&str
     response.on_hover_text(tip)
 }
 
+/// A square icon button of a choice, on (`on`) where its choice is the one made: filled in
+/// the accent's soft tint, said as pressed. `mixed`: why neither of the choices is on (the
+/// panels differ), said as its description and in its tooltip.
+pub fn choice_icon_button(
+    ui: &mut Ui,
+    icon: &str,
+    tooltip: &str,
+    on: bool,
+    mixed: Option<&str>,
+) -> Response {
+    let t = theme_in(ui);
+    let p = t.palette;
+    let size = Vec2::splat(t.sizes.control);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip));
+    if let Some(why) = mixed {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(why));
+    }
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), t.motion.fast);
+    if on {
+        ui.painter()
+            .rect_filled(rect, t.radii.control, p.accent_soft);
+    } else if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, t.radii.control, with_alpha(p.control, hover));
+    }
+    if mixed.is_some() {
+        // neither on: a dash under the icon says the choice is mixed
+        let y = rect.bottom() - 4.0;
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.center().x - 4.0, y),
+                egui::pos2(rect.center().x + 4.0, y),
+            ],
+            egui::Stroke::new(1.5, p.muted),
+        );
+    }
+    let color = if on {
+        p.accent
+    } else if response.hovered() {
+        p.text
+    } else {
+        p.muted
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::proportional(t.sizes.icon),
+        color,
+    );
+    let tip = match mixed {
+        Some(why) => format!("{tooltip} ({why})"),
+        None => tooltip.to_owned(),
+    };
+    response.on_hover_text(tip)
+}
+
 /// The one primary action of a surface (accent fill).
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     let t = theme_in(ui);
@@ -276,6 +337,28 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     let size = vec2(g.size().x + 24.0, t.sizes.control_large);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    if !ui.is_enabled() {
+        // disabled: a plain control, its label muted, unfaded (a faded accent reads on
+        // neither theme's panel)
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(1.0);
+        painter.rect(
+            rect,
+            t.radii.control,
+            p.control,
+            Stroke::new(1.0, p.line),
+            StrokeKind::Inside,
+        );
+        let g = galley(
+            ui,
+            label,
+            FontId::proportional(t.text.body),
+            p.muted,
+            weight::SEMIBOLD,
+        );
+        painter.galley(rect.center() - g.size() / 2.0, g, p.muted);
+        return response;
+    }
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), t.motion.fast);
@@ -384,8 +467,14 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
         StrokeKind::Inside,
     );
     let x = egui::lerp(rect.left() + 8.0..=rect.right() - 8.0, k);
+    // white, edged while off where the panel is light (else it is lost on its light track)
+    let edge = if t.is_dark() {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0, with_alpha(p.muted, 1.0 - k))
+    };
     ui.painter()
-        .circle_filled(pos2(x, rect.center().y), 6.0, Color32::WHITE);
+        .circle(pos2(x, rect.center().y), 6.0, Color32::WHITE, edge);
     response
 }
 
@@ -464,4 +553,50 @@ pub fn dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
             .inner_margin(egui::Margin::same(16))
             .corner_radius(CornerRadius::same(t.radii.popover)),
     )
+}
+
+/// A control `response` which is off: `why` its hover text and its description for assistive
+/// technology (a disabled control's hover text alone is said by none).
+pub fn off_because(response: Response, why: &str) -> Response {
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_description(why));
+    response.on_disabled_hover_text(why)
+}
+
+/// The height of the fade at the edge of a scroll area where its content goes on, points.
+pub const SCROLL_FADE: f32 = 20.0;
+
+/// Fade the edges of the scroll area of `output` into `fill` (the surface under it) where its
+/// content goes on past them: a row cut by the edge fades out rather than ending hard.
+pub fn scroll_fades<R>(ui: &Ui, output: &egui::scroll_area::ScrollAreaOutput<R>, fill: Color32) {
+    let rect = output.inner_rect;
+    let offset = output.state.clamped_offset().y;
+    let more_below = offset + rect.height() < output.content_size.y - 0.5;
+    let more_above = offset > 0.5;
+    let painter = ui.painter_at(rect);
+    let fade = |top: f32, bottom: f32, opaque_at_bottom: bool| {
+        let clear = with_alpha(fill, 0.0);
+        let (a, b) = if opaque_at_bottom {
+            (clear, fill)
+        } else {
+            (fill, clear)
+        };
+        let mut mesh = egui::Mesh::default();
+        let r = Rect::from_x_y_ranges(rect.x_range(), top..=bottom);
+        mesh.colored_vertex(r.left_top(), a);
+        mesh.colored_vertex(r.right_top(), a);
+        mesh.colored_vertex(r.left_bottom(), b);
+        mesh.colored_vertex(r.right_bottom(), b);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        painter.add(mesh);
+    };
+    let h = SCROLL_FADE.min(rect.height() / 3.0);
+    if more_below {
+        fade(rect.bottom() - h, rect.bottom(), true);
+    }
+    if more_above {
+        fade(rect.top(), rect.top() + h, false);
+    }
 }

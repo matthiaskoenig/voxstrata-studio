@@ -21,6 +21,7 @@ pub mod hcc_store;
 pub mod host;
 pub mod input;
 pub mod iso_jobs;
+pub mod legend;
 pub mod live_voxels;
 mod loader;
 pub mod mesh;
@@ -65,6 +66,7 @@ pub use app::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
 pub use dataset::{Dataset, FieldOpener, Shown, StoreInfo, VesselsOf};
+pub use legend::{LegendPlace, LegendShown};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;
 #[cfg(target_arch = "wasm32")]

@@ -1507,9 +1507,9 @@ fn wheel_at(id: &str, x: f64, y: f64, ctrl: bool) -> Result<bool, String> {
     Ok(prevented == true)
 }
 
-/// The hint of the element `id`, shown over its first panel, covers none of that panel's
-/// overlays (its title, its tools, the time, the probe's readout, drawn as the pointer is on
-/// the panel, the legend, the scale bar).
+/// The hint of the element `id`, shown over its first panel, lies within that panel and covers
+/// none of its overlays (its title, its tools, the time, the probe's readout, drawn as the
+/// pointer is on the panel, the legend, the geometry's keys, the scale bar).
 fn hint_clear(id: &str, what: &str) -> Result<(), String> {
     let hint = eval(&format!(
         "() => {{ const e = document.getElementById('{id}'); const c = e.shadowRoot.querySelector('canvas.studio').getBoundingClientRect(); const h = e.shadowRoot.querySelector('.hint'); const r = h.getBoundingClientRect(); return JSON.stringify({{ shown: h.classList.contains('shown'), at: [r.left - c.left, r.top - c.top, r.right - c.left, r.bottom - c.top] }}) }}"
@@ -1519,6 +1519,18 @@ fn hint_clear(id: &str, what: &str) -> Result<(), String> {
         return Err(format!("{what}: the hint should be shown: {hint}"));
     }
     let s = stats_of(id)?;
+    // within its panel (where it found no room clear of the overlays, it overflows the panel
+    // least: never out of it)
+    let panel = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+    if at[0] < panel[0] - 0.5
+        || at[1] < panel[1] - 0.5
+        || at[2] > panel[2] + 0.5
+        || at[3] > panel[3] + 0.5
+    {
+        return Err(format!(
+            "{what}: the hint at {at:?} should lie within its panel at {panel:?}"
+        ));
+    }
     let chrome = &s["places"]["chrome"][0];
     if chrome["floating"]["probe"].is_null() {
         return Err(format!(

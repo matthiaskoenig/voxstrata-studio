@@ -116,7 +116,7 @@ impl RunPage {
                         .show(ui, |ui| self.panel.actions_ui(ui));
                     self.panel.hold_place(whole);
                 }
-                egui::ScrollArea::vertical()
+                let output = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         // clear of the scroll bar, which floats over the panel's right edge
@@ -138,6 +138,9 @@ impl RunPage {
                                 }
                             });
                     });
+                // a row cut by the edge fades into the panel, where more of the inputs follow
+                voxstrata_ui::widgets::scroll_fades(ui, &output, p.panel);
+                self.panel.inputs_rect = Some(output.inner_rect);
             });
     }
 

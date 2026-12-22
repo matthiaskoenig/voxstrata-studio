@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, mpsc};
 
+use crate::legend::{LegendPlace, LegendShown};
 use egui::{Color32, Frame, Key, KeyboardShortcut, Modifiers, Panel, RichText, Stroke, Ui, vec2};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, Tree, UiResponse};
 use voxstrata_doc::present::{
@@ -130,6 +131,12 @@ struct Studio {
     export_dir: Option<std::path::PathBuf>,
     /// Where each panel's overlays and scale bar are (for tests).
     chrome: Vec<PanelChrome>,
+    /// Each panel's legend as it was drawn last (none: none drawn).
+    legends: Vec<Option<LegendShown>>,
+    /// Whether each panel's legend is in the side panel (the panel too small to hold it).
+    legend_aside: Vec<bool>,
+    /// Whether the side panel (the inspector) is shown.
+    side_shown: bool,
     /// Where the Frame time pane's content is (for tests).
     frame_times_rect: Option<egui::Rect>,
     /// The top of the Frame time plot's axis as drawn, ms (for tests).
@@ -363,6 +370,8 @@ pub struct StudioApp {
     tree: Tree<Pane>,
     /// Whether the tree has the totals' pane.
     tree_totals: bool,
+    /// Whether the tree's dock is tabbed ([`DOCK_TABBED`]).
+    tree_tabbed: bool,
     base: Base,
     /// The store open (none: a server's list only, so far).
     studio: Option<Studio>,
@@ -494,6 +503,10 @@ pub fn native_options() -> eframe::NativeOptions {
 /// until asked for, the title and status bars hold less.
 const NARROW: f32 = 720.0;
 
+/// The width of the window's middle (between the side panels) under which the dock's panes
+/// (the time courses, the totals) are tabs, not side by side, points: two panes of 300 pt.
+pub const DOCK_TABBED: f32 = 600.0;
+
 fn workers() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(2).clamp(2, 12))
 }
@@ -561,8 +574,9 @@ impl StudioApp {
     ) -> StudioApp {
         let totals = studio.as_ref().is_some_and(Studio::has_totals);
         StudioApp {
-            tree: layout(totals),
+            tree: layout(totals, false),
             tree_totals: totals,
+            tree_tabbed: false,
             base,
             showing_server: studio.is_none(),
             studio,
@@ -876,6 +890,26 @@ impl StudioApp {
     /// The totals shown over time: their letters and what they are.
     pub fn totals_shown(&self) -> Vec<(char, String)> {
         self.st().totals.shown()
+    }
+
+    /// The lines of the totals as drawn last.
+    pub fn totals_lines(&self) -> Vec<crate::totals::TotalLine> {
+        self.st().totals.drawn_lines()
+    }
+
+    /// Show the total `name`, or stop showing it; whether it is shown.
+    pub fn toggle_total(&mut self, name: &str) -> bool {
+        self.st_mut().totals.toggle(name)
+    }
+
+    /// The lanes of the totals as drawn last.
+    pub fn totals_drawn_lanes(&self) -> Vec<crate::totals::DrawnLane> {
+        self.st().totals.drawn_lanes()
+    }
+
+    /// Panel `index`'s legend as it was drawn last (none: none drawn).
+    pub fn legend(&self, index: usize) -> Option<LegendShown> {
+        self.st().legends.get(index).cloned().flatten()
     }
 
     /// The lanes of the totals shown (a lane per unit).
@@ -1453,6 +1487,9 @@ impl Studio {
             exports: mpsc::channel(),
             export_dir: base.export_dir.clone(),
             chrome: Vec::new(),
+            legends: Vec::new(),
+            legend_aside: Vec::new(),
+            side_shown: true,
             frame_times_rect: None,
             frame_times_drawn: None,
             clears: Vec::new(),
@@ -1546,12 +1583,27 @@ impl Studio {
 
 /// The panels on top, side by side; below them the time courses and the performance, with
 /// `totals` the run's totals over time, the performance a tab behind them.
-fn layout(totals: bool) -> Tree<Pane> {
+/// The tiles of the window: the views over the dock, whose panes (the time courses, the
+/// totals where the store has them, the frame times) are side by side, or `tabbed` where the
+/// window is too narrow for them (the totals' tab shown first).
+fn layout(totals: bool, tabbed: bool) -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let views = tiles.insert_pane(Pane::Views);
     let courses = tiles.insert_pane(Pane::Courses);
     let performance = tiles.insert_pane(Pane::Performance);
-    let dock = if totals {
+    let dock = if tabbed {
+        let mut panes = vec![courses];
+        let first = totals.then(|| tiles.insert_pane(Pane::Totals));
+        panes.extend(first);
+        panes.push(performance);
+        let dock = tiles.insert_tab_tile(panes);
+        if let (Some(first), Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs)))) =
+            (first, tiles.get_mut(dock))
+        {
+            tabs.set_active(first);
+        }
+        dock
+    } else if totals {
         let totals = tiles.insert_pane(Pane::Totals);
         let tabs = tiles.insert_tab_tile(vec![totals, performance]);
         let dock = tiles.insert_horizontal_tile(vec![courses, tabs]);
@@ -1563,7 +1615,12 @@ fn layout(totals: bool) -> Tree<Pane> {
         dock
     };
     let root = tiles.insert_vertical_tile(vec![views, dock]);
-    let below = if totals { 1.4 } else { 1.0 };
+    // the totals' lanes and legend want height: the more where they have a tab's width alone
+    let below = match (totals, tabbed) {
+        (true, true) => 2.0,
+        (true, false) => 1.4,
+        (false, _) => 1.0,
+    };
     set_shares(&mut tiles, root, &[(views, 3.0), (dock, below)]);
     Tree::new(egui::Id::unique("studio-tiles"), root, tiles)
 }
@@ -1623,12 +1680,98 @@ fn nice_length(target: f32) -> f32 {
         .unwrap_or(base)
 }
 
+/// What a panel's legend shows: its colour bar's colours, label, range, scale and marks; the
+/// categories of an image of states; the mesh's line; the flow's legend; the geometry's keys.
+struct LegendParts {
+    sample: Box<dyn Fn(f32) -> Color32>,
+    label: String,
+    range: [f32; 2],
+    log: bool,
+    /// The iso levels (a panel in the iso mode's).
+    marks: Vec<f32>,
+    iso: bool,
+    values: bool,
+    categories: Option<Vec<String>>,
+    mesh_legend: Option<String>,
+    flow: Option<voxstrata_doc::present::FlowLegend>,
+    keys: Vec<voxstrata_doc::present::SetKey>,
+    fill: Option<f32>,
+}
+
+impl LegendParts {
+    /// Whether its box in the corner has something to show: a colour bar or the states'
+    /// categories (with the iso levels, the flow's legend), the mesh's line.
+    fn body(&self) -> bool {
+        self.iso || self.values || self.mesh_legend.is_some()
+    }
+
+    /// Whether it has more than its colour bar's box: the geometry's keys, in a box of theirs.
+    fn extras(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    /// The colour bar of it `width` wide.
+    fn bar(&self, width: f32) -> Colorbar<'_> {
+        Colorbar {
+            sample: &self.sample,
+            range: self.range,
+            label: &self.label,
+            width,
+            log: self.log,
+            marks: &self.marks,
+        }
+    }
+
+    /// It as drawn, its bar laid out as `bar`, at `place`.
+    fn shown(&self, bar: voxstrata_ui::widgets::ColorbarLayout, place: LegendPlace) -> LegendShown {
+        LegendShown {
+            range: self.range,
+            log: self.log,
+            note: bar.note,
+            ticks: bar.ticks.iter().map(|t| t.value).collect(),
+            marks: self.marks.clone(),
+            place,
+        }
+    }
+}
+
+/// The geometry's keys of a legend, their rows at most `room` wide (and as wide as the bar of
+/// `bar_width` where that is wider).
+fn legend_extras(ui: &mut Ui, parts: &LegendParts, bar_width: f32, room: f32) {
+    let width = room
+        .min(crate::geometry::KEY_WIDTH)
+        .max(bar_width.min(room));
+    for key in &parts.keys {
+        crate::geometry::key_ui(ui, key, parts.fill, width);
+    }
+}
+
+/// The width of a panel's colour bar, points.
+const LEGEND_BAR: f32 = 150.0;
+
+/// The width of a row of iso levels: its name, its three fields and, where a level was entered,
+/// the button which restores the defaults.
+fn iso_row_width(ui: &Ui, reset: bool) -> f32 {
+    let t = theme_in(ui);
+    let name = egui::WidgetText::from(RichText::new("Iso"))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x;
+    let field = ISO_FIELD + 2.0 * ui.spacing().button_padding.x;
+    let gaps = if reset { 4.0 } else { 3.0 } * 4.0;
+    name + 3.0 * field + gaps + if reset { t.sizes.control } else { 0.0 }
+}
+
+/// The width of the text of an iso level's field, points.
+const ISO_FIELD: f32 = 52.0;
+
 /// The gap between a panel's overlays, its scale bar and its slice, points.
 const CHROME_GAP: f32 = 4.0;
-
-/// The narrowest the geometry's legend keys are drawn beside a colour bar, points: in a
-/// narrower panel they are drawn over it.
-const KEY_MIN_WIDTH: f32 = 200.0;
 
 /// The height of a panel's scale bar, its label above its line, points.
 const SCALE_BAR_HEIGHT: f32 = 20.0;
@@ -1678,7 +1821,7 @@ fn hint_rooms(
 ) -> Vec<egui::Rect> {
     let corner = |key: &'static str| overlays.iter().find(|(k, _)| *k == key).map(|(_, r)| *r);
     let head = [corner("tl"), corner("tr"), toggle, notes];
-    let foot = [corner("bl"), corner("br"), bar, readout];
+    let foot = [corner("bl"), corner("br"), corner("keys"), bar, readout];
     // the room between `left` and `right` below what is at the top there and above what is at
     // the bottom
     let room = |left: f32, right: f32| {
@@ -1722,12 +1865,14 @@ struct Bands {
 }
 
 /// The bands of the panel at `rect` whose overlays are `oid`'s, with what is shown: the time
-/// (bottom left), the legend (bottom right) and the scale bar.
+/// (bottom left), the legend (bottom right) and the scale bar; `keys` the size of the geometry's
+/// keys above the legend (in its corner where there is none), where their room is kept.
 fn bands(
     ctx: &egui::Context,
     rect: egui::Rect,
     oid: egui::Id,
     [time, legend, bar]: [bool; 3],
+    keys: Option<egui::Vec2>,
 ) -> Bands {
     let size = |corner, key: &str, default: egui::Vec2| {
         overlay_rect(ctx, rect, corner, oid.with(key)).map_or(default, |r| r.size())
@@ -1736,7 +1881,14 @@ fn bands(
     let tr = size(Corner::TopRight, "tr", vec2(0.0, 28.0));
     let top = OVERLAY_INSET + tl.y.max(tr.y) + CHROME_GAP;
     let bl = time.then(|| size(Corner::BottomLeft, "bl", vec2(48.0, 28.0)));
-    let br = legend.then(|| size(Corner::BottomRight, "br", vec2(170.0, 36.0)));
+    // the legend's corner: its box, and the geometry's keys' above it
+    let br = match (
+        legend.then(|| size(Corner::BottomRight, "br", vec2(170.0, 36.0))),
+        keys,
+    ) {
+        (Some(s), Some(k)) => Some(vec2(s.x.max(k.x), s.y + CHROME_GAP + k.y)),
+        (s, k) => s.or(k),
+    };
     let row = bl.map_or(0.0, |s| s.y).max(br.map_or(0.0, |s| s.y));
     let left = rect.left() + OVERLAY_INSET + bl.map_or(0.0, |s| s.x + CHROME_GAP);
     let right = rect.right() - OVERLAY_INSET - br.map_or(0.0, |s| s.x + CHROME_GAP);
@@ -2519,9 +2671,168 @@ impl Studio {
         }
     }
 
+    /// Whether panel `index`'s variable is the same at every time.
+    fn steady(&self, index: usize) -> bool {
+        let variable = self.doc.panels.get(index).map(|p| p.variable.as_str());
+        self.dataset
+            .fields
+            .iter()
+            .find(|f| Some(f.name.as_str()) == variable)
+            .is_some_and(|f| {
+                use voxstrata_data::ImageKind;
+                matches!(
+                    f.kind,
+                    ImageKind::Property | ImageKind::Tags | ImageKind::Domain
+                )
+            })
+    }
+
+    /// What panel `index`'s legend shows.
+    fn legend_parts(&self, index: usize) -> LegendParts {
+        let variable = self
+            .doc
+            .panels
+            .get(index)
+            .map_or_else(String::new, |p| p.variable.clone());
+        let settings = self
+            .doc
+            .panels
+            .get(index)
+            .map(|p| p.settings.clone())
+            .unwrap_or_default();
+        let scale = self.scale(index);
+        let three_d = settings.view == PanelView::ThreeD && self.store_3d();
+        let iso = three_d && settings.mode == Mode3d::Iso;
+        let marks = if iso {
+            let raw = match settings.range {
+                voxstrata_doc::RangeMode::Fixed { lo, hi } => [lo, hi],
+                _ => self.presenter.caps(&self.doc, index).range,
+            };
+            voxstrata_doc::present::iso_values(&settings.iso, scale, raw)
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        LegendParts {
+            sample: Box::new(self.sample(index)),
+            label: self.label(index),
+            range: scale.ends(),
+            log: matches!(scale, Scale::Log { .. }),
+            marks,
+            iso,
+            values: !variable.is_empty(),
+            categories: self.presenter.categories(&variable).map(<[String]>::to_vec),
+            mesh_legend: self.presenter.mesh_legend(index).map(str::to_owned),
+            flow: self.presenter.flow_legend(index),
+            keys: if self.geometry_visible {
+                self.presenter.geometry_keys(&self.doc, index)
+            } else {
+                Vec::new()
+            },
+            fill: self.areas_fill(index),
+        }
+    }
+
+    /// The box of panel `index`'s legend: its iso levels (entered on it), the mesh's line, the
+    /// flow's legend and its colour bar (`width` wide, the flow's as wide as the wider) or its
+    /// categories; the colour bar as laid out, where one is drawn.
+    fn legend_body(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        parts: &LegendParts,
+        (width, room): (f32, f32),
+        iso_id: egui::Id,
+    ) -> Option<voxstrata_ui::widgets::ColorbarLayout> {
+        let t = theme_in(ui);
+        let mut width = width;
+        if parts.iso {
+            // the levels' fields whole: the box (and its bar) as wide as their row, within room
+            let reset = self
+                .doc
+                .panels
+                .get(index)
+                .is_some_and(|p| p.settings.iso != [Iso::Auto; 3]);
+            width = width.max(iso_row_width(ui, reset)).min(room.max(width));
+            ui.set_min_width(width);
+            self.iso_fields(ui, iso_id, index);
+        }
+        if let Some(legend) = &parts.mesh_legend {
+            ui.label(RichText::new(legend).weak().size(t.text.small));
+        }
+        if !parts.values {
+            return None;
+        }
+        let mut bar = parts.bar(width);
+        if let Some(flow) = &parts.flow {
+            let before = ui.min_rect().width();
+            crate::flow_ui::legend(ui, flow, bar.drawn_width(ui));
+            bar.width = bar.width.max(ui.min_rect().width()).max(before);
+        }
+        match &parts.categories {
+            Some(names) => {
+                crate::categories::key_ui(ui, &parts.label, names);
+                None
+            }
+            None => {
+                let layout = bar.layout(ui);
+                bar.show(ui);
+                Some(layout)
+            }
+        }
+    }
+
+    /// The legends of the panels too small to hold them, in the side panel: each named by its
+    /// panel, as over a panel; where each is drawn.
+    fn side_legends(&mut self, ui: &mut Ui) {
+        // the panels whose legends are here, which have something to show
+        let aside: Vec<(usize, LegendParts)> = (0..self.doc.panels.len())
+            .filter(|&i| self.legend_aside.get(i).copied().unwrap_or(false))
+            .map(|i| (i, self.legend_parts(i)))
+            .filter(|(_, parts)| parts.body() || parts.extras())
+            .collect();
+        if aside.is_empty() {
+            return;
+        }
+        let t = theme_in(ui);
+        section(ui, "Legends");
+        for (i, parts) in aside {
+            let width = ui.available_width();
+            let block = ui.vertical(|ui| {
+                let name = match &self.geometry {
+                    Some(g) if parts.label.is_empty() => g.shown.name.clone(),
+                    _ => self.doc.panels[i].variable.clone(),
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Panel {} \u{00b7} {name}", i + 1))
+                            .color(t.palette.muted)
+                            .size(t.text.small),
+                    )
+                    .wrap(),
+                );
+                let id = ui.scope_id().with(("aside-iso", i));
+                let bar = self.legend_body(ui, i, &parts, (width, width), id);
+                if parts.extras() {
+                    legend_extras(ui, &parts, width, width);
+                }
+                bar
+            });
+            if let Some(bar) = block.inner {
+                let place = LegendPlace::SidePanel(block.response.rect);
+                if let Some(slot) = self.legends.get_mut(i) {
+                    *slot = Some(parts.shown(bar, place));
+                }
+            }
+            ui.add_space(8.0);
+        }
+    }
+
     /// The three iso levels of panel `index` in its variable's units: a value entered stays, a
     /// field emptied turns its level off, the button brings the default levels back.
-    fn iso_fields(&mut self, ui: &mut Ui, index: usize, id: egui::Id) {
+    fn iso_fields(&mut self, ui: &mut Ui, id: egui::Id, index: usize) {
         let Some(settings) = self.doc.panels.get(index).map(|p| p.settings.clone()) else {
             return;
         };
@@ -2547,7 +2858,7 @@ impl Studio {
                     .add(
                         egui::TextEdit::singleline(&mut text)
                             .id(key.with("edit"))
-                            .desired_width(52.0)
+                            .desired_width(ISO_FIELD)
                             .font(egui::TextStyle::Monospace),
                     )
                     .labelled_by(name.id)
@@ -3135,8 +3446,19 @@ impl Studio {
                         self.run(ui.ctx(), id);
                     }
                 }
-                ui.add(
-                    egui::Label::new(text(self.dataset.name.as_str(), weight::MEDIUM)).truncate(),
+                // the name in the room the search leaves, cut short with an ellipsis beyond
+                let room =
+                    (ui.available_width() - t.sizes.control - ui.spacing().item_spacing.x).max(0.0);
+                ui.allocate_ui_with_layout(
+                    vec2(room, t.sizes.control),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_max_width(room);
+                        ui.add(
+                            egui::Label::new(text(self.dataset.name.as_str(), weight::MEDIUM))
+                                .truncate(),
+                        )
+                    },
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_button(ui, icons::MAGNIFYING_GLASS, "Search commands", None).clicked() {
@@ -3277,10 +3599,24 @@ impl Studio {
                 ui.painter().circle_filled(r.center(), 3.0, dot);
                 ui.label(mono(state));
             });
-            ui.label(mono(crate::mesh::held(&self.stage, &self.dataset)));
+            // on a phone, what is held where it fits beside the state, and no more
+            let held = mono(crate::mesh::held(&self.stage, &self.dataset));
             if self.narrow {
+                let width = egui::WidgetText::from(held.clone())
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        egui::TextStyle::Monospace,
+                    )
+                    .size()
+                    .x;
+                if width <= ui.available_width() {
+                    ui.label(held);
+                }
                 return;
             }
+            ui.label(held);
             let g = &self.grid;
             let what = match (self.presenter.mesh_source(), &self.dataset.geometry) {
                 (Some(mesh), _) => crate::mesh::describe(&mesh.summary()),
@@ -3655,6 +3991,7 @@ impl Studio {
     fn inspector(&mut self, ui: &mut Ui) {
         let t = theme_in(ui);
         let p = t.palette;
+        self.side_legends(ui);
         let i = self.selected.min(self.doc.panels.len().saturating_sub(1));
         let variable = self
             .doc
@@ -3666,30 +4003,40 @@ impl Studio {
             Some(g) if variable.is_empty() => g.shown.name.clone(),
             _ => variable.clone(),
         };
-        ui.horizontal(|ui| {
+        // its name whole (wrapped), what the panel draws, and the (i) of its description after
+        // the name's last line
+        let info = self
+            .dataset
+            .fields
+            .iter()
+            .find(|f| f.name == variable)
+            .cloned();
+        let what = if self.doc.panels.len() > 1 {
+            format!("panel {}", i + 1)
+        } else {
+            // what the panel draws, as its layer names it
+            self.drawn_noun(i).to_owned()
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             ui.add(
-                egui::Label::new(text(title.as_str(), weight::SEMIBOLD).size(t.text.title))
-                    .truncate(),
+                egui::Label::new(text(title.as_str(), weight::SEMIBOLD).size(t.text.title)).wrap(),
             );
-            let what = if self.doc.panels.len() > 1 {
-                format!("panel {}", i + 1)
-            } else {
-                // what the panel draws, as its layer names it
-                self.drawn_noun(i).to_owned()
-            };
             ui.label(RichText::new(what).color(p.muted).size(t.text.title));
+            if let Some(info) = &info {
+                crate::legend::info_button(ui, info);
+            }
         });
         // what the variable is: its kind, its units, whether it changes over time
-        if let Some(info) = self.dataset.fields.iter().find(|f| f.name == variable) {
-            let line = image_line(info);
-            let response = ui.add(
-                egui::Label::new(RichText::new(&line).color(p.muted).size(t.text.small))
-                    .wrap()
-                    .sense(egui::Sense::hover()),
+        if let Some(info) = &info {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(crate::legend::image_line(info))
+                        .color(p.muted)
+                        .size(t.text.small),
+                )
+                .wrap(),
             );
-            if !info.description.is_empty() {
-                response.on_hover_text(&info.description);
-            }
         }
         ui.add_space(6.0);
         // the volume's look, where a panel draws it
@@ -3755,8 +4102,15 @@ impl Studio {
             if units == "1" {
                 units.clear();
             }
+            // what the range spans, then its ends (a value entered fixes it)
+            let caps = self.presenter.caps(&self.doc, i);
+            let steady = self.steady(i);
+            let n = (self.doc.panels.len() > 1).then_some(i + 1);
+            if let Some(panel) = self.doc.panels.get_mut(i) {
+                crate::settings_popover::range_ui(ui, &mut panel.settings, &caps, steady, n);
+            }
             let span = ((full[1] - full[0]).abs() as f32).max(1e-6);
-            field(ui, "Range", |ui| {
+            field(ui, "", |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let w = ((ui.available_width() - 40.0) / 2.0).max(40.0);
                 let old = self.scale(i).ends();
@@ -3801,6 +4155,9 @@ impl Studio {
                 field(ui, "", |ui| {
                     ui.label(RichText::new(&units).color(p.muted).size(t.text.small))
                 });
+            }
+            if let Some(panel) = self.doc.panels.get_mut(i) {
+                crate::settings_popover::log_ui(ui, &mut panel.settings, &caps, n);
             }
             ui.add_space(8.0);
         }
@@ -3890,6 +4247,18 @@ impl Studio {
             crate::vessels::panel(ui, &mut self.doc.panels[i].settings, lumen);
             ui.add_space(8.0);
         }
+        if i < self.doc.panels.len() && !variable.is_empty() {
+            let caps = self.presenter.caps(&self.doc, i);
+            let tags = self.presenter.outline_tags();
+            let settings = &mut self.doc.panels[i].settings;
+            crate::legend::tags_ui(
+                ui,
+                settings,
+                &tags,
+                caps.reason(voxstrata_doc::present::Setting::Tags),
+                i + 1,
+            );
+        }
         if i < self.doc.panels.len() {
             let caps = self.presenter.caps(&self.doc, i);
             let n = (self.doc.panels.len() > 1).then_some(i + 1);
@@ -3911,6 +4280,11 @@ impl Studio {
         };
         if !variable.is_empty() {
             field(ui, label, |ui| switch(ui, &mut self.volume_visible, hint));
+            let caps = self.presenter.caps(&self.doc, i);
+            let n = (self.doc.panels.len() > 1).then_some(i + 1);
+            if let Some(panel) = self.doc.panels.get_mut(i) {
+                crate::settings_popover::edges_ui(ui, &mut panel.settings, &caps, n);
+            }
         }
         if let Some(g) = &self.geometry {
             let has_areas = g.has_areas();
@@ -3949,19 +4323,51 @@ impl Studio {
         let store_3d = self.store_3d();
         let action = ui
             .horizontal(|ui| {
-                // a geometry of no rasters has no variable to show or add
+                // a geometry of no rasters has no variable to show or add; the chips wrap
+                // before the buttons at the right end
+                let t = theme_in(ui);
+                let buttons = if store_3d {
+                    2.0 * t.sizes.control + 2.0 * ui.spacing().item_spacing.x + 8.0
+                } else {
+                    0.0
+                };
+                let room = (ui.available_width() - buttons).max(0.0);
                 let action = if images.is_empty() {
                     crate::chips::ChipAction::None
                 } else {
-                    crate::chips::show(ui, &mut self.doc, &images)
+                    ui.allocate_ui_with_layout(
+                        vec2(room, t.sizes.control),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_max_width(room);
+                            crate::chips::show(ui, &mut self.doc, &images)
+                        },
+                    )
+                    .inner
                 };
                 if store_3d {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // on where every panel is in its view; neither where they differ
+                        let mixed = self
+                            .doc
+                            .panels
+                            .windows(2)
+                            .any(|w| w[0].settings.view != w[1].settings.view)
+                            .then_some("the panels differ: some are in 2D, some in 3D");
                         for (icon, label, kind) in [
                             (icons::CUBE, "Show all panels in 3D", PanelView::ThreeD),
                             (icons::SQUARE, "Show all panels in 2D", PanelView::TwoD),
                         ] {
-                            if icon_button(ui, icon, label, None).clicked() {
+                            let on = mixed.is_none()
+                                && self
+                                    .doc
+                                    .panels
+                                    .first()
+                                    .is_some_and(|p| p.settings.view == kind);
+                            let button = voxstrata_ui::widgets::choice_icon_button(
+                                ui, icon, label, on, mixed,
+                            );
+                            if button.clicked() {
                                 for panel in &mut self.doc.panels {
                                     panel.settings.view = kind;
                                 }
@@ -4146,12 +4552,28 @@ impl Studio {
         let (rect, response) = panel2d::allocate(ui, &format!("Panel {}: {variable}", index + 1));
         let size = pixels(ui, rect);
         let oid = ui.scope_id().with(("view", index));
+        // the legend over the panel where it holds it, else in the side panel where shown
+        let in_panel = crate::legend::holds(rect, self.side_shown);
+        if self.legend_aside.len() <= index {
+            self.legend_aside.resize(index + 1, false);
+        }
+        // (in the side panel once it is opened, on a phone)
+        self.legend_aside[index] = !in_panel;
+        // the legend's box where it has something to show (a geometry alone has but its keys)
+        let parts = in_panel.then(|| self.legend_parts(index));
+        let body = parts.as_ref().is_some_and(LegendParts::body);
         let shown = [
             self.times.get(self.time).is_some(),
-            rect.width() > 360.0,
+            body,
             rect.width() > 200.0,
         ];
-        let bands = bands(ui.ctx(), rect, oid, shown);
+        // the geometry's keys keep their room while a geometry is added, shown or not: the
+        // fitted slice stays where it is as they come and go
+        let keys = self.geometry.as_ref().filter(|_| in_panel).and_then(|_| {
+            ui.ctx()
+                .data(|d| d.get_temp::<egui::Vec2>(oid.with("keys")))
+        });
+        let bands = bands(ui.ctx(), rect, oid, shown, keys);
         let port = ViewPort {
             panel: index,
             size: [size.0, size.1],
@@ -4175,6 +4597,9 @@ impl Studio {
         }
         if self.clears.len() <= index {
             self.clears.resize(index + 1, ViewPort::CLEAR);
+        }
+        if self.legends.len() <= index {
+            self.legends.resize(index + 1, None);
         }
         self.clears[index] = bands.clear;
 
@@ -4546,7 +4971,16 @@ impl Studio {
                         None,
                     );
                     let caps = self.presenter.caps(&self.doc, index);
-                    crate::settings_popover::show(ui, &gear, index, &mut self.doc, &caps);
+                    let flow = self.presenter.flow_offer();
+                    let tags = self.presenter.outline_tags();
+                    let steady = self.steady(index);
+                    let offered = crate::settings_popover::Offered {
+                        caps: &caps,
+                        flow: &flow,
+                        tags: &tags,
+                        steady,
+                    };
+                    crate::settings_popover::show(ui, &gear, index, &mut self.doc, &offered);
                 }
             });
         });
@@ -4576,80 +5010,39 @@ impl Studio {
             });
             probe_rect = overlay_rect(ui.ctx(), above, Corner::BottomLeft, oid.with("probe"));
         }
-        if rect.width() > 360.0 {
-            let sample = self.sample(index);
-            let label = self.label(index);
-            let range = self.scale(index).ends();
-            let iso_mode = three_d && panel_mode == Mode3d::Iso;
-            let flow = self.presenter.flow_legend(index);
-            let mesh_legend = self.presenter.mesh_legend(index).map(str::to_owned);
-            // the geometry's keys where it is drawn
-            let keys = if self.geometry_visible {
-                self.presenter.geometry_keys(&self.doc, index)
-            } else {
-                Vec::new()
-            };
-            let fill = self.areas_fill(index);
-            let categories = self.presenter.categories(&variable).map(<[String]>::to_vec);
+        // the legend over the panel where it holds it, else in the side panel (where that is
+        // shown): its colour bar (and the iso levels, the mesh's line, the flow's) in the
+        // corner, the geometry's keys in their own box above it, which comes and goes with the
+        // geometry without moving the fitted slice
+        let mut keys_rect = None;
+        if let Some(parts) = parts {
             // the overlay's room: the panel's width but its insets, margins and stroke
             let room = (rect.width() - 2.0 * OVERLAY_INSET - 18.0).max(0.0);
-            let values = !variable.is_empty();
-            overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
-                if iso_mode {
-                    self.iso_fields(ui, index, oid.with("iso"));
-                }
-                if let Some(legend) = &mesh_legend {
-                    ui.label(RichText::new(legend).weak().size(t.text.small));
-                }
-                // the flow's legend above the field's colour bar, the bars as wide as the wider
-                let bar = || Colorbar {
-                    sample: &sample,
-                    range,
-                    label: &label,
-                    width: 150.0,
-                };
-                let bars = |ui: &mut Ui| {
+            let bar_width = LEGEND_BAR.min(room);
+            let (shown_bar, br) = if body {
+                let bar = overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
                     ui.vertical(|ui| {
-                        let mut bar = bar();
-                        if let Some(legend) = &flow {
-                            crate::flow_ui::legend(ui, legend, bar.drawn_width(ui));
-                            bar.width = bar.width.max(ui.min_rect().width());
-                        }
-                        match &categories {
-                            Some(names) => crate::categories::key_ui(ui, &label, names),
-                            None => {
-                                bar.show(ui);
-                            }
-                        }
-                    });
-                };
-                // the geometry's keys beside the bars where the panel has room for both, else
-                // over them; their rows wrap within it
-                let beside = room - bar().drawn_width(ui) - ui.spacing().item_spacing.x;
-                let side_by_side = !values || beside >= KEY_MIN_WIDTH;
-                let key_width = if values && side_by_side { beside } else { room }
-                    .min(crate::geometry::KEY_WIDTH);
-                let keys_ui = |ui: &mut Ui| {
-                    if !keys.is_empty() {
-                        ui.vertical(|ui| {
-                            for key in &keys {
-                                crate::geometry::key_ui(ui, key, fill, key_width);
-                            }
-                        });
-                    }
-                };
-                if side_by_side {
-                    keys_ui(ui);
-                    if values {
-                        bars(ui);
-                    }
-                } else {
-                    ui.vertical(|ui| {
-                        keys_ui(ui);
-                        bars(ui);
-                    });
-                }
-            });
+                        self.legend_body(ui, index, &parts, (bar_width, room), oid.with("iso"))
+                    })
+                    .inner
+                });
+                let at = overlay_rect(ui.ctx(), rect, Corner::BottomRight, oid.with("br"));
+                (bar, at)
+            } else {
+                (None, None)
+            };
+            if parts.extras() {
+                let above = br.map_or(rect, |br| {
+                    rect.with_max_y(br.top() - CHROME_GAP + OVERLAY_INSET)
+                });
+                overlay(ui, above, Corner::BottomRight, oid.with("keys"), |ui| {
+                    ui.vertical(|ui| legend_extras(ui, &parts, bar_width, room));
+                });
+                keys_rect = overlay_rect(ui.ctx(), above, Corner::BottomRight, oid.with("keys"));
+            }
+            if let (Some(at), Some(bar)) = (br, shown_bar) {
+                self.legends[index] = Some(parts.shown(bar, LegendPlace::Panel(at)));
+            }
         }
         // the notes come and go (with the time, the budget): below the title and the controls,
         // over the picture, so that they never move the fitted slice; above the probe and the
@@ -4667,6 +5060,7 @@ impl Studio {
                 probe_rect,
                 at(Corner::BottomLeft, "bl").filter(|_| shown[0]),
                 at(Corner::BottomRight, "br").filter(|_| shown[1]),
+                keys_rect,
             ]
             .into_iter()
             .flatten()
@@ -4737,7 +5131,7 @@ impl Studio {
         }
         // where it all is, for tests
         let ctx = ui.ctx().clone();
-        let overlays: Vec<(&'static str, egui::Rect)> = [
+        let mut overlays: Vec<(&'static str, egui::Rect)> = [
             (Corner::TopLeft, "tl", true),
             (Corner::TopRight, "tr", true),
             (Corner::BottomLeft, "bl", shown[0]),
@@ -4749,6 +5143,9 @@ impl Studio {
             Some((key, overlay_rect(&ctx, rect, corner, oid.with(key))?))
         })
         .collect();
+        if let Some(keys) = keys_rect {
+            overlays.push(("keys", keys));
+        }
         let floating = [("notes", notes_rect), ("probe", probe_rect)]
             .into_iter()
             .filter_map(|(key, r)| Some((key, r?)))
@@ -5143,6 +5540,10 @@ impl StudioApp {
                     egui::ScrollArea::vertical().show(ui, |ui| s.data_panel(ui));
                 });
         }
+        s.side_shown = right;
+        s.legends.clear();
+        s.legends.resize(s.doc.panels.len(), None);
+        s.legend_aside.truncate(s.doc.panels.len());
         if right {
             Panel::right("inspector")
                 .resizable(true)
@@ -5162,9 +5563,12 @@ impl StudioApp {
         {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(due));
         }
-        if s.has_totals() != self.tree_totals {
+        // the dock's panes as tabs where the room left for them is too narrow for two
+        let tabbed = ui.available_width() < DOCK_TABBED;
+        if s.has_totals() != self.tree_totals || tabbed != self.tree_tabbed {
             self.tree_totals = s.has_totals();
-            self.tree = layout(self.tree_totals);
+            self.tree_tabbed = tabbed;
+            self.tree = layout(self.tree_totals, tabbed);
         }
         // a geometry of no rasters has no values to follow over time: no time courses
         let courses = !s.dataset.fields.is_empty();
@@ -5482,7 +5886,7 @@ impl StudioApp {
             .map(|i| studio.doc.panels[i].variable.clone())
             .collect();
         self.tree_totals = studio.has_totals();
-        self.tree = layout(self.tree_totals);
+        self.tree = layout(self.tree_totals, self.tree_tabbed);
         self.studio = Some(studio);
         self.open_path = path;
         self.showing_server = false;
@@ -5554,33 +5958,6 @@ async fn open_geometry(
     };
     let at = http.then(|| (address.clone(), token));
     Ok(crate::geometry::Made::of(&name, store, at, &taken))
-}
-
-/// What an image is, in a line: its kind, its units and, for an image the same at every time,
-/// so (`property · Pa · the same at every time`).
-fn image_line(info: &voxstrata_data::ImageInfo) -> String {
-    use voxstrata_data::ImageKind;
-    let kind = match info.kind {
-        ImageKind::Field => "field",
-        ImageKind::CellState => "cell state",
-        ImageKind::Observation => "observation",
-        ImageKind::Property => "property",
-        ImageKind::Tags => "tags",
-        ImageKind::Domain => "domain",
-    };
-    let units = match info.units.as_str() {
-        "" | "1" => "no units".to_owned(),
-        u => voxstrata_doc::format::display_units(u),
-    };
-    let steady = matches!(
-        info.kind,
-        ImageKind::Property | ImageKind::Tags | ImageKind::Domain
-    );
-    if steady {
-        format!("{kind} \u{b7} {units} \u{b7} the same at every time")
-    } else {
-        format!("{kind} \u{b7} {units}")
-    }
 }
 
 /// The adapter in the status bar: its name and its API (a browser names no adapter).

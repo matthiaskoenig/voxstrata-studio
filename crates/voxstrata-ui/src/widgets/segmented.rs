@@ -9,6 +9,33 @@ use super::galley;
 use crate::tokens::with_alpha;
 use crate::{theme_in, weight};
 
+/// The least room on either side of a segment's label, points.
+const SEGMENT_PAD: f32 = 8.0;
+
+/// The least room on either side of a segment's label where the control is cramped (the
+/// labels whole and apart), points.
+const SEGMENT_MIN_PAD: f32 = 5.0;
+
+/// The least width a segmented control over `options` takes with each label whole and
+/// [`SEGMENT_MIN_PAD`] on either side of it, points.
+pub fn segmented_width(ui: &Ui, options: &[&str]) -> f32 {
+    let t = theme_in(ui);
+    4.0 + options
+        .iter()
+        .map(|o| {
+            galley(
+                ui,
+                o,
+                FontId::proportional(t.text.body),
+                t.palette.text,
+                weight::MEDIUM,
+            )
+            .size()
+            .x + 2.0 * SEGMENT_MIN_PAD
+        })
+        .sum::<f32>()
+}
+
 /// A segmented control over `options`; `selected` is the index of the chosen one. Fills the
 /// available width, or `width` when given. Each option is a tab of a tab list (for assistive
 /// technology and agents); the arrow keys move the selection from the focused one.
@@ -36,11 +63,42 @@ pub fn segmented_with(
     let width = width.unwrap_or_else(|| ui.available_width());
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, t.sizes.control), Sense::hover());
     let n = options.len().max(1);
-    let seg = (rect.width() - 4.0) / n as f32;
+    // the segments share the width evenly where each label has room in its share; else each
+    // is its label's width and an even share of the rest (the labels kept apart)
+    let room = rect.width() - 4.0;
+    let texts: Vec<f32> = options
+        .iter()
+        .map(|o| {
+            galley(
+                ui,
+                o,
+                FontId::proportional(t.text.body),
+                p.text,
+                weight::MEDIUM,
+            )
+            .size()
+            .x
+        })
+        .collect();
+    let even = room / n as f32;
+    let widths: Vec<f32> = if texts.iter().all(|w| w + 2.0 * SEGMENT_PAD <= even) {
+        vec![even; n]
+    } else {
+        let rest = (room - texts.iter().sum::<f32>()) / n as f32;
+        texts.iter().map(|w| w + rest).collect()
+    };
+    let starts: Vec<f32> = widths
+        .iter()
+        .scan(0.0, |x, w| {
+            let at = *x;
+            *x += w;
+            Some(at)
+        })
+        .collect();
     let cell = |i: usize| {
         Rect::from_min_size(
-            rect.min + vec2(2.0 + seg * i as f32, 2.0),
-            vec2(seg, rect.height() - 4.0),
+            rect.min + vec2(2.0 + starts.get(i).copied().unwrap_or(0.0), 2.0),
+            vec2(widths.get(i).copied().unwrap_or(even), rect.height() - 4.0),
         )
     };
     let enabled = ui.is_enabled();
@@ -118,10 +176,13 @@ pub fn segmented_with(
     let x = ui
         .ctx()
         .animate_value_with_time(response.id, *selected as f32, t.motion.normal);
-    let thumb = Rect::from_min_size(
-        rect.min + vec2(2.0 + seg * x, 2.0),
-        vec2(seg, rect.height() - 4.0),
+    // between the cells it slides from and to
+    let (from, to) = (
+        cell(x.floor() as usize),
+        cell((x.ceil() as usize).min(n - 1)),
     );
+    let k = x - x.floor();
+    let thumb = Rect::from_min_max(from.min.lerp(to.min, k), from.max.lerp(to.max, k));
     let inner = CornerRadius::same(radius.saturating_sub(1));
     painter.add(
         Shadow {

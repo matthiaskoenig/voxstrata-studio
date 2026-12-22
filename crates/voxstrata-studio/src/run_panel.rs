@@ -591,6 +591,8 @@ pub struct RunPanel {
     waiting: Option<(LobuleRun, voxstrata_doc::hcc::HccRun)>,
     /// What the last download said (none: none was asked for).
     saved: Option<Result<String, String>>,
+    /// Where the inputs' scroll area was drawn last (for tests).
+    pub(crate) inputs_rect: Option<egui::Rect>,
 }
 
 /// The number of the next run in this page (in this process): each past every earlier one's,
@@ -713,6 +715,11 @@ pub(crate) fn clause(message: &str) -> &str {
 }
 
 impl RunPanel {
+    /// Where the inputs' scroll area was drawn last.
+    pub fn inputs_rect(&self) -> Option<egui::Rect> {
+        self.inputs_rect
+    }
+
     /// The panel of a page of `link` (its `scene` and `workers`), on a machine of `threads`
     /// hardware threads, whose runs are `runner`'s.
     pub fn new(runner: Box<dyn Runner>, link: &PageLink, threads: u32) -> RunPanel {
@@ -733,6 +740,7 @@ impl RunPanel {
         let threads = threads.max(1);
         let cores = link.view.run.workers.map_or(threads, |w| w + 1);
         RunPanel {
+            inputs_rect: None,
             runner,
             scene,
             // (a slab's own lobule is fixed: this is the 2D lobule's, for the panel's choice)

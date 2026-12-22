@@ -453,6 +453,8 @@ class VoxstrataStudio extends HTMLElement {
     if (rooms === undefined) return;
     const hint = this.#hint;
     const frame = hint.parentElement;
+    hint.style.maxWidth = "";
+    hint.style.margin = "";
     let least = null;
     for (const compact of [false, true]) {
       hint.classList.toggle("compact", compact);
@@ -468,6 +470,22 @@ class VoxstrataStudio extends HTMLElement {
     }
     hint.classList.toggle("compact", least?.compact ?? false);
     hint.style.inset = least ? least.inset : "";
+    if (!least) return;
+    // overflowing its room, it stays within the rooms' bounds (the view's, but its edges):
+    // wrapped to their width, moved into them
+    let [left, top, right, bottom] = rooms.slice(0, 4);
+    for (let i = 4; i + 4 <= rooms.length; i += 4) {
+      left = Math.min(left, rooms[i]);
+      top = Math.min(top, rooms[i + 1]);
+      right = Math.max(right, rooms[i + 2]);
+      bottom = Math.max(bottom, rooms[i + 3]);
+    }
+    hint.style.maxWidth = `${right - left}px`;
+    const [w, h] = [hint.offsetWidth, hint.offsetHeight];
+    const atLeft = Math.max(left, Math.min(hint.offsetLeft, right - w));
+    const atTop = Math.max(top, Math.min(hint.offsetTop, bottom - h));
+    hint.style.margin = "0";
+    hint.style.inset = `${atTop}px auto auto ${atLeft}px`;
   }
 
   #say(text) {

@@ -8,7 +8,7 @@ use voxstrata_doc::present::{FlowOffer, PanelCaps, Setting};
 use voxstrata_render::Colormap;
 use voxstrata_ui::theme_in;
 use voxstrata_ui::widgets::Colorbar;
-use voxstrata_ui::widgets::{ValueSlider, field, section, switch};
+use voxstrata_ui::widgets::{ValueSlider, field, off_because, section, switch};
 
 /// The section of the panel of `settings` (`n` its number where there are several, for the
 /// controls' names), what the store's flow `offer`s, what the panel can draw `caps`. Nothing
@@ -35,23 +35,34 @@ pub fn show(
         .map(|label| format!("The vectors chosen ({label}) are drawn in its place"))
         .or_else(|| caps.reason(Setting::Flow).map(str::to_owned));
     if offer.pressure {
+        let why = caps.reason(Setting::Pressure);
         field(ui, "Pressure", |ui| {
-            switch(ui, &mut settings.pressure_lines, &named("Pressure lines"))
+            let r = ui
+                .add_enabled_ui(why.is_none(), |ui| {
+                    switch(ui, &mut settings.pressure_lines, &named("Pressure lines"))
+                })
+                .inner;
+            match why {
+                Some(why) => off_because(r, why),
+                None => r,
+            }
         });
     }
     if has_velocity {
         let arrows_off = flow_off
             .clone()
             .or_else(|| caps.reason(Setting::Arrows).map(str::to_owned));
-        let r = field(ui, "Arrows", |ui| {
-            ui.add_enabled_ui(arrows_off.is_none(), |ui| {
-                switch(ui, &mut settings.arrows, &named("Flow arrows"))
-            })
-            .inner
+        field(ui, "Arrows", |ui| {
+            let r = ui
+                .add_enabled_ui(arrows_off.is_none(), |ui| {
+                    switch(ui, &mut settings.arrows, &named("Flow arrows"))
+                })
+                .inner;
+            match &arrows_off {
+                Some(why) => off_because(r, why),
+                None => r,
+            }
         });
-        if let Some(why) = &arrows_off {
-            r.on_disabled_hover_text(why);
-        }
         field(ui, "Opacity", |ui| {
             ui.add_enabled_ui(arrows_off.is_none() && settings.arrows, |ui| {
                 ValueSlider::new(
@@ -64,15 +75,17 @@ pub fn show(
             })
             .inner
         });
-        let r = field(ui, "Flow lines", |ui| {
-            ui.add_enabled_ui(flow_off.is_none(), |ui| {
-                switch(ui, &mut settings.flow_lines, &named("Flow lines"))
-            })
-            .inner
+        field(ui, "Flow lines", |ui| {
+            let r = ui
+                .add_enabled_ui(flow_off.is_none(), |ui| {
+                    switch(ui, &mut settings.flow_lines, &named("Flow lines"))
+                })
+                .inner;
+            match &flow_off {
+                Some(why) => off_because(r, why),
+                None => r,
+            }
         });
-        if let Some(why) = &flow_off {
-            r.on_disabled_hover_text(why);
-        }
     }
     let overlays = &offer.overlays;
     if overlays.len() > 1 {
@@ -130,6 +143,8 @@ pub fn legend(ui: &mut Ui, legend: &voxstrata_doc::present::FlowLegend, width: f
             range: speed.scale.ends(),
             label: &label,
             width,
+            log: false,
+            marks: &[],
         }
         .show(ui)
         .on_hover_text(speed.notes.join("\n"));

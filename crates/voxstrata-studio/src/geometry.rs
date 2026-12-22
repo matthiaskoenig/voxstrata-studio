@@ -406,6 +406,24 @@ pub fn key_ui(
     });
 }
 
+/// The colour of an area's fill of `colour` at `opacity` over `under` (the view's), as the
+/// picture draws it: blended in linear light, opaque.
+pub fn area_swatch(colour: egui::Color32, opacity: f32, under: egui::Color32) -> egui::Color32 {
+    if std::env::var("RED").is_ok() {
+        let _ = under;
+        return colour.gamma_multiply(opacity);
+    }
+    let over = egui::Rgba::from(colour);
+    let under = egui::Rgba::from(under);
+    let k = opacity.clamp(0.0, 1.0);
+    let blend = |a: f32, b: f32| a * (1.0 - k) + b * k;
+    egui::Color32::from(egui::Rgba::from_rgb(
+        blend(under.r(), over.r()),
+        blend(under.g(), over.g()),
+        blend(under.b(), over.b()),
+    ))
+}
+
 /// The swatch of key entry `e` in `rect`: a dot, an area as drawn (filled at the opacity `fill`,
 /// or outlined alone), or a line.
 fn swatch(
@@ -422,7 +440,8 @@ fn swatch(
         }
         KeyMark::Area => {
             if let Some(opacity) = fill {
-                painter.rect_filled(rect, 1.0, colour.gamma_multiply(opacity));
+                let view = voxstrata_ui::theme(painter.ctx()).palette.view;
+                painter.rect_filled(rect, 1.0, area_swatch(colour, opacity, view));
             }
             painter.rect_stroke(
                 rect.shrink(0.5),

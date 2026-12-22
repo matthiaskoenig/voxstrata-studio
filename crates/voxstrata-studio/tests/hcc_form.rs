@@ -1530,3 +1530,42 @@ fn an_open_whose_run_was_let_go_meanwhile_keeps_nothing() {
     );
     assert!(voxstrata_studio::live_voxels::store_of(run).is_none());
 }
+
+#[test]
+fn the_form_cut_by_its_actions_fades_out() {
+    // at 1280 x 800 the inputs scroll under the actions: the row the edge cuts fades into the
+    // panel, in both themes
+    for dark in [true, false] {
+        let (mut h, _worker) = harness("scene=hcc");
+        if !dark {
+            h.state_mut().set_light();
+        }
+        h.set_size(egui::vec2(1280.0, 800.0));
+        ready(&mut h);
+        for _ in 0..4 {
+            h.step();
+        }
+        let rect = panel(&h).inputs_rect().expect("the inputs' scroll area");
+        let image = h.render().expect("the picture");
+        let ppp = h.ctx.pixels_per_point();
+        let fill = voxstrata_ui::theme(&h.ctx).palette.panel;
+        // the last row of pixels of the scroll area: the panel's colour all along
+        let y = ((rect.bottom() - 1.0) * ppp).floor() as u32;
+        let off: Vec<(u32, [u8; 4])> = ((rect.left() * ppp).ceil() as u32
+            ..(rect.right() * ppp).floor() as u32)
+            .map(|x| (x, image.get_pixel(x, y).0))
+            .filter(|(_, p)| {
+                p.iter()
+                    .zip(fill.to_array())
+                    .take(3)
+                    .any(|(a, b)| a.abs_diff(b) > 3)
+            })
+            .collect();
+        assert!(
+            off.is_empty(),
+            "dark {dark}: at y {y} of {rect:?}, {} pixels off the panel's colour: {:?}",
+            off.len(),
+            &off[..off.len().min(6)]
+        );
+    }
+}

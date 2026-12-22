@@ -665,11 +665,13 @@ impl Studio {
         if points.pins.is_empty() {
             ui.add_space(6.0);
             // the rows the pane holds, the last one ending in an ellipsis where it is too low
-            // for all of them (a phone's), never a row cut through
+            // for all of them (a phone's), never a row cut through: none where it holds none
             let font = egui::TextStyle::Body.resolve(ui.style());
-            let rows = (ui.available_height() / ui.fonts_mut(|f| f.row_height(&font)))
-                .floor()
-                .max(1.0) as usize;
+            let rows = (ui.available_height() / ui.fonts_mut(|f| f.row_height(&font))).floor();
+            if rows < 1.0 {
+                return;
+            }
+            let rows = rows as usize;
             let mut job = egui::text::LayoutJob::simple(
                 "Click a point of a view to pin it, up to 8: its time course shows here."
                     .to_owned(),
@@ -717,6 +719,7 @@ impl Studio {
                         .allow_boxed_zoom(false)
                         .show_background(false)
                         .show_grid([false, true])
+                        .y_grid_spacer(crate::totals::value_grid)
                         .custom_x_axes(vec![
                             egui_plot::AxisHints::new_x()
                                 .label(if i + 1 == lanes { unit.name } else { "" })
@@ -728,7 +731,10 @@ impl Studio {
                                 .label(name)
                                 .formatter(|m, _| axis_label(m.value))
                                 .min_thickness(48.0)
-                                .label_spacing(16.0..=28.0),
+                                .label_spacing(
+                                    crate::totals::Y_LABEL_SPACING
+                                        ..=2.0 * crate::totals::Y_LABEL_SPACING,
+                                ),
                         ])
                         .show(ui, |plot| {
                             plot.vline(egui_plot::VLine::new("time shown", shown).color(p.muted));

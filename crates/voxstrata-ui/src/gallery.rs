@@ -293,6 +293,8 @@ pub fn gallery(ui: &mut Ui, s: &mut GalleryState) -> bool {
                         range: [0.0, 1.2],
                         label: "ged [mM]",
                         width: 150.0,
+                        log: false,
+                        marks: &[],
                     }
                     .show(ui);
                 },

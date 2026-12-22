@@ -388,7 +388,10 @@ fn vessel_tubes_of_a_result4_store_draw() {
     h.get_by_label("Show the tree A");
     h.get_by_label("Show the tree V");
     assert!(h.state().tubes_drawn() > 0, "the tubes");
-    // the mesh hidden: the tubes are what the pointer finds, and the probe names them
+    // the mesh hidden: the tubes are what the pointer finds, and the probe names them (its
+    // switch scrolled into the inspector's view first)
+    h.get_by_label("Show mesh").scroll_to_me();
+    settle(&mut h);
     h.get_by_label("Show mesh").click();
     settle(&mut h);
     let at = on_panel(&h, 0, [20.0, 15.0, 30.0]);

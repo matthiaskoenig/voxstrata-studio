@@ -169,8 +169,13 @@ fn terminals_draw_as_points_coloured_by_label() {
     let shown: Vec<[u8; 3]> = keys[0].entries.iter().map(|e| e.colour).collect();
     assert_eq!(shown, trees);
     assert_eq!(colours.len(), 4);
-    // the key in the legend's corner
+    // the key in the legend's corner, in a box of its own: no empty box of a colour bar
+    // under it (a geometry alone has no values to colour)
     assert!(h.query_all_by_label("trees.terminals").next().is_some());
+    let chrome = h.state().panel_chrome(0).expect("the panel");
+    let boxes: Vec<&str> = chrome.overlays.iter().map(|(key, _)| *key).collect();
+    assert!(boxes.contains(&"keys"), "the keys' box: {boxes:?}");
+    assert!(!boxes.contains(&"br"), "no legend's box: {boxes:?}");
     // the terminals alone: the trees not drawn
     h.get_by_role_and_label(Role::Tab, "Off").click();
     settle(&mut h);
@@ -830,5 +835,66 @@ fn the_legend_key_wraps_within_each_of_two_panels() {
                 "panel {panel}: {name} {within:?} in {rect:?}"
             );
         }
+    }
+}
+
+#[test]
+fn showing_the_geometry_keeps_the_fitted_slice_and_its_keys_their_own_box() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = result_on(dir.path(), SLIDE_NAME, SLIDE_UM);
+    let mut h = of(result);
+    settle(&mut h);
+    h.state_mut()
+        .add_geometry(&geometry_fixture(SLIDE).display().to_string());
+    until(&mut h, "the geometry over the result", |s| {
+        s.geometry_name().is_some()
+    });
+    settle(&mut h);
+    let chrome = h.state().panel_chrome(0).expect("the panel");
+    let slice = chrome.slice.expect("the slice");
+    // hidden and shown again: the slice stays where it is
+    for _ in 0..2 {
+        h.get_by_label("Show geometry").click();
+        settle(&mut h);
+        let now = h.state().panel_chrome(0).expect("the panel").slice;
+        assert_eq!(now, Some(slice), "the fitted slice");
+    }
+    // the colour bar's box and the keys' are apart, the bar as wide as without keys
+    let corner = |key: &str| {
+        chrome
+            .overlays
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("the overlay {key}: {:?}", chrome.overlays))
+    };
+    let (legend, keys) = (corner("br"), corner("keys"));
+    assert!(!legend.intersects(keys), "{legend:?} {keys:?}");
+    let bar = h.state().legend(0).expect("the colour bar");
+    assert!(
+        bar.ticks.len() >= 2 && legend.height() < 60.0,
+        "the bar's box holds the bar alone: {legend:?} {bar:?}"
+    );
+}
+
+#[test]
+fn an_area_key_shows_the_fill_as_drawn_over_the_view() {
+    // the swatch of a filled area: its colour over the view's at the fills' opacity, blended
+    // as the picture blends it (in linear light), whatever the overlay's box under the swatch
+    let opacity = voxstrata_doc::present::AREA_OVER_DATA;
+    let view = voxstrata_ui::Theme::new(voxstrata_ui::ThemeKind::GraphiteDark)
+        .palette
+        .view;
+    let colour = egui::Color32::from_rgb(220, 60, 60);
+    let swatch = voxstrata_studio::geometry::area_swatch(colour, opacity, view);
+    let over = |c: egui::Color32| egui::Rgba::from(c);
+    let want = over(view) * (1.0 - opacity) + over(colour) * opacity;
+    let got = over(swatch);
+    // opaque: the overlay's box under it does not show through
+    for (k, (g, w)) in got.to_array().iter().zip(want.to_array()).enumerate() {
+        assert!(
+            (g - w).abs() < 0.01,
+            "channel {k}: {got:?} against {want:?}"
+        );
     }
 }

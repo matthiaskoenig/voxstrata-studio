@@ -424,3 +424,273 @@ fn a_backed_scale_bar_reads_on_a_light_picture() {
         );
     }
 }
+
+/// What a closure drawn in a harness saw, kept for the test.
+type Seen<T> = std::sync::Arc<std::sync::Mutex<Option<T>>>;
+
+#[test]
+fn log_ticks_are_decades_and_their_labels_keep_apart() {
+    let seen: Seen<voxstrata_ui::widgets::ColorbarLayout> = Seen::default();
+    let wide: Seen<voxstrata_ui::widgets::ColorbarLayout> = Seen::default();
+    let (into, into_wide) = (seen.clone(), wide.clone());
+    let mut h = Harness::builder()
+        .with_size([400.0, 120.0])
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+        .build_ui(move |ui| {
+            let grey = |t: f32| egui::Color32::from_gray((t * 255.0) as u8);
+            let bar = |range: [f32; 2], width: f32| voxstrata_ui::widgets::Colorbar {
+                sample: &grey,
+                range,
+                label: "ged [mM]",
+                width,
+                log: true,
+                marks: &[],
+            };
+            *into.lock().unwrap() = Some(bar([0.01, 1000.0], 150.0).layout(ui));
+            // six decades in a narrow bar: some decades' labels have no room
+            *into_wide.lock().unwrap() = Some(bar([1e-3, 1e5], 120.0).layout(ui));
+        });
+    h.run();
+    for layout in [seen, wide].map(|s| s.lock().unwrap().take().expect("laid out")) {
+        assert!(
+            layout.note.ends_with("log"),
+            "the note says log: {:?}",
+            layout.note
+        );
+        let ends = &layout.ticks[..2];
+        let decades = &layout.ticks[2..];
+        assert!(
+            !decades.is_empty(),
+            "a decade between the ends is labelled: {:?}",
+            layout.ticks
+        );
+        for tick in decades {
+            let k = tick.value.log10();
+            assert!(
+                (k - k.round()).abs() < 1e-4,
+                "{} is a decade ({:?})",
+                tick.value,
+                layout.ticks
+            );
+        }
+        assert!(ends.iter().all(|e| e.rect.top() == decades[0].rect.top()));
+        let mut rects: Vec<egui::Rect> = layout.ticks.iter().map(|t| t.rect).collect();
+        rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        for pair in rects.windows(2) {
+            assert!(
+                pair[1].left() - pair[0].right() >= 4.0,
+                "labels apart: {:?}",
+                layout.ticks
+            );
+        }
+        // the note is clear of the labels
+        assert!(rects.iter().all(|r| !r.intersects(layout.note_rect)));
+    }
+}
+
+#[test]
+fn timeline_labels_never_crowd_at_uneven_steps() {
+    // the vessel store's output times: dense at first, then a minute apart
+    let times = [
+        0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 180.0, 240.0, 300.0,
+    ];
+    let width_of = |text: &str| 7.0 * text.chars().count() as f32;
+    for rail in [1500.0f32, 900.0, 400.0, 160.0] {
+        let labels = voxstrata_ui::widgets::time_labels(&times, "s", rail, &width_of);
+        assert!(labels.len() >= 2, "at {rail}: {labels:?}");
+        let pitch = rail / (times.len() - 1) as f32;
+        for label in &labels {
+            // every label is an output time, under its place on the rail (an end kept within it)
+            let value = label.text.trim_end_matches(" s");
+            let k = times
+                .iter()
+                .position(|t| voxstrata_ui::widgets::format_value(*t as f32) == value)
+                .unwrap_or_else(|| panic!("at {rail}: {:?} is no output time", label.text));
+            let centre = label.left + label.width / 2.0;
+            let at = (k as f32 * pitch).clamp(label.width / 2.0, rail - label.width / 2.0);
+            assert!(
+                (centre - at).abs() < 0.5,
+                "at {rail}: {label:?} under time {k}"
+            );
+            assert!(label.left >= 0.0 && label.left + label.width <= rail + 0.01);
+        }
+        for pair in labels.windows(2) {
+            let gap = pair[1].left - (pair[0].left + pair[0].width);
+            assert!(gap >= 16.0, "at {rail}: {pair:?} crowd ({gap})");
+        }
+        assert!(
+            labels.last().unwrap().text.ends_with(" s"),
+            "the unit on the last"
+        );
+    }
+}
+
+#[test]
+fn a_phone_timeline_shows_the_last_time() {
+    // Studio as an element on a 360 px phone: 296 px, 272 inside its margins
+    for width in [272.0f32, 300.0, 1280.0] {
+        let rail = std::sync::Arc::new(std::sync::Mutex::new(egui::Rect::NOTHING));
+        let into = rail.clone();
+        let mut h = Harness::builder()
+            .with_size([width, 90.0])
+            .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+            .build_ui(move |ui| {
+                let times: Vec<f64> = (0..16).map(f64::from).collect();
+                let (mut current, mut playing, mut held, mut speed) = (0, false, false, 2.0);
+                let (_, _, places) = voxstrata_ui::widgets::Timeline {
+                    times: &times,
+                    current: &mut current,
+                    playing: &mut playing,
+                    held: &mut held,
+                    speed: &mut speed,
+                    resident: &[],
+                    coarse: &[],
+                    unit: "",
+                }
+                .show_with_rail(ui);
+                *into.lock().unwrap() = places[1];
+            });
+        h.run();
+        assert!(
+            h.query_by_label("0.0 / 15").is_some(),
+            "at {width}: the time and the last time"
+        );
+        let rail = *rail.lock().unwrap();
+        assert!(
+            rail.width() >= 160.0,
+            "at {width}: a rail of {}",
+            rail.width()
+        );
+        assert!(rail.right() <= width + 0.5);
+    }
+}
+
+/// The contrast ratio of two colours (WCAG).
+fn contrast(a: [u8; 4], b: [u8; 4]) -> f32 {
+    let l = |p: [u8; 4]| {
+        let c = egui::Rgba::from(egui::Color32::from_rgb(p[0], p[1], p[2]));
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+    };
+    let (x, y) = (l(a), l(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+#[test]
+fn thumbs_and_a_disabled_primary_read_on_a_light_panel() {
+    let mut h = Harness::builder()
+        .with_size([320.0, 140.0])
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteLight))
+        .wgpu()
+        .build_ui(|ui| {
+            let panel = voxstrata_ui::theme(ui.ctx()).palette.panel;
+            ui.painter()
+                .rect_filled(ui.ctx().content_rect(), 0.0, panel);
+            let mut v = 0.0f32;
+            voxstrata_ui::widgets::ValueSlider::new("Opacity", &mut v, 0.0..=1.0).show(ui);
+            let mut off = false;
+            voxstrata_ui::widgets::switch(ui, &mut off, "Bounds");
+            ui.add_enabled_ui(false, |ui| {
+                voxstrata_ui::widgets::primary_button(ui, "Run study");
+            });
+        });
+    h.run();
+    let picture = h.render().expect("a picture");
+    let panel = voxstrata_ui::theme(&h.ctx).palette.panel.to_array();
+    let ppp = h.ctx.pixels_per_point();
+    let px = |x: f32, y: f32| picture.get_pixel((x * ppp) as u32, (y * ppp) as u32).0;
+    // the most a region's pixels stand out from `against`
+    let most = |r: egui::Rect, against: [u8; 4]| {
+        let mut best = 1.0f32;
+        let mut y = r.top();
+        while y < r.bottom() {
+            let mut x = r.left();
+            while x < r.right() {
+                best = best.max(contrast(px(x, y), against));
+                x += 0.5;
+            }
+            y += 0.5;
+        }
+        best
+    };
+    // the slider's thumb at its start: its top edge, above the track
+    let slider = h.get_by_role(Role::Slider).rect();
+    let (x, cy) = (slider.left() + 7.0, slider.center().y);
+    let top =
+        egui::Rect::from_min_max(egui::pos2(x - 3.0, cy - 9.0), egui::pos2(x + 3.0, cy - 4.0));
+    let edge = most(top, panel);
+    assert!(
+        edge >= 3.0,
+        "the slider's thumb stands out from the panel: {edge}"
+    );
+    // the switch's thumb, off: its edge from its track
+    let switch = h.get_by_role(Role::Switch).rect();
+    let track = px(switch.left() + 2.0, switch.center().y);
+    let thumb = egui::Rect::from_center_size(
+        egui::pos2(switch.left() + 8.0, switch.center().y - 5.0),
+        egui::vec2(6.0, 4.0),
+    );
+    let edge = most(thumb, track);
+    assert!(
+        edge >= 3.0,
+        "the switch's thumb stands out from its track: {edge}"
+    );
+    // the disabled primary: its label reads on its fill
+    let button = h.get_by_label("Run study").rect();
+    let fill = px(button.left() + 3.0, button.center().y);
+    let label = most(button.shrink2(egui::vec2(10.0, 6.0)), fill);
+    assert!(
+        label >= 4.5,
+        "the disabled button's label on its fill: {label}"
+    );
+}
+
+/// The ink of the text in `r` of `picture` (scale `ppp`): its pixels' luminance over the
+/// darkest's, summed.
+fn ink(picture: &image::RgbaImage, r: egui::Rect, ppp: f32) -> f32 {
+    let pixels: Vec<f32> = (((r.left() * ppp) as u32)..((r.right() * ppp) as u32))
+        .flat_map(|x| (((r.top() * ppp) as u32)..((r.bottom() * ppp) as u32)).map(move |y| (x, y)))
+        .map(|(x, y)| luminance(picture.get_pixel(x, y).0))
+        .collect();
+    let floor = pixels.iter().copied().fold(f32::INFINITY, f32::min);
+    pixels.iter().map(|l| l - floor).sum()
+}
+
+#[test]
+fn overlay_text_reads_as_well_in_the_light_theme() {
+    // the views are dark in every theme, and so are the overlays on them: their labels, light on
+    // dark, are as strong in the light theme as in the dark one
+    let mut inks = Vec::new();
+    for kind in [ThemeKind::GraphiteDark, ThemeKind::GraphiteLight] {
+        let mut h = Harness::builder()
+            .with_size([260.0, 80.0])
+            .with_context_setup(move |ctx| install(ctx, kind))
+            .wgpu()
+            .build_ui(|ui| {
+                let view = ui.max_rect();
+                ui.painter()
+                    .rect_filled(view, 0.0, voxstrata_ui::theme(ui.ctx()).palette.view);
+                voxstrata_ui::widgets::overlay(
+                    ui,
+                    view,
+                    voxstrata_ui::widgets::Corner::TopLeft,
+                    ui.scope_id().with("o"),
+                    |ui| {
+                        ui.label(egui::RichText::new("pressure").weak());
+                        ui.label(egui::RichText::new("792 Pa").monospace().strong());
+                    },
+                );
+            });
+        h.run();
+        let picture = h.render().expect("a picture");
+        let ppp = h.ctx.pixels_per_point();
+        let weak = ink(&picture, h.get_by_label("pressure").rect(), ppp);
+        let strong = ink(&picture, h.get_by_label("792 Pa").rect(), ppp);
+        inks.push((kind, weak, strong));
+    }
+    let (_, dark_weak, dark_strong) = inks[0];
+    let (_, light_weak, light_strong) = inks[1];
+    assert!(
+        light_weak >= 0.9 * dark_weak && light_strong >= 0.9 * dark_strong,
+        "the labels' ink, light against dark: {inks:?}"
+    );
+}

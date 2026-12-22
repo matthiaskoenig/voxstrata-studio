@@ -362,6 +362,9 @@ struct Found {
     values: Vec<ProbeValue>,
     on_mesh: bool,
     flow: Option<FlowAt>,
+    /// Where on the mesh the point read lies (the point picked lies off its surface by the
+    /// pick's error, a mesh far from the origin by its precision too); none: where picked.
+    placed: Option<[f64; 3]>,
 }
 
 impl Found {
@@ -475,6 +478,7 @@ impl Probe {
                         values,
                         on_mesh: true,
                         flow,
+                        placed: None,
                     },
                 )
             });
@@ -546,6 +550,13 @@ impl Probe {
             .as_ref()
             .filter(|(k, _)| Some(k.time()) == time)
             .map(|(_, f)| f);
+        // where the point read lies on the mesh, once the read of this very point is in
+        let position_um = self
+            .last
+            .as_ref()
+            .filter(|(k, _)| Some(*k) == self.wanted)
+            .and_then(|(_, f)| f.placed)
+            .unwrap_or(position_um);
         ProbeReading::Value {
             per_panel: names
                 .into_iter()
@@ -679,6 +690,7 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3], error: f64) -> Fou
                     velocity: Err(why),
                     velocity_units: "um/s".to_owned(),
                 }),
+                placed: None,
             };
         }
     };
@@ -706,5 +718,6 @@ async fn read_mesh(mesh: &MeshPoints, time: u32, p: [f64; 3], error: f64) -> Fou
         values,
         on_mesh: read.on_mesh[0],
         flow,
+        placed: read.placed.first().copied().flatten(),
     }
 }

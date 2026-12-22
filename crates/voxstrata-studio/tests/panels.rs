@@ -231,7 +231,11 @@ fn apply_to_all_panels_copies_a_panels_settings() {
     h.get_by_role_and_label(Role::Button, "Settings of panel 2")
         .click();
     settle(&mut h);
-    h.get_by_label("Log scale of panel 2").click();
+    // (the popover's switch: the inspector of the panel selected has one too)
+    h.query_all_by_label("Log scale of panel 2")
+        .last()
+        .expect("the popover's log switch")
+        .click();
     settle(&mut h);
     assert!(h.state().document().panels[1].settings.log);
     assert!(!h.state().document().panels[0].settings.log);
@@ -367,11 +371,17 @@ fn overlays_the_scale_bar_and_the_slice_keep_apart_at_every_width() {
                 if chrome.panel.width() > 200.0 {
                     assert!(chrome.scale_bar.is_some(), "{what}: a scale bar");
                 }
+                // a panel wide enough has its legend: over it, or in the side panel where it is
+                // too low for it
                 if chrome.panel.width() > 360.0 {
-                    assert!(
-                        chrome.overlays.iter().any(|(c, _)| *c == "br"),
-                        "{what}: a legend"
-                    );
+                    match h.state().legend(index).map(|l| l.place) {
+                        Some(voxstrata_studio::LegendPlace::Panel(_)) => assert!(
+                            chrome.overlays.iter().any(|(c, _)| *c == "br"),
+                            "{what}: a legend over it"
+                        ),
+                        Some(voxstrata_studio::LegendPlace::SidePanel(_)) => {}
+                        None => panic!("{what}: a legend"),
+                    }
                 }
                 assert_apart(&h, index, &what);
             }

@@ -4597,6 +4597,7 @@ dependencies = [
  "egui",
  "egui-phosphor",
  "egui_kittest",
+ "image",
 ]
 
 [[package]]

@@ -193,7 +193,7 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
     for (i, pin) in entries.iter().enumerate() {
         let (response, row_hovered) = ui
             .push_id(("pin", pin.number), |ui| {
-                let row = ui.horizontal(|ui| {
+                let row = ui.horizontal_top(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                     marker(
@@ -203,14 +203,16 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
                         Pins::colour(pin.number, dark),
                         false,
                     );
-                    // where it is, cut short where the legend is narrow: the button beside it
+                    // where it is, whole: wrapped between its coordinates where the legend is
+                    // narrow, the button beside it
                     let spacing = ui.spacing().item_spacing.x;
                     let width = (ui.available_width() - 18.0 - spacing).max(0.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(width, 18.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
+                        egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.set_min_width(width);
+                            ui.set_width(width);
+                            ui.add_space(2.0);
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(voxstrata_doc::format::format_point(
@@ -219,7 +221,7 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
                                     .monospace()
                                     .size(t.text.small),
                                 )
-                                .truncate(),
+                                .wrap(),
                             );
                         },
                     );

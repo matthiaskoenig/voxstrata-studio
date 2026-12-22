@@ -13,6 +13,7 @@ egui-phosphor.workspace = true
 [dev-dependencies]
 eframe.workspace = true
 egui_kittest.workspace = true
+image.workspace = true
 
 [lints]
 workspace = true

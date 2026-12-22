@@ -1313,6 +1313,11 @@ impl Presenter {
     }
 
     /// The scale of the colour bar of mesh panel `panel` of `doc`.
+    /// The names of the mesh store's facet tags (none: no mesh store).
+    pub(super) fn mesh_tags(&self) -> Option<&[String]> {
+        self.mesh.as_ref().map(|m| m.tags.as_slice())
+    }
+
     pub(super) fn mesh_scale(&self, doc: &Document, panel: usize) -> Option<Scale> {
         let m = self.mesh.as_ref()?;
         let p = doc.panels.get(panel)?;

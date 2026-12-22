@@ -222,6 +222,10 @@ pub enum Setting {
     Vessels,
     /// The log scale.
     Log,
+    /// The edges of the cells or the voxels.
+    Edges,
+    /// The tags' outlines.
+    Tags,
 }
 
 /// What a panel can draw, and why not where it cannot.
@@ -678,6 +682,36 @@ impl Presenter {
             .cloned()
     }
 
+    /// The tags of the store a panel outlines (the boundaries; at most as many as have their
+    /// own colour), by name, each with the index of its colour in [`Look::tags`].
+    pub fn outline_tags(&self) -> Vec<(String, usize)> {
+        if let Some(names) = self.mesh_tags() {
+            return names
+                .iter()
+                .take(voxstrata_render::FEM_TAGS as usize)
+                .enumerate()
+                .map(|(k, name)| (name.clone(), k))
+                .collect();
+        }
+        let Some(images) = &self.flow.images.tags else {
+            return Vec::new();
+        };
+        images
+            .kinds
+            .iter()
+            .take(TAG_COLOURS)
+            .enumerate()
+            .filter(|(_, (_, kind))| {
+                matches!(
+                    kind,
+                    voxstrata_data::TagKind::BoundaryOutside
+                        | voxstrata_data::TagKind::BoundaryInside
+                )
+            })
+            .map(|(k, (name, _))| (name.clone(), k))
+            .collect()
+    }
+
     /// What panel `panel` of `doc` can draw.
     pub fn caps(&self, doc: &Document, panel: usize) -> PanelCaps {
         let source = doc
@@ -728,6 +762,30 @@ impl Presenter {
         }
         if range[1] <= 0.0 {
             reasons.push((Setting::Log, "A range with no value above 0 stays linear."));
+        }
+        // a volume or iso view has no cut: no edges, outlines nor pressure lines on it
+        let mode = doc.panels.get(panel).map(|p| p.settings.mode);
+        if three_d && !flat {
+            let none = match mode {
+                Some(Mode3d::Volume) => Some([
+                    "The volume view draws no edges: the cutaway and the 2D slice do.",
+                    "The volume view outlines no tags: the cutaway and the 2D slice do.",
+                    "The volume view draws no pressure lines: the cutaway and the 2D slice do.",
+                ]),
+                Some(Mode3d::Iso) => Some([
+                    "The iso view draws no edges: the cutaway and the 2D slice do.",
+                    "The iso view outlines no tags: the cutaway and the 2D slice do.",
+                    "The iso view draws no pressure lines: the cutaway and the 2D slice do.",
+                ]),
+                _ => None,
+            };
+            if let Some([edges, tags, pressure]) = none {
+                reasons.push((Setting::Edges, edges));
+                reasons.push((Setting::Tags, tags));
+                if offer.pressure {
+                    reasons.push((Setting::Pressure, pressure));
+                }
+            }
         }
         PanelCaps {
             three_d: !flat,
