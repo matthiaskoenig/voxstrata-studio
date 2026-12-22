@@ -352,12 +352,7 @@ fn the_tags_take_the_tokens_colours_outside_studio() {
     // voxstrata-batch and a presenter of no host draw with the tokens' tag colours, which the
     // presenter's default look mirrors (it does not depend on voxstrata-ui)
     let look = voxstrata_doc::present::Look::default();
-    assert_eq!(
-        look.tags,
-        voxstrata_studio::mesh::tag_colours(&voxstrata_ui::Theme::new(
-            voxstrata_ui::ThemeKind::GraphiteDark
-        ))
-    );
+    assert_eq!(look.tags, voxstrata_studio::mesh::tag_colours());
 }
 
 #[test]

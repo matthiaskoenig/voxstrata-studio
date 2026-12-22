@@ -50,8 +50,7 @@ pub struct Palette {
     pub text: Color32,
     /// Secondary text: labels, units, captions.
     pub muted: Color32,
-    /// Behind rendered views: the chrome's own lightness (light in the light theme, for
-    /// documents and figures; dark in the others).
+    /// Behind rendered views (dark in every theme: data reads best on dark).
     pub view: Color32,
     /// Inputs and buttons.
     pub control: Color32,
@@ -67,11 +66,11 @@ pub struct Palette {
     pub overlay: Color32,
     /// The hairline around overlays.
     pub overlay_line: Color32,
-    /// Text on overlays (they are dark in every theme, on a light view as on a dark one).
+    /// Text on overlays (they sit on dark views in every theme).
     pub overlay_text: Color32,
     /// Secondary text on overlays.
     pub overlay_muted: Color32,
-    /// Fields and buttons on overlays (dark, as the overlays, in every theme).
+    /// Fields and buttons on overlays (dark, as the views beneath them, in every theme).
     pub overlay_control: Color32,
     /// Success, live.
     pub success: Color32,
@@ -197,7 +196,7 @@ impl Theme {
                 line: rgb(0xdcdfe4),
                 text: rgb(0x1d2024),
                 muted: rgb(0x646b74),
-                view: rgb(0xf7f8fa),
+                view: rgb(0x101114),
                 control: rgb(0xffffff),
                 control_hover: rgb(0xf2f3f5),
                 accent: ACCENT,
@@ -272,23 +271,7 @@ impl Theme {
         self.on_overlay || self.kind != ThemeKind::GraphiteLight
     }
 
-    /// Whether its views are drawn on a dark background (every theme's but the light one's).
-    pub fn dark_view(&self) -> bool {
-        let [r, g, b, _] = self.palette.view.to_array();
-        u32::from(r) + u32::from(g) + u32::from(b) < 3 * 128
-    }
-
-    /// The colours of a mesh's tags on its views: [`TAG_COLOURS`] on a dark view,
-    /// [`TAG_COLOURS_ON_LIGHT`] on a light one.
-    pub fn tag_colours(&self) -> [Color32; 8] {
-        if self.dark_view() {
-            TAG_COLOURS
-        } else {
-            TAG_COLOURS_ON_LIGHT
-        }
-    }
-
-    /// The theme of what sits on an overlay, dark in every theme (whatever the view beneath): the
+    /// The theme of what sits on an overlay, dark as the views beneath it in every theme: the
     /// dark chrome's surfaces (the light theme's are Graphite dark's) with the overlay's text,
     /// lines and controls.
     pub fn on_overlay(&self) -> Theme {
@@ -378,7 +361,7 @@ pub const PIN_INKS: [(Color32, Color32); 8] = {
 };
 
 /// The colours of a mesh's tags (their outlines on a slice and their walls in 3D), by tag in
-/// the store's order, on a dark view: bright. [`Theme::tag_colours`] gives a theme's.
+/// the store's order: bright, on the views' dark background (in either theme).
 pub const TAG_COLOURS: [Color32; 8] = [
     Color32::from_rgb(242, 242, 242),
     Color32::from_rgb(255, 120, 200),
@@ -388,19 +371,6 @@ pub const TAG_COLOURS: [Color32; 8] = [
     Color32::from_rgb(120, 255, 120),
     Color32::from_rgb(255, 110, 80),
     Color32::from_rgb(190, 190, 190),
-];
-
-/// The colours of a mesh's tags on a light view (the light theme's): [`TAG_COLOURS`] deep, in
-/// the same hues and order.
-pub const TAG_COLOURS_ON_LIGHT: [Color32; 8] = [
-    Color32::from_rgb(58, 63, 70),
-    Color32::from_rgb(194, 24, 120),
-    Color32::from_rgb(0, 119, 168),
-    Color32::from_rgb(168, 100, 0),
-    Color32::from_rgb(106, 79, 201),
-    Color32::from_rgb(30, 130, 50),
-    Color32::from_rgb(196, 60, 30),
-    Color32::from_rgb(110, 115, 122),
 ];
 
 /// The totals' colours by letter (a categorical set apart from the points'), (light, dark).

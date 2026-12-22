@@ -520,8 +520,7 @@ pub fn describe(mesh: &MeshSummary) -> String {
     format!("{} vertices \u{00b7} {} {cells}", mesh.vertices, mesh.cells)
 }
 
-/// The tags' colours on the views of `theme` (voxstrata-ui's tokens), linear RGBA as the
-/// presenter takes them.
-pub fn tag_colours(theme: &voxstrata_ui::Theme) -> [[f32; 4]; TAG_COLOURS] {
-    theme.tag_colours().map(|c| egui::Rgba::from(c).to_array())
+/// The tags' colours (voxstrata-ui's tokens), linear RGBA as the presenter takes them.
+pub fn tag_colours() -> [[f32; 4]; TAG_COLOURS] {
+    voxstrata_ui::tokens::TAG_COLOURS.map(|c| egui::Rgba::from(c).to_array())
 }

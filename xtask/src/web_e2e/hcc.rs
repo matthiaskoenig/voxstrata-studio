@@ -17,8 +17,9 @@ use super::run::{
 };
 use super::{axi, check, eval, open, point, rect, stats};
 
-/// Whether the 3D view of the screenshot `shot` (of the page's first panel) is drawn on its
-/// theme's background: light in the light theme, dark in the dark (`theme`'s tokens).
+/// Whether the 3D view of the screenshot `shot` (of the page's first panel) is drawn on a
+/// dark background in `theme`: rendered views are dark in every theme (voxstrata-ui's `view`
+/// token: data reads best on dark).
 fn backed(shot: &Path, theme: &str, at: &str) -> Result<(), String> {
     let s = stats()?;
     let [x0, y0, x1, y1] = rect(&s["places"]["panels"][0]).ok_or(format!("no panel: {s}"))?;
@@ -26,17 +27,12 @@ fn backed(shot: &Path, theme: &str, at: &str) -> Result<(), String> {
     let picture = super::png::read(&bytes)?;
     let [r, g, b, _] = picture.commonest([x0 as usize, y0 as usize, x1 as usize, y1 as usize]);
     let light = (u32::from(r) + u32::from(g) + u32::from(b)) / 3;
-    let wanted = if theme == "light" {
-        light > 200
-    } else {
-        light < 40
-    };
-    if wanted {
+    if light < 40 {
         Ok(())
     } else {
         Err(format!(
-            "{at} the {theme} theme's 3D view should be on its theme's background: it is \
-             rgb({r}, {g}, {b})"
+            "{at} the {theme} theme's 3D view should be on a dark background, as in every \
+             theme: it is rgb({r}, {g}, {b})"
         ))
     }
 }

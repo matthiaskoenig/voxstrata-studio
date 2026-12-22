@@ -4108,8 +4108,8 @@ impl Studio {
         self.presenter.look.bounds = self
             .bounds_visible
             .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
-        // the tags' colours stand out on the views' background (the theme's)
-        self.presenter.look.tags = crate::mesh::tag_colours(&voxstrata_ui::theme_in(ui));
+        // the tags' colours stand out on the views' background (dark in either theme)
+        self.presenter.look.tags = crate::mesh::tag_colours();
         // a surface whose values could not be read: bare, in the theme's neutral
         self.presenter.look.bare = linear(voxstrata_ui::theme_in(ui).palette.muted);
         for (id, why) in self.stage.take_volume_refusals() {
