@@ -48,9 +48,10 @@ the same GPU. The same store, variable, slice and time; each at the camera it op
 | bile-200um, slice z = 10 000 um | [viewer](m2-pictures/viewer-bile-2d.webp) | [web](m2-pictures/studio-web-bile-2d.webp) | |
 
 The bile pictures are not of one time: each app opened at its own (the viewer at 24.2 min, Studio at
-30 min); M1 compared that store at one time. Its log scale is
-[here](m2-pictures/studio-web-bile-log.webp). The lobule run gives the same figures in both: 3 512
-cells, 170 fmol/um of S and 197 amol/um of P at 30 min.
+30 min); M1 compared that store at one time. The log scale of Studio's picture, at the same time and
+in the same theme, is [here](m2-pictures/studio-web-bile-log.webp). The lobule run gives the same figures in both: 3 512
+cells, 170 fmol/um of S and 197 amol/um of P at 30 min, -1.08 pmol/um and 125 fmol/um of them from the
+cells, and a portal inflow of 5 950 um2/s.
 
 ### Found and fixed
 
@@ -63,8 +64,38 @@ cells, 170 fmol/um of S and 197 amol/um of P at 30 min.
    olive. It is flat now, as the voxel cutaway's.
 3. **Walls were not tinted** in the cutaway.
 
+The first pictures of this comparison still showed four defects, which are fixed too; the pictures
+above are of after:
+
+4. **Two pieces of one tree which meet were speckled** at the joint, where their lumens differ. The
+   ends of all pieces on a face now have exactly the face's depth, and one of them is drawn
+   (`where_two_pieces_of_a_tree_meet_on_a_cut_one_cap_is_drawn`).
+5. **The dark halo of the walls' outlines was broken**, in 2D at each bend and in 3D along whole
+   edges: each piece of a line was drawn alone, its halo over the piece before it, and half of it
+   lay behind the face. A line is now joined at its bends and lies on its face
+   (`a_ring_of_segments_is_whole_and_even_at_its_bends`,
+   `a_line_on_a_face_seen_at_an_angle_is_drawn_over_its_whole_width`).
+6. **Pale green specks on the cut face of the vessel store** were the biliary tree: its vessels are
+   84 to 187 um in radius where a pixel is about 300 um, and each pixel a vessel touched was drawn
+   in full or not at all. A vessel thinner than a pixel now covers its share of it, so the tree
+   shows as a faint tint in place of specks (`the_cap_of_a_vessel_thinner_than_a_pixel_covers_its_share`).
+7. **After a lobule run the cells' totals and the portal inflow were missing.** The totals start
+   with the amounts, what each substance received from the cells (less than nothing: taken up) and
+   the inflow of the first; the run's panel says the blood's portal inflow
+   (`a_runs_totals_show_amounts_and_inflow_and_keep_their_size`,
+   `the_panel_runs_and_stops_a_fake_run_keeping_its_frames`).
+
+Asking of each capability of the checklist whether both kinds of store do it found two more, fixed
+as well (`studio/tests/both_kinds.rs`): a mesh's slice at its lower bound was empty, and a voxel
+image kept once had a flat time course where a mesh's pressure has none.
+
 ### Different, and left so
 
+- **The 3D view opens at another angle**: 26 degrees above the slice, where the viewer looks down
+  more steeply. It is Studio's own opening view, one for voxels, meshes and geometries, low enough
+  that a block's sides and its depth are seen with its cut face. It hides nothing the viewer's
+  angle showed: the clip takes away all that lies above the cut face, so the face, its walls'
+  outlines and the vessels on it are all in view; the face is seen more foreshortened.
 - **The view opens smaller.** Studio fits the box of the data into 72 % of the panel, the viewer
   the tissue into nearly all of it, and Studio's panel shares the window with the time courses. The
   reader zooms or folds the panes away.

@@ -1,0 +1,101 @@
+# The raw output behind docs/results/m2-performance.md
+
+Measured on 2026-12-23 on the code of commit 1b8d6a8 (branch m2), a release build
+(cargo build --release -p voxstrata-studio) and its page (cargo xtask web). The stores by name in
+<>; each is a link to its folder on the local SSD. Three other windows of Studio were open on the
+desktop meanwhile, at rest (0.2 % of a core each). Of the output only the paths are shortened and
+the escapes of the quotes taken out.
+
+## The desktop window
+
+In a compositor of its own, without a screen, in a runtime folder of its own:
+
+$ dbus-run-session -- gnome-shell --headless --wayland --no-x11 --wayland-display=t17-0 \
+    --virtual-monitor 2560x1440@60
+
+$ voxstrata-studio "?store=<lobules7>&p1.view=3d" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.529842866,"seconds":15.005658101,"frames":1285,"fps":85.6343648076565,"frame_ms":{"p50":9.378107,"p90":19.549214,"p99":20.607654999999998,"max":80.867537},"playback":{"speed_per_s":2.0,"steps_per_s":1.9992458709958716},"peak_rss_mib":249.85546875}
+$ voxstrata-studio "?store=<lobules7>&p1.view=3d&p1.mode=volume" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.599287858,"seconds":15.004013532,"frames":1239,"fps":82.57790472912511,"frame_ms":{"p50":9.972959999999999,"p90":19.53442,"p99":21.126914,"max":81.46963699999999},"playback":{"speed_per_s":2.0,"steps_per_s":1.9994650055478236},"peak_rss_mib":297.5625}
+$ voxstrata-studio "?store=<vessels-ged>&p1.view=3d" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.526223354,"seconds":15.015071634,"frames":1232,"fps":82.05089060049968,"frame_ms":{"p50":10.355879,"p90":19.516374,"p99":21.455732,"max":80.139912},"playback":{"speed_per_s":2.0,"steps_per_s":1.9979924659212585},"peak_rss_mib":266.73828125}
+$ voxstrata-studio "?store=<vessels-ged>&p1.view=3d&p1.mode=volume" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.665349066,"seconds":15.012002557,"frames":1050,"fps":69.94403285059339,"frame_ms":{"p50":11.551433999999999,"p90":19.655407,"p99":21.476932,"max":84.144212},"playback":{"speed_per_s":2.0,"steps_per_s":1.9984009385883825},"peak_rss_mib":318.296875}
+$ voxstrata-studio "?store=<bile-200um>&p1.view=3d" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.552739343,"seconds":15.016114126,"frames":829,"fps":55.207358777635335,"frame_ms":{"p50":16.765108,"p90":20.409475999999998,"p99":47.081573,"max":99.13865600000001},"playback":{"speed_per_s":2.0,"steps_per_s":1.9978537555235947},"peak_rss_mib":342.62109375}
+$ voxstrata-studio "?store=<bile-200um>&p1.view=3d&p1.mode=volume" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.562667425,"seconds":15.004224089,"frames":607,"fps":40.455274221411294,"frame_ms":{"p50":23.716452999999998,"p90":27.923011000000002,"p99":48.38968,"max":83.24562900000001},"playback":{"speed_per_s":2.0,"steps_per_s":1.9994369466924857},"peak_rss_mib":322.22265625}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.430969263,"seconds":15.125618484,"frames":99,"fps":6.5451869029172585,"frame_ms":{"p50":150.33259600000002,"p90":152.617479,"p99":170.535753,"max":174.287952},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":260.5859375}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d" --size 1280x720 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[1280.0,720.0],"first_picture_s":0.411199259,"seconds":15.014333683,"frames":103,"fps":6.860111289295634,"frame_ms":{"p50":144.582066,"p90":146.28069799999997,"p99":168.38479,"max":178.830603},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":260.22265625}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=lines" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.449419755,"seconds":15.046475634,"frames":176,"fps":11.697091350900731,"frame_ms":{"p50":84.335366,"p90":86.83391,"p99":97.779925,"max":146.8287},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":260.328125}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=off" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2486.0,1376.0],"first_picture_s":0.414487907,"seconds":15.008593332,"frames":195,"fps":12.992556709777604,"frame_ms":{"p50":75.958033,"p90":76.538244,"p99":86.786092,"max":126.494921},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":260.46875}
+
+## In Chrome
+
+Headless, by chrome-devtools-axi, with
+--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-features=Vulkan --use-angle=vulkan
+The page and the stores from one server on 127.0.0.1. For each, a window of 2560 x 1440:
+
+$ chrome-devtools-axi open "<server>/studio/?store=<server>/s/<store>&theme=light"
+$ chrome-devtools-axi eval --full "$(sed '/^\/\//d' docs/results/m2-perf.js)"
+
+== <lobules7>&p1.view=3d
+result: {"viewport":[2560,1440,1],"first_picture_s":1.396484999999404,"worker":true,"worker_fps":60.57142857142857,"worker_max_gap_ms":17.050000000745058,"main_fps":60.02584908928893,"main_gap_ms":{"p50":16.570000000298023,"p90":18.644999999552965,"max":23.62000000104308},"playback_steps_per_s":1.932019560032607,"playing":true,"js_heap_mib":7.673824310302734}
+== <lobules7>&p1.view=3d&p1.mode=volume
+result: {"viewport":[2560,1440,1],"first_picture_s":1.581339999999851,"worker":true,"worker_fps":60.714285714285715,"worker_max_gap_ms":17.399999998509884,"main_fps":60.07125969831175,"main_gap_ms":{"p50":16.615000002086163,"p90":18.615000002086163,"max":25.565000001341105},"playback_steps_per_s":1.9313376177949453,"playing":true,"js_heap_mib":3.3076915740966797}
+== <vessels-ged>&p1.view=3d
+result: {"viewport":[2560,1440,1],"first_picture_s":1.791640000000596,"worker":true,"worker_fps":60.642857142857146,"worker_max_gap_ms":17.309999998658895,"main_fps":60.025809099284416,"main_gap_ms":{"p50":16.600000001490116,"p90":18.679999999701977,"max":25.449999999254942},"playback_steps_per_s":1.9320182728959467,"playing":true,"js_heap_mib":3.648562431335449}
+== <vessels-ged>&p1.view=3d&p1.mode=volume
+result: {"viewport":[2560,1440,1],"first_picture_s":2.0094149999991058,"worker":true,"worker_fps":60.642857142857146,"worker_max_gap_ms":17.03500000014901,"main_fps":60.04941246882266,"main_gap_ms":{"p50":16.53500000014901,"p90":18.33500000089407,"max":25.36999999731779},"playback_steps_per_s":1.932777981793404,"playing":true,"js_heap_mib":3.3908824920654297}
+
+## What the first picture in Chrome is made of
+
+The same page with this before its own script, and a mark after each step of it; three rounds.
+Each mark: what ended, ms from the navigation.
+
+window.marks=[];const M=n=>marks.push([n,Math.round(performance.now())]);
+const W=Worker;window.Worker=class extends W{constructor(u,o){super(u,o);const n=(o&&o.name)||String(u);M('worker '+n+' made');let k=0;this.addEventListener('message',e=>{if(k++<1)M('worker '+n+' first answer');});}};
+const G=navigator.gpu,R=G.requestAdapter.bind(G);G.requestAdapter=async(...a)=>{const x=await R(...a);M('adapter');const D=x.requestDevice.bind(x);x.requestDevice=async(...b)=>{const d=await D(...b);M('device');return d;};return x;};
+
+<lobules7>&p1.view=3d "adapter 28, compiled 85, wasm started 88, worker mesh made 145, worker mesh first answer 729, worker render made 733, worker render first answer 834, adapter 871, adapter 872, device 893, studio runs 922, first picture 1488"
+<lobules7>&p1.view=3d&p1.mode=volume "adapter 22, compiled 76, wasm started 79, worker mesh made 138, worker mesh first answer 710, worker render made 713, worker render first answer 749, adapter 787, adapter 787, device 799, studio runs 817, first picture 1514"
+<vessels-ged>&p1.view=3d "adapter 23, compiled 76, wasm started 79, worker mesh made 139, worker mesh first answer 1149, worker render made 1152, worker render first answer 1198, adapter 1239, adapter 1241, device 1252, studio runs 1268, first picture 1819"
+<vessels-ged>&p1.view=3d&p1.mode=volume "adapter 23, compiled 77, wasm started 80, worker mesh made 135, worker mesh first answer 1104, worker render made 1107, worker render first answer 1145, adapter 1181, adapter 1182, device 1193, studio runs 1209, first picture 1943"
+<lobules7>&p1.view=3d "adapter 24, compiled 78, wasm started 81, worker mesh made 135, worker mesh first answer 715, worker render made 718, worker render first answer 755, adapter 792, adapter 793, device 804, studio runs 820, first picture 1352"
+<lobules7>&p1.view=3d&p1.mode=volume "adapter 25, compiled 77, wasm started 80, worker mesh made 139, worker mesh first answer 713, worker render made 716, worker render first answer 765, adapter 820, adapter 821, device 831, studio runs 847, first picture 1638"
+<vessels-ged>&p1.view=3d "adapter 36, compiled 112, wasm started 115, worker mesh made 175, worker mesh first answer 1173, worker render made 1176, worker render first answer 1224, adapter 1261, adapter 1261, device 1273, studio runs 1289, first picture 1850"
+<vessels-ged>&p1.view=3d&p1.mode=volume "adapter 24, compiled 84, wasm started 87, worker mesh made 144, worker mesh first answer 1116, worker render made 1119, worker render first answer 1189, adapter 1236, adapter 1237, device 1247, studio runs 1261, first picture 1994"
+<lobules7>&p1.view=3d "adapter 24, compiled 79, wasm started 82, worker mesh made 136, worker mesh first answer 716, worker render made 719, worker render first answer 820, adapter 857, adapter 858, device 869, studio runs 884, first picture 1394"
+<lobules7>&p1.view=3d&p1.mode=volume "adapter 21, compiled 75, wasm started 77, worker mesh made 133, worker mesh first answer 685, worker render made 689, worker render first answer 763, adapter 800, adapter 800, device 816, studio runs 835, first picture 1672"
+<vessels-ged>&p1.view=3d "adapter 21, compiled 76, wasm started 78, worker mesh made 133, worker mesh first answer 1115, worker render made 1118, worker render first answer 1156, adapter 1193, adapter 1193, device 1204, studio runs 1220, first picture 1770"
+<vessels-ged>&p1.view=3d&p1.mode=volume "adapter 27, compiled 90, wasm started 93, worker mesh made 148, worker mesh first answer 1139, worker render made 1142, worker render first answer 1188, adapter 1229, adapter 1231, device 1270, studio runs 1297, first picture 1968"
+
+## The memory of Chrome's processes
+
+A new browser for each store, opened with &p1.view=3d&autoplay=1; 15 s later, the proportional
+share (Pss of /proc/<pid>/smaps_rollup) of each. The largest renderer is Studio's page.
+
+== <lobules7>
+renderer 341 MiB PSS
+gpu-process 137 MiB PSS
+renderer 10 MiB PSS
+renderer 15 MiB PSS
+== <vessels-ged>
+renderer 377 MiB PSS
+renderer 11 MiB PSS
+renderer 16 MiB PSS
+gpu-process 140 MiB PSS
+
+## The probe's cell locator
+
+$ cargo run --release -p voxstrata-studio --example locate_time -- <lobules7> <vessels-ged>
+
+{"mesh":"<lobules7>","cells":451779,"locator_s":0.087360558,"points":20536,"most_cells_in_a_bucket":246,"locate_us":{"p50":1.224,"p90":2.645,"p99":4.6530000000000005,"max":28.468}}
+{"mesh":"<vessels-ged>","cells":553482,"locator_s":0.1095104,"points":20500,"most_cells_in_a_bucket":790,"locate_us":{"p50":1.576,"p90":4.325,"p99":9.017,"max":34.739}}
+{"mesh":"uniform","cells":546750,"locator_s":0.053656994,"points":20250,"most_cells_in_a_bucket":48,"locate_us":{"p50":0.451,"p90":0.6759999999999999,"p99":1.335,"max":28.449}}
+{"mesh":"refined 100 : 1","cells":546750,"locator_s":0.047901282,"points":20250,"most_cells_in_a_bucket":4374,"locate_us":{"p50":1.342,"p90":9.959999999999999,"p99":42.344,"max":122.90599999999999}}
+{"mesh":"refined 10000 : 1","cells":546750,"locator_s":0.048646133,"points":20250,"most_cells_in_a_bucket":82944,"locate_us":{"p50":33.75,"p90":985.1250000000001,"p99":2248.816,"max":2655.184}}
