@@ -6,6 +6,7 @@
 //!
 //! The checks: `opens_and_draws`, `scrubs_and_plays`, `main_thread_blocks_do_not_stall_the_view`,
 //! `a_pin_reads_the_same_value_as_native` (against `values_at`, the native reader),
+//! `keys_with_alt_ctrl_or_cmd_are_left_to_the_browser`,
 //! `a_lost_device_comes_back_without_a_reload` and `the_fallback_says_where_it_draws`. It prints what `docs/results/m1-web.md` records.
 //!
 //! Then the runs in the browser ([`run`]): `cargo xtask web-e2e run` runs those alone; and the
@@ -201,6 +202,45 @@ fn wait_for(what: &str, limit: Duration, ok: impl Fn(&Value) -> bool) -> Result<
     }
 }
 
+/// The arrows pressed on the view's canvas with Alt, Ctrl or Cmd (each one's event not
+/// prevented, the view where it was: its address the same), then a plain one (prevented, the
+/// view panned), and Home, which fits it again.
+fn browser_keys() -> Result<(), String> {
+    let s = stats()?;
+    let panel = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+    let (x, y) = centre(panel);
+    // the pointer resting on the view, the canvas focused
+    point(x, y, false)?;
+    let pressed = eval(
+        "async () => { const c = document.getElementById('studio'); c.focus(); \
+         const press = (key, m) => c.dispatchEvent(new KeyboardEvent('keydown', \
+           { key, code: key, bubbles: true, cancelable: true, ...m })); \
+         const settle = () => new Promise(r => setTimeout(r, 800)); \
+         await settle(); const before = location.href; const prevented = []; \
+         for (const [name, m] of [['Alt', { altKey: true }], ['Ctrl', { ctrlKey: true }], \
+           ['Cmd', { metaKey: true }]]) \
+           for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) \
+             if (!press(key, m)) prevented.push(`${name}+${key}`); \
+         await settle(); const kept = location.href; \
+         const plain = !press('ArrowLeft', {}); await settle(); const panned = location.href; \
+         press('Home', {}); await settle(); \
+         return { prevented, moved: kept !== before, plain, panned: panned !== kept, before, kept } }",
+    )?;
+    if pressed["prevented"]
+        .as_array()
+        .is_none_or(|p| !p.is_empty())
+    {
+        return Err(format!("the browser's keys were prevented: {pressed}"));
+    }
+    if pressed["moved"] != false {
+        return Err(format!("the browser's keys moved the view: {pressed}"));
+    }
+    if pressed["plain"] != true || pressed["panned"] != true {
+        return Err(format!("a plain arrow should be the view's: {pressed}"));
+    }
+    Ok(())
+}
+
 fn device_loss() -> Result<(), String> {
     let before = wait_for("the view rests", Duration::from_secs(60), settled)?;
     let uploads = before["uploads"].as_u64().unwrap_or(0);
@@ -353,7 +393,13 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         return verdict(&failed);
     }
     if only_runs {
-        let result = run::checks(&base, &out, &mut failed);
+        // `run <part of a check's name>`: those checks alone
+        let only = args
+            .iter()
+            .skip_while(|a| *a != "run")
+            .nth(1)
+            .map(String::as_str);
+        let result = run::checks(&base, &out, &mut failed, only);
         let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");
@@ -378,7 +424,8 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         let _ = axi(&["stop"]);
         Ok(())
     } else {
-        drive(&base, &out, &mut m, &mut failed).and_then(|()| run::checks(&base, &out, &mut failed))
+        drive(&base, &out, &mut m, &mut failed)
+            .and_then(|()| run::checks(&base, &out, &mut failed, None))
     };
     let result = result.and_then(|()| element::checks(&base, &out, &mut failed, only));
     let _ = axi(&["stop"]);
@@ -619,6 +666,14 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
     // a_pin_reads_the_same_value_as_native: probe and pin the first panel's centre
     check("a_pin_reads_the_same_value_as_native", pin(), failed);
     let _ = axi(&["screenshot", &out.join("e2e-pinned.png").to_string_lossy()]);
+
+    // keys_with_alt_ctrl_or_cmd_are_left_to_the_browser: an arrow with one of them pressed on
+    // the view is neither prevented nor taken by it; a plain arrow is the view's
+    check(
+        "keys_with_alt_ctrl_or_cmd_are_left_to_the_browser",
+        browser_keys(),
+        failed,
+    );
 
     // a_lost_device_comes_back_without_a_reload: the worker's device is lost (as where a tab is
     // put away); it comes back on a new one and reads the view's bricks again

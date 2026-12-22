@@ -106,14 +106,18 @@ const STYLE = `
     color: var(--status-text, inherit); background: var(--status-back, transparent);
   }
   .status:empty { display: none; }
+  /* centred in its inset: where Studio says it covers none of a view's overlays (#placeHint),
+     else the element */
   .hint {
-    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-    max-width: calc(100% - 48px); box-sizing: border-box; padding: 8px 14px; border-radius: 6px;
+    position: absolute; inset: 0 24px; margin: auto; width: fit-content; height: fit-content;
+    box-sizing: border-box; padding: 8px 14px; border-radius: 6px;
     text-align: center; color: var(--hint-text, inherit);
     background: var(--hint-back, transparent); border: 1px solid var(--hint-line, transparent);
     opacity: 0; transition: opacity 0.2s;
   }
   .hint.shown { opacity: 1; }
+  /* where a view leaves it little room: as Studio's small text and its overlays' margins */
+  .hint.compact { font-size: 11px; line-height: 1.25; padding: 4px 8px; }
 `;
 
 class VoxstrataStudio extends HTMLElement {
@@ -135,6 +139,7 @@ class VoxstrataStudio extends HTMLElement {
   #status;
   #hint;
   #hintTimer = 0;
+  #hintFrame = 0;
   #attributes = new MutationObserver(() => this.#attributesChanged());
   #page = new MutationObserver(() => this.#followPage());
   #media = matchMedia("(prefers-color-scheme: dark)");
@@ -425,6 +430,44 @@ class VoxstrataStudio extends HTMLElement {
     this.#hint.classList.add("shown");
     clearTimeout(this.#hintTimer);
     this.#hintTimer = setTimeout(() => this.#hint.classList.remove("shown"), HINT_MS);
+    // over the view under the pointer, clear of its overlays: followed frame by frame while
+    // shown, as the probe's readout comes with the pointer
+    const r = this.#canvas.getBoundingClientRect();
+    const [x, y] = [event.clientX - r.left, event.clientY - r.top];
+    cancelAnimationFrame(this.#hintFrame);
+    const follow = () => {
+      this.#placeHint(x, y);
+      if (this.#hint.classList.contains("shown")) this.#hintFrame = requestAnimationFrame(follow);
+    };
+    follow();
+  }
+
+  // The hint centred in a room Studio leaves clear over the view at (x, y) of the canvas (its
+  // title, tools, notes, time, readout, legend and scale bar uncovered): the first it fits in,
+  // as it is or else compact, or the one it overflows least; where Studio says none, centred on
+  // the element.
+  #placeHint(x, y) {
+    const handle = this.#run?.handle;
+    const rooms = handle ? handle.hint_rooms(x, y) : [];
+    // (the window busy: where it was)
+    if (rooms === undefined) return;
+    const hint = this.#hint;
+    const frame = hint.parentElement;
+    let least = null;
+    for (const compact of [false, true]) {
+      hint.classList.toggle("compact", compact);
+      for (let i = 0; i + 4 <= rooms.length; i += 4) {
+        const [left, top, right, bottom] = rooms.slice(i, i + 4);
+        hint.style.inset =
+          `${top}px ${frame.clientWidth - right}px ${frame.clientHeight - bottom}px ${left}px`;
+        const over = Math.max(0, hint.offsetWidth - (right - left)) +
+          Math.max(0, hint.offsetHeight - (bottom - top));
+        if (over < 1) return;
+        if (!least || over < least.over) least = { over, compact, inset: hint.style.inset };
+      }
+    }
+    hint.classList.toggle("compact", least?.compact ?? false);
+    hint.style.inset = least ? least.inset : "";
   }
 
   #say(text) {

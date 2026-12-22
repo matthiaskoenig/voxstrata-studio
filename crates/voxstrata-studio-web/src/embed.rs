@@ -22,6 +22,7 @@ use crate::pool;
 pub struct WebHandle {
     pub(crate) runner: eframe::WebRunner,
     ticks: Option<Ticks>,
+    _browser_keys: crate::browser_keys::BrowserKeys,
 }
 
 #[wasm_bindgen]
@@ -52,6 +53,15 @@ impl WebHandle {
             map.insert("gpu_errors".into(), crate::errors::told().into());
         }
         report.to_string()
+    }
+
+    /// Where a hint over the panel under (`x`, `y`) of the canvas (CSS pixels; else over the
+    /// first panel) covers none of its overlays, in the canvas's CSS pixels: left, top, right,
+    /// bottom of each, one after another ([`StudioApp::hint_rooms`]); undefined while the
+    /// window is busy.
+    pub fn hint_rooms(&self, x: f32, y: f32) -> Option<Vec<f32>> {
+        let app = self.runner.app_mut::<StudioApp>()?;
+        Some(app.hint_rooms([x, y]).into_iter().flatten().collect())
     }
 
     /// Lose the render worker's device, as the browser does where a tab is put away or the
@@ -288,6 +298,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
     }
     // the canvas sized by its device pixels as the ratio tells them
     crate::device_pixels::check().await;
+    let browser_keys = crate::browser_keys::BrowserKeys::on(&canvas);
     let runner = eframe::WebRunner::new();
     let started = runner
         .start(
@@ -328,5 +339,9 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
         return Err(JsValue::from_str(&said));
     }
     status("");
-    Ok(WebHandle { runner, ticks })
+    Ok(WebHandle {
+        runner,
+        ticks,
+        _browser_keys: browser_keys,
+    })
 }

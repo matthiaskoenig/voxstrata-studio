@@ -403,6 +403,9 @@ pub struct StudioApp {
     reduced_motion: bool,
     /// Whether Copy link was clicked.
     copy_asked: bool,
+    /// The time of the pass under way, as its raw input gave it (s; none: not given, as by a
+    /// test's harness): the pass `logic` runs alone in has no input time of its own.
+    clock: Option<f64>,
     /// How often a store being written is read again (tests: sooner).
     refresh_every: std::time::Duration,
     /// Save a picture of the window once it settled, then close (native).
@@ -580,6 +583,7 @@ impl StudioApp {
             link_token: None,
             reduced_motion: false,
             copy_asked: false,
+            clock: None,
             refresh_every: crate::refresh::EVERY,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
@@ -1238,6 +1242,28 @@ impl StudioApp {
         self.st().chrome.get(index).cloned()
     }
 
+    /// Where a hint over the panel under `at` (else over the first panel) covers none of its
+    /// overlays ([`PanelChrome::hint_rooms`]), in the page's CSS pixels as `at` is: left, top,
+    /// right, bottom of each; none without a store open.
+    pub fn hint_rooms(&self, at: [f32; 2]) -> Vec<[f32; 4]> {
+        let Some(s) = self.studio.as_ref() else {
+            return Vec::new();
+        };
+        let z = s.marks.zoom;
+        let at = egui::pos2(at[0] / z, at[1] / z);
+        let chrome = s
+            .chrome
+            .iter()
+            .find(|c| c.panel.contains(at))
+            .or(s.chrome.first());
+        chrome
+            .map(|c| &c.hint_rooms)
+            .into_iter()
+            .flatten()
+            .map(|r| [r.min.x * z, r.min.y * z, r.max.x * z, r.max.y * z])
+            .collect()
+    }
+
     /// Turn the 3D views about the vertical at a quarter turn a second for `seconds`, as a
     /// release after a drag does but without slowing down (the benchmark's interaction; a
     /// page's tests measure its frames).
@@ -1630,6 +1656,60 @@ pub struct PanelChrome {
     pub floating: Vec<(&'static str, egui::Rect)>,
     /// The markers of the pinned points drawn.
     pub markers: Vec<points::Marker>,
+    /// Where a hint over the panel covers none of its overlays, its scale bar nor its probe's
+    /// readout (where it is drawn, else where it was last): the band across its middle, then
+    /// the one beside what is at its left, those of them with room.
+    pub hint_rooms: Vec<egui::Rect>,
+}
+
+/// Where a hint over the panel at `rect` covers none of its `overlays` (by corner), its
+/// `toggle`, its `notes` (under the top left one), its scale `bar` and its probe's `readout`
+/// (above the bottom left one): the band across its middle, between what is at its top and
+/// what is at its bottom, then the one beside what is at its left (the notes, the readout and
+/// the time), between what is at its top and its bottom there; those with room. (Which one a
+/// hint fits is the hint's to tell.)
+fn hint_rooms(
+    rect: egui::Rect,
+    overlays: &[(&'static str, egui::Rect)],
+    toggle: Option<egui::Rect>,
+    notes: Option<egui::Rect>,
+    bar: Option<egui::Rect>,
+    readout: Option<egui::Rect>,
+) -> Vec<egui::Rect> {
+    let corner = |key: &'static str| overlays.iter().find(|(k, _)| *k == key).map(|(_, r)| *r);
+    let head = [corner("tl"), corner("tr"), toggle, notes];
+    let foot = [corner("bl"), corner("br"), bar, readout];
+    // the room between `left` and `right` below what is at the top there and above what is at
+    // the bottom
+    let room = |left: f32, right: f32| {
+        let there = |r: &egui::Rect| r.right() > left && r.left() < right;
+        let top = head
+            .iter()
+            .flatten()
+            .filter(|r| there(r))
+            .map(|r| r.bottom())
+            .fold(rect.top() + OVERLAY_INSET, f32::max);
+        let bottom = foot
+            .iter()
+            .flatten()
+            .filter(|r| there(r))
+            .map(|r| r.top())
+            .fold(rect.bottom() - OVERLAY_INSET, f32::min);
+        egui::Rect::from_min_max(
+            egui::pos2(left, top + CHROME_GAP),
+            egui::pos2(right, bottom - CHROME_GAP),
+        )
+    };
+    let (left, right) = (rect.left() + OVERLAY_INSET, rect.right() - OVERLAY_INSET);
+    let beside = [notes, readout, corner("bl")]
+        .into_iter()
+        .flatten()
+        .map(|r| r.right() + CHROME_GAP)
+        .fold(left, f32::max);
+    [room(left, right), room(beside, right)]
+        .into_iter()
+        .filter(|r| r.width() > 0.0 && r.height() > 0.0)
+        .collect()
 }
 
 /// The bands of a panel its overlays and scale bar take, from the overlays as they were drawn
@@ -2835,7 +2915,10 @@ impl Studio {
         self.playback.looping = self.doc.shared.loop_;
         self.playback.speed = self.doc.shared.speed;
         // nobody sees a window minimised or occluded, nor a page hidden (eframe tells the Page
-        // Visibility API's hidden as occluded): playback waits (a run followed does not)
+        // Visibility API's hidden as occluded): playback waits. eframe runs no ui pass for such
+        // a window, so playback (in the ui pass) waits there anyway, but a ui pass run all the
+        // same (for a screenshot natively, or a test's) holds it too. A run followed does not
+        // wait: `logic` follows it
         self.playback.hidden = ctx.input(|i| {
             let v = i.viewport();
             v.minimized == Some(true) || v.occluded == Some(true)
@@ -4003,13 +4086,13 @@ impl Studio {
 
     /// Read the store again when due; at more times written, drop what the views hold of them
     /// and follow them from the last time.
-    fn follow_store(&mut self, ctx: &egui::Context) {
+    fn follow_store(&mut self, ctx: &egui::Context, now: f64) {
         let followed = match (&self.dataset.store, self.dataset.mesh()) {
             (Some(store), _) => Some(crate::refresh::Followed::Voxels(store.clone())),
             (None, Some(mesh)) => Some(crate::refresh::Followed::Mesh(mesh)),
             (None, None) => None,
         };
-        let Some((before, after)) = self.refresh.poll(ctx, followed) else {
+        let Some((before, after)) = self.refresh.poll(ctx, followed, now) else {
             return;
         };
         // the mesh's values of the times written since are read (what was not written is asked
@@ -4046,7 +4129,6 @@ impl Studio {
         }
         // a view at the last time written follows the run
         if !self.playback.playing && self.time + 1 >= before as usize && after > 0 {
-            let now = ctx.input(|i| i.time);
             self.show_time(after as usize - 1, now);
         }
         self.stage.retry_failed();
@@ -4087,6 +4169,7 @@ impl Studio {
                     view_toggle: None,
                     floating: Vec::new(),
                     markers: Vec::new(),
+                    hint_rooms: Vec::new(),
                 },
             );
         }
@@ -4482,12 +4565,12 @@ impl Studio {
         // the probe's readout comes and goes with the pointer: above the time, over the
         // picture, so that it never moves the fitted slice
         let mut probe_rect = None;
+        let time =
+            overlay_rect(ui.ctx(), rect, Corner::BottomLeft, oid.with("bl")).filter(|_| shown[0]);
+        let above = time.map_or(rect, |time| {
+            rect.with_max_y(time.top() - CHROME_GAP + OVERLAY_INSET)
+        });
         if self.reads_on(index) {
-            let time = overlay_rect(ui.ctx(), rect, Corner::BottomLeft, oid.with("bl"))
-                .filter(|_| shown[0]);
-            let above = time.map_or(rect, |time| {
-                rect.with_max_y(time.top() - CHROME_GAP + OVERLAY_INSET)
-            });
             overlay(ui, above, Corner::BottomLeft, oid.with("probe"), |ui| {
                 ui.vertical(|ui| self.probe_readout(ui, index));
             });
@@ -4654,7 +4737,7 @@ impl Studio {
         }
         // where it all is, for tests
         let ctx = ui.ctx().clone();
-        let overlays = [
+        let overlays: Vec<(&'static str, egui::Rect)> = [
             (Corner::TopLeft, "tl", true),
             (Corner::TopRight, "tr", true),
             (Corner::BottomLeft, "bl", shown[0]),
@@ -4670,6 +4753,16 @@ impl Studio {
             .into_iter()
             .filter_map(|(key, r)| Some((key, r?)))
             .collect();
+        let hint_rooms = hint_rooms(
+            rect,
+            &overlays,
+            view_toggle,
+            notes_rect,
+            drawn_bar,
+            // the probe's readout where it is drawn, else where it was last (a pointer on the
+            // panel brings it back)
+            probe_rect.or_else(|| overlay_rect(&ctx, above, Corner::BottomLeft, oid.with("probe"))),
+        );
         self.chrome[index] = PanelChrome {
             panel: rect,
             slice,
@@ -4678,6 +4771,7 @@ impl Studio {
             view_toggle,
             floating,
             markers,
+            hint_rooms,
         };
     }
 
@@ -4921,6 +5015,22 @@ impl eframe::App for StudioApp {
         self.teller.is_none()
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.clock = raw_input.time;
+    }
+
+    /// eframe calls it first in every pass, and alone where it runs no ui pass (a window
+    /// minimised or occluded, a page hidden): a run's messages are taken (its frames into its
+    /// store, the budget kept), its store read again as it grows and the view kept at its
+    /// newest time. What the ui pass does (playback among it) waits until the window is shown.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = self.clock.take().unwrap_or_else(|| ctx.input(|i| i.time));
+        self.follow_run(ctx);
+        if let Some(s) = self.studio.as_mut() {
+            s.follow_store(ctx, now);
+        }
+    }
+
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         // the panels' canvases under the window go where egui put them
         if let Some(s) = self.studio.as_mut() {
@@ -4934,7 +5044,6 @@ impl eframe::App for StudioApp {
         self.follow_theme(&ctx);
         self.follow_server(&ctx);
         self.follow_link_store(&ctx);
-        self.follow_run(&ctx);
         if self.studio.is_none() && self.run.is_some() {
             self.run_ui(ui);
         } else if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
@@ -4978,7 +5087,6 @@ impl StudioApp {
             *kept = DrawnFlow::default();
         }
         s.receive(&ctx);
-        s.follow_store(&ctx);
         s.modes_allowed();
         s.follow_link(&ctx);
         s.play(&ctx);

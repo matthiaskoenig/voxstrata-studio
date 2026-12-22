@@ -3,13 +3,14 @@
 //! A view's keys are its own while it has the keyboard's focus, or while the pointer rests on it
 //! and nothing else has the focus: a text field, a number field or a slider with the focus keeps
 //! its keys, so each key means one thing at a time. The arrows move the view (pan in 2D, turn in
-//! 3D, with Shift pan), + and - zoom, Home or 0 fits (2D) or resets (3D) it.
+//! 3D, with Shift pan), + and - zoom, Home or 0 fits (2D) or resets (3D) it. A key with Alt, Ctrl or
+//! Cmd is left to the browser or the system.
 //!
 //! The pointer is a finger where the integration sent a touch with it ([`pointer_is_touch`]):
 //! a tap is then of a fingertip, which a marker takes from further off, and which highlights a
 //! marker before a second tap removes it.
 
-use egui::{Context, Event, Id, Key, Modifiers, Response, Ui, Vec2};
+use egui::{Context, Event, Id, Key, Response, Ui, Vec2};
 
 /// The points a drag would move to turn or pan as an arrow does in 3D.
 pub const KEY_POINTS: f32 = 20.0;
@@ -70,30 +71,41 @@ pub fn view_keys(ui: &Ui, response: &Response) -> ViewKeys {
             (Key::ArrowDown, Vec2::new(0.0, 1.0)),
             (Key::ArrowUp, Vec2::new(0.0, -1.0)),
         ];
-        // (Shift first: a key without it matches one with it too)
         for (key, by) in arrows {
-            let n = i.count_and_consume_key(Modifiers::SHIFT, key);
-            if n > 0 {
-                keys.arrows += by * n as f32;
+            let shifted = take(i, key, Some(true));
+            if shifted > 0 {
                 keys.shift = true;
             }
-        }
-        for (key, by) in arrows {
-            keys.arrows += by * i.count_and_consume_key(Modifiers::NONE, key) as f32;
+            keys.arrows += by * (shifted + take(i, key, Some(false))) as f32;
         }
         // + is Shift and = on many keyboards, a key of its own on others
-        for (modifiers, key) in [
-            (Modifiers::SHIFT, Key::Equals),
-            (Modifiers::NONE, Key::Plus),
-            (Modifiers::NONE, Key::Equals),
-        ] {
-            keys.zoom += i.count_and_consume_key(modifiers, key) as i32;
+        for key in [Key::Plus, Key::Equals] {
+            keys.zoom += take(i, key, None) as i32;
         }
-        keys.zoom -= i.count_and_consume_key(Modifiers::NONE, Key::Minus) as i32;
-        keys.fit =
-            i.consume_key(Modifiers::NONE, Key::Home) | i.consume_key(Modifiers::NONE, Key::Num0);
+        keys.zoom -= take(i, Key::Minus, None) as i32;
+        keys.fit = take(i, Key::Home, None) + take(i, Key::Num0, None) > 0;
         keys
     })
+}
+
+/// Takes the presses of `key` (repeats too) with Shift as `shift` asks (`None`: either way) and
+/// neither Alt, Ctrl nor Cmd: those are the browser's or the system's (Alt and an arrow is back or
+/// forward, Ctrl or Cmd and 0 the browser's zoom), which egui's own matching would not tell apart
+/// (it ignores Alt).
+fn take(i: &mut egui::InputState, key: Key, shift: Option<bool>) -> usize {
+    let mut count = 0;
+    i.events.retain(|event| {
+        let taken = matches!(
+            event,
+            Event::Key { key: k, pressed: true, modifiers: m, .. }
+                if *k == key
+                    && !(m.alt || m.ctrl || m.command || m.mac_cmd)
+                    && shift.is_none_or(|s| m.shift == s)
+        );
+        count += usize::from(taken);
+        !taken
+    });
+    count
 }
 
 /// Whether the pointer is a finger: the last frame with pointer input also had a touch, as

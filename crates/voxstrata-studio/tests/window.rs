@@ -542,7 +542,8 @@ fn the_views_turn_for_as_long_as_asked() {
 
 #[test]
 fn the_slice_bar_of_the_3d_view_takes_a_second_row_only_where_one_is_too_narrow() {
-    for (width, two_rows) in [(390.0, true), (1280.0, false)] {
+    // (296 pt: an element on a phone, whose modes take a row of their own)
+    for (width, two_rows) in [(296.0, true), (390.0, true), (1280.0, false)] {
         let mut h = Harness::builder()
             .with_size([width, 844.0])
             .with_max_steps(64)
@@ -551,7 +552,7 @@ fn the_slice_bar_of_the_3d_view_takes_a_second_row_only_where_one_is_too_narrow(
                 StudioApp::new(cc, Dataset::synthetic(64, 2, 6)).expect("the window")
             });
         settle(&mut h);
-        h.get_by_role_and_label(Role::Tab, "3D").click();
+        h.state_mut().document_mut().panels[0].settings.view = voxstrata_doc::ViewKind::ThreeD;
         settle(&mut h);
         let rect = |h: &Harness<'static, StudioApp>, role, name: &str| {
             h.get_by_role_and_label(role, name).rect()
@@ -583,6 +584,10 @@ fn the_slice_bar_of_the_3d_view_takes_a_second_row_only_where_one_is_too_narrow(
             right <= f64::from(width) + 4.0,
             "{what}: the time bar {timeline}"
         );
-        assert!(position.right() <= width && clip.right() <= width, "{what}");
+        let volume = rect(&h, Role::Tab, "Volume");
+        assert!(
+            position.right() <= width && clip.right() <= width && volume.right() <= width,
+            "{what}, the last mode {volume:?}"
+        );
     }
 }

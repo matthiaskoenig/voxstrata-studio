@@ -63,7 +63,9 @@ pub struct Playback {
     /// The time is being dragged: playback waits.
     pub hold: bool,
     /// The window is hidden (minimised or occluded, or its page hidden): playback waits, and
-    /// goes on from where it held once shown.
+    /// goes on from where it held once shown. (eframe runs no ui pass for such a window, so
+    /// playback waits there anyway; this holds it in a pass run all the same, as for a
+    /// screenshot natively, or in a test.)
     pub hidden: bool,
     /// The output times there are (written).
     pub count: u32,

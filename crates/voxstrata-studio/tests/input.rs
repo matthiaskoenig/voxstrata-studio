@@ -1,7 +1,8 @@
 //! The viewer's gestures on Studio's views: the mouse, the keys and touch (handed to egui as its
-//! integrations hand them: each touch as such, the first one also as the pointer), the probe
-//! following a view under a resting pointer, scrubbing, playback held while the window is
-//! hidden, and the pictures at device-pixel ratios 1 and 2.
+//! integrations hand them: each touch as such, the first one also as the pointer), a key with
+//! Alt, Ctrl or Cmd left to the browser or the system, the probe following a view under a
+//! resting pointer, scrubbing, playback held while the window is hidden and a run followed all
+//! the same (in eframe's `logic` alone), and the pictures at device-pixel ratios 1 and 2.
 
 mod common;
 
@@ -426,6 +427,78 @@ fn keys_pan_zoom_fit_and_reset() {
 }
 
 #[test]
+fn keys_with_alt_ctrl_or_cmd_are_left_to_the_browser() {
+    let (_dir, path) = store_of(&builder());
+    let mut h = window(&path, 1.0);
+    settle(&mut h);
+    let centre = canvas(&h).center();
+    // (Alt and an arrow: back or forward; Ctrl or Cmd and 0: the browser's zoom)
+    let held = [Modifiers::ALT, Modifiers::CTRL, Modifiers::COMMAND];
+    let keys = [
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::Home,
+        Key::Num0,
+        Key::Plus,
+        Key::Minus,
+    ];
+    // the pointer resting on the view
+    frame(&mut h, [Event::PointerMoved(centre)]);
+    for modifiers in held {
+        for key in keys {
+            h.key_press_modifiers(modifiers, key);
+            h.step();
+            assert_eq!(
+                view2d(&h),
+                None,
+                "{modifiers:?} and {key:?} are not the view's"
+            );
+        }
+    }
+    // the focused 3D view
+    to_3d(&mut h);
+    h.get_by_role_and_label(Role::Canvas, "Panel 1: glucose")
+        .focus();
+    idle(&mut h, 2);
+    for modifiers in held {
+        for key in keys {
+            h.key_press_modifiers(modifiers, key);
+            h.step();
+            assert_eq!(
+                camera(&h),
+                None,
+                "{modifiers:?} and {key:?} are not the view's"
+            );
+        }
+    }
+    // a key of the view with Alt left to the browser: no event of it taken
+    frame(
+        &mut h,
+        [Event::Key {
+            key: Key::ArrowLeft,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        }],
+    );
+    assert!(
+        h.ctx.input(|i| i.events.iter().any(|e| matches!(
+            e,
+            Event::Key {
+                key: Key::ArrowLeft,
+                ..
+            }
+        ))),
+        "Alt and an arrow kept for the browser"
+    );
+    // Shift and an arrow is still the view's: a pan
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
+    h.step();
+    assert!(camera(&h).is_some(), "Shift and an arrow pans");
+}
+
+#[test]
 fn the_time_slider_takes_home_and_end() {
     let (_dir, path) = store_of(&builder());
     let mut h = window(&path, 1.0);
@@ -452,6 +525,14 @@ fn the_time_slider_takes_home_and_end() {
     assert_eq!(h.state().time(), 1);
     assert!(focused(&h, Role::Slider, "Time"));
     assert_eq!(view2d(&h), None, "the view's keys are not the slider's");
+    // with Alt, Ctrl or Cmd they are the browser's or the system's
+    for modifiers in [Modifiers::ALT, Modifiers::CTRL, Modifiers::COMMAND] {
+        for key in [Key::ArrowRight, Key::ArrowLeft, Key::End, Key::Home] {
+            h.key_press_modifiers(modifiers, key);
+            h.step();
+            assert_eq!(h.state().time(), 1, "{modifiers:?} and {key:?}");
+        }
+    }
 }
 
 #[test]
@@ -840,6 +921,98 @@ fn playback_holds_while_the_window_is_hidden() {
     until(&mut h, 20, "the next time, hidden", |h| {
         h.state().time() == 2
     });
+}
+
+/// One of eframe's passes while the window is minimised or occluded, or the page hidden: no ui
+/// pass runs, only the app's `logic` (eframe's `update_logic_only`, the web runner's hidden
+/// branch), its raw input given to `raw_input_hook` first; `at` s after the window began.
+fn hidden_pass(h: &mut Harness<'static, StudioApp>, at: f64) {
+    use eframe::App as _;
+    let ctx = h.ctx.clone();
+    let mut raw = egui::RawInput {
+        time: Some(at),
+        ..Default::default()
+    };
+    raw.viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .minimized = Some(true);
+    let mut frame = eframe::Frame::_new_kittest();
+    let app = h.state_mut();
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| app.logic(ctx, &mut frame));
+}
+
+#[test]
+fn a_hidden_window_follows_its_run_in_logic_alone_and_playback_waits() {
+    // a run still being written, followed while eframe runs no ui pass at all
+    let growing = || {
+        Result5Builder::new([8, 8, 4], 4.0, &[0.0, 1.0, 2.0, 3.0]).field(
+            "glucose",
+            "mM",
+            |t, z, y, x| (t + x + y + z) as f32,
+        )
+    };
+    let (_dir, path) = store_of(&growing().written(2));
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe({
+            let path = path.clone();
+            move |cc| {
+                let dataset =
+                    voxstrata_studio::Dataset::open(&path, Some("glucose")).expect("the store");
+                StudioApp::new(cc, dataset)
+                    .expect("the window")
+                    .with_refresh_every(Duration::from_secs(1))
+            }
+        });
+    settle(&mut h);
+    assert_eq!(h.state().time(), 1);
+    let passes = h.ctx.cumulative_pass_nr();
+    let mut at = h.ctx.input(|i| i.time);
+    growing().written(3).write(&path);
+    let start = Instant::now();
+    while h.state().time() != 2 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the next time, hidden: at {}",
+            h.state().time()
+        );
+        at += 0.25;
+        hidden_pass(&mut h, at);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(h.ctx.cumulative_pass_nr(), passes, "no ui pass ran");
+    // the rest written while hidden: shown again, the view is at the newest
+    growing().write(&path);
+    let start = Instant::now();
+    while h.state().time() != 3 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the last time, hidden: at {}",
+            h.state().time()
+        );
+        at += 0.25;
+        hidden_pass(&mut h, at);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.step();
+    assert_eq!(h.state().time(), 3, "shown, at the newest time");
+
+    // playback, in the ui pass, waits while only logic runs, and plays on from there
+    h.state_mut().set_playing(true);
+    until(&mut h, 30, "playback", |h| h.state().time() == 0);
+    let held = h.state().time();
+    for _ in 0..16 {
+        at += 0.25;
+        hidden_pass(&mut h, at);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(h.state().time(), held, "playback holds while hidden");
+    until(&mut h, 30, "playback again", |h| h.state().time() != held);
+    assert_eq!(h.state().time(), held + 1, "on from where it held");
 }
 
 /// What a window shows of its first panel: the point pinned, the point probed, where the marker

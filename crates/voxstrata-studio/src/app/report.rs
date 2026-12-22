@@ -110,6 +110,25 @@ impl StudioApp {
         let panels: Vec<[f32; 4]> = s.views.iter().map(|v| css(v.rect)).collect();
         let toggles: Vec<Option<[f32; 4]>> =
             s.chrome.iter().map(|c| c.view_toggle.map(css)).collect();
+        // each panel's overlays (by corner), those which come and go (the notes, the probe's
+        // readout), its scale bar and where a hint would cover none of them
+        let chrome: Vec<serde_json::Value> = s
+            .chrome
+            .iter()
+            .map(|c| {
+                let by_key = |all: &[(&str, egui::Rect)]| {
+                    all.iter()
+                        .map(|(k, r)| ((*k).to_owned(), serde_json::json!(css(*r))))
+                        .collect::<serde_json::Map<_, _>>()
+                };
+                serde_json::json!({
+                    "overlays": by_key(&c.overlays),
+                    "floating": by_key(&c.floating),
+                    "scale_bar": c.scale_bar.map(css),
+                    "hint_rooms": c.hint_rooms.iter().map(|r| css(*r)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
         let places = serde_json::json!({
             "play": css(s.marks.play),
             "rail": css(s.marks.rail),
@@ -120,6 +139,7 @@ impl StudioApp {
             "totals": css(s.marks.totals),
             "panels": panels,
             "view_toggles": toggles,
+            "chrome": chrome,
         });
         let pins: Vec<serde_json::Value> = s
             .points

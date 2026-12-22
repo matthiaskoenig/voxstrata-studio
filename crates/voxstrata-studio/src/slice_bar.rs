@@ -52,6 +52,8 @@ pub fn position_off(values: bool, three_d_clip: Option<bool>) -> Option<&'static
     }
 }
 
+/// The 3D view's modes' tabs, their width.
+const MODES: f32 = 204.0;
 /// The position slider's box (um, typed in).
 const BOX: f32 = 92.0;
 /// The position slider's track at its narrowest beside the axes.
@@ -60,10 +62,11 @@ const TRACK: f32 = 96.0;
 /// Show the slice bar for `slice`, whose positions lie within `bounds` per axis (um): an axis
 /// without a position shows its middle; with `three_d`, the 3D view's controls beside the axis.
 /// Where the panels draw no `values` (a geometry alone) the modes are not shown, and the
-/// position only moves the cut of a 3D view with the clip on ([`position_off`]). The clip and
-/// the position share the axes' row where it is wide enough for them at their narrowest, else
-/// they take a second row. Returns the response of the position slider, changed when the axis
-/// or the position changed.
+/// position only moves the cut of a 3D view with the clip on ([`position_off`]). The modes
+/// share the axes' row where it is wide enough for them, else they take a row of their own;
+/// the clip and the position share the axes' row (with the modes on it) where it is wide
+/// enough for them at their narrowest, else they take one more. Returns the response of the
+/// position slider, changed when the axis or the position changed.
 pub fn show(
     ui: &mut Ui,
     slice: &mut SliceState,
@@ -86,6 +89,7 @@ pub fn show(
     };
     let mut axes_changed = false;
     let mut position = None;
+    let mut modes = modes.filter(|_| values);
     row(ui, |ui| {
         ui.label(RichText::new("Slice").color(t.palette.muted));
         let mut axis = slice.axis.index();
@@ -93,31 +97,20 @@ pub fn show(
             segmented(ui, &mut axis, &["x", "y", "z"], Some(96.0)).on_hover_text("Slice axis");
         slice.axis = [Axis::X, Axis::Y, Axis::Z][axis];
         axes_changed = axes.changed();
-        if let Some((mode, off, tabs)) = modes
-            && values
+        // the modes beside the axes where they fit, else on a row of their own
+        if ui.available_width() >= MODES
+            && let Some(modes) = modes.take()
         {
-            let mut index = match mode {
-                Mode3d::Cutaway => 0,
-                Mode3d::Iso => 1,
-                Mode3d::Volume => 2,
-            };
-            let shown = segmented_with(
-                ui,
-                &mut index,
-                &["Cutaway", "Iso", "Volume"],
-                Some(204.0),
-                &off,
-            )
-            .on_hover_text("The 3D view's mode");
-            *tabs = shown.rect;
-            if shown.changed() {
-                *mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][index];
-            }
+            show_modes(ui, modes);
         }
-        if ui.available_width() >= rest_width(ui, cut.is_some()) {
+        if modes.is_none() && ui.available_width() >= rest_width(ui, cut.is_some()) {
             position = Some(rest(ui, cut.take(), slice, bounds, position_off, true));
         }
     });
+    if let Some(modes) = modes.take() {
+        ui.add_space(4.0);
+        row(ui, |ui| show_modes(ui, modes));
+    }
     let mut response = position.unwrap_or_else(|| {
         ui.add_space(4.0);
         row(ui, |ui| {
@@ -128,6 +121,30 @@ pub fn show(
         response.mark_changed();
     }
     response
+}
+
+/// The 3D view's modes: its tabs, each mode which cannot be drawn off.
+fn show_modes(
+    ui: &mut Ui,
+    (mode, off, tabs): (&mut Mode3d, [Option<&'static str>; 3], &mut egui::Rect),
+) {
+    let mut index = match mode {
+        Mode3d::Cutaway => 0,
+        Mode3d::Iso => 1,
+        Mode3d::Volume => 2,
+    };
+    let shown = segmented_with(
+        ui,
+        &mut index,
+        &["Cutaway", "Iso", "Volume"],
+        Some(MODES),
+        &off,
+    )
+    .on_hover_text("The 3D view's mode");
+    *tabs = shown.rect;
+    if shown.changed() {
+        *mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][index];
+    }
 }
 
 /// A row of the controls' height, everything on it centred on its middle; what `add` returns.

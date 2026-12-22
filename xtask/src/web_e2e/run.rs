@@ -1,13 +1,14 @@
 //! Runs in the browser: the page of a run (`?scene=`) meshes and simulates the lobule demo in
 //! its run worker, on all cores where its service worker (`coi.js`) isolates it, and Studio
 //! follows the run's store as the output times come: the time bar fills and follows the newest,
-//! a pinned point's course grows; the 3D slab opens in the 3D view with its first output time,
-//! and a stop keeps what was computed; without isolation (`?coi=0`) the run is on one core and
-//! says why; where its kernel workers do not start the run is on one core, says why, and the
-//! next run starts them; the run worker ends with its run and as the page is left; the page's
-//! service worker lets a range read by, its 206 intact; the page holds still at 390 px and
-//! 1280 px from before its first output time to its last, in the light and the dark theme.
-//! Every check fails on a console error. `cargo xtask web-e2e run` runs these alone.
+//! a pinned point's course grows, and a page hidden follows its run all the same; the 3D slab
+//! opens in the 3D view with its first output time, and a stop keeps what was computed; without
+//! isolation (`?coi=0`) the run is on one core and says why; where its kernel workers do not
+//! start the run is on one core, says why, and the next run starts them; the run worker ends
+//! with its run and as the page is left; the page's service worker lets a range read by, its
+//! 206 intact; the page holds still at 390 px and 1280 px from before its first output time to
+//! its last, in the light and the dark theme. Every check fails on a console error. `cargo
+//! xtask web-e2e run` runs these alone (`run <part of a name>`: those named so).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -94,41 +95,56 @@ pub(super) fn console_clean() -> Result<(), String> {
     }
 }
 
-/// Run the checks of runs in the browser.
-pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), String> {
+/// Run the checks of runs in the browser (`only`: those whose names hold it, the HCC demo's
+/// too).
+pub fn checks(
+    base: &str,
+    out: &Path,
+    failed: &mut Vec<String>,
+    only: Option<&str>,
+) -> Result<(), String> {
     let _ = axi(&["stop"]);
     open("data:text/html,<title>Runs</title>")?;
     axi(&["emulate", "--viewport", "1280x800x1"])?;
-    let mut run = |name: &str, result: Result<(), String>| {
-        check(name, result.and_then(|()| console_clean()), failed);
+    let wanted = |name: &str| only.is_none_or(|o| name.contains(o));
+    let mut run = |name: &str, check_it: &dyn Fn() -> Result<(), String>| {
+        if wanted(name) {
+            check(name, check_it().and_then(|()| console_clean()), failed);
+        }
     };
-    run("a_lobule_run_fills_the_time_bar", fills(base, out));
+    run("a_lobule_run_fills_the_time_bar", &|| fills(base, out));
+    run(
+        "a_hidden_page_follows_its_run_and_shows_the_newest_time_again",
+        &|| hidden(base, out),
+    );
     run(
         "the_3d_slab_opens_in_the_3d_view_with_its_first_frame",
-        slab(base, out),
+        &|| slab(base, out),
     );
     run(
         "without_isolation_the_run_uses_one_core_and_says_why",
-        one_core(base, out),
+        &|| one_core(base, out),
     );
     run(
         "a_pool_which_does_not_start_leaves_the_run_on_one_core_and_the_next_starts_it",
-        no_pool(base),
+        &|| no_pool(base),
     );
     run(
         "the_run_worker_ends_with_its_run_and_as_the_page_is_left",
-        worker_ends(base),
+        &|| worker_ends(base),
     );
     run(
         "a_range_read_passes_the_service_worker_by_with_its_206",
-        range_read(base),
+        &|| range_read(base),
     );
     run(
         "a_request_of_the_developer_tools_passes_the_service_worker_by",
-        devtools_request(base),
+        &|| devtools_request(base),
     );
-    run("the_run_page_holds_at_390_and_1280_px", holds(base, out));
-    super::hcc::checks(base, out, failed, None)?;
+    run("the_run_page_holds_at_390_and_1280_px", &|| {
+        holds(base, out)
+    });
+    super::hcc::checks(base, out, failed, only)?;
     let _ = axi(&["emulate", "--viewport", "1280x900x1"]);
     Ok(())
 }
@@ -211,6 +227,96 @@ fn fills(base: &str, out: &Path) -> Result<(), String> {
         "screenshot",
         &out.join("e2e-run-lobule.png").to_string_lossy(),
     ]);
+    Ok(())
+}
+
+/// Tell the page it is hidden (`hide`) or shown, as the Page Visibility API does as its tab is
+/// put away or brought back: `document.hidden`, its `visibilityState`, and a
+/// `visibilitychange`. (Headless Chrome hides no tab of its own.)
+fn page_hidden(hide: bool) -> Result<(), String> {
+    let js = if hide {
+        "() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); \
+         Object.defineProperty(document, 'visibilityState', { configurable: true, \
+           get: () => 'hidden' }); \
+         document.dispatchEvent(new Event('visibilitychange')); return 1 }"
+    } else {
+        "() => { delete document.hidden; delete document.visibilityState; \
+         document.dispatchEvent(new Event('visibilitychange')); return 1 }"
+    };
+    eval(js).map(|_| ())
+}
+
+/// a_hidden_page_follows_its_run_and_shows_the_newest_time_again: the lobule run's page is hidden
+/// as it starts; eframe runs no ui pass while it is (the window's frames stay), yet the run's
+/// frames reach its store and the store opens and is read as it grows, the view at its newest
+/// time; shown again, the view is at the newest time, and the run goes on to its end.
+fn hidden(base: &str, out: &Path) -> Result<(), String> {
+    let s = ready(&format!("{base}?scene=lobule2d"))?;
+    press(&s, "run")?;
+    // (the click's pass first)
+    std::thread::sleep(Duration::from_millis(300));
+    page_hidden(true)?;
+    let frames = |s: &Value| s["frames"].as_u64().unwrap_or(0);
+    let before = stats()?;
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    let hidden = loop {
+        let s = stats()?;
+        let w = written(&s);
+        if seen.last() != Some(&w) {
+            seen.push(w);
+        }
+        // a pass already under way as the page hid may still end
+        if frames(&s) > frames(&before) + 1 {
+            page_hidden(false)?;
+            return Err(format!(
+                "no ui pass should run while the page is hidden: {} then {}",
+                frames(&before),
+                frames(&s)
+            ));
+        }
+        if w > 0 && s["time"].as_u64() != Some(w - 1) {
+            // (the store is read, then the view moved, in one pass)
+            std::thread::sleep(Duration::from_millis(100));
+            let again = stats()?;
+            if written(&again) == w && again["time"].as_u64() != Some(w - 1) {
+                page_hidden(false)?;
+                return Err(format!(
+                    "hidden, the view should be at the newest time: {again}"
+                ));
+            }
+        }
+        if w >= 3 {
+            break s;
+        }
+        if phase(&s) == "failed" || start.elapsed() > Duration::from_secs(180) {
+            page_hidden(false)?;
+            return Err(format!(
+                "hidden, the run's times should reach its store: seen {seen:?}; {s}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    page_hidden(false)?;
+    let shown = wait("the page shown draws again", Duration::from_secs(30), |s| {
+        frames(s) > frames(&hidden)
+    })?;
+    let w = written(&shown);
+    if w < 3 || shown["time"].as_u64() != Some(w - 1) {
+        return Err(format!(
+            "shown again, the view should be at the newest time: seen {seen:?}; {shown}"
+        ));
+    }
+    let _ = axi(&[
+        "screenshot",
+        &out.join("e2e-run-hidden-shown.png").to_string_lossy(),
+    ]);
+    let done = wait("the run ends", Duration::from_secs(300), |s| {
+        phase(s) == "done" && written(s) == s["times"].as_u64().unwrap_or(u64::MAX)
+    })?;
+    if done["time"].as_u64() != Some(written(&done) - 1) {
+        return Err(format!("the last time should be shown: {done}"));
+    }
     Ok(())
 }
 

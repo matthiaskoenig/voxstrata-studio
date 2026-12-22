@@ -223,8 +223,20 @@ impl Timeline<'_> {
                 });
                 let last = n.saturating_sub(1) as i64;
                 let target = ui.input_mut(|i| {
+                    // a key with Alt, Ctrl or Cmd is the browser's or the system's (egui's own
+                    // matching ignores Alt)
                     let key = |i: &mut egui::InputState, k| {
-                        i.count_and_consume_key(egui::Modifiers::NONE, k) as i64
+                        let mut n = 0;
+                        i.events.retain(|e| {
+                            let taken = matches!(
+                                e,
+                                egui::Event::Key { key, pressed: true, modifiers: m, .. }
+                                    if *key == k && !(m.alt || m.ctrl || m.command || m.mac_cmd)
+                            );
+                            n += i64::from(taken);
+                            !taken
+                        });
+                        n
                     };
                     let step = key(i, egui::Key::ArrowRight) - key(i, egui::Key::ArrowLeft);
                     let mut target = *self.current as i64 + step;

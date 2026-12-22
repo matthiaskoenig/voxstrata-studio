@@ -695,3 +695,64 @@ fn a_panel_switched_to_another_variable_shows_it() {
         "{before:?} {after:?}"
     );
 }
+
+#[test]
+fn a_hint_over_a_panel_has_room_clear_of_its_overlays() {
+    let (_dir, path) = store(1);
+    // the element's sizes in a docs page's column and on a phone
+    for size in [[960.0, 600.0], [296.0, 480.0]] {
+        for view in ["2D", "3D"] {
+            let mut h = harness_of(&path, size);
+            settle(&mut h);
+            if view == "3D" {
+                h.state_mut().document_mut().panels[0].settings.view =
+                    voxstrata_doc::ViewKind::ThreeD;
+                settle(&mut h);
+            }
+            let what = format!("{view} at {size:?}");
+            let panel = h.state().panel_chrome(0).expect("the panel").panel;
+            // the pointer on the panel (the probe's readout drawn), then away from it
+            probe_at(&mut h, panel.center());
+            assert!(
+                floating(&h, 0, "probe").is_some(),
+                "{what}: the readout is drawn"
+            );
+            let with = h.state().panel_chrome(0).expect("the panel");
+            h.hover_at(egui::pos2(1.0, size[1] - 1.0));
+            settle(&mut h);
+            let away = h.state().panel_chrome(0).expect("the panel");
+            for (when, chrome) in [("with the readout", &with), ("without it", &away)] {
+                // room for the hint's lines somewhere: two across, or more beside
+                assert!(
+                    chrome
+                        .hint_rooms
+                        .iter()
+                        .any(|r| r.height() >= 48.0 && r.width() >= 100.0),
+                    "{what}, {when}: room for a hint in {chrome:?}"
+                );
+                for room in &chrome.hint_rooms {
+                    assert!(
+                        panel.contains_rect(*room),
+                        "{what}, {when}: {room:?} in the panel {panel:?}"
+                    );
+                    // (what the pointer brings back is kept clear of too)
+                    let drawn = with
+                        .overlays
+                        .iter()
+                        .chain(&with.floating)
+                        .chain(&chrome.overlays)
+                        .chain(&chrome.floating)
+                        .map(|(k, r)| (*k, *r))
+                        .chain(chrome.scale_bar.map(|r| ("scale bar", r)))
+                        .chain(chrome.view_toggle.map(|r| ("toggle", r)));
+                    for (key, r) in drawn {
+                        assert!(
+                            !room.intersects(r),
+                            "{what}, {when}: the room {room:?} covers the {key} at {r:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

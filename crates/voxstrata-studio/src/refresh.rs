@@ -111,8 +111,14 @@ impl StoreRefresh {
         self.failed.as_deref()
     }
 
-    /// Read `store` again when due; the times written before and after a read which found more.
-    pub fn poll(&mut self, ctx: &egui::Context, store: Option<Followed>) -> Option<(u32, u32)> {
+    /// Read `store` again when due at `now` (s); the times written before and after a read which
+    /// found more.
+    pub fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        store: Option<Followed>,
+        now: f64,
+    ) -> Option<(u32, u32)> {
         let Some(store) = store else {
             *self = StoreRefresh {
                 every: self.every,
@@ -138,7 +144,6 @@ impl StoreRefresh {
                 Err(e) => self.failed = Some(e),
             }
         }
-        let now = ctx.input(|i| i.time);
         let growing = store.written() < store.times();
         if growing {
             if self.ticker.is_none() {

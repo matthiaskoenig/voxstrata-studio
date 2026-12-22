@@ -1,4 +1,5 @@
-//! The browser's device pixels, checked once before Studio's canvas is first sized.
+//! The browser's device pixels, checked once for the page (whichever of its wasm instances asks)
+//! before Studio's canvas is first sized.
 //!
 //! eframe sizes the canvas by the device-pixel box a `ResizeObserver` reports
 //! (`devicePixelContentBoxSize`) and lays egui out in that size divided by the device-pixel
@@ -20,16 +21,34 @@ const SIDE: f64 = 100.0;
 /// then nothing is changed).
 const WAIT_MS: i32 = 500;
 
-thread_local! {
-    static CHECKED: Cell<bool> = const { Cell::new(false) };
+/// The page's global the check is kept in: each element runs in a wasm instance of its own,
+/// and the box they take away is the page's.
+const KEPT: &str = "__voxstrataDevicePixels";
+
+/// Check the device-pixel box against the ratio, once for the page (each caller, of any
+/// instance, waits for that one check): take the box away where it disagrees. Whether it was
+/// taken away.
+pub async fn check() -> bool {
+    let global = js_sys::global();
+    let check = js_sys::Reflect::get(&global, &KEPT.into())
+        .ok()
+        .and_then(|kept| kept.dyn_into::<js_sys::Promise>().ok())
+        .unwrap_or_else(|| {
+            let check = wasm_bindgen_futures::future_to_promise(async {
+                Ok(JsValue::from_bool(check_once().await))
+            });
+            let _ = js_sys::Reflect::set(&global, &KEPT.into(), &check);
+            check
+        });
+    wasm_bindgen_futures::JsFuture::from(check)
+        .await
+        .ok()
+        .and_then(|taken| taken.as_bool())
+        .unwrap_or(false)
 }
 
-/// Check the device-pixel box against the ratio, once for the page: take the box away where it
-/// disagrees. Whether it was taken away.
-pub async fn check() -> bool {
-    if CHECKED.with(|c| c.replace(true)) {
-        return false;
-    }
+/// The check itself.
+async fn check_once() -> bool {
     let Some(window) = web_sys::window() else {
         return false;
     };
@@ -86,16 +105,11 @@ async fn probe(window: &web_sys::Window) -> Option<f64> {
         js_sys::Promise::new(&mut |resolve, _| resolved.set(Some(resolve)))
     };
     let told = Closure::<dyn FnMut(js_sys::Array)>::new(move |entries: js_sys::Array| {
-        let width = entries
-            .get(0)
-            .dyn_into::<web_sys::ResizeObserverEntry>()
+        // (read as a property: none where the box was taken away meanwhile)
+        let width = js_sys::Reflect::get(&entries.get(0), &"devicePixelContentBoxSize".into())
             .ok()
-            .and_then(|e| {
-                e.device_pixel_content_box_size()
-                    .get(0)
-                    .dyn_into::<web_sys::ResizeObserverSize>()
-                    .ok()
-            })
+            .and_then(|sizes| sizes.dyn_into::<js_sys::Array>().ok())
+            .and_then(|sizes| sizes.get(0).dyn_into::<web_sys::ResizeObserverSize>().ok())
             .map_or(JsValue::NULL, |s| JsValue::from_f64(s.inline_size()));
         if let Some(resolve) = resolved.take() {
             let _ = resolve.call1(&JsValue::NULL, &width);

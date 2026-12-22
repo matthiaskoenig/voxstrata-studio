@@ -27,6 +27,8 @@
 #[cfg(target_arch = "wasm32")]
 pub mod bridge;
 #[cfg(target_arch = "wasm32")]
+pub mod browser_keys;
+#[cfg(target_arch = "wasm32")]
 pub mod device_pixels;
 #[cfg(target_arch = "wasm32")]
 pub mod download;

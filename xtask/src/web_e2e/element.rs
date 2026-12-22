@@ -25,7 +25,8 @@ use super::{DOUBLE_CLICK_MS, axi, check, console_errors, eval, open, rect};
 /// read: each worker the page starts (its script, and whether it was terminated), each device
 /// destroyed, each service worker registered,
 /// each event of an element (heard on the way down: they do not bubble); `e2e.hold` makes the
-/// adapters asked for late.
+/// adapters asked for late, `e2e.lateProbe` the check of the device pixels (`e2e.probes`:
+/// its probes).
 const PAGE: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -81,6 +82,25 @@ const PAGE: &str = r#"<!DOCTYPE html>
         return register.apply(this, args);
       };
     }
+    // Studio's probes of the device pixels (a hidden canvas on the page's root, each told by a
+    // resize observer) are counted; while `e2e.lateProbe` is set, what is told of one comes
+    // that many ms late (a slow check)
+    e2e.probes = 0;
+    const probed = new WeakSet();
+    const Observer = window.ResizeObserver;
+    window.ResizeObserver = class extends Observer {
+      constructor(told) {
+        super((entries, observer) => {
+          const t = entries[0]?.target;
+          const probe = t?.parentNode === document.documentElement &&
+            t.style.visibility === "hidden";
+          if (probe && !probed.has(t)) { probed.add(t); e2e.probes += 1; }
+          const late = probe ? e2e.lateProbe : 0;
+          if (late) setTimeout(() => told(entries, observer), late);
+          else told(entries, observer);
+        });
+      }
+    };
     window.e2e.loaded = location.href;
     window.e2e.history = history.length;
   </script>
@@ -973,7 +993,8 @@ fn the_pages_own_attributes(page: &str) -> Result<(), String> {
 /// an_element_fitted_to_its_content_is_640_px_wide_and_no_wider_than_its_container: an
 /// element in a centred flex row and in an inline block (layouts that fit a box to its
 /// content) is 640 px wide; in a flex row narrower than that, it is as wide as the row; each
-/// draws.
+/// draws. On a phone (3 device pixels a CSS pixel) the fitted element fits the window, and two
+/// elements started together each have the device's pixels.
 fn fitted(page: &str, out: &Path) -> Result<(), String> {
     open(page)?;
     put(
@@ -1033,6 +1054,33 @@ fn fitted(page: &str, out: &Path) -> Result<(), String> {
             "screenshot",
             &out.join("e2e-element-fitted-phone.png").to_string_lossy(),
         ]);
+        // two elements starting together: each waits for the one check of the device pixels,
+        // however long it takes
+        open(page)?;
+        eval("() => { e2e.lateProbe = 400; return 1 }")?;
+        put(
+            r#"<voxstrata-studio id="p1"></voxstrata-studio><voxstrata-studio id="p2"></voxstrata-studio>"#,
+        )?;
+        for id in ["p1", "p2"] {
+            wait_on(
+                id,
+                "on a phone, two elements started together draw",
+                Duration::from_secs(120),
+                drawn,
+            )?;
+            device_pixels(
+                &boxes(id)?,
+                &format!("on a phone, the element {id} started with another"),
+            )?;
+        }
+        // (each in a wasm instance of its own: the box they share is the page's)
+        let probes = eval("() => e2e.probes")?;
+        if probes != 1 {
+            return Err(format!(
+                "two elements started together should wait for one check of the device \
+                 pixels: {probes} probes"
+            ));
+        }
         Ok(())
     })();
     let back = axi(&["emulate", "--viewport", "1280x900x1"]);
@@ -1459,12 +1507,51 @@ fn wheel_at(id: &str, x: f64, y: f64, ctrl: bool) -> Result<bool, String> {
     Ok(prevented == true)
 }
 
+/// The hint of the element `id`, shown over its first panel, covers none of that panel's
+/// overlays (its title, its tools, the time, the probe's readout, drawn as the pointer is on
+/// the panel, the legend, the scale bar).
+fn hint_clear(id: &str, what: &str) -> Result<(), String> {
+    let hint = eval(&format!(
+        "() => {{ const e = document.getElementById('{id}'); const c = e.shadowRoot.querySelector('canvas.studio').getBoundingClientRect(); const h = e.shadowRoot.querySelector('.hint'); const r = h.getBoundingClientRect(); return JSON.stringify({{ shown: h.classList.contains('shown'), at: [r.left - c.left, r.top - c.top, r.right - c.left, r.bottom - c.top] }}) }}"
+    ))?;
+    let at = rect(&hint["at"]).ok_or("no hint")?;
+    if hint["shown"] != true {
+        return Err(format!("{what}: the hint should be shown: {hint}"));
+    }
+    let s = stats_of(id)?;
+    let chrome = &s["places"]["chrome"][0];
+    if chrome["floating"]["probe"].is_null() {
+        return Err(format!(
+            "{what}: the probe's readout should be drawn, the pointer on the panel: {chrome}"
+        ));
+    }
+    let mut drawn: Vec<(String, Value)> = Vec::new();
+    for group in ["overlays", "floating"] {
+        for (key, r) in chrome[group].as_object().into_iter().flatten() {
+            drawn.push((key.clone(), r.clone()));
+        }
+    }
+    drawn.push(("scale bar".to_owned(), chrome["scale_bar"].clone()));
+    drawn.push(("toggle".to_owned(), s["places"]["view_toggles"][0].clone()));
+    for (key, r) in drawn {
+        let Some(r) = rect(&r) else {
+            continue;
+        };
+        if at[0] < r[2] && r[0] < at[2] && at[1] < r[3] && r[1] < at[3] {
+            return Err(format!(
+                "{what}: the hint at {at:?} covers the {key} at {r:?}: {chrome}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// the_wheel_scrolls_the_page_and_zooms_with_ctrl_or_once_the_element_is_clicked: the wheel
 /// alone over an element's 3D view is the page's (its scroll not prevented, the view as it
-/// was), and the element says how to zoom; with Ctrl held (a pinch is one) it zooms the view
-/// (the browser's own zoom prevented); clicked, the element zooms with the wheel alone, until
-/// the focus leaves it. (A wheel turned by a script scrolls nothing: the page's scroll is the
-/// browser's, for a wheel not prevented.)
+/// was), and the element says how to zoom, over none of the view's overlays (on a phone too);
+/// with Ctrl held (a pinch is one) it zooms the view (the browser's own zoom prevented);
+/// clicked, the element zooms with the wheel alone, until the focus leaves it. (A wheel turned
+/// by a script scrolls nothing: the page's scroll is the browser's, for a wheel not prevented.)
 fn wheel(page: &str, out: &Path) -> Result<(), String> {
     open(page)?;
     put(
@@ -1497,6 +1584,7 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
         })?;
         wheel_at("a", x, y, false)?;
         std::thread::sleep(Duration::from_millis(300));
+        hint_clear("a", &format!("at 1280 px in the {theme} theme"))?;
         let _ = axi(&[
             "screenshot",
             &out.join(format!("e2e-element-wheel-{theme}.png"))
@@ -1554,6 +1642,44 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
     if (distance(&stats_of("a")?) - left).abs() > 1e-3 {
         return Err("the focus gone, the wheel alone should leave the view".into());
     }
+    // on a phone's narrow window (3 device pixels a CSS pixel), in each theme
+    axi(&["emulate", "--viewport", "360x780x3,mobile,touch"])?;
+    let phone: Result<(), String> = (|| {
+        open(page)?;
+        put(
+            r#"<voxstrata-studio id="a" p1.view="3d"></voxstrata-studio><div style="height: 2000px"></div>"#,
+        )?;
+        let s = wait_on(
+            "a",
+            "on a phone, the 3D view",
+            Duration::from_secs(120),
+            drawn,
+        )?;
+        let [x0, y0, x1, y1] = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+        let (x, y) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+        for theme in ["light", "dark"] {
+            eval(&format!(
+                "() => {{ document.getElementById('a').setAttribute('theme', '{theme}'); return 1 }}"
+            ))?;
+            wait_on("a", "the theme named", Duration::from_secs(10), |s| {
+                s["theme"] == theme
+            })?;
+            wheel_at("a", x, y, false)?;
+            std::thread::sleep(Duration::from_millis(300));
+            hint_clear("a", &format!("at 360 px in the {theme} theme"))?;
+            // (shown once more for its picture, which takes a while at 3 device pixels)
+            wheel_at("a", x, y, false)?;
+            let _ = axi(&[
+                "screenshot",
+                &out.join(format!("e2e-element-wheel-phone-{theme}.png"))
+                    .to_string_lossy(),
+            ]);
+        }
+        Ok(())
+    })();
+    let back = axi(&["emulate", "--viewport", "1280x900x1"]);
+    phone?;
+    back?;
     Ok(())
 }
 
