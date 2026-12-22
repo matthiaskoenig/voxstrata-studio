@@ -27,8 +27,8 @@ use std::sync::Arc;
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
 use voxstrata_studio::hcc_plan::HccPlan;
 use voxstrata_studio::run_panel::{
-    Broken, Isolation, Meshed, Mode, Progress, RunMessage, RunRequest, Runner, VoxelFrame,
-    VoxelSetup, worker_why,
+    Broken, Isolation, Meshed, Mode, PORTAL_TAG, Progress, RunMessage, RunRequest, Runner,
+    VoxelFrame, VoxelSetup, worker_why,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -417,6 +417,8 @@ fn message_of(data: &JsValue, plan: Option<Arc<HccPlan>>) -> Result<Option<RunMe
             cells_s: number(data, "cells"),
             transport_s: number(data, "transport"),
             seconds: number(data, "seconds"),
+            portal_inflow: Some(number(&field(data, "flows"), PORTAL_TAG))
+                .filter(|v| v.is_finite()),
             mode: mode_of(data),
         }),
         "chunks" => {

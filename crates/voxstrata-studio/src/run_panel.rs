@@ -346,6 +346,9 @@ pub struct Progress {
     pub transport_s: f64,
     /// Since the run started, s.
     pub seconds: f64,
+    /// The flow into the lobule through its portal veins ([`PORTAL_TAG`]), steady over the run:
+    /// um^2/s in 2D (per um of the lobule's thickness), um^3/s in 3D; none without a perfusion.
+    pub portal_inflow: Option<f64>,
     /// The cores it runs on.
     pub mode: Mode,
 }
@@ -557,6 +560,8 @@ pub struct RunPanel {
     progress: Option<(u32, u32)>,
     /// The cells, transport and total wall times of the run, s.
     timings: Option<[f64; 3]>,
+    /// The flow in through the portal veins ([`Progress::portal_inflow`]).
+    portal_inflow: Option<f64>,
     /// What the panel shows of an output time once the store holds it.
     held: Option<Progress>,
     /// The run's mesh.
@@ -755,6 +760,7 @@ impl RunPanel {
             status: "Setting up the page…".to_owned(),
             progress: None,
             timings: None,
+            portal_inflow: None,
             held: None,
             meshed: None,
             store: None,
@@ -873,6 +879,20 @@ impl RunPanel {
             })
     }
 
+    /// What flows into the lobule through its portal veins; empty before the first output time.
+    pub fn inflow_line(&self) -> String {
+        self.portal_inflow.map_or(String::new(), |inflow| {
+            let units = match self.meshed.as_ref().map(|m| m.dimension) {
+                Some(3) => "um^3/s",
+                _ => "um^2/s",
+            };
+            format!(
+                "Portal inflow {}",
+                voxstrata_doc::format::format_quantity(inflow, units, 3)
+            )
+        })
+    }
+
     /// What the link held that the panel does not know, once: to say in the window.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
@@ -988,6 +1008,7 @@ impl RunPanel {
         self.opened = false;
         self.progress = None;
         self.timings = None;
+        self.portal_inflow = None;
         self.held = None;
         self.meshed = None;
         self.voxels = None;
@@ -1183,6 +1204,7 @@ impl RunPanel {
                 // the output time the store now holds: what the panel shows of it
                 if let Some(held) = self.held.take_if(|h| h.index < written) {
                     self.timings = Some([held.cells_s, held.transport_s, held.seconds]);
+                    self.portal_inflow = held.portal_inflow;
                     self.mode = self.why_kept(held.mode);
                 }
             }
@@ -1324,6 +1346,7 @@ impl RunPanel {
             "mode": self.mode_line(),
             "progress": self.progress,
             "timings": self.timings_line(),
+            "inflow": self.inflow_line(),
             "store_bytes": self.store.as_ref().map(MemoryStore::size),
             "hcc": hcc,
             "places": {

@@ -128,13 +128,18 @@ impl RunPanel {
         if !kept {
             return;
         }
-        let timings = self.timings_line();
-        let timings = if timings.is_empty() {
-            " ".to_owned()
-        } else {
-            timings
+        let line = |ui: &mut Ui, line: String| {
+            let line = if line.is_empty() {
+                " ".to_owned()
+            } else {
+                line
+            };
+            ui.add(egui::Label::new(said(line)).truncate());
         };
-        ui.add(egui::Label::new(said(timings)).truncate());
+        line(ui, self.timings_line());
+        if !self.scene.is_hcc() {
+            line(ui, self.inflow_line());
+        }
         if self.scene.is_hcc() {
             // the engine's memory and groups, and the states, in two lines kept each, whatever
             // they say

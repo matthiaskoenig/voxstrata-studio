@@ -212,6 +212,14 @@ fn fills(base: &str, out: &Path) -> Result<(), String> {
     if !status.starts_with("Done: 30 min simulated in ") {
         return Err(format!("the panel should say it is done: {status}"));
     }
+    // what flows in through the portal veins, as the engine says it (um^2/s in 2D)
+    let inflow = run_of(&done)["inflow"].as_str().unwrap_or_default();
+    let flows = inflow
+        .strip_prefix("Portal inflow ")
+        .is_some_and(|v| v.starts_with(|c: char| ('1'..='9').contains(&c)));
+    if !flows || !inflow.ends_with("\u{b5}m\u{b2}/s") {
+        return Err(format!("the panel should say the portal inflow: {inflow:?}"));
+    }
     // the pinned point's course grew with the frames: a value at every output time
     let values = done["courses"][0]["lines"][0]["values"]
         .as_array()

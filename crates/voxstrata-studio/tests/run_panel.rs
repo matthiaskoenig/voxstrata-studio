@@ -95,7 +95,8 @@ fn chunks_of_the_run() -> Vec<Vec<(String, Vec<u8>)>> {
 }
 
 /// The run's totals with `n` output times written (NaN past them), as voxstrata writes them:
-/// the fields' amounts and what flows in of them through each boundary tag.
+/// the fields' amounts, what they received from the cells and what flows in of them through each
+/// boundary tag.
 fn totals_written(n: u32) -> Vec<TotalSpec> {
     let series = |name: &str, units: &str, at: fn(usize) -> f64| TotalSpec {
         name: name.to_owned(),
@@ -110,6 +111,8 @@ fn totals_written(n: u32) -> Vec<TotalSpec> {
         series("S.inflow.portal_wall", "mM*um^2/s", |k| 3e4 + k as f64),
         series("S.inflow.central_wall", "mM*um^2/s", |k| -2e4 - k as f64),
         series("P.amount", "mM*um^2", |k| 130.0 * k as f64),
+        series("S.from_cells", "mM*um^2", |k| -1e6 * k as f64),
+        series("P.from_cells", "mM*um^2", |k| 1e5 * k as f64),
         series("P.inflow.portal_wall", "mM*um^2/s", |k| -0.2 * k as f64),
     ]
 }
@@ -160,6 +163,7 @@ impl Worker {
                 cells_s: 0.1 * (index + 1) as f64,
                 transport_s: 0.2 * (index + 1) as f64,
                 seconds: 0.5 + 0.4 * (index + 1) as f64,
+                portal_inflow: Some(5950.0),
                 mode: self.mode(),
             }),
             RunMessage::Chunks(self.chunks[index + 1].clone()),
@@ -286,6 +290,13 @@ fn the_panel_runs_and_stops_a_fake_run_keeping_its_frames() {
         panel(&h).timings_line(),
         "Cells 0.2 s · Transport 0.4 s · Total 1.3 s"
     );
+    // the blood which flows in through the portal veins, over the lobule's thickness in 2D
+    assert_eq!(
+        panel(&h).inflow_line(),
+        "Portal inflow 5\u{202f}950\u{a0}µm²/s",
+        "once an output time is there"
+    );
+    assert!(shows(&h, "Portal inflow 5\u{202f}950\u{a0}µm²/s"));
     assert_eq!(panel(&h).mode_line(), "8 cores");
     // scrubbed back, it stays where it was put
     h.state_mut().set_time(0);
@@ -880,7 +891,8 @@ fn a_runs_totals_show_amounts_and_inflow_and_keep_their_size() {
     });
     drawn(&mut h);
     assert_eq!(totals_pane(&h), before, "the totals pane keeps its size");
-    // the fields' amounts, and what flows in of the first through the portal veins
+    // the fields' amounts, what they received from the cells, and what flows in of the first
+    // through the portal veins
     let shown: Vec<String> = h
         .state()
         .totals_shown()
@@ -889,7 +901,13 @@ fn a_runs_totals_show_amounts_and_inflow_and_keep_their_size() {
         .collect();
     assert_eq!(
         shown,
-        ["A S amount", "B P amount", "C S in through portal_wall"]
+        [
+            "A S amount",
+            "B P amount",
+            "C S from the cells",
+            "D P from the cells",
+            "E S in through portal_wall"
+        ]
     );
     assert_eq!(
         h.state().totals_lanes(),
@@ -900,6 +918,11 @@ fn a_runs_totals_show_amounts_and_inflow_and_keep_their_size() {
     assert!(
         h.query_all_by_label_contains("fmol/µm").next().is_some(),
         "an amount in fmol/µm"
+    );
+    // taken up by the cells: less than nothing
+    assert!(
+        shows(&h, "C S from the cells: \u{2212}1.00\u{a0}pmol/µm"),
+        "what the cells took up"
     );
 }
 
@@ -945,16 +968,23 @@ fn the_totals_legend_goes_under_the_lanes_where_the_pane_is_too_narrow_for_both(
         let entries: Vec<egui::Rect> = h
             .query_all_by(|n| {
                 n.role() == Role::ListItem
-                    && n.label()
-                        .is_some_and(|l| l.contains(" amount: ") || l.contains(" in through "))
+                    && n.label().is_some_and(|l| {
+                        [" amount: ", " from the cells: ", " in through "]
+                            .iter()
+                            .any(|part| l.contains(part))
+                    })
             })
             .map(|n| n.rect())
             .collect();
-        assert_eq!(entries.len(), 3, "at {width} pt");
-        for e in &entries {
-            let what = format!("at {width} pt the entry {e:?} in the pane {pane:?}");
+        assert_eq!(entries.len(), 5, "at {width} pt");
+        // all of them beside the lanes; under them as many as the lanes leave room for, the
+        // others scrolled to
+        let whole = if beside { 5 } else { 3 };
+        for (k, e) in entries.iter().enumerate() {
+            let what = format!("at {width} pt entry {k}, {e:?}, in the pane {pane:?}");
             assert!(e.left() >= pane[0] && e.right() <= pane[2], "{what}");
-            assert!(e.top() >= pane[1] && e.bottom() <= pane[3], "{what}");
+            assert!(e.top() >= pane[1], "{what}");
+            assert!(k >= whole || e.bottom() <= pane[3], "{what}");
         }
         // beside the lanes, the legend is the pane's right part; under them, its whole width
         let left = entries

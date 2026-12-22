@@ -277,7 +277,7 @@ async function run(ask) {
 
   // each output time: its rows, their extents, the totals so far, then written
   for (let index = 0; index !== null; index = sim.step()) {
-    const phases = sim.summary().phases;
+    const { phases, perfusion } = sim.summary();
     post({
       type: "progress",
       index,
@@ -285,6 +285,8 @@ async function run(ask) {
       cells: phases.cells ?? 0,
       transport: phases.transport ?? 0,
       seconds: seconds(),
+      // the steady flow in through each pressure tag
+      flows: perfusion?.tag_flows ?? {},
       cores,
       why,
     });

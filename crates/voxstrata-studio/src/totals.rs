@@ -236,32 +236,35 @@ pub fn index_at(time: &[f64], t: f64) -> Option<usize> {
 }
 
 /// The totals first shown: the fields' amounts (not the cells' states), then, where the boundary
-/// tag `inflow` is named (a run's portal veins), what flows in through it of the first field
-/// (what the veins bring), at most [`MAX_TOTALS`]; else the first total.
+/// tag `inflow` is named (a run's portal veins), what each of them received from the cells and
+/// what flows in through that tag of the first (what the veins bring), at most [`MAX_TOTALS`];
+/// else the first total.
 pub fn first_shown(totals: &Totals, inflow: Option<&str>) -> Vec<usize> {
-    let mut amounts: Vec<usize> = totals
+    let mut shown: Vec<usize> = totals
         .series
         .iter()
         .enumerate()
         .filter(|(_, s)| s.group == TotalGroup::Amounts && !s.name.starts_with("cells."))
         .map(|(i, _)| i)
-        .take(MAX_TOTALS)
         .collect();
-    let first_field = amounts
-        .first()
-        .and_then(|&i| totals.series[i].name.strip_suffix(".amount"));
-    if let Some(name) = inflow
-        .zip(first_field)
-        .map(|(tag, f)| format!("{f}.inflow.{tag}"))
-        && let Some(i) = totals.series.iter().position(|s| s.name == name)
-        && amounts.len() < MAX_TOTALS
-    {
-        amounts.push(i);
+    if let Some(tag) = inflow {
+        let fields: Vec<&str> = shown
+            .iter()
+            .filter_map(|&i| totals.series[i].name.strip_suffix(".amount"))
+            .collect();
+        let of_cells = fields.iter().map(|f| format!("{f}.from_cells"));
+        let through = fields.first().map(|f| format!("{f}.inflow.{tag}"));
+        let more: Vec<usize> = of_cells
+            .chain(through)
+            .filter_map(|name| totals.series.iter().position(|s| s.name == name))
+            .collect();
+        shown.extend(more);
     }
-    if amounts.is_empty() && !totals.series.is_empty() {
+    shown.truncate(MAX_TOTALS);
+    if shown.is_empty() && !totals.series.is_empty() {
         vec![0]
     } else {
-        amounts
+        shown
     }
 }
 
