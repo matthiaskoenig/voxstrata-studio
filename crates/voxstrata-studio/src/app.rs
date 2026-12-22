@@ -42,6 +42,7 @@ mod export;
 mod host;
 mod link;
 mod link_pins;
+mod occlusion;
 mod points;
 pub use host::Told;
 pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, element_attributes, is_link};
@@ -5019,6 +5020,7 @@ impl Studio {
                 .filter(|l| view.is_some_and(|v| v.layers.contains(&l.id)))
                 .map(|l| l.id),
         );
+        self.follow_hidden(index, rect, ui.pixels_per_point(), &scene, drawn.redrawn);
         let markers = view
             .map(|v| self.draw_markers(ui, index, rect, &v.camera, plane, clip))
             .unwrap_or_default();

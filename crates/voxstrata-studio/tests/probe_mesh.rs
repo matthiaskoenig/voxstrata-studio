@@ -398,9 +398,9 @@ fn a_pin_in_the_clipped_part_is_faded() {
         doc.shared.slice.position_um = [None, None, Some(20.0)];
     }
     settle(&mut h);
-    // a point either side of the plane
+    // a point either side of the plane, the kept one on the cut face (deeper it is hidden)
     h.state_mut()
-        .pin_points(&[vec![35.0, 25.0, 5.0], vec![45.0, 25.0, 35.0]]);
+        .pin_points(&[vec![35.0, 25.0, 19.5], vec![45.0, 25.0, 35.0]]);
     settle(&mut h);
     let markers = h.state().panel_chrome(0).expect("the panel").markers;
     assert_eq!(markers.len(), 2, "{markers:?}");

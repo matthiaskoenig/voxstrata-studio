@@ -35,7 +35,7 @@ pub struct Marker {
     pub at: Pos2,
     /// Off the slice shown.
     pub hollow: bool,
-    /// In the part a clip cuts away.
+    /// In the part a clip cuts away, or behind the faces.
     pub faded: bool,
 }
 
@@ -68,6 +68,8 @@ pub(super) struct Points {
     /// What the probe says, and of which panel.
     pub(super) reading: Option<(usize, ProbeReading)>,
     pub(super) pins: Pins,
+    /// The points each panel's faces hide.
+    pub(super) hidden: Vec<super::occlusion::Hidden>,
     pub(super) courses: crate::courses::Courses,
     pub(super) lanes: Vec<crate::courses::Lane>,
     /// Whether every variable shown is the same at every time (none has a course).
@@ -126,14 +128,15 @@ impl Points {
     pub(super) fn report(&self) -> String {
         format!(
             "hover {}, click {}, click pick {}, placing {}, probe busy {}, probe loading {}, \
-             courses {}",
+             courses {}, hidden points {}",
             self.hover.is_some(),
             self.click.is_some(),
             self.click_pick.is_some(),
             self.placing.in_flight(),
             self.probe.busy(),
             self.probe.loading(),
-            self.courses.busy()
+            self.courses.busy(),
+            self.hidden.iter().any(|h| h.busy())
         )
     }
 
@@ -147,6 +150,7 @@ impl Points {
             || self.probe.busy()
             || self.probe.loading()
             || self.courses.busy()
+            || self.hidden.iter().any(|h| h.busy())
     }
 }
 
@@ -440,7 +444,8 @@ impl Studio {
 
     /// The points' markers on panel `index` (its picture `rect` of a view of `camera`): hollow
     /// where off the slice `plane` (axis, position) shows, faded where in the part the panel's
-    /// `clip` cuts away; the probed point where another panel probes. The markers drawn.
+    /// `clip` cuts away; none of a point its faces hide, but faded while it is highlighted; the
+    /// probed point where another panel probes. The markers drawn.
     pub(super) fn draw_markers(
         &self,
         ui: &Ui,
@@ -464,9 +469,18 @@ impl Studio {
             }
             let hollow =
                 plane.is_some_and(|(axis, position)| (pin.at[axis] - position).abs() > half);
-            let faded = clip.is_some_and(|c| !c.keeps(Vec3::from(pin.at.map(|x| x as f32))));
+            let behind = self
+                .points
+                .hidden
+                .get(index)
+                .is_some_and(|h| h.holds(pin.number));
+            if behind && self.points.highlight() != Some(pin.number) {
+                continue;
+            }
+            let faded =
+                behind || clip.is_some_and(|c| !c.keeps(Vec3::from(pin.at.map(|x| x as f32))));
             let colour = Pins::colour(pin.number, dark);
-            // a point the clip cuts away shows through what is drawn, faded
+            // a point the clip cuts away, or a highlighted one behind the faces, shows through what is drawn, faded
             let painter = if faded {
                 let mut p = painter.clone();
                 p.multiply_opacity(FADED);

@@ -309,6 +309,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var r = ray(in.ndc);
     var at = span(r[0], r[1]);
     var covered = 1.0;
+    // the nearest of the outline's points in the pixel (t)
+    var t_edge = 1e30;
     var corners = 0u;
     for (var i = 0u; i < 4u; i = i + 1u) {
         let c = vec2<f32>(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
@@ -329,6 +331,7 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             let there = span(other[0], other[1]);
             if there.hit {
                 met = met + 1u;
+                t_edge = min(t_edge, there.t_in);
                 if !centre_hit && dot(c, c) < nearest {
                     nearest = dot(c, c);
                     r = other;
@@ -448,6 +451,13 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     }
     let opacity = clamp(u.face.x, 0.0, 1.0) * covered;
     out.colour = vec4<f32>(rgb * opacity, opacity);
-    out.depth = depth_of(p);
+    var at_depth = p;
+    if covered < 1.0 && !see_through {
+        // a pixel of the outline lies a pixel's width before it, so that a line along the edge
+        // itself (the grid's box) is not drawn over some of its pixels
+        let width = distance / u.lod.y / length(rd);
+        at_depth = ro + rd * max(min(t_edge, t_face) - width, 0.0);
+    }
+    out.depth = depth_of(at_depth);
     return out;
 }

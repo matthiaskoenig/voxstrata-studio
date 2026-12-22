@@ -359,3 +359,66 @@ fn the_silhouette_is_antialiased() {
         assert!(worst < 0.1, "a pixel is {worst} off its share of the face");
     }
 }
+
+/// The box around the grid, drawn with the part kept, leaves no dots along its outline: an edge
+/// the outline runs along is hidden all along it.
+#[test]
+fn the_box_leaves_no_dots_on_the_silhouette() {
+    let gpu = common::gpu();
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &|_| 0.5);
+    let centre = Vec3::new(20.0, 15.0, 10.0);
+    let camera = Camera {
+        eye: centre + Vec3::new(-60.0, -90.0, 70.0),
+        target: centre,
+        up: Vec3::Z,
+        projection: Projection::Perspective {
+            fov_y: 0.6,
+            near: 1.0,
+            far: 1000.0,
+        },
+    };
+    let mut layer = cutaway(None);
+    layer.scale = Scale::Linear { lo: 0.0, hi: 1.0 };
+    let mut both = scene(camera, DARK, LayerKind::Cutaway(layer));
+    let (min, max) = grid().bounds();
+    both.layers.push(Layer {
+        id: 4,
+        visible: true,
+        kind: LayerKind::Box(voxstrata_render::BoxLayer {
+            min,
+            max,
+            color: [1.0, 0.0, 1.0, 1.0],
+        }),
+    });
+    both.views[0].layers.push(4);
+    let size = (320, 240);
+    let img = pollster::block_on(r.capture(&gpu, &both, 1, size));
+    let faces = pollster::block_on(r.capture(
+        &gpu,
+        &scene(camera, DARK, LayerKind::Cutaway(layer)),
+        1,
+        size,
+    ));
+    // the pixels of the outline: those next to one outside
+    let outside = |x: i32, y: i32| {
+        (0..size.0 as i32).contains(&x)
+            && (0..size.1 as i32).contains(&y)
+            && faces.get_pixel(x as u32, y as u32).0[..3] == [0, 0, 0]
+    };
+    let (mut outline, mut dots) = (0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        let (x, y) = (x as i32, y as i32);
+        if outside(x, y) {
+            dots += u32::from(p.0[..3] != [0, 0, 0]);
+        } else if [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .any(|(i, j)| outside(x + i, y + j))
+        {
+            outline += 1;
+            dots += u32::from(p.0[0] > 200 && p.0[1] < 80);
+        }
+    }
+    assert!(outline > 300, "{outline}");
+    // (the edges across the faces end on it: their three ends)
+    assert!(dots <= 6, "{dots} of {outline} pixels show the box");
+}

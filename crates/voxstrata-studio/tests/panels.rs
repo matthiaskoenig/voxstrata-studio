@@ -838,3 +838,54 @@ fn a_low_panel_keeps_the_readout_within_it() {
         assert_eq!(under("t"), 0, "at {height}: the time under the readout");
     }
 }
+
+#[test]
+fn a_pin_behind_the_volume_is_hidden_until_it_is_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.zarr");
+    Result5Builder::new([32, 32, 32], 5.0, &[0.0])
+        .field("glucose", "mM", |_, z, y, x| (x + y + z) as f32 / 100.0)
+        .write(&path);
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| StudioApp::new(cc, Dataset::open(&path, None).unwrap()).unwrap());
+    settle(&mut h);
+    h.state_mut().set_all_3d();
+    {
+        // the lower half kept, its cut face up; seen from above
+        let shared = &mut h.state_mut().document_mut().shared;
+        shared.slice.position_um[2] = Some(80.0);
+        shared.side = voxstrata_doc::Side::Low;
+    }
+    settle(&mut h);
+    let eye = h.state().camera(0).eye;
+    assert!(eye.z > 80.0, "{eye}");
+    // on the cut face; inside the half kept; in the half cut away
+    h.state_mut().pin_points(&[
+        vec![80.0, 80.0, 80.0],
+        vec![80.0, 80.0, 40.0],
+        vec![80.0, 80.0, 120.0],
+    ]);
+    settle(&mut h);
+    let numbers = |h: &Harness<'static, StudioApp>| {
+        h.state()
+            .panel_chrome(0)
+            .expect("the panel")
+            .markers
+            .iter()
+            .map(|m| (m.number, m.faded))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(&h), [(1, false), (3, true)]);
+    // see-through as a cloud it hides none
+    h.state_mut().document_mut().panels[0].settings.mode = voxstrata_doc::Mode3d::Volume;
+    settle(&mut h);
+    assert_eq!(numbers(&h).len(), 3);
+    h.state_mut().document_mut().panels[0].settings.mode = voxstrata_doc::Mode3d::Cutaway;
+    // the clip taken down to the second: it shows on the cut face, the first is cut away
+    h.state_mut().document_mut().shared.slice.position_um[2] = Some(40.0);
+    settle(&mut h);
+    assert_eq!(numbers(&h), [(1, true), (2, false), (3, true)]);
+}
