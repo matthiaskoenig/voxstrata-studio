@@ -298,25 +298,22 @@ fn hidden(base: &str, out: &Path) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(100));
     };
     page_hidden(false)?;
-    let shown = wait("the page shown draws again", Duration::from_secs(30), |s| {
-        frames(s) > frames(&hidden)
-    })?;
-    let w = written(&shown);
-    if w < 3 || shown["time"].as_u64() != Some(w - 1) {
-        return Err(format!(
-            "shown again, the view should be at the newest time: seen {seen:?}; {shown}"
-        ));
-    }
+    // (the store counts a time as soon as it is read, the view moves to it in the pass after:
+    // each wait is for both)
+    let newest = |s: &Value| written(s) >= 3 && s["time"].as_u64() == Some(written(s) - 1);
+    wait(
+        "the page shown draws again, at the newest time",
+        Duration::from_secs(30),
+        |s| frames(s) > frames(&hidden) && newest(s),
+    )?;
     let _ = axi(&[
         "screenshot",
         &out.join("e2e-run-hidden-shown.png").to_string_lossy(),
     ]);
-    let done = wait("the run ends", Duration::from_secs(300), |s| {
+    wait("the run ends", Duration::from_secs(300), |s| {
         phase(s) == "done" && written(s) == s["times"].as_u64().unwrap_or(u64::MAX)
     })?;
-    if done["time"].as_u64() != Some(written(&done) - 1) {
-        return Err(format!("the last time should be shown: {done}"));
-    }
+    wait("the last time is shown", Duration::from_secs(10), newest)?;
     Ok(())
 }
 
