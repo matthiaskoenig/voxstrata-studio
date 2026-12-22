@@ -296,3 +296,66 @@ fn the_cut_face_draws_the_voxel_edges_as_the_slice() {
     }
     assert!(bad <= 90 * 60 / 100, "{bad} of {} pixels differ", 90 * 60);
 }
+
+/// The outline of the part kept is smooth: a pixel it crosses takes as much of the face's colour
+/// as the part covers of it, over what is behind.
+#[test]
+fn the_silhouette_is_antialiased() {
+    let gpu = common::gpu();
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &|_| 1.0);
+    let centre = Vec3::new(20.0, 15.0, 10.0);
+    let turn = 0.2f32;
+    let up = Vec3::new(turn.sin(), turn.cos(), 0.0);
+    let right = Vec3::new(turn.cos(), -turn.sin(), 0.0);
+    let camera = Camera {
+        up,
+        ..from_above(centre, 60.0)
+    };
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let size = 96u32;
+    let um = 60.0 / size as f32;
+    let shot = |r: &mut voxstrata_render::Renderer, clip, background| {
+        let layer = cutaway(clip);
+        pollster::block_on(r.capture(
+            &gpu,
+            &scene(camera, background, LayerKind::Cutaway(layer)),
+            1,
+            (size, size),
+        ))
+    };
+    // whole, and cut across the view: the cut's edge is an outline as the box's are
+    for (clip, right_end) in [
+        (None, 40.0),
+        (Some(Clip::across(Axis::X, 25.0, Side::Below)), 25.0),
+    ] {
+        let img = shot(&mut r, clip, DARK);
+        let full = linear(img.get_pixel(size / 2 - 4, size / 2).0[0]);
+        assert!(full > 0.5, "the face is bright: {full}");
+        let (mut worst, mut partial) = (0.0f32, 0);
+        for (x, y, p) in img.enumerate_pixels() {
+            // the share of the pixel the box covers
+            const N: u32 = 24;
+            let mut inside = 0;
+            for i in 0..N * N {
+                let sx = x as f32 + ((i % N) as f32 + 0.5) / N as f32 - size as f32 / 2.0;
+                let sy = size as f32 / 2.0 - y as f32 - ((i / N) as f32 + 0.5) / N as f32;
+                let at = centre + (right * sx + up * sy) * um;
+                if at.x > 0.0 && at.x < right_end && at.y > 0.0 && at.y < 30.0 {
+                    inside += 1;
+                }
+            }
+            let covered = inside as f32 / (N * N) as f32;
+            partial += u32::from(covered > 0.05 && covered < 0.95);
+            worst = worst.max((linear(p.0[0]) / full - covered).abs());
+        }
+        assert!(partial > 60, "{partial}");
+        assert!(worst < 0.1, "a pixel is {worst} off its share of the face");
+    }
+}
