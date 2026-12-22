@@ -121,7 +121,11 @@ impl NewRunForm {
         let mut submit = false;
         let response =
             voxstrata_ui::widgets::dialog(ctx, egui::Id::unique("new-run")).show(ctx, |ui| {
-                ui.set_width(460.0);
+                // (in the window of a phone the labels and the fields share what it has)
+                let width = 460.0f32.min(ctx.content_rect().width() - 48.0);
+                ui.set_width(width);
+                let labels = if width < 400.0 { 100.0 } else { 120.0 };
+                let field = width - labels - 12.0;
                 ui.horizontal(|ui| {
                     ui.label(text(TITLE, weight::SEMIBOLD).size(t.text.title));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -135,7 +139,7 @@ impl NewRunForm {
                 egui::Grid::new("new-run-fields")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
-                    .min_col_width(120.0)
+                    .min_col_width(labels)
                     .show(ui, |ui| {
                         let mut line =
                             |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str| {
@@ -143,7 +147,7 @@ impl NewRunForm {
                                 let r = ui.add(
                                     egui::TextEdit::singleline(value)
                                         .hint_text(hint)
-                                        .desired_width(300.0),
+                                        .desired_width(field),
                                 );
                                 let name = label.to_owned();
                                 r.widget_info(|| {
@@ -163,7 +167,7 @@ impl NewRunForm {
                             .map_or("The study's", |(_, l)| l);
                         let combo = egui::ComboBox::from_id_salt("new-run-engine")
                             .selected_text(shown)
-                            .width(300.0)
+                            .width(field)
                             .show_ui(ui, |ui| {
                                 for (engine, label) in ENGINES {
                                     ui.selectable_value(&mut self.engine, engine, label);
@@ -184,7 +188,7 @@ impl NewRunForm {
                 }
                 if let Some(why) = &self.refusal {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(why).color(p.error));
+                    ui.add(egui::Label::new(RichText::new(why).color(p.error)).wrap());
                 }
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -572,6 +572,25 @@ fn the_new_run_dialog_by_keyboard_and_its_refusals() {
     };
     open(&mut h);
     assert!(shown(&h));
+    // its fields end where its buttons do, on a phone too
+    for width in [1280.0, 320.0] {
+        h.set_size(egui::vec2(width, 640.0));
+        settle(&mut h);
+        let right = |h: &Harness<'static, StudioApp>, role: Role, label: &str| {
+            h.get_by_role_and_label(role, label).rect().max.x
+        };
+        let start = right(&h, Role::Button, "Start");
+        assert!(
+            start <= width - 8.0,
+            "within the window: {start} of {width}"
+        );
+        for (role, label) in [(Role::TextInput, "Study"), (Role::ComboBox, "Engine")] {
+            let field = right(&h, role, label);
+            assert!((field - start).abs() <= 1.0, "{label}: {field} of {start}");
+        }
+    }
+    h.set_size(egui::vec2(1280.0, 800.0));
+    settle(&mut h);
     h.key_press(egui::Key::Escape);
     settle(&mut h);
     assert!(!shown(&h), "Escape closes it");

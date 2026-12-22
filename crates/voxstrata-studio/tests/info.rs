@@ -460,6 +460,44 @@ fn the_stored_inputs_are_saved_from_the_record() {
 }
 
 #[test]
+fn about_this_run_fits_a_phone() {
+    let (_dir, path) = store_of(&builder(glucose_totals()).provenance(record()));
+    let mut results = SnapshotResults::new();
+    for (width, name) in [(320.0, None), (390.0, Some("studio_about_phone"))] {
+        let opened = path.clone();
+        let mut h = Harness::builder()
+            .with_size([width, 640.0])
+            .with_max_steps(64)
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_eframe(move |cc| {
+                let dataset = Dataset::open(&opened, None).expect("the store opens");
+                StudioApp::new(cc, dataset).expect("the window")
+            });
+        settle(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        h.step();
+        h.get_by_role(Role::TextInput).type_text("About this run");
+        h.step();
+        h.key_press(egui::Key::Enter);
+        settle(&mut h);
+        for label in ["Close", "Save study.json", "2026-12-09 13:57:32 UTC"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(
+                rect.min.x >= 8.0 && rect.max.x <= width - 8.0,
+                "{label} at {width} pt: {rect:?}"
+            );
+        }
+        // one column: the tissue's sections below the run's
+        let [left, right] = ["Runtimes", "Composition"].map(|title| h.get_by_label(title).rect());
+        assert!(right.min.y > left.max.y && (right.min.x - left.min.x).abs() < 1.0);
+        if let Some(name) = name {
+            snapshot(&mut h, &mut results, name);
+        }
+    }
+    compare(results);
+}
+
+#[test]
 fn a_store_without_a_record_has_no_about_panel() {
     let (_dir, path) = store_of(&builder(glucose_totals()));
     let mut h = harness_of(&path);

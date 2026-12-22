@@ -550,14 +550,22 @@ fn simulation(ui: &mut Ui, s: SimulationRecord, can_save: bool, asked: &mut Opti
     let mut rows = vec![("Study", &s.study), ("Scene", &s.scene)];
     rows.extend(s.vessels.as_ref().map(|f| ("Vessel set", f)));
     rows.extend(s.cell_model.as_ref().map(|f| ("Cell model", f)));
-    let heads = ["Input", "File", "Size", "SHA-256", "Copy"];
+    // (where the dialog is narrow, the size and the digest are the file's hover text)
+    let wide = ui.available_width() >= TWO_COLUMNS;
+    // the names take what the columns beside them leave
+    let names = (ui.available_width() - 160.0).max(60.0);
+    let heads: &[&str] = if wide {
+        &["Input", "File", "Size", "SHA-256", "Copy"]
+    } else {
+        &["Input", "File", "Copy"]
+    };
     egui::Grid::new(("about-table", "inputs"))
         .num_columns(heads.len())
         .spacing([16.0, 4.0])
         .show(ui, |ui| {
             for head in heads {
                 ui.label(
-                    RichText::new(head)
+                    RichText::new(*head)
                         .color(t.palette.muted)
                         .size(t.text.small),
                 );
@@ -565,13 +573,44 @@ fn simulation(ui: &mut Ui, s: SimulationRecord, can_save: bool, asked: &mut Opti
             ui.end_row();
             for (input, f) in rows {
                 ui.label(input);
-                ui.label(&f.name);
-                ui.label(format_bytes(f.bytes));
-                ui.label(f.sha256.chars().take(16).collect::<String>());
+                let digest: String = f.sha256.chars().take(16).collect();
+                if wide {
+                    ui.label(&f.name);
+                    ui.label(format_bytes(f.bytes));
+                    ui.label(digest);
+                } else {
+                    ui.scope(|ui| {
+                        ui.set_max_width(names);
+                        ui.add(egui::Label::new(&f.name).truncate())
+                            .on_hover_text(format!(
+                                "{}, SHA-256 {digest}\u{2026}",
+                                format_bytes(f.bytes)
+                            ));
+                    });
+                }
                 copy_cell(ui, f, can_save, asked);
                 ui.end_row();
             }
         });
+}
+
+/// The narrowest dialog whose sections stand in two columns, points.
+const TWO_COLUMNS: f32 = 560.0;
+
+/// The sections of a record in two columns side by side; where the dialog is narrow, those of
+/// the right one under those of the left.
+fn in_columns(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    if ui.available_width() < TWO_COLUMNS {
+        left(ui);
+        right(ui);
+        return;
+    }
+    ui.columns(2, |columns| {
+        if let [l, r] = columns {
+            left(l);
+            right(r);
+        }
+    });
 }
 
 /// Whether the store keeps a copy of the input `f`, and the button which saves it.
@@ -1013,18 +1052,20 @@ fn mesh_mesher(ui: &mut Ui, m: MeshSummary) {
 /// The sections of the record `record` of a run on a mesh.
 fn mesh_record(ui: &mut Ui, record: &Value, last_output: LastOutput) {
     section(ui, Some(record), "Simulation", mesh_inputs);
-    ui.columns(2, |columns| {
-        let [left, right] = columns else {
-            return;
-        };
-        section(left, Some(record), "Run", |ui, r| {
-            mesh_run(ui, r, last_output)
-        });
-        section(left, Some(record), "Runtimes", mesh_runtimes);
-        section(right, Some(record), "Engine", mesh_engine);
-        section(right, Some(record), "Solver", mesh_solver);
-        part(right, record, "mesh", "Mesh", mesh_mesher);
-    });
+    in_columns(
+        ui,
+        |ui| {
+            section(ui, Some(record), "Run", |ui, r| {
+                mesh_run(ui, r, last_output)
+            });
+            section(ui, Some(record), "Runtimes", mesh_runtimes);
+        },
+        |ui| {
+            section(ui, Some(record), "Engine", mesh_engine);
+            section(ui, Some(record), "Solver", mesh_solver);
+            part(ui, record, "mesh", "Mesh", mesh_mesher);
+        },
+    );
     let study = serde_json::json!({
         "study": record.get("study"),
         "scene": record.get("scene"),
@@ -1072,15 +1113,10 @@ pub fn show(
     let height = (ctx.content_rect().height() - 96.0).max(240.0);
     let response =
         voxstrata_ui::widgets::dialog(ctx, egui::Id::unique("about-this-run")).show(ctx, |ui| {
-            ui.set_width(720.0);
+            ui.set_width(720.0f32.min(ctx.content_rect().width() - 48.0));
             let mut close = false;
             ui.horizontal(|ui| {
-                ui.label(text(TITLE, weight::SEMIBOLD).size(t.text.title));
-                ui.label(
-                    RichText::new(store)
-                        .color(t.palette.muted)
-                        .size(t.text.title),
-                );
+                // (a long name leaves the button its room)
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = voxstrata_ui::widgets::icon_button(
                         ui,
@@ -1089,6 +1125,13 @@ pub fn show(
                         Some("Esc"),
                     )
                     .clicked();
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(text(TITLE, weight::SEMIBOLD).size(t.text.title));
+                        let name = RichText::new(store)
+                            .color(t.palette.muted)
+                            .size(t.text.title);
+                        ui.add(egui::Label::new(name).truncate());
+                    });
                 });
             });
             if let Some(why) = failed {
@@ -1132,23 +1175,25 @@ fn voxel_record(
     part(ui, record, "simulation", "Simulation", |ui, s| {
         simulation(ui, s, can_save, asked);
     });
-    ui.columns(2, |columns| {
-        let [left, right] = columns else {
-            return;
-        };
-        part(left, record, "run", "Run", |ui, r| run(ui, r, last_output));
-        part(left, record, "runtimes", "Runtimes", runtimes);
-        part(left, record, "engine", "Engine", engine);
-        part(right, record, "voxels", "Voxels", voxels);
-        part(right, record, "composition", "Composition", composition);
-        part(
-            right,
-            record,
-            "infrastructure",
-            "Infrastructure",
-            infrastructure,
-        );
-    });
+    in_columns(
+        ui,
+        |ui| {
+            part(ui, record, "run", "Run", |ui, r| run(ui, r, last_output));
+            part(ui, record, "runtimes", "Runtimes", runtimes);
+            part(ui, record, "engine", "Engine", engine);
+        },
+        |ui| {
+            part(ui, record, "voxels", "Voxels", voxels);
+            part(ui, record, "composition", "Composition", composition);
+            part(
+                ui,
+                record,
+                "infrastructure",
+                "Infrastructure",
+                infrastructure,
+            );
+        },
+    );
     part(ui, record, "settings", "Settings", settings);
 }
 
