@@ -28,7 +28,8 @@ web-sys = { workspace = true, features = [
   "WorkerType", "MessageEvent", "OffscreenCanvas", "DedicatedWorkerGlobalScope", "WorkerGlobalScope",
   "WorkerLocation", "Performance", "ErrorEvent", "console", "MessageChannel", "MessagePort",
   "PageTransitionEvent", "MediaQueryList", "NamedNodeMap", "Attr", "ShadowRoot",
-  "Response", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement",
+  "Response", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "ResizeObserver",
+  "ResizeObserverEntry", "ResizeObserverSize",
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

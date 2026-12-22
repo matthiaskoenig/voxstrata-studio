@@ -296,10 +296,10 @@ fn one_core(base: &str, out: &Path) -> Result<(), String> {
 /// than its window; the 3D slab's time bar (its slice bar and its timeline) stays where it was
 /// before the run through its first output times drawn.
 fn holds(base: &str, out: &Path) -> Result<(), String> {
-    // (a phone's device pixel ratio of 1: the browser's emulation of a ratio above 1 tells the
-    // canvas's size in device pixels as its CSS size, and egui then lays out a third of the
-    // window; a real ratio of 3, --force-device-scale-factor=3, lays out as at 1)
-    for (viewport, name) in [("1280x800x1", "1280"), ("390x844x1,mobile,touch", "390")] {
+    // (a phone of 3 device pixels a CSS pixel: the browser's emulation tells the canvas's
+    // device pixels as its CSS size, which Studio checks and sizes it by the ratio instead,
+    // `voxstrata_studio_web::device_pixels`)
+    for (viewport, name) in [("1280x800x1", "1280"), ("390x844x3,mobile,touch", "390")] {
         // emulated on a page at rest (a store's page drawing may keep the driver past its
         // deadline)
         open("data:text/html,<title>Runs</title>")?;
@@ -316,6 +316,15 @@ fn holds(base: &str, out: &Path) -> Result<(), String> {
             if placed["timeline"].is_null() {
                 return Err(format!(
                     "at {name} px ({theme}) the time bar should be held before the run: {placed}"
+                ));
+            }
+            // egui lays itself out across the window, at any device-pixel ratio
+            let across = placed["timeline"][2].as_f64().unwrap_or(0.0);
+            let window = placed["page"][0].as_f64().unwrap_or(f64::MAX);
+            if across < window - 2.0 {
+                return Err(format!(
+                    "at {name} px ({theme}) the time bar should reach across the window: \
+                     {placed}"
                 ));
             }
             press(&s, "run")?;

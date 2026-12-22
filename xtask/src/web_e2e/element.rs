@@ -190,6 +190,22 @@ fn boxes(id: &str) -> Result<Value, String> {
     ))
 }
 
+/// The canvas of `boxes` has a device pixel for each of the device's (its CSS size times the
+/// device-pixel ratio): egui lays itself out across the whole of it.
+fn device_pixels(b: &Value, what: &str) -> Result<(), String> {
+    let n = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let dpr = n(&b["dpr"]);
+    let (w, h) = (n(&b["canvas"][2]) * dpr, n(&b["canvas"][3]) * dpr);
+    let (pw, ph) = (n(&b["pixels"][0]), n(&b["pixels"][1]));
+    if dpr < 1.0 || (pw - w).abs() > 1.5 || (ph - h).abs() > 1.5 {
+        return Err(format!(
+            "{what}: the canvas should have {w} x {h} device pixels (its CSS size at a ratio of \
+             {dpr}), it has {pw} x {ph}: {b}"
+        ));
+    }
+    Ok(())
+}
+
 /// A click at (x, y) of the element `id`'s canvas (its CSS pixels), sent where the browser's
 /// hit-testing in its shadow root sends a user's.
 fn click_in(id: &str, x: f64, y: f64) -> Result<(), String> {
@@ -977,8 +993,9 @@ fn fitted(page: &str, out: &Path) -> Result<(), String> {
         "screenshot",
         &out.join("e2e-element-fitted.png").to_string_lossy(),
     ]);
-    // a phone: the element fitted in an inline block fits the window, no page scrolls sideways
-    axi(&["emulate", "--viewport", "360x780x2,mobile,touch"])?;
+    // a phone (of 3 device pixels a CSS pixel): the element fitted in an inline block fits the
+    // window, no page scrolls sideways, its canvas has the device's pixels
+    axi(&["emulate", "--viewport", "360x780x3,mobile,touch"])?;
     let phone = (|| {
         open(page)?;
         put(
@@ -1011,6 +1028,7 @@ fn fitted(page: &str, out: &Path) -> Result<(), String> {
                  window, page, client {fits}; {b}"
             ));
         }
+        device_pixels(&b, "on a phone, the fitted element")?;
         let _ = axi(&[
             "screenshot",
             &out.join("e2e-element-fitted-phone.png").to_string_lossy(),

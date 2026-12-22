@@ -25,7 +25,10 @@ fn backed(shot: &Path, theme: &str, at: &str) -> Result<(), String> {
     let [x0, y0, x1, y1] = rect(&s["places"]["panels"][0]).ok_or(format!("no panel: {s}"))?;
     let bytes = std::fs::read(shot).map_err(|e| format!("{}: {e}", shot.display()))?;
     let picture = super::png::read(&bytes)?;
-    let [r, g, b, _] = picture.commonest([x0 as usize, y0 as usize, x1 as usize, y1 as usize]);
+    // the screenshot's pixels are the device's: the panel's CSS pixels times the ratio
+    let ratio = eval("() => devicePixelRatio")?.as_f64().unwrap_or(1.0);
+    let at_ratio = |v: f64| (v * ratio) as usize;
+    let [r, g, b, _] = picture.commonest([at_ratio(x0), at_ratio(y0), at_ratio(x1), at_ratio(y1)]);
     let light = (u32::from(r) + u32::from(g) + u32::from(b)) / 3;
     if light < 40 {
         Ok(())
@@ -584,7 +587,7 @@ fn control(base: &str) -> Result<(), String> {
 /// its buttons and the time bar stay where they were before the run to its end, and the page
 /// is never wider than its window.
 fn holds(base: &str, out: &Path) -> Result<(), String> {
-    for (viewport, name) in [("1280x800x1", "1280"), ("390x844x1,mobile,touch", "390")] {
+    for (viewport, name) in [("1280x800x1", "1280"), ("390x844x3,mobile,touch", "390")] {
         open("data:text/html,<title>HCC</title>")?;
         axi(&["emulate", "--viewport", viewport])?;
         for theme in ["dark", "light"] {

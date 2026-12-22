@@ -286,6 +286,8 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
         setup.device_descriptor = Arc::new(Gpu::device_descriptor);
         setup.instance_descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
     }
+    // the canvas sized by its device pixels as the ratio tells them
+    crate::device_pixels::check().await;
     let runner = eframe::WebRunner::new();
     let started = runner
         .start(
