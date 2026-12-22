@@ -32,7 +32,8 @@ struct Uniforms {
     // the half-space a clip keeps: m . p <= c as (m, c)
     clip: vec4<f32>,
     view_proj: mat4x4<f32>,
-    // a range of no width (x 1): lo's texel (y) and a half float's step there (z)
+    // a range of no width (x 1): lo's texel (y) and a half float's step there (z); w 1: the
+    // values are categories, each voxel's own read and never a blend of two
     flat: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
@@ -306,6 +307,9 @@ fn mix_at(texel: vec3<f32>) -> Mixed {
     let weight = mix(hy.x, hy.y, w.z);
     out.slope = vec3<f32>(mix(dxy.x, dxy.y, w.z), mix(h.y - h.x, h.w - h.z, w.z), hy.y - hy.x);
     out.value = mix(vy.x, vy.y, w.z) / max(weight, 1e-6);
+    if u.flat.w > 0.5 {
+        out.value = nearest_value(cell, lo, hi, w);
+    }
     let faces = faces_of(lo, hi);
     out.neck = has_neck(faces);
     out.weight = weight;
@@ -313,6 +317,27 @@ fn mix_at(texel: vec3<f32>) -> Mixed {
         out.weight = max(weight, neck_weight(faces, w));
     }
     return out;
+}
+
+// Of the eight texels of `cell` (`lo`, `hi`: 1 where one has a value), the value of the one
+// with a value nearest `w` (0 to 1 along each axis in the cell): categories read as they are.
+fn nearest_value(cell: Cell, lo: vec4<f32>, hi: vec4<f32>, w: vec3<f32>) -> f32 {
+    var best = -1.0;
+    var value = 0.0;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        let x = f32(i & 1u);
+        let y = f32((i >> 1u) & 1u);
+        let z = f32(i >> 2u);
+        let weight = mix(1.0 - w.x, w.x, x) * mix(1.0 - w.y, w.y, y) * mix(1.0 - w.z, w.z, z);
+        let k = i & 3u;
+        let has = select(lo[k], hi[k], i >= 4u);
+        let v = select(cell.lo[k], cell.hi[k], i >= 4u);
+        if has > 0.5 && weight > best {
+            best = weight;
+            value = v;
+        }
+    }
+    return value;
 }
 
 // The guide of the block holding `cell` (texels from the corner of the brick in atlas slot
@@ -615,7 +640,13 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                 break;
             }
             let texel = (ro + rd * ts) * inv_size + base;
-            let stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            var stored: f32;
+            if u.flat.w > 0.5 {
+                // categories: the voxel's own value (a blend of two is a third, false state)
+                stored = textureLoad(atlas, vec3<i32>(floor(texel)), 0).r;
+            } else {
+                stored = textureSampleLevel(atlas, linear_clamp, texel * inv_atlas, 0.0).r;
+            }
             if !is_nan(stored) {
                 // every voxel mixed here has a value
                 ray.cover = 1.0;

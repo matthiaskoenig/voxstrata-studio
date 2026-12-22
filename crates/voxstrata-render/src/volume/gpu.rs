@@ -757,7 +757,11 @@ impl Volumes {
             let [bx, by, bz] = g.bricks(l);
             levels[l as usize] = [bx, by, bz, g.level_offset(l)];
         }
-        let ([lo, hi], flat) = voxel_range(layer.scale, g);
+        let ([lo, hi], mut flat) = voxel_range(layer.scale, g);
+        if layer.colormap == crate::Colormap::Categorical {
+            // categories: each voxel's own, never a blend of two (a third, false state)
+            flat[3] = 1.0;
+        }
         let uniforms = Uniforms {
             inv_view_proj: inv.to_cols_array(),
             eye: camera.eye.extend(1.0).to_array(),

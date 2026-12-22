@@ -399,3 +399,65 @@ fn the_categorical_map_gives_each_category_its_own_colour() {
         "the slice draws category 2 as {want:?}: {centre:?}"
     );
 }
+
+#[test]
+fn a_volume_of_categories_draws_no_state_between_two() {
+    // a volume of category 2 left of x = 0 and category 4 right of it, seen across z (each
+    // ray stays on its side): the volume and its maximum projection show the two states, and
+    // nowhere the 3 a blend of them would (pink, the red of neither)
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    let [lo, hi] = Colormap::categorical_range();
+    let grid = VolumeGrid::new([32, 32, 32], 1, 1.0, Vec3::splat(-16.0)).with_values([lo, hi]);
+    r.add_volume(&gpu, VOLUME, grid)
+        .expect("a grid the device holds");
+    let n = BRICK as usize;
+    // (texel x of the brick: voxel x + 1, the apron first)
+    let values: Vec<f32> = (0..n * n * n)
+        .map(|i| if i % n < 17 { 2.0 } else { 4.0 })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(values));
+    let scale = Scale::Linear { lo, hi };
+    for mode in [VolumeMode::Mip, VolumeMode::Composite] {
+        let mut s = scene(scale, Colormap::Categorical);
+        s.views[0].camera =
+            voxstrata_render::Camera::slice(voxstrata_render::Axis::Z, Vec3::ZERO, 24.0);
+        if let LayerKind::Volume(v) = &mut s.layers[0].kind {
+            v.mode = mode;
+            v.density = 4.0;
+        }
+        let shot = pollster::block_on(r.capture(&gpu, &s, 1, (96, 96)));
+        let blended = shot
+            .pixels()
+            .filter(|p| p.0[0] > 120 && p.0[0] > p.0[1])
+            .count();
+        assert_eq!(
+            blended, 0,
+            "{mode:?}: {blended} pixels of a state between the two"
+        );
+        let [blue, sky] = [2, 4].map(|k| voxstrata_render::CATEGORY_COLOURS[k]);
+        let near = |c: [u8; 3]| {
+            move |p: &&image::Rgba<u8>| {
+                let [r, g, b, _] = p.0;
+                // the state's colour, darkened where its volume is not opaque
+                let k = f32::from(b) / f32::from(c[2]).max(1.0);
+                (f32::from(r) - k * f32::from(c[0])).abs() < 12.0
+                    && (f32::from(g) - k * f32::from(c[1])).abs() < 12.0
+                    && k > 0.3
+            }
+        };
+        let (left, right) = (
+            shot.pixels().filter(near(blue)).count(),
+            shot.pixels().filter(near(sky)).count(),
+        );
+        assert!(
+            left > 500 && right > 500,
+            "{mode:?}: both states drawn: {left} {right}"
+        );
+    }
+}
