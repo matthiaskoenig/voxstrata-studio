@@ -506,15 +506,16 @@ impl TotalsView {
             })
             .inner;
         // Choose: every total by its group, over the window
+        let choose_width = CHOOSE.min(ui.ctx().content_rect().width() - 24.0);
         let popup = egui::Popup::from_toggle_button_response(&choose)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .align(egui::RectAlign::TOP_END)
             .align_alternatives(&[egui::RectAlign::TOP_END, egui::RectAlign::BOTTOM_END])
-            .width(476.0);
+            .width(choose_width);
         let popup_id = popup.get_id();
         let choosing = popup.is_open();
         if let Some(totals) = self.totals.take() {
-            popup.show(|ui| self.choose_ui(ui, &totals));
+            popup.show(|ui| self.choose_ui(ui, &totals, choose_width >= CHOOSE));
             self.totals = Some(totals);
         }
         if choosing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
@@ -554,8 +555,9 @@ impl TotalsView {
         self.totals = Some(totals);
     }
 
-    /// Choose: per group its totals, a box each; at most [`MAX_TOTALS`].
-    fn choose_ui(&mut self, ui: &mut Ui, totals: &Totals) {
+    /// Choose: per group its totals, a box each; at most [`MAX_TOTALS`]. The groups in two
+    /// columns where `two`, else in one (a window too narrow for two).
+    fn choose_ui(&mut self, ui: &mut Ui, totals: &Totals, two: bool) {
         let t = theme_in(ui);
         let p = t.palette;
         let dark = t.is_dark();
@@ -578,20 +580,26 @@ impl TotalsView {
             })
             .filter(|(_, members): &(&str, Vec<&TotalSeries>)| !members.is_empty())
             .collect();
+        // two columns of groups, one where the window is too narrow for two
+        let column = if two {
+            COLUMN
+        } else {
+            ui.available_width().min(COLUMN)
+        };
         egui::ScrollArea::vertical()
             .id_salt("choose-totals")
             .max_height(440.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 egui::Grid::new("choose-totals-groups")
-                    .num_columns(2)
+                    .num_columns(if two { 2 } else { 1 })
                     .spacing([16.0, 10.0])
-                    .min_col_width(230.0)
-                    .max_col_width(230.0)
+                    .min_col_width(column)
+                    .max_col_width(column)
                     .show(ui, |ui| {
                         for (k, (heading, members)) in groups.iter().enumerate() {
                             ui.vertical(|ui| {
-                                ui.set_width(230.0);
+                                ui.set_width(column);
                                 voxstrata_ui::widgets::section(ui, heading);
                                 for s in members {
                                     let slot = self
@@ -618,7 +626,7 @@ impl TotalsView {
                                     });
                                 }
                             });
-                            if k % 2 == 1 {
+                            if !two || k % 2 == 1 {
                                 ui.end_row();
                             }
                         }
@@ -640,133 +648,243 @@ impl TotalsView {
     ) {
         let t = theme_in(ui);
         let p = t.palette;
-        let dark = t.is_dark();
         if series.iter().all(Option::is_none) {
             ui.add_space(6.0);
             ui.label(RichText::new("Choose totals to plot them over time.").color(p.muted));
             return;
         }
         let lanes = lanes(totals, series);
-        let unit = voxstrata_doc::format::time_unit(times);
+        let plotted = Plotted {
+            lanes: &lanes,
+            totals,
+            series,
+        };
         let at = index_at(&totals.time, shown);
-        let legend_width = 190.0;
         let avail = ui.available_size();
         let mut highlighted = None;
-        ui.horizontal_top(|ui| {
-            let plot_width = (avail.x - legend_width - 8.0).max(120.0);
-            ui.vertical(|ui| {
-                ui.set_width(plot_width);
-                let gaps = 6.0 * lanes.len().saturating_sub(1) as f32;
-                let height = ((avail.y - 4.0 - gaps) / lanes.len().max(1) as f32).max(40.0);
-                for (k, lane) in lanes.iter().enumerate() {
-                    let last = k + 1 == lanes.len();
-                    if k > 0 {
-                        ui.add_space(6.0);
-                    }
-                    let response = egui_plot::Plot::new(("totals", k))
-                        .height(height)
-                        .width(plot_width)
-                        .allow_drag(false)
-                        .allow_zoom(false)
-                        .allow_scroll(false)
-                        .allow_boxed_zoom(false)
-                        .show_background(false)
-                        .show_grid([false, true])
-                        .show_axes([last, true])
-                        .custom_x_axes(vec![
-                            egui_plot::AxisHints::new_x()
-                                .label(if last { unit.name } else { "" })
-                                .formatter(|m, _| crate::app::axis_label(m.value))
-                                .label_spacing(28.0..=48.0),
-                        ])
-                        .custom_y_axes(vec![
-                            egui_plot::AxisHints::new_y()
-                                .label(lane.units.clone())
-                                .formatter(|m, _| crate::app::axis_label(m.value))
-                                .min_thickness(48.0)
-                                .label_spacing(16.0..=28.0),
-                        ])
-                        .show(ui, |plot| {
-                            plot.vline(
-                                egui_plot::VLine::new("time shown", shown / unit.seconds)
-                                    .color(p.muted),
-                            );
-                            for &(slot, factor) in &lane.lines {
-                                let Some(s) = series[slot].map(|i| &totals.series[i]) else {
-                                    continue;
-                                };
-                                let colour = colour(slot, dark);
-                                let width = if self.highlighted == Some(slot) {
-                                    2.5
-                                } else {
-                                    1.5
-                                };
-                                let mut runs: Vec<Vec<[f64; 2]>> = vec![Vec::new()];
-                                for (k, &v) in s.values.iter().enumerate() {
-                                    match totals.time.get(k) {
-                                        Some(&time) if v.is_finite() => runs
-                                            .last_mut()
-                                            .expect("a run")
-                                            .push([time / unit.seconds, v * factor]),
-                                        _ => runs.push(Vec::new()),
-                                    }
-                                }
-                                for run in runs.into_iter().filter(|r| !r.is_empty()) {
-                                    let name = label(s).to_owned();
-                                    if run.len() == 1 {
-                                        plot.points(
-                                            egui_plot::Points::new(name, run)
-                                                .id(("total", slot))
-                                                .color(colour)
-                                                .radius(2.0),
-                                        );
-                                    } else {
-                                        plot.line(
-                                            egui_plot::Line::new(name, run)
-                                                .id(("total", slot))
-                                                .color(colour)
-                                                .width(width),
-                                        );
-                                    }
-                                }
-                            }
+        let gaps = 6.0 * lanes.len().saturating_sub(1) as f32;
+        if avail.x >= LEGEND + 8.0 + NARROWEST_PLOT {
+            ui.horizontal_top(|ui| {
+                let plot_width = avail.x - LEGEND - 8.0;
+                ui.vertical(|ui| {
+                    ui.set_width(plot_width);
+                    let height = ((avail.y - 4.0 - gaps) / lanes.len().max(1) as f32).max(40.0);
+                    self.lanes_ui(
+                        ui,
+                        &plotted,
+                        times,
+                        shown,
+                        [plot_width, height],
+                        &mut highlighted,
+                    );
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(LEGEND);
+                    egui::ScrollArea::vertical()
+                        .id_salt("totals-legend")
+                        .show(ui, |ui| {
+                            legend_ui(ui, &plotted, at, false, &mut highlighted);
                         });
-                    response.response.clone().on_hover_text(&lane.title);
-                    if let Some(item) = response.hovered_plot_item {
-                        highlighted = (0..MAX_TOTALS)
-                            .find(|&slot| item == egui_plot::ItemId::new(("total", slot)));
-                    }
-                }
+                });
             });
-            ui.vertical(|ui| {
-                ui.set_width(legend_width);
-                egui::ScrollArea::vertical()
-                    .id_salt("totals-legend")
-                    .show(ui, |ui| {
-                        for lane in &lanes {
-                            for &(slot, _) in &lane.lines {
-                                let Some(s) = series[slot].map(|i| &totals.series[i]) else {
-                                    continue;
-                                };
-                                // a dash where the total has no value at the
-                                // time shown (a run before its first output time)
-                                let value = at
-                                    .and_then(|k| s.values.get(k))
-                                    .map(|&v| format_total(v, &s.units, &lane.units))
-                                    .filter(|v| !v.is_empty())
-                                    .unwrap_or_else(|| NO_VALUE.to_owned());
-                                let response = legend_entry(ui, slot, s, &value, dark);
-                                if response.hovered() || response.has_focus() {
-                                    highlighted = Some(slot);
-                                }
-                            }
-                        }
-                    });
-            });
-        });
+        } else {
+            // too narrow for both side by side: the legend under the lanes, a line a total,
+            // scrolled where the lanes at their lowest leave too little room for all
+            let entries: usize = lanes.iter().map(|l| l.lines.len()).sum();
+            let legend = entries as f32 * (LINE + LINE_GAP) + 6.0;
+            let height = ((avail.y - 4.0 - gaps - legend) / lanes.len().max(1) as f32).max(40.0);
+            self.lanes_ui(
+                ui,
+                &plotted,
+                times,
+                shown,
+                [avail.x, height],
+                &mut highlighted,
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .id_salt("totals-legend")
+                .max_height((avail.y - 4.0 - height * lanes.len() as f32 - gaps - 6.0).max(LINE))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = LINE_GAP;
+                    legend_ui(ui, &plotted, at, true, &mut highlighted);
+                });
+        }
         if highlighted != self.highlighted {
             self.highlighted = highlighted;
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// The lanes, each `size` (width, height), over the output times `times` with the time
+    /// `shown` marked; `highlighted` set to the total pointed at.
+    fn lanes_ui(
+        &self,
+        ui: &mut Ui,
+        plotted: &Plotted<'_>,
+        times: &[f64],
+        shown: f64,
+        size: [f32; 2],
+        highlighted: &mut Option<usize>,
+    ) {
+        let t = theme_in(ui);
+        let p = t.palette;
+        let dark = t.is_dark();
+        let unit = voxstrata_doc::format::time_unit(times);
+        let [plot_width, height] = size;
+        let Plotted {
+            lanes,
+            totals,
+            series,
+        } = *plotted;
+        for (k, lane) in lanes.iter().enumerate() {
+            let last = k + 1 == lanes.len();
+            // the unit along the lane where the lane is high enough for it (the legend's values
+            // name it too)
+            let along = egui::WidgetText::from(lane.units.as_str()).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            );
+            let x_axis = if last {
+                2.0 * along.size().y + 4.0
+            } else {
+                0.0
+            };
+            let units = if along.size().x + 8.0 <= height - x_axis {
+                lane.units.clone()
+            } else {
+                String::new()
+            };
+            if k > 0 {
+                ui.add_space(6.0);
+            }
+            let response = egui_plot::Plot::new(("totals", k))
+                .height(height)
+                .width(plot_width)
+                .allow_drag(false)
+                .allow_zoom(false)
+                .allow_scroll(false)
+                .allow_boxed_zoom(false)
+                .show_background(false)
+                .show_grid([false, true])
+                .show_axes([last, true])
+                .custom_x_axes(vec![
+                    egui_plot::AxisHints::new_x()
+                        .label(if last { unit.name } else { "" })
+                        .formatter(|m, _| crate::app::axis_label(m.value))
+                        .label_spacing(28.0..=48.0),
+                ])
+                .custom_y_axes(vec![
+                    egui_plot::AxisHints::new_y()
+                        .label(units)
+                        .formatter(|m, _| crate::app::axis_label(m.value))
+                        .min_thickness(48.0)
+                        .label_spacing(16.0..=28.0),
+                ])
+                .show(ui, |plot| {
+                    plot.vline(
+                        egui_plot::VLine::new("time shown", shown / unit.seconds).color(p.muted),
+                    );
+                    for &(slot, factor) in &lane.lines {
+                        let Some(s) = series[slot].map(|i| &totals.series[i]) else {
+                            continue;
+                        };
+                        let colour = colour(slot, dark);
+                        let width = if self.highlighted == Some(slot) {
+                            2.5
+                        } else {
+                            1.5
+                        };
+                        let mut runs: Vec<Vec<[f64; 2]>> = vec![Vec::new()];
+                        for (k, &v) in s.values.iter().enumerate() {
+                            match totals.time.get(k) {
+                                Some(&time) if v.is_finite() => runs
+                                    .last_mut()
+                                    .expect("a run")
+                                    .push([time / unit.seconds, v * factor]),
+                                _ => runs.push(Vec::new()),
+                            }
+                        }
+                        for run in runs.into_iter().filter(|r| !r.is_empty()) {
+                            let name = label(s).to_owned();
+                            if run.len() == 1 {
+                                plot.points(
+                                    egui_plot::Points::new(name, run)
+                                        .id(("total", slot))
+                                        .color(colour)
+                                        .radius(2.0),
+                                );
+                            } else {
+                                plot.line(
+                                    egui_plot::Line::new(name, run)
+                                        .id(("total", slot))
+                                        .color(colour)
+                                        .width(width),
+                                );
+                            }
+                        }
+                    }
+                });
+            response.response.clone().on_hover_text(&lane.title);
+            if let Some(item) = response.hovered_plot_item {
+                *highlighted =
+                    (0..MAX_TOTALS).find(|&slot| item == egui_plot::ItemId::new(("total", slot)));
+            }
+        }
+    }
+}
+
+/// The width of a column of Choose.
+const COLUMN: f32 = 230.0;
+
+/// The width of Choose: two columns and the gap between them.
+const CHOOSE: f32 = 2.0 * COLUMN + 16.0;
+
+/// The width of the legend beside the lanes.
+const LEGEND: f32 = 190.0;
+
+/// The lanes' width at their narrowest beside the legend; narrower, the legend goes under them.
+const NARROWEST_PLOT: f32 = 200.0;
+
+/// The height of a line of the legend under the lanes, and the gap between two.
+const LINE: f32 = 16.0;
+const LINE_GAP: f32 = 2.0;
+
+/// The totals plotted: their lanes, the store's totals and the series of the slots.
+#[derive(Clone, Copy)]
+struct Plotted<'a> {
+    lanes: &'a [Lane],
+    totals: &'a Totals,
+    series: &'a [Option<usize>],
+}
+
+/// The legend of the totals `plotted`, their values at the output time `at`: each on two lines
+/// (its name, its value), else `one_line`; `highlighted` set to the total pointed at or focused.
+fn legend_ui(
+    ui: &mut Ui,
+    plotted: &Plotted<'_>,
+    at: Option<usize>,
+    one_line: bool,
+    highlighted: &mut Option<usize>,
+) {
+    for lane in plotted.lanes {
+        for &(slot, _) in &lane.lines {
+            let Some(s) = plotted.series[slot].map(|i| &plotted.totals.series[i]) else {
+                continue;
+            };
+            // a dash where the total has no value at the time shown (a run before its first
+            // output time)
+            let value = at
+                .and_then(|k| s.values.get(k))
+                .map(|&v| format_total(v, &s.units, &lane.units))
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| NO_VALUE.to_owned());
+            let response = legend_entry(ui, slot, s, &value, one_line);
+            if response.hovered() || response.has_focus() {
+                *highlighted = Some(slot);
+            }
         }
     }
 }
@@ -791,32 +909,53 @@ fn legend_entry(
     slot: usize,
     s: &TotalSeries,
     value: &str,
-    dark: bool,
+    one_line: bool,
 ) -> egui::Response {
     let t = theme_in(ui);
     let p = t.palette;
+    let dark = t.is_dark();
+    let shown = RichText::new(value)
+        .monospace()
+        .size(t.text.small)
+        .color(p.text);
+    let name = |ui: &mut Ui| {
+        ui.add(
+            egui::Label::new(RichText::new(label(s)).size(t.text.small))
+                .truncate()
+                .selectable(false),
+        );
+    };
     let row = ui
         .push_id(("total", slot), |ui| {
-            ui.horizontal(|ui| {
-                badge(ui, slot, dark);
-                ui.add(
-                    egui::Label::new(RichText::new(label(s)).size(t.text.small))
-                        .truncate()
-                        .selectable(false),
-                );
-            })
-            .response
+            if one_line {
+                // the value at the right end, the name truncated before it, on a line of its
+                // own height
+                let size = egui::vec2(ui.available_width(), LINE);
+                let layout = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
+                    ui.set_height(LINE);
+                    badge(ui, slot, dark);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(shown.clone());
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), name);
+                    });
+                })
+                .response
+            } else {
+                ui.horizontal(|ui| {
+                    badge(ui, slot, dark);
+                    name(ui);
+                })
+                .response
+            }
         })
         .inner;
-    ui.horizontal(|ui| {
-        ui.add_space(22.0);
-        ui.label(
-            RichText::new(value)
-                .monospace()
-                .size(t.text.small)
-                .color(p.text),
-        );
-    });
+    if !one_line {
+        ui.horizontal(|ui| {
+            ui.add_space(22.0);
+            ui.label(shown);
+        });
+    }
     let response = ui.interact(
         row.rect,
         ui.scope_id().with(("total-entry", slot)),

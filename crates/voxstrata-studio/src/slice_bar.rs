@@ -52,11 +52,18 @@ pub fn position_off(values: bool, three_d_clip: Option<bool>) -> Option<&'static
     }
 }
 
+/// The position slider's box (um, typed in).
+const BOX: f32 = 92.0;
+/// The position slider's track at its narrowest beside the axes.
+const TRACK: f32 = 96.0;
+
 /// Show the slice bar for `slice`, whose positions lie within `bounds` per axis (um): an axis
 /// without a position shows its middle; with `three_d`, the 3D view's controls beside the axis.
 /// Where the panels draw no `values` (a geometry alone) the modes are not shown, and the
-/// position only moves the cut of a 3D view with the clip on ([`position_off`]). Returns the
-/// response of the position slider, changed when the axis or the position changed.
+/// position only moves the cut of a 3D view with the clip on ([`position_off`]). The clip and
+/// the position share the axes' row where it is wide enough for them at their narrowest, else
+/// they take a second row. Returns the response of the position slider, changed when the axis
+/// or the position changed.
 pub fn show(
     ui: &mut Ui,
     slice: &mut SliceState,
@@ -65,81 +72,152 @@ pub fn show(
     three_d: Option<ThreeD<'_>>,
 ) -> Response {
     let t = theme_in(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+    // the position does nothing to a geometry alone while the clip is off
+    let position_off = position_off(values, three_d.as_ref().map(|d| *d.clip));
+    let (modes, mut cut) = match three_d {
+        Some(ThreeD {
+            mode,
+            clip,
+            side,
+            off,
+            tabs,
+        }) => (Some((mode, off, tabs)), Some((clip, side))),
+        None => (None, None),
+    };
+    let mut axes_changed = false;
+    let mut position = None;
+    row(ui, |ui| {
         ui.label(RichText::new("Slice").color(t.palette.muted));
         let mut axis = slice.axis.index();
         let axes =
             segmented(ui, &mut axis, &["x", "y", "z"], Some(96.0)).on_hover_text("Slice axis");
         slice.axis = [Axis::X, Axis::Y, Axis::Z][axis];
-        // the position does nothing to a geometry alone while the clip is off
-        let position_off = position_off(values, three_d.as_ref().map(|d| *d.clip));
-        if let Some(three_d) = three_d {
-            if values {
-                let mut mode = match three_d.mode {
-                    Mode3d::Cutaway => 0,
-                    Mode3d::Iso => 1,
-                    Mode3d::Volume => 2,
-                };
-                let tabs = segmented_with(
-                    ui,
-                    &mut mode,
-                    &["Cutaway", "Iso", "Volume"],
-                    Some(204.0),
-                    &three_d.off,
-                )
-                .on_hover_text("The 3D view's mode");
-                *three_d.tabs = tabs.rect;
-                if tabs.changed() {
-                    *three_d.mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][mode];
-                }
+        axes_changed = axes.changed();
+        if let Some((mode, off, tabs)) = modes
+            && values
+        {
+            let mut index = match mode {
+                Mode3d::Cutaway => 0,
+                Mode3d::Iso => 1,
+                Mode3d::Volume => 2,
+            };
+            let shown = segmented_with(
+                ui,
+                &mut index,
+                &["Cutaway", "Iso", "Volume"],
+                Some(204.0),
+                &off,
+            )
+            .on_hover_text("The 3D view's mode");
+            *tabs = shown.rect;
+            if shown.changed() {
+                *mode = [Mode3d::Cutaway, Mode3d::Iso, Mode3d::Volume][index];
             }
-            ui.add_space(4.0);
-            switch(ui, three_d.clip, "Clip").on_hover_text("Cut the 3D view by the slice's plane");
-            ui.label("Clip");
-            let flip = ui.add_enabled_ui(*three_d.clip, |ui| {
-                icon_button(
-                    ui,
-                    icons::ARROWS_DOWN_UP,
-                    match three_d.side {
-                        Side::Low => "Keep the part above the plane",
-                        Side::High => "Keep the part below the plane",
-                    },
-                    None,
-                )
-            });
-            if flip.inner.clicked() {
-                *three_d.side = match three_d.side {
-                    Side::Low => Side::High,
-                    Side::High => Side::Low,
-                };
-            }
-            ui.add_space(4.0);
         }
-        let a = slice.axis.index();
-        let [lo, hi] = bounds[a];
-        let middle = 0.5 * (lo + hi);
-        let shown = slice.position_um[a].unwrap_or(middle).clamp(lo, hi);
-        let mut value = shown as f32;
-        let slider = ui.add_enabled_ui(position_off.is_none(), |ui| {
-            ValueSlider::new("Slice position", &mut value, lo as f32..=hi as f32)
-                .unit("\u{00b5}m")
-                .decimals(1)
-                .fine_step(0.1)
-                .box_width(92.0)
-                .show(ui)
-        });
-        let mut response = slider.inner;
-        if let Some(why) = position_off {
-            response = response.on_disabled_hover_text(why);
+        if ui.available_width() >= rest_width(ui, cut.is_some()) {
+            position = Some(rest(ui, cut.take(), slice, bounds, position_off, true));
         }
-        if response.changed() {
-            slice.position_um[a] = Some(tenth(f64::from(value)).clamp(lo, hi));
-        }
-        if axes.changed() {
-            response.mark_changed();
-        }
-        response
+    });
+    let mut response = position.unwrap_or_else(|| {
+        ui.add_space(4.0);
+        row(ui, |ui| {
+            rest(ui, cut.take(), slice, bounds, position_off, false)
+        })
+    });
+    if axes_changed {
+        response.mark_changed();
+    }
+    response
+}
+
+/// A row of the controls' height, everything on it centred on its middle; what `add` returns.
+fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = theme_in(ui);
+    let size = egui::vec2(ui.available_width(), t.sizes.control);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_height(t.sizes.control);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        add(ui)
     })
     .inner
+}
+
+/// The width of the clip (with `cut`) and the position at their narrowest, beside the axes.
+fn rest_width(ui: &Ui, cut: bool) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    let position = TRACK + 8.0 + BOX;
+    if !cut {
+        return gap + position;
+    }
+    let clip = egui::WidgetText::from("Clip")
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x;
+    let t = theme_in(ui);
+    // the spaces before and after, the switch, its label and the flip, and the gaps between
+    4.0 + 30.0 + clip + t.sizes.control + 4.0 + 4.0 * gap + position
+}
+
+/// The clip by the slice's plane and its side (with `cut`), then the position slider; after a
+/// space where `beside` the axes. The slider's response, changed when the position changed.
+fn rest(
+    ui: &mut Ui,
+    cut: Option<(&mut bool, &mut Side)>,
+    slice: &mut SliceState,
+    bounds: [[f64; 2]; 3],
+    position_off: Option<&'static str>,
+    beside: bool,
+) -> Response {
+    if let Some((clip, side)) = cut {
+        if beside {
+            ui.add_space(4.0);
+        }
+        switch(ui, clip, "Clip").on_hover_text("Cut the 3D view by the slice's plane");
+        ui.label("Clip");
+        let flip = ui.add_enabled_ui(*clip, |ui| {
+            icon_button(
+                ui,
+                icons::ARROWS_DOWN_UP,
+                match side {
+                    Side::Low => "Keep the part above the plane",
+                    Side::High => "Keep the part below the plane",
+                },
+                None,
+            )
+        });
+        if flip.inner.clicked() {
+            *side = match side {
+                Side::Low => Side::High,
+                Side::High => Side::Low,
+            };
+        }
+        ui.add_space(4.0);
+    }
+    let a = slice.axis.index();
+    let [lo, hi] = bounds[a];
+    let middle = 0.5 * (lo + hi);
+    let shown = slice.position_um[a].unwrap_or(middle).clamp(lo, hi);
+    let mut value = shown as f32;
+    let slider = ui.add_enabled_ui(position_off.is_none(), |ui| {
+        ValueSlider::new("Slice position", &mut value, lo as f32..=hi as f32)
+            .unit("\u{00b5}m")
+            .decimals(1)
+            .fine_step(0.1)
+            .box_width(BOX)
+            .show(ui)
+    });
+    let mut response = slider.inner;
+    if let Some(why) = position_off {
+        response = response.on_disabled_hover_text(why);
+    }
+    if response.changed() {
+        slice.position_um[a] = Some(tenth(f64::from(value)).clamp(lo, hi));
+    }
+    response
 }

@@ -539,3 +539,50 @@ fn the_views_turn_for_as_long_as_asked() {
     h.step();
     assert_eq!(stopped.eye, h.state().camera(0).eye, "stopped after it");
 }
+
+#[test]
+fn the_slice_bar_of_the_3d_view_takes_a_second_row_only_where_one_is_too_narrow() {
+    for (width, two_rows) in [(390.0, true), (1280.0, false)] {
+        let mut h = Harness::builder()
+            .with_size([width, 844.0])
+            .with_max_steps(64)
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_eframe(|cc| {
+                StudioApp::new(cc, Dataset::synthetic(64, 2, 6)).expect("the window")
+            });
+        settle(&mut h);
+        h.get_by_role_and_label(Role::Tab, "3D").click();
+        settle(&mut h);
+        let rect = |h: &Harness<'static, StudioApp>, role, name: &str| {
+            h.get_by_role_and_label(role, name).rect()
+        };
+        let modes = rect(&h, Role::Tab, "Cutaway");
+        let position = rect(&h, Role::Slider, "Slice position");
+        let clip = rect(&h, Role::Switch, "Clip");
+        let what = format!(
+            "at {width} pt: the modes {modes:?}, the position {position:?}, the clip {clip:?}"
+        );
+        if two_rows {
+            assert!(position.center().y > modes.center().y + 20.0, "{what}");
+            assert!(
+                (clip.center().y - position.center().y).abs() < 0.5,
+                "{what}"
+            );
+        } else {
+            assert!(
+                (position.center().y - modes.center().y).abs() < 0.5,
+                "{what}"
+            );
+        }
+        // the bar and the time bar under it within the window (the panel's rect reaches past
+        // it by 4 pt at any width; a bar too wide for its row widened it to 626 pt at 390)
+        let report = h.state().report();
+        let timeline = &report["places"]["timeline"];
+        let right = timeline[2].as_f64().expect("the time bar's place");
+        assert!(
+            right <= f64::from(width) + 4.0,
+            "{what}: the time bar {timeline}"
+        );
+        assert!(position.right() <= width && clip.right() <= width, "{what}");
+    }
+}

@@ -924,3 +924,70 @@ fn a_run_on_one_core_is_kept_in_the_link() {
     again.step();
     assert_eq!(worker.script.lock().unwrap().started[0].cores, 1);
 }
+
+#[test]
+fn the_totals_legend_goes_under_the_lanes_where_the_pane_is_too_narrow_for_both() {
+    let (mut h, worker) = started("scene=lobule2d");
+    worker.meshed();
+    worker.frame(0, 3);
+    worker.frame(1, 3);
+    until(&mut h, 20, "two frames", |a| a.times_written() == Some(2));
+    until(&mut h, 20, "the totals read", |a| {
+        !a.totals_shown().is_empty()
+    });
+    for (width, beside) in [(1280.0, true), (390.0, false)] {
+        h.set_size(egui::vec2(width, 844.0));
+        drawn(&mut h);
+        let pane = totals_pane(&h);
+        let pane: Vec<f32> = (0..4).map(|k| pane[k].as_f64().unwrap() as f32).collect();
+        let entries: Vec<egui::Rect> = h
+            .query_all_by(|n| {
+                n.role() == Role::ListItem
+                    && n.label()
+                        .is_some_and(|l| l.contains(" amount: ") || l.contains(" in through "))
+            })
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(entries.len(), 3, "at {width} pt");
+        for e in &entries {
+            let what = format!("at {width} pt the entry {e:?} in the pane {pane:?}");
+            assert!(e.left() >= pane[0] && e.right() <= pane[2], "{what}");
+            assert!(e.top() >= pane[1] && e.bottom() <= pane[3], "{what}");
+        }
+        // beside the lanes, the legend is the pane's right part; under them, its whole width
+        let left = entries
+            .iter()
+            .map(|e| e.left())
+            .fold(f32::INFINITY, f32::min);
+        assert_eq!(
+            left > pane[0] + 200.0,
+            beside,
+            "at {width} pt: {entries:?} {pane:?}"
+        );
+        // Choose within the window: its groups in two columns, one where it is too narrow
+        h.get_by_role_and_label(Role::Button, "Choose").click();
+        h.step();
+        h.step();
+        let boxes: Vec<egui::Rect> = h
+            .query_all_by(|n| n.role() == Role::CheckBox)
+            .map(|n| n.rect())
+            .collect();
+        assert!(!boxes.is_empty(), "at {width} pt: Choose open");
+        let mut columns: Vec<i32> = boxes.iter().map(|b| b.left().round() as i32).collect();
+        columns.sort_unstable();
+        columns.dedup();
+        for b in &boxes {
+            assert!(
+                b.left() >= 0.0 && b.right() <= width,
+                "at {width} pt: {b:?}"
+            );
+        }
+        assert_eq!(
+            columns.len(),
+            if beside { 2 } else { 1 },
+            "at {width} pt: {columns:?}"
+        );
+        h.key_press(egui::Key::Escape);
+        h.step();
+    }
+}
