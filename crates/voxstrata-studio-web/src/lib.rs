@@ -39,6 +39,8 @@ pub mod embed;
 #[cfg(target_arch = "wasm32")]
 pub mod errors;
 #[cfg(target_arch = "wasm32")]
+mod folder;
+#[cfg(target_arch = "wasm32")]
 pub mod leaving;
 #[cfg(target_arch = "wasm32")]
 pub mod mesh;

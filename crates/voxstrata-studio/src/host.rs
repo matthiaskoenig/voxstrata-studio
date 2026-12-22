@@ -773,7 +773,7 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, DataError> {
             *edge, *levels, *times,
         )) as Opened),
         SourceSpec::Store { url, token, field } => {
-            let http = Arc::new(voxstrata_io::zarr3::HttpStore::new(url, token.clone()));
+            let http = voxstrata_io::zarr3::store_at(url, token.clone());
             let changed = |why: String| DataError::Metadata(format!("{url}: {why}"));
             let store = match voxstrata_io::open_any(http).await {
                 Ok(voxstrata_io::Opened::Voxels(store)) => store,
@@ -794,7 +794,7 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, DataError> {
         }
         SourceSpec::Raster { url, token, raster } => {
             // the raster alone: the window opened the store and checked it
-            let http = Arc::new(voxstrata_io::zarr3::HttpStore::new(url, token.clone()));
+            let http = voxstrata_io::zarr3::store_at(url, token.clone());
             let changed = |why: String| DataError::Metadata(format!("{url}: {why}"));
             let raster =
                 match voxstrata_io::geometry::GeometryStore::open_raster(http, raster).await {
@@ -952,7 +952,7 @@ mod opening {
             .err()
             .expect("not opened");
         // as the decode pool says it: the window's toast
-        assert!(matches!(e, DataError::Store { .. }), "{e:?}");
+        assert!(matches!(e, DataError::Unreachable(_)), "{e:?}");
         let said = crate::said::unread("Some bricks", &e);
         assert_eq!(
             said,

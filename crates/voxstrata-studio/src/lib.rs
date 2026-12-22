@@ -29,6 +29,7 @@ pub mod mesh;
 pub mod mesh_bricks;
 pub mod mesh_worker;
 pub mod new_run;
+pub mod open_form;
 pub mod panel2d;
 pub mod panels;
 pub mod pins;
@@ -61,12 +62,12 @@ pub mod zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
 pub use app::{
-    Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE, StudioApp, Told,
+    FolderPicker, Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE, StudioApp, Told,
     element_attributes, is_link,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
-pub use dataset::{Dataset, FieldOpener, Shown, StoreInfo, VesselsOf};
+pub use dataset::{Dataset, FieldOpener, OpenError, Shown, StoreInfo, VesselsOf};
 pub use legend::{LegendPlace, LegendShown};
 #[cfg(target_arch = "wasm32")]
 pub use loader::IN_FLIGHT;
@@ -75,5 +76,8 @@ pub use loader::{ReadFn, set_reader, unset_reader};
 pub use tiles::{TileReadFn, set_tile_reader, unset_tile_reader};
 pub use voxstrata_compute::serve::Url;
 pub use voxstrata_doc::said;
+/// The folders of the reader's machine a page holds.
+#[cfg(target_arch = "wasm32")]
+pub use voxstrata_io::zarr3::folder;
 #[cfg(target_arch = "wasm32")]
 pub use web::bench_bricks;

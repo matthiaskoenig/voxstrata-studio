@@ -30,9 +30,10 @@ pub fn settle(h: &mut Harness<'static, StudioApp>) {
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!(
-        "the window did not settle in {:?}: {}",
+        "the window did not settle in {:?}: {}; it is drawn again for {:?}",
         start.elapsed(),
-        h.state().unsettled()
+        h.state().unsettled(),
+        h.ctx.repaint_causes()
     );
 }
 

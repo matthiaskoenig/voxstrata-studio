@@ -36,7 +36,11 @@ pollster.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["AbortSignal", "Headers", "Request", "RequestInit", "RequestMode", "Response", "Window", "WorkerGlobalScope"] }
+web-sys = { workspace = true, features = [
+  "AbortSignal", "Blob", "BroadcastChannel", "DomException", "File", "FileSystemDirectoryHandle",
+  "FileSystemFileHandle", "FileSystemHandle", "Headers", "MessageEvent", "Request", "RequestInit",
+  "RequestMode", "Response", "Window", "WorkerGlobalScope",
+] }
 
 [dev-dependencies]
 voxstrata-io = { path = ".", features = ["testing"] }

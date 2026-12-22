@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use voxstrata_data::DataError;
 use voxstrata_data::mesh::MeshSource;
+use voxstrata_io::IoError;
 use voxstrata_io::result5::ResultStore;
 
 use crate::reads::Reads;
@@ -52,10 +54,13 @@ impl Followed {
     }
 
     /// Read the store's root again.
-    async fn refresh(&self) -> Result<(), String> {
+    async fn refresh(&self) -> Result<(), DataError> {
         match self {
-            Followed::Voxels(s) => s.refresh().await.map(|_| ()).map_err(|e| e.to_string()),
-            Followed::Mesh(s) => s.refresh().await.map(|_| ()).map_err(|e| e.to_string()),
+            Followed::Voxels(s) => s.refresh().await.map(|_| ()).map_err(|e| match e {
+                IoError::Data(e) => e,
+                IoError::Contract(why) => DataError::Metadata(why),
+            }),
+            Followed::Mesh(s) => s.refresh().await.map(|_| ()),
         }
     }
 }
@@ -68,10 +73,12 @@ pub struct StoreRefresh {
     due: Option<f64>,
     asked: bool,
     /// The read running: the times written before it, and the store it reads.
-    reads: Reads<(u32, Result<u32, String>)>,
+    reads: Reads<(u32, Result<u32, DataError>)>,
     /// The store read (its identity): a read of another one is forgotten.
     store: Option<usize>,
     failed: Option<String>,
+    /// Whether the last read found the store made again.
+    made_again: bool,
 }
 
 impl Default for StoreRefresh {
@@ -84,6 +91,7 @@ impl Default for StoreRefresh {
             reads: Reads::default(),
             store: None,
             failed: None,
+            made_again: false,
         }
     }
 }
@@ -104,6 +112,17 @@ impl StoreRefresh {
     /// Whether a read is running.
     pub fn busy(&self) -> bool {
         self.reads.in_flight() > 0
+    }
+
+    /// Whether the store was found made again since the last call: what is shown is gone, and
+    /// the store in its place is opened anew.
+    pub fn take_made_again(&mut self) -> bool {
+        std::mem::take(&mut self.made_again)
+    }
+
+    /// Say over the views `why` the store could not be read again, until a read succeeds.
+    pub fn fail(&mut self, why: &str) {
+        self.failed = Some(why.to_owned());
     }
 
     /// Why the last read failed, until one succeeds.
@@ -141,7 +160,8 @@ impl StoreRefresh {
                         grew = Some((before, after));
                     }
                 }
-                Err(e) => self.failed = Some(e),
+                Err(DataError::MadeAgain) => self.made_again = true,
+                Err(e) => self.failed = Some(e.to_string()),
             }
         }
         let growing = store.written() < store.times();

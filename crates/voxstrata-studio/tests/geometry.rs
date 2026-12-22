@@ -414,12 +414,12 @@ fn the_sources_add_a_geometry_by_its_address() {
 fn a_raster_not_in_the_store_is_refused_naming_those_it_has() {
     let opened = Dataset::open(&geometry_fixture(SLIDE), Some("glucose"));
     assert_eq!(
-        opened.err().as_deref(),
+        opened.err().map(|e| e.to_string()).as_deref(),
         Some("The geometry store has no raster glucose: it has cyp2e1, necrosis, zonation.")
     );
     let opened = Dataset::open(&geometry_fixture(CUBE), Some("glucose"));
     assert_eq!(
-        opened.err().as_deref(),
+        opened.err().map(|e| e.to_string()).as_deref(),
         Some("The geometry store has no raster glucose: it has none.")
     );
 }

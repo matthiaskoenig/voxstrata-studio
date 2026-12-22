@@ -35,6 +35,8 @@ egui_tiles = "0.19"
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 egui-phosphor = "0.15"
 egui_plot = "0.39"
+# The system's folder dialog of the native window (on Linux the desktop's portal: no GTK).
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 # The contracts of voxstrata (result/5, serve-1, ...), pinned to its release.
 serde = { version = "1", features = ["derive"] }

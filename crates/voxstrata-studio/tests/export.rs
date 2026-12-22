@@ -64,6 +64,7 @@ fn the_export_command_saves_the_picture_and_says_where() {
                 .unwrap()
                 .with_export_dir(export_dir)
         });
+    h.state_mut().set_time(0);
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Search commands")
         .click();

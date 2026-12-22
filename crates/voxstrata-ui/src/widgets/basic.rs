@@ -433,6 +433,7 @@ pub fn pill(ui: &mut Ui, label: &str, color: Color32, dot: bool) -> Response {
     let lead = if dot { 10.0 } else { 0.0 };
     let size = g.size() + vec2(16.0 + lead, 4.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), label));
     ui.painter()
         .rect_filled(rect, CornerRadius::same(255), with_alpha(color, 0.14));
     if dot {

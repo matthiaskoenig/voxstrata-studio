@@ -260,6 +260,7 @@ pub async fn start_element(
         // a run of the element is on the cores its page's isolation allows: it never isolates
         // the page itself (that is the page's, coi.js)
         isolation: crate::run::isolation(crate::run::isolated(), "element"),
+        form: false,
         hooks: Box::new(hooks),
     })
     .await?;

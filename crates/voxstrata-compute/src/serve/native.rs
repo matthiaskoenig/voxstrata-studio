@@ -29,9 +29,9 @@ fn lost(e: ureq::Error) -> ServeError {
         ureq::Error::ConnectionFailed
         | ureq::Error::HostNotFound
         | ureq::Error::Io(_)
-        | ureq::Error::Timeout(_) => ServeError::Unreachable(format!(
-            "Check the address, and that the server runs ({e})."
-        )),
+        | ureq::Error::Timeout(_) => {
+            ServeError::Unreachable("Check the address, and that the server runs.".to_owned())
+        }
         e => ServeError::Network(e.to_string()),
     }
 }

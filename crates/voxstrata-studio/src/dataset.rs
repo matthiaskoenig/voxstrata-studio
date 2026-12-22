@@ -27,6 +27,56 @@ pub type FieldOpener = Arc<dyn Fn(String, mpsc::Sender<Result<Dataset, String>>)
 #[cfg(not(target_arch = "wasm32"))]
 type SpecOf = Arc<dyn Fn(&str) -> SourceSpec + Send + Sync>;
 
+/// Why a store did not open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenError {
+    /// Its server asks for a token: none was given, or another.
+    Locked(String),
+    /// It was made again since its address was written: it is at another address now.
+    MadeAgain,
+    /// Anything else, in words.
+    Other(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::Locked(why) | OpenError::Other(why) => f.write_str(why),
+            OpenError::MadeAgain => f.write_str(
+                "the store was made again since this address was written, and its server does \
+                 not list it any more. Open it from the server's list",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+impl From<String> for OpenError {
+    fn from(why: String) -> OpenError {
+        OpenError::Other(why)
+    }
+}
+
+impl From<OpenError> for String {
+    fn from(e: OpenError) -> String {
+        e.to_string()
+    }
+}
+
+impl From<voxstrata_io::IoError> for OpenError {
+    fn from(e: voxstrata_io::IoError) -> OpenError {
+        use voxstrata_data::DataError;
+        match e {
+            voxstrata_io::IoError::Data(DataError::MadeAgain) => OpenError::MadeAgain,
+            voxstrata_io::IoError::Data(e @ DataError::Locked { .. }) => {
+                OpenError::Locked(e.to_string())
+            }
+            e => OpenError::Other(e.to_string()),
+        }
+    }
+}
+
 /// What a dataset shows: the bricks of a field of voxels, or a mesh and its variables.
 #[derive(Clone)]
 pub enum Shown {
@@ -70,6 +120,9 @@ pub struct Dataset {
     pub address: Option<String>,
     /// Whether its panels open in the 3D view (a run's slab), unless a link says otherwise.
     pub opens_in_3d: bool,
+    /// The output time at which the store's first variable shows the most (its largest value
+    /// recorded; the first of equals), where a whole store of voxels opens.
+    pub shows_most: usize,
     /// Whether it is the store of a run in this page, written as it is shown: it opens at its
     /// last output time written.
     pub live: bool,
@@ -103,6 +156,7 @@ impl Dataset {
             geometry: None,
             address: None,
             opens_in_3d: false,
+            shows_most: 0,
             live: false,
         }
     }
@@ -150,6 +204,7 @@ impl Dataset {
             geometry: Some(Arc::new(made)),
             address: None,
             opens_in_3d: false,
+            shows_most: 0,
             live: false,
         })
     }
@@ -275,6 +330,7 @@ impl Dataset {
             geometry: None,
             address: None,
             opens_in_3d: false,
+            shows_most: 0,
             live: false,
         })
     }
@@ -376,6 +432,7 @@ impl Dataset {
             geometry: None,
             address: None,
             opens_in_3d: false,
+            shows_most: 0,
             live: false,
             spec: Some(SourceSpec::Synthetic {
                 edge,
@@ -385,13 +442,71 @@ impl Dataset {
         }
     }
 
+    /// The dataset, which opens at the time its store's first variable shows the most, by the
+    /// ranges the store keeps of each time (where they cannot be read: at its first).
+    pub(crate) async fn find_most(mut self) -> Dataset {
+        let (Some(store), Some(first)) = (&self.store, self.fields.first()) else {
+            return self;
+        };
+        let source = match &self.source {
+            Shown::Bricks(source) if first.name == self.field => source.clone(),
+            _ => match store.field(&first.name).await {
+                Ok(source) => source,
+                Err(_) => return self,
+            },
+        };
+        let mut most: Option<(usize, f32)> = None;
+        for time in 0..source.written() {
+            if let Some([_, hi]) = source.extent_at(time)
+                && hi.is_finite()
+                && most.is_none_or(|(_, m)| hi > m)
+            {
+                most = Some((time as usize, hi));
+            }
+        }
+        self.shows_most = most.map_or(0, |(time, _)| time);
+        self
+    }
+
+    /// The first field of the store at `address`: a URL (read with `token`,
+    /// [`Dataset::open_current`]), or a directory of this machine. It blocks on the network or
+    /// the disk: run it off the window's thread.
+    pub async fn open_at(address: &str, token: Option<String>) -> Result<Dataset, OpenError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !(address.starts_with("http://") || address.starts_with("https://")) {
+            return Dataset::open(std::path::Path::new(address), None);
+        }
+        Dataset::open_current(address, token, None).await
+    }
+
+    /// [`Dataset::open_url`]; a store of `voxstrata serve` made again since `url` was written
+    /// (its generation is gone) is opened where its server serves it now.
+    pub async fn open_current(
+        url: &str,
+        token: Option<String>,
+        field: Option<String>,
+    ) -> Result<Dataset, OpenError> {
+        let opened = Dataset::open_url(url, token.clone(), field.clone()).await;
+        let Err(OpenError::MadeAgain) = &opened else {
+            return opened;
+        };
+        let Some(server) = crate::server_view::server_of_store(url) else {
+            return opened;
+        };
+        let client = voxstrata_compute::serve::ServeClient::new(server, token.clone());
+        match client.current_url(url).await {
+            Ok(Some(now)) if now != url => Dataset::open_url(&now, token, field).await,
+            Ok(_) => Err(OpenError::MadeAgain),
+            Err(e) => Err(OpenError::Other(e.to_string())),
+        }
+    }
+
     /// Field `field` (or the first) of the store at `path`, of either kind
     /// ([`voxstrata_io::open_any`]).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn open(path: &std::path::Path, field: Option<&str>) -> Result<Dataset, String> {
+    pub fn open(path: &std::path::Path, field: Option<&str>) -> Result<Dataset, OpenError> {
         use voxstrata_io::zarr3::FsStore;
-        let opened = pollster::block_on(voxstrata_io::open_any(Arc::new(FsStore::new(path))))
-            .map_err(|e| e.to_string())?;
+        let opened = pollster::block_on(voxstrata_io::open_any(Arc::new(FsStore::new(path))))?;
         let name = path
             .file_name()
             .filter(|n| *n != "result.zarr")
@@ -407,6 +522,7 @@ impl Dataset {
         }?;
         // a link names the directory whatever the working directory it is opened from
         let address = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let opened = pollster::block_on(opened.find_most());
         Ok(opened.at(&address.display().to_string()))
     }
 
@@ -418,7 +534,7 @@ impl Dataset {
         url: &str,
         token: Option<String>,
         field: Option<String>,
-    ) -> Result<Dataset, String> {
+    ) -> Result<Dataset, OpenError> {
         Dataset::open_http(url, token, field)
             .await
             .map(|d| d.at(url))
@@ -430,20 +546,18 @@ impl Dataset {
         url: &str,
         token: Option<String>,
         field: Option<String>,
-    ) -> Result<Dataset, String> {
+    ) -> Result<Dataset, OpenError> {
         use voxstrata_io::zarr3::HttpStore;
         let (at, key) = (url.to_owned(), token.clone());
-        let store = match voxstrata_io::open_any(Arc::new(HttpStore::new(url, token)))
-            .await
-            .map_err(|e| e.to_string())?
-        {
+        let store = match voxstrata_io::open_any(Arc::new(HttpStore::new(url, token))).await? {
             voxstrata_io::Opened::Voxels(store) => store,
             voxstrata_io::Opened::Mesh(store) => {
-                return Dataset::of_mesh(store_name(url), store, field.as_deref());
+                return Ok(Dataset::of_mesh(store_name(url), store, field.as_deref())?);
             }
             voxstrata_io::Opened::Geometry(store) => {
                 let at = Some((url.to_owned(), key));
-                return Dataset::of_geometry(store_name(url), store, field.as_deref(), at);
+                let name = store_name(url);
+                return Ok(Dataset::of_geometry(name, store, field.as_deref(), at)?);
             }
         };
         let spec: SpecOf = Arc::new(move |field: &str| SourceSpec::Store {
@@ -451,7 +565,9 @@ impl Dataset {
             token: key.clone(),
             field: field.to_owned(),
         });
-        Dataset::of_result(store_name(url), store, field.as_deref(), Some(spec))
+        let name = store_name(url);
+        let opened = Dataset::of_result(name, store, field.as_deref(), Some(spec))?;
+        Ok(opened.find_most().await)
     }
 
     /// Field `field` (or the first) of the open result store `store`.
@@ -533,6 +649,13 @@ fn live_opener(name: String, store: Arc<ResultStore>, run: u32) -> FieldOpener {
 pub(crate) fn store_name(url: &str) -> String {
     // (not of its own query, a presigned URL's)
     let url = url.split(['?', '#']).next().unwrap_or(url);
+    // (a folder chosen in the browser by its own name)
+    if let Some((_, name)) = url
+        .strip_prefix("folder:")
+        .and_then(|rest| rest.split_once('/'))
+    {
+        return name.to_owned();
+    }
     url.trim_end_matches('/')
         .trim_end_matches("/result.zarr")
         .trim_end_matches("/geometry.zarr")

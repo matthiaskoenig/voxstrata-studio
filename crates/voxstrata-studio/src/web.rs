@@ -9,7 +9,7 @@ use voxstrata_io::zarr3::HttpStore;
 use voxstrata_render::volume::BrickKey;
 
 use crate::bridge::SourceSpec;
-use crate::dataset::{Dataset, FieldOpener, chosen, shown, store_name};
+use crate::dataset::{Dataset, FieldOpener, OpenError, chosen, shown, store_name};
 use crate::loader::IN_FLIGHT;
 
 impl Dataset {
@@ -19,7 +19,7 @@ impl Dataset {
         url: &str,
         token: Option<String>,
         field: Option<String>,
-    ) -> Result<Dataset, String> {
+    ) -> Result<Dataset, OpenError> {
         Dataset::open_http(url, token, field)
             .await
             .map(|d| d.at(url))
@@ -30,39 +30,41 @@ impl Dataset {
         url: &str,
         token: Option<String>,
         field: Option<String>,
-    ) -> Result<Dataset, String> {
-        let http: Arc<dyn voxstrata_io::zarr3::Store> =
-            Arc::new(HttpStore::new(url, token.clone()));
+    ) -> Result<Dataset, OpenError> {
+        let http = voxstrata_io::zarr3::store_at(url, token.clone());
         let root = voxstrata_io::zarr3::metadata(http.as_ref(), "")
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(voxstrata_io::IoError::from)?;
         // a mesh is held by the page's mesh worker: it is read and its pieces are made there
-        if voxstrata_io::contract_of(&root).map_err(|e| e.to_string())?
-            == voxstrata_io::Contract::Mesh
+        if voxstrata_io::contract_of(&root)? == voxstrata_io::Contract::Mesh
             && let Some(ask) = crate::mesh_worker::mesh_link()
         {
             let remote = crate::mesh_worker::RemoteMesh::open(url, token, ask).await?;
-            return Dataset::of_remote_mesh(store_name(url), Arc::new(remote), field.as_deref());
+            let name = store_name(url);
+            return Ok(Dataset::of_remote_mesh(
+                name,
+                Arc::new(remote),
+                field.as_deref(),
+            )?);
         }
-        let store = match voxstrata_io::open_with_root(http, &root)
-            .await
-            .map_err(|e| e.to_string())?
-        {
+        let store = match voxstrata_io::open_with_root(http, &root).await? {
             voxstrata_io::Opened::Voxels(store) => store,
             voxstrata_io::Opened::Mesh(store) => {
-                return Dataset::of_mesh(store_name(url), store, field.as_deref());
+                return Ok(Dataset::of_mesh(store_name(url), store, field.as_deref())?);
             }
             // (its areas triangulated here, on the window's thread: a few ms for a slide's)
             voxstrata_io::Opened::Geometry(store) => {
                 let at = Some((url.to_owned(), token));
-                return Dataset::of_geometry(store_name(url), store, field.as_deref(), at);
+                let name = store_name(url);
+                return Ok(Dataset::of_geometry(name, store, field.as_deref(), at)?);
             }
         };
         let at = Where {
             url: url.to_owned(),
             token,
         };
-        open(store, store_name(url), field, Arc::new(at)).await
+        let opened = open(store, store_name(url), field, Arc::new(at)).await?;
+        Ok(opened.find_most().await)
     }
 }
 

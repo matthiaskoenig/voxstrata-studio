@@ -175,7 +175,12 @@ pub async fn start(
             crate::run::isolated(),
             isolation.as_deref().unwrap_or("failed"),
         ),
+        form: true,
         hooks: Box::new(move |app| {
+            let app = match crate::folder::picker() {
+                Some(pick) => app.with_folder_picker(pick),
+                None => app,
+            };
             // the address rewritten as the view changes, the page's options kept
             app.with_token_keeper(Box::new(keep_token))
                 .with_address_writer(Box::new(move |query| {

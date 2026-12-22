@@ -45,8 +45,10 @@ mod link_pins;
 mod points;
 pub use host::Told;
 pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, element_attributes, is_link};
+pub use start::FolderPicker;
 mod readable;
 mod run;
+mod start;
 
 pub use points::Marker;
 mod report;
@@ -127,8 +129,10 @@ struct Studio {
     opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
     /// Exports finished: the file written, or why none was.
     exports: (mpsc::Sender<Exported>, mpsc::Receiver<Exported>),
-    /// Where the exports go (none: the working directory).
-    export_dir: Option<std::path::PathBuf>,
+    /// Where the exports go (none: a folder the reader chooses).
+    /// An export asked for, its folder not known yet (true: the movie).
+    #[cfg(not(target_arch = "wasm32"))]
+    export_asked: Option<bool>,
     /// Where each panel's overlays and scale bar are (for tests).
     chrome: Vec<PanelChrome>,
     /// Each panel's legend as it was drawn last (none: none drawn).
@@ -381,8 +385,18 @@ pub struct StudioApp {
     server: Option<crate::server_view::ServerView>,
     /// Whether the window shows the server rather than the store open.
     showing_server: bool,
-    /// The store on its way from a server: its path there, and the dataset.
-    opening: Option<(Option<String>, mpsc::Receiver<Opened>)>,
+    /// The store on its way.
+    opening: Option<start::Opening>,
+    /// The form to open a store where none is open, and why the last did not open.
+    form: crate::open_form::OpenForm,
+    /// The command palette where no store shows.
+    palette: CommandPalette,
+    /// Asks the reader for a folder (none: a browser which cannot).
+    pick_folder: Option<start::FolderPicker>,
+    /// The folders asked for.
+    folders: crate::reads::Reads<(start::FolderFor, Option<std::path::PathBuf>)>,
+    /// The folder the last export went to.
+    export_last: Option<std::path::PathBuf>,
     /// The path on the server of the store open.
     open_path: Option<String>,
     /// The messages while no store is open.
@@ -600,6 +614,11 @@ impl StudioApp {
             studio,
             server,
             opening: None,
+            form: Default::default(),
+            palette: CommandPalette::default(),
+            pick_folder: start::system_picker(),
+            folders: Default::default(),
+            export_last: None,
             open_path: None,
             toasts: Toasts::default(),
             theme_kind: ThemeKind::GraphiteDark,
@@ -652,12 +671,9 @@ impl StudioApp {
         StudioApp::new(cc, Dataset::open(path, field)?)
     }
 
-    /// Save the exports into `dir` (else into the working directory).
+    /// Save the exports into `dir` (else into a folder the reader chooses at each).
     pub fn with_export_dir(mut self, dir: std::path::PathBuf) -> StudioApp {
-        self.base.export_dir = Some(dir.clone());
-        if let Some(studio) = &mut self.studio {
-            studio.export_dir = Some(dir);
-        }
+        self.base.export_dir = Some(dir);
         self
     }
 
@@ -853,6 +869,7 @@ impl StudioApp {
     /// screenshots).
     pub fn settled(&self) -> bool {
         self.opening.is_none()
+            && self.folders.in_flight() == 0
             && self.server.as_ref().is_none_or(|v| !v.busy())
             && self.studio.as_ref().is_none_or(Studio::settled)
     }
@@ -1532,7 +1549,8 @@ impl Studio {
             opening: Vec::new(),
             opened: mpsc::channel(),
             exports: mpsc::channel(),
-            export_dir: base.export_dir.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            export_asked: None,
             chrome: Vec::new(),
             legends: Vec::new(),
             legend_aside: Vec::new(),
@@ -2174,6 +2192,7 @@ impl Studio {
                 .is_none()
                 .then(|| (lo.to_array().map(f64::from), hi.to_array().map(f64::from))),
         );
+        self.reset_textures();
         self.views.clear();
         self.fit_views();
     }
@@ -3138,6 +3157,12 @@ impl Studio {
         } else if !self.failure_told {
             self.failure_told = true;
             let (_, _, why) = &failed[0];
+            if matches!(why, voxstrata_data::DataError::MadeAgain) {
+                // its server says the store was made again: its metadata is read, and it is
+                // opened again
+                self.refresh.ask();
+                return;
+            }
             self.toasts.add(
                 ctx,
                 ToastKind::Error,
@@ -3154,6 +3179,13 @@ impl Studio {
         self.presenter.retry_mesh();
         self.points.probe.retry();
         self.points.courses.retry();
+        self.unopened.clear();
+    }
+
+    /// Read variable `name`, which could not be opened, again.
+    fn open_unopened(&mut self, name: &str) {
+        self.unopened.retain(|n| n != name);
+        self.ctx.request_repaint();
     }
 
     /// Ask for the bricks the views need, coarse first, the newest list replacing the last;
@@ -3416,9 +3448,9 @@ impl Studio {
             "data.refresh" => self.refresh.ask(),
             "data.about" => self.about_open = !self.about_open,
             #[cfg(not(target_arch = "wasm32"))]
-            "file.export_picture" => self.export(ctx, false),
+            "file.export_picture" => self.export_asked = Some(false),
             #[cfg(not(target_arch = "wasm32"))]
-            "file.export_movie" => self.export(ctx, true),
+            "file.export_movie" => self.export_asked = Some(true),
             "mode.cutaway" => self.set_mode(Mode3d::Cutaway),
             "mode.composite" => {
                 self.presenter.look.volume.mode = VolumeMode::Composite;
@@ -4764,18 +4796,38 @@ impl Studio {
         if !scene.views.iter().any(|v| v.id == id) {
             // the variable is not open (yet)
             ui.painter().rect_filled(rect, 0.0, self.view_bg);
-            let what = if self.unopened.contains(&variable) {
+            let failed = self.unopened.contains(&variable);
+            let what = if failed {
                 format!("{variable} could not be opened.")
             } else {
                 format!("Opening {variable}\u{2026}")
             };
-            ui.painter().text(
+            // the words in the middle, and under them the button to read it again
+            let middle = egui::Rect::from_center_size(
                 rect.center(),
-                egui::Align2::CENTER_CENTER,
-                what,
-                egui::FontId::proportional(t.text.body),
-                p.muted,
+                vec2(rect.width() - 16.0, t.sizes.control_large + 32.0),
             );
+            let mut over = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(middle)
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+            );
+            over.add(
+                egui::Label::new(RichText::new(what).size(t.text.body).color(p.muted)).truncate(),
+            );
+            if failed {
+                let again = over.button("Retry");
+                again.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("Read {variable} again"),
+                    )
+                });
+                if again.clicked() {
+                    self.open_unopened(&variable);
+                }
+            }
             return;
         }
         if three_d {
@@ -5561,7 +5613,11 @@ impl eframe::App for StudioApp {
         self.follow_run(ctx);
         if let Some(s) = self.studio.as_mut() {
             s.follow_store(ctx, now);
+            if s.refresh.take_made_again() {
+                self.open_again(ctx);
+            }
         }
+        self.follow_opening(ctx);
     }
 
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
@@ -5577,10 +5633,15 @@ impl eframe::App for StudioApp {
         self.follow_theme(&ctx);
         self.follow_server(&ctx);
         self.follow_link_store(&ctx);
+        self.follow_folders(&ctx);
         if self.studio.is_none() && self.run.is_some() {
             self.run_ui(ui);
+        } else if self.studio.is_none() && self.server.is_none() {
+            self.start_ui(ui);
+            self.bare_palette(&ctx);
         } else if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
             self.server_ui(ui);
+            self.bare_palette(&ctx);
         } else {
             self.store_ui(ui, frame);
         }
@@ -5830,21 +5891,9 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         let t = theme(&ctx);
         let p = t.palette;
-        Panel::top("title-bar")
-            .exact_size(40.0)
-            .frame(
-                Frame::new()
-                    .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(text("voxstrata", weight::SEMIBOLD).size(t.text.title));
-                    ui.label(RichText::new("studio").color(p.muted).size(t.text.title));
-                });
-            });
+        self.bare_title_bar(ui);
         let back = self.studio.is_some();
+        let folders = self.pick_folder.is_some();
         let mut action = crate::server_view::ServerAction::None;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(24))
@@ -5853,7 +5902,7 @@ impl StudioApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if let Some(view) = &mut self.server {
-                            action = view.ui(ui, back);
+                            action = view.ui(ui, back, folders);
                         }
                     });
             });
@@ -5865,8 +5914,10 @@ impl StudioApp {
                 self.start_open(&ctx, url, Some(path));
             }
             crate::server_view::ServerAction::Address(address) => {
-                self.link_store = None;
-                self.open_address(&ctx, &address);
+                self.take_open_action(&ctx, Some(crate::open_form::OpenAction::Address(address)))
+            }
+            crate::server_view::ServerAction::Folder => {
+                self.take_open_action(&ctx, Some(crate::open_form::OpenAction::Folder));
             }
         }
         match &mut self.studio {
@@ -5875,34 +5926,8 @@ impl StudioApp {
         }
     }
 
-    /// Take what came from the server, and the store opened from it.
+    /// Take what came from the server.
     fn follow_server(&mut self, ctx: &egui::Context) {
-        if let Some((path, opened)) = &self.opening {
-            match opened.try_recv() {
-                Ok(Ok(dataset)) => {
-                    let path = path.clone();
-                    self.opening = None;
-                    // the link's store opened: its view
-                    let link = self.link_store.take().map(|w| w.link);
-                    self.open_dataset(dataset, path, link);
-                }
-                Ok(Err(e)) => {
-                    self.opening = None;
-                    self.note(
-                        ctx,
-                        ToastKind::Error,
-                        format!("The store could not be opened: {e}"),
-                    );
-                }
-                Err(mpsc::TryRecvError::Disconnected) => self.opening = None,
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-            if self.opening.is_none()
-                && let Some(view) = &mut self.server
-            {
-                view.set_opening(None);
-            }
-        }
         let Some(view) = &mut self.server else {
             return;
         };
@@ -5913,9 +5938,29 @@ impl StudioApp {
             ctx.request_repaint();
         }
         if let Some(s) = &mut self.studio
-            && grown.iter().any(|p| Some(p) == self.open_path.as_ref())
+            && !grown.is_empty()
         {
-            s.refresh.ask();
+            // (a store opened by a link has no path of the list yet)
+            if self.open_path.is_none()
+                && let (Some(view), Some(url)) = (&self.server, &s.dataset.address)
+            {
+                self.open_path = view.path_of(url).map(str::to_owned);
+            }
+            if grown.iter().any(|p| Some(p) == self.open_path.as_ref()) {
+                s.refresh.ask();
+            }
+        }
+        // the store may be open before its server said what it is: its link names it then
+        if let (Some(s), Some(view)) = (&mut self.studio, &self.server)
+            && s.from_server.is_none()
+            && view.connected()
+            && s.dataset
+                .address
+                .as_ref()
+                .is_some_and(|a| a.starts_with(view.base().as_str()))
+        {
+            s.from_server = Some(view.base().to_string());
+            s.back_label = Some(view.label().to_owned());
         }
         for (kind, text) in notes {
             self.note(ctx, kind, text);
@@ -5927,64 +5972,6 @@ impl StudioApp {
         match &mut self.studio {
             Some(s) => s.toasts.add(ctx, kind, text, 6.0),
             None => self.toasts.add(ctx, kind, text, 6.0),
-        }
-    }
-
-    /// Open the store at `url` (`path` on the server it came from) off the window's thread.
-    fn start_open(&mut self, ctx: &egui::Context, url: String, path: Option<String>) {
-        let token = self.server.as_ref().and_then(|v| v.token());
-        let (sender, opened) = mpsc::channel();
-        let wake = ctx.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(move || {
-            let _ = sender.send(pollster::block_on(Dataset::open_url(&url, token, None)));
-            wake.request_repaint();
-        });
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = sender.send(Dataset::open_url(&url, token, None).await);
-            wake.request_repaint();
-        });
-        if let Some(view) = &mut self.server {
-            view.set_opening(path.clone());
-        }
-        self.opening = Some((path, opened));
-    }
-
-    /// Open `address`: a store, or a server whose stores to list.
-    fn open_address(&mut self, ctx: &egui::Context, address: &str) {
-        let url = match voxstrata_compute::serve::Url::parse(address) {
-            Ok(url) if matches!(url.scheme(), "http" | "https") => url,
-            _ => {
-                self.note(
-                    ctx,
-                    ToastKind::Error,
-                    format!("{address} is not the address of a server or a store (http://…)."),
-                );
-                return;
-            }
-        };
-        let token = crate::server_view::token_of(&url);
-        if crate::server_view::is_store_url(url.as_str()) {
-            let mut store = url.clone();
-            store.set_fragment(None);
-            if self.server.is_none() || token.is_some() {
-                // the token of a store given by its address is the one to read it with; its
-                // server that whose stores it is under (else its host's root)
-                let server =
-                    crate::server_view::server_of_store(url.as_str()).unwrap_or_else(|| {
-                        let mut root = url.clone();
-                        root.set_path("/");
-                        root.set_query(None);
-                        root.set_fragment(None);
-                        root
-                    });
-                self.server = Some(crate::server_view::ServerView::new(ctx, server, token));
-            }
-            self.start_open(ctx, store.to_string(), None);
-        } else {
-            self.server = Some(crate::server_view::ServerView::new(ctx, url, token));
-            self.showing_server = true;
         }
     }
 

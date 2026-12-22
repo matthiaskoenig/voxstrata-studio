@@ -203,8 +203,9 @@ fn time_of_the_url_is_the_nearest_and_follows_the_view() {
     let store = path.display().to_string();
     for (asked, index, written) in [
         ("3", 2, "&time=2"),
-        ("-1", 0, ""),
-        ("99", 3, "&time=4"),
+        ("-1", 0, "&time=0"),
+        // (where the values are the largest, which it opens at without one)
+        ("99", 3, ""),
         ("0.6", 1, "&time=1"),
     ] {
         let mut h = window_of(&format!("store={store}&time={asked}"), false);
@@ -217,14 +218,14 @@ fn time_of_the_url_is_the_nearest_and_follows_the_view() {
     settle(&mut h);
     h.state_mut().set_time(3);
     settle(&mut h);
-    assert_eq!(h.state().address(), format!("store={store}&time=4"));
+    assert_eq!(h.state().address(), format!("store={store}"));
     h.state_mut().set_playing(true);
     let start = std::time::Instant::now();
     while h.state().time() == 3 || h.state().time() == 0 {
         steps(&mut h, 1);
         assert!(start.elapsed().as_secs() < 60, "playback did not step");
     }
-    assert_eq!(h.state().address(), format!("store={store}&time=4"));
+    assert_eq!(h.state().address(), format!("store={store}"));
     h.state_mut().set_playing(false);
     settle(&mut h);
     let shown = TIMES[h.state().time()];

@@ -121,6 +121,7 @@ fn compare(results: SnapshotResults) {
 fn the_totals_plot_shows_a_time_course() {
     let (_dir, path) = store_of(&builder(glucose_totals()));
     let mut h = harness_of(&path);
+    h.state_mut().set_time(0);
     settle(&mut h);
     // the field's amounts first
     assert_eq!(

@@ -139,7 +139,7 @@ fn a_missing_store_and_a_server_which_does_not_answer_are_told_apart() {
         "{e:?}"
     );
     let said = e.to_string();
-    assert!(said.contains("no server answers at 127.0.0.1:1 "), "{said}");
+    assert!(said.contains("no server answers at 127.0.0.1:1."), "{said}");
     // a server which asks for a token, and one whose store was made again
     let e = open(&host.url("/locked/run.zarr")).unwrap_err();
     assert!(

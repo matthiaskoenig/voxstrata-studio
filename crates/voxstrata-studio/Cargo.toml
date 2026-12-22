@@ -34,6 +34,7 @@ crc32fast.workspace = true
 voxstrata-batch.workspace = true
 image.workspace = true
 pollster.workspace = true
+rfd.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
@@ -47,6 +48,7 @@ egui_kittest = { workspace = true, features = ["eframe"] }
 image.workspace = true
 voxstrata-io = { workspace = true, features = ["testing"] }
 voxstrata-compute = { workspace = true, features = ["testing"] }
+voxstrata-devhost.workspace = true
 tempfile.workspace = true
 pollster.workspace = true
 

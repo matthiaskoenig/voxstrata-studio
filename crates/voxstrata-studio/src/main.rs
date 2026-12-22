@@ -1,6 +1,6 @@
 //! `voxstrata-studio [<store> [<field>] | <link>]`: open a store, a link's view (`docs/url.md`:
 //! a link Copy link gave, or its query `?store=...&p1.var=...`), or the synthetic field with
-//! `--synthetic <edge>` (the default without either); `--screenshot <png>` saves the window once
+//! `--synthetic <edge>`; without either the window offers to open one; `--screenshot <png>` saves the window once
 //! every brick arrived and closes it, or fails when the window did not open, or did not settle,
 //! within `--wait`. A store may be an address (`http://host:port/...`): of a store
 //! `voxstrata serve` serves, or of the server itself, whose stores and runs the window lists;
@@ -10,7 +10,7 @@
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut synthetic: u32 = 512;
+    let mut synthetic: Option<u32> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;
     let mut bench: Option<f64> = None;
     let mut wait = voxstrata_studio::SETTLE_WITHIN;
@@ -20,10 +20,10 @@ fn main() -> eframe::Result {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--synthetic" => {
-                synthetic = it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+                synthetic = Some(it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
                     eprintln!("--synthetic needs an edge length in voxels");
                     std::process::exit(2)
-                });
+                }));
             }
             "--screenshot" => {
                 screenshot = it.next().map(Into::into);
@@ -57,6 +57,7 @@ fn main() -> eframe::Result {
             "-h" | "--help" => {
                 println!(
                     "voxstrata-studio [<store> [<field>] | <link>] [--synthetic <edge>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
+                     without a store or a link the window offers to open one\n\
                      <store>: a directory, or the address of a store or of a server (voxstrata serve);\n\
                      \x20 a server's token: #token=<token> in its address, or VOXSTRATA_TOKEN\n\
                      <link>: a view's link (Copy link), or its query: '?store=<store>&p1.var=<field>'\n\
@@ -92,6 +93,7 @@ fn main() -> eframe::Result {
         });
         pulse
     });
+    let strict = screenshot.is_some() || bench.is_some();
     let ran = eframe::run_native(
         "Voxstrata Studio",
         {
@@ -104,27 +106,20 @@ fn main() -> eframe::Result {
             options
         },
         Box::new(move |cc| {
-            let app = match positional.first() {
-                // a link (its query, or the page's with it): what follows its `?` is the view;
-                // a store's address keeps its own query
-                Some(link) if voxstrata_studio::is_link(link) => {
-                    voxstrata_studio::StudioApp::open_link(cc, link)
-                }
-                Some(address)
-                    if address.starts_with("http://") || address.starts_with("https://") =>
-                {
-                    open_address(cc, address, positional.get(1).cloned())
-                }
-                Some(store) => voxstrata_studio::StudioApp::open(
+            let address = positional.first().map(String::as_str);
+            let field = positional.get(1).cloned();
+            let app = match (address, synthetic) {
+                (None, Some(edge)) => voxstrata_studio::StudioApp::new(
                     cc,
-                    std::path::Path::new(store),
-                    positional.get(1).map(String::as_str),
+                    voxstrata_studio::Dataset::synthetic(edge, 4, 16),
                 ),
-                None => voxstrata_studio::StudioApp::new(
-                    cc,
-                    voxstrata_studio::Dataset::synthetic(synthetic, 4, 16),
-                ),
+                _ => voxstrata_studio::StudioApp::launch(cc, address, field),
             };
+            // a picture or a benchmark of a store which did not open is none: it fails
+            let app = app.and_then(|app| match app.opening_failed() {
+                Some(why) if strict => Err(why.to_owned()),
+                _ => Ok(app),
+            });
             let app = app.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             let app = app.settle_within(wait);
             let app = match pulse {
@@ -146,29 +141,6 @@ fn main() -> eframe::Result {
         std::process::exit(1);
     }
     ran
-}
-
-/// The window of a store or a server at `address`.
-#[cfg(not(target_arch = "wasm32"))]
-fn open_address(
-    cc: &eframe::CreationContext<'_>,
-    address: &str,
-    field: Option<String>,
-) -> Result<voxstrata_studio::StudioApp, String> {
-    use voxstrata_studio::server_view::{is_store_url, token_of};
-    let mut url = voxstrata_studio::Url::parse(address).map_err(|e| format!("{address}: {e}"))?;
-    let token = token_of(&url).or_else(|| std::env::var("VOXSTRATA_TOKEN").ok());
-    url.set_fragment(None);
-    if is_store_url(url.as_str()) {
-        let dataset = pollster::block_on(voxstrata_studio::Dataset::open_url(
-            url.as_str(),
-            token,
-            field,
-        ))?;
-        voxstrata_studio::StudioApp::new(cc, dataset)
-    } else {
-        voxstrata_studio::StudioApp::server(cc, url, token)
-    }
 }
 
 /// The browser starts Studio from `voxstrata-studio-web`.

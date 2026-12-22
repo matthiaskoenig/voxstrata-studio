@@ -11,7 +11,7 @@ use std::sync::Arc;
 use voxstrata_render::Gpu;
 use voxstrata_studio::run_panel::RunPanel;
 use voxstrata_studio::stage::Link;
-use voxstrata_studio::{Dataset, Opens, PageLink, StudioApp};
+use voxstrata_studio::{Dataset, OpenError, Opens, PageLink, StudioApp};
 use wasm_bindgen::prelude::*;
 
 use crate::bridge::{Ticks, WorkerLink, has_offscreen_canvas};
@@ -160,12 +160,17 @@ enum Opening {
     Server(voxstrata_studio::Url),
     /// A run in the browser, and its panel.
     Run(Box<RunPanel>),
+    /// The form to open a store, and why the link's did not open.
+    Start(Option<String>),
 }
 
-/// What `link` opens, read with `token`; a run's panel made by `run_panel`.
+/// What `link` opens, read with `token`; a run's panel made by `run_panel`. A store which does not
+/// open is the reason beside the form to open another (`form`: a page's), else the error; so is
+/// a link which names nothing the form, else the synthetic field.
 async fn opening(
     link: &PageLink,
     token: Option<String>,
+    form: bool,
     run_panel: impl FnOnce() -> RunPanel,
 ) -> Result<Opening, String> {
     let server = |url: &str| {
@@ -176,21 +181,18 @@ async fn opening(
     match link.opens() {
         // the server's list, then the store from it (the window opens it with the view)
         Opens::Server(url) | Opens::StoreOfServer(_, url) => server(&url),
-        Opens::Store(url) => match Dataset::open_url(&url, token, None).await {
+        Opens::Store(url) => match Dataset::open_current(&url, token, None).await {
             Ok(dataset) => Ok(Opening::Dataset(dataset)),
-            // a store of a server (its address of serve-1's shape): the server's list,
-            // which asks for its token where the tab has none, and the store from it,
-            // which says why not; of no server known, the store's error
-            Err(why) => match voxstrata_studio::server_view::server_of_store(&url) {
-                Some(server) => {
-                    web_sys::console::warn_1(&format!("{url}: {why}").into());
-                    Ok(Opening::Server(server))
-                }
-                None => Err(why),
-            },
+            // its server's list asks for the token, and opens the store with it
+            Err(OpenError::Locked(_)) => voxstrata_studio::Url::parse(&url)
+                .map(|u| Opening::Server(voxstrata_studio::server_view::server_to_ask(&u)))
+                .map_err(|e| format!("{url}: {e}")),
+            Err(why) if form => Ok(Opening::Start(Some(why.to_string()))),
+            Err(why) => Err(why.to_string()),
         },
         Opens::Run(_) => Ok(Opening::Run(Box::new(run_panel()))),
-        Opens::Synthetic => {
+        Opens::Nothing if form => Ok(Opening::Start(None)),
+        Opens::Synthetic | Opens::Nothing => {
             let edge = link
                 .option("synthetic")
                 .and_then(|e| e.parse().ok())
@@ -231,6 +233,9 @@ pub struct Embedding {
     /// Whether the page is cross-origin isolated, which a run's kernel workers need, and why
     /// not.
     pub isolation: voxstrata_studio::run_panel::Isolation,
+    /// Whether a store which does not open leaves the form to open another, with the reason (a
+    /// page of its own; an element says the reason in its place in its page).
+    pub form: bool,
     /// What the page or the element gives the window as it starts: where its address,
     /// its view or a token typed goes.
     pub hooks: Box<dyn FnOnce(StudioApp) -> StudioApp>,
@@ -250,6 +255,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
         status,
         pool_cap,
         isolation,
+        form,
         hooks,
     } = embedding;
     crate::errors::on_the_page();
@@ -265,7 +271,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
         );
         RunPanel::new(Box::new(live), &page, threads(&window).max(1.0) as u32)
     };
-    let opened = match opening(&page, token.clone(), run_panel).await {
+    let opened = match opening(&page, token.clone(), form, run_panel).await {
         Ok(d) => d,
         Err(e) => {
             let said = format!("The store could not be opened: {e}");
@@ -325,12 +331,16 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                             Opening::Server(url) => {
                                 StudioApp::server_with_link(cc, url, token, link)?
                             }
+                            Opening::Start(why) => {
+                                StudioApp::start_with_link(cc, why.as_deref(), link)?
+                            }
                         }
                     }
                     None => match opened {
                         Opening::Run(panel) => StudioApp::run(cc, *panel)?,
                         Opening::Dataset(dataset) => StudioApp::new(cc, dataset)?,
                         Opening::Server(url) => StudioApp::server(cc, url, token)?,
+                        Opening::Start(why) => StudioApp::start(cc, why.as_deref())?,
                     }
                     .with_render_note(crate::ON_THE_MAIN_THREAD),
                 };

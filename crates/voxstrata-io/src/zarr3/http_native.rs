@@ -42,7 +42,7 @@ fn lost(url: &str, e: &ureq::Error) -> DataError {
         | ureq::Error::HostNotFound
         | ureq::Error::Io(_)
         | ureq::Error::Timeout(_) => DataError::Unreachable(format!(
-            "no server answers at {host} ({e}). Check the address, and that its server runs."
+            "no server answers at {host}. Check the address, and that its server runs."
         )),
         e => failed(url, e.to_string()),
     }

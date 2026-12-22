@@ -10,6 +10,9 @@ use voxstrata_ui::{icons, text, theme, weight};
 /// The title of the form.
 pub const TITLE: &str = "New run";
 
+/// What the form says where the server did not take the window's token.
+pub const TOKEN_REFUSED: &str = "The server did not take the token.";
+
 /// The engines offered: the study's own, or one named.
 const ENGINES: [(Option<RunEngine>, &str); 3] = [
     (None, "The study's"),
@@ -60,6 +63,13 @@ impl NewRunForm {
     pub fn refused(&mut self, why: String) {
         self.starting = false;
         self.refusal = Some(why);
+    }
+
+    /// The server took the token it asked for: a refusal for want of it is over.
+    pub fn token_taken(&mut self) {
+        if self.refusal.as_deref() == Some(TOKEN_REFUSED) {
+            self.refusal = None;
+        }
     }
 
     /// Whether the server is asked.

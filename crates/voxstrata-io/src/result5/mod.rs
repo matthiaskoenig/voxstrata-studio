@@ -354,7 +354,7 @@ impl ResultStore {
             // a run into the same directory: another start time, whatever else is the same
             if meta.times != now.times
                 || meta.grid != now.grid
-                || started(&provenance) != started(&ours)
+                || matches!((started(&provenance), started(&ours)), (Some(now), Some(ours)) if now != ours)
             {
                 return Err(DataError::MadeAgain.into());
             }

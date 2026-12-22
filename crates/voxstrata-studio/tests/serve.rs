@@ -273,26 +273,38 @@ fn a_server_needing_a_token_asks_for_it_once() {
 }
 
 #[test]
+fn an_address_nothing_answers_at_says_so_once() {
+    let base = Url::parse("http://127.0.0.1:1/").unwrap();
+    let mut h = server_harness(&base);
+    settle(&mut h);
+    let said = "No answer from 127.0.0.1:1.";
+    assert_eq!(starting(&h, said).count(), 1);
+    // what to do, and the form to open another address
+    assert_eq!(starting(&h, "Check the address").count(), 1);
+    h.get_by_role_and_label(Role::TextInput, "Address");
+    h.get_by_role_and_label(Role::Button, "Retry");
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(starting(&h, said).count(), 1, "said once");
+}
+
+#[test]
 fn an_address_that_is_no_server_says_so_once() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let base = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    // a static host answers there
+    let root = tempfile::tempdir().unwrap();
+    let host = voxstrata_devhost::serve(root.path().to_path_buf(), 0).unwrap();
+    let base = Url::parse(&host.url("/")).unwrap();
     let mut h = server_harness(&base);
     settle(&mut h);
     let said = format!(
-        "Nothing at 127.0.0.1:{port} {}.",
+        "What answers at {} {}.",
+        h.state().server_view().unwrap().label(),
         voxstrata_studio::server_view::NO_SERVER
     );
     assert_eq!(starting(&h, &said).count(), 1);
     // the form to open another address
     h.get_by_role_and_label(Role::TextInput, "Address");
-    for _ in 0..20 {
-        h.step();
-    }
-    assert_eq!(starting(&h, &said).count(), 1, "said once");
 }
 
 #[test]
@@ -474,13 +486,10 @@ fn a_link_keeps_the_server_its_store_came_from_and_the_token_typed_for_it() {
 fn a_links_store_waits_for_its_server_through_an_outage_and_retry() {
     let root = tempfile::tempdir().unwrap();
     builder().write(&root.path().join("runs/a/result.zarr"));
-    // the server is down: nothing listens at its address
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let base = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    // the server is down, its port kept: no other test is given it
+    let fake = FakeServe::start(vec![testing::store("runs/a", 3, 3)], None).with_files(root.path());
+    fake.set_down(true);
+    let base = fake.base().clone();
     let store = format!("{base}g/{}/stores/runs/a/result.zarr", testing::GENERATION);
     let link = format!("store={store}&server={base}&p1.view=3d");
     let (kept, _keeps) = std::sync::mpsc::channel();
@@ -491,9 +500,7 @@ fn a_links_store_waits_for_its_server_through_an_outage_and_retry() {
     assert_eq!(starting(&h, "The store could not be opened").count(), 0);
     assert_eq!(h.state().address(), link);
     // the server back, Retry: the link's store opens as the link holds it
-    let fake = FakeServe::start_on(port, vec![testing::store("runs/a", 3, 3)], None)
-        .expect("the port again")
-        .with_files(root.path());
+    fake.set_down(false);
     h.get_by_role_and_label(Role::Button, "Retry").click();
     until(&mut h, 30, "the link's store open", |a| {
         a.store_name().is_some()

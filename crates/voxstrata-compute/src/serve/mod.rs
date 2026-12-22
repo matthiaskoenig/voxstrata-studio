@@ -156,6 +156,17 @@ fn refusal(status: u16, body: &str) -> ServeError {
     ServeError::Refused { status, message }
 }
 
+/// The store the address `href` below a server's root serves (`g/<generation>/stores/<store>`, or
+/// `stores/<store>`), without its generation.
+pub fn store_below(href: &str) -> Option<&str> {
+    let href = href.trim_matches('/');
+    let store = match href.strip_prefix("g/") {
+        Some(rest) => rest.split_once('/')?.1.strip_prefix("stores/")?,
+        None => href.strip_prefix("stores/")?,
+    };
+    (!store.is_empty()).then_some(store)
+}
+
 impl ServeClient {
     /// The client of the server at `base` (its root, where `/api` is), sending `token` as a
     /// bearer token.
@@ -230,29 +241,24 @@ impl ServeClient {
         }
     }
 
+    /// The store at `url` of this server, whatever its generation (none: `url` is no address of
+    /// a store of this server).
+    pub fn store_of<'a>(&self, url: &'a str) -> Option<&'a str> {
+        let url = url.split(['?', '#']).next()?;
+        store_below(url.strip_prefix(self.base.as_str())?)
+    }
+
     /// The address now of the store at `url`, which its server served there
     /// (`g/<generation>/stores/<store>`, or `stores/<store>`): its current generation's, where
     /// the server still lists it (none: it does not, or `url` is of no such address).
     pub async fn current_url(&self, url: &str) -> Result<Option<String>, ServeError> {
-        let store_of = |href: &str| -> Option<String> {
-            let href = href.trim_matches('/');
-            let store = match href.strip_prefix("g/") {
-                Some(rest) => rest.split_once('/')?.1.strip_prefix("stores/")?,
-                None => href.strip_prefix("stores/")?,
-            };
-            (!store.is_empty()).then(|| store.to_owned())
-        };
-        let below = url
-            .split(['?', '#'])
-            .next()
-            .and_then(|u| u.strip_prefix(self.base.as_str()));
-        let Some(wanted) = below.and_then(store_of) else {
+        let Some(wanted) = self.store_of(url) else {
             return Ok(None);
         };
         let stores = self.stores().await?;
         Ok(stores
             .iter()
-            .find(|s| store_of(&s.href).as_ref() == Some(&wanted))
+            .find(|s| store_below(&s.href) == Some(wanted))
             .map(|s| self.store_url(s)))
     }
 

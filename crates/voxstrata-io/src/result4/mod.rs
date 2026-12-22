@@ -88,13 +88,13 @@ impl std::fmt::Debug for Result4Store {
 }
 
 /// When the run of the store `s` of the root attributes `meta` started, as its group `run` says
-/// (none: it does not).
-async fn read_started(s: &dyn Store, meta: &ResultMeta) -> Result<Option<String>, IoError> {
+/// (none: it does not, or its record cannot be read, which is no reason not to read the rest).
+async fn read_started(s: &dyn Store, meta: &ResultMeta) -> Option<String> {
     if !meta.run {
-        return Ok(None);
+        return None;
     }
-    let group = metadata(s, "run").await?;
-    Ok(group["attributes"]["started"].as_str().map(str::to_owned))
+    let group = metadata(s, "run").await.ok()?;
+    group["attributes"]["started"].as_str().map(str::to_owned)
 }
 
 /// The root attributes of the root group `root` (its `zarr.json`), checked against the contract.
@@ -345,7 +345,7 @@ impl Result4Store {
             flow,
             vessels,
             properties,
-            started: started?,
+            started,
             refreshing: futures_util::lock::Mutex::new(()),
             store,
         })
@@ -459,7 +459,11 @@ impl Result4Store {
             Some(self.mesh.vertices.len() as u64),
             Some(self.mesh.cells.len() as u64),
         );
-        if !same || mesh != ours || read_started(s, &meta).await? != self.started {
+        let restarted = match (&self.started, read_started(s, &meta).await) {
+            (Some(ours), Some(now)) => *ours != now,
+            _ => false,
+        };
+        if !same || mesh != ours || restarted {
             return Err(DataError::MadeAgain.into());
         }
         if written > before {

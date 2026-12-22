@@ -590,7 +590,7 @@ pub enum FromMesh {
         extents: Option<(String, Extents)>,
     },
     /// The store read again: whether it has more times, what the window knows of it now.
-    Refreshed(Result<(bool, MeshState), String>),
+    Refreshed(Result<(bool, MeshState), DataError>),
     /// Done.
     Done,
     /// A brick of a volume resampled, with its guide made in the worker, or why it could not
@@ -999,7 +999,7 @@ impl MeshSource for RemoteMesh {
                     *self.state.write().expect("the mesh's state") = state;
                     Ok(more)
                 }
-                FromMesh::Refreshed(Err(why)) => Err(DataError::Metadata(why)),
+                FromMesh::Refreshed(Err(why)) => Err(why),
                 other => Err(DataError::Failed(format!(
                     "the mesh worker answered {} to a refresh",
                     other.what()
@@ -1113,7 +1113,7 @@ impl MeshServer {
         token: Option<String>,
         new_gpu: Option<GpuFn>,
     ) -> Result<MeshServer, String> {
-        let store = Arc::new(voxstrata_io::zarr3::HttpStore::new(url, token));
+        let store = voxstrata_io::zarr3::store_at(url, token);
         MeshServer::open_store(store, new_gpu)
             .await
             .map_err(|_| format!("the store at {url} holds no mesh"))
@@ -1242,13 +1242,9 @@ impl MeshServer {
                     var_of(&want).map(|k| (k.to_owned(), extents_of(self.store.as_ref(), k)));
                 FromMesh::Made { made, extents }
             }
-            ToMesh::Refresh => FromMesh::Refreshed(
-                self.store
-                    .refresh()
-                    .await
-                    .map(|more| (more, self.state()))
-                    .map_err(|e| e.to_string()),
-            ),
+            ToMesh::Refresh => {
+                FromMesh::Refreshed(self.store.refresh().await.map(|more| (more, self.state())))
+            }
             ToMesh::Brick { var, grid, key } => FromMesh::Brick(self.brick(&var, &grid, key).await),
             // (answered before a mesh store is asked: the page's voxels are not a mesh's)
             ToMesh::LiveBrick { run, field, key } => {

@@ -101,8 +101,10 @@ pub enum Opens {
     Server(String),
     /// A run in the browser of the scene named (`scene=`): the link names no store.
     Run(String),
-    /// The synthetic field: the link names no store and no run.
+    /// The synthetic field, where the link asks for it (`synthetic=<edge>`).
     Synthetic,
+    /// Nothing: the link names no store, no server and no run (the form to open one).
+    Nothing,
 }
 
 /// A link: the view its query holds (read over the defaults of the store it opens once that is
@@ -166,7 +168,7 @@ impl PageLink {
 
     /// What the link opens: its store (and the server it came from); a server, where its
     /// `server` (or a `store` that is the address of no store, as a server's own is) names one;
-    /// a geometry alone; else the synthetic field.
+    /// a geometry alone; the synthetic field, where the page's options ask for it; else nothing.
     pub fn opens(&self) -> Opens {
         match (&self.view.source, &self.view.geometry) {
             (Some(Source::Server { url }), _) => Opens::Server(url.clone()),
@@ -186,7 +188,8 @@ impl PageLink {
             (None, Some(geometry)) => Opens::Store(geometry.clone()),
             (None, None) => match &self.view.run.scene {
                 Some(scene) => Opens::Run(scene.clone()),
-                None => Opens::Synthetic,
+                None if self.option("synthetic").is_some() => Opens::Synthetic,
+                None => Opens::Nothing,
             },
         }
     }
@@ -276,6 +279,33 @@ pub(super) struct LinkStore {
     tried: Option<u64>,
 }
 
+impl LinkStore {
+    /// The store `store` of the link `link`, to open once its server answers.
+    pub(super) fn new(store: String, link: PageLink) -> LinkStore {
+        LinkStore {
+            store,
+            link,
+            tried: None,
+        }
+    }
+
+    /// The store `store`, being opened already, which shows the view of `link`.
+    pub(super) fn asked(store: String, link: PageLink) -> LinkStore {
+        LinkStore {
+            store,
+            link,
+            tried: Some(0),
+        }
+    }
+}
+
+/// `value` as a link's query holds it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn escaped(value: &str) -> String {
+    let pair = query_of([(&"v".to_owned(), &value.to_owned())]);
+    pair.strip_prefix("v=").unwrap_or(&pair).to_owned()
+}
+
 /// The address the window wrote last: the query of its link, and when.
 #[derive(Debug)]
 pub(super) struct Address {
@@ -313,6 +343,12 @@ fn is_http(address: &str) -> bool {
     address.starts_with("http://") || address.starts_with("https://")
 }
 
+/// Whether `address` is of a folder chosen in the browser, which no link can name: it lasts as
+/// long as its page.
+pub(super) fn is_folder(address: &str) -> bool {
+    address.starts_with("folder:")
+}
+
 /// The theme a choice `theme` shows, the system's `system` where there is none.
 fn kind_of(theme: Option<Theme>, system: Option<egui::Theme>) -> ThemeKind {
     match theme {
@@ -336,7 +372,7 @@ pub(super) fn theme_of(kind: ThemeKind) -> Theme {
 /// The link's `text`: its query (what follows `?`, or all of it without one) and the token of
 /// its fragment (`#token=...`).
 #[cfg(any(test, not(target_arch = "wasm32")))]
-fn link_of(text: &str) -> (&str, Option<String>) {
+pub(super) fn link_of(text: &str) -> (&str, Option<String>) {
     let (rest, fragment) = text.split_once('#').unwrap_or((text, ""));
     let query = rest.split_once('?').map_or(rest, |(_, q)| q);
     let token = fragment
@@ -364,14 +400,18 @@ impl StudioApp {
         let app = match link.opens() {
             Opens::Store(address) if is_http(&address) => StudioApp::new(
                 cc,
-                pollster::block_on(Dataset::open_url(&address, token.clone(), None))?,
+                pollster::block_on(Dataset::open_current(&address, token.clone(), None))?,
             )?,
             Opens::Store(address) => {
                 StudioApp::new(cc, Dataset::open(std::path::Path::new(&address), None)?)?
             }
             // the server's list, then the store from it (with the view)
             Opens::StoreOfServer(_, address) | Opens::Server(address) => server(&address)?,
-            Opens::Synthetic => StudioApp::new(cc, Dataset::synthetic(512, 4, 16))?,
+            Opens::Synthetic => {
+                let edge = link.option("synthetic").and_then(|e| e.parse().ok());
+                StudioApp::new(cc, Dataset::synthetic(edge.unwrap_or(512), 4, 16))?
+            }
+            Opens::Nothing => StudioApp::start(cc, None)?,
             Opens::Run(scene) => {
                 return Err(format!(
                     "scene={scene} runs a demo (the lobule's, or the HCC tumour's) in \
@@ -420,11 +460,10 @@ impl StudioApp {
                     run.keep_link(link);
                 } else if let Some(store) = store {
                     // opened once the server answered (with the token typed, where it asks)
-                    self.link_store = Some(LinkStore {
-                        store,
-                        link,
-                        tried: None,
-                    });
+                    self.link_store = Some(LinkStore::new(store, link));
+                } else if self.server.is_none() {
+                    // its store did not open: its view is that of the next
+                    self.link_store = Some(LinkStore::asked(String::new(), link));
                 }
             }
         }
@@ -528,7 +567,7 @@ impl StudioApp {
 
     /// The document of the window's link: the store's; the link's whose store waits for its
     /// server; or the server's whose stores it lists.
-    fn link_document(&self) -> Document {
+    pub(super) fn link_document(&self) -> Document {
         match &self.studio {
             Some(s) if !self.showing_server => s.link_document(),
             None if let Some(waiting) = &self.link_store => {
@@ -591,7 +630,8 @@ impl StudioApp {
 
     /// Keep a token the reader typed once the server took it (for the tab: a reload reads with
     /// it); open the link's store from the server's list once the server answered what it is
-    /// (not while it asks for its token, is down or is no server), and again on each answer
+    /// (not while it asks for its token or is down; at once where what answers is no server),
+    /// and again on each answer
     /// after (a Retry, a token typed) where it did not open.
     pub(super) fn follow_link_store(&mut self, ctx: &egui::Context) {
         if let Some(token) = self.server.as_mut().and_then(|v| v.take_accepted_token()) {
@@ -600,10 +640,16 @@ impl StudioApp {
                 keep(&token);
             }
         }
-        let answers = self
-            .server
-            .as_ref()
-            .map_or(0, crate::server_view::ServerView::answers);
+        let Some(server) = &self.server else {
+            return;
+        };
+        // what answers is no server: the store may be there for itself (a static host), else
+        // its own error says why not
+        let answers = if server.is_none() {
+            u64::MAX
+        } else {
+            server.answers()
+        };
         if answers == 0 || self.opening.is_some() {
             return;
         }
@@ -653,7 +699,18 @@ impl StudioApp {
     /// Copy the window's link, and say so.
     pub(super) fn copy_link(&mut self, ctx: &egui::Context) {
         ctx.copy_text(self.link());
-        let said = copied_said(&local_parts(&self.link_document()));
+        let folder = self
+            .studio
+            .as_ref()
+            .and_then(|s| s.dataset.address.as_deref())
+            .is_some_and(is_folder);
+        let said = if folder && !self.showing_server {
+            "The link of this view is copied. It cannot name the store, a folder of this \
+             machine: open the link, then open the folder there."
+                .to_owned()
+        } else {
+            copied_said(&local_parts(&self.link_document()))
+        };
         self.note(ctx, ToastKind::Success, said);
     }
 }
@@ -762,10 +819,15 @@ impl Studio {
     /// slide's look.
     pub(super) fn link_document(&self) -> Document {
         let mut d = self.doc.clone();
-        d.source = self.dataset.address.clone().map(|url| Source::Store {
-            url,
-            server: self.from_server.clone(),
-        });
+        d.source = self
+            .dataset
+            .address
+            .clone()
+            .filter(|address| !is_folder(address))
+            .map(|url| Source::Store {
+                url,
+                server: self.from_server.clone(),
+            });
         // one panel of the store's first variable is what a link without one shows
         if let [panel] = d.panels.as_mut_slice()
             && self.dataset.fields.first().map(|f| &f.name) == Some(&panel.variable)
@@ -796,13 +858,17 @@ impl Studio {
     }
 
     /// The output time the store opens at without a link's: the last written of a store
-    /// still being written or of a run in this page, else the first.
+    /// still being written or of a run in this page; of a whole store of voxels that where its
+    /// first variable shows the most; else the first.
     pub(super) fn opens_at(&self) -> usize {
         match self.written_of() {
             Some((written, times)) if written < times || self.dataset.live => {
                 written.saturating_sub(1) as usize
             }
-            _ => 0,
+            _ => self
+                .dataset
+                .shows_most
+                .min(self.times.len().saturating_sub(1)),
         }
     }
 
@@ -883,7 +949,7 @@ impl Studio {
     }
 
     /// The output times written so far (of a run still going: not every time it will have).
-    fn times_written(&self) -> usize {
+    pub(super) fn times_written(&self) -> usize {
         match self.written_of() {
             Some((written, _)) => (written as usize).min(self.times.len()),
             None => self.times.len(),
@@ -1040,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_opens_its_store_its_server_its_geometry_or_the_synthetic_field() {
+    fn a_link_opens_its_store_its_server_its_geometry_the_synthetic_field_or_nothing() {
         let opens = |q: &str| PageLink::read(q).opens();
         assert_eq!(
             opens("store=/d/a.zarr"),
@@ -1065,7 +1131,8 @@ mod tests {
             opens("geometry=http://h/g.zarr"),
             Opens::Store("http://h/g.zarr".to_owned())
         );
-        assert_eq!(opens("theme=light"), Opens::Synthetic);
+        assert_eq!(opens("theme=light"), Opens::Nothing);
+        assert_eq!(opens("synthetic=64&theme=light"), Opens::Synthetic);
         assert_eq!(opens("scene=slab3d"), Opens::Run("slab3d".to_owned()));
         assert_eq!(
             opens("store=/d/a.zarr&scene=slab3d"),

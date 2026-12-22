@@ -46,7 +46,10 @@ pub enum Told {
 /// What is told of the store `dataset` opened.
 fn opened(dataset: &Dataset) -> Told {
     Told::Opened {
-        store: dataset.address.clone(),
+        store: dataset
+            .address
+            .clone()
+            .filter(|a| !super::link::is_folder(a)),
         name: dataset.name.clone(),
         format: dataset.contract.clone(),
     }
@@ -108,6 +111,14 @@ impl StudioApp {
         self.tell(Told::View {
             query: query.to_owned(),
             document: Box::new(document),
+        });
+    }
+
+    /// Tell the element `why` what it asked for did not open.
+    pub(super) fn tell_failed(&mut self, why: &str) {
+        self.tell(Told::Said {
+            error: true,
+            text: format!("The store could not be opened: {why}"),
         });
     }
 

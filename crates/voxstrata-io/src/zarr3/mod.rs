@@ -8,6 +8,8 @@
 //! browser) or keys in memory ([`MemoryStore`], a run in the browser), so the web viewer and the
 //! desktop read a store the same way. Shard indices are read once and kept.
 
+#[cfg(target_arch = "wasm32")]
+pub mod folder;
 #[cfg(not(target_arch = "wasm32"))]
 mod fs;
 #[cfg(target_arch = "wasm32")]
@@ -75,6 +77,20 @@ pub trait Store: Send + Sync {
         let _ = key;
         Box::pin(std::future::ready(Ok(None)))
     }
+}
+
+/// The store at `address`: a URL, read with `token` (its bearer token); a directory of this
+/// machine; in the browser, a folder the reader chose (`folder::keep`).
+pub fn store_at(address: &str, token: Option<String>) -> Arc<dyn Store> {
+    #[cfg(target_arch = "wasm32")]
+    if folder::is_folder(address) {
+        return Arc::new(folder::FolderStore::new(address));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if !(address.starts_with("http://") || address.starts_with("https://")) {
+        return Arc::new(FsStore::new(std::path::Path::new(address)));
+    }
+    Arc::new(HttpStore::new(address, token))
 }
 
 /// The days from 1970-01-01 to the date `y`-`m`-`d` of the proleptic Gregorian calendar.

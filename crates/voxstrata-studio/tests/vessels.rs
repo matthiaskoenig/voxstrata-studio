@@ -116,7 +116,7 @@ fn the_trees_are_shown_hidden_and_drawn_as_the_panel_says() {
         results.unwrap();
     }
     // the lumen's values of the time shown arrived
-    assert_eq!(h.state().tube_values(), Some(vec![4.0, 5.5, 2.0]));
+    assert_eq!(h.state().tube_values(), Some(vec![5.0, 6.5, 3.0]));
     h.get_by_label("Show the tree A").click();
     settle(&mut h);
     assert_eq!(
