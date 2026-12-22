@@ -152,6 +152,7 @@ fn results_with_a_perfusion_offer_pressure_without_a_time_course() {
     h.get_by_label("Add pressure").click();
     settle(&mut h);
     assert!(has_text(&h, "property · Pa · the same at every time"));
+    assert!(has_text(&h, "Perfusion"), "its chips' group");
     h.state_mut().set_time(1);
     settle(&mut h);
     assert_eq!(

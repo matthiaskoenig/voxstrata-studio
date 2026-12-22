@@ -89,6 +89,7 @@ impl StudioApp {
                 "flow": flow.as_ref().map(|f| serde_json::json!({
                     "pressure": f.pressure.clone().ok().flatten(),
                     "speed": f.speed().ok().flatten(),
+                    "velocity": f.velocity.clone().ok().flatten(),
                 })),
                 "at_pin": s.points.at_pin,
                 // none: no vessel rows; false: no vessel there

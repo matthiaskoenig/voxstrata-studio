@@ -356,6 +356,9 @@ fn the_probe_shows_the_perfusion_at_a_pinned_point_when_the_pointer_is_away() {
     let pressure = probe["flow"]["pressure"].as_f64().unwrap();
     assert!((pressure - (1000.0 - 2.0 * 35.0)).abs() < 1e-9, "{probe}");
     assert_eq!(probe["flow"]["speed"].as_f64(), Some(5.0), "{probe}");
+    let velocity: Vec<f64> = serde_json::from_value(probe["flow"]["velocity"].clone()).unwrap();
+    let speed = velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
+    assert!((speed - 5.0).abs() < 1e-9, "its components: {velocity:?}");
     // a voxel store: the pressure and the velocity's images at the point's voxel
     let path = dir.path().join("voxels.zarr");
     Result5Builder::new([12, 10, 6], 5.0, &[0.0, 1.0])
@@ -373,6 +376,11 @@ fn the_probe_shows_the_perfusion_at_a_pinned_point_when_the_pointer_is_away() {
     let probe = perfusion_at_point_1(&mut h, "27.5, 32.5, 37.5\u{a0}\u{00b5}m");
     assert_eq!(probe["flow"]["pressure"].as_f64(), Some(940.0), "{probe}");
     assert_eq!(probe["flow"]["speed"].as_f64(), Some(10.0), "{probe}");
+    assert!(
+        h.query_by_label("6.00, 8.00, 0.00\u{a0}\u{00b5}m/s")
+            .is_some(),
+        "the velocity's components"
+    );
     // the pointer on a panel: the probe reads there again
     let rect = h.state().panel_chrome(0).expect("the panel").panel;
     h.hover_at(rect.center());

@@ -4798,7 +4798,7 @@ impl Studio {
         if let Some(over) = self.data_opacity_over_slide() {
             self.doc.shared.tissue_opacity = over;
         }
-        let (mut scene, requests, notes) = self.presenter.frame(&self.doc, &[port]);
+        let (mut scene, requests, mut notes) = self.presenter.frame(&self.doc, &[port]);
         self.doc.shared.tissue_opacity = alone;
         // the mesh's surfaces of this frame go on the stage before it draws
         crate::mesh::apply(&mut self.presenter, &mut self.stage);
@@ -4936,6 +4936,26 @@ impl Studio {
                 kept.resize(index + 1, Vec::new());
             }
             kept[index] = scene.layers.clone();
+        }
+        // the picture is drawn without the bricks which could not be read: said over it
+        let time_shown = self.presenter.panel_time(&self.doc, index);
+        let unread = self.stage.failed().into_iter().find(|(v, k, _)| {
+            let of = |r: &Request| r.source == *v && r.key == *k;
+            if three_d {
+                self.vars.get(&variable) == Some(v) && k.time == time_shown
+            } else {
+                requests.iter().any(of)
+            }
+        });
+        if let Some((_, _, why)) = unread {
+            let why = why.to_string();
+            notes.push(PanelNote {
+                panel: index,
+                text: format!(
+                    "Not all of this picture could be read: {}.",
+                    why.trim_end_matches('.')
+                ),
+            });
         }
         self.wanted
             .extend(requests.into_iter().map(|r| (r.source, r.key)));

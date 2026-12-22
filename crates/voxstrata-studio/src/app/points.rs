@@ -863,8 +863,16 @@ fn empty_flow() -> FlowAt {
     }
 }
 
-/// The perfusion's rows: its heading (`at point n` with the pointer away), the pressure and the
-/// speed.
+/// The components of a velocity along x, y and z as the probe shows them:
+/// `6.00, 8.00, 0.00 µm/s`.
+fn components_text(v: [f64; 3], units: &str) -> String {
+    let [x, y, z] = v.map(|c| voxstrata_doc::format::format_number(c, 3));
+    let units = voxstrata_doc::format::display_units(units);
+    format!("{x}, {y}, {z}\u{a0}{units}")
+}
+
+/// The perfusion's rows: its heading (`at point n` with the pointer away), the pressure, the
+/// speed and the velocity's components.
 fn flow_rows(
     ui: &mut Ui,
     flow: &FlowAt,
@@ -885,6 +893,13 @@ fn flow_rows(
     });
     row(ui, "pressure", &shown(&flow.pressure, &flow.pressure_units));
     row(ui, "speed", &shown(&flow.speed(), &flow.velocity_units));
+    if let Ok(Some(velocity)) = &flow.velocity {
+        row(
+            ui,
+            "velocity",
+            &components_text(*velocity, &flow.velocity_units),
+        );
+    }
 }
 
 /// A label of a plot's axis: 3 significant digits without trailing zeros (0, 0.5, 1.25e−3).

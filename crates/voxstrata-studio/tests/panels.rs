@@ -946,3 +946,167 @@ fn a_pin_behind_the_volume_is_hidden_until_it_is_seen() {
     settle(&mut h);
     assert_eq!(numbers(&h), [(1, true), (2, false), (3, true)]);
 }
+
+/// A store of a field, a cell value, an observation, a property and the perfusion's pressure.
+fn store_of_kinds() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kinds.zarr");
+    let v = |z: u32, y: u32, x: u32| (x + y + z) as f32;
+    Result5Builder::new([24, 20, 9], 5.0, &[0.0, 1.0, 2.0])
+        .field("glucose", "mM", move |t, z, y, x| t as f32 + v(z, y, x))
+        .property("porosity", "", v)
+        .property("pressure", "Pa", v)
+        .write(&path);
+    (dir, path)
+}
+
+#[test]
+fn the_variables_of_a_voxel_store_are_chips_grouped_as_for_fem() {
+    let (_dir, path) = store_of_kinds();
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    // added in another order than that of the groups
+    for name in ["porosity", "pressure"] {
+        add(&mut h, name);
+    }
+    assert_eq!(variables(&h), ["glucose", "pressure", "porosity"]);
+    let left = |h: &Harness<'static, StudioApp>, label: &str| {
+        let found = h
+            .query_all_by_label(label)
+            .map(|n| n.rect())
+            .find(|r| r.min.y < 80.0);
+        found.unwrap_or_else(|| panic!("no {label:?}")).min.x
+    };
+    let order = [
+        "Fields",
+        "Variable glucose",
+        "Perfusion",
+        "Variable pressure",
+        "Properties",
+        "Variable porosity",
+    ];
+    let at = order.map(|label| left(&h, label));
+    assert!(at.is_sorted(), "{order:?} at {at:?}");
+}
+
+#[test]
+fn an_image_written_at_one_time_only_offers_every_time() {
+    let (_dir, path) = store_of_kinds();
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    // the porosity alone, the same at every time: the timeline still has the store's times
+    h.state_mut().show_variables(&["porosity"]);
+    settle(&mut h);
+    for time in 0..3 {
+        h.state_mut().set_time(time);
+        settle(&mut h);
+        assert_eq!(h.state().time(), time, "every time is offered");
+        assert_eq!(h.state().panel_times(), [0], "its one image");
+        assert!(h.state().panel_notes(0).is_empty(), "and drawn");
+    }
+}
+
+#[test]
+fn a_time_not_written_says_so_in_its_panel() {
+    // a store still being written, the time of the link past its last
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("growing.zarr");
+    Result5Builder::new([24, 20, 9], 5.0, &[0.0, 1.0, 2.0])
+        .field("glucose", "mM", |t, _, _, x| (t + x) as f32)
+        .written(2)
+        .write(&path);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    h.state_mut().set_time(1);
+    settle(&mut h);
+    assert!(h.state().panel_notes(0).is_empty());
+    h.state_mut().set_time(2);
+    settle(&mut h);
+    assert_eq!(h.state().time(), 2);
+    assert_eq!(h.state().panel_notes(0), ["Not written at this time."]);
+}
+
+#[test]
+fn panels_share_the_probe_the_pins_and_the_opacity() {
+    let (_dir, path) = store(2);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    h.state_mut().keep_drawn();
+    settle(&mut h);
+    add(&mut h, "oxygen");
+    let canvas = h
+        .get_by_role_and_label(Role::Canvas, "Panel 2: oxygen")
+        .rect();
+    // the pointer over the second panel reads both variables there
+    probe_at(&mut h, canvas.center());
+    let probe = h.state().report()["probe"].clone();
+    let names: Vec<_> = probe["values"]
+        .as_array()
+        .expect("the values")
+        .iter()
+        .map(|v| (v[0].as_str().unwrap().to_owned(), v[1].is_number()))
+        .collect();
+    assert_eq!(
+        names,
+        [("glucose".to_owned(), true), ("oxygen".to_owned(), true)]
+    );
+    // a point pinned in it shows in both, at one place
+    click_at(&h, canvas.center());
+    settle(&mut h);
+    let marks = |panel: usize| -> Vec<_> {
+        let chrome = h.state().panel_chrome(panel).expect("the chrome");
+        let of = chrome.markers.iter();
+        of.map(|m| (m.number, (m.at - chrome.panel.min).round()))
+            .collect()
+    };
+    assert_eq!(marks(0).len(), 1);
+    assert_eq!(marks(0), marks(1));
+    // the opacity of the tissue is the document's: one for all the panels
+    h.state_mut().document_mut().shared.tissue_opacity = 0.4;
+    settle(&mut h);
+    for panel in 0..2 {
+        let layers = h.state().layers_drawn(panel);
+        let opacity = layers.iter().find_map(|l| match &l.kind {
+            voxstrata_render::LayerKind::Slice(s) => Some(s.opacity),
+            _ => None,
+        });
+        assert_eq!(opacity, Some(0.4), "panel {panel}");
+    }
+}
+
+#[test]
+fn a_field_whose_least_voxel_is_far_below_its_bulk_opens_linear() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outlier.zarr");
+    Result5Builder::new([24, 20, 9], 5.0, &[0.0])
+        .field("glucose", "mM", |_, z, y, x| {
+            if [x, y, z] == [3, 3, 3] {
+                1e-9
+            } else {
+                5.0 + x as f32 / 10.0
+            }
+        })
+        .write(&path);
+    let mut h = harness_of(&path, [1280.0, 800.0]);
+    settle(&mut h);
+    let legend = h.state().legend(0).expect("the legend");
+    assert!(!h.state().document().panels[0].settings.log);
+    assert!(!legend.log, "{legend:?}");
+    assert!((legend.range[1] - 7.3).abs() < 1e-3, "{legend:?}");
+}
+
+#[test]
+fn the_2d_3d_switch_shows_for_3d_results_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let toggle = |dims: [u32; 3], name: &str| {
+        let path = dir.path().join(name);
+        Result5Builder::new(dims, 5.0, &[0.0])
+            .field("glucose", "mM", |_, _, y, x| (x + y) as f32)
+            .write(&path);
+        let mut h = harness_of(&path, [1280.0, 800.0]);
+        settle(&mut h);
+        let shown = h.state().report()["places"]["view_toggles"][0].is_array();
+        (shown, h.query_by_label("Show all panels in 3D").is_some())
+    };
+    assert_eq!(toggle([24, 20, 9], "deep.zarr"), (true, true));
+    assert_eq!(toggle([24, 20, 1], "flat.zarr"), (false, false));
+}

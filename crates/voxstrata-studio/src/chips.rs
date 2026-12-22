@@ -1,10 +1,11 @@
 //! The chips of the variables shown, a panel each, grouped by kind (fields, cell values,
-//! observations, properties): a chip's list switches its panel's variable in place, its button
+//! the perfusion, observations, properties): a chip's list switches its panel's variable in place, its button
 //! (or Delete on the focused chip) removes it, the last has none; **Add** adds a panel of
 //! another variable and focuses its chip.
 
 use egui::{Key, Modifiers, Popup, RichText, Ui};
 use voxstrata_data::{ImageInfo, ImageKind};
+use voxstrata_doc::present::FlowImages;
 use voxstrata_doc::{Document, Panel, PanelSettings};
 use voxstrata_ui::{icons, theme_in};
 
@@ -22,9 +23,10 @@ pub enum ChipAction {
 }
 
 /// The groups of the chips, in order, by their names.
-const GROUPS: [&str; 5] = [
+const GROUPS: [&str; 6] = [
     "Fields",
     "Cell values",
+    "Perfusion",
     "Observations",
     "Properties",
     "Images",
@@ -35,13 +37,18 @@ fn group_of_kind(kind: ImageKind) -> usize {
     match kind {
         ImageKind::Field => 0,
         ImageKind::CellState => 1,
-        ImageKind::Observation => 2,
-        ImageKind::Property => 3,
-        ImageKind::Tags | ImageKind::Domain => 4,
+        ImageKind::Observation => 3,
+        ImageKind::Property => 4,
+        ImageKind::Tags | ImageKind::Domain => 5,
     }
 }
 
+/// The group of the variable `variable` of `images`: the perfusion's by its name (its pressure
+/// and velocity are properties of a store), another by its kind.
 fn group_of(images: &[ImageInfo], variable: &str) -> usize {
+    if FlowImages::is_perfusion(variable) {
+        return 2;
+    }
     images
         .iter()
         .find(|i| i.name == variable)

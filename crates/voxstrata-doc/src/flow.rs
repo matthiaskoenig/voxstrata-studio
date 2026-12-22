@@ -129,6 +129,15 @@ pub struct FlowImages {
 }
 
 impl FlowImages {
+    /// Whether the variable `name` is of the perfusion: its pressure or a component of its
+    /// velocity.
+    pub fn is_perfusion(name: &str) -> bool {
+        matches!(
+            name,
+            "pressure" | "velocity_x" | "velocity_y" | "velocity_z"
+        )
+    }
+
     /// Whether the image `name` is one drawn over a slice (to open for [`FlowImages::of`]).
     pub fn is_flow(name: &str) -> bool {
         matches!(name, "pressure" | "tags" | "domain")

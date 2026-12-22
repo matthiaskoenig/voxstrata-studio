@@ -729,6 +729,48 @@ impl Studio {
         d
     }
 
+    /// Leave out of `shown`, the vessel trees named by what `of` says (`The link's`), those the
+    /// store has not, and say so; all of its trees where none is left.
+    fn trees_known(&mut self, ctx: &egui::Context, shown: &mut Option<Vec<String>>, of: &str) {
+        let trees = match (&self.dataset.store, self.dataset.vessels()) {
+            (Some(store), _) if store.vessels().is_some() => {
+                crate::dataset::VesselsOf::of(store.vessels().expect("its vessels"))
+                    .trees
+                    .to_vec()
+            }
+            (_, Some(v)) => v.trees.to_vec(),
+            _ => return,
+        };
+        let Some(named) = shown else {
+            return;
+        };
+        let unknown: Vec<String> = named
+            .iter()
+            .filter(|t| !trees.contains(t))
+            .cloned()
+            .collect();
+        if unknown.is_empty() {
+            return;
+        }
+        named.retain(|t| trees.contains(t));
+        let instead = if named.is_empty() {
+            *shown = None;
+            "all of them are shown"
+        } else {
+            "it is left out"
+        };
+        self.toasts.add(
+            ctx,
+            ToastKind::Warning,
+            format!(
+                "{of} vessels.trees={} is no tree of this store ({}), so {instead}.",
+                unknown.join(","),
+                trees.join(", ")
+            ),
+            8.0,
+        );
+    }
+
     /// Show the view of a link `link` (the store open), read over the defaults of its kind of
     /// store; its geometry and slide read with `token`; playback starts by itself where it asks
     /// and `autoplay` allows. A panel of a variable the store has not is left out, and said by
@@ -766,7 +808,11 @@ impl Studio {
                 panel.variable = self.dataset.field.clone();
             }
         }
-        let shared = std::mem::take(&mut doc.shared);
+        let mut shared = std::mem::take(&mut doc.shared);
+        // (a geometry added has trees of its own, not read yet)
+        if doc.geometry.is_none() {
+            self.trees_known(&ctx, &mut shared.trees, link.given.of());
+        }
         self.doc.panels = doc.panels;
         self.doc.run = doc.run;
         let pins = shared.pins.clone();

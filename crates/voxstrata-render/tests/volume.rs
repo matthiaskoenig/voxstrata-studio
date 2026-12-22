@@ -1373,3 +1373,25 @@ fn a_burst_of_64_uploads_costs_the_drawing_thread_no_more_than_its_texels() {
         );
     }
 }
+
+#[test]
+fn the_density_scales_the_volume_and_values_below_the_ramp_are_clear() {
+    let gpu = common::gpu();
+    let grid = VolumeGrid::new([32, 32, 20], 1, 1.0, Vec3::ZERO);
+    // low values on the left, the top of the range on the right
+    let f = |[x, _, _]: [u32; 3]| if x < 16 { 0.2 } else { 1.0 };
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &f);
+    let mut at = |density: f32| {
+        let mut layer = slab_layer(Colormap::Grey, density, VolumeMode::Composite);
+        layer.opacity = [0.3, 1.0];
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (32, 32)));
+        [img.get_pixel(5, 16).0[0], img.get_pixel(26, 16).0[0]]
+    };
+    let (thin, thick) = (at(0.02), at(0.1));
+    assert_eq!([thin[0], thick[0]], [0, 0], "values below 0.3 are clear");
+    for (density, got) in [(0.02f32, thin[1]), (0.1, thick[1])] {
+        let want = common::srgb(1.0 - (-density * 20.0).exp());
+        assert!(got.abs_diff(want) <= 1, "{got} against {want} at {density}");
+    }
+}

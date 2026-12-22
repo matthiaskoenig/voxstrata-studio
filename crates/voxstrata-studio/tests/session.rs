@@ -10,7 +10,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use voxstrata_doc::{Axis, Colormap, Mode3d, RangeMode, ViewKind};
-use voxstrata_io::testing::Result5Builder;
+use voxstrata_io::testing::{Result5Builder, VesselSpec};
 use voxstrata_studio::{Dataset, PageLink, StudioApp};
 
 /// A store of `fields` fields and a property (40 x 24 x 9 voxels of 5 um, from 10, 20, 30 um) at
@@ -603,4 +603,77 @@ fn the_geometrys_look_restores_from_the_link() {
     settle(&mut h);
     assert!(!h.state().geometry_shown());
     assert_eq!(h.state().address(), link);
+}
+
+#[test]
+fn the_lines_and_the_vessels_restore_from_the_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("perfused.zarr");
+    builder(2, &TIMES, 0, None)
+        .field("velocity_x", "um/s", |_, _, _, _| 6.0)
+        .field("velocity_y", "um/s", |_, _, _, _| 8.0)
+        .field("velocity_z", "um/s", |_, _, _, _| 0.0)
+        .vessels(VesselSpec {
+            start: vec![[20.0, 100.0, 50.0], [20.0, 50.0, 50.0]],
+            end: vec![[200.0, 100.0, 50.0], [200.0, 50.0, 50.0]],
+            radius: vec![6.0, 5.0],
+            tree: vec![0, 1],
+            flow: vec![f64::NAN; 2],
+            trees: vec!["A".into(), "V".into()],
+            lumen: Vec::new(),
+        })
+        .write(&path);
+    let store = path.display().to_string();
+    // the pressure lines of one panel, the arrows of the other; one tree, faint and whole
+    let link = format!(
+        "store={store}&p1.var=glucose&p1.lines.pressure=1&p2.var=oxygen&p2.view=3d&p2.arrows=1\
+         &vessels.trees=V&vessels.opacity=0.4&vessels.whole=1"
+    );
+    let same = |h: &Harness<'static, StudioApp>| {
+        let d = h.state().document();
+        let lines = |i: usize| {
+            let s = &d.panels[i].settings;
+            (s.pressure_lines, s.arrows)
+        };
+        assert_eq!([lines(0), lines(1)], [(true, false), (false, true)]);
+        assert_eq!(d.shared.trees, Some(vec!["V".to_owned()]));
+        assert!((d.shared.vessel_opacity - 0.4).abs() < 1e-6);
+        assert!(d.shared.whole_trees);
+    };
+    let mut h = window_of(&link, false);
+    settle(&mut h);
+    same(&h);
+    let [lines, arrows] = h.state().flow_drawn();
+    assert!(lines > 0 && arrows > 0, "drawn: {lines} {arrows}");
+    // a reload opens the address
+    let address = h.state().address();
+    drop(h);
+    let mut h = window_of(&address, false);
+    settle(&mut h);
+    same(&h);
+    assert_eq!(h.state().address(), address);
+    // a tree the store has not, and an opacity which is none, are said
+    let mut h = window_of(
+        &format!("store={store}&vessels.trees=Q&vessels.opacity=thick"),
+        false,
+    );
+    // (the messages go again by themselves)
+    steps(&mut h, 3);
+    assert!(
+        says(
+            &h,
+            "The link's vessels.opacity=thick is not a share from 0 to 1, so the vessels are \
+             opaque."
+        ),
+        "the opacity"
+    );
+    assert!(
+        says(
+            &h,
+            "The link's vessels.trees=Q is no tree of this store (A, V), so all of them are shown."
+        ),
+        "the tree"
+    );
+    let trees = h.state().document().shared.trees.clone();
+    assert_eq!(trees, None, "all of the trees shown");
 }
