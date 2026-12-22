@@ -114,7 +114,8 @@ fn unopened(said: &[&str]) -> Result<Value, String> {
     }
 }
 
-/// A page whose link names nothing shows the form, with nothing failed; an address typed opens.
+/// A page whose link names nothing shows the form, with nothing failed; an address typed opens,
+/// and a reload shows its store again.
 fn form_first(base: &str, out: &Path) -> Result<(), String> {
     open(base)?;
     let s = wait_for("the form shows", Duration::from_secs(60), |s| {
@@ -128,6 +129,8 @@ fn form_first(base: &str, out: &Path) -> Result<(), String> {
     type_address(&s, &store)?;
     wait_for("the store typed opens", Duration::from_secs(120), drawn)?;
     address_once("the store's link", |q| q == format!("?store={store}"))?;
+    // the address names it: a reload shows it again
+    reload(drawn)?;
     console_clean()
 }
 
@@ -148,7 +151,9 @@ fn missing(base: &str) -> Result<(), String> {
 
 /// A store of another origin which gives this page no leave to read it: the reason names CORS.
 fn names_cors(base: &str, other: &str, out: &Path) -> Result<(), String> {
-    open(&format!("{base}?store={other}geometry-cube-quad.zarr"))?;
+    open(&format!(
+        "{base}?store={other}geometry-cube-quad.zarr&theme=dark"
+    ))?;
     unopened(&[
         "CORS",
         other.trim_end_matches('/').trim_start_matches("http://"),
