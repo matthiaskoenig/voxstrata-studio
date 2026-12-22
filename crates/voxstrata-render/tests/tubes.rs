@@ -559,3 +559,56 @@ fn the_caps_of_tubes_are_whole_on_the_cut_face_of_a_mesh() {
         );
     }
 }
+
+/// Vessels of two trees which cross on the cut face: their caps lie at one depth but for
+/// rounding, and the lower tree's is whole over the other's, never mixed with it pixel by pixel.
+#[test]
+fn where_the_caps_of_two_trees_cross_the_lower_tree_is_in_front() {
+    use voxstrata_render::Axis;
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let z = 10_000.0f32;
+    let middle = Vec3::new(50_000.0, 50_000.0, z);
+    let piece = |along: Vec3, tree: u16| Tube {
+        a: middle - along,
+        b: middle + along,
+        radius: 12_000.0,
+        tree,
+        value: 0.0,
+    };
+    // the higher tree last, so that its cap would win where the depths are equal
+    r.add_tubes(
+        &gpu,
+        TUBES,
+        &[
+            piece(Vec3::new(30_000.0, 21_000.0, 0.0), 0),
+            piece(Vec3::new(-28_000.0, 24_000.0, 0.0), 1),
+        ],
+    );
+    let camera = Camera {
+        eye: middle + Vec3::new(-60_000.0, -150_000.0, 80_000.0),
+        target: middle,
+        up: Vec3::Z,
+        projection: Projection::Perspective {
+            fov_y: 0.6,
+            near: 1_000.0,
+            far: 1_000_000.0,
+        },
+    };
+    let vessels = TubesLayer {
+        clip: Some(Clip::across(Axis::Z, z, Side::Below)),
+        ..tubes(by_tree())
+    };
+    let img = capture(
+        &gpu,
+        &mut r,
+        &scene(camera, vec![layer(1, LayerKind::Tubes(vessels))]),
+    );
+    // the pixels around the crossing: both caps cover them
+    for y in 31..34 {
+        for x in 28..37 {
+            let c = img.get_pixel(x, y).0;
+            assert!(c[0] > 200 && c[2] < 40, "({x}, {y}): {c:?}");
+        }
+    }
+}
