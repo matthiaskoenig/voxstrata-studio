@@ -44,7 +44,7 @@ attributes.
 | `server` | A server (`voxstrata serve`) whose stores and runs the window lists. With `store`: the server whose list the store was opened from (an address which answered as no server is not named). The window shows its list (asking for its token where the tab has none), then the store, and Back goes to the list. | none |
 | `geometry` | A geometry store (geometry/1) drawn over the store, in its um frame. Without a store, the geometry alone is the store. | none |
 | `slide` | An OME-Zarr slide drawn under the store, in its slide frame. | none |
-| `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. A store still being written opens at its last written time, so its link holds `time=0` where the first is shown. | the first time (of a store still being written: its last written) |
+| `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. A store still being written opens at its last written time, so its link holds `time=0` where the first is shown. | of voxels, the time at which their first variable is the largest; else the first time (of a store still being written: its last written) |
 | `pins` | The pinned points, `x,y` or `x,y,z` in um, separated by `;`. At most 8 are kept. | none |
 | `slice` | The slice: the axis shown, `x`, `y` or `z`, with `:position` (um) after it or not, then the other axes' positions, `axis:position`, separated by `,`: `slice=y:40,x:12.5,z:-3`. Each axis keeps its own position. | `z`, each axis at its middle |
 | `frame` | How the 2D panels frame the slice: `cx,cy,um_per_point`. | fitted |
@@ -154,12 +154,38 @@ neither the address nor "Copy link" holds anything but values. A read that fails
 address go, with the default range. While a link's store waits for its server, the address is
 the link.
 
+## Opening
+
+A link that names nothing shows a form that opens a store or a server by its address. The same
+form shows, with the reason, where a store does not open: it is not there, its server does not
+answer, or the server does not let the page read it. A store whose server asks for a token shows
+that server's list, which asks for it.
+
+**Open folder** opens a store in a folder of the machine: natively, and in a browser that has
+the File System Access API (Chrome, Edge). No link can name a folder chosen in a browser, so the
+address leaves the store out, and a reload asks for the folder again.
+
+A store that `voxstrata serve` serves again after its run was made again has a new address. An
+old link opens the store at its new one, which the address then names.
+
+### What a server of a store needs
+
+A store is read by ranges of its files, so its server answers a `Range` request with 206 and
+`Content-Range`. A server that takes no range counted from a file's end (`bytes=-N`) works too:
+Studio then learns the file's length first. A token goes only to the server it was given for;
+without one, no `Authorization` header is sent. A store on another origin than the page needs a
+CORS rule on its host: for the page's origin, the methods `GET` and `HEAD` and the header `Range`
+(and `Authorization` with a token), exposing `Content-Range`, `Content-Length`,
+`Content-Encoding` and `ETag`. A bucket on S3 also needs `s3:ListBucket`, else it answers 403,
+not 404, for a file that is not there.
+
 ## The page's options
 
 These names belong to the page, not to the view. They are kept in its address beside the link:
 
 - `render=main` draws the panels on the page's thread, not in a render worker.
-- `synthetic=<edge>` sets the synthetic field's edge, where the link opens no store.
+- `synthetic=<edge>` shows a synthetic field of that edge, where the link opens no store. (An
+  element without a store shows one of 256.)
 - `coi=0` leaves the page of a run in the browser as the server sends it, not cross-origin
   isolated: the run is on one core. It is Studio's page's alone: an element does not take it.
 

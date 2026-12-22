@@ -59,7 +59,7 @@
       return "failed";
     }
     const found = await isolation();
-    // the browsers with WebGPU, as the viewer names them
+    // the browsers with WebGPU
     const browsers = "a recent Chrome, Edge or Safari (version 26 or later), or Firefox on Windows or macOS";
     const adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
     if (!adapter) {

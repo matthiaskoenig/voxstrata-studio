@@ -6,7 +6,7 @@
 //! (`#token=<token>`, never sent to a server, kept for the tab in `history.state`). A `store` that
 //! is the address of the server itself (`?store=http://host:port/`, or `?server=`) lists its
 //! stores and runs; a `geometry` without a store shows that geometry alone; without either it
-//! shows the synthetic field (`synthetic=<edge>`). The page rewrites its address as the view
+//! shows the form to open one (with `synthetic=<edge>`, a synthetic field). The page rewrites its address as the view
 //! changes (`history.replaceState`, the token kept), so that a reload shows the same view.
 //!
 //! The panels are drawn in a render worker ([`worker`]) into canvases under egui's, and the

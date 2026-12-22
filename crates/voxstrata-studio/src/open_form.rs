@@ -29,6 +29,8 @@ pub struct OpenForm {
     reason: Option<String>,
     /// Where the field was drawn last (none: not drawn).
     rect: Option<egui::Rect>,
+    /// Where Open folder was drawn last (none: not drawn).
+    folder: Option<egui::Rect>,
 }
 
 /// `why` as a sentence of its own: it starts with a capital and ends with a full stop.
@@ -79,9 +81,15 @@ impl OpenForm {
         self.rect
     }
 
+    /// Where Open folder was drawn last, in points (none: not drawn), for a page's tests.
+    pub fn folder_rect(&self) -> Option<egui::Rect> {
+        self.folder
+    }
+
     /// The form is not drawn in this frame.
     pub fn hidden(&mut self) {
         self.rect = None;
+        self.folder = None;
     }
 
     /// The reason, the field and its buttons (`folders`: a folder can be chosen; `enabled`:
@@ -103,6 +111,7 @@ impl OpenForm {
             ui.add_space(10.0);
         }
         let mut action = None;
+        self.folder = None;
         ui.add_enabled_ui(enabled, |ui| {
             let (tall, gap) = (t.sizes.control_large, 8.0);
             let button = 64.0;
@@ -133,6 +142,7 @@ impl OpenForm {
                 folder.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Open folder")
                 });
+                self.folder = Some(folder.rect);
                 if folder.clicked() {
                     action = Some(OpenAction::Folder);
                 }

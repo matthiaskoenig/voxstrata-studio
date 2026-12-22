@@ -80,11 +80,7 @@ impl StudioApp {
         let Some(address) = address else {
             return StudioApp::start(cc, None);
         };
-        let failed = |address: &str, why: String| {
-            let mut app = StudioApp::start(cc, None)?;
-            app.form.failed(Some(address), &why);
-            Ok(app)
-        };
+        let failed = |address: &str, why: String| StudioApp::start(cc, Some((address, &why)));
         // a link (its query, or the page's with it): what follows its `?` is the view; a
         // store's address keeps its own query
         if link::is_link(address) {
@@ -129,12 +125,15 @@ impl StudioApp {
         }
     }
 
-    /// The window with no store: the form to open one, `why` beside it (none: nothing was
-    /// asked for).
-    pub fn start(cc: &eframe::CreationContext<'_>, why: Option<&str>) -> Result<StudioApp, String> {
+    /// The window with no store: the form to open one, with the address asked for and why it did
+    /// not open (`failed`; none: nothing was asked for).
+    pub fn start(
+        cc: &eframe::CreationContext<'_>,
+        failed: Option<(&str, &str)>,
+    ) -> Result<StudioApp, String> {
         let mut app = StudioApp::of(Base::new(cc)?, None, None);
-        if let Some(why) = why {
-            app.form.failed(None, why);
+        if let Some((address, why)) = failed {
+            app.form.failed(Some(address), why);
         }
         Ok(app)
     }
@@ -143,10 +142,10 @@ impl StudioApp {
     /// other end of `link`.
     pub fn start_with_link(
         cc: &eframe::CreationContext<'_>,
-        why: Option<&str>,
+        failed: Option<(&str, &str)>,
         link: std::rc::Rc<dyn Link>,
     ) -> Result<StudioApp, String> {
-        let mut app = StudioApp::start(cc, why)?;
+        let mut app = StudioApp::start(cc, failed)?;
         app.base.link = Some(link);
         Ok(app)
     }

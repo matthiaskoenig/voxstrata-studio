@@ -180,6 +180,19 @@ fn answer_events(mut stream: TcpStream, events: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Whether `name` is under a generation (`g/<generation>/`) of which `root` holds nothing, while
+/// it holds others: a store made again since.
+fn gone(root: &Path, name: &str) -> bool {
+    let parts: Vec<&str> = name.split('/').collect();
+    parts.iter().position(|p| *p == "g").is_some_and(|at| {
+        let generations: PathBuf = root.join(parts[..=at].join("/"));
+        generations.is_dir()
+            && parts
+                .get(at + 1)
+                .is_some_and(|g| !generations.join(g).exists())
+    })
+}
+
 /// The CORS rule of the buckets: any page reads them, parts of files too, and sees what the
 /// answers to those say.
 const BUCKET_RULE: &str = "Access-Control-Allow-Origin: *\r\n\
@@ -274,6 +287,8 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
                 _ => ("200 OK", body, kind),
             }
         }
+        // a generation of a store which is no more, as `voxstrata serve` says it
+        _ if inside && gone(root, name) => ("410 Gone", b"gone".to_vec(), "text/plain"),
         _ => ("404 Not Found", b"not found".to_vec(), "text/plain"),
     };
     if whole.is_none() {

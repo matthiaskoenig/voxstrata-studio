@@ -277,8 +277,7 @@ fn a_store_made_again_is_opened_again_with_its_view() {
         })
     };
     h.state_mut().set_time(0);
-    h.state_mut().document_mut().panels[0].settings.colormap =
-        voxstrata_doc::Colormap::Magma;
+    h.state_mut().document_mut().panels[0].settings.colormap = voxstrata_doc::Colormap::Magma;
     settle(&mut h);
     // the run started again in the same directory, of other values
     std::fs::remove_dir_all(&path).unwrap();
@@ -302,6 +301,25 @@ fn a_store_made_again_is_opened_again_with_its_view() {
         h.state().document().panels[0].settings.colormap,
         voxstrata_doc::Colormap::Magma
     );
+}
+
+#[test]
+fn stores_opened_one_after_another_leave_no_pictures_of_their_panels() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("run.zarr");
+    builder().write(&path);
+    let geometry = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../voxstrata-io/tests/data/geometry-slide-field.zarr");
+    let mut h = launched(Some(&path.display().to_string()));
+    settle(&mut h);
+    assert_eq!(h.state().pictures_held(), 1);
+    for at in [&geometry, &path, &geometry] {
+        let link = voxstrata_studio::PageLink::read("theme=dark");
+        h.state_mut()
+            .open_store(Dataset::open(at, None).unwrap(), Some(link));
+        settle(&mut h);
+        assert_eq!(h.state().pictures_held(), 1, "{}", at.display());
+    }
 }
 
 #[test]

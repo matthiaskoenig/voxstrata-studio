@@ -26,11 +26,7 @@ impl StudioApp {
                 ]
             };
             // the field to open another address in
-            let field = self
-                .server
-                .as_ref()
-                .and_then(|v| v.address_rect())
-                .map(page);
+            let form = self.server.as_ref().map_or(&self.form, |v| v.form());
             // the server's stores, where their names are, in the page's CSS pixels
             let stores: Vec<serde_json::Value> = self
                 .server
@@ -52,7 +48,10 @@ impl StudioApp {
                 "written": 0,
                 "settled": self.settled(),
                 "theme": theme,
-                "address_field": field,
+                "address_field": form.rect().map(page),
+                "open_folder": form.folder_rect().map(page),
+                // why the last store asked for did not open
+                "unopened": form.reason(),
                 "asks_token": self.server.as_ref().is_some_and(|v| v.asks_token()),
                 "connected": self.server.as_ref().is_some_and(|v| v.connected()),
                 "server_stores": stores,

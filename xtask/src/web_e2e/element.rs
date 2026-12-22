@@ -460,9 +460,12 @@ pub fn checks(
 /// as the page's address holds it, and the element's first `change`), the same time and
 /// theme. A name Studio does not know is said once, in an `error` event and in the console.
 fn takes_the_attributes(base: &str, page: &str) -> Result<(), String> {
-    open(&format!("{base}?{VIEW}"))?;
+    // (an element without a store shows the synthetic field, a page where its link asks for it)
+    let synthetic = "&synthetic=256";
+    open(&format!("{base}?{VIEW}{synthetic}"))?;
     let full = super::wait_for("the page's view", Duration::from_secs(120), drawn)?;
-    let address = super::address_once("the page's address", |q| q.len() > 1)?;
+    let address =
+        super::address_once("the page's address", |q| q.len() > 1)?.replace(synthetic, "");
     open(page)?;
     let attributes = VIEW
         .split('&')
@@ -823,7 +826,7 @@ fn back_forward(base: &str, page: &str) -> Result<(), String> {
     wait_on("a", "the element draws", Duration::from_secs(120), drawn)?;
     let (started, _) = workers_since(0)?;
     super::mark_the_page()?;
-    open(&format!("{base}?theme=light"))?;
+    open(&format!("{base}?theme=light&synthetic=64"))?;
     super::wait_for(
         "the next page draws",
         Duration::from_secs(60),

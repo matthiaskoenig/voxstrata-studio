@@ -17,6 +17,7 @@
 
 mod element;
 mod hcc;
+mod opening;
 mod png;
 mod run;
 
@@ -50,7 +51,7 @@ const BLOCK_MS: f64 = 200.0;
 /// counts neither way.
 const BLOCK_TRIES: usize = 3;
 
-/// The synthetic field the page opens (its default): edge, levels, times.
+/// The synthetic field the page opens (`synthetic=256`): edge, levels, times.
 const SYNTHETIC: (u32, u32, u32) = (256, 3, 16);
 
 const CHROME_ARGS: &str =
@@ -392,6 +393,21 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         }
         return verdict(&failed);
     }
+    if args.iter().any(|a| a == "opening") {
+        // `opening <part of a check's name>`: those checks alone
+        let only = args
+            .iter()
+            .skip_while(|a| *a != "opening")
+            .nth(1)
+            .map(String::as_str);
+        let result = opening::checks(&base, &out, &mut failed, only);
+        let _ = axi(&["stop"]);
+        if let Err(why) = result {
+            println!("FAIL the checks stopped: {why}");
+            failed.push("opening".to_owned());
+        }
+        return verdict(&failed);
+    }
     if only_runs {
         // `run <part of a check's name>`: those checks alone
         let only = args
@@ -425,6 +441,7 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         Ok(())
     } else {
         drive(&base, &out, &mut m, &mut failed)
+            .and_then(|()| opening::checks(&base, &out, &mut failed, None))
             .and_then(|()| run::checks(&base, &out, &mut failed, None))
     };
     let result = result.and_then(|()| element::checks(&base, &out, &mut failed, only));
@@ -610,7 +627,7 @@ fn chromedriver() -> Result<String, String> {
 
 fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> Result<(), String> {
     let _ = axi(&["stop"]);
-    open(base)?;
+    open(&format!("{base}?synthetic={}", SYNTHETIC.0))?;
     let start = Instant::now();
 
     // opens_and_draws: the panels drawn in the worker, every brick of the view read
@@ -700,7 +717,7 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
     );
 
     // the_fallback_says_where_it_draws: drawn on the page, decoded in the pool
-    open(&format!("{base}?render=main"))?;
+    open(&format!("{base}?synthetic={}&render=main", SYNTHETIC.0))?;
     let start = Instant::now();
     let fallback = wait_for("the page's view settles", Duration::from_secs(120), |s| {
         s["store"].is_string() && settled(s) && s["uploads"].as_u64().unwrap_or(0) > 0
@@ -1177,7 +1194,7 @@ fn back_and_forth(base: &str, out: &Path) -> Result<(), String> {
             ))
         }
     };
-    open(&format!("{base}?theme=light"))?;
+    open(&format!("{base}?theme=light&synthetic=64"))?;
     let s = wait_for("the page draws", Duration::from_secs(60), settled)?;
     themed(&s, "light")?;
     let _ = axi(&[
@@ -1185,11 +1202,11 @@ fn back_and_forth(base: &str, out: &Path) -> Result<(), String> {
         &out.join("e2e-theme-light.png").to_string_lossy(),
     ]);
     mark_the_page()?;
-    open(&format!("{base}?theme=dark"))?;
+    open(&format!("{base}?theme=dark&synthetic=64"))?;
     let s = wait_for("the next page draws", Duration::from_secs(60), settled)?;
     themed(&s, "dark")?;
     axi(&["back"])?;
-    back_on("?theme=light", settled)?;
+    back_on("?theme=light&synthetic=64", settled)?;
     Ok(())
 }
 
@@ -1315,26 +1332,20 @@ fn a_token_store_back_and_forth(base: &str) -> Result<(), String> {
         }
     }
     mark_the_page()?;
-    open(&format!("{base}?theme=light"))?;
+    // each page marked before it is left: the wait for it again is for the page loaded anew, not
+    // for what the page shown from the cache said before its reload, which Back would interrupt
+    let other = "?theme=light&synthetic=64";
+    open(&format!("{base}{other}"))?;
     wait_for("the other page draws", Duration::from_secs(60), settled)?;
+    mark_the_page()?;
     axi(&["back"])?;
     back_on(&search, drawn)?;
     // Forward, and Back again
     mark_the_page()?;
     // (the driver has Back only)
     eval("() => { setTimeout(() => history.forward(), 0); return 1 }")?;
-    let start = Instant::now();
-    while eval("() => location.search")? != "?theme=light" {
-        if start.elapsed() > Duration::from_secs(60) {
-            return Err("Forward did not go to the other page".into());
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    wait_for(
-        "the other page draws again",
-        Duration::from_secs(60),
-        settled,
-    )?;
+    back_on(other, settled)?;
+    mark_the_page()?;
     axi(&["back"])?;
     back_on(&search, drawn)?;
     Ok(())

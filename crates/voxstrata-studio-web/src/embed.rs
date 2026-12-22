@@ -160,8 +160,13 @@ enum Opening {
     Server(voxstrata_studio::Url),
     /// A run in the browser, and its panel.
     Run(Box<RunPanel>),
-    /// The form to open a store, and why the link's did not open.
-    Start(Option<String>),
+    /// The form to open a store, with the link's address and why it did not open.
+    Start(Option<(String, String)>),
+}
+
+/// What did not open and why, as the window takes it.
+fn said(failed: &Option<(String, String)>) -> Option<(&str, &str)> {
+    failed.as_ref().map(|(at, why)| (at.as_str(), why.as_str()))
 }
 
 /// What `link` opens, read with `token`; a run's panel made by `run_panel`. A store which does not
@@ -187,7 +192,7 @@ async fn opening(
             Err(OpenError::Locked(_)) => voxstrata_studio::Url::parse(&url)
                 .map(|u| Opening::Server(voxstrata_studio::server_view::server_to_ask(&u)))
                 .map_err(|e| format!("{url}: {e}")),
-            Err(why) if form => Ok(Opening::Start(Some(why.to_string()))),
+            Err(why) if form => Ok(Opening::Start(Some((url, why.to_string())))),
             Err(why) => Err(why.to_string()),
         },
         Opens::Run(_) => Ok(Opening::Run(Box::new(run_panel()))),
@@ -331,8 +336,8 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                             Opening::Server(url) => {
                                 StudioApp::server_with_link(cc, url, token, link)?
                             }
-                            Opening::Start(why) => {
-                                StudioApp::start_with_link(cc, why.as_deref(), link)?
+                            Opening::Start(failed) => {
+                                StudioApp::start_with_link(cc, said(&failed), link)?
                             }
                         }
                     }
@@ -340,7 +345,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                         Opening::Run(panel) => StudioApp::run(cc, *panel)?,
                         Opening::Dataset(dataset) => StudioApp::new(cc, dataset)?,
                         Opening::Server(url) => StudioApp::server(cc, url, token)?,
-                        Opening::Start(why) => StudioApp::start(cc, why.as_deref())?,
+                        Opening::Start(failed) => StudioApp::start(cc, said(&failed))?,
                     }
                     .with_render_note(crate::ON_THE_MAIN_THREAD),
                 };

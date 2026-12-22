@@ -24,9 +24,10 @@ window.
 ## In the browser
 
 https://matthiaskoenig.github.io/voxstrata-studio/ runs Studio on WebGPU (Chrome or Edge; Safari
-and Firefox are not tested yet). Without a store it shows a synthetic field. A store of
+and Firefox are not tested yet). Without a store it offers to open one: by its address, or in Chrome
+and Edge from a folder of this machine. A store of
 `voxstrata serve --cors https://matthiaskoenig.github.io` opens with
-`?store=<url of the store>&field=<name>&time=<index>#token=<token>`.
+`?store=<url of the store>&p1.var=<name>&time=<seconds>#token=<token>`.
 
 ## Crates
 

@@ -790,8 +790,7 @@ impl Studio {
             self.time = index;
             self.rest = index;
         }
-        self.reset_textures();
-        self.views.clear();
+        self.drop_views();
         self.fit_views();
         if let Some(camera) = camera {
             self.doc.shared.camera = Some(camera);

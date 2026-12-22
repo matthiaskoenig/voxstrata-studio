@@ -865,6 +865,14 @@ impl StudioApp {
         ctx.request_repaint();
     }
 
+    /// How many pictures of panels egui's renderer holds (for tests: none of a panel gone stays).
+    pub fn pictures_held(&self) -> usize {
+        let renderer = self.base.egui_renderer.read();
+        (0..1024)
+            .filter(|id| renderer.texture(&egui::TextureId::User(*id)).is_some())
+            .count()
+    }
+
     /// Whether every brick the views asked for has arrived and nothing moves (for tests and
     /// screenshots).
     pub fn settled(&self) -> bool {
@@ -2192,8 +2200,7 @@ impl Studio {
                 .is_none()
                 .then(|| (lo.to_array().map(f64::from), hi.to_array().map(f64::from))),
         );
-        self.reset_textures();
-        self.views.clear();
+        self.drop_views();
         self.fit_views();
     }
 
@@ -4420,6 +4427,12 @@ impl Studio {
                 self.egui_renderer.write().free_texture(&id);
             }
         }
+    }
+
+    /// Forget the panels' views and the textures egui shows of them.
+    fn drop_views(&mut self) {
+        self.reset_textures();
+        self.views.clear();
     }
 
     /// The chips of the variables over the panels, laid out by their number.
