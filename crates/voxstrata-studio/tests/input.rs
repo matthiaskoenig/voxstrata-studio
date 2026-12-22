@@ -1090,10 +1090,24 @@ fn assert_same(one: &Shown, two: &Shown, what: &str) {
 
 #[test]
 fn pictures_are_the_same_at_pixel_ratio_1_and_2() {
-    let (_dir, path) = store_of(&builder());
+    let (_dir, voxels) = store_of(&builder());
+    // a mesh of the voxels' box, its values as theirs
+    let dir = tempfile::tempdir().unwrap();
+    let mesh = dir.path().join("mesh.zarr");
+    voxstrata_io::testing::Result4Builder::cubes([8, 8, 4], 16.0, &TIMES)
+        .field("glucose", |t, p| {
+            0.8 * f64::from(t) + (p[0] + p[1] + p[2]) / 40.0
+        })
+        .write(&mesh);
+    for (path, kind) in [(voxels, "voxels"), (mesh, "a mesh")] {
+        same_at_both_ratios(&path, kind);
+    }
+}
+
+fn same_at_both_ratios(path: &Path, kind: &str) {
     let mut seen = Vec::new();
     for ppp in [1.0, 2.0] {
-        let mut h = window(&path, ppp);
+        let mut h = window(path, ppp);
         settle(&mut h);
         let rect = canvas(&h);
         // a point pinned by a click, the probe under the pointer: at the same place on the
@@ -1108,9 +1122,12 @@ fn pictures_are_the_same_at_pixel_ratio_1_and_2() {
         let three_d = shown(&mut h, probe);
         seen.push((rect, slice, three_d));
     }
-    assert_eq!(seen[0].0, seen[1].0, "the panel takes the same points");
-    assert_same(&seen[0].1, &seen[1].1, "the slice");
-    assert_same(&seen[0].2, &seen[1].2, "the 3D view");
+    assert_eq!(
+        seen[0].0, seen[1].0,
+        "{kind}: the panel takes the same points"
+    );
+    assert_same(&seen[0].1, &seen[1].1, &format!("the slice of {kind}"));
+    assert_same(&seen[0].2, &seen[1].2, &format!("the 3D view of {kind}"));
 }
 
 #[test]

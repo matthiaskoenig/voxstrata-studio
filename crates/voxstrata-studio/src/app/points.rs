@@ -316,7 +316,7 @@ impl Studio {
         }
         let points = &mut self.points;
         // a variable the same at every time has no course: the probe tells its value
-        let over_time = readable.over_time();
+        let over_time = readable.over_time(self.times.len() as u32);
         points.steady_only = over_time.names().is_empty() && !readable.names().is_empty();
         points.lanes = points.courses.poll(&points.pins, over_time, time);
         match points.courses.failure() {

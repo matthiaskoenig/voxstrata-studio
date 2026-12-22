@@ -111,11 +111,19 @@ impl From<&Readable> for Readable {
 }
 
 impl Readable {
-    /// The variables which change over time, the ones the time courses read: of a mesh, not
-    /// its pressure or its properties (the same at every time, which the probe tells).
-    pub fn over_time(&self) -> Readable {
+    /// The variables which change over time in a store of `times` output times, the ones the
+    /// time courses read: not those the same at every time, which the probe tells (of voxels the
+    /// images kept once, of a mesh its pressure and its properties).
+    pub fn over_time(&self, times: u32) -> Readable {
         match self {
-            Readable::Bricks { .. } => self.clone(),
+            Readable::Bricks { vars, flow } => Readable::Bricks {
+                vars: vars
+                    .iter()
+                    .filter(|(_, source)| times <= 1 || source.times() > 1)
+                    .cloned()
+                    .collect(),
+                flow: flow.clone(),
+            },
             Readable::Mesh(m) => {
                 let steady: Vec<String> = m
                     .source
