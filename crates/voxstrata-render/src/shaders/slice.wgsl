@@ -35,7 +35,7 @@ struct Uniforms {
 
 const CORE: u32 = 62u;
 const BRICK: u32 = 64u;
-const COLORMAP_ROWS: f32 = 5.0;
+const COLORMAP_ROWS: f32 = 6.0;
 // the least width of a voxel whose edges are drawn, px (a whole 4 px draws them)
 const EDGE_MIN_PX: f32 = 4.0;
 // the edges' colour: black at this opacity (voxstrata-viewer's EDGE_STYLE)

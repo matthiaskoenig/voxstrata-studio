@@ -81,12 +81,22 @@ pub enum SourceSpec {
         /// The variable's key.
         var: String,
     },
+    /// A field of the voxel store of the page's run, which the page holds in its memory as
+    /// the run writes it ([`crate::live_voxels`]): its bricks are read by the mesh worker,
+    /// which asks the page for its keys.
+    Live {
+        /// The page's run.
+        run: u32,
+        /// The field.
+        field: String,
+    },
 }
 
 impl SourceSpec {
-    /// Whether a decode worker reads its bricks (a mesh's are made by the mesh worker).
+    /// Whether a decode worker reads its bricks (a mesh's are made by the mesh worker, a
+    /// run's in the page read by it).
     pub fn decoded(&self) -> bool {
-        !matches!(self, SourceSpec::Mesh { .. })
+        !matches!(self, SourceSpec::Mesh { .. } | SourceSpec::Live { .. })
     }
 }
 

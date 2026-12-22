@@ -193,9 +193,21 @@ impl StudioApp {
             "times": s.times.len(),
             "mesh_worker": s.dataset.remote_mesh.is_some(),
             "failed": s.stage.failed().len(),
+            // why the first brick which failed for good did
+            "failed_why": s.stage.failed().first().map(|(_, _, why)| why.to_string()),
             "mesh_failed": s.presenter.mesh_failures(),
             // the segments of lines and the arrows drawn, the panels drawing vessel trees
             "flow_drawn": s.flow_drawn,
+            // the vector overlays the store offers, by their labels (Off first)
+            "vectors": s.presenter.flow_offer().overlays.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>(),
+            // the grid of the first panel's variable (a voxel store's)
+            "grid": s.doc.panels.first().and_then(|p| s.presenter.source(&p.variable)).map(|src| {
+                let g = src.grid();
+                serde_json::json!({ "dims": g.dims, "voxel_um": g.voxel_size })
+            }),
+            // each panel's variable and the colour map it draws in
+            "panel_variables": s.doc.panels.iter().map(|p| p.variable.clone()).collect::<Vec<_>>(),
+            "panel_maps": (0..s.doc.panels.len()).map(|i| s.presenter.colormap(&s.doc, i).label()).collect::<Vec<_>>(),
             "tubes_drawn": s.tubes_drawn,
             "probe": probe,
             "pins": pins,

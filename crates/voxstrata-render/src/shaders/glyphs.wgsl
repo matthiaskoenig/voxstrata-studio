@@ -19,7 +19,7 @@ struct Uniforms {
 @group(0) @binding(1) var colormaps: texture_2d<f32>;
 @group(0) @binding(2) var linear_clamp: sampler;
 
-const COLORMAP_ROWS: f32 = 5.0;
+const COLORMAP_ROWS: f32 = 6.0;
 
 struct Out {
     @builtin(position) position: vec4<f32>,

@@ -17,7 +17,7 @@ fn main() -> ExitCode {
         "web-e2e" => web_e2e::web_e2e(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
             eprintln!(
-                "usage: cargo xtask check-deps | web [--serve <port>] | web-e2e [element | run]"
+                "usage: cargo xtask check-deps | web [--serve <port>] | web-e2e [element | run | hcc]"
             );
             ExitCode::from(2)
         }

@@ -45,6 +45,17 @@ pub struct Timeline<'a> {
     pub unit: &'a str,
 }
 
+/// The unit the times `times` of `unit` read best in, and what each is divided by for it: times
+/// in seconds past two days in days ("d"), past two hours in hours ("h"); any other as given.
+pub fn readable_unit(times: &[f64], unit: &str) -> (f64, String) {
+    let last = times.iter().copied().fold(0.0_f64, f64::max);
+    match unit {
+        "s" if last > 2.0 * 86_400.0 => (86_400.0, "d".to_owned()),
+        "s" if last > 2.0 * 3_600.0 => (3_600.0, "h".to_owned()),
+        _ => (1.0, unit.to_owned()),
+    }
+}
+
 /// Playback's speeds, output times per second (voxstrata-viewer's).
 pub const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 5.0, 10.0];
 
@@ -331,4 +342,26 @@ fn nice_step(raw: f64) -> f64 {
         .map(|m| m * p)
         .find(|s| *s >= raw)
         .unwrap_or(10.0 * p)
+}
+
+#[cfg(test)]
+mod readable_tests {
+    use super::readable_unit;
+
+    #[test]
+    fn long_runs_read_in_hours_or_days() {
+        assert_eq!(
+            readable_unit(&[0.0, 60.0, 1800.0], "s"),
+            (1.0, "s".to_owned())
+        );
+        assert_eq!(
+            readable_unit(&[0.0, 21_600.0], "s"),
+            (3_600.0, "h".to_owned())
+        );
+        assert_eq!(
+            readable_unit(&[0.0, 2_419_200.0], "s"),
+            (86_400.0, "d".to_owned())
+        );
+        assert_eq!(readable_unit(&[0.0, 2_419_200.0], ""), (1.0, String::new()));
+    }
 }

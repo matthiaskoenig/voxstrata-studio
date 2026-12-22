@@ -2123,6 +2123,9 @@ impl Studio {
         }
         self.specs.insert(name.to_owned(), spec);
         self.presenter.insert_source(name, source, id);
+        if let Some(info) = self.dataset.fields.iter().find(|f| f.name == name) {
+            self.presenter.set_categories(name, info.categories.clone());
+        }
         self.add_tubes(id);
         self.vars.insert(name.to_owned(), id);
     }
@@ -2534,10 +2537,7 @@ impl Studio {
 
     /// The colour map of panel `index`.
     fn colormap(&self, index: usize) -> Colormap {
-        self.doc
-            .panels
-            .get(index)
-            .map_or(Colormap::Viridis, |p| p.settings.colormap.into())
+        self.presenter.colormap(&self.doc, index)
     }
 
     /// Show field `name` in the selected panel (its variable switched in place).
@@ -3234,9 +3234,12 @@ impl Studio {
         }
         let (resident, coarse) = self.loaded_times();
         let (resident, coarse) = (ranges(resident), ranges(coarse));
-        let unit = self.dataset.time_unit();
+        // (a long run's seconds read in hours or days)
+        let (per, unit) =
+            voxstrata_ui::widgets::readable_unit(&self.times, &self.dataset.time_unit());
+        let shown: Vec<f64> = self.times.iter().map(|t| t / per).collect();
         let (_, action, [play, rail]) = Timeline {
-            times: &self.times,
+            times: &shown,
             current: &mut self.time,
             playing: &mut self.playback.playing,
             held: &mut self.playback.hold,
@@ -3596,8 +3599,13 @@ impl Studio {
             }
             ui.add_space(8.0);
         }
-        // the colours of the values shown (none for a geometry alone)
-        if !variable.is_empty() {
+        // the colours of the values shown (none for a geometry alone); an image of states'
+        // are its categories'
+        let categories = self.presenter.categories(&variable).map(<[String]>::to_vec);
+        if let Some(names) = &categories {
+            section(ui, "Colour");
+            crate::categories::key_ui(ui, "", names);
+        } else if !variable.is_empty() {
             section(ui, "Colour");
             let mut colormap = self.colormap(i);
             field(ui, "Map", |ui| {
@@ -4427,7 +4435,9 @@ impl Studio {
             });
         });
         if let Some(&now) = self.times.get(self.time) {
-            let unit = self.dataset.time_unit();
+            let (per, unit) =
+                voxstrata_ui::widgets::readable_unit(&self.times, &self.dataset.time_unit());
+            let now = now / per;
             overlay(ui, rect, Corner::BottomLeft, oid.with("bl"), |ui| {
                 ui.label(RichText::new("t").weak());
                 ui.label(RichText::new(format_value(now as f32)).monospace().strong());
@@ -4464,6 +4474,7 @@ impl Studio {
                 Vec::new()
             };
             let fill = self.areas_fill(index);
+            let categories = self.presenter.categories(&variable).map(<[String]>::to_vec);
             // the overlay's room: the panel's width but its insets, margins and stroke
             let room = (rect.width() - 2.0 * OVERLAY_INSET - 18.0).max(0.0);
             let values = !variable.is_empty();
@@ -4488,7 +4499,12 @@ impl Studio {
                             crate::flow_ui::legend(ui, legend, bar.drawn_width(ui));
                             bar.width = bar.width.max(ui.min_rect().width());
                         }
-                        bar.show(ui);
+                        match &categories {
+                            Some(names) => crate::categories::key_ui(ui, &label, names),
+                            None => {
+                                bar.show(ui);
+                            }
+                        }
                     });
                 };
                 // the geometry's keys beside the bars where the panel has room for both, else

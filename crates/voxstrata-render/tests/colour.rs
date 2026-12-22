@@ -1,4 +1,4 @@
-//! Colour: the five colour maps, linear and log scales, and values far from 1 drawn as their own
+//! Colour: the six colour maps (the categorical one of blocks), linear and log scales, and values far from 1 drawn as their own
 //! colours (the bricks are normalised before they become half floats).
 
 mod common;
@@ -118,7 +118,7 @@ fn each_colormap_matches_its_reference_at_eleven_points() {
         let t = k as f32 / 255.0;
         assert_eq!(Colormap::Grey.sample(t), [t; 3]);
     }
-    assert_eq!(Colormap::ALL.len(), 5);
+    assert_eq!(Colormap::ALL.len(), 6);
 }
 
 const VOLUME: u64 = 1;
@@ -340,4 +340,62 @@ fn a_constant_field_takes_the_middle_colour() {
             assert!(a.pixels().any(|p| p.0[..3] != [0, 0, 0]), "{name} draws");
         }
     }
+}
+
+#[test]
+fn the_categorical_map_gives_each_category_its_own_colour() {
+    // over its range, category k takes the middle of block k: its own colour, and so does a
+    // value near it (the blocks are a colour each, the texture's filter blends none within one)
+    let [lo, hi] = Colormap::categorical_range();
+    let scale = Scale::Linear { lo, hi };
+    let colours: Vec<[u8; 3]> = (0..voxstrata_render::CATEGORIES)
+        .map(|k| {
+            let at = scale.map(k as f32).expect("a place");
+            let got = Colormap::Categorical
+                .sample(at)
+                .map(|c| (c * 255.0).round() as u8);
+            assert_eq!(got, voxstrata_render::CATEGORY_COLOURS[k], "category {k}");
+            let near = scale.map(k as f32 + 0.3).expect("a place");
+            assert_eq!(
+                Colormap::Categorical
+                    .sample(near)
+                    .map(|c| (c * 255.0).round() as u8),
+                got,
+                "near category {k}"
+            );
+            got
+        })
+        .collect();
+    for (i, a) in colours.iter().enumerate() {
+        assert!(
+            !colours[i + 1..].contains(a),
+            "category {i}'s colour is its own"
+        );
+    }
+    // a slice of category 2 draws in its colour
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    constant(&mut r, &gpu, 2.0, [lo, hi]);
+    let mut s = scene(scale, Colormap::Categorical);
+    s.layers[0].kind = LayerKind::Slice(voxstrata_render::SliceLayer {
+        volume: VOLUME,
+        time: 0,
+        axis: voxstrata_render::Axis::Z,
+        position: 0.0,
+        level: 0,
+        scale,
+        colormap: Colormap::Categorical,
+        edges: false,
+        opacity: 1.0,
+    });
+    let shot = pollster::block_on(r.capture(&gpu, &s, 1, (48, 48)));
+    let want = voxstrata_render::CATEGORY_COLOURS[2];
+    let centre = shot.get_pixel(24, 24).0;
+    assert!(
+        centre[..3]
+            .iter()
+            .zip(want)
+            .all(|(got, want)| got.abs_diff(want) <= 2),
+        "the slice draws category 2 as {want:?}: {centre:?}"
+    );
 }

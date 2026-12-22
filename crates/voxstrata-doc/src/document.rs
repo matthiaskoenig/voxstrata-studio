@@ -60,14 +60,17 @@ pub enum Source {
     },
 }
 
-/// A run in the browser (its lobule and HCC demos): the scene run and the workers it runs on.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// A run in the browser (its lobule and HCC demos): the scene run, the workers it runs on and
+/// the HCC demo's inputs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct BrowserRun {
-    /// The scene, by its name (`lobule2d`); none: no run.
+    /// The scene, by its name (`lobule2d`, `hcc`); none: no run.
     pub scene: Option<String>,
     /// The workers of its pool; none: as many as the machine offers.
     pub workers: Option<u32>,
+    /// The HCC demo's inputs (`hcc.*`): none named, its defaults.
+    pub hcc: crate::hcc::HccRun,
 }
 
 /// One panel: a variable and how it is drawn.
@@ -96,6 +99,8 @@ pub enum Colormap {
     Diverging,
     /// Grey.
     Grey,
+    /// A colour for each category of an image of states.
+    Categorical,
 }
 
 impl From<voxstrata_render::Colormap> for Colormap {
@@ -106,6 +111,7 @@ impl From<voxstrata_render::Colormap> for Colormap {
             voxstrata_render::Colormap::Magma => Colormap::Magma,
             voxstrata_render::Colormap::Diverging => Colormap::Diverging,
             voxstrata_render::Colormap::Grey => Colormap::Grey,
+            voxstrata_render::Colormap::Categorical => Colormap::Categorical,
         }
     }
 }
@@ -118,6 +124,7 @@ impl From<Colormap> for voxstrata_render::Colormap {
             Colormap::Magma => voxstrata_render::Colormap::Magma,
             Colormap::Diverging => voxstrata_render::Colormap::Diverging,
             Colormap::Grey => voxstrata_render::Colormap::Grey,
+            Colormap::Categorical => voxstrata_render::Colormap::Categorical,
         }
     }
 }

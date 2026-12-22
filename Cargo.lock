@@ -4536,6 +4536,7 @@ name = "voxstrata-studio"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "crc32fast",
  "eframe",
  "egui",
  "egui-wgpu",
@@ -4550,6 +4551,7 @@ dependencies = [
  "postcard",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "voxstrata-batch",
  "voxstrata-compute",

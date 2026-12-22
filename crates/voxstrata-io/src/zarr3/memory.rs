@@ -59,6 +59,19 @@ impl MemoryStore {
             .map(|(bytes, _)| bytes.clone())
     }
 
+    /// Every key and its bytes, in the order of the keys.
+    pub fn entries(&self) -> Vec<(String, Arc<[u8]>)> {
+        let mut entries: Vec<(String, Arc<[u8]>)> = self
+            .keys
+            .read()
+            .expect("the keys")
+            .iter()
+            .map(|(k, (bytes, _))| (k.clone(), bytes.clone()))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    }
+
     /// The bytes of every key, together.
     pub fn size(&self) -> u64 {
         self.keys

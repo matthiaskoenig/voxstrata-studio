@@ -43,10 +43,7 @@ pub(super) struct RunPage {
 impl RunPage {
     /// What the page's run asks for, as a link names it.
     fn browser_run(&self) -> BrowserRun {
-        BrowserRun {
-            scene: Some(self.panel.scene().id().to_owned()),
-            workers: self.panel.workers(),
-        }
+        self.panel.browser_run()
     }
 
     /// The document of the page's link while no store is open: the link's view, its run the
@@ -92,6 +89,19 @@ impl RunPage {
             .exact_size(width)
             .frame(Frame::new().fill(p.panel).inner_margin(12))
             .show(ui, |ui| {
+                let pinned = self.panel.pins_actions();
+                if pinned {
+                    // the actions in view under the inputs, which scroll
+                    let whole = ui.max_rect();
+                    Panel::bottom("run-actions")
+                        .frame(Frame::new().fill(p.panel).inner_margin(egui::Margin {
+                            top: 10,
+                            ..Default::default()
+                        }))
+                        .show_separator_line(true)
+                        .show(ui, |ui| self.panel.actions_ui(ui));
+                    self.panel.hold_place(whole);
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -102,7 +112,11 @@ impl RunPage {
                                 ..Default::default()
                             })
                             .show(ui, |ui| {
-                                self.panel.ui(ui);
+                                if pinned {
+                                    self.panel.inputs_ui(ui);
+                                } else {
+                                    self.panel.ui(ui);
+                                }
                                 if let Some(s) = studio {
                                     section(ui, "Variables");
                                     let fields = s.dataset.fields.clone();
@@ -220,7 +234,7 @@ impl StudioApp {
     ) {
         let (sender, opened) = mpsc::channel();
         let wake = ctx.clone();
-        let opening = Dataset::open_live(store, run, scene.title().to_owned(), scene.is_slab());
+        let opening = Dataset::open_live(store, run, scene.title().to_owned(), scene.in_3d());
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
             let _ = sender.send(pollster::block_on(opening));
@@ -333,9 +347,11 @@ impl StudioApp {
                     let phase = run.panel.phase();
                     let dot = match phase {
                         Phase::Failed => t.palette.error,
-                        Phase::Settling | Phase::Loading | Phase::Meshing | Phase::Running => {
-                            t.palette.warning
-                        }
+                        Phase::Settling
+                        | Phase::Loading
+                        | Phase::Meshing
+                        | Phase::SettingUp
+                        | Phase::Running => t.palette.warning,
                         Phase::Ready | Phase::Done | Phase::Stopped => t.palette.success,
                     };
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -351,40 +367,46 @@ impl StudioApp {
             });
         // the time bar of the run's store, held where it shows once the store opens, so that
         // nothing moves as it does
-        let minutes = run.panel.minutes();
+        let times = run.panel.waiting_times();
         let held = Panel::bottom("timeline")
             .frame(
                 Frame::new()
                     .fill(p.panel)
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
-            .show(ui, |ui| waiting_timeline(ui, scene, minutes));
+            .show(ui, |ui| waiting_timeline(ui, scene, &times));
         run.timeline = held.response.rect;
         if toggle {
             run.narrow_open = !run.narrow_open;
         }
         let open = !narrow || run.narrow_open;
         run.side(ui, narrow, open, None);
+        // (its words kept off the window's edges on a phone)
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(6))
+            .frame(
+                Frame::new()
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(20, 6)),
+            )
             .show(ui, |ui| {
-                empty_state(
-                    ui,
-                    icons::PLAY,
-                    &format!("The {}", scene.title()),
+                let what = if scene.is_hcc() {
+                    "Run sets up its voxels and simulates them in this browser: each output time \
+                     shows here as it is computed."
+                } else {
                     "Run meshes it and simulates it in this browser: each output time shows here \
-                     as it is computed.",
-                );
+                     as it is computed."
+                };
+                empty_state(ui, icons::PLAY, &format!("The {}", scene.title()), what);
             });
         self.toasts.show(&ctx);
     }
 }
 
 /// The time bar of a run's store before it opens, disabled: the slice bar of a slab (shown in
-/// 3D), then the output times of a run of `minutes`, as the store's own shows them.
-fn waiting_timeline(ui: &mut Ui, scene: Scene, minutes: u32) {
+/// 3D), then the output times `times` (s) the run asks for, as the store's own shows them.
+fn waiting_timeline(ui: &mut Ui, scene: Scene, times: &[f64]) {
     ui.add_enabled_ui(false, |ui| {
-        if scene.is_slab() {
+        if scene.in_3d() {
             let mut slice = voxstrata_doc::SliceState::default();
             let mut mode = voxstrata_doc::Mode3d::default();
             let (mut clip, mut side) = (false, voxstrata_doc::Side::default());
@@ -396,10 +418,17 @@ fn waiting_timeline(ui: &mut Ui, scene: Scene, minutes: u32) {
                 off: [None; 3],
                 tabs: &mut tabs,
             };
-            crate::slice_bar::show(ui, &mut slice, [[0.0, 1.0]; 3], true, Some(three_d));
+            // (the HCC demo's box is known before its store opens)
+            let bounds = if scene.is_hcc() {
+                [[0.0, crate::hcc_form::BOX_UM]; 3]
+            } else {
+                [[0.0, 1.0]; 3]
+            };
+            crate::slice_bar::show(ui, &mut slice, bounds, true, Some(three_d));
             ui.add_space(6.0);
         }
-        let times: Vec<f64> = (0..=minutes).map(|m| f64::from(m) * 60.0).collect();
+        let (per, unit) = voxstrata_ui::widgets::readable_unit(times, "s");
+        let times: Vec<f64> = times.iter().map(|t| t / per).collect();
         let (mut current, mut playing, mut held) = (0, false, false);
         let mut speed = 2.0;
         voxstrata_ui::widgets::Timeline {
@@ -410,7 +439,7 @@ fn waiting_timeline(ui: &mut Ui, scene: Scene, minutes: u32) {
             speed: &mut speed,
             resident: &[],
             coarse: &[],
-            unit: "s",
+            unit: &unit,
         }
         .show(ui);
     });

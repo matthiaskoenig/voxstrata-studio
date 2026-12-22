@@ -15,6 +15,7 @@
 //! Chrome gets WebGPU flags unless `CHROME_DEVTOOLS_AXI_CHROME_ARGS` says otherwise.
 
 mod element;
+mod hcc;
 mod run;
 
 use std::path::Path;
@@ -256,10 +257,12 @@ fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
     }
 }
 
-/// `cargo xtask web-e2e [element | run]`: every check, or the element's or the runs' alone.
+/// `cargo xtask web-e2e [element | run | hcc]`: every check, or the element's, the runs' or the
+/// HCC demo's alone.
 pub fn web_e2e(args: &[String]) -> ExitCode {
     let only_element = args.iter().any(|a| a == "element");
     let only_runs = args.iter().any(|a| a == "run");
+    let only_hcc = args.iter().any(|a| a == "hcc");
     let Some(out) = crate::web::build() else {
         return ExitCode::FAILURE;
     };
@@ -273,6 +276,16 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     let base = format!("http://127.0.0.1:{port}/");
     let mut m = Measured::default();
     let mut failed = Vec::new();
+    if only_hcc {
+        let _ = axi(&["stop"]);
+        let result = hcc::checks(&base, &out, &mut failed);
+        let _ = axi(&["stop"]);
+        if let Err(why) = result {
+            println!("FAIL the checks stopped: {why}");
+            failed.push("hcc".to_owned());
+        }
+        return verdict(&failed);
+    }
     if only_runs {
         let result = run::checks(&base, &out, &mut failed);
         let _ = axi(&["stop"]);

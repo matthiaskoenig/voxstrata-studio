@@ -486,7 +486,19 @@ impl Studio {
                 if at_pin.is_none() {
                     for (name, value) in per_panel {
                         let units = readable.map(|r| r.units(name)).unwrap_or_default();
-                        row(ui, name, &shown(value, &units));
+                        // an image of states says its state's name with its value
+                        let state = match (value, self.presenter.categories(name)) {
+                            (Ok(Some(v)), Some(names)) => {
+                                crate::categories::name_of(*v as f32, names)
+                            }
+                            _ => None,
+                        };
+                        match state {
+                            Some(state) => {
+                                row(ui, name, &format!("{state} ({})", shown(value, &units)))
+                            }
+                            None => row(ui, name, &shown(value, &units)),
+                        }
                     }
                     let resampled = self.presenter.draws_resampled(&self.doc, index);
                     let what = match level {

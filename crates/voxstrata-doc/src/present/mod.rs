@@ -485,6 +485,29 @@ pub struct Presenter {
     forgotten: Vec<MeshUpdate>,
     /// What the views draw besides the data.
     pub look: Look,
+    /// The names of the categories of each image of states, by variable: drawn in the
+    /// categorical map, whatever the panel's map.
+    categories: BTreeMap<String, Vec<String>>,
+}
+
+/// The settings a panel of `settings` draws its variable with: an image of categories in the
+/// categorical map over its range, its values not scaled.
+pub fn shown_settings(
+    settings: &crate::PanelSettings,
+    categorical: bool,
+) -> std::borrow::Cow<'_, crate::PanelSettings> {
+    if !categorical {
+        return std::borrow::Cow::Borrowed(settings);
+    }
+    let [lo, hi] = voxstrata_render::Colormap::categorical_range();
+    let mut shown = settings.clone();
+    shown.colormap = crate::Colormap::Categorical;
+    shown.range = crate::RangeMode::Fixed {
+        lo: f64::from(lo),
+        hi: f64::from(hi),
+    };
+    shown.log = false;
+    std::borrow::Cow::Owned(shown)
 }
 
 /// The layer ids of a panel: its first is `panel * LAYERS + 1`.
@@ -533,7 +556,34 @@ impl Presenter {
             geometry: None,
             forgotten: Vec::new(),
             look: Look::default(),
+            categories: BTreeMap::new(),
         }
+    }
+
+    /// Variable `name` is an image of the categories `categories` (none: of values).
+    pub fn set_categories(&mut self, name: &str, categories: Vec<String>) {
+        if categories.is_empty() {
+            self.categories.remove(name);
+        } else {
+            self.categories.insert(name.to_owned(), categories);
+        }
+    }
+
+    /// The names of the categories of variable `name`, where it is an image of states.
+    pub fn categories(&self, name: &str) -> Option<&[String]> {
+        self.categories.get(name).map(Vec::as_slice)
+    }
+
+    /// The colour map panel `panel` of `doc` draws in: the categorical one for an image of
+    /// states, else the panel's.
+    pub fn colormap(&self, doc: &Document, panel: usize) -> voxstrata_render::Colormap {
+        doc.panels.get(panel).map_or_else(Default::default, |p| {
+            if self.categories.contains_key(&p.variable) {
+                voxstrata_render::Colormap::Categorical
+            } else {
+                p.settings.colormap.into()
+            }
+        })
     }
 
     /// Forget variable `name`: its source and its volume's id, which it returns (none: it was
@@ -700,6 +750,10 @@ impl Presenter {
             return self.mesh_scale(doc, panel);
         }
         let source = self.sources.get(variable)?;
+        if self.categories.contains_key(variable) {
+            let [lo, hi] = voxstrata_render::Colormap::categorical_range();
+            return Some(Scale::Linear { lo, hi });
+        }
         scale_of(doc, panel, source.as_ref())
     }
 

@@ -51,7 +51,7 @@ pub const NAMES: &[&str] = &[
 /// (`p<number>.` and one of [`PANEL_NAMES`]), whatever its number.
 pub fn is_name(name: &str) -> bool {
     let name = name.trim();
-    if NAMES.contains(&name) {
+    if NAMES.contains(&name) || crate::hcc::NAMES.contains(&name) {
         return true;
     }
     name.strip_prefix('p')
@@ -231,6 +231,7 @@ const MAPS: &[(&str, Colormap)] = &[
     ("magma", Colormap::Magma),
     ("diverging", Colormap::Diverging),
     ("grey", Colormap::Grey),
+    ("categorical", Colormap::Categorical),
 ];
 const SCALES: &[(&str, bool)] = &[("linear", false), ("log", true)];
 const STYLES: &[(&str, VesselStyle)] = &[
@@ -624,6 +625,11 @@ fn read_shared(
             }
         },
         "token" => notes.push(given.token_note()),
+        name if crate::hcc::NAMES.contains(&name) => {
+            if let Err((expected, instead)) = crate::hcc::read(&mut d.run.hcc, name, value) {
+                said = bad(&expected, &instead);
+            }
+        }
         _ => notes.push(unknown(given, name)),
     }
     notes.extend(said);
@@ -779,7 +785,7 @@ impl Document {
                 continue;
             }
             if value.is_empty() && name != "token" {
-                if !NAMES.contains(&name) {
+                if !is_name(name) {
                     notes.push(unknown(given, name));
                 }
                 continue;
@@ -833,6 +839,9 @@ impl Document {
         }
         if let Some(n) = self.run.workers {
             put("workers", n.to_string());
+        }
+        for (name, value) in crate::hcc::written(&self.run.hcc) {
+            put(name, value);
         }
         let many = self.panels.len() > 1;
         let default = base

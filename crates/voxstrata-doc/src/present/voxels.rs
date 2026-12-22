@@ -52,7 +52,11 @@ impl Presenter {
         if time >= source.written() {
             notes.push(say(NOT_WRITTEN.into()));
         }
-        let settings = &panel.settings;
+        let shown = super::shown_settings(
+            &panel.settings,
+            self.categories.contains_key(&panel.variable),
+        );
+        let settings = shown.as_ref();
         let stats = range_stats(source.as_ref(), time);
         let scale = resolve(&settings.range, settings.log, &stats).scale;
         let flat = flat_axis(&grid);

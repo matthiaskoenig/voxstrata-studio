@@ -5,7 +5,10 @@
 //!
 //! What the worker is asked is the scene's ([`lobule`]: the lobule demo); what it posts is the
 //! same for any scene: `meshing`, `meshed`, then per output time `progress`, its `chunks` and
-//! `written`, and at the end `done`, or `failed` with voxstrata's message. The worker compiles
+//! `written`, and at the end `done`, or `failed` with voxstrata's message. The HCC demo
+//! ([`hcc`]) runs voxels: the page reads the bundle's study and makes the run of the form's
+//! settings before the worker starts, and the worker posts `setting-up`, `voxels`, and one
+//! `frame` per output time, which the panel writes into its `result/5` store. The worker compiles
 //! voxstrata's modules once and hands them to the page, which gives them to the next worker: a
 //! run stopped ends its worker (and its pool), and the next run starts without compiling again.
 //!
@@ -13,15 +16,19 @@
 //! page is isolated by its service worker, `coi.js`); without it a run is on one core, and the
 //! panel says why ([`Isolation`]).
 
+pub mod hcc;
 pub mod lobule;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use js_sys::{Array, Object, Reflect, Uint8Array};
+use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array, Uint32Array};
+use voxstrata_studio::hcc_form::HccPlan;
 use voxstrata_studio::run_panel::{
-    Isolation, Meshed, Mode, Progress, RunMessage, RunRequest, Runner, worker_why,
+    Isolation, Meshed, Mode, Progress, RunMessage, RunRequest, Runner, VoxelFrame, VoxelSetup,
+    worker_why,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -58,11 +65,13 @@ struct Running {
     _onerror: Closure<dyn FnMut(web_sys::ErrorEvent)>,
 }
 
-/// What the worker posted, waiting for the panel; voxstrata's modules, once compiled.
+/// What the worker posted, waiting for the panel; voxstrata's modules, once compiled; the voxel
+/// run asked of it.
 #[derive(Default)]
 struct Posted {
     messages: VecDeque<RunMessage>,
     modules: Option<JsValue>,
+    plan: Option<Arc<HccPlan>>,
 }
 
 /// Runs in the run worker: the [`Runner`] of the page's run panel.
@@ -71,8 +80,11 @@ pub struct LiveRun {
     script: String,
     /// Where voxstrata's bundle is served (no `/` at its end).
     bundle: String,
-    running: Option<Running>,
+    running: Rc<RefCell<Option<Running>>>,
     posted: Rc<RefCell<Posted>>,
+    /// Counts the runs started and stopped: a run made ready off the frame (the HCC demo's,
+    /// its files read) starts only if none was since.
+    generation: Rc<Cell<u32>>,
 }
 
 impl LiveRun {
@@ -87,64 +99,117 @@ impl LiveRun {
         LiveRun {
             script: script.to_owned(),
             bundle: bundle.trim_end_matches('/').to_owned(),
-            running: None,
+            running: Rc::new(RefCell::new(None)),
             posted,
+            generation: Rc::new(Cell::new(0)),
         }
-    }
-
-    /// Start the run worker, its messages taken into `posted`.
-    fn spawn(&self) -> Result<Running, JsValue> {
-        let options = web_sys::WorkerOptions::new();
-        options.set_type(web_sys::WorkerType::Module);
-        let worker = web_sys::Worker::new_with_options(&self.script, &options)?;
-        crate::leaving::stop_on_leaving(&worker);
-        let posted = self.posted.clone();
-        let onmessage = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
-            move |event: web_sys::MessageEvent| {
-                let data = event.data();
-                let mut posted = posted.borrow_mut();
-                if text(&data, "type") == "compiled" {
-                    posted.modules = Some(field(&data, "modules"));
-                    return;
-                }
-                match message_of(&data) {
-                    Ok(Some(message)) => posted.messages.push_back(message),
-                    Ok(None) => {}
-                    Err(why) => posted.messages.push_back(RunMessage::Failed(why)),
-                }
-            },
-        );
-        let posted = self.posted.clone();
-        let onerror =
-            Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
-                event.prevent_default();
-                let said = event.message();
-                let why = if said.is_empty() {
-                    "the run's worker stopped".to_owned()
-                } else {
-                    format!("the run's worker stopped: {said}")
-                };
-                posted
-                    .borrow_mut()
-                    .messages
-                    .push_back(RunMessage::Failed(why));
-            });
-        worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
-        worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
-        Ok(Running {
-            worker,
-            _onmessage: onmessage,
-            _onerror: onerror,
-        })
     }
 
     /// End the run worker, if one runs.
     fn end(&mut self) {
-        if let Some(running) = self.running.take() {
+        end(&self.running);
+    }
+}
+
+/// End the run worker in `running`, if one runs.
+fn end(running: &RefCell<Option<Running>>) {
+    if let Some(running) = running.borrow_mut().take() {
+        running.worker.terminate();
+        crate::leaving::forget(&running.worker);
+    }
+}
+
+/// Start the run worker of `script`, its messages taken into `posted`.
+fn spawn(script: &str, posted: &Rc<RefCell<Posted>>) -> Result<Running, JsValue> {
+    let options = web_sys::WorkerOptions::new();
+    options.set_type(web_sys::WorkerType::Module);
+    let worker = web_sys::Worker::new_with_options(script, &options)?;
+    crate::leaving::stop_on_leaving(&worker);
+    let taken = posted.clone();
+    let onmessage =
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+            let data = event.data();
+            let mut posted = taken.borrow_mut();
+            if text(&data, "type") == "compiled" {
+                posted.modules = Some(field(&data, "modules"));
+                return;
+            }
+            let plan = posted.plan.clone();
+            match message_of(&data, plan) {
+                Ok(Some(message)) => posted.messages.push_back(message),
+                Ok(None) => {}
+                Err(why) => posted.messages.push_back(RunMessage::Failed(why)),
+            }
+        });
+    let posted = posted.clone();
+    let onerror =
+        Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
+            event.prevent_default();
+            let said = event.message();
+            let why = if said.is_empty() {
+                "the run's worker stopped".to_owned()
+            } else {
+                format!("the run's worker stopped: {said}")
+            };
+            posted
+                .borrow_mut()
+                .messages
+                .push_back(RunMessage::Failed(why));
+        });
+    worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+    worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+    Ok(Running {
+        worker,
+        _onmessage: onmessage,
+        _onerror: onerror,
+    })
+}
+
+/// Start a worker of `script` and post it `message` (voxstrata's modules and the page's test's
+/// failure of the pool with it); the worker, or why not, in `posted`.
+fn post_run(
+    script: &str,
+    posted: &Rc<RefCell<Posted>>,
+    message: Result<Object, JsValue>,
+) -> Option<Running> {
+    let fail = |why: &str| {
+        posted
+            .borrow_mut()
+            .messages
+            .push_back(RunMessage::Failed(why.to_owned()));
+    };
+    let running = match spawn(script, posted) {
+        Ok(running) => running,
+        Err(e) => {
+            web_sys::console::error_1(&e);
+            fail("the run's worker could not be started; reload the page to try again");
+            return None;
+        }
+    };
+    let message = match message {
+        Ok(message) => message,
+        Err(e) => {
+            web_sys::console::error_1(&e);
             running.worker.terminate();
             crate::leaving::forget(&running.worker);
+            fail("the run could not be asked of its worker");
+            return None;
         }
+    };
+    if let Some(modules) = &posted.borrow().modules {
+        let _ = Reflect::set(&message, &"modules".into(), modules);
     }
+    if FAIL_POOL.with(|f| f.replace(false)) {
+        let _ = Reflect::set(&message, &"failPool".into(), &true.into());
+    }
+    if let Err(e) = running.worker.post_message(&message) {
+        web_sys::console::error_1(&e);
+        running.worker.terminate();
+        crate::leaving::forget(&running.worker);
+        fail("the run's worker took no message; reload the page to try again");
+        return None;
+    }
+    Some(running)
 }
 
 impl Drop for LiveRun {
@@ -157,46 +222,50 @@ impl Runner for LiveRun {
     fn start(&mut self, request: &RunRequest) {
         // a run gets a worker of its own: the last one's pool held no other simulation
         self.end();
-        let posted = self.posted.clone();
-        let fail = |why: String| {
-            posted
-                .borrow_mut()
-                .messages
-                .push_back(RunMessage::Failed(why));
-        };
-        let running = match self.spawn() {
-            Ok(running) => running,
-            Err(e) => {
-                web_sys::console::error_1(&e);
-                fail("the run's worker could not be started; reload the page to try again".into());
-                return;
-            }
-        };
-        let message = match lobule::message(request, &self.bundle) {
-            Ok(message) => message,
-            Err(e) => {
-                web_sys::console::error_1(&e);
-                fail("the run could not be asked of its worker".into());
-                return;
-            }
-        };
-        if let Some(modules) = &self.posted.borrow().modules {
-            let _ = Reflect::set(&message, &"modules".into(), modules);
-        }
-        if FAIL_POOL.with(|f| f.replace(false)) {
-            let _ = Reflect::set(&message, &"failPool".into(), &true.into());
-        }
-        if let Err(e) = running.worker.post_message(&message) {
-            web_sys::console::error_1(&e);
-            fail("the run's worker took no message; reload the page to try again".into());
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        self.posted.borrow_mut().plan = None;
+        if !request.scene.is_hcc() {
+            let message = lobule::message(request, &self.bundle);
+            *self.running.borrow_mut() = post_run(&self.script, &self.posted, message);
             return;
         }
-        self.running = Some(running);
+        // the study is read and made first: a stop meanwhile ends the run before its worker
+        let (script, bundle, request) = (self.script.clone(), self.bundle.clone(), request.clone());
+        let (posted, running, now) = (
+            self.posted.clone(),
+            self.running.clone(),
+            self.generation.clone(),
+        );
+        wasm_bindgen_futures::spawn_local(async move {
+            let plan = hcc::plan(request.hcc, &bundle).await;
+            if now.get() != generation {
+                return;
+            }
+            let plan = match plan {
+                Ok(plan) => plan,
+                Err(why) => {
+                    posted
+                        .borrow_mut()
+                        .messages
+                        .push_back(RunMessage::Failed(why));
+                    return;
+                }
+            };
+            posted.borrow_mut().plan = Some(plan.clone());
+            let message = hcc::message(&request, &plan, &bundle);
+            *running.borrow_mut() = post_run(&script, &posted, message);
+        });
     }
 
     fn stop(&mut self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
         self.end();
         self.posted.borrow_mut().messages.clear();
+    }
+
+    fn save(&mut self, name: &str, parts: &[voxstrata_studio::zip::Part]) -> Result<(), String> {
+        crate::download::save(name, "application/zip", parts)
     }
 
     fn take(&mut self) -> Vec<RunMessage> {
@@ -226,9 +295,68 @@ fn mode_of(data: &JsValue) -> Mode {
     }
 }
 
-/// The panel's message of a message of the run worker's (none: not one of the panel's).
-fn message_of(data: &JsValue) -> Result<Option<RunMessage>, String> {
+/// The JSON of `value` (a message's object).
+fn json_of(value: &JsValue) -> serde_json::Value {
+    js_sys::JSON::stringify(value)
+        .ok()
+        .and_then(|s| s.as_string())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// The arrays of `name` of a message, each of type `A` and read by `read`.
+fn arrays<A: JsCast, T>(
+    data: &JsValue,
+    name: &str,
+    read: impl Fn(&A) -> Vec<T>,
+) -> Result<Vec<Vec<T>>, String> {
+    let list: Array = field(data, name)
+        .dyn_into()
+        .map_err(|_| format!("the run's worker posted a frame without {name}"))?;
+    list.iter()
+        .map(|v| {
+            v.dyn_into::<A>()
+                .map(|a| read(&a))
+                .map_err(|_| format!("the run's worker posted {name} of another type"))
+        })
+        .collect()
+}
+
+/// The panel's message of a message of the run worker's (none: not one of the panel's), the
+/// voxel run asked `plan`.
+fn message_of(data: &JsValue, plan: Option<Arc<HccPlan>>) -> Result<Option<RunMessage>, String> {
+    let planned = || {
+        plan.clone()
+            .ok_or("the run's worker posted voxels not asked for".to_owned())
+    };
     Ok(Some(match text(data, "type").as_str() {
+        "setting-up" => RunMessage::SettingUp,
+        "voxels" => RunMessage::VoxelSetup(Box::new(VoxelSetup {
+            plan: planned()?,
+            times: json_of(&field(data, "times"))
+                .as_array()
+                .map(|t| t.iter().filter_map(serde_json::Value::as_f64).collect())
+                .unwrap_or_default(),
+            memory_bytes: number(data, "memoryBytes") as u64,
+            grouped_cells: number(data, "groupedCells") as u64,
+            engine: json_of(&field(data, "build")),
+            resolved: json_of(&field(data, "resolved")),
+            loaded_s: number(data, "loaded"),
+            seconds: number(data, "seconds"),
+            mode: mode_of(data),
+        })),
+        "frame" => RunMessage::VoxelFrame(Box::new(VoxelFrame {
+            index: number(data, "index") as u32,
+            time_s: number(data, "time"),
+            images: arrays(data, "images", Float32Array::to_vec)?,
+            lineage: arrays(data, "lineage", Uint32Array::to_vec)?,
+            events: json_of(&field(data, "events")),
+            balance: json_of(&field(data, "balance")),
+            memory_bytes: number(data, "memoryBytes") as u64,
+            simulation_s: number(data, "simulation"),
+            seconds: number(data, "seconds"),
+            mode: mode_of(data),
+        })),
         "meshing" => RunMessage::Meshing,
         "meshed" => RunMessage::Meshed(Meshed {
             elements: number(data, "elements") as u64,

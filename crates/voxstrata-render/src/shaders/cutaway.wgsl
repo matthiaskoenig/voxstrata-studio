@@ -52,7 +52,7 @@ struct Uniforms {
 
 const CORE: u32 = 62u;
 const BRICK: u32 = 64u;
-const COLORMAP_ROWS: f32 = 5.0;
+const COLORMAP_ROWS: f32 = 6.0;
 const MISSING: u32 = 1u;
 const USED: u32 = 2u;
 // the light at the camera (voxstrata-viewer's HEADLIGHT): ambient plus Lambert, adding up to 1

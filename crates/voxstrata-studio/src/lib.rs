@@ -7,6 +7,7 @@
 pub mod about;
 mod app;
 pub mod bridge;
+pub mod categories;
 pub mod chips;
 pub mod courses;
 mod dataset;
@@ -14,8 +15,11 @@ pub mod flow;
 pub mod flow_ui;
 pub mod frame_times;
 pub mod geometry;
+pub mod hcc_form;
+pub mod hcc_store;
 pub mod host;
 pub mod iso_jobs;
+pub mod live_voxels;
 mod loader;
 pub mod mesh;
 pub mod mesh_bricks;
@@ -48,6 +52,7 @@ mod views;
 pub mod watchdog;
 #[cfg(target_arch = "wasm32")]
 mod web;
+pub mod zip;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;

@@ -389,6 +389,11 @@ pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), St
         &[],
     );
     run(
+        "an_hcc_run_in_the_element_saves_its_archive",
+        hcc_in_the_element(&page),
+        &[],
+    );
+    run(
         "an_element_without_webgpu_says_what_it_needs",
         no_webgpu(base),
         &["WebGPU is not available"],
@@ -1640,6 +1645,58 @@ fn run_taken_out(page: &str) -> Result<(), String> {
     if (made, ended) != (1, 1) {
         return Err(format!(
             "taken out, the element should end its run worker: {made} made, {ended} ended"
+        ));
+    }
+    address_untouched()
+}
+
+/// an_hcc_run_in_the_element_saves_its_archive: an element of `scene="hcc"` and the demo's
+/// inputs as attributes runs the HCC demo to its end (on its page's one core), its link keeping
+/// the inputs; Download ZIP saves the run's archive through the element's page (a link's
+/// `download` of a blob), the page's address and history as they were.
+fn hcc_in_the_element(page: &str) -> Result<(), String> {
+    open(page)?;
+    put(r#"<voxstrata-studio id="h" scene="hcc" hcc.days="1" hcc.grid="15"></voxstrata-studio>"#)?;
+    let s = wait_on(
+        "h",
+        "the element ready to run",
+        Duration::from_secs(120),
+        |s| run_phase(s) == "ready",
+    )?;
+    if s["run"]["hcc"]["form"]["grid"] != 15 {
+        return Err(format!("the element should take its inputs: {}", s["run"]));
+    }
+    press_in("h", &s, "run")?;
+    let done = wait_on(
+        "h",
+        "the element's HCC run",
+        Duration::from_secs(300),
+        |s| matches!(run_phase(s), "done" | "failed"),
+    )?;
+    if run_phase(&done) != "done" || done["written"] != 3 {
+        return Err(format!(
+            "the element's run should write its 3 output times: {}",
+            done["run"]
+        ));
+    }
+    eval(
+        "() => { window.e2e_saved = null; \
+         HTMLAnchorElement.prototype.click = function () { \
+           window.e2e_saved = { name: this.download, href: this.href }; }; return 1 }",
+    )?;
+    press_in("h", &done, "download")?;
+    let saved = wait_until(
+        || eval("() => JSON.stringify(window.e2e_saved)"),
+        |v| !v.is_null(),
+    )?;
+    if saved["name"] != "hcc-exclusive-15.zip"
+        || !saved["href"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("blob:")
+    {
+        return Err(format!(
+            "the element should save the run's archive: {saved}"
         ));
     }
     address_untouched()

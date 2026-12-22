@@ -632,7 +632,9 @@ pub const EDGE_MIN_PX: f32 = 4.0;
 pub type VolumeId = u64;
 
 /// The colour maps of the renderer: 256-entry sRGB tables (those of voxstrata-viewer), sampled
-/// linearly between their entries by every pass.
+/// linearly between their entries by every pass. The categorical map is [`CATEGORIES`] blocks of
+/// one colour each: value `k` of an image of categories falls in block `k` over the range
+/// `[-0.5, CATEGORIES - 0.5]` ([`Colormap::categorical_range`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Colormap {
@@ -647,7 +649,25 @@ pub enum Colormap {
     Diverging,
     /// grey, black to white
     Grey,
+    /// a colour for each category of an image of states, [`CATEGORIES`] of them
+    Categorical,
 }
+
+/// The categories the categorical map tells apart: its blocks.
+pub const CATEGORIES: usize = 8;
+
+/// The colours of the categorical map's blocks, sRGB: hues told apart by most readers (Okabe
+/// and Ito's), on light and dark grounds alike, the first a quiet one for the ground state.
+pub const CATEGORY_COLOURS: [[u8; 3]; CATEGORIES] = [
+    [0x9a, 0x8b, 0x7a],
+    [0xe6, 0x9f, 0x00],
+    [0x00, 0x72, 0xb2],
+    [0xcc, 0x79, 0xa7],
+    [0x56, 0xb4, 0xe9],
+    [0x00, 0x9e, 0x73],
+    [0xf0, 0xe4, 0x42],
+    [0x6b, 0x6b, 0x6b],
+];
 
 /// A colour table: 256 sRGB entries.
 type Table = [[u8; 3]; 256];
@@ -663,8 +683,8 @@ fn decode(hex: &str) -> Table {
 }
 
 /// The tables of the maps, in the order of [`Colormap::ALL`].
-fn tables() -> &'static [Table; 5] {
-    static TABLES: std::sync::OnceLock<[Table; 5]> = std::sync::OnceLock::new();
+fn tables() -> &'static [Table; 6] {
+    static TABLES: std::sync::OnceLock<[Table; 6]> = std::sync::OnceLock::new();
     TABLES.get_or_init(|| {
         use crate::colormap_tables::{CIVIDIS, DIVERGING, MAGMA, VIRIDIS};
         [
@@ -673,19 +693,32 @@ fn tables() -> &'static [Table; 5] {
             decode(MAGMA),
             decode(DIVERGING),
             std::array::from_fn(|k| [k as u8; 3]),
+            std::array::from_fn(|k| CATEGORY_COLOURS[k * CATEGORIES / 256]),
         ]
     })
 }
 
 impl Colormap {
     /// Every colour map, in the order of their rows in the colour texture.
-    pub const ALL: [Colormap; 5] = [
+    pub const ALL: [Colormap; 6] = [
         Colormap::Viridis,
         Colormap::Cividis,
         Colormap::Magma,
         Colormap::Diverging,
         Colormap::Grey,
+        Colormap::Categorical,
     ];
+
+    /// The range of values over which category `k` takes block `k` of the categorical map: the
+    /// middle of each block a whole number.
+    pub fn categorical_range() -> [f32; 2] {
+        [-0.5, CATEGORIES as f32 - 0.5]
+    }
+
+    /// The colour of category `k` (the last block's past it), sRGB in 0..1.
+    pub fn category(k: usize) -> [f32; 3] {
+        CATEGORY_COLOURS[k.min(CATEGORIES - 1)].map(|c| f32::from(c) / 255.0)
+    }
 
     /// The row of the map in the colour texture.
     pub fn row(self) -> usize {
@@ -721,6 +754,7 @@ impl Colormap {
             Colormap::Magma => "magma",
             Colormap::Diverging => "diverging",
             Colormap::Grey => "grey",
+            Colormap::Categorical => "categorical",
         }
     }
 }

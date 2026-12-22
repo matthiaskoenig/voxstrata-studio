@@ -139,6 +139,10 @@ fn colormaps_run_from_dark_to_light() {
     use voxstrata_render::Colormap;
     let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     for map in Colormap::ALL {
+        if map == Colormap::Categorical {
+            // of categories, not a ramp: its own test (colour.rs)
+            continue;
+        }
         if map == Colormap::Diverging {
             // light in the middle, darker to either end
             let mid = lum(map.sample(0.5));

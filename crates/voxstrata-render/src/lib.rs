@@ -31,11 +31,12 @@ pub use pick::{Hit, PickFuture};
 pub use points::MAX_LABELS;
 pub use renderer::{COLOR_FORMAT, DISPLAY_FORMAT, RenderedView, Renderer};
 pub use scene::{
-    Arrow, Axis, BoxLayer, Clip, Colormap, CutawayLayer, EDGE_MIN_PX, EdgeStyle, FEM_TAGS,
-    FemGeometry, FemId, FemLayer, FemValues, GlyphLayer, Layer, LayerId, LayerKind, LineColour,
-    LinesLayer, MAX_TREES, MeshId, MeshLayer, Plane, Point, PointColour, PointsId, PointsLayer,
-    RenderScene, Scale, Segment, Side, SliceLayer, SlideLayer, TriMesh, Tube, TubeColour,
-    TubeStyle, TubesId, TubesLayer, View, ViewId, VolumeId, VolumeLayer, VolumeMode,
+    Arrow, Axis, BoxLayer, CATEGORIES, CATEGORY_COLOURS, Clip, Colormap, CutawayLayer, EDGE_MIN_PX,
+    EdgeStyle, FEM_TAGS, FemGeometry, FemId, FemLayer, FemValues, GlyphLayer, Layer, LayerId,
+    LayerKind, LineColour, LinesLayer, MAX_TREES, MeshId, MeshLayer, Plane, Point, PointColour,
+    PointsId, PointsLayer, RenderScene, Scale, Segment, Side, SliceLayer, SlideLayer, TriMesh,
+    Tube, TubeColour, TubeStyle, TubesId, TubesLayer, View, ViewId, VolumeId, VolumeLayer,
+    VolumeMode,
 };
 pub use slice::plane_bricks;
 pub use slide::{Rgba8Tile, SlideId, SlideLevel, SlidePyramid, TileKey};

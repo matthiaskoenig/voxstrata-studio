@@ -10,6 +10,15 @@
 // below "written" whenever the run is stopped. Rows of an output time not computed are never
 // written: the store's fill value (NaN) stands for them, as in a store of `voxstrata run`.
 //
+// A run of voxels ({type: "voxels", bundle, study, scene, sbml, workers, memoryPages, images,
+// lineage, modules?}: the HCC demo's, its study and scene made by the page) gets, in order:
+// "compiled", "setting-up", "voxels" (the run set up: its output times, its memory, its cell
+// groups, the engine's build and the study it resolved), then for each output time one "frame"
+// holding all of it: the images asked for (float32, x fastest), the exact lineage (uint32), the
+// events since the time before and the balance; at the end "done", or "failed". The page writes
+// a frame into its store and counts it at once, so a stop between two messages keeps every
+// frame posted.
+//
 // A stop ends this worker (and its pool with it): nothing runs on in the background.
 
 const encoder = new TextEncoder();
@@ -133,7 +142,7 @@ async function fetched(url, how) {
  * the page says in its own: `not-isolated`, `pool-failed`), where the pool cannot start.
  * `fail` makes its workers fail as they start (the page's tests).
  */
-async function pooled(api, bundle, workers, fail) {
+async function pooled(api, bundle, workers, fail, options = {}) {
   if (workers < 1) return { pool: null, cores: 1, why: "" };
   if (!self.crossOriginIsolated || typeof SharedArrayBuffer === "undefined") {
     return { pool: null, cores: 1, why: "not-isolated" };
@@ -146,6 +155,7 @@ async function pooled(api, bundle, workers, fail) {
         return new Worker(new URL(`${bundle}/kernel-worker.mjs`), { type: "module" });
       },
       stallSeconds: 10,
+      ...options,
     });
     return { pool, cores: workers + 1, why: "" };
   } catch (error) {
@@ -299,17 +309,118 @@ async function run(ask) {
   pool?.terminate();
 }
 
+/** The values of `view` as float32, a copy (NaN where voxstrata has none). */
+function float32(view) {
+  return Float32Array.from(view);
+}
+
+/** The values of `view` as uint32, exactly: the lineage's ids, each a whole number. */
+function uint32(view) {
+  const out = new Uint32Array(view.length);
+  for (let i = 0; i < view.length; i += 1) {
+    const v = view[i];
+    if (!(Number.isInteger(v) && v >= 0 && v <= 0xffffffff)) {
+      throw new Error(`a lineage id is not a whole number of 32 bits (${v})`);
+    }
+    out[i] = v;
+  }
+  return out;
+}
+
+/** The voxel run the page asks for. */
+async function voxels(ask) {
+  const started = performance.now();
+  const seconds = () => (performance.now() - started) / 1000;
+  const bundle = ask.bundle;
+  const api = await import(`${bundle}/voxstrata.mjs`);
+  const modules = await compiled(bundle, ask.modules);
+  const loaded = seconds();
+  post({ type: "setting-up" });
+  // each group of cells counts: a small grid's few go to the pool too
+  const { pool, cores, why } = await pooled(api, bundle, ask.workers, ask.failPool === true, {
+    minPoints: 1,
+  });
+  running.pool = pool;
+  const sim = await api.createVoxelSimulation({
+    ...modules,
+    sbml: ask.sbml,
+    scene: ask.scene,
+    study: ask.study,
+    memory: { maximumPages: ask.memoryPages },
+    pool,
+  });
+  running.sim = sim;
+  const build = sim.buildInfo();
+  post({
+    type: "voxels",
+    times: Array.from(sim.times),
+    memoryBytes: sim.memoryBytes,
+    groupedCells: sim.groupedCells,
+    build,
+    resolved: sim.resolvedStudy(),
+    loaded,
+    seconds: seconds(),
+    cores,
+    why,
+  });
+  const readers = ask.images.map((image) => {
+    switch (image.kind) {
+      case "field":
+        return () => sim.field(image.id);
+      case "cell":
+        return () => sim.cellValues(image.id);
+      case "property":
+        return () => sim.property(image.id);
+      case "flux":
+        return () => sim.flux(image.id, image.axis);
+      default:
+        throw new Error(`the page asked for an image of no kind voxstrata reads (${image.kind})`);
+    }
+  });
+  const exclusive = ask.lineage.length > 0;
+  let simulation = 0;
+  for (;;) {
+    const stepStart = performance.now();
+    const index = sim.step();
+    simulation += (performance.now() - stepStart) / 1000;
+    if (index === null) break;
+    const images = readers.map((read) => float32(read()));
+    const lineage = ask.lineage.map((id) => uint32(sim.cellValues(id)));
+    post(
+      {
+        type: "frame",
+        index,
+        time: sim.time,
+        images,
+        lineage,
+        events: exclusive ? sim.events() : [],
+        balance: exclusive ? sim.balance() : null,
+        memoryBytes: sim.memoryBytes,
+        simulation,
+        seconds: seconds(),
+        cores,
+        why,
+      },
+      [...images.map((v) => v.buffer), ...lineage.map((v) => v.buffer)],
+    );
+  }
+  post({ type: "done", seconds: seconds() });
+  sim.free();
+  running.sim = null;
+  pool?.terminate();
+}
+
 let asked = false;
 
 /** What the run holds which ends with it: its kernel pool. */
-const running = { pool: null };
+const running = { pool: null, sim: null };
 
 self.addEventListener("message", (event) => {
   const ask = event.data;
   // one run a worker: the page starts another for the next
-  if (!ask || ask.type !== "run" || asked) return;
+  if (!ask || (ask.type !== "run" && ask.type !== "voxels") || asked) return;
   asked = true;
-  run(ask).catch((error) => {
+  (ask.type === "voxels" ? voxels(ask) : run(ask)).catch((error) => {
     // a run failed lets its kernel workers go (the page ends this worker too)
     running.pool?.terminate();
     running.pool = null;

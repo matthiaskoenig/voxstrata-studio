@@ -46,6 +46,7 @@ pub fn element_attributes() -> Vec<String> {
         (1..=MAX_PANELS).flat_map(|n| PANEL_NAMES.iter().map(move |own| format!("p{n}.{own}")));
     NAMES
         .iter()
+        .chain(voxstrata_doc::hcc::NAMES)
         .chain(PAGE_OPTIONS)
         .chain(&["token"])
         .map(|name| (*name).to_owned())
@@ -372,8 +373,8 @@ impl StudioApp {
             Opens::Synthetic => StudioApp::new(cc, Dataset::synthetic(512, 4, 16))?,
             Opens::Run(scene) => {
                 return Err(format!(
-                    "scene={scene} runs the lobule demo in Studio's page in a browser; this \
-                     window opens stores and servers"
+                    "scene={scene} runs a demo (the lobule's, or the HCC tumour's) in \
+                     Studio's page in a browser; this window opens stores and servers"
                 ));
             }
         };
@@ -898,6 +899,8 @@ mod tests {
             "render",
             "synthetic",
             "token",
+            "hcc.dose",
+            "hcc.grid",
             "p1.var",
             "p16.vessels.colour",
         ] {
@@ -906,7 +909,11 @@ mod tests {
         for page in ["class", "style", "hidden", "id", "p17.var", "data-x"] {
             assert!(!names.iter().any(|n| n == page), "{page}");
         }
-        assert_eq!(names.len(), 25 + 2 + 1 + 16 * 16);
+        // the link's names, the HCC demo's, the page's options, the token, and each panel's
+        assert_eq!(
+            names.len(),
+            25 + voxstrata_doc::hcc::NAMES.len() + 2 + 1 + 16 * 16
+        );
     }
 
     use super::*;

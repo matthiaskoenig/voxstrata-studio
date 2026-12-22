@@ -57,9 +57,17 @@ pub struct ImageInfo {
     pub kind: ImageKind,
     /// What it shows, in a sentence or two (empty: not said).
     pub description: String,
+    /// The names of its values where they are categories, value `k` the `k`-th (a state of
+    /// the exclusive HCC model); empty for an image of measures.
+    pub categories: Vec<String>,
 }
 
 impl ImageInfo {
+    /// Whether its values are categories ([`ImageInfo::categories`]).
+    pub fn is_categorical(&self) -> bool {
+        !self.categories.is_empty()
+    }
+
     /// A field over time named `name` with `units` and nothing more said about it.
     pub fn field(name: &str, units: &str) -> ImageInfo {
         ImageInfo {
@@ -68,6 +76,7 @@ impl ImageInfo {
             units: units.to_owned(),
             kind: ImageKind::Field,
             description: String::new(),
+            categories: Vec::new(),
         }
     }
 }

@@ -17,21 +17,25 @@ use serde_json::Value;
 use super::{axi, check, console_errors, eval, open, point, rect, stats};
 
 /// What the run panel shows (`stats().run`), null where the page runs nothing.
-fn run_of(s: &Value) -> &Value {
+pub(super) fn run_of(s: &Value) -> &Value {
     &s["run"]
 }
 
-fn phase(s: &Value) -> &str {
+pub(super) fn phase(s: &Value) -> &str {
     run_of(s)["phase"].as_str().unwrap_or_default()
 }
 
 /// The output times the store open holds (none open: 0).
-fn written(s: &Value) -> u64 {
+pub(super) fn written(s: &Value) -> u64 {
     s["written"].as_u64().unwrap_or(0)
 }
 
 /// Wait up to `limit` for `ok` of the page's stats; the last.
-fn wait(what: &str, limit: Duration, ok: impl Fn(&Value) -> bool) -> Result<Value, String> {
+pub(super) fn wait(
+    what: &str,
+    limit: Duration,
+    ok: impl Fn(&Value) -> bool,
+) -> Result<Value, String> {
     let start = Instant::now();
     loop {
         let s = stats()?;
@@ -48,7 +52,7 @@ fn wait(what: &str, limit: Duration, ok: impl Fn(&Value) -> bool) -> Result<Valu
 /// A quick look at the page as a run goes (cheaper than its whole stats, so that a fast run's
 /// output times are seen as they come): how far the store is written, the time shown, the
 /// panel's phase, the times, and where the run panel, the views and the time bar are.
-fn glance() -> Result<Value, String> {
+pub(super) fn glance() -> Result<Value, String> {
     eval(
         "() => { const s = JSON.parse(window.studio.stats()); \
          const d = document.documentElement; \
@@ -61,7 +65,7 @@ fn glance() -> Result<Value, String> {
 }
 
 /// A click on the run panel's button `name` (`run`, `stop`).
-fn press(s: &Value, name: &str) -> Result<(), String> {
+pub(super) fn press(s: &Value, name: &str) -> Result<(), String> {
     let [x0, y0, x1, y1] =
         rect(&run_of(s)["places"][name]).ok_or_else(|| format!("no {name} button: {s}"))?;
     point(0.5 * (x0 + x1), 0.5 * (y0 + y1), true)
@@ -74,14 +78,14 @@ fn isolated() -> Result<bool, String> {
 
 /// The page ready to run (its isolation settled: a first visit registers the service worker
 /// and loads once more).
-fn ready(url: &str) -> Result<Value, String> {
+pub(super) fn ready(url: &str) -> Result<Value, String> {
     open(url)?;
     wait("the page is ready to run", Duration::from_secs(120), |s| {
         phase(s) == "ready"
     })
 }
 
-fn console_clean() -> Result<(), String> {
+pub(super) fn console_clean() -> Result<(), String> {
     let errors = console_errors()?;
     if errors.is_empty() {
         Ok(())
@@ -124,6 +128,7 @@ pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), St
         devtools_request(base),
     );
     run("the_run_page_holds_at_390_and_1280_px", holds(base, out));
+    super::hcc::checks(base, out, failed)?;
     let _ = axi(&["emulate", "--viewport", "1280x900x1"]);
     Ok(())
 }
@@ -438,7 +443,7 @@ fn slab_holds(base: &str, name: &str) -> Result<(), String> {
 
 /// The run workers the page made, and those it ended (counted in the tab's session storage,
 /// which outlives the page): `new Worker` and `terminate` watched from now on.
-const COUNT_RUN_WORKERS: &str = "() => { \
+pub(super) const COUNT_RUN_WORKERS: &str = "() => { \
     if (window.e2e_counting) return 1; window.e2e_counting = true; \
     sessionStorage.setItem('e2e_run_made', '0'); sessionStorage.setItem('e2e_run_ended', '0'); \
     const add = (k) => sessionStorage.setItem(k, String(Number(sessionStorage.getItem(k)) + 1)); \
@@ -451,7 +456,7 @@ const COUNT_RUN_WORKERS: &str = "() => { \
     return 1 }";
 
 /// The run workers made and ended since [`COUNT_RUN_WORKERS`].
-fn run_workers() -> Result<(u64, u64), String> {
+pub(super) fn run_workers() -> Result<(u64, u64), String> {
     let n = eval(
         "() => [Number(sessionStorage.getItem('e2e_run_made')), Number(sessionStorage.getItem('e2e_run_ended'))]",
     )?;

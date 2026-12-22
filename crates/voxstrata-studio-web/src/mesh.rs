@@ -743,6 +743,12 @@ fn read_answered(number: u32, data: &JsValue) {
 
 /// Answer `request`: hold the store it opens, or answer with the store held.
 async fn answer(request: ToMesh) -> FromMesh {
+    // the page's voxels: read from the page, whatever mesh store this worker holds
+    if let ToMesh::LiveBrick { run, field, key } = &request {
+        return FromMesh::Brick(
+            voxstrata_studio::live_voxels::brick(*run, field, *key, Some(read_from_the_page)).await,
+        );
+    }
     let opening = match &request {
         ToMesh::Open { url, token } => {
             let (url, token) = (url.clone(), token.clone());

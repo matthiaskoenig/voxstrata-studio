@@ -44,6 +44,8 @@ pub fn message(request: &RunRequest, bundle: &str) -> Result<js_sys::Object, JsV
         }
         Scene::Slab3d => object(&[("url", format!("{bundle}/live/slab_h75.scene.json").into())])?,
         Scene::Slab3d150 => object(&[("url", format!("{bundle}/live/slab.scene.json").into())])?,
+        // (asked of the worker by [`super::hcc`])
+        Scene::Hcc => return Err("the HCC demo is not a lobule's".into()),
     };
     let end = f64::from(request.minutes) * 60.0;
     let study = object(&[

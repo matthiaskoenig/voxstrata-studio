@@ -143,12 +143,17 @@ pub type LiveReading = BoxFuture<'static, LiveRead>;
 pub type ReadFn = fn(LiveAsk) -> LiveReading;
 
 /// The page's run's store `run`, as the mesh worker reads it: each key asked of the page.
-struct PageStore {
+pub struct PageStore {
     run: u32,
     read: ReadFn,
 }
 
 impl PageStore {
+    /// The store of the page's run `run`, each key read through `read`.
+    pub fn new(run: u32, read: ReadFn) -> PageStore {
+        PageStore { run, read }
+    }
+
     async fn ask(&self, key: &str, range: LiveRange) -> Result<LiveRead, DataError> {
         let read = (self.read)(LiveAsk {
             run: self.run,
@@ -241,6 +246,16 @@ pub enum ToMesh {
     Run,
     /// Tell when the store wrote its last output.
     WrittenAt,
+    /// Read a brick of a field of the voxel store of the page's run, asking the page for its
+    /// keys ([`crate::live_voxels`]).
+    LiveBrick {
+        /// The page's run.
+        run: u32,
+        /// The field.
+        field: String,
+        /// The brick.
+        key: BrickKey,
+    },
 }
 
 impl ToMesh {
@@ -973,6 +988,45 @@ impl MeshSource for RemoteMesh {
     }
 }
 
+/// Brick `key` of field `field` of the voxel store of the page's run `run`, asked of the mesh
+/// worker through `ask` (the render worker's port): the mesh worker reads it from the page.
+pub async fn ask_live_brick(
+    ask: AskFn,
+    run: u32,
+    field: &str,
+    key: BrickKey,
+) -> Result<Brick, DataError> {
+    let request = ToMesh::LiveBrick {
+        run,
+        field: field.to_owned(),
+        key,
+    };
+    let answer = ask(encode(&request)).await.map_err(DataError::Failed)?;
+    match decode::<FromMesh>(&answer).map_err(DataError::Failed)? {
+        FromMesh::Brick(made) => made,
+        other => Err(DataError::Failed(format!(
+            "the mesh worker answered {} to a brick",
+            other.what()
+        ))),
+    }
+}
+
+/// Have the mesh worker read the voxel store of the page's run `run` (its first brick of
+/// `field`, at the first time), asked through the page's link `ask`: the worker started, and the
+/// render worker linked to it, before the store's bricks are asked over the render worker's
+/// port. What it read is let go (a time not yet written is no failure).
+pub async fn start_for_live_voxels(ask: AskFn, run: u32, field: &str) -> Result<(), String> {
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    match ask_live_brick(ask, run, field, key).await {
+        Ok(_) | Err(DataError::NotWritten) => Ok(()),
+        Err(why) => Err(why.to_string()),
+    }
+}
+
 /// Brick `key` of the volume on `grid` of the variable of key `var`, asked of the mesh worker
 /// through `ask` (the window's link to it, or the render worker's port).
 pub async fn ask_brick(
@@ -1175,6 +1229,10 @@ impl MeshServer {
                     .map_err(|e| e.to_string()),
             ),
             ToMesh::Brick { var, grid, key } => FromMesh::Brick(self.brick(&var, &grid, key).await),
+            // (answered before a mesh store is asked: the page's voxels are not a mesh's)
+            ToMesh::LiveBrick { run, field, key } => {
+                FromMesh::Brick(crate::live_voxels::brick(run, &field, key, None).await)
+            }
             // read on the CPU: no device to lose
             ToMesh::Points(want) => FromMesh::Points(self.volumes.read_points(&want).await),
             ToMesh::Vessels => FromMesh::Vessels(self.store.vessels().map(VesselPieces::of)),

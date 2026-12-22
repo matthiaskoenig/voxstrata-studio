@@ -54,7 +54,7 @@ struct Uniforms {
 
 const CORE: f32 = 62.0;
 const BRICK: f32 = 64.0;
-const COLORMAP_ROWS: f32 = 5.0;
+const COLORMAP_ROWS: f32 = 6.0;
 // texels per axis of a block of a brick, and blocks per axis of a brick
 const BLOCK: f32 = 2.0;
 const BLOCKS: u32 = 32u;

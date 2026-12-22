@@ -62,7 +62,7 @@ const WALL: u32 = 64u;
 const INFO: u32 = 5u;
 const NONE: u32 = 0xffffffffu;
 
-const COLORMAP_ROWS: f32 = 5.0;
+const COLORMAP_ROWS: f32 = 6.0;
 // the light at the camera (voxstrata-viewer's HEADLIGHT): ambient plus Lambert, adding up to 1
 const AMBIENT: f32 = 0.4;
 const DIFFUSE: f32 = 0.6;

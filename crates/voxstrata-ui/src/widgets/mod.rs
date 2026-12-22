@@ -21,7 +21,7 @@ pub use overlay::{
 pub use palette::{Command, CommandPalette, fuzzy_score};
 pub use segmented::{segmented, segmented_with};
 pub use slider::ValueSlider;
-pub use timeline::{Timeline, TimelineAction, fractional_index};
+pub use timeline::{Timeline, TimelineAction, fractional_index, readable_unit};
 pub use toasts::{ToastKind, Toasts};
 
 use egui::{Color32, FontId, Galley, Ui, text::LayoutJob};

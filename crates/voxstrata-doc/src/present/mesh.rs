@@ -388,6 +388,7 @@ fn image_of(var: &MeshVar) -> ImageInfo {
         units: var.units.clone(),
         kind,
         description,
+        categories: Vec::new(),
     }
 }
 

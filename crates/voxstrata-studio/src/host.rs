@@ -641,8 +641,66 @@ pub fn described_opener_with_mesh(ask: crate::mesh_worker::AskFn) -> Opener {
             var: var.clone(),
             ask,
         }) as Arc<dyn BrickSource>),
+        SourceSpec::Live { run, field } => Ok(Arc::new(LiveDescribed {
+            desc: desc.clone(),
+            run: *run,
+            field: field.clone(),
+            ask,
+        }) as Arc<dyn BrickSource>),
         _ => Ok(Arc::new(Described(desc.clone())) as Arc<dyn BrickSource>),
     })
+}
+
+/// A field of the voxel store of the page's run, known by its description: its bricks read by
+/// the mesh worker from the page, asked directly.
+struct LiveDescribed {
+    desc: SourceDesc,
+    run: u32,
+    field: String,
+    ask: crate::mesh_worker::AskFn,
+}
+
+impl BrickSource for LiveDescribed {
+    fn grid(&self) -> voxstrata_render::volume::VolumeGrid {
+        self.desc.grid
+    }
+
+    fn times(&self) -> u32 {
+        self.desc.times
+    }
+
+    fn written(&self) -> u32 {
+        self.desc.written
+    }
+
+    fn value_range(&self) -> [f32; 2] {
+        self.desc.value_range
+    }
+
+    fn brick(&self, _key: BrickKey) -> Result<Vec<f32>, voxstrata_data::DataError> {
+        Err(voxstrata_data::DataError::Metadata(
+            "the bricks of the page's run are read without blocking".into(),
+        ))
+    }
+
+    fn brick_async(
+        &self,
+        key: BrickKey,
+    ) -> voxstrata_data::BoxFuture<'_, Result<Vec<f32>, voxstrata_data::DataError>> {
+        Box::pin(async move { self.brick_made(key).await.map(|b| b.texels) })
+    }
+
+    /// The brick with its guide, both made in the mesh worker.
+    fn brick_made(
+        &self,
+        key: BrickKey,
+    ) -> voxstrata_data::BoxFuture<
+        '_,
+        Result<voxstrata_render::volume::Brick, voxstrata_data::DataError>,
+    > {
+        let (ask, run, field) = (self.ask, self.run, self.field.clone());
+        Box::pin(async move { crate::mesh_worker::ask_live_brick(ask, run, &field, key).await })
+    }
 }
 
 /// The volume of a variable of a mesh, known by its description: its bricks made by the mesh
@@ -750,6 +808,10 @@ pub async fn open_spec(spec: &SourceSpec) -> Result<Opened, DataError> {
         SourceSpec::Mesh { var } => Err(DataError::Failed(format!(
             "the volume of {var} is made by the mesh worker of the page that shows it"
         ))),
+        // the instance holding the page's store (a native window's host) reads it itself
+        SourceSpec::Live { run, field } => crate::live_voxels::field(*run, field, None)
+            .await
+            .map(|f| Arc::new(f) as Opened),
     }
 }
 

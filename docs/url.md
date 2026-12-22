@@ -63,8 +63,9 @@ attributes.
 | `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |
 | `theme` | `light`, `dark` or `contrast`. | the system's |
 | `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |
-| `scene` | A run in the browser of the lobule demo (see [A run in the browser](#a-run-in-the-browser)): `lobule2d` (the lobule in 2D, of the run panel's parameters), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high). Without a store. | none |
+| `scene` | A run in the browser (see [A run in the browser](#a-run-in-the-browser)) of the lobule demo: `lobule2d` (the lobule in 2D, of the run panel's parameters), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high); or of the HCC demo: `hcc` (a tumour in a box of liver voxels, see [The HCC demo](#the-hcc-demo)). Without a store. | none |
 | `workers` | For a run in the browser: the kernel workers of its pool, 0 to 256; the run is on one core more (its own worker computes too), so `workers=0` runs on one core. | the machine's cores, less one |
+| `hcc.*` | The HCC demo's inputs (`scene=hcc`): see [The HCC demo](#the-hcc-demo). | the demo's |
 
 ## A panel
 
@@ -75,7 +76,7 @@ Each name follows the panel's `pN.`.
 | `var` | The variable, by its name or a prefix of it. | the store's first |
 | `view` | `2d` or `3d`. | `2d` |
 | `mode` | The 3D mode: `cutaway`, `iso` or `volume`. | `cutaway` |
-| `map` | The colormap: `viridis`, `cividis`, `magma`, `diverging` or `grey`. | `viridis` |
+| `map` | The colormap: `viridis`, `cividis`, `magma`, `diverging`, `grey` or `categorical`. An image of states (whose store names its categories) is drawn in the categorical map whatever the panel's. | `viridis` |
 | `range` | The colour range: `all` (over all times), `time` (this time) or `lo,hi`. | `all` |
 | `scale` | `linear` or `log`. | `linear` |
 | `iso` | Up to 3 iso levels, each a number, `off`, or empty for one of the store's own: `iso=,0.5,off`. | the store's own |
@@ -101,7 +102,7 @@ over those defaults gives the same view:
 | --- | --- |
 | A result, or a geometry with rasters | none: those of the tables above |
 | A 3D geometry with no raster | each panel `view=3d`; `clip=0` |
-| A run in the browser of a slab (`scene=slab3d`, `slab3d150`) | each panel `view=3d` |
+| A run in the browser of a slab (`scene=slab3d`, `slab3d150`) or of the HCC demo (`scene=hcc`) | each panel `view=3d` |
 
 So a 3D geometry shown alone opens in 3D, unclipped, and its link does not repeat that; a link
 of it in 2D or clipped says `p1.view=2d` or `clip=1`.
@@ -190,6 +191,56 @@ cannot be isolated (`coi=0`, a browser without service workers, a service worker
 start, or a pool which did not start), the run is on one core and the panel says why; a pool
 which did not start is tried again by the next run. An element runs with its page's isolation:
 it never isolates its page itself.
+
+## The HCC demo
+
+`?scene=hcc` runs the HCC demo in the browser: a tumour of hepatocellular carcinoma in a box of
+liver 3 mm a side, given lenvatinib through its inlet face (x = 0), simulated by voxstrata's voxel
+engine (`createVoxelSimulation`) in the run's worker. The panel holds its form, each input a
+name of the link (a value out of bounds is said, and the default used); the page's address
+holds the form's values as they change, so a reload runs the same inputs:
+
+| Name | Value | Default |
+| --- | --- | --- |
+| `hcc.model` | `exclusive` (one cell or state per voxel, its lineage and its events) or `continuous` (the share of each population in each voxel). | `exclusive` |
+| `hcc.grid` | The voxels a side: 10, 15, 20, 25, 30, 40, 50 or 60 (voxels of 300 to 50 um). | `20` |
+| `hcc.axes` | The tumour's semi-axes along x, y and z, um, each 50 to 1500: `600,400,500`. | `600,400,500` |
+| `hcc.rotation` | The tumour's rotation about x, then y, then z, degrees, each -180 to 180. | `0,0,30` |
+| `hcc.dose` | The lenvatinib at the inlet face, nM, 0 to 40 (`0`: a control without drug). | `4` |
+| `hcc.flow` | How the drug comes: `convection` (with the fluid, by the inlet's pressure) or `diffusion`. | `convection` |
+| `hcc.pressure` | The inlet's pressure with convection, Pa, 0 to 200. | `60` |
+| `hcc.days` | The time simulated, whole days, 1 to 168. | `28` |
+| `hcc.seed` | The seed of the exclusive model's events, 0 to 4294967295. | `42` |
+| `hcc.events` | The interval of the exclusive model's events, min: 15, 30, 60, 120, 180 or 360. | `60` |
+| `hcc.init` | How the exclusive model's tumour starts: `burden` (the study's share of tumour cells) or `dense` (every voxel of the ellipsoid). | `burden` |
+| `hcc.memory` | The engine's memory limit, MiB: 128, 256, 512, 1024, 2048 or 4096. | `1024` |
+| `hcc.keep` | The result's memory limit, MiB: 64, 128, 256, 512 or 1024 (at most the page's 1 GiB). | `1024` |
+
+The exclusive model writes an output time at 0, 6 h and each day; the continuous model those of
+its study up to the duration. The page reads the bundle's study and scene (`live/hcc/`) and makes
+the run of the form: the box at the grid's voxel size, the dose and the pressure at the inlet, the
+duration and the output times, the tumour's ellipsoid, the events' seed and interval. The run's
+store is a `result/5` store in the page's memory (each output time written whole as the worker
+posts it, so a run stopped between two of its messages keeps every time it posted); it opens in
+3D as its first time is set up and follows the run as the lobule's does. Its images are the
+drug, the pressure and the fluid's velocity, the cells' outputs and the drug's flux; the
+exclusive model's tissue states (`cells.state`: liver, sensitive tumour, resistant tumour, dead,
+cleared) are an image of categories (the attribute `categories` of its group names them), drawn
+in the categorical map, each state its own colour, named in a key in place of the colour bar and
+by the probe. Besides the run's phases, the panel says the engine's memory and its limit, the
+cell model's groups, and the voxels in each state with the events so far. A run whose output
+times would take more than the result's limit, or the page's 1 GiB, is refused once it is set up,
+saying what to change.
+
+Download ZIP saves the run's store, `result.zarr/`, once a time is computed and the run is not
+going: its images, the exclusive model's lineage exactly as uint32 (`diagnostics/clone`,
+`parent`, `cell_id`: the float32 images are exact only below 2^24), each output time's events,
+balance and states (`diagnostics/events/<t>.json`), and the inputs: the scene, the study, the
+cell model and the composition the run read, the study as the engine resolved it
+(`study.resolved.json`), the limits asked for (`resources.json`) and what the run took
+(`runtime.json`: its status, threads, memory, output times, events and phases). The archive is
+saved through the page (a `Blob` and a link's `download`), never touching its address or its
+history, in an element as in the page.
 
 ## The element
 

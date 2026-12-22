@@ -197,6 +197,28 @@ impl Dataset {
         name: String,
         in_3d: bool,
     ) -> Result<Dataset, String> {
+        let root = voxstrata_io::zarr3::metadata(&store, "")
+            .await
+            .map_err(|e| e.to_string())?;
+        if voxstrata_io::contract_of(&root).map_err(|e| e.to_string())?
+            == voxstrata_io::Contract::Voxels
+        {
+            // read here, and by the mesh worker through the page (its bricks for the render
+            // worker); a native window's host reads it here too
+            crate::live_voxels::set(run, store.clone());
+            crate::mesh_worker::set_live_store(run, store.clone());
+            let result = ResultStore::open(Arc::new(store))
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut dataset = live_voxels(name, Arc::new(result), run, None).await?;
+            // the render worker reads its bricks through the mesh worker: started first
+            #[cfg(target_arch = "wasm32")]
+            if let Some(ask) = crate::mesh_worker::mesh_link() {
+                crate::mesh_worker::start_for_live_voxels(ask, run, &dataset.field).await?;
+            }
+            dataset.opens_in_3d = in_3d;
+            return Ok(dataset);
+        }
         #[cfg(target_arch = "wasm32")]
         if let Some(ask) = crate::mesh_worker::mesh_link() {
             crate::mesh_worker::set_live_store(run, store);
@@ -447,6 +469,52 @@ impl Dataset {
             None => dataset,
         })
     }
+}
+
+/// Field `field` (or the first) of the voxel store `store` of the page's run `run`, held in the
+/// page's memory as the run writes it: read elsewhere as [`SourceSpec::Live`].
+async fn live_voxels(
+    name: String,
+    store: Arc<ResultStore>,
+    run: u32,
+    field: Option<String>,
+) -> Result<Dataset, String> {
+    let fields = shown(&store);
+    let field = chosen(field.as_deref(), &fields)?;
+    let source = crate::live_voxels::LiveField::of(store.clone(), &field)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut dataset = Dataset::new(
+        &name,
+        "result/5",
+        fields,
+        &field,
+        Arc::new(source),
+        Some(live_opener(name.clone(), store.clone(), run)),
+    )
+    .with_store(store)
+    .with_spec(SourceSpec::Live {
+        run,
+        field: field.clone(),
+    });
+    dataset.live = true;
+    dataset.opens_in_3d = true;
+    Ok(dataset)
+}
+
+/// Opens another field of the voxel store of the page's run.
+fn live_opener(name: String, store: Arc<ResultStore>, run: u32) -> FieldOpener {
+    Arc::new(move |field, sender| {
+        let opening = live_voxels(name.clone(), store.clone(), run, Some(field));
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || {
+            let _ = sender.send(pollster::block_on(opening));
+        });
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(opening.await);
+        });
+    })
 }
 
 /// A served store's name in the title bar: the directory of its `result.zarr`.

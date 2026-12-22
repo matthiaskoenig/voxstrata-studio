@@ -484,7 +484,9 @@ fn the_link_names_the_scene_and_the_workers_of_the_run() {
     assert_eq!(panel.scene(), Scene::Lobule2d);
     assert_eq!(
         panel.take_notes(),
-        ["The link's scene=liver is not lobule2d, slab3d or slab3d150, so the 2D lobule is shown."]
+        [
+            "The link's scene=liver is not lobule2d, slab3d, slab3d150 or hcc, so the 2D lobule is shown."
+        ]
     );
 }
 
