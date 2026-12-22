@@ -51,25 +51,69 @@ impl RunPanel {
     }
 
     /// Run and Stop, the progress, the run's status and what it took, and for a voxel run its
-    /// download.
+    /// download. Pinned under the inputs ([`RunPanel::pins_actions`]), what the run says stands
+    /// above the buttons: they keep their place at the panel's end as its lines come.
     pub fn actions_ui(&mut self, ui: &mut Ui) {
-        let t = theme_in(ui);
-        let p = t.palette;
+        if self.pins_actions() {
+            // the panel is laid out by its height in the last pass: where that changes, once
+            // more before it shows, so that the buttons are nowhere else for a frame
+            let id = ui.scope_id().with("run-lines-kept");
+            let kept = self.keeps_lines();
+            let before: Option<bool> = ui.data_mut(|d| {
+                let before = d.get_temp(id);
+                d.insert_temp(id, kept);
+                before
+            });
+            if before.is_some_and(|b| b != kept) {
+                ui.ctx()
+                    .request_discard("the run's lines take or leave their room");
+            }
+            self.said_ui(ui);
+            ui.add_space(4.0);
+            self.progress_bar(ui);
+            ui.add_space(4.0);
+            self.buttons_row(ui);
+            ui.add_space(8.0);
+            self.download_ui(ui);
+        } else {
+            self.buttons_row(ui);
+            ui.add_space(8.0);
+            self.progress_bar(ui);
+            ui.add_space(6.0);
+            self.said_ui(ui);
+            ui.add_space(8.0);
+            leaving_note(ui);
+        }
+    }
+
+    /// Whether the room of the run's lines is kept, said or not.
+    fn keeps_lines(&self) -> bool {
+        !self.pins_actions() || !matches!(self.phase, Phase::Settling | Phase::Ready)
+    }
+
+    /// Run and Stop, side by side.
+    fn buttons_row(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             self.buttons(ui);
         });
-        ui.add_space(8.0);
-        self.progress_bar(ui);
-        ui.add_space(6.0);
+    }
+
+    /// The run's status, its cores and what it took; a voxel run's memory and states. Their
+    /// room is kept from the run's start, so that nothing moves as they come; before a run whose
+    /// inputs scroll above them, the inputs have it.
+    fn said_ui(&self, ui: &mut Ui) {
+        let t = theme_in(ui);
+        let p = t.palette;
+        let kept = self.keeps_lines();
         let status_colour = if self.phase == Phase::Failed {
             p.error
         } else {
             p.text
         };
-        // three lines kept for the status, whatever it says, so that nothing under it moves as
-        // the run goes (a message of voxstrata's may take more)
-        let rows = 3.0 * ui.text_style_height(&egui::TextStyle::Body);
+        // three lines kept for the status (a message of voxstrata's may take more)
+        let lines = if kept { 3.0 } else { 1.0 };
+        let rows = lines * ui.text_style_height(&egui::TextStyle::Body);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), rows),
             egui::Layout::top_down(egui::Align::Min),
@@ -79,17 +123,18 @@ impl RunPanel {
             },
         );
         ui.add_space(4.0);
-        // each line is there before the run says it, so that nothing moves as it comes
-        for line in [self.mode_line(), self.timings_line()] {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(if line.is_empty() { " " } else { &line })
-                        .color(p.muted)
-                        .size(t.text.small),
-                )
-                .truncate(),
-            );
+        let said = |line: String| RichText::new(line).color(p.muted).size(t.text.small);
+        ui.add(egui::Label::new(said(self.mode_line())).truncate());
+        if !kept {
+            return;
         }
+        let timings = self.timings_line();
+        let timings = if timings.is_empty() {
+            " ".to_owned()
+        } else {
+            timings
+        };
+        ui.add(egui::Label::new(said(timings)).truncate());
         if self.scene.is_hcc() {
             // the engine's memory and groups, and the states, in two lines kept each, whatever
             // they say
@@ -102,19 +147,10 @@ impl RunPanel {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_min_height(rows);
-                        ui.add(
-                            egui::Label::new(RichText::new(line).color(p.muted).size(t.text.small))
-                                .wrap(),
-                        );
+                        ui.add(egui::Label::new(said(line)).wrap());
                     },
                 );
             }
-            ui.add_space(8.0);
-            self.download_ui(ui);
-        }
-        if !self.pins_actions() {
-            ui.add_space(8.0);
-            leaving_note(ui);
         }
     }
 

@@ -1313,18 +1313,32 @@ impl StudioApp {
     /// overlays ([`PanelChrome::hint_rooms`]), in the page's CSS pixels as `at` is: left, top,
     /// right, bottom of each; none without a store open.
     pub fn hint_rooms(&self, at: [f32; 2]) -> Vec<[f32; 4]> {
+        self.hint_rects(at, |c| c.hint_rooms.as_slice())
+    }
+
+    /// Where such a hint may stand over the panel's overlays where it fits none of its rooms:
+    /// within the panel, under its tools ([`PanelChrome::hint_over`]), in the page's CSS pixels.
+    pub fn hint_over(&self, at: [f32; 2]) -> Vec<[f32; 4]> {
+        self.hint_rects(at, |c| c.hint_over.as_slice())
+    }
+
+    /// The rects `of` the panel under `at` (else of the first), in the page's CSS pixels as
+    /// `at` is.
+    fn hint_rects(
+        &self,
+        at: [f32; 2],
+        of: impl Fn(&PanelChrome) -> &[egui::Rect],
+    ) -> Vec<[f32; 4]> {
         let Some(s) = self.studio.as_ref() else {
             return Vec::new();
         };
         let z = s.marks.zoom;
         let at = egui::pos2(at[0] / z, at[1] / z);
-        let chrome = s
-            .chrome
+        s.chrome
             .iter()
             .find(|c| c.panel.contains(at))
-            .or(s.chrome.first());
-        chrome
-            .map(|c| &c.hint_rooms)
+            .or(s.chrome.first())
+            .map(of)
             .into_iter()
             .flatten()
             .map(|r| [r.min.x * z, r.min.y * z, r.max.x * z, r.max.y * z])
@@ -1658,8 +1672,8 @@ fn layout(totals: bool, dock: Dock) -> Tree<Pane> {
     let root = tiles.insert_vertical_tile(vec![views, dock]);
     // the totals' lanes and legend want height: the more where they have a tab's width alone
     let below = match (totals, tabbed) {
-        (true, true) => 2.0,
-        (true, false) => 1.4,
+        (true, true) => 2.25,
+        (true, false) => 1.55,
         (false, _) => 1.0,
     };
     set_shares(&mut tiles, root, &[(views, 3.0), (dock, below)]);
@@ -1847,6 +1861,9 @@ pub struct PanelChrome {
     /// readout (where it is drawn, else where it was last): the band across its middle, then
     /// the one beside what is at its left, those of them with room.
     pub hint_rooms: Vec<egui::Rect>,
+    /// Where a hint may cover the panel's overlays: within it, under its tools (none where
+    /// they leave no room).
+    pub hint_over: Option<egui::Rect>,
 }
 
 /// Where a hint over the panel at `rect` covers none of its `overlays` (by corner), its
@@ -4648,6 +4665,7 @@ impl Studio {
                     floating: Vec::new(),
                     markers: Vec::new(),
                     hint_rooms: Vec::new(),
+                    hint_over: None,
                 },
             );
         }
@@ -4982,12 +5000,42 @@ impl Studio {
             ),
             None => (variable.clone(), what),
         };
-        overlay(ui, rect, Corner::TopLeft, oid.with("tl"), |ui| {
-            ui.label(text(title.as_str(), weight::SEMIBOLD));
-            if roomy {
-                ui.label(RichText::new(what).weak());
-            }
-        });
+        // the probe's readout comes and goes with the pointer: above the time and the scale
+        // bar's row, over the picture, so that it never moves the fitted slice; in a panel too
+        // low for it there, at the panel's top, and what it would cover (the title, which it
+        // names, the time, the scale bar) is not drawn while it is
+        let probe_id = oid.with("probe");
+        let time =
+            overlay_rect(ui.ctx(), rect, Corner::BottomLeft, oid.with("bl")).filter(|_| shown[0]);
+        let floor = time
+            .map(|t| t.top())
+            .into_iter()
+            .chain(bands.bar_row.map(|r| r.top()))
+            .fold(f32::INFINITY, f32::min);
+        let readout_height =
+            overlay_rect(ui.ctx(), rect, Corner::BottomLeft, probe_id).map_or(0.0, |r| r.height());
+        let above = rect.with_max_y(
+            (floor - CHROME_GAP + OVERLAY_INSET)
+                .max(rect.top() + readout_height + 2.0 * OVERLAY_INSET)
+                .min(rect.bottom()),
+        );
+        let readout = self
+            .reads_on(index)
+            .then(|| overlay_rect(ui.ctx(), above, Corner::BottomLeft, probe_id))
+            .flatten();
+        let covered = |at: Option<egui::Rect>| {
+            at.zip(readout)
+                .is_some_and(|(at, readout)| at.intersects(readout))
+        };
+        let title_at = overlay_rect(ui.ctx(), rect, Corner::TopLeft, oid.with("tl"));
+        if !covered(title_at) {
+            overlay(ui, rect, Corner::TopLeft, oid.with("tl"), |ui| {
+                ui.label(text(title.as_str(), weight::SEMIBOLD));
+                if roomy {
+                    ui.label(RichText::new(what).weak());
+                }
+            });
+        }
         let store_3d = self.store_3d();
         let mut view_toggle = None;
         overlay(ui, rect, Corner::TopRight, oid.with("tr"), |ui| {
@@ -5040,7 +5088,9 @@ impl Studio {
                 }
             });
         });
-        if let Some(&now) = self.times.get(self.time) {
+        if let Some(&now) = self.times.get(self.time)
+            && !covered(time)
+        {
             let (per, unit) =
                 voxstrata_ui::widgets::readable_unit(&self.times, &self.dataset.time_unit());
             let now = now / per;
@@ -5051,38 +5101,6 @@ impl Studio {
                     ui.label(RichText::new(unit).weak());
                 }
             });
-        }
-        // the probe's readout comes and goes with the pointer: above the time and the scale
-        // bar's row, over the picture, so that it never moves the fitted slice
-        let mut probe_rect = None;
-        let time =
-            overlay_rect(ui.ctx(), rect, Corner::BottomLeft, oid.with("bl")).filter(|_| shown[0]);
-        let floor = time
-            .map(|t| t.top())
-            .into_iter()
-            .chain(bands.bar_row.map(|r| r.top()))
-            .fold(f32::INFINITY, f32::min);
-        let above = if floor.is_finite() {
-            rect.with_max_y(floor - CHROME_GAP + OVERLAY_INSET)
-        } else {
-            rect
-        };
-        if self.reads_on(index) {
-            // in a panel too low for the readout under the title it stands over the title,
-            // which does not show through it
-            let last = overlay_rect(ui.ctx(), above, Corner::BottomLeft, oid.with("probe"));
-            let title = overlay_rect(ui.ctx(), rect, Corner::TopLeft, oid.with("tl"));
-            if let (Some(last), Some(title)) = (last, title)
-                && last.intersects(title)
-            {
-                ui.painter()
-                    .with_clip_rect(rect.intersect(ui.clip_rect()))
-                    .rect_filled(last.union(title), t.radii.control, p.view);
-            }
-            overlay(ui, above, Corner::BottomLeft, oid.with("probe"), |ui| {
-                ui.vertical(|ui| self.probe_readout(ui, index));
-            });
-            probe_rect = overlay_rect(ui.ctx(), above, Corner::BottomLeft, oid.with("probe"));
         }
         // the legend over the panel where it holds it, else in the side panel (where that is
         // shown): its colour bar (and the iso levels, the mesh's line, the flow's) in the
@@ -5119,6 +5137,29 @@ impl Studio {
             if let (Some(at), Some(bar)) = (br, shown_bar) {
                 self.legends[index] = Some(parts.shown(bar, LegendPlace::Panel(at)));
             }
+        }
+        // the readout over the legend where a low panel has no room beside it
+        let mut probe_rect = None;
+        if self.reads_on(index) {
+            let legend = overlay_rect(ui.ctx(), rect, Corner::BottomRight, oid.with("br"))
+                .filter(|_| shown[1]);
+            if let Some(readout) = readout
+                && (covered(legend) || covered(keys_rect))
+            {
+                ui.painter()
+                    .rect_filled(readout.intersect(rect), t.radii.control, p.view);
+            }
+            // (its room: from the panel's top to the parts at its bottom, but its margins and its
+            // line)
+            let room = floor.min(rect.bottom() - OVERLAY_INSET + CHROME_GAP)
+                - CHROME_GAP
+                - rect.top()
+                - OVERLAY_INSET
+                - 10.0;
+            overlay(ui, above, Corner::BottomLeft, probe_id, |ui| {
+                ui.vertical(|ui| self.probe_readout(ui, index, room));
+            });
+            probe_rect = overlay_rect(ui.ctx(), above, Corner::BottomLeft, probe_id);
         }
         // the notes come and go (with the time, the budget): below the title and the controls,
         // over the picture, so that they never move the fitted slice; above the probe and the
@@ -5179,6 +5220,7 @@ impl Studio {
             && ppu.is_finite()
             && ppu > 0.0
             && let Some(row) = bands.bar_row
+            && !covered(Some(row))
         {
             let length = nice_length((rect.width() / 6.0).min(row.width() - 8.0) / ppu);
             let bar = length * ppu;
@@ -5234,8 +5276,12 @@ impl Studio {
             drawn_bar,
             // the probe's readout where it is drawn, else where it was last (a pointer on the
             // panel brings it back)
-            probe_rect.or_else(|| overlay_rect(&ctx, above, Corner::BottomLeft, oid.with("probe"))),
+            probe_rect.or_else(|| overlay_rect(&ctx, above, Corner::BottomLeft, probe_id)),
         );
+        let tools = overlay_rect(&ctx, rect, Corner::TopRight, oid.with("tr"))
+            .map_or(rect.top(), |r| r.bottom());
+        let hint_over = Some(rect.shrink(CHROME_GAP).with_min_y(tools + CHROME_GAP))
+            .filter(|r| r.is_positive());
         self.chrome[index] = PanelChrome {
             panel: rect,
             slice,
@@ -5245,6 +5291,7 @@ impl Studio {
             floating,
             markers,
             hint_rooms,
+            hint_over,
         };
     }
 

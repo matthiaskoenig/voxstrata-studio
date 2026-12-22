@@ -722,8 +722,9 @@ fn labels_in(
 
 #[test]
 fn a_lanes_unit_covers_no_line() {
-    // a rate which falls from its greatest at the start, in a lane too short for its unit along
-    // it: the unit's caption stands clear of the line, in whichever corner that is
+    // lanes too short for their unit along them, their lines through all four corners (a total
+    // which falls and one which rises): the unit's caption stands over none of the lines, of its
+    // own lane or of the one above, nor over an axis' label
     let times: Vec<f64> = (0..=30).map(f64::from).collect();
     let total = |name: &str, units: &str, f: &dyn Fn(f64) -> f64| TotalSpec {
         name: name.to_owned(),
@@ -731,36 +732,52 @@ fn a_lanes_unit_covers_no_line() {
         units: units.to_owned(),
         values: times.iter().map(|&t| f(t)).collect(),
     };
-    for (what, sign) in [("falling", 1.0), ("rising", -1.0)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rate.zarr");
-        Result5Builder::new([40, 24, 9], 5.0, &times)
-            .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0)
-            .totals(
-                times.clone(),
-                vec![
-                    total("glucose.amount", "fmol/um", &|t| 170.0 * (1.0 - (-t).exp())),
-                    total("glucose.uptake", "fmol/(um*s)", &|t| {
-                        29.8 + sign * 0.1 * (2.0 * (-t / 4.0).exp() - 1.0)
-                    }),
-                ],
-            )
-            .write(&path);
-        let mut h = window(&path, [1280.0, 800.0]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rate.zarr");
+    let falls = |t: f64| 2.0 * (-t / 4.0).exp() - 1.0;
+    Result5Builder::new([40, 24, 9], 5.0, &times)
+        .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0)
+        .totals(
+            times.clone(),
+            vec![
+                total("glucose.influx", "fmol/(um^2*s)", &|t| 10.0 + falls(t)),
+                total("glucose.efflux", "fmol/(um^2*s)", &|t| 10.0 - falls(t)),
+                total("glucose.uptake", "fmol/(um*s)", &|t| 29.8 + 0.1 * falls(t)),
+                total("glucose.release", "fmol/(um*s)", &|t| 29.8 - 0.1 * falls(t)),
+            ],
+        )
+        .write(&path);
+    for size in [[1280.0, 800.0], [390.0, 844.0]] {
+        let mut h = window(&path, size);
         settle(&mut h);
         let lanes = h.state().totals_drawn_lanes();
-        let lane = lanes.iter().find(|l| !l.along).expect("a lane too short");
-        let caption = h.get_by_label(&lane.units).rect();
-        assert!(!lane.lines.is_empty(), "the lane's line");
-        for line in &lane.lines {
-            for pair in line.windows(2) {
-                for k in 0..=20 {
-                    let at = pair[0].lerp(pair[1], k as f32 / 20.0);
-                    assert!(
-                        !caption.contains(at),
-                        "{what}: the unit at {caption:?} over the line at {at:?}"
-                    );
+        assert_eq!(lanes.len(), 2, "at {size:?}: {lanes:?}");
+        let labels = numbers(&h);
+        for lane in &lanes {
+            assert!(
+                !lane.along,
+                "at {size:?}: a lane too short for its unit: {lane:?}"
+            );
+            let caption = h.get_by_label(&lane.units).rect();
+            for line in lanes.iter().flat_map(|l| &l.lines) {
+                for pair in line.windows(2) {
+                    for k in 0..=20 {
+                        let at = pair[0].lerp(pair[1], k as f32 / 20.0);
+                        assert!(
+                            !caption.contains(at),
+                            "at {size:?}: the unit {} at {caption:?} over a line at {at:?}",
+                            lane.units
+                        );
+                    }
                 }
+            }
+            for n in labels.iter().filter(|n| lane.rect.contains(n.at.center())) {
+                assert!(
+                    !n.at.intersects(caption),
+                    "at {size:?}: the unit at {caption:?} over the label {} at {:?}",
+                    n.text,
+                    n.at
+                );
             }
         }
     }
@@ -823,6 +840,29 @@ fn a_short_lane_keeps_its_unit_and_two_labels() {
                 (2..=voxstrata_studio::axes::MOST_LABELS).contains(&up.len()),
                 "at {size:?}: {lane:?}: {up:?}"
             );
+        }
+        // the lowest label up a lane and the highest up the next as far apart as two labels of
+        // one lane are, at least: they read as two axes
+        let up: Vec<Vec<f32>> = lanes
+            .iter()
+            .zip(&labels)
+            .map(|(l, labels)| {
+                labels
+                    .iter()
+                    .filter(|(_, at)| at.right() < l.rect.left() + 60.0)
+                    .map(|(_, at)| at.center().y)
+                    .collect()
+            })
+            .collect();
+        for pair in up.windows(2) {
+            let low = pair[0].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let high = pair[1].iter().copied().fold(f32::INFINITY, f32::min);
+            if low.is_finite() && high.is_finite() {
+                assert!(
+                    high - low >= voxstrata_studio::axes::Y_LABEL_SPACING,
+                    "at {size:?}: the lanes' end labels at {low} and {high} apart"
+                );
+            }
         }
         // no label over another
         let all: Vec<&(String, egui::Rect)> = labels.iter().flatten().collect();
@@ -893,6 +933,26 @@ fn the_time_course_legend_shows_a_point_whole() {
         rect.width() >= width.x - 0.5 || rect.height() > 1.5 * width.y,
         "the point {rect:?} whole ({width:?})"
     );
+    // where it wraps, its unit stays with its last coordinate
+    fn walk(shape: &egui::Shape, rows: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, rows)),
+            egui::Shape::Text(t) => rows.extend(t.galley.rows.iter().map(|r| r.text())),
+            _ => {}
+        }
+    }
+    for width in [760.0, 900.0, 1000.0, 1280.0] {
+        h.set_size(egui::vec2(width, 800.0));
+        settle(&mut h);
+        let mut rows = Vec::new();
+        for clipped in &h.output().shapes {
+            walk(&clipped.shape, &mut rows);
+        }
+        assert!(
+            !rows.iter().any(|r| r.trim() == "\u{00b5}m"),
+            "at {width}: the unit alone on a row: {rows:?}"
+        );
+    }
 }
 
 #[test]

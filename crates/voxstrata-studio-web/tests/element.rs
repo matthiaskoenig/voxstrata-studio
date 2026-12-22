@@ -123,7 +123,10 @@ fn the_pages_colour_scheme_is_read_where_the_element_is() {
     let dark = voxstrata_ui::Theme::new(voxstrata_ui::ThemeKind::GraphiteDark).palette;
     let parts = |kind| {
         let p = voxstrata_ui::Theme::new(kind).palette;
-        [p.bg, p.muted, p.overlay, p.overlay_line, p.overlay_text].map(css)
+        // (the hint's ground opaque: the overlay's fill as it is on the view)
+        let hint = p.view.blend(p.overlay);
+        assert_eq!(hint.a(), 255);
+        [p.bg, p.muted, hint, p.overlay_line, p.overlay_text].map(css)
     };
     assert_eq!(
         colours_of(&inner),

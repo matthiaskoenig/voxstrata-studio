@@ -511,8 +511,9 @@ impl Studio {
     /// The probe's readout over panel `index`, where it probes: a row per variable, where the
     /// point is (and the level read, or that the panel draws a mesh resampled); below them the
     /// perfusion there (with the pointer away, at the point highlighted in the legend, said so)
-    /// and in a 3D panel drawing the trees the vessel under the pointer.
-    pub(super) fn probe_readout(&self, ui: &mut Ui, index: usize) {
+    /// and in a 3D panel drawing the trees the vessel under the pointer; each of these parts
+    /// left out where `room` (points high) does not hold it.
+    pub(super) fn probe_readout(&self, ui: &mut Ui, index: usize, room: f32) {
         let Some((panel, reading)) = &self.points.reading else {
             return;
         };
@@ -521,6 +522,9 @@ impl Studio {
         }
         let t = theme_in(ui);
         let at_pin = self.points.at_pin;
+        // how high the readout is with the perfusion and with the vessel, as drawn last
+        let kept = ui.scope_id().with("readout-heights");
+        let mut heights: [f32; 2] = ui.data(|d| d.get_temp(kept)).unwrap_or_default();
         match reading {
             ProbeReading::Value {
                 per_panel,
@@ -572,8 +576,10 @@ impl Studio {
                 if let Some(flow) = flow
                     .clone()
                     .or_else(|| readable.is_some_and(Readable::has_flow).then(empty_flow))
+                    && (heights[0] <= room || at_pin.is_some())
                 {
                     flow_rows(ui, &flow, at_pin, &shown);
+                    heights[0] = ui.min_rect().height();
                 }
                 // why a row shown was not read, each reason once
                 let mut why: Vec<String> = Vec::new();
@@ -601,6 +607,7 @@ impl Studio {
         }
         if let Some(vessel) = &self.points.vessel
             && at_pin.is_none()
+            && heights.iter().all(|h| *h <= room)
         {
             ui.add_space(4.0);
             ui.label(RichText::new("Vessel").size(t.text.small).strong());
@@ -617,7 +624,9 @@ impl Studio {
                     ui.label(RichText::new("No vessel here").weak());
                 }
             }
+            heights[1] = ui.min_rect().height();
         }
+        ui.data_mut(|d| d.insert_temp(kept, heights));
     }
 
     /// The pane of the points' time courses: a lane per variable, a line per point in its colour,

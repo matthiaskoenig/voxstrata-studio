@@ -159,7 +159,9 @@ pub fn css(c: egui::Color32) -> String {
 #[wasm_bindgen]
 pub fn colours_of(host: &web_sys::Element) -> Vec<String> {
     let p = Theme::new(theme_of(host)).palette;
-    [p.bg, p.muted, p.overlay, p.overlay_line, p.overlay_text]
+    // the overlay's fill as it is on the view, opaque: the hint reads over whatever it covers
+    let hint = p.view.blend(p.overlay);
+    [p.bg, p.muted, hint, p.overlay_line, p.overlay_text]
         .into_iter()
         .map(css)
         .collect()

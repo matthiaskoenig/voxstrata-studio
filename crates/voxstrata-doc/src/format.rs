@@ -192,7 +192,7 @@ pub fn format_count(n: u64) -> String {
 /// A point as Studio writes it wherever it shows one (the probe's readout, the pinned points'
 /// legend): each coordinate to a tenth of a um, without grouping (so that a coordinate of
 /// thousands still shows its tenths), a minus sign where negative, in um:
-/// `50278.9, \u{2212}49575.0, 9785.4 \u{00b5}m`.
+/// `50278.9, \u{2212}49575.0, 9785.4 \u{00b5}m` (a space which does not break before the unit).
 pub fn format_point(p: [f64; 3]) -> String {
     let [x, y, z] = p.map(|c| {
         let text = format!("{:.1}", c.abs());
@@ -203,7 +203,7 @@ pub fn format_point(p: [f64; 3]) -> String {
             text
         }
     });
-    format!("{x}, {y}, {z} \u{00b5}m")
+    format!("{x}, {y}, {z}{NBSP}\u{00b5}m")
 }
 
 #[cfg(test)]

@@ -336,8 +336,13 @@ pub struct TotalsView {
 /// points.
 const LANE_FLOOR: f32 = 2.0 * Y_LABEL_SPACING * (1.0 + 2.0 * crate::axes::MARGIN);
 
-/// The room between two lanes, points: their labels at their edges keep apart.
-const LANE_GAP: f32 = 10.0;
+/// The room between two lanes, points: the end labels of both are further apart than two of one
+/// lane, and the lower one's caption stands in it ([`CAPTION`]).
+const LANE_GAP: f32 = 20.0;
+
+/// The room of a lane's unit as a caption over it, points: a line of small text, and what keeps
+/// it off the plot.
+const CAPTION: f32 = 16.0;
 
 /// The room over the first lane, points: the half of its top label over its plot's edge, which
 /// the lanes' scroll area would cut.
@@ -715,7 +720,16 @@ impl TotalsView {
         // header's time names its unit)
         let between = LANE_GAP * lanes.len().saturating_sub(1) as f32;
         let named = between + time_axis(ui, true);
-        let room = |gaps: f32| (avail.y - LANE_TOP - gaps) / lanes.len().max(1) as f32;
+        // (over the first lane, its caption where its unit does not fit along it)
+        let n = lanes.len().max(1) as f32;
+        let bare = (avail.y - LANE_TOP - named) / n;
+        let head = match lanes.first() {
+            Some(first) if !along(ui, first, bare.max(LANE_FLOOR)) => CAPTION,
+            _ => LANE_TOP,
+        };
+        // (clear of the header, whose words stand over it where the lanes have the whole width)
+        let head = if beside { head } else { head + 4.0 };
+        let room = |gaps: f32| (avail.y - head - gaps) / n;
         self.time_named = beside && room(named) >= LANE_FLOOR;
         let gaps = between + time_axis(ui, self.time_named);
         if beside {
@@ -731,7 +745,7 @@ impl TotalsView {
                         .id_salt("totals-lanes")
                         .max_height(avail.y)
                         .show(ui, |ui| {
-                            ui.add_space(LANE_TOP);
+                            ui.add_space(head);
                             self.lanes_ui(
                                 ui,
                                 &plotted,
@@ -758,10 +772,10 @@ impl TotalsView {
             // line at least, scrolled), the lanes taking the rest
             let entries: usize = lanes.iter().map(|l| l.lines.len()).sum();
             let legend = entries as f32 * (LINE + LINE_GAP) + 6.0;
-            let n = lanes.len().max(1) as f32;
             let one = (LINE + LINE_GAP).min(legend);
-            let legend_room = legend.min((avail.y - 10.0 - gaps - LANE_FLOOR * n).max(one));
-            let height = ((avail.y - 10.0 - gaps - legend_room) / n).max(LANE_FLOOR);
+            let legend_room = legend.min((avail.y - 10.0 - head - gaps - LANE_FLOOR * n).max(one));
+            let height = ((avail.y - 10.0 - head - gaps - legend_room) / n).max(LANE_FLOOR);
+            ui.add_space(head);
             self.lanes_ui(
                 ui,
                 &plotted,
@@ -772,13 +786,15 @@ impl TotalsView {
             );
             ui.add_space(6.0);
             // what the lanes left, as they were drawn
-            egui::ScrollArea::vertical()
+            let fill = p.panel;
+            let output = egui::ScrollArea::vertical()
                 .id_salt("totals-legend")
                 .max_height(ui.available_height().max(one))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = LINE_GAP;
                     legend_ui(ui, &plotted, at, true, &mut highlighted);
                 });
+            voxstrata_ui::widgets::scroll_fades(ui, &output, fill);
         }
         if highlighted != self.highlighted {
             self.highlighted = highlighted;
@@ -814,14 +830,6 @@ impl TotalsView {
         let mut drawn_lanes = Vec::new();
         for (k, lane) in lanes.iter().enumerate() {
             let last = k + 1 == lanes.len();
-            // the unit along the lane where the lane is high enough for it (the legend's values
-            // name it too)
-            let along = egui::WidgetText::from(lane.units.as_str()).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Body,
-            );
             // the last lane is the time axis' higher
             let x_axis = if last {
                 time_axis(ui, self.time_named)
@@ -832,8 +840,9 @@ impl TotalsView {
             if k > 0 {
                 ui.add_space(LANE_GAP);
             }
-            // the unit along the lane where it is high enough, else as a caption in its corner
-            let fits = along.size().x + 8.0 <= height - x_axis;
+            // the unit along the lane where it is high enough, else as a caption over it (the
+            // legend's values name it too)
+            let fits = along(ui, lane, height - x_axis);
             let plot_height = height;
             let units = if fits {
                 lane.units.clone()
@@ -943,28 +952,23 @@ impl TotalsView {
                 })
                 .collect();
             if !fits && !lane.units.is_empty() {
-                // over the corner of the plot its lines leave clear (the top left one first), on
-                // the pane's colour
+                // over the plot, from its left edge: clear of its lines and of the axis' labels
                 let frame = *response.transform.frame();
                 let text = RichText::new(&lane.units).color(p.muted).size(t.text.small);
-                let galley = egui::WidgetText::from(text.clone()).into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Extend),
-                    f32::INFINITY,
-                    egui::TextStyle::Small,
+                let at = egui::Rect::from_min_max(
+                    frame.left_top() - egui::vec2(0.0, CAPTION),
+                    egui::pos2(top_left.x + plot_width, frame.top()),
                 );
-                let at = clear_corner(frame, galley.size(), &lines);
-                ui.painter()
-                    .rect_filled(at.expand(2.0), 2.0, p.panel.gamma_multiply(0.85));
                 // a child of its own: the lanes' layout goes on under the plot, not under it
                 ui.new_child(egui::UiBuilder::new().max_rect(at))
                     .add(egui::Label::new(text).selectable(false));
             }
             if let Some(lane) = drawn_lanes.last_mut() {
                 lane.lines = lines;
-                // its plot with its axes
+                // its caption, and its plot with its axes
+                let caption = if fits { 0.0 } else { CAPTION };
                 lane.rect = egui::Rect::from_min_max(
-                    top_left,
+                    top_left - egui::vec2(0.0, caption),
                     egui::pos2(top_left.x + plot_width, ui.min_rect().bottom()),
                 );
             }
@@ -979,39 +983,16 @@ impl TotalsView {
     }
 }
 
-/// Where a caption of `size` stands in the plot `frame`: in the corner (the top left, the top
-/// right, the bottom left, the bottom right) where the least of `lines` runs under it, the first
-/// of those alike. On the right it ends before the last time.
-fn clear_corner(frame: egui::Rect, size: egui::Vec2, lines: &[Vec<egui::Pos2>]) -> egui::Rect {
-    let margin = crate::axes::MARGIN / (1.0 + 2.0 * crate::axes::MARGIN) * frame.width();
-    let inner = egui::Rect::from_min_max(
-        frame.min + egui::vec2(4.0, 1.0),
-        frame.max - egui::vec2(margin + 4.0, 1.0),
+/// Whether the unit of `lane` fits along its axis, `height` points high; else it is a caption
+/// over the lane.
+fn along(ui: &Ui, lane: &Lane, height: f32) -> bool {
+    let galley = egui::WidgetText::from(lane.units.as_str()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
     );
-    let covered = |at: &egui::Rect| {
-        let at = at.expand(2.0);
-        lines
-            .iter()
-            .flat_map(|line| line.windows(2))
-            .map(|pair| {
-                // the points along it, one a point of its length
-                let steps = pair[0].distance(pair[1]).ceil().clamp(1.0, 4096.0);
-                (0..=steps as usize)
-                    .filter(|&k| at.contains(pair[0].lerp(pair[1], k as f32 / steps)))
-                    .count()
-            })
-            .sum::<usize>()
-    };
-    [
-        egui::Align2::LEFT_TOP,
-        egui::Align2::RIGHT_TOP,
-        egui::Align2::LEFT_BOTTOM,
-        egui::Align2::RIGHT_BOTTOM,
-    ]
-    .map(|corner| corner.align_size_within_rect(size, inner))
-    .into_iter()
-    .min_by_key(covered)
-    .unwrap_or(inner)
+    galley.size().x + 8.0 <= height
 }
 
 /// The height of the time axis under the last lane: its labels, and its name where `named`,
@@ -1064,7 +1045,7 @@ pub struct DrawnLane {
     pub bounds: [f64; 2],
     /// The height of its plot, points (its axis' but the time axis').
     pub height: f32,
-    /// Where it is: its plot with its axes.
+    /// Where it is: its caption where it has one, its plot with its axes.
     pub rect: egui::Rect,
     /// Its lines, where they run.
     pub lines: Vec<Vec<egui::Pos2>>,

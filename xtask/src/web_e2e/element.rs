@@ -1534,7 +1534,7 @@ const HINT_LOOK: &str = r#"() => {
   const contrast = Math.min(...[[255, 255, 255], [0, 0, 0]].map((under) => {
     const [a, b] = [lum(over(text, over(back, under))), lum(over(back, under))];
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }));
-  return { tokens, contrast, color: css.color, background: css.backgroundColor };
+  return { tokens, contrast, opaque: back[3] === 1, color: css.color, background: css.backgroundColor };
 }"#;
 
 /// A wheel turned at `(x, y)` of the element `id`'s canvas, the pointer there first, Ctrl held
@@ -1605,18 +1605,13 @@ fn hint_clear(id: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The hint of the element `id`, overflowing every room clear of the view's overlays (its
-/// `data-fit` "least"), is shown within its panel: never over the bars beside the view (the
-/// time bar, the slice's).
-fn hint_kept_in_its_panel(id: &str, what: &str) -> Result<(), String> {
+/// Whether the hint of the element `id` is shown (its `data-fit` not "none"); shown, it lies
+/// within its panel, never over the bars beside the view (the time bar, the slice's) nor over
+/// the view's tools.
+fn hint_kept_in_its_panel(id: &str, what: &str) -> Result<bool, String> {
     let hint = eval(&format!(
-        "() => {{ const e = document.getElementById('{id}'); const c = e.shadowRoot.querySelector('canvas.studio').getBoundingClientRect(); const h = e.shadowRoot.querySelector('.hint'); const r = h.getBoundingClientRect(); return JSON.stringify({{ shown: h.classList.contains('shown'), fit: h.dataset.fit, at: [r.left - c.left, r.top - c.top, r.right - c.left, r.bottom - c.top] }}) }}"
+        "() => {{ const e = document.getElementById('{id}'); const c = e.shadowRoot.querySelector('canvas.studio').getBoundingClientRect(); const h = e.shadowRoot.querySelector('.hint'); const r = h.getBoundingClientRect(); return JSON.stringify({{ shown: h.classList.contains('shown') && getComputedStyle(h).visibility === 'visible', fit: h.dataset.fit, at: [r.left - c.left, r.top - c.top, r.right - c.left, r.bottom - c.top] }}) }}"
     ))?;
-    if hint["shown"] != true || hint["fit"] != "least" {
-        return Err(format!(
-            "{what}: the hint should be shown, overflowing every room: {hint}"
-        ));
-    }
     let host = &boxes(id)?["host"];
     let top = host[1].as_f64().unwrap_or(f64::INFINITY);
     let high = eval("() => innerHeight")?.as_f64().unwrap_or(0.0);
@@ -1624,6 +1619,12 @@ fn hint_kept_in_its_panel(id: &str, what: &str) -> Result<(), String> {
         return Err(format!(
             "{what}: the element should be in view for its picture: {host} in {high}"
         ));
+    }
+    if hint["shown"] != (hint["fit"] != "none") {
+        return Err(format!("{what}: a hint of no room is not shown: {hint}"));
+    }
+    if hint["shown"] != true {
+        return Ok(false);
     }
     let at = rect(&hint["at"]).ok_or("no hint")?;
     let s = stats_of(id)?;
@@ -1637,8 +1638,13 @@ fn hint_kept_in_its_panel(id: &str, what: &str) -> Result<(), String> {
             "{what}: the hint at {at:?} should lie within its panel at {panel:?}"
         ));
     }
-    for key in ["timeline", "modes"] {
-        if let Some(r) = rect(&s["places"][key])
+    let tools = &s["places"]["chrome"][0]["overlays"]["tr"];
+    for (key, r) in [
+        ("timeline", &s["places"]["timeline"]),
+        ("modes", &s["places"]["modes"]),
+        ("tools", tools),
+    ] {
+        if let Some(r) = rect(r)
             && at[0] < r[2]
             && r[0] < at[2]
             && at[1] < r[3]
@@ -1649,7 +1655,7 @@ fn hint_kept_in_its_panel(id: &str, what: &str) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// the_wheel_scrolls_the_page_and_zooms_with_ctrl_or_once_the_element_is_clicked: the wheel
@@ -1697,10 +1703,13 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
                 .to_string_lossy(),
         ]);
         let look = eval(HINT_LOOK)?;
-        if look["tokens"] != true || look["contrast"].as_f64().unwrap_or(0.0) < 4.5 {
+        if look["tokens"] != true
+            || look["opaque"] != true
+            || look["contrast"].as_f64().unwrap_or(0.0) < 4.5
+        {
             return Err(format!(
                 "in the {theme} theme the hint should be in the theme's overlay colours, \
-                 readable: {look}"
+                 readable over whatever it covers: {look}"
             ));
         }
     }
@@ -1781,8 +1790,8 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
                     .to_string_lossy(),
             ]);
         }
-        // a low element, whose view leaves rooms too low for the hint: it keeps to the room it
-        // overflows least, within its panel, over neither the time bar nor the slice's
+        // low elements, whose views leave rooms too low for the hint: it stays within its panel,
+        // over neither its tools nor the bars beside the view, or is not shown
         // (in the place of the one before, its room to scroll removed too: in the picture)
         eval(
             "() => { const a = document.getElementById('a'); a.nextElementSibling.remove(); a.remove(); return 1 }",
@@ -1790,24 +1799,32 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
         put(
             r#"<voxstrata-studio id="low" p1.view="3d" style="height: 430px"></voxstrata-studio>"#,
         )?;
-        let s = wait_on(
-            "low",
-            "on a phone, a low element's 3D view",
-            Duration::from_secs(120),
-            drawn,
-        )?;
-        let [x0, y0, x1, y1] = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
-        wheel_at("low", 0.5 * (x0 + x1), 0.5 * (y0 + y1), false)?;
-        std::thread::sleep(Duration::from_millis(300));
-        hint_kept_in_its_panel("low", "on a phone, in a low element")?;
-        // (shown once more for its picture, which takes a while at 3 device pixels)
-        wheel_at("low", 0.5 * (x0 + x1), 0.5 * (y0 + y1), false)?;
-        std::thread::sleep(Duration::from_millis(300));
-        let _ = axi(&[
-            "screenshot",
-            &out.join("e2e-element-wheel-phone-low.png")
-                .to_string_lossy(),
-        ]);
+        let mut shown = 0;
+        for height in [430, 422, 414, 406, 398, 390, 380] {
+            eval(&format!(
+                "() => {{ document.getElementById('low').style.height = '{height}px'; return 1 }}"
+            ))?;
+            std::thread::sleep(Duration::from_millis(500));
+            let what = format!("on a phone, in an element {height} px high");
+            let s = wait_on("low", &what, Duration::from_secs(120), drawn)?;
+            let [x0, y0, x1, y1] = rect(&s["places"]["panels"][0]).ok_or("no panel")?;
+            wheel_at("low", 0.5 * (x0 + x1), 0.5 * (y0 + y1), false)?;
+            std::thread::sleep(Duration::from_millis(300));
+            shown += u32::from(hint_kept_in_its_panel("low", &what)?);
+            // (shown once more for its picture, which takes a while at 3 device pixels)
+            wheel_at("low", 0.5 * (x0 + x1), 0.5 * (y0 + y1), false)?;
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = axi(&[
+                "screenshot",
+                &out.join(format!("e2e-element-wheel-phone-low-{height}.png"))
+                    .to_string_lossy(),
+            ]);
+        }
+        if shown < 4 {
+            return Err(format!(
+                "on a phone, low elements should show their hint where it fits the panel: {shown}"
+            ));
+        }
         Ok(())
     })();
     let back = axi(&["emulate", "--viewport", "1280x900x1"]);

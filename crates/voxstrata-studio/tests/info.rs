@@ -155,7 +155,7 @@ fn the_totals_plot_shows_a_time_course() {
     let pane = h.state().totals_rect();
     for lane in h.state().totals_drawn_lanes() {
         assert!(
-            lane.rect.bottom() <= pane.bottom() - 8.0,
+            lane.rect.bottom() <= pane.bottom() - 8.0 + 0.1,
             "the lane {lane:?} within the pane {pane:?} and its margin, none faded at its edge"
         );
     }

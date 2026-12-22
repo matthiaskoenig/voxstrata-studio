@@ -1670,3 +1670,53 @@ fn the_progress_ends_with_the_inputs_and_its_empty_track_shows() {
         );
     }
 }
+
+#[test]
+fn the_form_takes_the_room_its_actions_leave() {
+    // before a run the actions keep no room for what it will say: the inputs have it, down to
+    // the time's section at 1280 x 800
+    let (mut h, _worker) = harness("scene=hcc&hcc.days=1");
+    h.set_size(egui::vec2(1280.0, 800.0));
+    ready(&mut h);
+    for _ in 0..6 {
+        h.step();
+    }
+    let button = |h: &Harness<'static, StudioApp>, name: &str| {
+        h.get_by_role_and_label(Role::Button, name).rect()
+    };
+    let parts = [
+        h.get_by_label(panel(&h).status()).rect(),
+        h.get_by_label(&panel(&h).mode_line()).rect(),
+        h.get_by_role(Role::ProgressIndicator).rect(),
+        button(&h, "Run"),
+        button(&h, "Download ZIP"),
+    ];
+    let mut order = parts;
+    order.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    for pair in order.windows(2) {
+        assert!(
+            pair[1].top() - pair[0].bottom() <= 24.0,
+            "no empty room between {:?} and {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    let inputs = panel(&h).inputs_rect().expect("the inputs");
+    let time = h.get_by_role_and_label(Role::Label, "Time").rect();
+    assert!(
+        inputs.contains_rect(time),
+        "the time's section {time:?} in view in {inputs:?}"
+    );
+    // Run pressed, its lines take their room above the buttons: Stop stays under the pointer
+    let stop = button(&h, "Stop");
+    h.get_by_role_and_label(Role::Button, "Run").click();
+    for _ in 0..6 {
+        h.step();
+    }
+    assert_eq!(panel(&h).phase(), Phase::Loading);
+    let now = button(&h, "Stop");
+    assert!(
+        (now.min - stop.min).length() <= 0.5,
+        "Stop where it was: {stop:?} then {now:?}"
+    );
+}

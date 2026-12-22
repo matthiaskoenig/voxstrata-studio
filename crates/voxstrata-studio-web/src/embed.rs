@@ -64,6 +64,14 @@ impl WebHandle {
         Some(app.hint_rooms([x, y]).into_iter().flatten().collect())
     }
 
+    /// Where such a hint may stand over the panel's overlays where it fits none of these rooms:
+    /// within the panel, under its tools ([`StudioApp::hint_over`]; empty: nowhere); undefined
+    /// while the window is busy.
+    pub fn hint_over(&self, x: f32, y: f32) -> Option<Vec<f32>> {
+        let app = self.runner.app_mut::<StudioApp>()?;
+        Some(app.hint_over([x, y]).into_iter().flatten().collect())
+    }
+
     /// Lose the render worker's device, as the browser does where a tab is put away or the
     /// driver resets (for the page's tests): the worker comes back on a new one.
     pub fn lose_device(&self) {

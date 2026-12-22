@@ -351,7 +351,7 @@ fn the_probe_shows_the_perfusion_at_a_pinned_point_when_the_pointer_is_away() {
     settle(&mut h);
     h.state_mut().pin_points(&[vec![35.0, 25.0, 15.0]]);
     settle(&mut h);
-    let probe = perfusion_at_point_1(&mut h, "35.0, 25.0, 15.0 \u{00b5}m");
+    let probe = perfusion_at_point_1(&mut h, "35.0, 25.0, 15.0\u{a0}\u{00b5}m");
     assert_eq!(probe["at_pin"], 1, "{probe}");
     let pressure = probe["flow"]["pressure"].as_f64().unwrap();
     assert!((pressure - (1000.0 - 2.0 * 35.0)).abs() < 1e-9, "{probe}");
@@ -370,7 +370,7 @@ fn the_probe_shows_the_perfusion_at_a_pinned_point_when_the_pointer_is_away() {
     // in voxel (3, 2, 1) (the grid starts at 10, 20, 30 um)
     h.state_mut().pin_points(&[vec![27.5, 32.5, 37.5]]);
     settle(&mut h);
-    let probe = perfusion_at_point_1(&mut h, "27.5, 32.5, 37.5 \u{00b5}m");
+    let probe = perfusion_at_point_1(&mut h, "27.5, 32.5, 37.5\u{a0}\u{00b5}m");
     assert_eq!(probe["flow"]["pressure"].as_f64(), Some(940.0), "{probe}");
     assert_eq!(probe["flow"]["speed"].as_f64(), Some(10.0), "{probe}");
     // the pointer on a panel: the probe reads there again
@@ -553,7 +553,7 @@ fn the_readout_and_the_legend_write_a_point_alike() {
     use voxstrata_doc::format::format_point;
     assert_eq!(
         format_point([50278.94, -49575.0, 9785.36]),
-        "50278.9, \u{2212}49575.0, 9785.4 \u{00b5}m"
+        "50278.9, \u{2212}49575.0, 9785.4\u{a0}\u{00b5}m"
     );
     let dir = tempfile::tempdir().unwrap();
     // cubes of 1 mm: coordinates of thousands of um
@@ -566,7 +566,7 @@ fn the_readout_and_the_legend_write_a_point_alike() {
     h.state_mut().pin_points(&[vec![3500.0, 2500.0, 1500.0]]);
     settle(&mut h);
     assert!(
-        h.query_by_label("3500.0, 2500.0, 1500.0 \u{00b5}m")
+        h.query_by_label("3500.0, 2500.0, 1500.0\u{a0}\u{00b5}m")
             .is_some(),
         "the legend's point"
     );
@@ -904,7 +904,7 @@ fn points_clicked_on_a_real_mesh_s_surface_pin_again_when_their_link_is_opened()
         .unwrap()
     };
     // eight clicks along the walls
-    for (i, dx) in [-42.0, -30.0, -18.0, -6.0, 6.0, 18.0, 30.0, 42.0]
+    for (i, dx) in [-35.0, -25.0, -15.0, -5.0, 5.0, 15.0, 25.0, 35.0]
         .into_iter()
         .enumerate()
     {

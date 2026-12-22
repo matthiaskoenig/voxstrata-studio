@@ -106,8 +106,7 @@ const STYLE = `
     color: var(--status-text, inherit); background: var(--status-back, transparent);
   }
   .status:empty { display: none; }
-  /* centred in its inset: where Studio says it covers none of a view's overlays (#placeHint),
-     else the element */
+  /* centred in its inset, where Studio says it may stand (#placeHint) */
   .hint {
     position: absolute; inset: 0 24px; margin: auto; width: fit-content; height: fit-content;
     box-sizing: border-box; padding: 8px 14px; border-radius: 6px;
@@ -118,6 +117,8 @@ const STYLE = `
   .hint.shown { opacity: 1; }
   /* where a view leaves it little room: as Studio's small text and its overlays' margins */
   .hint.compact { font-size: 11px; line-height: 1.25; padding: 4px 8px; }
+  /* over a low view's overlays: at its bottom, clear of the readout at its top */
+  .hint[data-fit="over"] { margin: auto auto 0; }
 `;
 
 class VoxstrataStudio extends HTMLElement {
@@ -444,47 +445,36 @@ class VoxstrataStudio extends HTMLElement {
 
   // The hint centred in a room Studio leaves clear over the view at (x, y) of the canvas (its
   // title, tools, notes, time, readout, legend and scale bar uncovered): the first it fits in,
-  // as it is or else compact, or the one it overflows least; where Studio says none, centred on
-  // the element. Its `data-fit` says which: "room", "least" or "none".
+  // as it is or else compact. Where it fits none, compact at the view's bottom under its
+  // tools (never over the bars beside the view); where the view is too low for that it is not
+  // shown. Its `data-fit` says which: "room", "over" or "none".
   #placeHint(x, y) {
     const handle = this.#run?.handle;
     const rooms = handle ? handle.hint_rooms(x, y) : [];
+    const over = handle ? handle.hint_over(x, y) : [];
     // (the window busy: where it was)
-    if (rooms === undefined) return;
+    if (rooms === undefined || over === undefined) return;
     const hint = this.#hint;
     const frame = hint.parentElement;
-    hint.style.maxWidth = "";
-    hint.style.margin = "";
-    let least = null;
-    for (const compact of [false, true]) {
+    // whether it fits in the place `[left, top, right, bottom]`, laid out there
+    const fits = ([left, top, right, bottom]) => {
+      hint.style.inset =
+        `${top}px ${frame.clientWidth - right}px ${frame.clientHeight - bottom}px ${left}px`;
+      return hint.offsetWidth < right - left + 1 && hint.offsetHeight < bottom - top + 1;
+    };
+    const place = (places, compact, fit) => {
       hint.classList.toggle("compact", compact);
-      for (let i = 0; i + 4 <= rooms.length; i += 4) {
-        const room = rooms.slice(i, i + 4);
-        const [left, top, right, bottom] = room;
-        hint.style.inset =
-          `${top}px ${frame.clientWidth - right}px ${frame.clientHeight - bottom}px ${left}px`;
-        const over = Math.max(0, hint.offsetWidth - (right - left)) +
-          Math.max(0, hint.offsetHeight - (bottom - top));
-        if (over < 1) {
-          hint.dataset.fit = "room";
-          return;
-        }
-        if (!least || over < least.over) least = { over, compact, room };
+      hint.dataset.fit = fit;
+      for (let i = 0; i + 4 <= places.length; i += 4) {
+        if (fits(places.slice(i, i + 4))) return true;
       }
-    }
-    hint.dataset.fit = least ? "least" : "none";
-    hint.classList.toggle("compact", least?.compact ?? false);
-    hint.style.inset = "";
-    if (!least) return;
-    // overflowing every room, it keeps to the one it overflows least (never over the bars
-    // beside the view, nor over another room's overlays across): wrapped to its width, its
-    // top at the room's, below it only as far as it must
-    const [left, top, right] = least.room;
-    hint.style.maxWidth = `${right - left}px`;
-    hint.style.margin = "0";
-    hint.style.inset = `${top}px auto auto ${left}px`;
-    const w = hint.offsetWidth;
-    hint.style.inset = `${top}px auto auto ${left + Math.max(0, (right - left - w) / 2)}px`;
+      return false;
+    };
+    hint.style.visibility = "";
+    if (place(rooms, false, "room") || place(rooms, true, "room") ||
+      place(over, true, "over")) return;
+    hint.dataset.fit = "none";
+    hint.style.visibility = "hidden";
   }
 
   #say(text) {
