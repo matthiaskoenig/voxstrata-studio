@@ -86,6 +86,20 @@ fn unit(axis: u32) -> vec3<f32> {
     return vec3<f32>(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
 }
 
+// Whether a plane (of the box or the clip) may cut the piece `a`-`b` of radius `r`.
+fn may_be_cut(a: vec3<f32>, b: vec3<f32>, r: f32) -> bool {
+    let past = any(min(a, b) - r < u.lo.xyz) || any(max(a, b) + r > u.hi.xyz);
+    let m = u.clip.xyz;
+    return past || (u.lo.w > 0.5 && max(dot(m, a), dot(m, b)) + r * length(m) > u.clip.w);
+}
+
+// Whether all of the piece `a`-`b` of radius `r` lies on the side a plane cuts away.
+fn cut_away(a: vec3<f32>, b: vec3<f32>, r: f32) -> bool {
+    let past = any(max(a, b) + r < u.lo.xyz) || any(min(a, b) - r > u.hi.xyz);
+    let m = u.clip.xyz;
+    return past || (u.lo.w > 0.5 && min(dot(m, a), dot(m, b)) - r * length(m) > u.clip.w);
+}
+
 @vertex
 fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     var out: TubeOut;
@@ -111,8 +125,17 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     // its caps are drawn by their share of the pixels they touch, whose middles may lie half a
     // pixel's diagonal off them
     if radius > p.a_radius.w {
-        out.thin = vec2<f32>(p.a_radius.w, p.a_radius.w + 0.75 * per_px);
-        radius = max(radius, out.thin.y);
+        let reach = p.a_radius.w + 0.75 * per_px;
+        // (only where a plane may cut it: the rest, nearly all of a large tree, is met once)
+        if may_be_cut(a, p.b, max(radius, reach)) {
+            out.thin = vec2<f32>(p.a_radius.w, reach);
+            radius = max(radius, reach);
+        }
+    }
+    if cut_away(a, p.b, radius) {
+        out.position = NOWHERE;
+        out.world = vec3<f32>(0.0);
+        return out;
     }
     // a margin so the box's faces never touch the capsule's silhouette
     let r = radius * 1.02 + 1e-4;
@@ -306,6 +329,7 @@ fn meet(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, r: f32) -> M
         }
     }
     met.found = ta <= tb;
+    met.cut = met.cut && met.found;
     met.t = ta;
     return met;
 }
@@ -322,9 +346,15 @@ fn cap_share(
     if u.eye.w > 0.5 {
         px = px * dot(hit - ro, normalize(m[3].xyz));
     }
+    let ba = pb - pa;
+    // well inside the cap (nearly all of a wide one): farther from its edge than the places are
+    // from the hit, on a plane seen at an angle
+    let inside = r - distance(hit, pa + ba * clamp(dot(hit - pa, ba) / max(dot(ba, ba), 1e-20), 0.0, 1.0));
+    if inside * abs(dot(n, rd)) > px {
+        return 1.0;
+    }
     let right = normalize(m[0].xyz) * px;
     let up = normalize(m[1].xyz) * px;
-    let ba = pb - pa;
     var covered = 0.0;
     for (var i = 0u; i < 16u; i = i + 1u) {
         let x = (f32(i % 4u) - 1.5) * 0.25;
@@ -358,33 +388,27 @@ fn fs_tube(in: TubeOut) -> Lit {
     }
     // a piece thinner than a pixel is drawn a pixel wide, but its cap by the share of the pixel
     // it covers: a pixel wide it would be a bright speck on the cut face
+    let thin = in.thin.y > 0.0;
     var share = 1.0;
-    var met = Met(false, 0.0, false, 0u, vec3<f32>(0.0));
-    if in.thin.y > 0.0 {
-        met = meet(ro, rd, pa, pb, in.thin.y);
-        if !met.found {
-            discard;
-        }
-        share = 0.0;
-        if met.cut {
-            share = cap_share(ro, rd, ro + rd * met.t, met.normal, pa, pb, in.thin.x);
-        }
-    }
-    if share == 0.0 || in.thin.y == 0.0 {
-        share = 1.0;
-        met = meet(ro, rd, pa, pb, r);
-        if met.cut && in.thin.y > 0.0 {
-            discard;
-        }
+    var met = meet(ro, rd, pa, pb, select(r, in.thin.y, thin));
+    if met.cut {
+        share = cap_share(
+            ro, rd, ro + rd * met.t, met.normal, pa, pb, select(r, in.thin.x, thin),
+        );
         // a wider piece cut at its tip or its side may have a cap smaller than a pixel too: one
         // which covers less than half of a pixel whose middle it covers (at an edge, or it would
         // be more) fades with what it covers
-        if met.found && met.cut {
-            let of_pixel = cap_share(ro, rd, ro + rd * met.t, met.normal, pa, pb, r);
-            share = min(1.0, 2.0 * of_pixel);
+        if !thin {
+            share = min(1.0, 2.0 * share);
         }
     }
-    if !met.found {
+    // off its cap a thin piece is its body, a pixel wide
+    if thin && met.found && (!met.cut || share == 0.0) {
+        share = 1.0;
+        met = meet(ro, rd, pa, pb, r);
+        met.found = met.found && !met.cut;
+    }
+    if !met.found || share == 0.0 {
         discard;
     }
     let cut = met.cut;
