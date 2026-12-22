@@ -15,6 +15,7 @@ mod http;
 #[cfg(not(target_arch = "wasm32"))]
 mod http_native;
 mod memory;
+mod ranges;
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -60,6 +61,12 @@ pub trait Store: Send + Sync {
     /// The directory the keys are files of, where they are (a store on this machine's disk).
     fn local_dir(&self) -> Option<&std::path::Path> {
         None
+    }
+
+    /// Where the store is, as a message names it: its URL, or its directory (`None`: nowhere to
+    /// name, as a store in memory).
+    fn place(&self) -> Option<String> {
+        self.local_dir().map(|d| d.display().to_string())
     }
 
     /// When `key` was last written, s since 1970-01-01 UTC; `None` where the key does not exist
@@ -117,13 +124,17 @@ fn meta_error(what: &str, message: impl std::fmt::Display) -> DataError {
     DataError::Metadata(format!("{what}: {message}"))
 }
 
-/// Read and parse `<path>/zarr.json`.
+/// Read and parse `<path>/zarr.json`; without that of the root (`path` empty) there is no store
+/// ([`DataError::NoStore`]).
 pub async fn metadata(store: &dyn Store, path: &str) -> Result<Value, DataError> {
     let key = join(path, "zarr.json");
     let bytes = store
         .get(&key, ByteRange::All)
         .await?
-        .ok_or_else(|| DataError::Metadata(format!("{key} does not exist")))?;
+        .ok_or_else(|| match store.place() {
+            Some(at) if key == "zarr.json" => DataError::NoStore { at },
+            _ => DataError::Metadata(format!("{key} does not exist")),
+        })?;
     serde_json::from_slice(&bytes).map_err(|e| meta_error(&key, e))
 }
 

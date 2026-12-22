@@ -92,6 +92,51 @@ fn files_are_served_as_the_web_builds_hosts_serve_them() {
 }
 
 #[test]
+fn hosts_answer_ranges_each_in_its_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let body: Vec<u8> = (0..500u32).map(|i| (i % 13) as u8).collect();
+    std::fs::write(dir.path().join("c.bin"), &body).unwrap();
+    let host = voxstrata_devhost::serve(dir.path().to_path_buf(), 0).unwrap();
+    let send = |method: &str, path: &str, headers: &str| {
+        ask(
+            host.port,
+            &format!("{method} {path} HTTP/1.1\r\nHost: h\r\n{headers}\r\n"),
+        )
+    };
+    // a plain file, and one of a bucket: the part asked for
+    for path in ["/c.bin", "/bucket/c.bin"] {
+        let (head, got) = send("GET", path, "Range: bytes=-8\r\n");
+        assert!(head.starts_with("HTTP/1.1 206"), "{path}: {head}");
+        assert!(head.contains("Content-Range: bytes 492-499/500"), "{head}");
+        assert_eq!(got, body[492..]);
+    }
+    // a host which knows no ranges, and blobs asked for a suffix: the whole file
+    for (path, range) in [
+        ("/whole/c.bin", "bytes=0-9"),
+        ("/whole/c.bin", "bytes=-8"),
+        ("/blobs/c.bin", "bytes=-8"),
+    ] {
+        let (head, got) = send("GET", path, &format!("Range: {range}\r\n"));
+        assert!(head.starts_with("HTTP/1.1 200"), "{path} {range}: {head}");
+        assert_eq!(got, body);
+    }
+    let (head, _) = send("GET", "/blobs/c.bin", "Range: bytes=0-9\r\n");
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    // a bucket lets any page read it, and takes no bearer token
+    let (head, _) = send("OPTIONS", "/bucket/c.bin", "Origin: http://p\r\n");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(
+        head.contains("Access-Control-Allow-Headers: Range"),
+        "{head}"
+    );
+    let (head, _) = send("GET", "/bucket/c.bin", "Authorization: Bearer t\r\n");
+    assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+    // no other path is another origin's to read
+    let (head, _) = send("GET", "/c.bin", "Origin: http://p\r\n");
+    assert!(!head.contains("Access-Control"), "{head}");
+}
+
+#[test]
 fn a_static_stand_in_of_an_api_answers_its_paths() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("api")).unwrap();

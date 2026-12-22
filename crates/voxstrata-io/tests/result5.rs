@@ -189,6 +189,41 @@ fn refresh_sees_new_times() {
 }
 
 #[test]
+fn a_store_made_again_in_place_must_be_opened_again() {
+    let of = |started: &str| {
+        builder().provenance(serde_json::json!({
+            "run": {"started_utc": started, "ended_utc": null}
+        }))
+    };
+    let first = "2026-12-20T10:00:00Z";
+    let remakes: [(&str, Result5Builder); 3] = [
+        ("another run of the same study", of("2026-12-21T10:00:00Z")),
+        (
+            "other times",
+            Result5Builder::new([40, 24, 9], 5.0, &[0.0, 3.0, 5.0]).field(
+                "glucose",
+                "mM",
+                |t, z, y, x| code(t, x, y, z),
+            ),
+        ),
+        ("fewer times written", of(first).written(1)),
+    ];
+    for (what, remake) in remakes {
+        let dir = tempfile::tempdir().unwrap();
+        of(first).written(3).write(dir.path());
+        let store = open(dir.path());
+        remake.write(dir.path());
+        let e = pollster::block_on(store.refresh()).unwrap_err();
+        assert!(
+            matches!(e, voxstrata_io::IoError::Data(DataError::MadeAgain)),
+            "{what}: {e:?}"
+        );
+        assert_eq!(store.written(), 3, "{what}");
+        assert!(open(dir.path()).written() > 0, "{what}: it opens again");
+    }
+}
+
+#[test]
 fn a_store_that_grows_names_the_finest_level_and_extent_of_its_new_times() {
     // a run still writing, its level 0 at every second time: the times written since the store
     // opened draw from their own finest level, not the coarsest

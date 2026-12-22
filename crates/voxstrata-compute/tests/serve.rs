@@ -113,37 +113,93 @@ fn a_server_needing_a_token_asks_once() {
     assert_eq!(pollster::block_on(with.stores()).unwrap().len(), 1);
 }
 
-#[test]
-fn an_address_that_is_no_server_says_so_once() {
-    // nothing listens
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let nobody = ServeClient::new(
-        Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap(),
-        None,
-    );
-    assert_eq!(pollster::block_on(nobody.info()), Err(ServeError::NoServer));
-    // something else listens: a web page
+/// A server which answers every request with `answer`.
+fn answering(answer: String) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut buffer = [0u8; 2048];
             let _ = stream.read(&mut buffer);
-            let body = "<html>hello</html>";
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let _ = write!(stream, "{answer}");
         }
     });
-    let page = ServeClient::new(Url::parse(&format!("http://{addr}/")).unwrap(), None);
-    assert_eq!(pollster::block_on(page.info()), Err(ServeError::NoServer));
+    Url::parse(&format!("http://{addr}/")).unwrap()
+}
+
+/// An answer of status `status` holding `body`.
+fn http(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[test]
+fn an_address_that_is_no_server_says_so_once() {
+    // something else answers: a web page, a host without such a file, object storage, another
+    // format of the API
+    let other = r#"{"type":"info","format":"serve-9","voxstrata":"9.0.0","formats":[],"runs":false,"max_runs":0}"#;
+    for answer in [
+        http("200 OK", "<html>hello</html>"),
+        http("404 Not Found", "<html>none</html>"),
+        http("403 Forbidden", "<Error><Code>AccessDenied</Code></Error>"),
+        http("200 OK", other),
+    ] {
+        let page = ServeClient::new(answering(answer.clone()), None);
+        assert_eq!(
+            pollster::block_on(page.info()),
+            Err(ServeError::NoServer),
+            "{answer}"
+        );
+    }
+    // a server which answers with its own words is one
+    let words = r#"{"type":"error","message":"the host h is not served"}"#;
+    let refusing = ServeClient::new(answering(http("403 Forbidden", words)), None);
+    assert_eq!(
+        pollster::block_on(refusing.info()),
+        Err(ServeError::Refused {
+            status: 403,
+            message: "the host h is not served".to_owned()
+        })
+    );
+}
+
+#[test]
+fn an_address_nothing_answers_at_is_not_reached() {
+    // nothing listens on the port, or the connection closes without an answer
+    let down = FakeServe::start(Vec::new(), None);
+    down.set_down(true);
+    for base in [
+        Url::parse("http://127.0.0.1:1/").unwrap(),
+        down.base().clone(),
+    ] {
+        let e = pollster::block_on(ServeClient::new(base.clone(), None).info()).unwrap_err();
+        assert!(matches!(e, ServeError::Unreachable(_)), "{base}: {e:?}");
+    }
+    // up again it answers
+    down.set_down(false);
+    assert!(pollster::block_on(client(&down, None).info()).is_ok());
+}
+
+#[test]
+fn a_store_made_again_is_found_at_its_new_address() {
+    let fake = FakeServe::start(vec![store("runs/a", 3), store("runs/b", 1)], None);
+    let client = client(&fake, None);
+    let old = client.store_url(&store("runs/a", 3));
+    let now = testing::made_again(store("runs/a", 1), "ba9876543210");
+    fake.set_stores(vec![now, store("runs/b", 1)]);
+    let current = |url: &str| pollster::block_on(client.current_url(url)).unwrap();
+    let expected = format!("{}g/ba9876543210/stores/runs/a/result.zarr", fake.base());
+    assert_eq!(current(&old), Some(expected.clone()));
+    assert_eq!(
+        current(&format!("{}stores/runs/a/result.zarr", fake.base())),
+        Some(expected)
+    );
+    // a store no longer listed, or of another server
+    assert_eq!(current(&old.replace("runs/a", "runs/c")), None);
+    assert_eq!(current("http://h/g/0123456789ab/stores/runs/a"), None);
 }
 
 #[test]

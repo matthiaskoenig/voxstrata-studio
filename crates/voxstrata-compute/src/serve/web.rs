@@ -8,10 +8,25 @@ use web_sys::{ReadableStreamDefaultReader, Request, RequestInit, Response};
 
 use super::{Ended, ServeError, Sink, SseParser, StreamEvent, after};
 
-/// What a `fetch` that failed means: a page's fetch cannot tell a refused connection from
-/// another loss, so it is no server.
+/// The origin of the page.
+fn origin() -> String {
+    let global = js_sys::global();
+    match global.dyn_ref::<web_sys::Window>() {
+        Some(window) => window.origin(),
+        None => global
+            .unchecked_into::<web_sys::WorkerGlobalScope>()
+            .origin(),
+    }
+}
+
+/// What a `fetch` that failed means: a page is not told whether nothing answers or the answer is
+/// not its to read.
 fn lost(_: JsValue) -> ServeError {
-    ServeError::NoServer
+    ServeError::Unreachable(format!(
+        "Either no server runs there, or it does not let this page read it (CORS). Check the \
+         address, and start the server with --cors {}.",
+        origin()
+    ))
 }
 
 fn fetch(request: &Request) -> Promise {

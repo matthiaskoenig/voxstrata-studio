@@ -32,10 +32,13 @@ use web as transport;
 /// Why a request to a server failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ServeError {
-    /// Nothing at the address answers as `voxstrata serve` (nothing listens, or something else
-    /// does).
-    #[error("no voxstrata server answers at this address")]
+    /// What answers at the address is not `voxstrata serve`.
+    #[error("what answers at this address is not voxstrata serve")]
     NoServer,
+    /// Nothing answers at the address, or a browser does not let the page read what does: why,
+    /// as far as it is known.
+    #[error("{0}")]
+    Unreachable(String),
     /// The server needs its token (none given, or another).
     #[error("the server needs its token")]
     Unauthorized,
@@ -190,6 +193,16 @@ impl ServeClient {
             .to_owned()
     }
 
+    /// The status and text answered to `method` on `path` (with `body`).
+    async fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), ServeError> {
+        transport::request(method, &self.url(path), self.token.as_deref(), body).await
+    }
+
     /// The message answered to `method` on `path` (with `body`), or why there is none.
     async fn call(
         &self,
@@ -197,21 +210,50 @@ impl ServeClient {
         path: &str,
         body: Option<String>,
     ) -> Result<ServeMessage, ServeError> {
-        let (status, text) =
-            transport::request(method, &self.url(path), self.token.as_deref(), body).await?;
+        let (status, text) = self.ask(method, path, body).await?;
         if !(200..300).contains(&status) {
             return Err(refusal(status, &text));
         }
         serde_json::from_str(&text).map_err(|_| ServeError::NoServer)
     }
 
-    /// What the server is; [`ServeError::NoServer`] where it is none (another format too).
+    /// What the server is; [`ServeError::NoServer`] where what answers is none (another format
+    /// of its API too): a page, a bucket, a host without such a file.
     pub async fn info(&self) -> Result<ServeInfo, ServeError> {
-        match self.call("GET", "api", None).await {
+        let (status, text) = self.ask("GET", "api", None).await?;
+        match serde_json::from_str::<ServeMessage>(&text) {
             Ok(ServeMessage::Info(info)) if info.format == SERVE_FORMAT => Ok(info),
-            Ok(_) | Err(ServeError::Refused { status: 404, .. }) => Err(ServeError::NoServer),
-            Err(e) => Err(e),
+            // the server's own refusal, in its words
+            Ok(ServeMessage::Error { .. }) if status != 404 => Err(refusal(status, &text)),
+            _ if status == 401 || status >= 500 => Err(refusal(status, &text)),
+            _ => Err(ServeError::NoServer),
         }
+    }
+
+    /// The address now of the store at `url`, which its server served there
+    /// (`g/<generation>/stores/<store>`, or `stores/<store>`): its current generation's, where
+    /// the server still lists it (none: it does not, or `url` is of no such address).
+    pub async fn current_url(&self, url: &str) -> Result<Option<String>, ServeError> {
+        let store_of = |href: &str| -> Option<String> {
+            let href = href.trim_matches('/');
+            let store = match href.strip_prefix("g/") {
+                Some(rest) => rest.split_once('/')?.1.strip_prefix("stores/")?,
+                None => href.strip_prefix("stores/")?,
+            };
+            (!store.is_empty()).then(|| store.to_owned())
+        };
+        let below = url
+            .split(['?', '#'])
+            .next()
+            .and_then(|u| u.strip_prefix(self.base.as_str()));
+        let Some(wanted) = below.and_then(store_of) else {
+            return Ok(None);
+        };
+        let stores = self.stores().await?;
+        Ok(stores
+            .iter()
+            .find(|s| store_of(&s.href).as_ref() == Some(&wanted))
+            .map(|s| self.store_url(s)))
     }
 
     /// The stores found below the served directory.

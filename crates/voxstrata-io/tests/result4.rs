@@ -679,7 +679,9 @@ fn a_store_without_totals_or_run_asks_for_neither() {
 
 #[test]
 fn a_store_made_again_in_place_must_be_opened_again() {
-    let remakes: [fn() -> Result4Builder; 3] = [
+    let remakes: [fn() -> Result4Builder; 4] = [
+        // the same study run again
+        || builder3().run(serde_json::json!({"started": "2026-12-21T10:00:00Z"})),
         // another mesh
         || {
             Result4Builder::cubes([3, 1, 1], 10.0, &[0.0, 1.0, 2.0, 4.0])
@@ -694,7 +696,10 @@ fn a_store_made_again_in_place_must_be_opened_again() {
     ];
     for remake in remakes {
         let dir = tempfile::tempdir().unwrap();
-        builder3().written(1).write(dir.path());
+        builder3()
+            .run(serde_json::json!({"started": "2026-12-20T10:00:00Z"}))
+            .written(1)
+            .write(dir.path());
         let store = open_dir(dir.path());
         remake().written(2).write(dir.path());
         let e = pollster::block_on(store.refresh()).unwrap_err().to_string();

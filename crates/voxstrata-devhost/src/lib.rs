@@ -1,7 +1,10 @@
 //! A static host of a directory on 127.0.0.1, as the web build's hosts serve it: `cargo xtask
 //! web --serve` and the end-to-end checks serve the page with it, and the tests of HTTP stores
-//! their stores. Under `/gzip/` a file is served as a host which compresses does (nginx's `gzip
-//! on`); under `/locked/` only to a request with the bearer token [`LOCKED_TOKEN`] (as
+//! their stores. A part of a file (`Range`) is answered as such (206). Under `/gzip/` a file is
+//! served as a host which compresses does (nginx's `gzip on`); under `/whole/` as one which knows
+//! no ranges does (whole, whatever was asked); under `/bucket/` as object storage with a CORS rule
+//! does (S3, R2: read by any page, no bearer token taken), and under `/blobs/` as one of these
+//! which takes no suffix range (Azure's blobs); under `/locked/` only to a request with the bearer token [`LOCKED_TOKEN`] (as
 //! `voxstrata serve` answers), else 401. A path of no file whose `.json` is one is answered with
 //! that, and whose `.events` is one with its server-sent events, the stream then held open: a
 //! static stand-in of a server's API (`api.json`, `api/events.events`). The requests are told
@@ -177,12 +180,52 @@ fn answer_events(mut stream: TcpStream, events: &Path) -> std::io::Result<()> {
     }
 }
 
+/// The CORS rule of the buckets: any page reads them, parts of files too, and sees what the
+/// answers to those say.
+const BUCKET_RULE: &str = "Access-Control-Allow-Origin: *\r\n\
+     Access-Control-Expose-Headers: Content-Range, Content-Length, Content-Encoding, ETag\r\n";
+
 /// Answer `asked` with a file of `root` ([`answer`]).
 fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::Result<()> {
-    let (compressing, path) = match asked.path.strip_prefix("/gzip/") {
-        Some(rest) => (true, format!("/{rest}")),
-        None => (false, asked.path.clone()),
+    let under = |prefix: &str| {
+        asked
+            .path
+            .strip_prefix(prefix)
+            .map(|rest| format!("/{rest}"))
     };
+    let compressing = under("/gzip/");
+    let whole = under("/whole/");
+    let blobs = under("/blobs/");
+    let bucket = under("/bucket/").or_else(|| blobs.clone());
+    let range = asked
+        .range
+        .as_deref()
+        .filter(|r| whole.is_none() && !(blobs.is_some() && r.trim_start().starts_with("bytes=-")));
+    let mut headers = String::new();
+    if bucket.is_some() {
+        headers.push_str(BUCKET_RULE);
+        if asked.method == "OPTIONS" {
+            return write!(
+                stream,
+                "HTTP/1.1 200 OK\r\n{headers}Access-Control-Allow-Methods: GET, HEAD\r\n\
+                 Access-Control-Allow-Headers: Range\r\nContent-Length: 0\r\n\
+                 Connection: close\r\n\r\n"
+            );
+        }
+        if asked.authorization.is_some() {
+            return write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\n{headers}Content-Length: 0\r\n\
+                 Connection: close\r\n\r\n"
+            );
+        }
+    }
+    let path = compressing
+        .clone()
+        .or_else(|| whole.clone())
+        .or(bucket)
+        .unwrap_or_else(|| asked.path.clone());
+    let compressing = compressing.is_some();
     let name = if path == "/" {
         "index.html"
     } else {
@@ -200,7 +243,6 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
         }
         file = file.with_extension("json");
     }
-    let mut headers = String::new();
     let (status, body, kind) = match (inside, std::fs::read(&file)) {
         (true, Ok(body)) => {
             let kind = match file.extension().and_then(|e| e.to_str()) {
@@ -211,8 +253,8 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
                 _ => "application/octet-stream",
             };
             let len = body.len();
-            match (compressing, asked.range.as_deref()) {
-                (true, Some(range)) => match byte_range(range, len) {
+            match range {
+                Some(range) => match byte_range(range, len) {
                     Some((start, end)) => {
                         headers.push_str(&format!(
                             "Content-Range: bytes {start}-{}/{len}\r\n",
@@ -225,7 +267,7 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
                         ("416 Range Not Satisfiable", Vec::new(), kind)
                     }
                 },
-                (true, None) if asked.gzip => {
+                None if compressing && asked.gzip => {
                     headers.push_str("Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
                     ("200 OK", gzip(&body), kind)
                 }
@@ -234,7 +276,7 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
         }
         _ => ("404 Not Found", b"not found".to_vec(), "text/plain"),
     };
-    if compressing {
+    if whole.is_none() {
         headers.push_str("Accept-Ranges: bytes\r\n");
     }
     write!(

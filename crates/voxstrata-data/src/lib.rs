@@ -30,6 +30,38 @@ pub enum DataError {
         /// Why it failed.
         message: String,
     },
+    /// Nothing at the address (or the directory) is a store: its root metadata is not there,
+    /// though what holds it answers.
+    #[error("there is no store at {at}: no zarr.json is there. Check the address.")]
+    NoStore {
+        /// Where it was looked for: a URL, or a directory.
+        at: String,
+    },
+    /// The server of the store does not answer, or a browser does not let the page read what it
+    /// answers.
+    #[error("{0}")]
+    Unreachable(String),
+    /// The server of the store asks for a token (HTTP 401): none was given, or another.
+    #[error("the server asks for its token to read {at}")]
+    Locked {
+        /// What was asked for.
+        at: String,
+    },
+    /// The server of the store does not answer with a part of a file (HTTP 206), which every
+    /// read of a store but its metadata asks for.
+    #[error(
+        "the server does not send parts of files (HTTP 206 to a Range request), which Studio \
+         reads {at} by. Serve the store with voxstrata serve, or from object storage."
+    )]
+    NoRanges {
+        /// What was asked for.
+        at: String,
+    },
+    /// The store was made again: what was opened is gone, and the store in its place is opened
+    /// anew. Its server said so (HTTP 410 at the address of the store before), or its metadata
+    /// did.
+    #[error("the store was made again: open it again")]
+    MadeAgain,
     /// The store's data is damaged or not what the contract says: its metadata, or its chunks
     /// (which do not decode, or decode to the wrong size).
     #[error("{0}")]

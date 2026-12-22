@@ -1,10 +1,13 @@
 //! A store over HTTP with `Range` requests (the browser's `fetch`), such as `voxstrata serve`.
 
+use std::sync::Arc;
+
 use js_sys::Uint8Array;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortSignal, Request, RequestInit, Response};
 
+use super::ranges::{self, Answer, Ends, Transport};
 use super::{BoxFuture, ByteRange, Store};
 use voxstrata_data::DataError;
 
@@ -12,11 +15,13 @@ use voxstrata_data::DataError;
 /// hold the read, and every brick waiting on its chunk, for good).
 pub const TIMEOUT_SECONDS: u32 = 30;
 
-/// A store under a base URL: key `a/b` is `<base>/a/b`, with an optional bearer token.
+/// A store under a base URL: key `a/b` is `<base>/a/b`, with an optional bearer token. Parts of
+/// files are asked for by `Range` headers, and must come as such (206).
 #[derive(Debug, Clone)]
 pub struct HttpStore {
     base: String,
     token: Option<String>,
+    ends: Arc<Ends>,
 }
 
 fn error(what: &str, e: impl std::fmt::Debug) -> DataError {
@@ -34,70 +39,55 @@ fn failed(what: &str, message: String) -> DataError {
     }
 }
 
-impl HttpStore {
-    /// The store under `base` (its own query, if any, sent with each of its files), sending
-    /// `token` as a bearer token.
-    pub fn new(base: &str, token: Option<String>) -> HttpStore {
-        HttpStore {
-            base: base.to_owned(),
-            token,
-        }
-    }
-
-    async fn fetch(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
-        let url = super::key_url(&self.base, key);
-        if let ByteRange::At { len: 0, .. } = range {
-            return Ok(Some(Vec::new()));
-        }
-        let (response, signal) = self.send("GET", key, range).await?;
-        match response.status() {
-            404 => return Ok(None),
-            200 | 206 => {}
-            status => return Err(failed(&url, format!("HTTP {status}"))),
-        }
-        let buffer = JsFuture::from(response.array_buffer().map_err(|e| error(&url, e))?)
-            .await
-            .map_err(|e| timed_out(&url, &signal, e))?;
-        let mut bytes = Uint8Array::new(&buffer).to_vec();
-        // a server that ignores Range answers 200 with the whole file
-        if response.status() == 200 {
-            let size = bytes.len() as u64;
-            match range {
-                ByteRange::All => {}
-                ByteRange::At { start, len } => {
-                    bytes =
-                        bytes[start.min(size) as usize..(start + len).min(size) as usize].to_vec();
-                }
-                ByteRange::Suffix(n) => bytes = bytes[size.saturating_sub(n) as usize..].to_vec(),
-            }
-        }
-        Ok(Some(bytes))
+/// The origin of the page (or of the page of this worker).
+fn origin() -> String {
+    let global = js_sys::global();
+    match global.dyn_ref::<web_sys::Window>() {
+        Some(window) => window.origin(),
+        None => global
+            .unchecked_ref::<web_sys::WorkerGlobalScope>()
+            .origin(),
     }
 }
 
 impl HttpStore {
+    /// The store under `base` (its own query, if any, sent with each of its files), sending
+    /// `token` as a bearer token (none: no `Authorization` header).
+    pub fn new(base: &str, token: Option<String>) -> HttpStore {
+        // a suffix range is no simple header: of another origin it is asked for first, per file,
+        // which a range from a first to a last byte is not (with a token every request is)
+        let page = origin();
+        let own = base
+            .strip_prefix(page.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?']));
+        let ends = if own || token.is_some() {
+            Ends::by_suffix()
+        } else {
+            Ends::by_first_and_last()
+        };
+        HttpStore {
+            base: base.to_owned(),
+            token,
+            ends: Arc::new(ends),
+        }
+    }
+
     /// The answer to `method` of `key`, after at most [`TIMEOUT_SECONDS`].
-    async fn send(
+    async fn ask(
         &self,
         method: &str,
         key: &str,
-        range: ByteRange,
+        range: Option<String>,
     ) -> Result<(Response, AbortSignal), DataError> {
-        let url = super::key_url(&self.base, key);
+        let url = self.url(key);
         let init = RequestInit::new();
         init.set_method(method);
         let signal = AbortSignal::timeout_with_u32(TIMEOUT_SECONDS * 1000);
         init.set_signal(Some(&signal));
         let request = Request::new_with_str_and_init(&url, &init).map_err(|e| error(&url, e))?;
         let headers = request.headers();
-        match range {
-            ByteRange::All => {}
-            ByteRange::At { start, len } => headers
-                .set("Range", &format!("bytes={start}-{}", start + len - 1))
-                .map_err(|e| error(&url, e))?,
-            ByteRange::Suffix(n) => headers
-                .set("Range", &format!("bytes=-{n}"))
-                .map_err(|e| error(&url, e))?,
+        if let Some(range) = range {
+            headers.set("Range", &range).map_err(|e| error(&url, e))?;
         }
         if let Some(token) = &self.token {
             headers
@@ -114,17 +104,36 @@ impl HttpStore {
         };
         let response: Response = JsFuture::from(promise)
             .await
-            .map_err(|e| timed_out(&url, &signal, e))?
+            .map_err(|_| self.lost(&signal))?
             .dyn_into()
             .map_err(|e: JsValue| error(&url, e))?;
         Ok((response, signal))
     }
 
+    /// What a request which got no answer says. A page's `fetch` tells no more than that it
+    /// failed, whether nothing answers or the server does not let the page read it.
+    fn lost(&self, signal: &AbortSignal) -> DataError {
+        let at = &self.base;
+        DataError::Unreachable(if signal.aborted() {
+            format!(
+                "the server of {at} did not answer in {TIMEOUT_SECONDS} s. Check that it runs, \
+                 then try again."
+            )
+        } else {
+            format!(
+                "the browser could not read {at}. Either no server answers there, or the server \
+                 does not let this page read it (CORS). Check the address, and that the server \
+                 allows requests from {}.",
+                origin()
+            )
+        })
+    }
+
     /// When `key` was last written, as the server's `Last-Modified` says (a `HEAD` request);
     /// none where the server has no such file or does not say.
     async fn last_modified(&self, key: &str) -> Result<Option<f64>, DataError> {
-        let url = super::key_url(&self.base, key);
-        let (response, _) = self.send("HEAD", key, ByteRange::All).await?;
+        let url = self.url(key);
+        let (response, _) = self.ask("HEAD", key, None).await?;
         match response.status() {
             404 => Ok(None),
             200 => Ok(response
@@ -133,17 +142,53 @@ impl HttpStore {
                 .map_err(|e| error(&url, e))?
                 .as_deref()
                 .and_then(super::http_date_seconds)),
-            status => Err(failed(&url, format!("HTTP {status}"))),
+            status => Err(ranges::refused(url, status)),
         }
     }
 }
 
-/// The error of a request which failed: said to have timed out where `signal` gave up on it.
-fn timed_out(url: &str, signal: &AbortSignal, e: JsValue) -> DataError {
-    if signal.aborted() {
-        failed(url, format!("no answer in {TIMEOUT_SECONDS} s"))
-    } else {
-        error(url, e)
+impl Transport for HttpStore {
+    type Body = (Response, AbortSignal);
+
+    async fn send(
+        &self,
+        method: &str,
+        key: &str,
+        range: Option<String>,
+    ) -> Result<Answer<Self::Body>, DataError> {
+        let (response, signal) = self.ask(method, key, range).await?;
+        let header = |name: &str| response.headers().get(name).ok().flatten();
+        let encoded = header("Content-Encoding").is_some_and(|e| e != "identity");
+        Ok(Answer {
+            status: response.status(),
+            content_range: header("Content-Range"),
+            length: header("Content-Length")
+                .filter(|_| !encoded)
+                .and_then(|l| l.parse().ok()),
+            body: (response, signal),
+        })
+    }
+
+    async fn bytes(&self, key: &str, (response, signal): Self::Body) -> Result<Vec<u8>, DataError> {
+        let url = self.url(key);
+        let buffer = JsFuture::from(response.array_buffer().map_err(|e| error(&url, e))?)
+            .await
+            .map_err(|e| {
+                if signal.aborted() {
+                    failed(&url, format!("no answer in {TIMEOUT_SECONDS} s"))
+                } else {
+                    error(&url, e)
+                }
+            })?;
+        Ok(Uint8Array::new(&buffer).to_vec())
+    }
+
+    fn url(&self, key: &str) -> String {
+        super::key_url(&self.base, key)
+    }
+
+    fn ends(&self) -> &Ends {
+        &self.ends
     }
 }
 
@@ -153,7 +198,11 @@ impl Store for HttpStore {
         key: &'a str,
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
-        Box::pin(self.fetch(key, range))
+        Box::pin(ranges::read(self, key, range))
+    }
+
+    fn place(&self) -> Option<String> {
+        Some(self.base.clone())
     }
 
     fn modified<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<f64>, DataError>> {

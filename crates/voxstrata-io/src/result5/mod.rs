@@ -24,7 +24,7 @@ use contracts::{
 use glam::Vec3;
 use serde_json::Value;
 use voxstrata_data::volume::BrickSource;
-use voxstrata_data::{ImageInfo, TagKind};
+use voxstrata_data::{DataError, ImageInfo, TagKind};
 
 pub use field::ResultField;
 use images::ImageSpec;
@@ -117,6 +117,11 @@ fn meta_of(root: &Value) -> Result<(VoxelResultMeta, Option<Value>), IoError> {
         .and_then(|p| serde_json::from_value(p).ok());
     meta.check().map_err(|e| IoError::Contract(e.to_string()))?;
     Ok((meta, provenance))
+}
+
+/// When the run of the record `provenance` started, as it says.
+fn started(provenance: &Option<Value>) -> Option<&str> {
+    provenance.as_ref()?["run"]["started_utc"].as_str()
 }
 
 /// The leading output times written: the root's `written`, else (a store written before the
@@ -339,19 +344,25 @@ impl ResultStore {
     }
 
     /// Read the root attributes again: the output times written since (true when there are
-    /// more), seen by the images already open too, whose caches forget what was missing.
+    /// more), seen by the images already open too, whose caches forget what was missing. A store
+    /// made again since is no longer this one ([`DataError::MadeAgain`]): open it anew.
     pub async fn refresh(&self) -> Result<bool, IoError> {
         let (meta, provenance) = read_meta(self.store.as_ref()).await?;
         {
             let now = self.meta.read().expect("the root attributes");
-            if meta.times != now.times || meta.grid != now.grid {
-                return Err(IoError::Contract(
-                    "the store was made again with other times or another grid: open it again"
-                        .to_owned(),
-                ));
+            let ours = self.provenance.read().expect("the record");
+            // a run into the same directory: another start time, whatever else is the same
+            if meta.times != now.times
+                || meta.grid != now.grid
+                || started(&provenance) != started(&ours)
+            {
+                return Err(DataError::MadeAgain.into());
             }
         }
         let written = written(self.store.as_ref(), &meta, &self.groups).await?;
+        if written < self.written() {
+            return Err(DataError::MadeAgain.into());
+        }
         let before = self.written.swap(written, Ordering::AcqRel);
         *self.meta.write().expect("the root attributes") = meta;
         *self.provenance.write().expect("the record") = provenance;

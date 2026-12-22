@@ -17,6 +17,9 @@ pub const DAMAGED: &str = "the store's data is damaged or not in a format Studio
 pub const UNREACHABLE: &str =
     "the store did not answer. Check that it can be reached, then try again.";
 
+/// What a store made again while it was shown says: it is opened again by itself.
+pub const MADE_AGAIN: &str = "the store was made again. It is opened again now.";
+
 /// Where the raw details go: set once by the host (the browser's console); else the standard
 /// error stream.
 static LOG: OnceLock<fn(&str)> = OnceLock::new();
@@ -43,13 +46,22 @@ pub fn unread(subject: &str, e: &DataError) -> String {
             "{subject} are not written at this time yet: choose an earlier time, or wait until \
              the run writes it."
         ),
-        DataError::Store { .. } => {
+        DataError::Store { .. } | DataError::Unreachable(_) | DataError::NoStore { .. } => {
             log(&format!("{subject} could not be read: {e}"));
             format!("{subject} could not be read: {UNREACHABLE}")
         }
         DataError::Metadata(_) => {
             log(&format!("{subject} could not be read: {e}"));
             format!("{subject} could not be read: {DAMAGED}")
+        }
+        DataError::MadeAgain => {
+            format!("{subject} could not be read: {MADE_AGAIN}")
+        }
+        DataError::Locked { .. } | DataError::NoRanges { .. } => {
+            format!(
+                "{subject} could not be read: {}.",
+                e.to_string().trim_end_matches('.')
+            )
         }
         // what failed says what happened and what to do in its own words
         DataError::Failed(why) => {
@@ -86,6 +98,16 @@ mod tests {
             }),
             "The values of oxygen could not be read: the store did not answer. Check that it can \
              be reached, then try again."
+        );
+        assert_eq!(
+            said(DataError::Unreachable("no server answers at h".into())),
+            "The values of oxygen could not be read: the store did not answer. Check that it can \
+             be reached, then try again."
+        );
+        assert_eq!(
+            said(DataError::MadeAgain),
+            "The values of oxygen could not be read: the store was made again. It is opened \
+             again now."
         );
         assert_eq!(
             said(DataError::Metadata(

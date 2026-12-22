@@ -22,14 +22,16 @@ fn agent(timeout: Option<Duration>) -> ureq::Agent {
         .new_agent()
 }
 
-/// What a failed connection means.
+/// What a request which got no answer means: nothing answers there, or what does speaks no HTTP.
 fn lost(e: ureq::Error) -> ServeError {
     match e {
-        ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => ServeError::NoServer,
-        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            ServeError::NoServer
-        }
         ureq::Error::Protocol(_) | ureq::Error::BadUri(_) => ServeError::NoServer,
+        ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::Io(_)
+        | ureq::Error::Timeout(_) => ServeError::Unreachable(format!(
+            "Check the address, and that the server runs ({e})."
+        )),
         e => ServeError::Network(e.to_string()),
     }
 }

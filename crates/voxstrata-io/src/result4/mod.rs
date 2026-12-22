@@ -70,6 +70,8 @@ pub struct Result4Store {
     peak_speed: Option<f64>,
     vessels: Option<Vessels>,
     properties: Vec<PropertyInfo>,
+    /// When its run started, as the store said when it was opened (none: it does not).
+    started: Option<String>,
     /// Held by a refresh: one at a time, so `written` and the extents never go back.
     refreshing: futures_util::lock::Mutex<()>,
 }
@@ -83,6 +85,16 @@ impl std::fmt::Debug for Result4Store {
             .field("written", &self.written)
             .finish()
     }
+}
+
+/// When the run of the store `s` of the root attributes `meta` started, as its group `run` says
+/// (none: it does not).
+async fn read_started(s: &dyn Store, meta: &ResultMeta) -> Result<Option<String>, IoError> {
+    if !meta.run {
+        return Ok(None);
+    }
+    let group = metadata(s, "run").await?;
+    Ok(group["attributes"]["started"].as_str().map(str::to_owned))
 }
 
 /// The root attributes of the root group `root` (its `zarr.json`), checked against the contract.
@@ -243,7 +255,7 @@ impl Result4Store {
         let timed: Vec<String> = variables.iter().map(MeshVar::key).collect();
         let property_keys: Vec<String> = names.iter().map(|p| format!("properties/{p}")).collect();
         let arrays: Vec<&String> = timed.iter().chain(&property_keys).collect();
-        let (metas, extents, flow) = futures_util::future::join3(
+        let (metas, extents, flow, started) = futures_util::future::join4(
             futures_util::future::join_all(arrays.iter().map(|k| metadata(s, k))),
             read_extents(s, &timed, times),
             async {
@@ -253,6 +265,7 @@ impl Result4Store {
                     Ok(None)
                 }
             },
+            read_started(s, &meta),
         )
         .await;
         let flow = flow?;
@@ -332,6 +345,7 @@ impl Result4Store {
             flow,
             vessels,
             properties,
+            started: started?,
             refreshing: futures_util::lock::Mutex::new(()),
             store,
         })
@@ -419,7 +433,8 @@ impl Result4Store {
     }
 
     /// Read the root attributes again: the output times written since (true when there are
-    /// more), with their extents.
+    /// more), with their extents. A store made again since is no longer this one
+    /// ([`DataError::MadeAgain`]).
     async fn refresh_store(&self) -> Result<bool, IoError> {
         let _one = self.refreshing.lock().await;
         let s = self.store.as_ref();
@@ -444,12 +459,8 @@ impl Result4Store {
             Some(self.mesh.vertices.len() as u64),
             Some(self.mesh.cells.len() as u64),
         );
-        if !same || mesh != ours {
-            return Err(IoError::Contract(
-                "the store was made again with another mesh, other times or other values: \
-                 open it again"
-                    .to_owned(),
-            ));
+        if !same || mesh != ours || read_started(s, &meta).await? != self.started {
+            return Err(DataError::MadeAgain.into());
         }
         if written > before {
             let timed: Vec<String> = self
