@@ -161,14 +161,16 @@ pub struct Arrow {
     pub length: f32,
     /// The speed it is coloured by.
     pub speed: f32,
+    /// The normal of the plane it lies on (its head opens in it).
+    pub normal: Vec3,
 }
 
 impl Arrow {
-    /// The arrow's strokes on the plane of normal `normal`: its shaft and the two of its head.
-    pub fn strokes(&self, normal: Vec3) -> [[Vec3; 2]; 3] {
+    /// The arrow's strokes: its shaft and the two of its head.
+    pub fn strokes(&self) -> [[Vec3; 2]; 3] {
         let half = self.dir * (0.5 * self.length);
         let (tail, tip) = (self.at - half, self.at + half);
-        let side = normal.cross(self.dir).normalize_or_zero();
+        let side = self.normal.cross(self.dir).normalize_or_zero();
         let back = tip - self.dir * (0.35 * self.length);
         let aside = side * (0.2 * self.length);
         [[tail, tip], [tip, back + aside], [tip, back - aside]]
@@ -191,8 +193,6 @@ pub struct GlyphLayer {
     pub from: f32,
     /// Their opacity, 0 to 1 (0 draws none).
     pub opacity: f32,
-    /// The normal of the plane they lie on (their heads open in it).
-    pub normal: Vec3,
 }
 
 /// A segment with a value (what colours it by value; never NaN, which would make a scene unequal

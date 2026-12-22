@@ -253,7 +253,8 @@ impl Presenter {
                     }
                 }
             }
-            // the flow from the slice's plane: its pressure lines on the cut face
+            // the flow: its pressure lines and arrows on the cutaway's faces, its lines from the
+            // slice's plane
             if flat.is_none() {
                 let px =
                     f64::from(grid.voxel_size) * f64::from(pixels_per_unit(&camera, view.size));
@@ -261,9 +262,10 @@ impl Presenter {
                     axis: render_axis(axis),
                     position: position(doc, &grid, axis) as f32,
                     ideal: level_for(px, grid.levels),
-                    px_per_um: 1.0,
+                    px_per_um: pixels_per_unit(&camera, view.size) / view.scale.max(1e-3),
                     three_d: true,
-                    cut: settings.mode == Mode3d::Cutaway && clip.is_some(),
+                    cutaway: settings.mode == Mode3d::Cutaway,
+                    clip,
                     keep: clip.is_some().then_some(doc.shared.side),
                     time,
                 };
@@ -405,7 +407,8 @@ impl Presenter {
                         ideal,
                         px_per_um: (1.0 / framing.um_per_point.max(1e-12)) as f32,
                         three_d: false,
-                        cut: false,
+                        cutaway: false,
+                        clip: None,
                         keep: None,
                         time,
                     };

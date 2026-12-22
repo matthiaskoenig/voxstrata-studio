@@ -12,8 +12,9 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_pipeline::arrows::{self, ARROW_MIN_PX, ARROW_SPACING_UM, VectorSource};
 use voxstrata_pipeline::contours::{lines_on_slice, pressure_levels, tag_outlines};
 use voxstrata_pipeline::slice::{SliceValues, SliceValues3, flow_level};
+use voxstrata_render::volume::VolumeGrid;
 use voxstrata_render::{
-    Arrow, Axis, Colormap, GlyphLayer, LayerKind, LineColour, LinesLayer, Scale, Segment,
+    Arrow, Axis, Clip, Colormap, GlyphLayer, LayerKind, LineColour, LinesLayer, Scale, Segment,
 };
 
 use crate::format::{display_units, format_quantity};
@@ -33,12 +34,6 @@ pub const STILL: &str = "The fluid velocity is zero throughout the grid: no flow
 /// Why a still velocity of a mesh draws no flow.
 pub const STILL_MESH: &str = "The fluid velocity is zero throughout the mesh: no flow is drawn.";
 
-/// Why the 3D view draws no arrows.
-pub const ARROWS_IN_2D: &str = "A voxel store draws its arrows on the 2D slice";
-
-/// Why the 3D view of a mesh draws no arrows.
-pub const MESH_ARROWS_IN_2D: &str = "A mesh draws its arrows on the 2D slice";
-
 /// The layers of a panel's flow, by their offset from its first: the pressure lines, the flow
 /// lines and the arrows.
 pub(crate) const PRESSURE_LAYER: u64 = 3;
@@ -56,7 +51,7 @@ const FLOW_LINE_PX: f32 = 1.25;
 pub const SPEED_FROM: f32 = 0.4;
 
 /// The planes and lines kept (the last few planes a slice was moved through).
-const KEPT: usize = 24;
+const KEPT: usize = 64;
 
 /// A tag's outline: its colour over a halo of the background (CSS px), a mesh's and a voxel
 /// store's alike.
@@ -318,11 +313,13 @@ pub(crate) struct Plane {
     pub position: f32,
     /// The level whose voxels are about a pixel.
     pub ideal: u8,
-    /// CSS pixels per um (the arrows' spacing).
+    /// CSS pixels per um (the arrows' spacing), in 3D at what the camera looks at.
     pub px_per_um: f32,
-    /// The 3D view; with it, the clip (the pressure lines lie on its cut face).
+    /// The 3D view; with it whether it is the cutaway, whose faces the pressure lines and the
+    /// arrows lie on, and its clip.
     pub three_d: bool,
-    pub cut: bool,
+    pub cutaway: bool,
+    pub clip: Option<Clip>,
     /// The side of the plane the 3D view's clip keeps (none: no clip).
     pub keep: Option<crate::Side>,
     /// The panel's time index of a timed image.
@@ -338,7 +335,9 @@ pub(crate) struct Flow {
     asked: HashSet<FlowWant>,
     wants: Vec<FlowWant>,
     contours: HashMap<PlaneKey, Arc<[Segment]>>,
-    arrows: HashMap<(PlaneKey, u64), arrows::Arrows>,
+    arrows: HashMap<(Vec<PlaneKey>, u64), arrows::Arrows>,
+    /// The pressure lines on the faces each 3D panel showed last, with what they were made of.
+    on_faces: HashMap<usize, (Vec<PlaneKey>, Arc<[Segment]>)>,
     /// The flow lines and the arrows each panel showed last.
     shown: ShownFlow,
     /// The outlines of the boundary tags on a plane, by bit, for the bits shown.
@@ -422,30 +421,37 @@ impl Flow {
         };
         let plan = plan(settings, plane, &of);
         self.legends.insert(panel, plan.legend.clone());
-        let key = |image: &str, source: &dyn BrickSource, level: u8| PlaneKey {
-            image: image.to_owned(),
-            time: Flow::time_of(source, plane.time),
-            level,
-            axis: plane.axis,
-            position: f64::from(plane.position).to_bits(),
+        // the planes of the image `image` of `source` on each of `faces`, none finer than `finest`
+        let keys = |image: &str, source: &dyn BrickSource, faces: &[(Axis, f32)], finest: u8| {
+            faces
+                .iter()
+                .map(|&(axis, at)| PlaneKey {
+                    image: image.to_owned(),
+                    time: Flow::time_of(source, plane.time),
+                    level: flow_level(&source.grid(), axis, plane.ideal.max(finest)),
+                    axis,
+                    position: f64::from(at).to_bits(),
+                })
+                .collect::<Vec<PlaneKey>>()
         };
-        // the pressure lines: on the slice, or the cut face of the 3D cutaway
+        // the pressure lines: on the slice, or the faces of the 3D cutaway
         if let (Some(levels), Some(source)) = (&plan.pressure, images.pressure.clone()) {
             let finest = source.finest_level(Flow::time_of(source.as_ref(), plane.time));
-            let level = flow_level(&source.grid(), plane.axis, plane.ideal.max(finest));
-            let k = key("pressure", source.as_ref(), level);
-            if let Some(FlowData::Pressure(values)) = self.get(FlowWant::Pressure(k.clone())) {
-                let segments = self
-                    .contours
-                    .entry(k)
-                    .or_insert_with(|| {
+            let faces = plane.faces(&source.grid());
+            let mut read = Vec::new();
+            for k in keys("pressure", source.as_ref(), &faces, finest) {
+                if let Some(FlowData::Pressure(values)) = self.get(FlowWant::Pressure(k.clone())) {
+                    self.contours.entry(k.clone()).or_insert_with(|| {
                         lines_on_slice(&values, levels)
                             .into_iter()
                             .map(|[a, b]| segment(a, b))
                             .collect()
-                    })
-                    .clone();
-                layers.push(pressure_layer(segments));
+                    });
+                    read.push(k);
+                }
+            }
+            if !read.is_empty() {
+                layers.push(pressure_layer(self.lines_on(panel, read, plane)));
             }
         }
         let Some(speed) = &plan.speed else {
@@ -461,25 +467,35 @@ impl Flow {
             .map(|s| s.finest_level(Flow::time_of(s.as_ref(), plane.time)))
             .max()
             .unwrap_or(0);
-        let level = flow_level(&field.source.x.grid(), plane.axis, plane.ideal.max(finest));
-        let k = key(&field.key, field.source.x.as_ref(), level);
-        if speed.arrows
-            && let Some(FlowData::Vectors(values)) = self.get(FlowWant::Vectors(k.clone()))
-        {
-            let made = self
-                .arrows
-                .entry((k.clone(), speed.spacing.to_bits()))
-                .or_insert_with(|| {
-                    arrows::grid(&values, ARROW_SPACING_UM, plane.px_per_um, ARROW_MIN_PX)
+        let x = field.source.x.clone();
+        if speed.arrows {
+            let faces = keys(&field.key, x.as_ref(), &plane.faces(&x.grid()), finest);
+            // all of them asked for at once; drawn together, of one scale
+            let read: Vec<Option<Arc<SliceValues3>>> = faces
+                .iter()
+                .map(|k| match self.get(FlowWant::Vectors(k.clone())) {
+                    Some(FlowData::Vectors(values)) => Some(values),
+                    _ => None,
                 })
-                .clone();
-            let shown = self.shown.arrows(panel, &made.arrows, speed.cutoff);
-            layers.push(arrows_layer(shown, speed, plane.axis));
-            say_full(self.legends.get_mut(&panel), made.full);
+                .collect();
+            if let Some(read) = read.into_iter().collect::<Option<Vec<_>>>() {
+                let made = self
+                    .arrows
+                    .entry((faces, speed.spacing.to_bits()))
+                    .or_insert_with(|| {
+                        let read: Vec<&SliceValues3> = read.iter().map(Arc::as_ref).collect();
+                        arrows::grid_on_faces(&read, plane.clip, speed.spacing)
+                    })
+                    .clone();
+                let shown = self.shown.arrows(panel, &made.arrows, speed.cutoff);
+                layers.push(arrows_layer(shown, speed));
+                say_full(self.legends.get_mut(&panel), made.full, plane.three_d);
+            }
         }
         if speed.lines {
+            let slice = [(plane.axis, plane.position)];
             let want = FlowWant::Lines {
-                plane: k,
+                plane: keys(&field.key, x.as_ref(), &slice, finest).remove(0),
                 in_plane: !plane.three_d,
                 keep: plane.keep,
             };
@@ -489,6 +505,92 @@ impl Flow {
             }
         }
         (layers, plan.notes)
+    }
+}
+
+impl Plane {
+    /// The planes a panel draws the flow of a grid on: the slice; of the 3D cutaway the faces of
+    /// the grid's box the clip leaves something of, and the face it cuts.
+    fn faces(&self, grid: &VolumeGrid) -> Vec<(Axis, f32)> {
+        if !self.three_d {
+            return vec![(self.axis, self.position)];
+        }
+        if !self.cutaway {
+            return Vec::new();
+        }
+        let (lo, hi) = grid.bounds();
+        let mut faces = Vec::with_capacity(7);
+        for axis in [Axis::X, Axis::Y, Axis::Z] {
+            for at in [lo, hi] {
+                let whole = self.clip.is_none_or(|c| axis != self.axis || c.keeps(at));
+                if whole {
+                    faces.push((axis, at[axis.index()]));
+                }
+            }
+        }
+        let cut = (self.axis, self.position);
+        if self.clip.is_some() && !faces.contains(&cut) {
+            faces.push(cut);
+        }
+        faces
+    }
+}
+
+/// The parts of `segments` which `clip` keeps.
+pub(crate) fn clipped(segments: &[Segment], clip: Clip) -> Vec<Segment> {
+    let [x, y, z, c] = clip.half_space();
+    let m = glam::Vec3::new(x, y, z);
+    // (a line on the clip's own plane is kept whole)
+    let past = |p: glam::Vec3| m.dot(p) - c;
+    let room = 1e-5 * c.abs().max(1.0);
+    segments
+        .iter()
+        .filter_map(|s| {
+            let (a, b) = (past(s.a), past(s.b));
+            if a <= room && b <= room {
+                return Some(*s);
+            }
+            if a > room && b > room {
+                return None;
+            }
+            let at = s.a + (s.b - s.a) * (a / (a - b));
+            let mut part = *s;
+            if a > b {
+                part.a = at;
+            } else {
+                part.b = at;
+            }
+            Some(part)
+        })
+        .collect()
+}
+
+impl Flow {
+    /// The pressure lines of the planes `of`, made before, as panel `panel` draws them: of a 3D
+    /// view all of its faces', cut as the clip cuts them.
+    fn lines_on(&mut self, panel: usize, of: Vec<PlaneKey>, plane: &Plane) -> Arc<[Segment]> {
+        if let (false, [one]) = (plane.three_d, of.as_slice()) {
+            return self.contours[one].clone();
+        }
+        // (the face cut is of the clip's place: the same planes are the same clip, but for its
+        // side, which leaves other faces)
+        if let Some((from, lines)) = self.on_faces.get(&panel)
+            && *from == of
+        {
+            return lines.clone();
+        }
+        let mut lines = Vec::new();
+        for k in &of {
+            match plane.clip {
+                Some(clip) if k.axis != plane.axis => {
+                    lines.extend(clipped(&self.contours[k], clip));
+                }
+                _ => lines.extend_from_slice(&self.contours[k]),
+            }
+        }
+        let lines: Arc<[Segment]> = lines.into();
+        self.on_faces.insert(panel, (of, lines.clone()));
+        lines
     }
 }
 
@@ -614,9 +716,9 @@ pub(crate) struct FlowPlan {
 }
 
 /// What a panel of `settings` on `plane` draws of the flow `of`, alike for voxels and meshes:
-/// the pressure lines on the slice or the cut face of the 3D cutaway; the vectors chosen (arrows
-/// in 2D, lines in 3D) or the bar's flow (its arrows in 2D, its lines); the notes of what is not
-/// there; the legend.
+/// the pressure lines on the slice or the faces of the 3D cutaway; the vectors chosen (arrows
+/// in 2D, lines in 3D) or the bar's flow (its arrows on the slice or the faces, its lines); the
+/// notes of what is not there; the legend.
 pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> FlowPlan {
     let mut out = FlowPlan {
         pressure: None,
@@ -627,7 +729,7 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
     if settings.pressure_lines {
         match &of.pressure {
             None => out.notes.push(NO_PRESSURE.to_owned()),
-            Some(([lo, hi], units)) if !plane.three_d || plane.cut => {
+            Some(([lo, hi], units)) if !plane.three_d || plane.cutaway => {
                 let (step, levels) = pressure_levels(*lo, *hi);
                 if !levels.is_empty() {
                     out.legend.pressure = Some(format!(
@@ -675,7 +777,10 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
                     return out;
                 }
                 Some((peak, units)) => {
-                    let arrows_on = settings.arrows && !plane.three_d;
+                    let arrows_on = settings.arrows && (!plane.three_d || plane.cutaway);
+                    if !arrows_on && !settings.flow_lines {
+                        return out;
+                    }
                     let title = match (arrows_on, settings.flow_lines) {
                         (true, true) => "Flow lines and arrows",
                         (true, false) => "Flow arrows",
@@ -701,7 +806,7 @@ pub(crate) fn plan(settings: &PanelSettings, plane: &Plane, of: &FlowOf) -> Flow
     let spacing = arrows::spacing(plane.px_per_um, ARROW_SPACING_UM, ARROW_MIN_PX);
     let mut notes = vec!["Colour log of the speed".to_owned()];
     if arrows_on {
-        notes.push(arrows_note(spacing));
+        notes.push(arrows_note(spacing, plane.three_d));
     }
     out.legend.speed = Some(SpeedLegend {
         title,
@@ -729,14 +834,44 @@ struct Filtered<T> {
     shown: Arc<[T]>,
 }
 
+/// Lines, each cut by a clip or whole.
+type Parts = Vec<(Arc<[Segment]>, Option<Clip>)>;
+
 /// The flow lines and the arrows each panel showed last ([`Filtered`]).
 #[derive(Default)]
 pub(crate) struct ShownFlow {
+    /// The pressure lines of a panel of several geometries, with what they were taken from.
+    pressure: HashMap<usize, (Parts, Arc<[Segment]>)>,
     lines: HashMap<usize, Filtered<Segment>>,
     arrows: HashMap<usize, Filtered<Arrow>>,
 }
 
 impl ShownFlow {
+    /// The lines `parts` of panel `panel` as one, each as its clip leaves it.
+    pub(crate) fn pressure(&mut self, panel: usize, parts: Parts) -> Arc<[Segment]> {
+        if let [(lines, None)] = parts.as_slice() {
+            return lines.clone();
+        }
+        if let Some((from, lines)) = self.pressure.get(&panel)
+            && from.len() == parts.len()
+            && from
+                .iter()
+                .zip(&parts)
+                .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1)
+        {
+            return lines.clone();
+        }
+        let lines: Arc<[Segment]> = parts
+            .iter()
+            .flat_map(|(lines, clip)| match clip {
+                Some(clip) => clipped(lines, *clip),
+                None => lines.to_vec(),
+            })
+            .collect();
+        self.pressure.insert(panel, (parts, lines.clone()));
+        lines
+    }
+
     /// The flow lines `made` of panel `panel` as fast as `floor` (all of them at 0).
     pub(crate) fn lines(
         &mut self,
@@ -784,27 +919,34 @@ fn filtered<T: Copy>(
     shown
 }
 
-/// What the speeds' bar says of the arrows `spacing` um apart.
-fn arrows_note(spacing: f64) -> String {
+/// What the speeds' bar says of the arrows `spacing` um apart, on the slice or the faces of a
+/// 3D view (`three_d`).
+fn arrows_note(spacing: f64, three_d: bool) -> String {
+    let (on, plane) = if three_d {
+        ("the faces", "their planes")
+    } else {
+        ("the slice", "its plane")
+    };
     format!(
-        "Arrows one every {} on the slice; their length grows with the log of the speed in its \
-         plane",
+        "Arrows one every {} on {on}; their length grows with the log of the speed in {plane}",
         format_quantity(spacing, "um", 2)
     )
 }
 
-/// Say in `legend` the speed `full` (in its speeds' units) from which the slice's arrows are
-/// full length; nothing where there is no arrow (`full` 0).
-pub(crate) fn say_full(legend: Option<&mut FlowLegend>, full: f32) {
+/// Say in `legend` the speed `full` (in its speeds' units) from which the arrows of the slice (or
+/// of the faces of a 3D view, `three_d`) are full length; nothing where there is no arrow
+/// (`full` 0).
+pub(crate) fn say_full(legend: Option<&mut FlowLegend>, full: f32, three_d: bool) {
     let Some(legend) = legend else {
         return;
     };
     legend.arrows = match &legend.speed {
         Some(speed) if full > 0.0 => Some(format!(
-            "Arrows full length from {}\n({:.0}\u{a0}% of the slice's are not faster);\nfaster ones \
+            "Arrows full length from {}\n({:.0}\u{a0}% of the {} are not faster);\nfaster ones \
              are capped",
             format_quantity(f64::from(full), &speed.units, 3),
-            100.0 * arrows::FULL_PERCENTILE
+            100.0 * arrows::FULL_PERCENTILE,
+            if three_d { "faces'" } else { "slice's" }
         )),
         _ => None,
     };
@@ -833,14 +975,8 @@ pub(crate) fn pressure_layer(segments: Arc<[Segment]>) -> (u64, LayerKind) {
     )
 }
 
-/// The arrows `arrows` on the slice across `axis`, coloured by their speeds as `speed` says.
-pub(crate) fn arrows_layer(
-    arrows: Arc<[Arrow]>,
-    speed: &SpeedPlan,
-    axis: Axis,
-) -> (u64, LayerKind) {
-    let mut normal = glam::Vec3::ZERO;
-    normal[axis.index()] = 1.0;
+/// The arrows `arrows`, coloured by their speeds as `speed` says.
+pub(crate) fn arrows_layer(arrows: Arc<[Arrow]>, speed: &SpeedPlan) -> (u64, LayerKind) {
     (
         ARROWS_LAYER,
         LayerKind::Glyphs(GlyphLayer {
@@ -849,7 +985,6 @@ pub(crate) fn arrows_layer(
             colormap: Colormap::Magma,
             from: SPEED_FROM,
             opacity: speed.opacity,
-            normal,
         }),
     )
 }
@@ -885,7 +1020,7 @@ impl Flow {
         let Some(images) = self.images.tags.clone() else {
             return Vec::new();
         };
-        if plane.three_d && !plane.cut {
+        if plane.three_d && !(plane.cutaway && plane.clip.is_some()) {
             return Vec::new();
         }
         let shown = (0..images.kinds.len().min(TAG_COLOURS))

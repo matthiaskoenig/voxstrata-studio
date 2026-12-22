@@ -232,7 +232,7 @@ fn failed_by(want: &MeshWant, panic: &(dyn std::any::Any + Send)) -> String {
         MeshWant::Values { .. } | MeshWant::OnGeometry { .. } => "the values",
         MeshWant::Iso { .. } => "the iso-surface",
         MeshWant::PressureLines { .. } => "the pressure lines",
-        MeshWant::Arrows { .. } => "the flow arrows",
+        MeshWant::Arrows { .. } | MeshWant::FaceArrows { .. } => "the flow arrows",
         MeshWant::FlowLines { .. } => "the flow lines",
     };
     format!("Studio could not make {what}: {why}.")

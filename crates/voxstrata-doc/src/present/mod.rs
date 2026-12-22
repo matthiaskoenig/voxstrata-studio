@@ -37,9 +37,8 @@ pub use mesh_volume::{PointsRead, PointsWant, grid_refused, make_brick, mesh_gri
 
 use crate::flow::Flow;
 pub use crate::flow::{
-    ARROWS_IN_2D, FlowData, FlowImages, FlowLegend, FlowOffer, FlowWant, MESH_ARROWS_IN_2D,
-    NO_PRESSURE, NO_VELOCITY, Over, PlaneKey, SPEED_FROM, STILL, STILL_MESH, SpeedLegend,
-    TagImages, VectorField, read_flow,
+    FlowData, FlowImages, FlowLegend, FlowOffer, FlowWant, NO_PRESSURE, NO_VELOCITY, Over,
+    PlaneKey, SPEED_FROM, STILL, STILL_MESH, SpeedLegend, TagImages, VectorField, read_flow,
 };
 
 /// The open sources of a document by variable name.
@@ -738,13 +737,6 @@ impl Presenter {
             .panels
             .get(panel)
             .is_some_and(|p| p.settings.view == ViewKind::ThreeD);
-        if three_d {
-            let why = match offer.over {
-                Over::Grid => ARROWS_IN_2D,
-                Over::Mesh => MESH_ARROWS_IN_2D,
-            };
-            reasons.push((Setting::Arrows, why));
-        }
         if self.vessels.is_none() {
             reasons.push((Setting::Vessels, "This result has no vessel trees."));
         }
@@ -763,7 +755,8 @@ impl Presenter {
         if range[1] <= 0.0 {
             reasons.push((Setting::Log, "A range with no value above 0 stays linear."));
         }
-        // a volume or iso view has no cut: no edges, outlines nor pressure lines on it
+        // a volume or iso view has no cut: no edges, outlines, pressure lines nor arrows
+        // on it
         let mode = doc.panels.get(panel).map(|p| p.settings.mode);
         if three_d && !flat {
             let none = match mode {
@@ -771,15 +764,20 @@ impl Presenter {
                     "The volume view draws no edges: the cutaway and the 2D slice do.",
                     "The volume view outlines no tags: the cutaway and the 2D slice do.",
                     "The volume view draws no pressure lines: the cutaway and the 2D slice do.",
+                    "The volume view draws no arrows: the cutaway and the 2D slice do.",
                 ]),
                 Some(Mode3d::Iso) => Some([
                     "The iso view draws no edges: the cutaway and the 2D slice do.",
                     "The iso view outlines no tags: the cutaway and the 2D slice do.",
                     "The iso view draws no pressure lines: the cutaway and the 2D slice do.",
+                    "The iso view draws no arrows: the cutaway and the 2D slice do.",
                 ]),
                 _ => None,
             };
-            if let Some([edges, tags, pressure]) = none {
+            if let Some([edges, tags, pressure, arrows]) = none {
+                if offer.velocity {
+                    reasons.push((Setting::Arrows, arrows));
+                }
                 reasons.push((Setting::Edges, edges));
                 reasons.push((Setting::Tags, tags));
                 if offer.pressure {

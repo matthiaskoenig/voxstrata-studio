@@ -197,7 +197,7 @@ impl Glyphs {
             .arrows
             .iter()
             .flat_map(|arrow| {
-                arrow.strokes(layer.normal).map(|[a, b]| {
+                arrow.strokes().map(|[a, b]| {
                     instance(&Segment {
                         a,
                         b,

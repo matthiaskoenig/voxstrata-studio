@@ -134,12 +134,13 @@ impl MeshShape {
     }
 
     /// The contour lines at `levels` of `values` (one per position, as [`MeshShape::nodal`]
-    /// gives them) on its triangles: the pressure lines on a cut or a surface of triangles.
+    /// gives them) on its triangles (of a surface those of the boundary, not the walls inside):
+    /// the pressure lines on a cut or a surface.
     pub fn contours(&self, values: &[f32], levels: &[f32]) -> Result<Vec<Segment>, MeshError> {
         worked();
         contours_on(
             &self.geometry.positions,
-            &self.geometry.triangles,
+            &self.geometry.triangles[..self.geometry.boundary as usize],
             values,
             levels,
         )

@@ -13,9 +13,12 @@ use std::cell::Cell;
 
 use glam::Vec3;
 use voxstrata_data::mesh::Locator;
-use voxstrata_render::{Axis, Segment};
+use voxstrata_render::{Axis, Clip, FemGeometry, Segment};
 
-use crate::arrows::{ArrowPlane, Arrows, FLOW_SEEDS, FLOW_STEPS, Sample, grid_on};
+use crate::arrows::{
+    ArrowPlane, ArrowSurface, Arrows, FLOW_SEEDS, FLOW_STEPS, Sample, Sampler, grid_on,
+    grid_on_surface,
+};
 
 /// The velocity of the cells of a mesh at points: the velocity of the cell each lies in,
 /// looked for first in the cell of the last point (a line or an arrow's reach moves within a
@@ -77,17 +80,8 @@ impl<'a> CellVelocity<'a> {
     }
 }
 
-/// The arrows of `field` on the plane across `axis` at `at` (um) over the box `bounds` of its
-/// mesh, `s` um apart; their reach sought in steps of a quarter of `edge` (the median edge of
-/// the cells, um), at most 64 steps across `s`.
-pub fn mesh_arrows(
-    field: &CellVelocity<'_>,
-    bounds: [[f64; 3]; 2],
-    axis: Axis,
-    at: f32,
-    s: f64,
-    edge: f64,
-) -> Arrows {
+/// The plane across `axis` at `at` (um) over the box `bounds` of a mesh.
+fn plane_of(bounds: [[f64; 3]; 2], axis: Axis, at: f32) -> ArrowPlane {
     let [u, v] = axis.in_plane();
     let unit = |k: usize| {
         let mut e = Vec3::ZERO;
@@ -96,15 +90,71 @@ pub fn mesh_arrows(
     };
     let mut origin = Vec3::ZERO;
     origin[axis.index()] = at;
-    let plane = ArrowPlane {
+    ArrowPlane {
         axes: [unit(u), unit(v)],
         u: [bounds[0][u] as f32, bounds[1][u] as f32],
         v: [bounds[0][v] as f32, bounds[1][v] as f32],
         origin,
-    };
+    }
+}
+
+/// The step an arrow's reach is sought in: a quarter of `edge` (the median edge of the cells,
+/// um), at most 64 across the arrows' spacing `s`.
+fn reach_step(s: f64, edge: f64) -> f32 {
+    (0.25 * edge).max(s / 64.0) as f32
+}
+
+/// The arrows of `field` on the plane across `axis` at `at` (um) over the box `bounds` of its
+/// mesh, `s` um apart.
+pub fn mesh_arrows(
+    field: &CellVelocity<'_>,
+    bounds: [[f64; 3]; 2],
+    axis: Axis,
+    at: f32,
+    s: f64,
+    edge: f64,
+) -> Arrows {
     crate::mesh::worked();
-    let step = (0.25 * edge).max(s / 64.0) as f32;
-    grid_on(|p| field.sample(p), &plane, s, step)
+    let plane = plane_of(bounds, axis, at);
+    grid_on(|p| field.sample(p), &plane, s, reach_step(s, edge))
+}
+
+/// The arrows of `field` on the faces a 3D view draws of its mesh: on the boundary `surface` of
+/// what `cut` keeps, and on the face it cuts (its axis, its place in um and the clip); all of
+/// one scale, `s` um apart.
+pub fn mesh_face_arrows(
+    field: &CellVelocity<'_>,
+    surface: &FemGeometry,
+    bounds: [[f64; 3]; 2],
+    cut: Option<(Axis, f32, Clip)>,
+    s: f64,
+    edge: f64,
+) -> Arrows {
+    crate::mesh::worked();
+    let plane = cut.map(|(axis, at, _)| {
+        let sample: Sampler<'_> = Box::new(|p| field.sample(p));
+        (sample, plane_of(bounds, axis, at))
+    });
+    let clip = cut.map(|(_, _, clip)| clip);
+    let boundary = &surface.triangles[..surface.boundary as usize];
+    let vectors = |t: usize| {
+        let v = field.velocity.get(*surface.cell_of.get(t)? as usize)?;
+        let v = Vec3::from(v.map(|x| x as f32));
+        v.is_finite().then_some(v)
+    };
+    let on = ArrowSurface {
+        positions: &surface.positions,
+        triangles: boundary,
+        vectors: &vectors,
+        depth: (0.1 * s).min(0.25 * edge) as f32,
+    };
+    let inside = move |p| {
+        if clip.is_some_and(|c| !c.keeps(p)) {
+            return Sample::Off;
+        }
+        field.sample(p)
+    };
+    grid_on_surface(plane, &on, Box::new(inside), s, reach_step(s, edge))
 }
 
 /// The seeds of the flow lines of the plane across `axis` at `at` of the box `bounds`: `n` x `n`

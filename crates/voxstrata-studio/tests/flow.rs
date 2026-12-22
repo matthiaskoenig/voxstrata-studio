@@ -8,6 +8,7 @@ use common::{assert_apart, settle};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
+use voxstrata_doc::{Mode3d, Side};
 use voxstrata_io::testing::Result5Builder;
 use voxstrata_studio::{Dataset, StudioApp};
 
@@ -181,4 +182,80 @@ fn the_scale_bar_is_centred_on_the_slice() {
         slice.center().x
     );
     assert_apart(&h, 0, "the bar centred");
+}
+
+/// The cutaway of the store with its flow, its low part along z kept up to z = 50 um (of 30 to
+/// 70); the
+/// lines and arrows drawn kept for the test.
+fn cutaway_of(path: &std::path::Path) -> Harness<'static, StudioApp> {
+    let mut h = harness_of(path);
+    h.state_mut().keep_drawn();
+    settle(&mut h);
+    h.state_mut().show_variables(&["glucose"]);
+    h.state_mut().set_all_3d();
+    let doc = h.state_mut().document_mut();
+    doc.panels[0].settings.mode = Mode3d::Cutaway;
+    doc.panels[0].settings.pressure_lines = true;
+    doc.panels[0].settings.arrows = true;
+    doc.shared.clip = true;
+    doc.shared.side = Side::Low;
+    doc.shared.slice.position_um[2] = Some(50.0);
+    settle(&mut h);
+    h
+}
+
+#[test]
+fn a_cutaway_draws_its_flow_on_every_face() {
+    let (_dir, path) = store(true);
+    let mut h = cutaway_of(&path);
+    let cut = 50.0;
+    let lines: Vec<_> = h
+        .state()
+        .lines_drawn()
+        .iter()
+        .flat_map(|l| l.segments.to_vec())
+        .collect();
+    let arrows = h.state().arrows_drawn();
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    for (face, k, at) in [
+        ("the front", 1, 20.0),
+        ("the back", 1, 180.0),
+        ("the bottom", 2, 30.0),
+        ("the cut", 2, cut),
+    ] {
+        assert!(
+            lines.iter().any(|s| near(s.a[k], at) && near(s.b[k], at)),
+            "pressure lines on {face}"
+        );
+        assert!(
+            arrows
+                .iter()
+                .any(|a| near(a.at[k], at) && a.normal[k].abs() > 0.99),
+            "arrows on {face}"
+        );
+    }
+    // only of the part kept, and the lines of a side up to the cut
+    assert!(lines.iter().all(|s| s.a.z.max(s.b.z) <= cut + 1e-2));
+    assert!(arrows.iter().all(|a| a.at.z <= cut + 1e-2));
+    let top = lines
+        .iter()
+        .filter(|s| near(s.a.y, 20.0) && near(s.b.y, 20.0))
+        .map(|s| s.a.z.max(s.b.z))
+        .fold(0.0, f32::max);
+    assert!(near(top, cut), "up to the cut: {top} of {cut}");
+    let mut results = SnapshotResults::new();
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    h.state_mut().clear_frame_times();
+    h.step();
+    results.add(common::try_snapshot_options(
+        &mut h,
+        "studio_flow_3d",
+        &egui_kittest::SnapshotOptions::new().threshold(2.0),
+    ));
+    if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
+        let _ = results.into_inner();
+    } else {
+        results.unwrap();
+    }
 }

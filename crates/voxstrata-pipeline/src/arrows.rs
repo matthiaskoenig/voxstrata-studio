@@ -12,14 +12,15 @@
 //! tissue: at most twice as long as the distance from its point to the border (the grid's, or a
 //! voxel without a value) along it, forwards or backwards; a point on the grid's border has none,
 //! nor has one of speed 0 or without a value. A point on a voxel's face takes the voxel above it,
-//! as the slice does.
+//! as the slice does. On the faces of a 3D view ([`grid_on_faces`], [`grid_on_surface`]) the arrows
+//! are those of a slice on each face, all of them of one reference.
 
 use std::collections::HashMap;
 
 use glam::Vec3;
 use voxstrata_data::DataError;
 use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
-use voxstrata_render::{Axis, Segment};
+use voxstrata_render::{Axis, Clip, Segment};
 
 use crate::slice::SliceValues3;
 pub use crate::slice::VectorSource;
@@ -89,41 +90,85 @@ pub struct ArrowPlane {
     pub origin: Vec3,
 }
 
+/// What reads a field at a point.
+pub type Sampler<'a> = Box<dyn FnMut(Vec3) -> Sample + 'a>;
+
+/// The triangles of a surface arrows stand on, with the field there.
+pub struct ArrowSurface<'a> {
+    /// The corners' places.
+    pub positions: &'a [[f32; 3]],
+    /// The triangles, by their corners, each wound counterclockwise seen from outside.
+    pub triangles: &'a [[u32; 3]],
+    /// The vector of each triangle (none: no value).
+    pub vectors: &'a dyn Fn(usize) -> Option<Vec3>,
+    /// How far below the surface the field is read for an arrow's reach (um).
+    pub depth: f32,
+}
+
+/// A part of a plane or a surface arrows stand on: its points with an arrow, and what the field
+/// holds around it, which their reach is sought in by steps of `step` um.
+struct Stand<'a> {
+    sample: Sampler<'a>,
+    points: Vec<Point>,
+    step: f32,
+}
+
 /// The arrows of `field` on its slice at the spacing [`spacing`] gives (`spacing_um` the finest).
 pub fn grid(field: &SliceValues3, spacing_um: f64, px_per_um: f32, min_px: f32) -> Arrows {
-    let s = spacing(px_per_um, spacing_um, min_px);
-    let plane = &field.x;
-    let [eu, ev] = plane.axes();
-    let [su, sv] = plane.steps();
-    // the plane's extent along its axes: from the first voxel's faces to the last's
-    let first = plane.point(-0.5, -0.5);
-    let last = plane.point(f64::from(plane.width) - 0.5, f64::from(plane.height) - 0.5);
-    let (u0, u1) = (eu.dot(first), eu.dot(last));
-    let (v0, v1) = (ev.dot(first), ev.dot(last));
-    let on = ArrowPlane {
-        axes: [eu, ev],
-        u: [u0, u1],
-        v: [v0, v1],
-        origin: first - eu * u0 - ev * v0,
-    };
-    let sample = |p: Vec3| match field.x.voxel_at(p) {
-        None => Sample::Off,
-        Some((i, j)) => {
-            let v = field.vector(i, j);
-            if v.is_finite() {
-                Sample::At(v)
-            } else {
-                Sample::Missing
-            }
-        }
-    };
-    grid_on(sample, &on, s, 0.25 * su.min(sv) as f32)
+    grid_on_faces(&[field], None, spacing(px_per_um, spacing_um, min_px))
+}
+
+/// The arrows of a field on each of `faces` (its slices), `s` um apart, those of all of one
+/// scale; of the part `clip` keeps.
+pub fn grid_on_faces(faces: &[&SliceValues3], clip: Option<Clip>, s: f64) -> Arrows {
+    if s.is_nan() || s <= 0.0 {
+        return Arrows::default();
+    }
+    let stands = faces
+        .iter()
+        .map(|field| {
+            let plane = &field.x;
+            let [eu, ev] = plane.axes();
+            let [su, sv] = plane.steps();
+            // the plane's extent along its axes: from the first voxel's faces to the last's
+            let first = plane.point(-0.5, -0.5);
+            let last = plane.point(f64::from(plane.width) - 0.5, f64::from(plane.height) - 0.5);
+            let (u0, u1) = (eu.dot(first), eu.dot(last));
+            let (v0, v1) = (ev.dot(first), ev.dot(last));
+            let on = ArrowPlane {
+                axes: [eu, ev],
+                u: [u0, u1],
+                v: [v0, v1],
+                origin: first - eu * u0 - ev * v0,
+            };
+            // the face the clip cuts lies on the clip's own plane: all of it is there
+            let across = clip.is_some_and(|c| c.plane.normal.dot(eu.cross(ev)).abs() < 0.5);
+            let sample = move |p: Vec3| {
+                if across && clip.is_some_and(|c| !c.keeps(p)) {
+                    return Sample::Off;
+                }
+                match field.x.voxel_at(p) {
+                    None => Sample::Off,
+                    Some((i, j)) => {
+                        let v = field.vector(i, j);
+                        if v.is_finite() {
+                            Sample::At(v)
+                        } else {
+                            Sample::Missing
+                        }
+                    }
+                }
+            };
+            stand_on(Box::new(sample), &on, s, 0.25 * su.min(sv) as f32)
+        })
+        .collect();
+    sized(stands, s)
 }
 
 /// The arrows of the field `sample` reads on `plane`, `s` um apart from its point at 0 (see the
 /// module); an arrow's reach towards the border of the field is sought in steps of `step` um.
 pub fn grid_on(
-    mut sample: impl FnMut(Vec3) -> Sample,
+    sample: impl FnMut(Vec3) -> Sample,
     plane: &ArrowPlane,
     s: f64,
     step: f32,
@@ -131,10 +176,14 @@ pub fn grid_on(
     if s.is_nan() || s <= 0.0 {
         return Arrows::default();
     }
+    sized(vec![stand_on(Box::new(sample), plane, s, step)], s)
+}
+
+/// The points of `plane` with an arrow, `s` um apart.
+fn stand_on<'a>(mut sample: Sampler<'a>, plane: &ArrowPlane, s: f64, step: f32) -> Stand<'a> {
     let [eu, ev] = plane.axes;
     let [u0, u1] = plane.u.map(f64::from);
     let [v0, v1] = plane.v.map(f64::from);
-    // the points of the grid which have an arrow, before their lengths
     let mut points = Vec::new();
     let mut j = (v0 / s).ceil() as i64;
     while (j as f64) * s <= v1 {
@@ -148,8 +197,118 @@ pub fn grid_on(
         }
         j += 1;
     }
-    // full length from the speed in the plane as fast as most of them
-    let mut along: Vec<f32> = points.iter().map(|p| p.along).collect();
+    Stand {
+        sample,
+        points,
+        step,
+    }
+}
+
+/// The arrows of a field on the plane `plane` (if any) and on the triangles of a surface, all of
+/// one scale, `s` um apart: on a triangle at the points of the grid of the plane across the axis
+/// its normal is nearest to, so that a flat face has those of a slice there. `inside` samples
+/// the field below the surface, where an arrow's reach is sought in steps of `step` um.
+pub fn grid_on_surface<'a>(
+    plane: Option<(Sampler<'a>, ArrowPlane)>,
+    surface: &ArrowSurface<'_>,
+    mut inside: Sampler<'a>,
+    s: f64,
+    step: f32,
+) -> Arrows {
+    let ArrowSurface {
+        positions,
+        triangles,
+        vectors,
+        depth,
+    } = *surface;
+    if s.is_nan() || s <= 0.0 {
+        return Arrows::default();
+    }
+    let mut points = Vec::new();
+    // (a point on the side two triangles share is one)
+    let mut taken = std::collections::HashSet::new();
+    for (t, corners) in triangles.iter().enumerate() {
+        let [a, b, c] = corners.map(|i| Vec3::from(positions[i as usize]));
+        let normal = (b - a).cross(c - a).normalize_or_zero();
+        if normal == Vec3::ZERO {
+            continue;
+        }
+        let along = normal.abs();
+        let k = if along.x >= along.y && along.x >= along.z {
+            0
+        } else if along.y >= along.z {
+            1
+        } else {
+            2
+        };
+        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+        let range = |axis: usize| {
+            let (lo, hi) = (
+                a[axis].min(b[axis]).min(c[axis]),
+                a[axis].max(b[axis]).max(c[axis]),
+            );
+            (
+                (f64::from(lo) / s - 1e-6).ceil() as i64,
+                (f64::from(hi) / s + 1e-6).floor() as i64,
+            )
+        };
+        let (iu, iv) = (range(u), range(v));
+        for j in iv.0..=iv.1 {
+            for i in iu.0..=iu.1 {
+                let (pu, pv) = ((i as f64 * s) as f32, (j as f64 * s) as f32);
+                // the point's weights on the triangle seen along the axis
+                let area = (b[u] - a[u]) * (c[v] - a[v]) - (b[v] - a[v]) * (c[u] - a[u]);
+                let wb = ((pu - a[u]) * (c[v] - a[v]) - (pv - a[v]) * (c[u] - a[u])) / area;
+                let wc = ((b[u] - a[u]) * (pv - a[v]) - (b[v] - a[v]) * (pu - a[u])) / area;
+                let e = -1e-5;
+                if !(wb >= e && wc >= e && 1.0 - wb - wc >= e) {
+                    continue;
+                }
+                let at = a + (b - a) * wb + (c - a) * wc;
+                let Some(value) = vectors(t) else {
+                    continue;
+                };
+                let speed = value.length();
+                let tangent = value - normal * value.dot(normal);
+                let length = tangent.length();
+                if !(length > 1e-6 * speed && length > 0.0) {
+                    continue;
+                }
+                let place = (f64::from(at[k]) / (1e-3 * s)).round() as i64;
+                if !matches!(inside(at - normal * depth), Sample::At(_))
+                    || !taken.insert((k, i, j, place))
+                {
+                    continue;
+                }
+                points.push(Point {
+                    at,
+                    dir: tangent / length,
+                    along: length,
+                    speed,
+                    normal,
+                    below: depth,
+                });
+            }
+        }
+    }
+    let mut stands = vec![Stand {
+        sample: inside,
+        points,
+        step,
+    }];
+    if let Some((sample, plane)) = plane {
+        stands.push(stand_on(sample, &plane, s, step));
+    }
+    sized(stands, s)
+}
+
+/// The arrows at the points of `stands`, `s` um apart, full length from the speed in their planes
+/// as fast as most of them.
+fn sized(stands: Vec<Stand<'_>>, s: f64) -> Arrows {
+    let mut along: Vec<f32> = stands
+        .iter()
+        .flat_map(|t| t.points.iter().map(|p| p.along))
+        .collect();
     along.sort_by(f32::total_cmp);
     let n = along.len();
     if n == 0 {
@@ -158,26 +317,33 @@ pub fn grid_on(
     let full = along[((FULL_PERCENTILE * n as f32).ceil() as usize).clamp(1, n) - 1];
     let speed0 = full / 100.0;
     let a = 0.8 * s as f32 / (1.0 + full / speed0).ln();
-    let arrows: Vec<Arrow> = points
-        .into_iter()
-        .filter_map(|p| {
+    let mut arrows = Vec::with_capacity(n);
+    for Stand {
+        mut sample,
+        points,
+        step,
+    } in stands
+    {
+        arrows.extend(points.into_iter().filter_map(|p| {
             let length = a * (1.0 + p.along.min(full) / speed0).ln();
             arrow_of(&mut sample, p, length, step)
-        })
-        .collect();
+        }));
+    }
     Arrows {
         arrows: arrows.into(),
         full,
     }
 }
 
-/// A point of the grid with an arrow: where, its direction, its speed in the plane and its
-/// whole speed.
+/// A point with an arrow: where, its direction, its speed in the plane and its whole speed, the
+/// plane's normal, and how far below it the field is read (0: there).
 struct Point {
     at: Vec3,
     dir: Vec3,
     along: f32,
     speed: f32,
+    normal: Vec3,
+    below: f32,
 }
 
 /// The point at `at` if it has an arrow (see [`grid`]).
@@ -209,6 +375,8 @@ fn point_at(
         dir: in_plane / along,
         along,
         speed,
+        normal: eu.cross(ev),
+        below: 0.0,
     })
 }
 
@@ -220,12 +388,20 @@ fn arrow_of(
     length: f32,
     step: f32,
 ) -> Option<Arrow> {
-    let Point { at, dir, speed, .. } = point;
+    let Point {
+        at,
+        dir,
+        speed,
+        normal,
+        below,
+        ..
+    } = point;
+    let read = at - normal * below;
     let mut reach = |sign: f32| {
         let mut d = 0.0;
         while d < 0.5 * length {
             let next = d + step;
-            let p = at + dir * (sign * next.min(0.5 * length));
+            let p = read + dir * (sign * next.min(0.5 * length));
             if !matches!(sample(p), Sample::At(_)) {
                 return d;
             }
@@ -239,6 +415,7 @@ fn arrow_of(
         dir,
         length,
         speed,
+        normal,
     })
 }
 

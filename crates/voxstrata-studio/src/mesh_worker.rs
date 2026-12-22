@@ -738,7 +738,10 @@ fn extents_of(source: &dyn MeshSource, key: &str) -> Extents {
 /// lines.
 fn var_of(want: &MeshWant) -> Option<&str> {
     match want {
-        MeshWant::Geometry(_) | MeshWant::Arrows { .. } | MeshWant::FlowLines { .. } => None,
+        MeshWant::Geometry(_)
+        | MeshWant::Arrows { .. }
+        | MeshWant::FaceArrows { .. }
+        | MeshWant::FlowLines { .. } => None,
         MeshWant::Values { var, .. }
         | MeshWant::OnGeometry { var, .. }
         | MeshWant::Iso { var, .. } => Some(var),
@@ -898,9 +901,10 @@ impl RemoteMesh {
         });
         match (name, want) {
             (Some(name), _) => voxstrata_doc::said::values_unread(&name, &e),
-            (None, MeshWant::Arrows { .. } | MeshWant::FlowLines { .. }) => {
-                voxstrata_doc::said::unread("The perfusion", &e)
-            }
+            (
+                None,
+                MeshWant::Arrows { .. } | MeshWant::FaceArrows { .. } | MeshWant::FlowLines { .. },
+            ) => voxstrata_doc::said::unread("The perfusion", &e),
             (None, _) => voxstrata_doc::said::unread("The mesh", &e),
         }
     }

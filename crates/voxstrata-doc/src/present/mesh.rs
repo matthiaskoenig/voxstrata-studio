@@ -135,6 +135,15 @@ pub enum MeshWant {
         /// The arrows' spacing, the bits of an `f64`.
         spacing: u64,
     },
+    /// The arrows of the cells' velocity on the faces of the 3D cutaway: the boundary of what the
+    /// clip keeps, and the face it cuts; `spacing` um apart (the bits of an `f64`).
+    FaceArrows {
+        /// The clip: the axis of its plane, its position (the bits of an `f32`) and the side it
+        /// keeps (none: no clip).
+        cut: Option<(voxstrata_render::Axis, u32, Side)>,
+        /// The arrows' spacing, the bits of an `f64`.
+        spacing: u64,
+    },
     /// The flow lines through the cells from the seeds of the plane across `axis` at `at` (the
     /// bits of an `f32`, um); `in_plane`: traced in the plane (the 2D view); `keep`: the side of
     /// the plane a 3D view's clip keeps, the lines beyond it not drawn.
@@ -474,6 +483,25 @@ pub async fn make(
             );
             Ok(MeshMade::Arrows(arrows))
         }
+        MeshWant::FaceArrows { cut, spacing } => {
+            let velocity = velocity_of(source)?;
+            let surface = shape_of(maker, kept, GeometryKey::Surface).await?;
+            let field = CellVelocity::new(kept.locator(source), &velocity);
+            let summary = source.summary();
+            let cut = cut.map(|(axis, at, keep)| {
+                let at = f32::from_bits(at);
+                (axis, at, Clip::across(axis, at, render_side(keep)))
+            });
+            let arrows = voxstrata_pipeline::mesh_flow::mesh_face_arrows(
+                &field,
+                &surface.geometry,
+                summary.bounds,
+                cut,
+                f64::from_bits(*spacing),
+                summary.edge,
+            );
+            Ok(MeshMade::Arrows(arrows))
+        }
         MeshWant::FlowLines {
             axis,
             at,
@@ -494,6 +522,14 @@ pub async fn make(
             let lines = crate::flow::kept(lines, *axis, f32::from_bits(*at), *keep);
             Ok(MeshMade::Lines(lines.into()))
         }
+    }
+}
+
+/// The side of a clip which keeps `side`.
+fn render_side(side: Side) -> voxstrata_render::Side {
+    match side {
+        Side::Low => voxstrata_render::Side::Below,
+        Side::High => voxstrata_render::Side::Above,
     }
 }
 
@@ -1166,6 +1202,7 @@ impl Presenter {
             (
                 MeshWant::PressureLines { .. }
                 | MeshWant::Arrows { .. }
+                | MeshWant::FaceArrows { .. }
                 | MeshWant::FlowLines { .. },
                 made @ (MeshMade::Lines(_) | MeshMade::Arrows(_)),
             ) => {
@@ -1685,29 +1722,22 @@ impl Presenter {
                 )));
             }
         }
-        // the perfusion: its pressure lines on the slice or the cut face, its arrows on the
-        // slice, its flow lines from the slice's plane
-        let clip = (three_d && doc.shared.clip).then(|| {
-            Clip::across(
-                render_axis,
-                at,
-                match doc.shared.side {
-                    Side::Low => voxstrata_render::Side::Below,
-                    Side::High => voxstrata_render::Side::Above,
-                },
-            )
-        });
+        // the perfusion: its pressure lines and its arrows on the slice or the cutaway's faces, its
+        // flow lines from the slice's plane
+        let clip = (three_d && doc.shared.clip)
+            .then(|| Clip::across(render_axis, at, render_side(doc.shared.side)));
         let plane = Plane {
             axis: render_axis,
             position: at,
             ideal: 0,
             px_per_um: if three_d {
-                1.0
+                super::pixels_per_unit(&camera, view.size) / view.scale.max(1e-3)
             } else {
                 (1.0 / framing.um_per_point.max(1e-12)) as f32
             },
             three_d,
-            cut: three_d && settings.mode == Mode3d::Cutaway && clip.is_some(),
+            cutaway: three_d && settings.mode == Mode3d::Cutaway,
+            clip,
             keep: clip.is_some().then_some(doc.shared.side),
             time,
         };
@@ -1912,9 +1942,9 @@ const VELOCITY_UNITS: &str = "um/s";
 
 /// The layers of the perfusion of panel `panel` of `settings` on `plane` (each with its offset
 /// from the panel's first layer), from the pieces made of `m`: the pressure lines on the
-/// geometry the panel draws on the plane (the 2D cut, the surface of a mesh of triangles, the
-/// cut face of the cutaway), the arrows and the flow lines; its legend into `legends`, what it
-/// says into `notes`.
+/// geometries the panel draws (the 2D cut, the surface of a mesh of triangles, the surface and
+/// the cut face of the cutaway), the arrows there and the flow lines; its legend into
+/// `legends`, what it says into `notes`.
 fn flow_layers(
     m: &mut MeshShown,
     legends: &mut HashMap<usize, FlowLegend>,
@@ -1933,17 +1963,28 @@ fn flow_layers(
     let mut layers = Vec::new();
     let at = plane.position.to_bits();
     let mut wanted = Vec::new();
-    if plan.pressure.is_some()
-        && let Some(&geometry) = m.last.get(&(panel, u8::from(plane.three_d)))
-    {
-        wanted.push(MeshWant::PressureLines { geometry });
+    if plan.pressure.is_some() {
+        // the slice's (or the surface's of a mesh of triangles), the cutaway's surface; its cut
+        let roles = 0..=u8::from(plane.three_d && plane.clip.is_some());
+        wanted.extend(roles.filter_map(|role| {
+            let geometry = *m.last.get(&(panel, role))?;
+            Some(MeshWant::PressureLines { geometry })
+        }));
     }
     if let Some(speed) = &plan.speed {
         if speed.arrows {
-            wanted.push(MeshWant::Arrows {
-                axis: plane.axis,
-                at,
-                spacing: speed.spacing.to_bits(),
+            let spacing = speed.spacing.to_bits();
+            wanted.push(if plane.three_d {
+                MeshWant::FaceArrows {
+                    cut: plane.keep.map(|keep| (plane.axis, at, keep)),
+                    spacing,
+                }
+            } else {
+                MeshWant::Arrows {
+                    axis: plane.axis,
+                    at,
+                    spacing,
+                }
             });
         }
         if speed.lines {
@@ -1955,6 +1996,8 @@ fn flow_layers(
             });
         }
     }
+    // the pressure lines of all the geometries, as one layer
+    let mut pressure: Vec<(Arc<[Segment]>, Option<Clip>)> = Vec::new();
     for want in wanted {
         let Some(made) = m.flow_made(&want) else {
             if let Some(why) = m.why(&want)
@@ -1971,13 +2014,19 @@ fn flow_layers(
         };
         let speed = plan.speed.as_ref();
         match (&want, made, speed) {
-            (MeshWant::PressureLines { .. }, MeshMade::Lines(lines), _) => {
-                layers.push(pressure_layer(lines));
+            (MeshWant::PressureLines { geometry }, MeshMade::Lines(lines), _) => {
+                // (the cut lies on the clip's plane: the surface alone is cut)
+                let clip = plane.clip.filter(|_| *geometry == GeometryKey::Surface);
+                pressure.push((lines, clip));
             }
-            (MeshWant::Arrows { .. }, MeshMade::Arrows(arrows), Some(speed)) => {
+            (
+                MeshWant::Arrows { .. } | MeshWant::FaceArrows { .. },
+                MeshMade::Arrows(arrows),
+                Some(speed),
+            ) => {
                 let shown = m.shown_flow.arrows(panel, &arrows.arrows, speed.cutoff);
-                layers.push(arrows_layer(shown, speed, plane.axis));
-                crate::flow::say_full(legends.get_mut(&panel), arrows.full);
+                layers.push(arrows_layer(shown, speed));
+                crate::flow::say_full(legends.get_mut(&panel), arrows.full, plane.three_d);
             }
             (MeshWant::FlowLines { .. }, MeshMade::Lines(lines), Some(speed)) => {
                 let shown = m.shown_flow.lines(panel, &lines, speed.cutoff);
@@ -1985,6 +2034,9 @@ fn flow_layers(
             }
             _ => {}
         }
+    }
+    if !pressure.is_empty() {
+        layers.push(pressure_layer(m.shown_flow.pressure(panel, pressure)));
     }
     layers
 }

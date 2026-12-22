@@ -54,6 +54,7 @@ fn arrows(opacity: f32) -> LayerKind {
 /// [`arrows`] coloured on `scale`.
 fn arrows_on(opacity: f32, scale: Scale) -> LayerKind {
     let arrow = |y: f32, speed: f32| Arrow {
+        normal: Vec3::Z,
         at: Vec3::new(0.0, y, 0.0),
         dir: Vec3::X,
         length: 40.0,
@@ -65,7 +66,6 @@ fn arrows_on(opacity: f32, scale: Scale) -> LayerKind {
         colormap: Colormap::Magma,
         from: 0.4,
         opacity,
-        normal: Vec3::Z,
     })
 }
 

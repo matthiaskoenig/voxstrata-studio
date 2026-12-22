@@ -241,14 +241,44 @@ fn pressure_lines_draw_on_the_mesh_slice_and_the_cut_face() {
         }
     };
     on_levels(&h);
-    // on the cut face of the cutaway
+    // on every face of the cutaway: the sides of the low half and the face cut
     cutaway(&mut h);
-    on_levels(&h);
+    assert_eq!(on_faces(&h, 20.0), [true, true, true, true, true]);
     assert_eq!(step(&h), "Pressure lines every 50\u{a0}Pa");
-    // none without a cut face
+    // without the clip on the whole box
     h.state_mut().document_mut().shared.clip = false;
     settle(&mut h);
-    assert!(h.state().lines_drawn().is_empty(), "no cut face, no lines");
+    assert_eq!(on_faces(&h, 40.0), [true, true, true, true, false]);
+}
+
+/// Checks that each pressure line drawn lies at its level on a face of the box up to `top` um;
+/// which of the faces y = 0, y = 40, z = 0, z = `top` and the z = 20 plane have some.
+fn on_faces(h: &Harness<'static, StudioApp>, top: f32) -> [bool; 5] {
+    let lines = h.state().lines_drawn();
+    let mut on = [false; 5];
+    for s in lines.iter().flat_map(|l| l.segments.iter()) {
+        assert!((s.a.x - s.b.x).abs() < 1e-3, "a line across x: {s:?}");
+        let level = f64::from(s.a.x) / 5.0;
+        assert!((level - level.round()).abs() < 1e-3, "at a level: {s:?}");
+        assert!(s.a.z.max(s.b.z) <= top + 1e-3, "of the part kept: {s:?}");
+        let lies = |k: usize, at: f32| (s.a[k] - at).abs() < 1e-3 && (s.b[k] - at).abs() < 1e-3;
+        let of = [
+            lies(1, 0.0),
+            lies(1, 40.0),
+            lies(2, 0.0),
+            lies(2, top),
+            lies(2, 20.0),
+        ];
+        // (those along x's own faces, at x = 0 and 40, are of a level there)
+        assert!(
+            of.contains(&true) || lies(0, 0.0) || lies(0, 40.0),
+            "on a face: {s:?}"
+        );
+        for (on, of) in on.iter_mut().zip(of) {
+            *on |= of;
+        }
+    }
+    on
 }
 
 /// The arrows the panels drew last, each with where it stands and where it points.
@@ -299,10 +329,48 @@ fn flow_arrows_follow_the_cell_velocity() {
          are capped";
     assert_eq!(legend.arrows.as_deref(), Some(caption));
     assert!(has_text(&h, caption), "shown");
-    // none in 3D: a mesh draws its arrows on the 2D slice
-    h.state_mut().set_all_3d();
+    // in 3D on the faces of the cutaway, each in its face: the cut one and the sides kept
+    cutaway(&mut h);
+    let drawn = arrows(&h);
+    let on = |k: usize, at: f32| {
+        let on: Vec<_> = drawn
+            .iter()
+            .filter(|a| a.normal[k].abs() > 0.999 && (a.at[k] - at).abs() < 1e-3)
+            .collect();
+        for a in &on {
+            assert!(a.dir[k].abs() < 1e-3, "in its face: {a:?}");
+        }
+        on.len()
+    };
+    for (face, k, at) in [
+        ("the cut", 2, 20.0),
+        ("the bottom", 2, 0.0),
+        ("the front", 1, 0.0),
+    ] {
+        assert!(on(k, at) > 0, "arrows on {face}: {drawn:?}");
+    }
+    assert!(
+        drawn.iter().all(|a| a.at.z <= 20.0 + 1e-3),
+        "of the part kept"
+    );
+    let legend = h.state().flow_legend(0).expect("the flow's legend");
+    assert_eq!(
+        legend.arrows.as_deref(),
+        Some(
+            "Arrows full length from 5.00\u{a0}µm/s\n(95\u{a0}% of the faces' are not faster);\n\
+             faster ones are capped"
+        )
+    );
+    // without the clip on the whole box
+    h.state_mut().document_mut().shared.clip = false;
     settle(&mut h);
-    assert!(arrows(&h).is_empty());
+    let drawn = arrows(&h);
+    assert!(drawn.iter().any(|a| (a.at.z - 40.0).abs() < 1e-3));
+    assert!(
+        drawn
+            .iter()
+            .all(|a| (a.at.z - 20.0).abs() > 1e-3 || a.normal.z.abs() < 0.5)
+    );
 }
 
 #[test]
@@ -449,16 +517,17 @@ fn says_why_off(h: &mut Harness<'static, StudioApp>, label: &str, why: &str) {
 }
 
 #[test]
-fn a_mesh_in_3d_says_where_it_draws_its_arrows() {
+fn a_volume_view_says_where_the_arrows_are() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = opened(&store(dir.path()));
     settle(&mut h);
     h.state_mut().set_all_3d();
+    h.state_mut().document_mut().panels[0].settings.mode = Mode3d::Volume;
     settle(&mut h);
     says_why_off(
         &mut h,
         "Flow arrows",
-        "A mesh draws its arrows on the 2D slice",
+        "The volume view draws no arrows: the cutaway and the 2D slice do.",
     );
 }
 
