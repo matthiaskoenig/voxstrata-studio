@@ -16,7 +16,7 @@ use voxstrata_doc::{Colormap, Document, RangeMode, Shared};
 struct Look {
     colormap: Colormap,
     range: RangeMode,
-    log: bool,
+    log: Option<bool>,
 }
 
 /// What the window keeps of the stores it showed for the next one.
@@ -77,8 +77,9 @@ impl Session {
             if p.edges.is_none() {
                 p.edges = self.edges[usize::from(mesh)];
             }
-            let untouched =
-                p.colormap == Colormap::default() && p.range == RangeMode::default() && !p.log;
+            let untouched = p.colormap == Colormap::default()
+                && p.range == RangeMode::default()
+                && p.log.is_none();
             if let Some(look) = self.looks.get(&panel.variable).filter(|_| untouched) {
                 p.colormap = look.colormap;
                 p.log = look.log;

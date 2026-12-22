@@ -129,3 +129,24 @@ fn a_sample_over_more_than_three_decades_opens_in_log() {
     assert!(!open_in_log(&log_histogram(&zeros, 10)));
     assert!(!open_in_log(&log_histogram(&[], 10)));
 }
+
+#[test]
+fn log_on_a_range_from_0_starts_at_the_low_end_of_most_values() {
+    // a hundredth of the values far below the rest: they do not set the low end
+    let mut values = vec![1e-9f32; 5];
+    values.extend((0..995).map(|i| 10f32.powf(-3.0 + 4.0 * i as f32 / 994.0)));
+    let mut s = stats([0.0, 10.0], [0.0, 10.0], None);
+    s.histogram = Some(log_histogram(&values, 10));
+    for mode in [RangeMode::AllTimes, RangeMode::ThisTime] {
+        let r = resolve(&mode, true, &s);
+        let [lo, hi] = log_ends(&r);
+        assert!(
+            (5e-4..=2e-3).contains(&lo) && hi == 10.0,
+            "{mode:?}: {lo} {hi}"
+        );
+        assert_eq!(
+            r.note.as_deref(),
+            Some("log from the low end of most values")
+        );
+    }
+}

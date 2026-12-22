@@ -1112,3 +1112,92 @@ fn pictures_are_the_same_at_pixel_ratio_1_and_2() {
     assert_same(&seen[0].1, &seen[1].1, "the slice");
     assert_same(&seen[0].2, &seen[1].2, "the 3D view");
 }
+
+#[test]
+fn the_legend_of_the_points_highlights_them_and_clears_them() {
+    let (_dir, path) = store_of(&builder());
+    let mut h = window(&path, 1.0);
+    settle(&mut h);
+    h.state_mut()
+        .pin_points(&[vec![50.0, 60.0, 62.0], vec![90.0, 100.0, 62.0]]);
+    until(&mut h, 60, "two points", |h| h.state().pinned().len() == 2);
+    settle(&mut h);
+    assert_eq!(h.state().highlighted(), None);
+    // each listed with where it is; the pointer on an entry highlights its point, everywhere
+    // the point shows, and leaving it ends that
+    let entry = h
+        .get_by_label("90.0, 100.0, 62.0\u{a0}\u{b5}m")
+        .rect()
+        .center();
+    frame(&mut h, [Event::PointerMoved(entry)]);
+    idle(&mut h, 2);
+    assert_eq!(h.state().highlighted(), Some(2));
+    let away = canvas(&h).center();
+    frame(&mut h, [Event::PointerMoved(away)]);
+    idle(&mut h, 2);
+    assert_eq!(h.state().highlighted(), None);
+    // the button of an entry removes its point, the one of the pane them all
+    h.state_mut().pin_points(&[vec![70.0, 80.0, 62.0]]);
+    until(&mut h, 60, "three points", |h| {
+        h.state().pinned().len() == 3
+    });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Remove point 1")
+        .click();
+    idle(&mut h, 2);
+    assert_eq!(h.state().pinned().len(), 2);
+    h.get_by_role_and_label(Role::Button, "Clear the pinned points")
+        .click();
+    idle(&mut h, 2);
+    assert!(h.state().pinned().is_empty());
+}
+
+#[test]
+fn the_time_course_keeps_its_place_and_lanes_while_it_loads() {
+    let (_dir, path) = store_of(&builder());
+    let mut h = window(&path, 1.0);
+    settle(&mut h);
+    h.state_mut().pin_points(&[vec![50.0, 60.0, 62.0]]);
+    // every frame from the first with a lane to the last: the lane where it was
+    let mut places = Vec::new();
+    let start = std::time::Instant::now();
+    loop {
+        h.step();
+        let plots = h.state().course_plots();
+        if !plots.is_empty() {
+            places.push(plots);
+        }
+        if places.len() > 3 && h.state().settled() {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 60, "the course loads");
+    }
+    assert_eq!(places[0].len(), 1, "a lane for the variable");
+    for p in &places {
+        assert_eq!(p, &places[0], "the lane moved while its values were read");
+    }
+}
+
+#[test]
+fn the_time_shown_is_said_with_its_unit() {
+    let (_dir, path) = store_of(&builder());
+    let mut h = window(&path, 1.0);
+    settle(&mut h);
+    h.state_mut().set_time(2);
+    settle(&mut h);
+    assert!(
+        h.query_by_label("2.0 s / 5 s").is_some(),
+        "the time bar says the time and the last one, in seconds"
+    );
+    // a run of hours in hours
+    let hours: Vec<f64> = (0..6).map(|i| 3600.0 * f64::from(i)).collect();
+    let long =
+        Result5Builder::new([32, 32, 16], 4.0, &hours)
+            .field("glucose", "mM", |t, z, y, x| (t * 8 + x + y + z) as f32);
+    let (_dir, path) = store_of(&long);
+    let mut h = window(&path, 1.0);
+    settle(&mut h);
+    h.state_mut().set_time(2);
+    settle(&mut h);
+    assert!(h.query_by_label("2.0 h / 5 h").is_some());
+}

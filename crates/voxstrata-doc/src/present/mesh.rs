@@ -18,7 +18,7 @@ use voxstrata_data::mesh::{Locator, MeshSource, MeshVar, MeshVarKind};
 use voxstrata_data::{DataError, ImageInfo, ImageKind};
 use voxstrata_pipeline::mesh::{IsoShape, MeshMaker, MeshShape, drawn_values};
 use voxstrata_pipeline::mesh_flow::CellVelocity;
-use voxstrata_pipeline::range::{RangeStats, resolve};
+use voxstrata_pipeline::range::{RangeStats, Resolved, resolve};
 use voxstrata_render::{
     BoxLayer, Camera, Clip, EdgeStyle, FemError, FemId, FemLayer, Layer, LayerId, LayerKind,
     LineColour, LinesLayer, MeshId, MeshLayer, Scale, Segment, TriMesh,
@@ -291,6 +291,9 @@ pub enum MeshMade {
         values: Arc<[f32]>,
         /// Whether one per cell.
         per_cell: bool,
+        /// The least value above 0 of the variable at the time, anywhere in the mesh (none: no
+        /// value above 0): where a log scale of this time's range starts.
+        least: Option<f32>,
     },
     /// An iso-surface.
     Iso(IsoShape),
@@ -416,7 +419,11 @@ pub async fn make(
             let (values, per_cell) = values_of(source, kept, var, *time)
                 .await
                 .map_err(|e| unread(source, var, &e))?;
-            Ok(MeshMade::Values { values, per_cell })
+            Ok(MeshMade::Values {
+                least: least_above_0(&values),
+                values,
+                per_cell,
+            })
         }
         MeshWant::OnGeometry {
             geometry,
@@ -426,13 +433,19 @@ pub async fn make(
             let (values, per_cell) = values_of(source, kept, var, *time)
                 .await
                 .map_err(|e| unread(source, var, &e))?;
+            let least = least_above_0(&values);
             if per_cell || *geometry == GeometryKey::Surface {
-                return Ok(MeshMade::Values { values, per_cell });
+                return Ok(MeshMade::Values {
+                    values,
+                    per_cell,
+                    least,
+                });
             }
             let shape = shape_of(maker, kept, *geometry).await?;
             Ok(MeshMade::Values {
                 values: shape.nodal(&values).into(),
                 per_cell: false,
+                least,
             })
         }
         MeshWant::Iso { var, time, level } => {
@@ -722,6 +735,9 @@ pub(super) struct MeshShown {
     /// The values at the points of a geometry by geometry, variable and time, the most recent
     /// last.
     on_shapes: Vec<MadeOnShape>,
+    /// The least value above 0 of each variable at each time whose values were made (none: no
+    /// value above 0).
+    leasts: HashMap<(String, u32), Option<f32>>,
     isos: HashMap<(String, u32, u32), IsoMade>,
     /// The pieces of the perfusion made (pressure lines, arrows, flow lines), the most recent
     /// last, with the frame each was last drawn in.
@@ -769,6 +785,7 @@ impl MeshShown {
             shapes: Vec::new(),
             values: Vec::new(),
             on_shapes: Vec::new(),
+            leasts: HashMap::new(),
             isos: HashMap::new(),
             flow: Vec::new(),
             failed: HashMap::new(),
@@ -1074,9 +1091,54 @@ impl MeshShown {
     }
 }
 
-/// The colour range's statistics of variable `var` of `source` at `time`.
-fn mesh_stats(source: &dyn MeshSource, var: &MeshVar, time: u32) -> RangeStats {
+/// What a panel says of the walls past the [`MAX_TAGS`] a surface can show, of the walls `tags`
+/// of a mesh, where it is to show some of them (`shown`: the walls named; none: every wall).
+fn walls_left_out(tags: &[String], shown: Option<&[String]>) -> Option<String> {
+    let past: Vec<&str> = tags
+        .iter()
+        .skip(MAX_TAGS)
+        .filter(|t| shown.is_none_or(|names| names.contains(t)))
+        .map(String::as_str)
+        .collect();
+    let (last, others) = past.split_last()?;
+    let (names, are) = if others.is_empty() {
+        ((*last).to_owned(), "is")
+    } else {
+        (format!("{} and {last}", others.join(", ")), "are")
+    };
+    Some(format!(
+        "The mesh has {} walls: the first {MAX_TAGS} are shown, and {names} {are} not.",
+        tags.len()
+    ))
+}
+
+/// The least value above 0 of `values` (none: no value above 0).
+fn least_above_0(values: &[f32]) -> Option<f32> {
+    values
+        .iter()
+        .copied()
+        .filter(|v| *v > 0.0 && v.is_finite())
+        .reduce(f32::min)
+}
+
+/// The scale of variable `var` of the mesh `m` at `time` as `settings` draw it.
+fn mesh_scale_of(
+    m: &MeshShown,
+    settings: &crate::PanelSettings,
+    var: &MeshVar,
+    time: u32,
+) -> Resolved {
+    // (a mesh's variables open linear)
+    let log = settings.log.unwrap_or(false);
+    resolve(&settings.range, log, &mesh_stats(m, var, time))
+}
+
+/// The colour range's statistics of variable `var` of the mesh `m` at `time`.
+fn mesh_stats(m: &MeshShown, var: &MeshVar, time: u32) -> RangeStats {
+    let source = m.source.as_ref();
     let key = var.key();
+    let at = if var.timed() { time } else { 0 };
+    let least = m.leasts.get(&(key.clone(), at)).copied().flatten();
     RangeStats {
         all_times: source.extent(&key, None),
         this_time: if var.timed() {
@@ -1084,7 +1146,8 @@ fn mesh_stats(source: &dyn MeshSource, var: &MeshVar, time: u32) -> RangeStats {
         } else {
             source.extent(&key, None)
         },
-        ..RangeStats::default()
+        least_positive_this_time: least.map(f64::from),
+        histogram: None,
     }
 }
 
@@ -1183,7 +1246,15 @@ impl Presenter {
                 m.shapes.push((*key, shape));
                 m.fresh.push(*key);
             }
-            (MeshWant::Values { var, time }, MeshMade::Values { values, per_cell }) => {
+            (
+                MeshWant::Values { var, time },
+                MeshMade::Values {
+                    values,
+                    per_cell,
+                    least,
+                },
+            ) => {
+                m.leasts.insert((var.clone(), *time), least);
                 m.values.retain(|((v, t), _, _)| !(v == var && t == time));
                 m.values.push(((var.clone(), *time), values, per_cell));
             }
@@ -1193,8 +1264,9 @@ impl Presenter {
                     var,
                     time,
                 },
-                MeshMade::Values { values, .. },
+                MeshMade::Values { values, least, .. },
             ) => {
+                m.leasts.insert((var.clone(), *time), least);
                 let key = (*geometry, var.clone(), *time);
                 m.on_shapes.retain(|(k, _)| *k != key);
                 m.on_shapes.push((key, values));
@@ -1354,14 +1426,13 @@ impl Presenter {
         self.mesh.as_ref().map(|m| m.tags.as_slice())
     }
 
-    /// The scale of the colour bar of mesh panel `panel` of `doc`.
-    pub(super) fn mesh_scale(&self, doc: &Document, panel: usize) -> Option<Scale> {
+    /// The scale of the colour bar of mesh panel `panel` of `doc`, and how it was set.
+    pub(super) fn mesh_resolved(&self, doc: &Document, panel: usize) -> Option<Resolved> {
         let m = self.mesh.as_ref()?;
         let p = doc.panels.get(panel)?;
         let var = self.mesh_var(&p.variable)?;
         let time = time_index(doc, &m.source.times());
-        let stats = mesh_stats(m.source.as_ref(), var, time);
-        Some(resolve(&p.settings.range, p.settings.log, &stats).scale)
+        Some(mesh_scale_of(m, &p.settings, var, time))
     }
 
     /// The values the variable of mesh panel `panel` takes.
@@ -1399,8 +1470,7 @@ impl Presenter {
             text,
         };
         let settings = &panel.settings;
-        let stats = mesh_stats(m.source.as_ref(), &var, time);
-        let scale = resolve(&settings.range, settings.log, &stats).scale;
+        let scale = mesh_scale_of(m, settings, &var, time).scale;
         let edges = settings.edges_on(true);
         let key = var.key();
         let written = !var.timed() || time < m.source.written();
@@ -1437,6 +1507,12 @@ impl Presenter {
         let at = position_in(doc, extent, axis) as f32;
         let render_axis = super::render_axis(axis);
         let three_d = settings.view == ViewKind::ThreeD && three_d_mesh;
+        // the walls past those a surface can show, where the panel would show them
+        if (!three_d || settings.mode == Mode3d::Cutaway)
+            && let Some(left_out) = walls_left_out(&m.tags, settings.tags.as_deref())
+        {
+            notes.push(say(left_out));
+        }
         // draws geometry `key` in role `role` as layer `offset`, the last one drawn while it is
         // made; its outlines as the layers from OUTLINES on
         let draw = |m: &mut MeshShown,
@@ -1613,16 +1689,15 @@ impl Presenter {
                         0,
                         GeometryKey::Surface,
                         &|fem| {
-                            fem_layer(
-                                fem,
-                                if edges {
-                                    EdgeStyle::All
-                                } else {
-                                    EdgeStyle::Off
-                                },
-                                clip,
-                                1.0,
-                            )
+                            let style = if edges {
+                                EdgeStyle::All
+                            } else {
+                                EdgeStyle::Off
+                            };
+                            FemLayer {
+                                tag_tint: true,
+                                ..fem_layer(fem, style, clip, 1.0)
+                            }
                         },
                         SURFACE,
                         false,
@@ -1639,17 +1714,18 @@ impl Presenter {
                             m,
                             1,
                             cut,
+                            // flat: a value on the cut has the colour of the legend and
+                            // of the slice there
                             &|fem| {
-                                fem_layer(
-                                    fem,
-                                    if edges {
-                                        EdgeStyle::Boundary
-                                    } else {
-                                        EdgeStyle::Off
-                                    },
-                                    None,
-                                    1.0,
-                                )
+                                let style = if edges {
+                                    EdgeStyle::Boundary
+                                } else {
+                                    EdgeStyle::Off
+                                };
+                                FemLayer {
+                                    lit: false,
+                                    ..fem_layer(fem, style, None, 1.0)
+                                }
                             },
                             CUT_FACE,
                             true,

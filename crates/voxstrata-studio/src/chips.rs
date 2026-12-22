@@ -175,7 +175,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, images: &[ImageInfo]) -> ChipAction
                         .map(|p| PanelSettings {
                             colormap: Default::default(),
                             range: Default::default(),
-                            log: false,
+                            log: None,
                             iso: Default::default(),
                             ..p.settings.clone()
                         })

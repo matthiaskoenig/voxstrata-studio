@@ -436,8 +436,8 @@ fn read_panel(
             }
         }
         "scale" => match word(value, SCALES) {
-            Some(v) => s.log = v,
-            None => return bad("linear or log", "the scale is linear"),
+            Some(v) => s.log = Some(v),
+            None => return bad("linear or log", "the image's own scale is shown"),
         },
         "iso" => {
             let mut notes = Vec::new();
@@ -1040,8 +1040,8 @@ impl Document {
                     RangeMode::Fixed { lo, hi } => put("range", format!("{lo},{hi}")),
                 }
             }
-            if s.log != default.log {
-                put("scale", word_of(s.log, SCALES).to_owned());
+            if let Some(log) = s.log.filter(|_| s.log != default.log) {
+                put("scale", word_of(log, SCALES).to_owned());
             }
             if s.iso != default.iso {
                 let levels: Vec<String> = s

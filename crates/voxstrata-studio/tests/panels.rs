@@ -238,12 +238,13 @@ fn apply_to_all_panels_copies_a_panels_settings() {
         .expect("the popover's log switch")
         .click();
     settle(&mut h);
-    assert!(h.state().document().panels[1].settings.log);
-    assert!(!h.state().document().panels[0].settings.log);
+    assert_eq!(h.state().document().panels[1].settings.log, Some(true));
+    assert_eq!(h.state().document().panels[0].settings.log, None);
     h.get_by_role_and_label(Role::Button, "Apply to all panels")
         .click();
     settle(&mut h);
-    assert!(h.state().document().panels.iter().all(|p| p.settings.log));
+    let logs = h.state().document().panels.iter().map(|p| p.settings.log);
+    assert!(logs.into_iter().all(|log| log == Some(true)));
 }
 
 #[test]
@@ -1087,7 +1088,7 @@ fn a_field_whose_least_voxel_is_far_below_its_bulk_opens_linear() {
     let mut h = harness_of(&path, [1280.0, 800.0]);
     settle(&mut h);
     let legend = h.state().legend(0).expect("the legend");
-    assert!(!h.state().document().panels[0].settings.log);
+    assert_eq!(h.state().document().panels[0].settings.log, None);
     assert!(!legend.log, "{legend:?}");
     assert!((legend.range[1] - 7.3).abs() < 1e-3, "{legend:?}");
 }

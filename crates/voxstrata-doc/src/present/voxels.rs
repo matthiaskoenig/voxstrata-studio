@@ -4,7 +4,6 @@
 use glam::Vec3;
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_pipeline::iso::iso_lod;
-use voxstrata_pipeline::range::resolve;
 use voxstrata_render::{
     BoxLayer, Camera, Clip, CutawayLayer, EDGE_MIN_PX, Layer, LayerId, LayerKind, MeshLayer,
     SliceLayer, VolumeLayer, plane_bricks,
@@ -13,8 +12,8 @@ use voxstrata_render::{
 use super::{
     HELD_IN_PART, IsoDrawn, LUMEN_GREY, NOT_WRITTEN, PanelNote, Presenter, TUBES, TubesShown,
     ViewPort, drawn_from, flat_axis, grid_refused, iso_values, legend_colour, level_for,
-    no_iso_note, not_held, orbit, pixels_per_unit, position, range_stats, raw_range, render_axis,
-    sentence, slice_axis, time_text, tubes_layer, tubes_not_drawn, uniform_note,
+    no_iso_note, not_held, orbit, pixels_per_unit, position, raw_range, render_axis, sentence,
+    slice_axis, time_text, tubes_layer, tubes_not_drawn, uniform_note,
 };
 use crate::flow::Plane;
 use crate::format::format_count;
@@ -57,8 +56,9 @@ impl Presenter {
             self.categories.contains_key(&panel.variable),
         );
         let settings = shown.as_ref();
-        let stats = range_stats(source.as_ref(), time);
-        let scale = resolve(&settings.range, settings.log, &stats).scale;
+        let scale = self
+            .image_resolved(&panel.variable, settings, source.as_ref(), time)
+            .scale;
         let flat = flat_axis(&grid);
         let three_d = settings.view == ViewKind::ThreeD && grid.dims[2] > 1;
         // a grid the device cannot draw draws nothing but its bounds, and says why

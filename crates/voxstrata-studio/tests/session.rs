@@ -277,7 +277,7 @@ fn the_session_keeps_its_choices_for_another_store() {
         let p = &mut d.panels[0].settings;
         p.colormap = Colormap::Magma;
         p.range = RangeMode::ThisTime;
-        p.log = true;
+        p.log = Some(true);
         p.edges = Some(true);
         let q = &mut d.panels[1].settings;
         q.colormap = Colormap::Grey;
@@ -296,7 +296,7 @@ fn the_session_keeps_its_choices_for_another_store() {
     let p = &d.panels[0].settings;
     assert_eq!(
         (p.colormap, p.range, p.log, p.edges),
-        (Colormap::Magma, RangeMode::ThisTime, true, Some(true))
+        (Colormap::Magma, RangeMode::ThisTime, Some(true), Some(true))
     );
     let q = &d.panels[1].settings;
     assert_eq!(q.colormap, Colormap::Grey);
@@ -320,7 +320,7 @@ fn the_session_keeps_its_choices_for_another_store() {
     let q = &h.state().document().panels[1].settings;
     assert_eq!(
         (q.colormap, q.range, q.log),
-        (Colormap::Viridis, RangeMode::AllTimes, false)
+        (Colormap::Viridis, RangeMode::AllTimes, None)
     );
     // and so it goes on to the next store
     let dataset = Dataset::open(&a, None).expect("store a");

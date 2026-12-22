@@ -174,11 +174,16 @@ pub fn range_ui(
 pub fn log_ui(ui: &mut Ui, s: &mut PanelSettings, caps: &PanelCaps, n: Option<usize>) {
     let why = caps.reason(Setting::Log);
     field(ui, "Log", |ui| {
+        // none until switched: the image's own
+        let mut log = s.log.unwrap_or(caps.log);
         let r = ui
             .add_enabled_ui(why.is_none(), |ui| {
-                switch(ui, &mut s.log, &named("Log scale", n))
+                switch(ui, &mut log, &named("Log scale", n))
             })
             .inner;
+        if r.changed() {
+            s.log = Some(log);
+        }
         match why {
             Some(why) => off_because(r, why),
             None => r,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use glam::Vec3;
 use voxstrata_data::schedule::Request;
 use voxstrata_data::volume::BrickSource;
-use voxstrata_pipeline::range::{RangeStats, resolve};
+use voxstrata_pipeline::range::{LogHistogram, RangeStats, Resolved, open_in_log, resolve};
 use voxstrata_render::volume::{VolumeGrid, VolumeLimits, VolumeRefused};
 use voxstrata_render::{
     Camera, LayerId, MAX_TREES, MeshId, Projection, RenderScene, Scale, View, ViewId, VolumeId,
@@ -267,6 +267,8 @@ pub struct PanelCaps {
     pub lumen: bool,
     /// The values of the panel's variable (for a range entered).
     pub range: [f64; 2],
+    /// Whether the panel's variable is drawn in log unless the panel says otherwise.
+    pub log: bool,
     /// Whether the panel draws a mesh (its edges are the cells', not the voxels').
     pub mesh: bool,
     /// Why a setting cannot be drawn, by setting.
@@ -465,11 +467,13 @@ pub fn not_held(finest: u8) -> String {
 
 /// The colour range's statistics of `source` at time index `time`: over the times written, and
 /// of that time, as the store records them.
-fn range_stats(source: &dyn BrickSource, time: u32) -> RangeStats {
+/// (`sample`: a sample of its values, where one was taken).
+fn range_stats(source: &dyn BrickSource, time: u32, sample: Option<&LogHistogram>) -> RangeStats {
     RangeStats {
         all_times: Some(source.value_range().map(f64::from)),
         this_time: source.extent_at(time).map(|e| e.map(f64::from)),
-        ..RangeStats::default()
+        least_positive_this_time: None,
+        histogram: sample.cloned(),
     }
 }
 
@@ -484,6 +488,8 @@ const FIT: f64 = 1.0 / 1.06;
 /// Turns a document and its sources into pictures, requests and notes.
 pub struct Presenter {
     sources: Sources,
+    /// A sample of the values of each image, where one was taken.
+    samples: HashMap<String, LogHistogram>,
     ids: BTreeMap<String, VolumeId>,
     slots: u32,
     /// The volumes drawn in 3D from coarser levels, by how many ([`Presenter::set_coarser`]).
@@ -532,7 +538,7 @@ pub fn shown_settings(
         lo: f64::from(lo),
         hi: f64::from(hi),
     };
-    shown.log = false;
+    shown.log = Some(false);
     std::borrow::Cow::Owned(shown)
 }
 
@@ -569,6 +575,7 @@ impl Presenter {
             .collect();
         Presenter {
             sources,
+            samples: HashMap::new(),
             ids,
             slots: u32::MAX,
             coarser: Vec::new(),
@@ -617,6 +624,7 @@ impl Presenter {
     /// not shown), and its iso-surfaces (the host removes their meshes).
     pub fn remove_source(&mut self, name: &str) -> Option<VolumeId> {
         self.sources.remove(name);
+        self.samples.remove(name);
         self.iso.retain(|(variable, ..), _| variable != name);
         let id = self.ids.remove(name)?;
         self.volumes_refused.remove(&id);
@@ -818,6 +826,10 @@ impl Presenter {
             vessels: self.vessels.is_some() && !flat,
             lumen: self.vessels.as_ref().is_some_and(|v| v.lumen),
             range,
+            log: doc
+                .panels
+                .get(panel)
+                .is_some_and(|p| self.opens_in_log(&p.variable)),
             mesh: mesh.is_some(),
             reasons,
         }
@@ -825,16 +837,51 @@ impl Presenter {
 
     /// The scale of panel `panel`'s colour bar.
     pub fn scale(&self, doc: &Document, panel: usize) -> Option<Scale> {
-        let variable = &doc.panels.get(panel)?.variable;
+        self.resolved(doc, panel).map(|r| r.scale)
+    }
+
+    /// The scale of panel `panel`'s colour bar, and how a log one was set or why it is drawn
+    /// linear.
+    pub fn resolved(&self, doc: &Document, panel: usize) -> Option<Resolved> {
+        let panel_of = doc.panels.get(panel)?;
+        let variable = &panel_of.variable;
         if self.mesh_var(variable).is_some() {
-            return self.mesh_scale(doc, panel);
+            return self.mesh_resolved(doc, panel);
         }
         let source = self.sources.get(variable)?;
-        if self.categories.contains_key(variable) {
-            let [lo, hi] = voxstrata_render::Colormap::categorical_range();
-            return Some(Scale::Linear { lo, hi });
-        }
-        scale_of(doc, panel, source.as_ref())
+        let categorical = self.categories.contains_key(variable);
+        let settings = shown_settings(&panel_of.settings, categorical);
+        Some(self.image_resolved(
+            variable,
+            &settings,
+            source.as_ref(),
+            Presenter::time_index(doc, source.as_ref()),
+        ))
+    }
+
+    /// The scale of image `name` of `source` as `settings` draw it at time index `time`.
+    pub(super) fn image_resolved(
+        &self,
+        name: &str,
+        settings: &crate::PanelSettings,
+        source: &dyn BrickSource,
+        time: u32,
+    ) -> Resolved {
+        let stats = range_stats(source, time, self.samples.get(name));
+        let log = settings.log.unwrap_or_else(|| self.opens_in_log(name));
+        resolve(&settings.range, log, &stats)
+    }
+
+    /// Whether image `name` is drawn in log unless a panel says otherwise: where most of its
+    /// values, by the sample taken of them, span more than three decades.
+    pub fn opens_in_log(&self, name: &str) -> bool {
+        self.samples.get(name).is_some_and(open_in_log)
+    }
+
+    /// A sample of the values of image `name` ([`voxstrata_pipeline::range::sample`]): it says
+    /// whether the image opens in log, and where a log range from 0 starts.
+    pub fn set_sample(&mut self, name: &str, sample: LogHistogram) {
+        self.samples.insert(name.to_owned(), sample);
     }
 
     /// The iso-surfaces the document's 3D panels in the iso mode draw.
@@ -858,7 +905,7 @@ impl Presenter {
                 continue;
             }
             let time = Presenter::time_index(doc, source.as_ref());
-            let Some(scale) = scale_of(doc, index, source.as_ref()) else {
+            let Some(scale) = self.scale(doc, index) else {
                 continue;
             };
             let raw = raw_range(&settings.range, source.as_ref());
@@ -1429,11 +1476,4 @@ fn pixels_per_unit(camera: &Camera, size: [u32; 2]) -> f32 {
 fn level_for(px: f64, levels: u32) -> u8 {
     let level = ((1.0 / px.max(1e-12)).log2() + 1e-9).floor().max(0.0);
     (level as u32).min(levels.saturating_sub(1)) as u8
-}
-
-/// The scale of a document's panel (for its colour bar).
-pub fn scale_of(doc: &Document, panel: usize, source: &dyn BrickSource) -> Option<Scale> {
-    let settings = &doc.panels.get(panel)?.settings;
-    let stats = range_stats(source, Presenter::time_index(doc, source));
-    Some(resolve(&settings.range, settings.log, &stats).scale)
 }

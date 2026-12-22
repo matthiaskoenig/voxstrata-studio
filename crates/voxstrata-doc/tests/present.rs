@@ -469,7 +469,7 @@ fn iso_colours_are_their_levels() {
         lo: 1.0,
         hi: 1000.0,
     };
-    doc.panels[0].settings.log = true;
+    doc.panels[0].settings.log = Some(true);
     build(&mut p, &doc, 10, true, [1.0, 1000.0]);
     let (scene, _, _) = p.frame(&doc, &[port()]);
     let place = |v: f32| (v / 1.0).ln() / 1000f32.ln();
@@ -720,9 +720,8 @@ fn the_range_of_this_time_follows_the_time_shown() {
     doc.shared.time = Some(2.0);
     assert_eq!(hi(&mut p, &doc), 3.0);
     // the colour bar says the same
-    let source = Sparse(VolumeGrid::new([200, 200, 8], 3, 1.0, Vec3::ZERO));
     assert!(matches!(
-        voxstrata_doc::present::scale_of(&doc, 0, &source),
+        p.scale(&doc, 0),
         Some(voxstrata_render::Scale::Linear { hi: 3.0, .. })
     ));
     doc.panels[0].settings.range = voxstrata_doc::RangeMode::AllTimes;

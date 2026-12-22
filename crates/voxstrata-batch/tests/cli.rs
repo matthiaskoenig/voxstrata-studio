@@ -134,6 +134,29 @@ fn a_picture_of_another_time_differs() {
 }
 
 #[test]
+fn an_image_over_more_than_three_decades_is_drawn_in_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.zarr");
+    Result5Builder::new([24, 20, 9], 5.0, &[0.0])
+        .field("glucose", "mM", |_, _, _, x| {
+            10f32.powf(-6.0 + 6.0 * x as f32 / 23.0)
+        })
+        .write(&path);
+    let gpu = gpu();
+    let of = |log: Option<bool>| {
+        let mut doc = document(&path, ViewKind::TwoD);
+        doc.panels[0].settings.log = log;
+        pollster::block_on(voxstrata_batch::render(&gpu, &doc, [200, 150], None)).unwrap()
+    };
+    let own = of(None);
+    assert!(own != of(Some(false)), "not linear");
+    assert!(
+        own == of(Some(true)),
+        "its own scale is the log one, as in Studio"
+    );
+}
+
+#[test]
 fn movie_without_ffmpeg_writes_numbered_frames() {
     let dir = tempfile::tempdir().unwrap();
     let doc = write_doc(dir.path(), &document(&store(dir.path()), ViewKind::TwoD));

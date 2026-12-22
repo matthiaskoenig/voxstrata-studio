@@ -1025,6 +1025,7 @@ fn the_range_choice_keeps_its_labels_whole_in_a_narrow_inspector() {
         vessels: false,
         lumen: false,
         range: [0.0, 1.0],
+        log: false,
         mesh: false,
         reasons: Vec::new(),
     };

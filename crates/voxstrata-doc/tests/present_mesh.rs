@@ -906,7 +906,10 @@ fn a_want_names_its_pieces_and_the_host_makes_those_it_forgot_again() {
     )) else {
         panic!("the cut");
     };
-    let voxstrata_doc::present::MeshMade::Values { values, per_cell } = made else {
+    let voxstrata_doc::present::MeshMade::Values {
+        values, per_cell, ..
+    } = made
+    else {
         panic!("values");
     };
     assert!(!per_cell);
@@ -1003,5 +1006,60 @@ fn the_flow_of_an_overlay_is_filtered_once_not_every_frame() {
             .zip(&arrows_again)
             .all(|(a, b)| Arc::ptr_eq(a, b)),
         "the arrows as last shown"
+    );
+}
+
+#[test]
+fn walls_past_the_32nd_are_said() {
+    let n = voxstrata_render::FEM_TAGS as usize;
+    let of = |tags: usize| {
+        (0..tags).fold(
+            Result4Builder::cubes([4, 4, 4], 10.0, &[0.0]).field("glucose", |_, p| p[0]),
+            |b, k| b.facet_tag(&format!("wall{k:02}"), vec![plane_x(2)[k % 32]]),
+        )
+    };
+    let said = format!(
+        "The mesh has {} walls: the first {n} are shown, and wall32 and wall33 are not.",
+        n + 2
+    );
+    for view in [None, Some(Mode3d::Cutaway)] {
+        let mut s = Shown::new(of(n + 2), &["glucose"]);
+        if let Some(mode) = view {
+            three_d(&mut s.doc, 0, mode);
+        }
+        let (_, notes) = s.settle();
+        assert!(notes.contains(&said), "{view:?}: {notes:?}");
+        // the panel which shows none of them says nothing of them
+        s.doc.panels[0].settings.tags = Some(vec!["wall00".into()]);
+        let (_, notes) = s.settle();
+        assert!(!notes.contains(&said), "{view:?}: {notes:?}");
+    }
+    let (_, notes) = Shown::new(of(n), &["glucose"]).settle();
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
+#[test]
+fn the_cutaway_tints_its_walls_and_draws_its_cut_face_in_the_legends_colours() {
+    let mut s = Shown::new(cubes(), &["glucose"]);
+    three_d(&mut s.doc, 0, Mode3d::Cutaway);
+    s.doc.shared.clip = true;
+    let (scene, _) = s.settle();
+    let fems = Shown::fem_layers(&scene, 0);
+    let boundary = fems
+        .iter()
+        .find(|f| f.clip.is_some())
+        .expect("the boundary");
+    let cut = fems
+        .iter()
+        .find(|f| f.clip.is_none())
+        .expect("the cut face");
+    assert!(
+        boundary.lit && boundary.tag_tint,
+        "the walls shown are tinted"
+    );
+    // a value on the cut reads as in the legend and in the slice there
+    assert!(
+        !cut.lit && !cut.tag_tint,
+        "the cut face is not shaded or tinted"
     );
 }

@@ -190,6 +190,8 @@ pub struct Batch {
     /// The bands each panel's slice leaves clear (a window's overlays), points; none given:
     /// [`ViewPort::CLEAR`].
     clears: Vec<Clearance>,
+    /// Whether the samples of the images' values were taken (they say which are drawn in log).
+    sampled: bool,
 }
 
 /// Whether two surfaces wanted are the same.
@@ -333,6 +335,7 @@ impl Batch {
             mesh: None,
             mesh_kept: voxstrata_doc::present::MeshKept::new(),
             clears: Vec::new(),
+            sampled: false,
         })
     }
 
@@ -383,6 +386,7 @@ impl Batch {
             mesh: Some((source, maker)),
             mesh_kept: voxstrata_doc::present::MeshKept::new(),
             clears: Vec::new(),
+            sampled: false,
         })
     }
 
@@ -464,6 +468,17 @@ impl Batch {
                 clear: self.clears.get(panel).copied().unwrap_or(ViewPort::CLEAR),
             })
             .collect();
+        if !std::mem::replace(&mut self.sampled, true) {
+            for (name, source) in &self.sources {
+                if !source.resampled()
+                    && let Ok(Some(sample)) = voxstrata_pipeline::range::Sample::default()
+                        .read(source.as_ref())
+                        .await
+                {
+                    self.presenter.set_sample(name, sample);
+                }
+            }
+        }
         let gpu = self.gpu.clone();
         for _ in 0..MAX_ROUNDS {
             let asked = self.update_flow().await?

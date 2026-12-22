@@ -249,8 +249,9 @@ pub struct PanelSettings {
     pub colormap: Colormap,
     /// What the colour range spans.
     pub range: RangeMode,
-    /// A log scale.
-    pub log: bool,
+    /// A log scale; none: the image's own, log where most of its values span more than three
+    /// decades.
+    pub log: Option<bool>,
     /// The 2D slice or the 3D view.
     pub view: ViewKind,
     /// The mode of the 3D view.
@@ -290,7 +291,7 @@ impl Default for PanelSettings {
         PanelSettings {
             colormap: Colormap::Viridis,
             range: RangeMode::AllTimes,
-            log: false,
+            log: None,
             view: ViewKind::TwoD,
             mode: Mode3d::Cutaway,
             iso: [Iso::Auto; 3],

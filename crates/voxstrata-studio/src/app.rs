@@ -227,6 +227,9 @@ struct Studio {
     lumen: std::collections::HashMap<VolumeId, (u32, Vec<f32>)>,
     /// The lumen reads running, by variable and time.
     lumen_reads: crate::reads::Reads<(VolumeId, u32, Vec<f32>)>,
+    /// The samples of the images' values being taken (each by its volume and name): they say
+    /// which open in log.
+    samples: crate::samples::Samples,
     lumen_running: std::collections::HashSet<(VolumeId, u32)>,
     /// The panels which drew tubes in the last frame.
     tubes_drawn: usize,
@@ -901,7 +904,7 @@ impl StudioApp {
         }
         format!(
             "requests {}, opening {:?}, {}, atlas {}/{}, \
-             playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, flow busy {}, \
+             playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, samples {}, flow busy {}, \
              totals busy {}, adapter {}",
             self.st().requests,
             self.st().opening,
@@ -913,6 +916,7 @@ impl StudioApp {
             self.st().iso_jobs.busy(),
             self.st().points.report(),
             self.st().lumen_reads.in_flight(),
+            self.st().samples.pending(),
             self.st().flow.busy(),
             self.st().totals.busy(),
             self.st().adapter,
@@ -1523,6 +1527,7 @@ impl Studio {
             && !self.iso_jobs.busy()
             && !self.points.busy()
             && self.lumen_reads.in_flight() == 0
+            && self.samples.pending() == 0
             && !self.flow.busy()
             && !self.totals.busy()
             && !self.record.busy()
@@ -1607,6 +1612,7 @@ impl Studio {
             points: Points::default(),
             lumen: Default::default(),
             lumen_reads: Default::default(),
+            samples: Default::default(),
             lumen_running: Default::default(),
             tubes_drawn: 0,
             flow: Default::default(),
@@ -1784,6 +1790,8 @@ struct LegendParts {
     label: String,
     range: [f32; 2],
     log: bool,
+    /// What set a log scale's low end, or why it is drawn linear.
+    rule: Option<String>,
     /// The iso levels (a panel in the iso mode's).
     marks: Vec<f32>,
     iso: bool,
@@ -2476,12 +2484,23 @@ impl Studio {
             return;
         }
         self.specs.insert(name.to_owned(), spec);
-        self.presenter.insert_source(name, source, id);
+        self.presenter.insert_source(name, source.clone(), id);
+        self.take_sample(id, name, source);
         if let Some(info) = self.dataset.fields.iter().find(|f| f.name == name) {
             self.presenter.set_categories(name, info.categories.clone());
         }
         self.add_tubes(id);
         self.vars.insert(name.to_owned(), id);
+    }
+
+    /// Take a sample of the values of image `name` of `source`, volume `id`: it says whether the
+    /// image opens in log and where a log range from 0 starts. A mesh's bricks, resampled from
+    /// it, need none: its values set its scale.
+    fn take_sample(&mut self, id: VolumeId, name: &str, source: Arc<dyn BrickSource>) {
+        if source.resampled() {
+            return;
+        }
+        self.samples.take(id, name, source);
     }
 
     /// The store's vessel pieces as the tubes of volume `id` (their values arrive by time).
@@ -2809,7 +2828,13 @@ impl Studio {
             .get(index)
             .map(|p| p.settings.clone())
             .unwrap_or_default();
-        let scale = self.scale(index);
+        let voxstrata_pipeline::range::Resolved { scale, note } = self
+            .presenter
+            .resolved(&self.doc, index)
+            .unwrap_or_else(|| voxstrata_pipeline::range::Resolved {
+                scale: Scale::default(),
+                note: None,
+            });
         let three_d = settings.view == PanelView::ThreeD && self.store_3d();
         let iso = three_d && settings.mode == Mode3d::Iso;
         let marks = if iso {
@@ -2829,6 +2854,8 @@ impl Studio {
             label: self.label(index),
             range: scale.ends(),
             log: matches!(scale, Scale::Log { .. }),
+            // (the bar itself notes a plain log scale)
+            rule: note.filter(|n| n != "log"),
             marks,
             iso,
             values: !variable.is_empty(),
@@ -2888,6 +2915,14 @@ impl Studio {
             None => {
                 let layout = bar.layout(ui);
                 bar.show(ui);
+                if let Some(rule) = &parts.rule {
+                    // within the bar's width: the legend grows no wider for it
+                    ui.scope(|ui| {
+                        ui.set_max_width(layout.width);
+                        let rule = RichText::new(rule.as_str()).weak().size(t.text.small);
+                        ui.add(egui::Label::new(rule).wrap());
+                    });
+                }
                 Some(layout)
             }
         }
@@ -3100,6 +3135,15 @@ impl Studio {
     /// Upload the bricks that arrived; report the ones that failed once each.
     fn receive(&mut self, ctx: &egui::Context) {
         self.open_vars();
+        let now = ctx.input(|i| i.time);
+        for (id, name, sample) in self.samples.receive(now) {
+            if self.vars.get(&name) == Some(&id) {
+                self.presenter.set_sample(&name, sample);
+            }
+        }
+        if let Some(due) = self.samples.next_due() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
+        }
         while let Ok(exported) = self.exports.1.try_recv() {
             match exported {
                 Ok((path, name)) => {
@@ -3206,6 +3250,7 @@ impl Studio {
     /// probe's values and the points' courses.
     fn retry_failed(&mut self) {
         self.stage.retry_failed();
+        self.samples.retry_failed();
         self.presenter.retry_mesh();
         self.points.probe.retry();
         self.points.courses.retry();
@@ -4669,6 +4714,8 @@ impl Studio {
             let Some(source) = self.presenter.source(&name).cloned() else {
                 continue;
             };
+            // its scale by its newest values
+            self.take_sample(id, &name, source.clone());
             let holds = self
                 .normalised
                 .get(&id)
@@ -4690,6 +4737,7 @@ impl Studio {
             self.show_time(after as usize - 1, now);
         }
         self.stage.retry_failed();
+        self.samples.retry_failed();
     }
 
     fn view_ui(&mut self, ui: &mut Ui, index: usize) {
@@ -5943,6 +5991,7 @@ impl StudioApp {
             || s.iso_jobs.busy()
             || s.points.busy()
             || s.lumen_reads.in_flight() > 0
+            || s.samples.pending() > 0
             || s.flow.busy()
             || s.totals.busy()
             || s.record.busy()

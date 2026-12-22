@@ -30,7 +30,7 @@ fn document() -> Document {
                 mode: Mode3d::Iso,
                 iso: [Iso::At(1.5), Iso::Off, Iso::Auto],
                 colormap: Colormap::Magma,
-                log: true,
+                log: Some(true),
                 tags: Some(vec!["wall".into(), "outer".into()]),
                 vectors: VectorOverlay::Flux("ged".into()),
                 pressure_lines: true,
@@ -489,7 +489,7 @@ fn random_document(rng: &mut fastrand::Rng) -> Document {
                         hi: number(rng),
                     },
                 },
-                log: rng.bool(),
+                log: [None, Some(true), Some(false)][rng.usize(..3)],
                 view: if rng.bool() {
                     ViewKind::TwoD
                 } else {
@@ -595,6 +595,7 @@ fn random_base(rng: &mut fastrand::Rng) -> Document {
     let mut base = random_document(rng);
     for panel in &mut base.panels {
         panel.settings.edges = None;
+        panel.settings.log = None;
         panel.settings.tags = None;
     }
     let s = &mut base.shared;

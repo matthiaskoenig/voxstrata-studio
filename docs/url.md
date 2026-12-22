@@ -84,7 +84,7 @@ Each name follows the panel's `pN.`.
 | `mode` | The 3D mode: `cutaway`, `iso` or `volume`. | `cutaway` |
 | `map` | The colormap: `viridis`, `cividis`, `magma`, `diverging` or `grey`. An image of states (whose store names its categories) is drawn in the categorical map whatever the panel's, and only it: the categorical map is neither offered for a measure nor named by a link. | `viridis` |
 | `range` | The colour range: `all` (over all times), `time` (this time) or `lo,hi`. | `all` |
-| `scale` | `linear` or `log`. | `linear` |
+| `scale` | `linear` or `log`. | the image's own: `log` where most of its values span more than three decades, else `linear` |
 | `iso` | Up to 3 iso levels, each a number, `off`, or empty for one of the store's own: `iso=,0.5,off`. | the store's own |
 | `edges` | Whether the edges are drawn: `1` or `0`. | the store's own |
 | `tags` | The tags shown, by name (`none`: none). | all |
