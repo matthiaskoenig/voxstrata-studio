@@ -350,7 +350,14 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                     .with_render_note(crate::ON_THE_MAIN_THREAD),
                 };
                 // the page's or the element's hooks first: what the view says is told
-                let app = hooks(app.with_reduced_motion(reduced).with_link_base(&link_base));
+                let app = app
+                    .with_reduced_motion(reduced)
+                    .with_link_base(&link_base)
+                    .with_file_saver(Box::new(|name, bytes| {
+                        let part = bytes.to_vec().into();
+                        crate::download::save(name, "application/octet-stream", &[part])
+                    }));
+                let app = hooks(app);
                 // the view of the link, its geometry and slide read with the token
                 Ok(Box::new(app.with_view(page, view_token)))
             }),

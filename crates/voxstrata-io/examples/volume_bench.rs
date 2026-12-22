@@ -75,6 +75,7 @@ fn scene(source: &dyn BrickSource, yaw: f32, time: u32, volume_scale: f32) -> Re
     let centre = (lo + hi) * 0.5;
     let radius = (hi - lo).length() * 0.5;
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(centre, radius * 2.2, yaw, 0.45),

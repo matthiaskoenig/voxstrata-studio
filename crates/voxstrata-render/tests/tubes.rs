@@ -32,6 +32,7 @@ fn looking(from: Vec3, height: f32) -> Camera {
 
 fn scene(camera: Camera, layers: Vec<Layer>) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera,

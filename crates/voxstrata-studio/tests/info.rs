@@ -405,6 +405,61 @@ fn about_this_run_lists_the_record() {
 }
 
 #[test]
+fn the_stored_inputs_are_saved_from_the_record() {
+    let (dir, path) = store_of(&builder(glucose_totals()).provenance(record()));
+    std::fs::create_dir(path.join("inputs")).unwrap();
+    std::fs::write(path.join("inputs/study.json"), b"{\"study\": 1}").unwrap();
+    let saved = dir.path().join("saved");
+    std::fs::create_dir(&saved).unwrap();
+    let chosen = saved.clone();
+    let opened = path.clone();
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(move |cc| {
+            let dataset = Dataset::open(&opened, None).expect("the store opens");
+            StudioApp::new(cc, dataset)
+                .expect("the window")
+                .with_folder_picker(Box::new(move |_| {
+                    let chosen = chosen.clone();
+                    Box::pin(async move { Some(chosen) })
+                }))
+        });
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "About this run")
+        .click();
+    settle(&mut h);
+    // only a file the store keeps has a button
+    assert!(h.query_by_label("Save scene.json").is_none());
+    h.get_by_label("Save study.json").click();
+    let file = saved.join("study.json");
+    // (the message goes again by itself: looked for step by step)
+    let until_said = |h: &mut Harness<'static, StudioApp>, text: &str| {
+        for _ in 0..2000 {
+            h.step();
+            if starting(h, text).next().is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("nothing said {text:?}");
+    };
+    until_said(&mut h, &format!("Saved {}.", file.display()));
+    assert_eq!(std::fs::read(&file).unwrap(), b"{\"study\": 1}");
+    settle(&mut h);
+    // one which the store lost says so
+    std::fs::remove_file(path.join("inputs/study.json")).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    h.get_by_label("Save study.json").click();
+    until_said(
+        &mut h,
+        "Studio could not save study.json: the store holds no inputs/study.json.",
+    );
+    assert!(!file.exists());
+}
+
+#[test]
 fn a_store_without_a_record_has_no_about_panel() {
     let (_dir, path) = store_of(&builder(glucose_totals()));
     let mut h = harness_of(&path);

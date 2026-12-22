@@ -342,6 +342,9 @@ pub struct Status {
     pub uploads: u64,
     /// How long until a retry or a timeout is due.
     pub next_due_ms: Option<u32>,
+    /// The volumes their rays draw from coarser levels than a voxel a pixel, with how many
+    /// levels coarser: their share of the atlas holds no more.
+    pub coarser: Vec<(VolumeId, u8)>,
     /// Why it does not rest (for diagnostics).
     pub report: String,
     /// The bricks in the atlas by volume, when they changed.

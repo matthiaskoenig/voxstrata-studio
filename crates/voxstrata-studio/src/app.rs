@@ -40,13 +40,14 @@ use voxstrata_data::volume::BrickSource;
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
 mod host;
+mod inputs;
 mod link;
 mod link_pins;
 mod occlusion;
 mod points;
 pub use host::Told;
 pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, element_attributes, is_link};
-pub use start::FolderPicker;
+pub use start::{FileSaver, FolderPicker};
 mod readable;
 mod run;
 mod start;
@@ -134,6 +135,11 @@ struct Studio {
     /// An export asked for, its folder not known yet (true: the movie).
     #[cfg(not(target_arch = "wasm32"))]
     export_asked: Option<bool>,
+    /// The input of the run asked for to be saved (its `inputs/<copy>`).
+    input_asked: Option<String>,
+    /// The inputs read to be saved: each one's file name, where it goes (none: the page's own
+    /// downloads), and its bytes.
+    input_reads: crate::reads::Reads<inputs::InputRead>,
     /// Where each panel's overlays and scale bar are (for tests).
     chrome: Vec<PanelChrome>,
     /// Each panel's legend as it was drawn last (none: none drawn).
@@ -394,6 +400,8 @@ pub struct StudioApp {
     palette: CommandPalette,
     /// Asks the reader for a folder (none: a browser which cannot).
     pick_folder: Option<start::FolderPicker>,
+    /// Saves a file as the page's download (none: into a folder).
+    save_file: Option<start::FileSaver>,
     /// The folders asked for.
     folders: crate::reads::Reads<(start::FolderFor, Option<std::path::PathBuf>)>,
     /// The folder the last export went to.
@@ -617,6 +625,7 @@ impl StudioApp {
             opening: None,
             form: Default::default(),
             palette: CommandPalette::default(),
+            save_file: None,
             pick_folder: start::system_picker(),
             folders: Default::default(),
             export_last: None,
@@ -1497,6 +1506,12 @@ impl StudioApp {
     pub fn notes(&self) -> Vec<String> {
         self.st().notes.iter().map(|n| n.text.clone()).collect()
     }
+
+    /// What panel `panel` said in the last frame (for tests).
+    pub fn panel_notes(&self, panel: usize) -> Vec<String> {
+        let notes = self.st().notes.iter().filter(|n| n.panel == panel);
+        notes.map(|n| n.text.clone()).collect()
+    }
 }
 
 impl Studio {
@@ -1513,6 +1528,7 @@ impl Studio {
             && !self.flow.busy()
             && !self.totals.busy()
             && !self.record.busy()
+            && self.input_reads.in_flight() == 0
             && !self.refresh.busy()
             && self.mesh_jobs.as_ref().is_none_or(|j| !j.busy())
             && self.presenter.mesh_settled()
@@ -1560,6 +1576,8 @@ impl Studio {
             exports: mpsc::channel(),
             #[cfg(not(target_arch = "wasm32"))]
             export_asked: None,
+            input_asked: None,
+            input_reads: crate::reads::Reads::default(),
             chrome: Vec::new(),
             legends: Vec::new(),
             legend_aside: Vec::new(),
@@ -4770,6 +4788,7 @@ impl Studio {
         self.presenter.look.tags = crate::mesh::tag_colours();
         // a surface whose values could not be read: bare, in the theme's neutral
         self.presenter.look.bare = linear(voxstrata_ui::theme_in(ui).palette.muted);
+        self.presenter.set_coarser(self.stage.volumes_coarser());
         for (id, why) in self.stage.take_volume_refusals() {
             self.presenter.volume_refused(id, why);
         }
@@ -5812,6 +5831,9 @@ impl StudioApp {
                 s.dock_tabs.clear();
                 self.tree.ui(&mut Panes { s, p }, ui);
             });
+        let can_save = self.save_file.is_some()
+            || self.base.export_dir.is_some()
+            || cfg!(not(target_arch = "wasm32")) && self.pick_folder.is_some();
         let Some(s) = self.studio.as_mut() else {
             return;
         };
@@ -5832,14 +5854,20 @@ impl StudioApp {
         if s.about_open {
             match (s.record.record(), s.record.error()) {
                 // the record shown stays, the read which failed said in it
-                (Some(record), failed) => crate::about::show(
-                    &ctx,
-                    &mut s.about_open,
-                    &s.dataset.name,
-                    record,
-                    s.record.last_output(),
-                    failed,
-                ),
+                (Some(record), failed) => {
+                    let asked = crate::about::show(
+                        &ctx,
+                        &mut s.about_open,
+                        &s.dataset.name,
+                        record,
+                        s.record.last_output(),
+                        failed,
+                        can_save,
+                    );
+                    if asked.is_some() {
+                        s.input_asked = asked;
+                    }
+                }
                 (None, Some(why)) => {
                     s.toasts.add(
                         &ctx,

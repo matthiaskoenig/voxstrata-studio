@@ -11,12 +11,28 @@ use half::slice::HalfFloatSliceExt;
 use super::{BRICK, BrickKey, SlotAllocator, VolumeGrid};
 use crate::budgets::Ledger;
 use crate::renderer::COLOR_FORMAT;
-use crate::{Budgets, Camera, Colormap, Gpu, Scale, VolumeId, VolumeLayer, VolumeMode};
+use crate::{
+    Budgets, Camera, Colormap, Gpu, LayerKind, Scale, ViewId, VolumeId, VolumeLayer, VolumeMode,
+};
 
 const BRICK_TEXELS: u64 = (BRICK as u64) * (BRICK as u64) * (BRICK as u64);
 /// Bytes of one brick in the atlas (r16float).
 pub const BRICK_BYTES: u64 = BRICK_TEXELS * 2;
 const MAX_LEVELS: usize = super::MAX_LEVELS as usize;
+
+/// What a view shows of a volume: which bricks its rays need follows from it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Seen {
+    /// The view.
+    pub view: ViewId,
+    /// Its camera.
+    pub camera: Camera,
+    /// Its size, px.
+    pub size: (u32, u32),
+    /// The layer drawing the volume.
+    pub layer: LayerKind,
+}
+
 /// Feedback bits per page: the rays wanted the brick and it was missing.
 const MISSING: u32 = 1;
 /// Feedback bits per page: the rays sampled the brick.
@@ -263,6 +279,13 @@ struct VolumeState {
     /// Levels added to the one whose voxel is a pixel, raised while the bricks the view needs
     /// outgrow the atlas.
     lod_bias: f32,
+    /// The bricks of the atlas its rays may ask for (none: all of it).
+    share: Option<u32>,
+    /// What its views showed last.
+    seen: Vec<Seen>,
+    /// The least bias at which what its views show needed more bricks than its share: not gone
+    /// back to while they show the same.
+    too_fine: Option<f32>,
 }
 
 /// The atlas, the pipeline and the registered volumes.
@@ -556,6 +579,9 @@ impl Volumes {
             read_generation: 0,
             misses: Vec::new(),
             lod_bias: 0.0,
+            share: None,
+            seen: Vec::new(),
+            too_fine: None,
         };
         gpu.queue
             .write_buffer(&state.range_buffer, 0, bytemuck::cast_slice(&state.ranges));
@@ -822,6 +848,46 @@ impl Volumes {
         self.volumes.get(&id).map_or(0.0, |v| v.lod_bias)
     }
 
+    /// The volumes drawn from coarser levels, with by how many (rounded), by id.
+    pub(crate) fn coarser(&self) -> Vec<(VolumeId, u8)> {
+        let mut out: Vec<(VolumeId, u8)> = self
+            .volumes
+            .iter()
+            .map(|(&id, v)| (id, (v.lod_bias + 0.5) as u8))
+            .filter(|&(_, by)| by > 0)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The bricks of the atlas a volume of the share `share` may take.
+    pub(crate) fn share(&self, share: Option<u32>) -> u32 {
+        let capacity = self.allocator.capacity();
+        share.map_or(capacity, |s| s.min(capacity)).max(1)
+    }
+
+    /// A view shows volume `id` as `seen`, its rays to ask for at most `share` bricks.
+    pub(crate) fn see(&mut self, id: VolumeId, share: Option<u32>, seen: Seen) {
+        let Some(v) = self.volumes.get_mut(&id) else {
+            return;
+        };
+        if v.share != share {
+            v.share = share;
+            v.too_fine = None;
+        }
+        match v.seen.iter_mut().find(|s| s.view == seen.view) {
+            Some(before) if *before == seen => {}
+            Some(before) => {
+                *before = seen;
+                v.too_fine = None;
+            }
+            None => {
+                v.seen.push(seen);
+                v.too_fine = None;
+            }
+        }
+    }
+
     /// The layout of the bind group of a pass over the bricks (the volume's and the slice's).
     pub(crate) fn layout(&self) -> &wgpu::BindGroupLayout {
         &self.layout
@@ -939,11 +1005,13 @@ impl Volumes {
         }
     }
 
-    /// Read the feedback that has arrived (`wait`: block until it has).
-    pub(crate) fn collect_feedback(&mut self, gpu: &Gpu, wait: bool, frame: u64) {
+    /// Read the feedback that has arrived (`wait`: block until it has). Whether the levels a
+    /// volume is drawn from changed.
+    pub(crate) fn collect_feedback(&mut self, gpu: &Gpu, wait: bool, frame: u64) -> bool {
         if !self.volumes.values().any(|v| v.readback_pending) {
-            return;
+            return false;
         }
+        let mut changed = false;
         let poll = if wait {
             wgpu::PollType::Wait {
                 submission_index: None,
@@ -987,13 +1055,29 @@ impl Volumes {
                     }
                 }
             }
-            // the bricks the view needs must fit the atlas: coarser while they do not,
-            // finer again once they fit with room to spare
+            // the bricks the view needs must fit its share of the atlas: coarser while they do
+            // not, finer again once they fit with room to spare
             let needed = used + v.misses.len();
-            if needed * 100 > capacity * 85 {
-                v.lod_bias = (v.lod_bias + 0.5).min(v.grid.levels as f32);
-            } else if needed * 100 < capacity * 40 && v.lod_bias > 0.0 {
-                v.lod_bias = (v.lod_bias - 0.25).max(0.0);
+            let share = v
+                .share
+                .map_or(capacity, |s| capacity.min(s as usize))
+                .max(1);
+            let before = v.lod_bias;
+            if needed * 100 > share * 85 {
+                v.too_fine = Some(v.too_fine.map_or(before, |b| b.max(before)));
+                v.lod_bias = (before + 0.5).min(v.grid.levels as f32);
+            } else if needed * 100 < share * 40 {
+                let finer = (before - 0.25).max(0.0);
+                if v.too_fine.is_none_or(|b| finer > b) {
+                    v.lod_bias = finer;
+                }
+            }
+            if v.lod_bias != before {
+                changed = true;
+                if v.lod_bias > before {
+                    // what was missed was finer than it is drawn from now
+                    v.misses.clear();
+                }
             }
             drop(data);
             v.readback.unmap();
@@ -1012,6 +1096,7 @@ impl Volumes {
             gpu.queue.submit([encoder.finish()]);
             self.after_submit();
         }
+        changed
     }
 
     /// What the feedback of each volume waits for, for a report of why a view is not settled.

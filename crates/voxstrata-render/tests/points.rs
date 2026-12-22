@@ -42,6 +42,7 @@ fn picture(points: &[Point], layer: PointsLayer, camera: Camera) -> image::RgbaI
     let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
     r.add_points(&gpu, layer.points, points);
     let scene = RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera,
@@ -275,6 +276,7 @@ fn with_others(
         layers.push(point);
     }
     let scene = RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: from_above(),

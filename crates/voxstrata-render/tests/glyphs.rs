@@ -29,6 +29,7 @@ fn picture(layer: LayerKind, background: f32) -> image::RgbaImage {
     let gpu = common::gpu();
     let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
     let scene = RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: from_above(),

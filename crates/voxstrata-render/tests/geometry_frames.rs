@@ -77,6 +77,7 @@ fn scene(camera: Camera, slice: bool, points: bool) -> RenderScene {
         });
     }
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera,

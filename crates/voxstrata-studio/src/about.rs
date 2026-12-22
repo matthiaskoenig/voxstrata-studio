@@ -543,33 +543,53 @@ fn section<T: DeserializeOwned>(
     }
 }
 
-fn simulation(ui: &mut Ui, s: SimulationRecord) {
-    let row = |input: &str, f: &InputFile| {
-        vec![
-            input.to_owned(),
-            f.name.clone(),
-            format_bytes(f.bytes),
-            f.sha256.chars().take(16).collect(),
-            if f.stored.is_some() {
-                "stored".to_owned()
-            } else {
-                "not stored".to_owned()
-            },
-        ]
+/// The inputs of a run, each whose copy the store keeps with a button to save it where the
+/// window `can_save`; the copy (`inputs/<copy>`) asked for into `asked`.
+fn simulation(ui: &mut Ui, s: SimulationRecord, can_save: bool, asked: &mut Option<String>) {
+    let t = theme_in(ui);
+    let mut rows = vec![("Study", &s.study), ("Scene", &s.scene)];
+    rows.extend(s.vessels.as_ref().map(|f| ("Vessel set", f)));
+    rows.extend(s.cell_model.as_ref().map(|f| ("Cell model", f)));
+    let heads = ["Input", "File", "Size", "SHA-256", "Copy"];
+    egui::Grid::new(("about-table", "inputs"))
+        .num_columns(heads.len())
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            for head in heads {
+                ui.label(
+                    RichText::new(head)
+                        .color(t.palette.muted)
+                        .size(t.text.small),
+                );
+            }
+            ui.end_row();
+            for (input, f) in rows {
+                ui.label(input);
+                ui.label(&f.name);
+                ui.label(format_bytes(f.bytes));
+                ui.label(f.sha256.chars().take(16).collect::<String>());
+                copy_cell(ui, f, can_save, asked);
+                ui.end_row();
+            }
+        });
+}
+
+/// Whether the store keeps a copy of the input `f`, and the button which saves it.
+fn copy_cell(ui: &mut Ui, f: &InputFile, can_save: bool, asked: &mut Option<String>) {
+    let Some(stored) = &f.stored else {
+        ui.label("not stored");
+        return;
     };
-    let mut rows = vec![row("Study", &s.study), row("Scene", &s.scene)];
-    if let Some(f) = &s.vessels {
-        rows.push(row("Vessel set", f));
+    if !can_save {
+        ui.label("stored");
+        return;
     }
-    if let Some(f) = &s.cell_model {
-        rows.push(row("Cell model", f));
+    let response = ui.link("Save");
+    let name = format!("Save {}", f.name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    if response.clicked() {
+        *asked = Some(stored.clone());
     }
-    table(
-        ui,
-        "inputs",
-        &["Input", "File", "Size", "SHA-256", "Copy"],
-        &rows,
-    );
 }
 
 /// The run of a voxel store, with its last output.
@@ -1042,10 +1062,12 @@ pub fn show(
     record: &Record,
     last_output: LastOutput,
     failed: Option<&str>,
-) {
+    can_save: bool,
+) -> Option<String> {
     if !*open {
-        return;
+        return None;
     }
+    let mut asked = None;
     let t = theme(ctx);
     let height = (ctx.content_rect().height() - 96.0).max(240.0);
     let response =
@@ -1086,7 +1108,9 @@ pub fn show(
                 .min_scrolled_height(height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| match record {
-                    Record::Voxels(record) => voxel_record(ui, record, last_output),
+                    Record::Voxels(record) => {
+                        voxel_record(ui, record, last_output, can_save, &mut asked);
+                    }
                     Record::Mesh(record) => mesh_record(ui, record, last_output),
                 });
             close
@@ -1094,11 +1118,20 @@ pub fn show(
     if response.inner || response.should_close() {
         *open = false;
     }
+    asked
 }
 
-/// The sections of the record `record` of a voxel run.
-fn voxel_record(ui: &mut Ui, record: &Value, last_output: LastOutput) {
-    part(ui, record, "simulation", "Simulation", simulation);
+/// The sections of the record `record` of a voxel run ([`simulation`]: its inputs).
+fn voxel_record(
+    ui: &mut Ui,
+    record: &Value,
+    last_output: LastOutput,
+    can_save: bool,
+    asked: &mut Option<String>,
+) {
+    part(ui, record, "simulation", "Simulation", |ui, s| {
+        simulation(ui, s, can_save, asked);
+    });
     ui.columns(2, |columns| {
         let [left, right] = columns else {
             return;

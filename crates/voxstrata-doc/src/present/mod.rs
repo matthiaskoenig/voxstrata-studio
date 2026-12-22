@@ -465,6 +465,8 @@ pub struct Presenter {
     sources: Sources,
     ids: BTreeMap<String, VolumeId>,
     slots: u32,
+    /// The volumes drawn in 3D from coarser levels, by how many ([`Presenter::set_coarser`]).
+    coarser: Vec<(VolumeId, u8)>,
     /// The iso-surfaces built, by variable, time, level and value.
     iso: HashMap<(String, u32, u8, u32), IsoDrawn>,
     triangle_limit: u32,
@@ -548,6 +550,7 @@ impl Presenter {
             sources,
             ids,
             slots: u32::MAX,
+            coarser: Vec::new(),
             iso: HashMap::new(),
             triangle_limit: u32::MAX,
             volume_limits: VolumeLimits::default(),
@@ -941,6 +944,12 @@ impl Presenter {
         self.slots = slots.max(1);
     }
 
+    /// The volumes the 3D views draw from coarser levels than a voxel a pixel, with how many
+    /// levels coarser, as the renderer says: their panels say so.
+    pub fn set_coarser(&mut self, coarser: Vec<(VolumeId, u8)>) {
+        self.coarser = coarser;
+    }
+
     /// The volumes to register with the renderer: id, grid and source.
     pub fn volumes(&self) -> Vec<(VolumeId, VolumeGrid, Arc<dyn BrickSource>)> {
         self.sources
@@ -1145,6 +1154,7 @@ impl Presenter {
         // the atlas is shared by the document's panels, whichever of them this frame presents
         let panels = doc.panels.len().max(views.len()).max(1) as u32;
         let share = (self.slots / panels).max(1);
+        scene.volume_bricks = Some(share);
         for view in views {
             let Some(panel) = doc.panels.get(view.panel) else {
                 continue;

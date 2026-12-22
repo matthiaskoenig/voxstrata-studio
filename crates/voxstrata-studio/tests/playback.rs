@@ -256,6 +256,7 @@ fn stepping_through_many_times_keeps_the_tables_bounded() {
     let levels = grid.levels;
     // the window draws the time shown each frame
     let scene = |time| RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(glam::Vec3::splat(100.0), 600.0, 0.5, 0.3),

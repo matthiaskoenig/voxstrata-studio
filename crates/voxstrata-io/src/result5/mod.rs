@@ -236,6 +236,21 @@ impl ResultStore {
         Ok(provenance)
     }
 
+    /// The copy of an input of the run the store keeps at `stored` (`inputs/<copy>`, as its
+    /// record names it), its plain bytes.
+    pub async fn input(&self, stored: &str) -> Result<Vec<u8>, IoError> {
+        let copy = stored
+            .strip_prefix("inputs/")
+            .filter(|c| !c.is_empty() && !c.starts_with('.') && !c.contains(['/', '\\', '\0']));
+        if copy.is_none() {
+            return Err(IoError::Contract(format!(
+                "the record names {stored:?}, which is no input a store keeps"
+            )));
+        }
+        let bytes = self.store.get(stored, crate::zarr3::ByteRange::All).await?;
+        bytes.ok_or_else(|| IoError::Contract(format!("the store holds no {stored}")))
+    }
+
     /// The tags of the image `tags` (bit `k` of a voxel: `tags()[k]`) and the kind of each,
     /// which says how it is outlined; none without the image.
     pub fn tags(&self) -> Vec<(String, TagKind)> {

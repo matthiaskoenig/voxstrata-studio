@@ -143,6 +143,7 @@ fn constant(r: &mut Renderer, gpu: &voxstrata_render::Gpu, value: f32, extent: [
 
 fn scene(scale: Scale, colormap: Colormap) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(Vec3::ZERO, 80.0, 0.3, 0.2),

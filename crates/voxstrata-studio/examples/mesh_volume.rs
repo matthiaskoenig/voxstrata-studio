@@ -43,6 +43,7 @@ fn scene(bricks: &MeshBricks, yaw: f32, time: u32, volume_scale: f32, step: f32)
     let radius = (hi - lo).length() * 0.5;
     let [vlo, vhi] = bricks.value_range();
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(centre, radius * 2.2, yaw, 0.45),

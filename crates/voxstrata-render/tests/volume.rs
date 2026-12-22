@@ -60,6 +60,7 @@ fn all_keys(grid: &VolumeGrid, level: u8) -> Vec<BrickKey> {
 
 fn scene() -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(Vec3::ZERO, 220.0, 0.7, 0.4),
@@ -1044,6 +1045,7 @@ fn slab_layer(colormap: Colormap, density: f32, mode: VolumeMode) -> VolumeLayer
 
 fn looking_down(layers: Vec<Layer>) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: down_z(),

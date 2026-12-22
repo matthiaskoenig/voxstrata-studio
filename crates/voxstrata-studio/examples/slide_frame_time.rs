@@ -128,6 +128,7 @@ fn main() -> Result<(), String> {
         let zoom = 0.5 - 0.5 * (2.0 * t).cos();
         let height = whole * (one_to_one / whole).powf(zoom);
         RenderScene {
+            volume_bricks: None,
             views: vec![View {
                 id: 1,
                 camera: Camera::slice(Axis::Z, Vec3::new(x, y, 0.0), height),

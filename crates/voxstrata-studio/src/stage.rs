@@ -486,6 +486,14 @@ impl Stage {
         }
     }
 
+    /// The volumes the 3D views draw from coarser levels than a voxel a pixel, with by how many.
+    pub fn volumes_coarser(&self) -> Vec<(VolumeId, u8)> {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.volumes_coarser(),
+            Kind::Remote(r) => r.status.coarser.clone(),
+        }
+    }
+
     /// Whether brick `key` of volume `id` is in the atlas (as the worker last said).
     pub fn is_resident(&self, id: VolumeId, key: BrickKey) -> bool {
         match &self.kind {

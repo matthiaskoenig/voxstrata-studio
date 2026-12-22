@@ -7,6 +7,7 @@ use common::{assert_apart, settle};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
+use voxstrata_doc::CameraState;
 use voxstrata_io::testing::Result5Builder;
 use voxstrata_studio::panels::layout;
 use voxstrata_studio::{Dataset, StudioApp};
@@ -311,6 +312,62 @@ fn eight_panels_share_the_atlas_without_thrashing() {
         uploads,
         "no brick was uploaded again"
     );
+}
+
+#[test]
+fn eight_panels_on_a_store_too_large_for_level_0_draw_coarser_with_their_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.zarr");
+    let names = [
+        "glucose", "oxygen", "lactate", "urea", "bile", "ammonia", "ATP", "insulin",
+    ];
+    // 9 bricks of level 0, 4 of level 1 and 1 of level 2 a field
+    let mut builder = Result5Builder::new([192, 192, 9], 5.0, &[0.0]);
+    for (k, name) in names.iter().enumerate() {
+        builder = builder.field(name, "mM", move |_, z, y, x| {
+            (k as u32 * 7 + x + y + z) as f32 / 10.0
+        });
+    }
+    builder.write(&path);
+    let mut h = harness_of(&path, [1800.0, 1200.0]);
+    settle(&mut h);
+    h.state_mut().show_variables(&names);
+    // an atlas of fewer bricks than level 0 of all of them
+    h.state_mut().document_mut().shared.budget_mib = Some(24);
+    settle(&mut h);
+    let brick = 64 * 64 * 64 * 2;
+    let capacity = h.state().atlas_budget().expect("the window's device") / brick;
+    assert!(capacity < 8 * 9, "an atlas of {capacity} bricks");
+    let says = |h: &Harness<'static, StudioApp>, k: usize| {
+        let notes = h.state().panel_notes(k);
+        notes.iter().any(|n| n.starts_with("Drawn from level "))
+    };
+    for three_d in [false, true] {
+        if three_d {
+            h.state_mut().set_all_3d();
+            // near enough that a voxel is more than a pixel
+            h.state_mut().document_mut().shared.camera = Some(CameraState {
+                target: [490.0, 500.0, 50.0],
+                yaw: 40.0,
+                pitch: 60.0,
+                distance: 900.0,
+            });
+        }
+        settle(&mut h);
+        for k in 0..8 {
+            assert!(
+                says(&h, k),
+                "3D {three_d}: panel {k}: {:?}",
+                h.state().panel_notes(k)
+            );
+        }
+        // and they rest: no panel takes the bricks of another
+        let uploads = h.state().uploads_total();
+        for _ in 0..60 {
+            h.step();
+        }
+        assert_eq!(h.state().uploads_total(), uploads, "3D {three_d}: at rest");
+    }
 }
 
 fn snapshot(path: &std::path::Path, size: [f32; 2], dark: bool, name: &str) -> SnapshotResults {

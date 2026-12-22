@@ -22,6 +22,7 @@ fn ball(v: [u32; 3]) -> f32 {
 
 fn scene() -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(Vec3::ZERO, 110.0, 0.7, 0.4),

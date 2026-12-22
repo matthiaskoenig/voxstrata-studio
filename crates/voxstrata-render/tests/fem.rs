@@ -82,6 +82,7 @@ fn from_below() -> Camera {
 
 fn scene(camera: Camera, layers: Vec<Layer>) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera,

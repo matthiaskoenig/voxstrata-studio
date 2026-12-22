@@ -42,6 +42,7 @@ fn slice(axis: Axis, position: f32, edges: bool) -> SliceLayer {
 
 fn scene(camera: Camera, layer: SliceLayer) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera,

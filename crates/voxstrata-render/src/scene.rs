@@ -17,6 +17,9 @@ pub struct RenderScene {
     pub views: Vec<View>,
     /// The layers, shared by the views that list them.
     pub layers: Vec<Layer>,
+    /// The bricks of the atlas the rays of each volume may ask for: past them they draw it from
+    /// coarser levels ([`crate::Renderer::volumes_coarser`]). None: as many as the atlas holds.
+    pub volume_bricks: Option<u32>,
 }
 
 /// One view: a camera, a background and the layers it shows.

@@ -124,6 +124,7 @@ fn main() -> Result<(), String> {
         }),
     };
     let scene = |yaw: f32| RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(centre, 1.6 * radius, yaw, 0.4),

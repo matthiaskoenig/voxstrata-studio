@@ -21,6 +21,7 @@ fn key(time: u32) -> BrickKey {
 
 fn scene() -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 3,
             camera: Camera::orbit(Vec3::new(1.0, 2.0, 3.0), 40.0, 0.3, 0.5),
@@ -229,6 +230,7 @@ fn messages_round_trip() {
             why: "no adapter".into(),
         },
         FromWorker::Status(Status {
+            coarser: vec![(3, 1)],
             frame: 42,
             settled: false,
             pending: 3,

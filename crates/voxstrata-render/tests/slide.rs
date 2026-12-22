@@ -92,6 +92,7 @@ fn slide_layer(brightness: f32, contrast: f32, opacity: f32) -> SlideLayer {
 
 fn scene(camera: Camera, layers: Vec<Layer>) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera,

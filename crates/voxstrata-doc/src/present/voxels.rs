@@ -92,6 +92,17 @@ impl Presenter {
             if finest > near {
                 notes.push(say(not_held(finest)));
             }
+            // (drawn coarser where its bricks do not fit in the panel's share)
+            let coarser = self.coarser.iter().find(|(id, _)| *id == volume);
+            if let Some(&(_, by)) = coarser
+                && (flat.is_none() || settings.mode == Mode3d::Cutaway)
+            {
+                let top = grid.levels.saturating_sub(1) as u8;
+                notes.push(say(HELD_IN_PART.into()));
+                notes.push(say(drawn_from(
+                    near.max(finest).saturating_add(by).min(top),
+                )));
+            }
             let axis = slice_axis(doc, &grid);
             let clip = doc.shared.clip.then(|| {
                 Clip::across(

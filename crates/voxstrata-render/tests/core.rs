@@ -66,6 +66,7 @@ fn the_camera_target_projects_to_the_centre_of_the_view() {
 
 fn scene_with_box(background: [f32; 4]) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera {

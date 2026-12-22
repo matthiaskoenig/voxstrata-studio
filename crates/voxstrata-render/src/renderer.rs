@@ -17,11 +17,12 @@ use crate::points::{Part, Points};
 use crate::slice::{Slices, plane_bricks};
 use crate::slide::{Plan, Rgba8Tile, SlideId, SlidePyramid, Slides, TileKey};
 use crate::tubes::Tubes;
-use crate::volume::gpu::{BRICK_BYTES, Volumes};
+use crate::volume::gpu::{BRICK_BYTES, Seen, Volumes};
 use crate::volume::{Brick, BrickKey, VolumeGrid, VolumeLimits, VolumeRefused, select_bricks};
 use crate::{
-    Budgets, FemGeometry, FemId, FemValues, Gpu, Hit, Layer, LayerId, LayerKind, MeshId, Point,
-    PointsId, RenderScene, TriMesh, Tube, TubesId, View, ViewId, VolumeId,
+    Budgets, CutawayLayer, FemGeometry, FemId, FemValues, Gpu, Hit, Layer, LayerId, LayerKind,
+    MeshId, Point, PointsId, RenderScene, TriMesh, Tube, TubesId, View, ViewId, VolumeId,
+    VolumeLayer,
 };
 
 /// The format of a view's colour texture: what hosts show and captures read.
@@ -463,7 +464,17 @@ impl Renderer {
 
     /// Read the bricks the rays missed (`wait`: block until the last frame's feedback arrived).
     pub fn collect_feedback(&mut self, gpu: &Gpu, wait: bool) {
-        self.volumes.collect_feedback(gpu, wait, self.frame);
+        // (a volume its rays read at other levels now is drawn again)
+        if self.volumes.collect_feedback(gpu, wait, self.frame) {
+            self.generation += 1;
+        }
+    }
+
+    /// The volumes their rays draw from coarser levels than a voxel a pixel, so that the bricks
+    /// they need fit in their share of the atlas ([`RenderScene::volume_bricks`]), with by how
+    /// many levels; by id.
+    pub fn volumes_coarser(&self) -> Vec<(VolumeId, u8)> {
+        self.volumes.coarser()
     }
 
     /// The bricks `view` needs and the atlas lacks, coarse first, at most a frame's upload budget:
@@ -502,7 +513,7 @@ impl Renderer {
                 &v.camera,
                 size,
                 time,
-                self.volumes.capacity() as usize,
+                self.volumes.share(scene.volume_bricks) as usize,
             );
             for key in &selected {
                 if self.volumes.is_resident(volume, *key) {
@@ -855,8 +866,17 @@ impl Renderer {
         let mut missing = false;
         for layer in drawn.layers.iter().filter(|l| l.visible) {
             match &layer.kind {
-                LayerKind::Volume(vol) => self.volumes.show_time(gpu, vol.volume, vol.time),
-                LayerKind::Cutaway(cut) => self.volumes.show_time(gpu, cut.volume, cut.time),
+                LayerKind::Volume(VolumeLayer { volume, time, .. })
+                | LayerKind::Cutaway(CutawayLayer { volume, time, .. }) => {
+                    self.volumes.show_time(gpu, *volume, *time);
+                    let seen = Seen {
+                        view,
+                        camera: drawn.view.camera,
+                        size,
+                        layer: layer.kind.clone(),
+                    };
+                    self.volumes.see(*volume, scene.volume_bricks, seen);
+                }
                 LayerKind::Mesh(_) | LayerKind::Fem(_) => {}
                 LayerKind::Slice(slice) => {
                     self.volumes.show_time(gpu, slice.volume, slice.time);

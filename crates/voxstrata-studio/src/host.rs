@@ -542,6 +542,7 @@ impl Host {
             fem_bytes: self.renderer.fem_bytes(),
             uploads: self.uploads,
             next_due_ms: next_due.map(|d| d.as_millis().min(u128::from(u32::MAX)) as u32),
+            coarser: self.renderer.volumes_coarser(),
             report: if self.renderer.settled() {
                 String::new()
             } else {

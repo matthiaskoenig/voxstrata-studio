@@ -21,8 +21,11 @@ use crate::stage::Link;
 /// browser the folder is named by its `folder:` address, `voxstrata_io::zarr3::folder`.)
 pub type FolderPicker = Box<dyn Fn(Option<PathBuf>) -> BoxFuture<'static, Option<PathBuf>>>;
 
+/// Saves a file by its name and its bytes where the reader's downloads go; or why not.
+pub type FileSaver = Box<dyn Fn(&str, &[u8]) -> Result<(), String>>;
+
 /// What a folder is chosen for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum FolderFor {
     /// To open the store in it.
     Open,
@@ -32,6 +35,8 @@ pub(super) enum FolderFor {
         /// The movie, not the picture.
         movie: bool,
     },
+    /// To save in it an input of the run the store keeps, its `inputs/<copy>`.
+    Input(String),
 }
 
 /// A store on its way.
@@ -165,6 +170,13 @@ impl StudioApp {
         self
     }
 
+    /// The window, which saves the files the reader asks for with `save` (a page's download)
+    /// instead of into a folder.
+    pub fn with_file_saver(mut self, save: FileSaver) -> StudioApp {
+        self.save_file = Some(save);
+        self
+    }
+
     /// Ask the server the window follows what it is, again.
     pub fn ask_server(&mut self) {
         let ctx = self.base.ctx.clone();
@@ -183,7 +195,7 @@ impl StudioApp {
         };
         let start = match purpose {
             FolderFor::Open => None,
-            FolderFor::Export { .. } => self
+            FolderFor::Export { .. } | FolderFor::Input(_) => self
                 .export_last
                 .clone()
                 .or_else(|| std::env::current_dir().ok()),
@@ -218,7 +230,25 @@ impl StudioApp {
                 }
                 #[cfg(target_arch = "wasm32")]
                 FolderFor::Export { .. } => {}
+                FolderFor::Input(stored) => {
+                    self.export_last = Some(folder.clone());
+                    if let Some(s) = &mut self.studio {
+                        s.read_input(ctx, stored, Some(folder));
+                    }
+                }
             }
+        }
+        if let Some(stored) = self.studio.as_mut().and_then(|s| s.input_asked.take()) {
+            let dir = self.base.export_dir.clone();
+            match &mut self.studio {
+                Some(s) if self.save_file.is_some() || dir.is_some() => {
+                    s.read_input(ctx, stored, dir);
+                }
+                _ => self.ask_folder(FolderFor::Input(stored)),
+            }
+        }
+        if let Some(s) = &mut self.studio {
+            s.save_inputs(ctx, self.save_file.as_ref());
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(movie) = self.studio.as_mut().and_then(|s| s.export_asked.take()) {

@@ -812,6 +812,19 @@ impl StoreInfo {
         }
     }
 
+    /// The copy of an input of the run the store keeps at `stored`, as its record names it; or
+    /// why it could not be read.
+    pub fn input(&self, stored: String) -> BoxFuture<'static, Result<Vec<u8>, String>> {
+        match self.clone() {
+            StoreInfo::Voxels(s) => {
+                Box::pin(async move { s.input(&stored).await.map_err(|e| e.to_string()) })
+            }
+            StoreInfo::Mesh(_) | StoreInfo::Remote(_) => Box::pin(std::future::ready(Err(
+                "a store of a mesh keeps no copies of its inputs".to_owned(),
+            ))),
+        }
+    }
+
     /// The record of the run (none: the store keeps none), or why it could not be read.
     pub fn record(&self) -> BoxFuture<'static, Result<Option<Record>, String>> {
         match self.clone() {

@@ -41,6 +41,7 @@ fn cutaway(clip: Option<Clip>) -> CutawayLayer {
 
 fn scene(camera: Camera, background: [f32; 4], kind: LayerKind) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera,

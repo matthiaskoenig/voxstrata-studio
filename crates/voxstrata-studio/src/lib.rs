@@ -62,8 +62,8 @@ pub mod zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
 pub use app::{
-    FolderPicker, Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE, StudioApp, Told,
-    element_attributes, is_link,
+    FileSaver, FolderPicker, Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE,
+    StudioApp, Told, element_attributes, is_link,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
