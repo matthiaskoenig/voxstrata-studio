@@ -119,6 +119,10 @@ pub fn checks(base: &str, out: &Path, failed: &mut Vec<String>) -> Result<(), St
         "a_range_read_passes_the_service_worker_by_with_its_206",
         range_read(base),
     );
+    run(
+        "a_request_of_the_developer_tools_passes_the_service_worker_by",
+        devtools_request(base),
+    );
     run("the_run_page_holds_at_390_and_1280_px", holds(base, out));
     let _ = axi(&["emulate", "--viewport", "1280x900x1"]);
     Ok(())
@@ -284,7 +288,8 @@ fn one_core(base: &str, out: &Path) -> Result<(), String> {
 /// theme, the run panel (or its bar), its buttons and the time bar stay where they were before
 /// the run, the views and the totals where the store opened them (before its first output time)
 /// to the last output time (the layout looked at as each comes), and the page is never wider
-/// than its window.
+/// than its window; the 3D slab's time bar (its slice bar and its timeline) stays where it was
+/// before the run through its first output times drawn.
 fn holds(base: &str, out: &Path) -> Result<(), String> {
     // (a phone's device pixel ratio of 1: the browser's emulation of a ratio above 1 tells the
     // canvas's size in device pixels as its CSS size, and egui then lays out a third of the
@@ -371,6 +376,62 @@ fn holds(base: &str, out: &Path) -> Result<(), String> {
                 ));
             }
         }
+        slab_holds(base, name)?;
+    }
+    Ok(())
+}
+
+/// The slab's page at `name` px holds its time bar (the slice bar above the timeline, both held
+/// for the store before the run) where it is from ready through the store's first output times,
+/// then is stopped.
+fn slab_holds(base: &str, name: &str) -> Result<(), String> {
+    let s = ready(&format!("{base}?scene=slab3d"))?;
+    let placed = glance()?["layout"].clone();
+    if placed["timeline"].is_null() {
+        return Err(format!(
+            "at {name} px the slab's time bar should be held before the run: {placed}"
+        ));
+    }
+    press(&s, "run")?;
+    let start = Instant::now();
+    loop {
+        let g = glance()?;
+        let w = g["written"].as_u64().unwrap_or(0);
+        if g["layout"] != placed {
+            return Err(format!(
+                "at {name} px the slab's page moved as the run went: {placed} then, at {w} \
+                 written ({}), {}",
+                g["phase"], g["layout"]
+            ));
+        }
+        if g["phase"] == "failed" {
+            return Err(format!("at {name} px the slab's run failed: {g}"));
+        }
+        if w >= 2 || g["phase"] == "done" {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(400) {
+            return Err(format!(
+                "at {name} px the slab's first output times did not come: {g}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // its first frames drawn, the page still where it was
+    let drawn = wait("the slab's frame drawn", Duration::from_secs(120), |s| {
+        s["settled"] == true
+    })?;
+    let now = glance()?["layout"].clone();
+    if now != placed {
+        return Err(format!(
+            "at {name} px the slab's page moved as its frame was drawn: {placed} then {now}"
+        ));
+    }
+    if phase(&drawn) != "done" {
+        press(&drawn, "stop")?;
+        wait("the slab's run stopped", Duration::from_secs(30), |s| {
+            phase(s) == "stopped"
+        })?;
     }
     Ok(())
 }
@@ -477,6 +538,49 @@ fn worker_ends(base: &str) -> Result<(), String> {
     if (made, ended) != (1, 1) {
         return Err(format!(
             "the page left should end its run worker: {made} made, {ended} ended"
+        ));
+    }
+    Ok(())
+}
+
+/// a_request_of_the_developer_tools_passes_the_service_worker_by: a request of a run's page
+/// with `cache: 'only-if-cached'` and a mode other than `same-origin` (as the developer tools
+/// send) is one which a service worker's `fetch` refuses, so `coi.js` leaves it to the browser:
+/// the navigation to a run and a worker's script so asked go unanswered, as asked otherwise they
+/// are answered (`coi.js` run on the page with a `fetch` which refuses as a service worker's).
+fn devtools_request(base: &str) -> Result<(), String> {
+    const ASK: &str = "async () => { \
+        const code = await (await fetch('coi.js')).text(); \
+        const on = {}; const here = location.href; \
+        const self = { registration: { scope: new URL('.', here).href }, \
+          addEventListener: (k, f) => { on[k] = f; }, skipWaiting() {}, clients: { claim() {} } }; \
+        const refusing = (r) => { \
+          if (r.cache === 'only-if-cached' && r.mode !== 'same-origin') \
+            throw new TypeError('only-if-cached can be set only with same-origin mode'); \
+          return Promise.resolve(new Response('')); }; \
+        new Function('self', 'fetch', code)(self, refusing); \
+        const answered = (request) => { let a = false, threw = null; \
+          try { on.fetch({ request, respondWith: () => { a = true; } }); } \
+          catch (e) { threw = String(e); } return threw ?? a; }; \
+        const run = new URL('?scene=lobule2d', here).href; \
+        const worker = new URL('run-worker.js', here).href; \
+        const page = (cache) => ({ url: run, mode: 'navigate', destination: 'document', cache, \
+          referrer: '' }); \
+        const script = (cache) => ({ url: worker, mode: 'cors', \
+          destination: 'worker', cache, referrer: run }); \
+        return { page: answered(page('default')), script: answered(script('default')), \
+          devtools_page: answered(page('only-if-cached')), \
+          devtools_script: answered(script('only-if-cached')) } }";
+    ready(&format!("{base}?scene=lobule2d"))?;
+    let asked = eval(ASK)?;
+    if asked["page"] != true
+        || asked["script"] != true
+        || asked["devtools_page"] != false
+        || asked["devtools_script"] != false
+    {
+        return Err(format!(
+            "coi.js should answer a run's page and its worker's script, and leave either asked \
+             only-if-cached (not same-origin) to the browser: {asked}"
         ));
     }
     Ok(())

@@ -12,6 +12,7 @@
 //! same sha256 and cached as the release's would be. `VOXSTRATA_WASM_DIR`, the directory of a
 //! package built by hand, overrides both; its version must be the tag's.
 
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -143,66 +144,71 @@ fn fetch_release(version: &str) -> Result<Release, String> {
 }
 
 /// Run `program` with `args` in `dir`, its environment voxstrata's own (none of this
-/// workspace's Cargo target), temporary files in `tmp`.
-fn step(dir: &Path, tmp: &Path, program: &str, args: &[&str]) -> Result<(), String> {
-    println!("{}: {program} {}", dir.display(), args.join(" "));
+/// workspace's Cargo target), temporary files in `tmp`. A program with a directory is named by
+/// its absolute path (the meaning of a relative one beside `current_dir` is the platform's).
+fn step(dir: &Path, tmp: &Path, program: &OsStr, args: &[String]) -> Result<(), String> {
+    let shown = Path::new(program).display();
+    println!("{}: {shown} {}", dir.display(), args.join(" "));
     let status = std::process::Command::new(program)
         .args(args)
         .current_dir(dir)
         .env_remove("CARGO_TARGET_DIR")
         .env("TMPDIR", tmp)
         .status()
-        .map_err(|e| format!("{program}: {e}"))?;
+        .map_err(|e| format!("{shown}: {e}"))?;
     if status.success() {
         Ok(())
     } else {
         Err(format!(
-            "{program} {} in {}: {status}",
+            "{shown} {} in {}: {status}",
             args.join(" "),
             dir.display()
         ))
     }
 }
 
+/// The steps which build the packages in voxstrata's checkout `src`, as its CI does: each a
+/// program and its arguments, the checkout's scripts named by their absolute paths.
+fn steps(src: &Path) -> Vec<(OsString, Vec<String>)> {
+    let env = ". deps/install/native-check/env.sh";
+    let script = |path: &str| src.join(path).into_os_string();
+    let shell = |line: String| (OsString::from("bash"), vec!["-c".to_owned(), line]);
+    vec![
+        (
+            script("scripts/deps/build-native.sh"),
+            vec!["check".to_owned()],
+        ),
+        (script("scripts/deps/build-wasi.sh"), vec![]),
+        shell(format!(
+            "{env} && cargo build --release --locked -p voxstrata"
+        )),
+        (script("scripts/wasm/build.sh"), vec![]),
+        shell(format!(
+            "{env} && scripts/contract/build.sh target/release/voxstrata target/contract"
+        )),
+    ]
+}
+
 /// The tarball of `version` built from voxstrata's `tag` of `repository`, checked out into
 /// `dir/src` (a checkout of its own), as voxstrata's CI builds its packages.
 fn build(dir: &Path, repository: &str, tag: &str, version: &str) -> Result<Vec<u8>, String> {
+    let dir = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let src = dir.join("src").join(format!("voxstrata-{tag}"));
     let tmp = dir.join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     if !src.join(".git").exists() {
-        let parent = src.parent().unwrap_or(dir);
+        let parent = src.parent().unwrap_or(&dir);
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        let to = src.to_string_lossy();
-        step(
-            parent,
-            &tmp,
-            "git",
-            &["clone", "--depth", "1", "--branch", tag, repository, &to],
-        )?;
+        let args = ["clone", "--depth", "1", "--branch", tag, repository]
+            .map(str::to_owned)
+            .into_iter()
+            .chain([src.to_string_lossy().into_owned()])
+            .collect::<Vec<_>>();
+        step(parent, &tmp, OsStr::new("git"), &args)?;
     }
-    let env = ". deps/install/native-check/env.sh";
-    step(&src, &tmp, "scripts/deps/build-native.sh", &["check"])?;
-    step(&src, &tmp, "scripts/deps/build-wasi.sh", &[])?;
-    step(
-        &src,
-        &tmp,
-        "bash",
-        &[
-            "-c",
-            &format!("{env} && cargo build --release --locked -p voxstrata"),
-        ],
-    )?;
-    step(&src, &tmp, "scripts/wasm/build.sh", &[])?;
-    step(
-        &src,
-        &tmp,
-        "bash",
-        &[
-            "-c",
-            &format!("{env} && scripts/contract/build.sh target/release/voxstrata target/contract"),
-        ],
-    )?;
+    for (program, args) in steps(&src) {
+        step(&src, &tmp, &program, &args)?;
+    }
     let built = src
         .join("target/contract/packages")
         .join(format!("voxstrata-wasm-{version}.tgz"));
@@ -368,6 +374,30 @@ mod tests {
         // npm out of reach: said, nothing built
         let failed = choose(false, || Err("registry.npmjs.org: no network".to_owned()));
         assert_eq!(failed.unwrap_err(), "registry.npmjs.org: no network");
+    }
+
+    #[test]
+    fn a_build_runs_the_scripts_of_its_checkout_by_their_absolute_paths() {
+        let src = Path::new("/cache/src/voxstrata-v1");
+        let steps = steps(src);
+        let scripts: Vec<&Path> = steps
+            .iter()
+            .map(|(program, _)| Path::new(program))
+            .filter(|p| p.components().count() > 1)
+            .collect();
+        assert_eq!(
+            scripts,
+            [
+                src.join("scripts/deps/build-native.sh"),
+                src.join("scripts/deps/build-wasi.sh"),
+                src.join("scripts/wasm/build.sh"),
+            ]
+        );
+        // a program without a directory is looked up on the PATH, as `bash`
+        for (program, _) in &steps {
+            let p = Path::new(program);
+            assert!(p.is_absolute() || p.components().count() == 1, "{p:?}");
+        }
     }
 
     #[test]

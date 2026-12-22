@@ -123,6 +123,24 @@ fn defaults_are_left_out() {
 }
 
 #[test]
+fn workers_are_0_to_256() {
+    for n in [0, 1, 255, 256] {
+        let (d, notes) = notes_of(&format!("scene=lobule2d&workers={n}"));
+        assert!(notes.is_empty(), "{n}: {notes:?}");
+        assert_eq!(d.run.workers, Some(n));
+        assert_eq!(Document::from_query(&d.to_query()).0, d);
+    }
+    for bad in ["257", "-1", "1.5", "many"] {
+        let (d, notes) = notes_of(&format!("scene=lobule2d&workers={bad}"));
+        assert_eq!(d.run.workers, None, "{bad}");
+        assert!(
+            notes.iter().any(|n| n.contains("from 0 to 256")),
+            "{bad}: {notes:?}"
+        );
+    }
+}
+
+#[test]
 fn panels_are_addressed_by_their_number() {
     let (d, notes) = notes_of("p2.var=P&p1.var=S&p1.view=3d&p2.mode=volume");
     assert!(notes.is_empty(), "{notes:?}");
@@ -428,7 +446,12 @@ fn random_document(rng: &mut fastrand::Rng) -> Document {
     d.geometry = maybe(rng);
     d.slide = maybe(rng);
     d.run.scene = rng.bool().then(|| name(rng));
-    d.run.workers = rng.bool().then(|| rng.u32(1..=64));
+    // the valid range of workers, its two ends drawn often
+    d.run.workers = rng.bool().then(|| match rng.u8(0..4) {
+        0 => 0,
+        1 => 256,
+        _ => rng.u32(0..=256),
+    });
     let n = rng.usize(1..=MAX_PANELS);
     d.panels = (0..n)
         .map(|_| Panel {

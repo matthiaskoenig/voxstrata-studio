@@ -61,6 +61,9 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   // of another origin: not this worker's to answer
   if (url.origin !== origin) return;
+  // a request of the developer tools which a service worker may not fetch (its `fetch` refuses
+  // `only-if-cached` but in the mode `same-origin`): the browser answers it
+  if (request.cache === "only-if-cached" && request.mode !== "same-origin") return;
   if (request.mode === "navigate") {
     // a page which is no run, or one which asks not to be isolated
     if (isARun(url)) event.respondWith(fetch(request).then(isolated));
