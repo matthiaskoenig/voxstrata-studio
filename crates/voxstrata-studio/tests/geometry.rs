@@ -899,3 +899,42 @@ fn an_area_key_shows_the_fill_as_drawn_over_the_view() {
         );
     }
 }
+
+#[test]
+fn of_two_geometries_asked_for_the_last_asked_for_is_the_one_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = result_on(dir.path(), SLIDE_NAME, SLIDE_UM);
+    let mut h = of(result.clone());
+    settle(&mut h);
+    // a geometry, and before it is made another which is refused at once (a result is none):
+    // the second is the one asked for last, and the first, which arrives after it, is not
+    // shown in its place
+    h.state_mut()
+        .add_geometry(&geometry_fixture(SLIDE).display().to_string());
+    h.state_mut().add_geometry(&result.display().to_string());
+    let said = format!(
+        "The geometry {} could not be added: it is a result (result/4), not a geometry store. \
+         Add the geometry voxstrata import wrote (geometry/1).",
+        result.display()
+    );
+    let start = Instant::now();
+    while h.query_by_label(&said).is_none() || !h.state().settled() {
+        assert!(start.elapsed() < Duration::from_secs(60), "the failure");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    settle(&mut h);
+    assert_eq!(
+        h.state().geometry_name(),
+        None,
+        "the geometry asked for first is not shown after the one asked for last"
+    );
+    // and the other way round: the one asked for last is shown, however late the first's
+    // refusal comes
+    h.state_mut().add_geometry(&result.display().to_string());
+    h.state_mut()
+        .add_geometry(&geometry_fixture(SLIDE).display().to_string());
+    until(&mut h, "the geometry", |s| s.geometry_name().is_some());
+    settle(&mut h);
+    assert_eq!(h.state().geometry_name().as_deref(), Some(SLIDE));
+}

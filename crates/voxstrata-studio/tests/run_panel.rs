@@ -109,8 +109,13 @@ fn totals_written(n: u32) -> Vec<TotalSpec> {
     };
     vec![
         series("S.amount", "mM*um^2", |k| 900.0 + 5e4 * k as f64),
-        series("S.inflow.portal_wall", "mM*um^2/s", |k| 3e4 + k as f64),
-        series("S.inflow.central_wall", "mM*um^2/s", |k| -2e4 - k as f64),
+        // (a rate is a mean over the interval up to its output time: the first has none)
+        series("S.inflow.portal_wall", "mM*um^2/s", |k| {
+            if k == 0 { f64::NAN } else { 3e4 + k as f64 }
+        }),
+        series("S.inflow.central_wall", "mM*um^2/s", |k| {
+            if k == 0 { f64::NAN } else { -2e4 - k as f64 }
+        }),
         series("P.amount", "mM*um^2", |k| 130.0 * k as f64),
         series("S.from_cells", "mM*um^2", |k| -1e6 * k as f64),
         series("P.from_cells", "mM*um^2", |k| 1e5 * k as f64),
@@ -914,7 +919,8 @@ fn a_runs_totals_show_amounts_and_inflow_and_keep_their_size() {
     // of S is thousands of times the amount of P
     let lanes = h.state().totals_drawn_lanes();
     for lane in &lanes {
-        for line in &lane.lines {
+        // (a rate has a single value yet, a point)
+        for line in lane.lines.iter().filter(|line| line.len() > 1) {
             let up = line.iter().map(|at| at.y);
             let (top, bottom) = up.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), y| {
                 (a.min(y), b.max(y))
@@ -936,9 +942,9 @@ fn a_runs_totals_show_amounts_and_inflow_and_keep_their_size() {
     );
     // where the pane is too low for all of them it ends on a whole lane and says how many follow
     for (size, hidden) in [
-        ([1280.0, 800.0], 1),
+        ([1280.0, 800.0], 2),
         ([1400.0, 900.0], 0),
-        ([390.0, 844.0], 2),
+        ([390.0, 844.0], 3),
     ] {
         h.set_size(size.into());
         drawn(&mut h);
@@ -963,6 +969,80 @@ fn a_runs_totals_show_amounts_and_inflow_and_keep_their_size() {
         if hidden > 0 {
             let said = format!("{hidden} more below");
             assert!(h.query_all_by_label(&said).next().is_some(), "{said}");
+        }
+        // one time axis for all the lanes: a rate has no value at the first output time, and
+        // its lane is over the same times as the others, edge to edge
+        for lane in &lanes {
+            assert_eq!(
+                (lane.time, lane.frame.x_range()),
+                (lanes[0].time, lanes[0].frame.x_range()),
+                "at {size:?} the lane of {} is over the times of the first lane",
+                lane.units
+            );
+        }
+        // and it is in view, under the lanes shown, however many follow
+        let axis = h.state().totals_drawn_axis().expect("the time axis");
+        assert!(
+            pane.contains_rect(axis) && axis.height() > 10.0 && axis.bottom() <= end + 1.0,
+            "at {size:?} the time axis at {axis:?} is in view in {pane:?}, above {end}"
+        );
+        assert_eq!(
+            axis.x_range(),
+            lanes[0].frame.x_range(),
+            "at {size:?} the time axis spans the lanes' frames"
+        );
+        // the first lane's unit over it is apart from the header's words: no second line of them
+        let header = h
+            .query_all_by_label_contains("Values at ")
+            .map(|n| n.rect())
+            .find(|r| pane.contains_rect(*r))
+            .expect("the header");
+        if !lanes[0].along && header.right() > lanes[0].frame.left() {
+            let apart = lanes[0].rect.top() - header.bottom();
+            // (but where that room is what all the lanes in view just lack)
+            assert!(
+                apart >= if hidden == 0 { 7.0 } else { 10.0 },
+                "at {size:?} the first lane's unit is {apart} pt under the header"
+            );
+        }
+        // the legend shows whole entries: none is cut by its end, and where some follow it
+        // says how many
+        let view = h.state().totals_drawn_legend().expect("the legend");
+        assert!(
+            pane.contains_rect(view),
+            "at {size:?} the legend in {pane:?}"
+        );
+        let entries: Vec<egui::Rect> = h
+            .state()
+            .totals_shown()
+            .iter()
+            .map(|(letter, name)| {
+                h.query_all_by_label_contains(&format!("{letter} {name}: "))
+                    .find(|n| n.accesskit_node().role() == Role::ListItem)
+                    .expect("the total's entry")
+                    .rect()
+            })
+            .collect();
+        let whole = entries
+            .iter()
+            .filter(|e| view.expand(0.5).contains_rect(**e))
+            .count();
+        let cut: Vec<&egui::Rect> = entries
+            .iter()
+            .filter(|e| e.intersects(view.shrink(0.5)) && !view.expand(0.5).contains_rect(**e))
+            .collect();
+        assert!(
+            cut.is_empty(),
+            "at {size:?} the legend at {view:?} cuts {cut:?}"
+        );
+        assert!(whole >= 3, "at {size:?} the legend shows {whole} entries");
+        if whole < entries.len() {
+            let said = format!("{} more below", entries.len() - whole);
+            let under = h
+                .query_all_by_label(&said)
+                .map(|n| n.rect())
+                .find(|r| r.top() >= view.bottom() - 0.5 && pane.contains_rect(*r));
+            assert!(under.is_some(), "at {size:?} under the legend: {said}");
         }
     }
     h.set_size(egui::vec2(1280.0, 800.0));

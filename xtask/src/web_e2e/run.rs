@@ -233,6 +233,43 @@ fn fills(base: &str, out: &Path) -> Result<(), String> {
             "the pinned point should have a value at each of the 31 output times: {known}; {done}"
         ));
     }
+    // the totals over time, as read: an amount has a value at every output time, the first
+    // included (next to none of the substrate before it has flowed in), and a rate, a mean
+    // over the interval up to its time, at every time but the first; both are drawn over one
+    // span of time (the window's tests)
+    let totals = done["totals"].as_array().cloned().unwrap_or_default();
+    let amount = totals
+        .iter()
+        .find(|t| t["name"] == "S.amount")
+        .ok_or_else(|| format!("the amount of S should be among the totals shown: {totals:?}"))?;
+    let values: Vec<Option<f64>> = amount["values"]
+        .as_array()
+        .map(|a| a.iter().map(Value::as_f64).collect())
+        .unwrap_or_default();
+    let first_s = amount["times"][0].as_f64();
+    let at_its_time = values.len() == 31
+        && values.iter().all(Option::is_some)
+        && first_s == Some(0.0)
+        && values[0].is_some_and(|v| v.abs() < 0.01 * values[30].unwrap_or(0.0).abs());
+    if !at_its_time {
+        return Err(format!(
+            "the amount of S should have a value at each of the 31 output times from 0 s, next \
+             to none at the first: {amount}"
+        ));
+    }
+    let rate = totals
+        .iter()
+        .find(|t| t["name"] == "S.inflow.portal_wall")
+        .ok_or_else(|| format!("the inflow of S should be among the totals shown: {totals:?}"))?;
+    let known: Vec<bool> = rate["values"]
+        .as_array()
+        .map(|a| a.iter().map(Value::is_number).collect())
+        .unwrap_or_default();
+    if known.len() != 31 || known[0] || !known[1..].iter().all(|k| *k) {
+        return Err(format!(
+            "the inflow of S should have a value at each output time but the first: {rate}"
+        ));
+    }
     let _ = axi(&[
         "screenshot",
         &out.join("e2e-run-lobule.png").to_string_lossy(),

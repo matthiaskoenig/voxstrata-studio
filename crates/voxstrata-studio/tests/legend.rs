@@ -818,10 +818,11 @@ fn a_short_lane_keeps_its_unit_and_two_labels() {
         let labels = labels_in(&h, &rects, &format!("at {size:?}"));
         // (the lanes in view: where the pane is too low for all of them, they scroll)
         let pane = h.state().totals_rect();
+        let view = h.state().totals_drawn_view().expect("the lanes' view");
         let in_view: Vec<_> = lanes
             .iter()
             .zip(&labels)
-            .filter(|(l, _)| pane.contains_rect(l.rect))
+            .filter(|(l, _)| view.expand(0.5).contains_rect(l.rect))
             .collect();
         assert!(
             !in_view.is_empty(),

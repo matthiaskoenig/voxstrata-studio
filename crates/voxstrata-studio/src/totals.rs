@@ -356,6 +356,12 @@ pub struct TotalsView {
     drawn: Vec<TotalLine>,
     /// The lanes drawn last, as drawn (for tests).
     drawn_lanes: Vec<DrawnLane>,
+    /// The view of the lanes as drawn last: those within it show.
+    drawn_view: Option<egui::Rect>,
+    /// Where the time axis was drawn last.
+    drawn_axis: Option<egui::Rect>,
+    /// The view of the legend as drawn last: what of it shows.
+    drawn_legend: Option<egui::Rect>,
     /// Whether the time axis under the lanes is named (else the pane's header names its unit).
     time_named: bool,
     /// The height of the time axis under the last lane, points.
@@ -373,6 +379,9 @@ const LANE_LEAST: f32 = 1.01 * Y_LABEL_SPACING * (1.0 + 2.0 * crate::axes::MARGI
 /// The room between two lanes, points: the end labels of both are further apart than two of one
 /// lane, and the lower one's caption stands in it ([`CAPTION`]).
 const LANE_GAP: f32 = 20.0;
+
+/// The room under a lane the lanes' view ends on, points: the lower half of its lowest label.
+const UNDER: f32 = 7.0;
 
 /// The room of a lane's unit as a caption over it, points: a line of small text, and what keeps
 /// it off the plot.
@@ -558,6 +567,30 @@ impl TotalsView {
             .collect()
     }
 
+    /// The courses of the totals shown, as read.
+    pub fn courses(&self) -> Vec<Course> {
+        let Some(totals) = &self.totals else {
+            return Vec::new();
+        };
+        self.shown_series()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, i)| {
+                let s = &totals.series[i?];
+                Some(Course {
+                    letter: LETTERS[slot],
+                    name: s.name.clone(),
+                    times: totals.time.clone(),
+                    values: s
+                        .values
+                        .iter()
+                        .map(|v| v.is_finite().then_some(*v))
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
     /// The lanes plotted.
     pub fn lanes(&self) -> Vec<Lane> {
         self.totals
@@ -604,6 +637,21 @@ impl TotalsView {
     /// The lanes drawn last, as drawn.
     pub fn drawn_lanes(&self) -> Vec<DrawnLane> {
         self.drawn_lanes.clone()
+    }
+
+    /// The view of the lanes as drawn last (none: not drawn): the lanes within it show.
+    pub fn drawn_view(&self) -> Option<egui::Rect> {
+        self.drawn_view
+    }
+
+    /// The view of the legend as drawn last (none: not drawn): its entries within it show.
+    pub fn drawn_legend(&self) -> Option<egui::Rect> {
+        self.drawn_legend
+    }
+
+    /// Where the time axis was drawn last: its marks and its name (none: no lanes drawn).
+    pub fn drawn_axis(&self) -> Option<egui::Rect> {
+        self.drawn_axis
     }
 
     /// The totals over time: Choose, the lanes, the legend; `times` the output times (their
@@ -804,7 +852,18 @@ impl TotalsView {
         let n = lanes.len().max(1) as f32;
         let bare = (avail.y - LANE_TOP - named) / n;
         let head = match lanes.first() {
-            Some(first) if !along(ui, first, bare.max(LANE_LEAST)) => CAPTION,
+            Some(first) if !along(ui, first, bare.max(LANE_LEAST)) => {
+                // the caption apart from the header's words over it, of which it is no second
+                // line; but where that room is what all the lanes at their least just lack
+                let needs =
+                    |head: f32| head + between + time_axis(ui, false) - 2.0 + n * LANE_LEAST;
+                let all = |head: f32| needs(head) <= avail.y + 0.5;
+                if beside && all(CAPTION) && !all(CAPTION + 4.0) {
+                    CAPTION
+                } else {
+                    CAPTION + 4.0
+                }
+            }
             _ => LANE_TOP,
         };
         // (clear of the header, whose words stand over it where the lanes have the whole width)
@@ -836,11 +895,13 @@ impl TotalsView {
                 });
                 ui.vertical(|ui| {
                     ui.set_width(LEGEND);
-                    egui::ScrollArea::vertical()
-                        .id_salt("totals-legend")
-                        .show(ui, |ui| {
-                            legend_ui(ui, &plotted, at, false, &mut highlighted);
-                        });
+                    let output =
+                        egui::ScrollArea::vertical()
+                            .id_salt("totals-legend")
+                            .show(ui, |ui| {
+                                legend_ui(ui, &plotted, at, false, &mut highlighted);
+                            });
+                    self.drawn_legend = Some(output.inner_rect);
                 });
             });
         } else {
@@ -851,8 +912,15 @@ impl TotalsView {
             let entries: usize = lanes.iter().map(|l| l.lines.len()).sum();
             let legend = entries as f32 * (LINE + LINE_GAP) + 6.0;
             let least = (3.0 * (LINE + LINE_GAP)).min(legend);
-            let legend_room =
-                legend.min((avail.y - 10.0 - head - gaps - LANE_FLOOR * n).max(least));
+            let left = avail.y - 10.0 - head - gaps;
+            let legend_room = if left - LANE_FLOOR * n >= legend {
+                legend
+            } else {
+                // the lanes scroll: the legend whole where it leaves a lane in view with the
+                // line which says how many follow, else what that leaves (with its own line)
+                let a_lane = head + LANE_LEAST + UNDER + self.axis_height + MORE_BELOW;
+                legend.min((avail.y - 10.0 - a_lane).max(least + MORE_BELOW))
+            };
             let height = ((avail.y - 10.0 - head - gaps - legend_room) / n).max(LANE_LEAST);
             let fill = p.panel;
             self.scrolled_lanes_ui(
@@ -865,15 +933,34 @@ impl TotalsView {
                 &mut highlighted,
             );
             ui.add_space(6.0);
-            // what the lanes left, as they were drawn
+            // what the lanes left, as they were drawn: where that is less than the legend, it
+            // ends on a whole entry with how many follow said under it
+            let room = ui.available_height().max(least);
+            let rows: Vec<[f32; 2]> = (0..entries)
+                .map(|k| {
+                    let top = k as f32 * (LINE + LINE_GAP);
+                    [top, top + LINE]
+                })
+                .collect();
+            let kept = ui.scope_id().with("totals-legend-offset");
+            let offset: f32 = ui.ctx().data(|d| d.get_temp(kept)).unwrap_or_default();
+            let end = list_end(&rows, offset + room);
             let output = egui::ScrollArea::vertical()
                 .id_salt("totals-legend")
-                .max_height(ui.available_height().max(least))
+                .min_scrolled_height(0.0)
+                .max_height(end.map_or(room, |(end, _)| end - offset))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = LINE_GAP;
                     legend_ui(ui, &plotted, at, true, &mut highlighted);
                 });
-            voxstrata_ui::widgets::scroll_fades(ui, &output, fill);
+            let now = output.state.clamped_offset().y;
+            ui.ctx().data_mut(|d| d.insert_temp(kept, now));
+            scroll_fades_at(ui, &output, fill, [true, end.is_none()]);
+            self.drawn_legend = Some(output.inner_rect);
+            if let Some((_, hidden)) = end {
+                more_below(ui, output.inner_rect, hidden);
+                ui.add_space(MORE_BELOW);
+            }
         }
         if highlighted != self.highlighted {
             self.highlighted = highlighted;
@@ -895,44 +982,92 @@ impl TotalsView {
         [room, head]: [f32; 2],
         highlighted: &mut Option<usize>,
     ) {
-        let [_, height] = size;
+        let [width, mut height] = size;
         let axis = self.axis_height;
         let n = plotted.lanes.len();
-        let rows: Vec<[f32; 2]> = (0..n)
-            .map(|k| {
-                let top = head + k as f32 * (height + LANE_GAP);
-                // (under a lane but the last the lower half of its lowest label, short
-                // of the next lane's caption)
-                let under = if k + 1 == n { axis } else { 3.0 };
-                [top, top + height + under]
-            })
-            .collect();
+        // (under a lane but the last the lower half of its lowest label)
+        let rows = |height: f32, last: f32| -> Vec<[f32; 2]> {
+            (0..n)
+                .map(|k| {
+                    let top = head + k as f32 * (height + LANE_GAP);
+                    let under = if k + 1 == n { last } else { UNDER };
+                    [top, top + height + under]
+                })
+                .collect()
+        };
+        // where the lanes need more than their room they scroll, and the time axis, the last
+        // lane's else, is under them all: in view wherever they are scrolled to
+        let pinned = rows(height, axis).last().is_some_and(|r| r[1] > room + 0.5);
+        let (rows, room) = if pinned {
+            let room = room - axis;
+            // the lanes in view fill their room: as many as show whole at this height with the
+            // line under them, each as high as that leaves
+            let taken = |m: usize, height: f32| {
+                head + m as f32 * height + (m - 1) as f32 * LANE_GAP + UNDER + MORE_BELOW
+            };
+            let whole = (1..n)
+                .rev()
+                .find(|&m| taken(m, height) <= room)
+                .unwrap_or(1);
+            height += ((room - taken(whole, height)) / whole as f32).max(0.0);
+            (rows(height, UNDER), room)
+        } else {
+            (rows(height, axis), room)
+        };
+        let size = [width, height];
         let kept = ui.scope_id().with("totals-lanes-offset");
         let offset: f32 = ui.ctx().data(|d| d.get_temp(kept)).unwrap_or_default();
         let end = list_end(&rows, offset + room);
         let output = egui::ScrollArea::vertical()
             .id_salt("totals-lanes")
+            // (as low as a single lane: no lower bound of its own, which would show a part of
+            // the next)
+            .min_scrolled_height(0.0)
             .max_height(end.map_or(room, |(end, _)| end - offset))
             .show(ui, |ui| {
                 ui.add_space(head);
-                self.lanes_ui(ui, plotted, times, shown, size, highlighted);
+                self.lanes_ui(ui, plotted, times, shown, size, pinned, highlighted);
+                if pinned {
+                    ui.add_space(UNDER);
+                }
             });
         let now = output.state.clamped_offset().y;
         ui.ctx().data_mut(|d| d.insert_temp(kept, now));
+        self.drawn_view = Some(output.inner_rect);
         scroll_fades_at(
             ui,
             &output,
             theme_in(ui).palette.panel,
             [true, end.is_none()],
         );
+        if let (Some(_), Some(lane)) = (end, self.drawn_lanes.first()) {
+            // (the view ends under a lane's lowest label, which reaches into the room of the
+            // next lane's caption beside it: that caption's top is not shown)
+            let view = output.inner_rect;
+            let caption = egui::Rect::from_min_max(
+                egui::pos2(lane.frame.left() - 1.0, view.bottom() - (UNDER - 3.0)),
+                view.right_bottom(),
+            );
+            ui.painter()
+                .rect_filled(caption, 0.0, theme_in(ui).palette.panel);
+        }
+        if pinned {
+            let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+            self.axis_ui(ui, plotted, times, width);
+            ui.spacing_mut().item_spacing.y = spacing;
+        }
         if let Some((_, hidden)) = end {
-            more_below(ui, output.inner_rect, hidden);
+            // (under the lanes, and under their time axis where it is under them)
+            let list = output.inner_rect.with_max_y(ui.cursor().top());
+            more_below(ui, list, hidden);
             ui.add_space(MORE_BELOW);
         }
     }
 
     /// The lanes, each `size` (width, height), over the output times `times` with the time
-    /// `shown` marked; `highlighted` set to the total pointed at.
+    /// `shown` marked; `pinned`: without the time axis, which is under them all
+    /// ([`TotalsView::axis_ui`]); `highlighted` set to the total pointed at.
+    #[expect(clippy::too_many_arguments)]
     fn lanes_ui(
         &mut self,
         ui: &mut Ui,
@@ -940,6 +1075,7 @@ impl TotalsView {
         times: &[f64],
         shown: f64,
         size: [f32; 2],
+        pinned: bool,
         highlighted: &mut Option<usize>,
     ) {
         // (the gaps between the lanes are their own, counted in their heights)
@@ -957,10 +1093,19 @@ impl TotalsView {
         let highlighted_now = self.highlighted;
         let mut drawn = Vec::new();
         let mut drawn_lanes = Vec::new();
+        // one span of time for all the lanes, edge to edge: the times any total shown has a
+        // value at and the time shown, with the room about them (a lane of its own span, as a
+        // rate's which has no value at the first output time, would not lie over the axis)
+        let over = shown_times(plotted, shown).map(|[lo, hi]| {
+            let room = f64::from(crate::axes::MARGIN) * (hi - lo);
+            [(lo - room) / unit.seconds, (hi + room) / unit.seconds]
+        });
         for (k, lane) in lanes.iter().enumerate() {
             let last = k + 1 == lanes.len();
-            // the last lane is the time axis' higher
-            let x_axis = if last { self.axis_height } else { 0.0 };
+            // the last lane is the time axis' higher (but where the lanes scroll: the axis is
+            // under them then, in view)
+            let with_axis = last && !pinned;
+            let x_axis = if with_axis { self.axis_height } else { 0.0 };
             let height = height + x_axis;
             if k > 0 {
                 ui.add_space(LANE_GAP);
@@ -991,6 +1136,8 @@ impl TotalsView {
                 height: plot_height - x_axis,
                 rect: egui::Rect::NOTHING,
                 lines: Vec::new(),
+                frame: egui::Rect::NOTHING,
+                time: [0.0; 2],
             });
             let top_left = ui.cursor().min;
             let first = totals.time.first().map_or(0.0, |t| t / unit.seconds);
@@ -1009,14 +1156,17 @@ impl TotalsView {
                 .show_grid([false, true])
                 .y_grid_spacer(value_grid)
                 .x_grid_spacer(time_grid(first, end))
-                .show_axes([last, true])
-                .custom_x_axes(vec![crate::axes::x_axis(if last && self.time_named {
+                .show_axes([with_axis, true])
+                .custom_x_axes(vec![crate::axes::x_axis(if with_axis && self.time_named {
                     unit.name
                 } else {
                     ""
                 })])
                 .custom_y_axes(vec![y_axis(units)])
                 .show(ui, |plot| {
+                    if let Some([lo, hi]) = over {
+                        plot.set_plot_bounds_x(lo..=hi);
+                    }
                     plot.vline(
                         egui_plot::VLine::new("time shown", shown / unit.seconds).color(p.muted),
                     );
@@ -1090,6 +1240,9 @@ impl TotalsView {
             }
             if let Some(lane) = drawn_lanes.last_mut() {
                 lane.lines = lines;
+                lane.frame = *response.transform.frame();
+                let over = response.transform.bounds().range_x();
+                lane.time = [*over.start(), *over.end()];
                 // its caption, and its plot with its axes
                 let caption = if fits { 0.0 } else { CAPTION };
                 lane.rect = egui::Rect::from_min_max(
@@ -1103,8 +1256,56 @@ impl TotalsView {
                     (0..MAX_TOTALS).find(|&slot| item == egui_plot::ItemId::new(("total", slot)));
             }
         }
+        // (the time axis: under the last lane's frame, where it is not under them all)
+        self.drawn_axis = drawn_lanes.last().filter(|_| !pinned).map(|lane| {
+            egui::Rect::from_min_max(lane.frame.left_bottom(), lane.rect.right_bottom())
+        });
         self.drawn = drawn;
         self.drawn_lanes = drawn_lanes;
+    }
+
+    /// The time axis alone, `width` wide, over the times of the lanes drawn: under the lanes
+    /// where they scroll, so that it stays in view.
+    fn axis_ui(&mut self, ui: &mut Ui, plotted: &Plotted<'_>, times: &[f64], width: f32) {
+        let Some(over) = self.drawn_lanes.first().map(|lane| lane.time) else {
+            return;
+        };
+        let unit = voxstrata_doc::format::time_unit(times);
+        let first = plotted
+            .totals
+            .time
+            .first()
+            .map_or(0.0, |t| t / unit.seconds);
+        let end = plotted.totals.time.last().map_or(0.0, |t| t / unit.seconds);
+        // (a plot of no height but its axis'; its value axis as wide as the lanes', unmarked)
+        let response = with_grid(egui_plot::Plot::new("totals-time"))
+            .height(self.axis_height + 1.0)
+            .width(width)
+            .allow_drag(false)
+            .allow_zoom(false)
+            .allow_scroll(false)
+            .allow_boxed_zoom(false)
+            .show_background(false)
+            .show_grid(false)
+            .show_x(false)
+            .show_y(false)
+            .x_grid_spacer(time_grid(first, end))
+            .show_axes([true, true])
+            .custom_x_axes(vec![crate::axes::x_axis(if self.time_named {
+                unit.name
+            } else {
+                ""
+            })])
+            .custom_y_axes(vec![y_axis(String::new()).formatter(|_, _| String::new())])
+            .show(ui, |plot| {
+                plot.set_plot_bounds_x(over[0]..=over[1]);
+                plot.set_plot_bounds_y(0.0..=1.0);
+            });
+        let frame = *response.transform.frame();
+        self.drawn_axis = Some(egui::Rect::from_min_max(
+            frame.left_bottom(),
+            egui::pos2(frame.right(), ui.min_rect().bottom()),
+        ));
     }
 }
 
@@ -1125,6 +1326,26 @@ fn along(ui: &Ui, lane: &Lane, height: f32) -> bool {
 fn time_axis(ui: &Ui, named: bool) -> f32 {
     let rows = if named { 2.0 } else { 1.0 };
     rows * (ui.text_style_height(&egui::TextStyle::Body) + 4.0) + 4.0
+}
+
+/// The times (s) from the first to the last at which a total plotted has a value, with the
+/// time `shown`; none where they are one time.
+fn shown_times(plotted: &Plotted<'_>, shown: f64) -> Option<[f64; 2]> {
+    let (mut lo, mut hi) = (shown, shown);
+    for lane in plotted.lanes {
+        for &(slot, _) in &lane.lines {
+            let Some(s) = plotted.series[slot].map(|i| &plotted.totals.series[i]) else {
+                continue;
+            };
+            for (&time, v) in plotted.totals.time.iter().zip(&s.values) {
+                if v.is_finite() {
+                    lo = lo.min(time);
+                    hi = hi.max(time);
+                }
+            }
+        }
+    }
+    (hi > lo).then_some([lo, hi])
 }
 
 /// The bounds of a lane `height` points high (its plot's) over `values`: rounded out to the
@@ -1196,6 +1417,19 @@ pub fn two_steps(values: impl Iterator<Item = f64>, height: f32) -> [f64; 2] {
 /// three a decade, and a lane's labels are apart within a few.
 const STEP_ROUNDS: usize = 64;
 
+/// The course of a total shown, as read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Course {
+    /// Its letter.
+    pub letter: char,
+    /// Its name in the store.
+    pub name: String,
+    /// The times, s.
+    pub times: Vec<f64>,
+    /// Its value at each (none: not written).
+    pub values: Vec<Option<f64>>,
+}
+
 /// A lane as it was drawn last.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawnLane {
@@ -1211,6 +1445,10 @@ pub struct DrawnLane {
     pub rect: egui::Rect,
     /// Its lines, where they run.
     pub lines: Vec<Vec<egui::Pos2>>,
+    /// Its plot's frame, within its axes.
+    pub frame: egui::Rect,
+    /// The times at the left and the right edge of its frame, in the time axis' unit.
+    pub time: [f64; 2],
 }
 
 /// The width of a column of Choose.

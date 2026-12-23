@@ -285,6 +285,20 @@ impl StudioApp {
             .into();
         // how the volume views draw, to 0.001
         report["volume"] = volume;
+        // the totals shown, as read: their times (s) and values (null: not written)
+        report["totals"] = s
+            .totals
+            .courses()
+            .into_iter()
+            .map(|c| {
+                serde_json::json!({
+                    "letter": c.letter.to_string(),
+                    "name": c.name,
+                    "times": c.times,
+                    "values": c.values,
+                })
+            })
+            .collect();
         report
     }
 }

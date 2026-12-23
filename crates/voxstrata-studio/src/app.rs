@@ -295,12 +295,16 @@ struct Studio {
     geometry_added: (mpsc::Sender<GeometryAdded>, mpsc::Receiver<GeometryAdded>),
     /// How many are being added.
     geometry_adding: usize,
+    /// How many were asked for: the number of the last, the only one shown or told once made.
+    geometry_asked: u64,
     /// The slide under the store, once accepted in its frame.
     slide: Option<crate::slide::Shown>,
     /// The slides being opened (each by its address), sent once open.
     slide_added: (mpsc::Sender<SlideAdded>, mpsc::Receiver<SlideAdded>),
     /// How many are being opened.
     slide_adding: usize,
+    /// How many were asked for: the number of the last, the only one shown or told once open.
+    slide_asked: u64,
     /// Whether the slide's tiles that failed for good were said.
     tiles_failure_told: bool,
     /// The address typed to add a geometry.
@@ -326,13 +330,15 @@ struct Studio {
 /// The kinds of the geometry's layers the window counts per panel (for its report).
 const GEOMETRY_KINDS: [&str; 5] = ["tubes", "points", "areas", "lines", "other"];
 
-/// A geometry added over the store by its address, made off the window's thread, or why it is
+/// A geometry added over the store: the number it was asked for by, its address, and it as made
+/// off the window's thread, or why it is
 /// not.
-type GeometryAdded = (String, Result<crate::geometry::Made, String>);
+type GeometryAdded = (u64, String, Result<crate::geometry::Made, String>);
 
-/// A slide added under the store by its address, opened off the window's thread, or why it is
+/// A slide added under the store: the number it was asked for by, its address, and it as opened
+/// off the window's thread, or why it is
 /// not.
-type SlideAdded = (String, crate::slide::Added);
+type SlideAdded = (u64, String, crate::slide::Added);
 
 impl Drop for Studio {
     fn drop(&mut self) {
@@ -968,6 +974,21 @@ impl StudioApp {
     /// The lanes of the totals as drawn last.
     pub fn totals_drawn_lanes(&self) -> Vec<crate::totals::DrawnLane> {
         self.st().totals.drawn_lanes()
+    }
+
+    /// The view of the totals' lanes as drawn last (none: not drawn): the lanes within it show.
+    pub fn totals_drawn_view(&self) -> Option<egui::Rect> {
+        self.st().totals.drawn_view()
+    }
+
+    /// The view of the totals' legend as drawn last (none: not drawn).
+    pub fn totals_drawn_legend(&self) -> Option<egui::Rect> {
+        self.st().totals.drawn_legend()
+    }
+
+    /// Where the totals' time axis was drawn last (none: no lanes drawn).
+    pub fn totals_drawn_axis(&self) -> Option<egui::Rect> {
+        self.st().totals.drawn_axis()
     }
 
     /// Panel `index`'s legend as it was drawn last (none: none drawn).
@@ -1656,9 +1677,11 @@ impl Studio {
             rasters: std::collections::HashMap::new(),
             geometry_added: mpsc::channel(),
             geometry_adding: 0,
+            geometry_asked: 0,
             slide: None,
             slide_added: mpsc::channel(),
             slide_adding: 0,
+            slide_asked: 0,
             tiles_failure_told: false,
             geometry_address: String::new(),
             geometry_field_open: false,
@@ -2119,8 +2142,6 @@ fn format_length(um: f32) -> String {
 }
 
 impl Studio {
-    /// Show the dataset: its field in the first panel, the store's grid and times.
-    /// Whether the store has totals over time.
     /// Volume `id` of `source`, its values normalised for half floats from its extent now.
     fn add_volume(
         &mut self,
@@ -2304,6 +2325,7 @@ impl Studio {
             self.stage.remove_volume(id);
             self.stage.remove_tubes(id);
             self.lumen.remove(&id);
+            self.normalised.remove(&id);
         }
         self.presenter.remove_source(name);
         self.specs.remove(name);
@@ -2343,9 +2365,11 @@ impl Studio {
         let sender = self.geometry_added.0.clone();
         let wake = self.ctx.clone();
         self.geometry_adding += 1;
+        self.geometry_asked += 1;
+        let asked = self.geometry_asked;
         let work = async move {
             let made = open_geometry(address.clone(), token, taken, slide).await;
-            let _ = sender.send((address, made));
+            let _ = sender.send((asked, address, made));
             wake.request_repaint();
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -2366,9 +2390,11 @@ impl Studio {
         let sender = self.slide_added.0.clone();
         let wake = self.ctx.clone();
         self.slide_adding += 1;
+        self.slide_asked += 1;
+        let asked = self.slide_asked;
         let work = async move {
             let opened = crate::slide::open(address.clone(), token).await;
-            let _ = sender.send((address, opened));
+            let _ = sender.send((asked, address, opened));
             wake.request_repaint();
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -3185,8 +3211,12 @@ impl Studio {
                 }
             }
         }
-        while let Ok((address, added)) = self.geometry_added.1.try_recv() {
+        while let Ok((asked, address, added)) = self.geometry_added.1.try_recv() {
             self.geometry_adding = self.geometry_adding.saturating_sub(1);
+            // (one asked for since takes its place, whichever is made first)
+            if asked != self.geometry_asked {
+                continue;
+            }
             match added {
                 Ok(made) => {
                     self.show_geometry(Arc::new(made));
@@ -3197,8 +3227,11 @@ impl Studio {
         }
         // a slide opened while a geometry is being added waits for its frame
         if self.geometry_adding == 0 {
-            while let Ok((address, added)) = self.slide_added.1.try_recv() {
+            while let Ok((asked, address, added)) = self.slide_added.1.try_recv() {
                 self.slide_adding = self.slide_adding.saturating_sub(1);
+                if asked != self.slide_asked {
+                    continue;
+                }
                 match added {
                     Ok(opened) => self.show_opened_slide(ctx, address, opened),
                     Err(why) => self.toasts.add(ctx, ToastKind::Error, why, 8.0),
