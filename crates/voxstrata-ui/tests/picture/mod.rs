@@ -3,7 +3,12 @@
 //!
 //! egui_kittest's own comparison leaves out every pixel which looks antialiased by its
 //! neighbours, whatever its difference, and so all of a thin icon, of small text and of an
-//! outline: a button could go missing unseen. Here each pixel counts.
+//! outline: a button could go missing unseen. Here each pixel counts, and where it is: pixels
+//! off here and there are another rasterizer's rounding, pixels off together are a change.
+//!
+//! The snapshots are made and compared on one pinned rasterizer (`ci/pictures`, `cargo xtask
+//! pictures`), where they are the same to the pixel; the allowance is for a run on the Mesa of
+//! one's own machine.
 
 use std::path::{Path, PathBuf};
 
@@ -14,16 +19,64 @@ use image::{Rgba, RgbaImage};
 /// rasterizers of other versions round by a level or two.
 const LEVELS: u8 = 8;
 
-/// How many pixels of a picture may be off: an edge which falls just at a sample is covered in
-/// one rasterizer and not in another. The smallest icon has several times as many.
-const PIXELS: usize = 12;
+/// How many pixels of a picture may be off, wherever they are: an edge which falls just at a
+/// sample is covered in one rasterizer and not in another, and a picture has many edges.
+const SCATTERED: usize = 100;
 
-/// How many pixels of `new` are not those of `old` (of the same size), by more than [`LEVELS`].
-pub fn pixels_off(old: &RgbaImage, new: &RgbaImage) -> usize {
-    old.pixels()
+/// How many pixels off may touch one another (by a side or a corner): what an edge rounded the
+/// other way leaves is a pixel here and one there, what a change of Studio leaves is a mark. A
+/// dot of 3 by 3 pixels is one; the smallest icon has several times as many.
+const TOGETHER: usize = 6;
+
+/// How `new` is off `old` (of the same size).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Off {
+    /// The pixels off by more than [`LEVELS`] in a channel.
+    pub pixels: usize,
+    /// The most of them which touch one another.
+    pub together: usize,
+}
+
+impl Off {
+    /// Whether the two are one picture to the eye: drawn by another rasterizer at most.
+    pub fn same(self) -> bool {
+        self.pixels <= SCATTERED && self.together <= TOGETHER
+    }
+}
+
+/// How `new` is off `old` (of the same size): its pixels off, and the largest group of them.
+pub fn how_off(old: &RgbaImage, new: &RgbaImage) -> Off {
+    let (w, h) = (old.width() as usize, old.height() as usize);
+    let mut left: Vec<bool> = old
+        .pixels()
         .zip(new.pixels())
-        .filter(|(a, b)| off(a, b))
-        .count()
+        .map(|(a, b)| off(a, b))
+        .collect();
+    let pixels = left.iter().filter(|&&o| o).count();
+    let mut together = 0;
+    let mut stack = Vec::new();
+    for start in 0..left.len() {
+        if !left[start] {
+            continue;
+        }
+        left[start] = false;
+        stack.push(start);
+        let mut group = 0;
+        while let Some(at) = stack.pop() {
+            group += 1;
+            let (x, y) = (at % w, at / w);
+            for ny in y.saturating_sub(1)..(y + 2).min(h) {
+                for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                    let next = ny * w + nx;
+                    if std::mem::take(&mut left[next]) {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        together = together.max(group);
+    }
+    Off { pixels, together }
 }
 
 /// Whether two pixels differ by more than [`LEVELS`] in a channel.
@@ -64,9 +117,16 @@ pub fn compare_in(folder: &Path, new: &RgbaImage, name: &str, update: &str) -> S
             actual: new.dimensions(),
         }),
         Ok(old) if update == "force" && old != *new => return write(new, at("")),
-        Ok(old) => match pixels_off(&old, new) {
-            n if n <= PIXELS => None,
-            n => {
+        Ok(old) => match how_off(&old, new) {
+            how if how.same() => None,
+            Off {
+                pixels: n,
+                together,
+            } => {
+                eprintln!(
+                    "snapshot {name}: {n} pixels differ (allowed {SCATTERED}), {together} of \
+                     them together (allowed {TOGETHER})"
+                );
                 if update.is_empty() || update == "0" {
                     let mut diff = new.clone();
                     for (x, y, p) in diff.enumerate_pixels_mut() {

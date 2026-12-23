@@ -26,37 +26,44 @@ jobs:
       - name: voxstrata-render builds on its own
         run: cargo build --locked -p voxstrata-render
 
+  # The tests whose pictures are compared, on the one Mesa the pictures are made on
+  # (ci/pictures/Dockerfile, `cargo xtask pictures`): no display, lavapipe, ffmpeg for
+  # voxstrata-batch's movies.
+  pictures:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask pictures --workspace
+      - name: voxstrata-batch finds lavapipe with no display
+        run: |
+          docker run --rm -v "$PWD:/src" -v "$PWD/target/pictures:/target" --user "$(id -u):$(id -g)" \
+            -e CARGO_TARGET_DIR=/target/build -e CARGO_HOME=/target/cargo -e HOME=/target/home \
+            voxstrata-studio-pictures cargo run --locked -q -p voxstrata-batch -- adapters
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: pictures-which-differ
+          path: |
+            **/tests/golden/*.new.png
+            **/tests/snapshots/*.new.png
+            **/tests/snapshots/*.diff.png
+          if-no-files-found: ignore
+
+  # The other systems: their adapters draw the pictures (the passes run) and compare none
+  # (renders differ in the last bits between drivers).
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - name: Software Vulkan (lavapipe) for the GPU tests; ffmpeg for voxstrata-batch's movies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers ffmpeg
       - run: cargo test --workspace --locked
         env:
-          # The golden images are made on lavapipe; other adapters only check that the
-          # passes run (renders differ in the last bits between drivers).
-          VOXSTRATA_GOLDEN: ${{ runner.os == 'Linux' && 'compare' || 'skip' }}
-          WGPU_ADAPTER_NAME: ${{ runner.os == 'Linux' && 'llvmpipe' || '' }}
-      - name: voxstrata-batch on lavapipe, with no display
-        if: runner.os == 'Linux'
-        run: |
-          env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked -p voxstrata-batch
-          cargo run --locked -q -p voxstrata-batch -- adapters
-        env:
-          WGPU_ADAPTER_NAME: llvmpipe
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: golden-diffs-${{ matrix.os }}
-          path: "**/tests/golden/*.new.png"
-          if-no-files-found: ignore
+          VOXSTRATA_GOLDEN: skip
 
   wasm:
     runs-on: ubuntu-24.04
