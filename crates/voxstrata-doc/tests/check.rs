@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use voxstrata_data::sbml::{CellModel, Compartment, Parameter, Rule, Species, Stoichiometry};
 use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::builder::check::place::place;
-use voxstrata_doc::builder::check::{Checked, Checker, Engine, Layer, Level, tags};
+use voxstrata_doc::builder::check::{Checked, Checker, Engine, Layer, Level, MAX_MESSAGES, tags};
 use voxstrata_doc::builder::facts::{Facts, FileFact, MeshTag};
 use voxstrata_doc::command::{At, Part};
 
@@ -181,7 +181,9 @@ fn model() -> CellModel {
             species("S", "Vli"),
             species("G", "store"),
         ],
-        compartments: ["Vext", "Vli", "Vvoxel", "store"].map(compartment).into(),
+        compartments: ["Vext", "Vli", "Vvoxel", "store", "spare"]
+            .map(compartment)
+            .into(),
         parameters: vec![
             parameter("Vmax", "per_min", None),
             parameter("dead", "dimensionless", Some(Rule::Rate)),
@@ -669,13 +671,17 @@ fn rows() -> Vec<Row> {
         (bath, vec![("study/bile", json!({}))], "has no bile", "study/bile"),
         (bath, vec![("study/voxel", json!({"voxel_um": 1}))], "avascular tissue takes", "study/voxel"),
         (bath, vec![("study/fields/0/boundaries/0/tag", json!("x_min"))], "has one boundary, 'bath'", "study/fields/0/boundaries/0/tag"),
-        (bath, vec![("study/fields/0/boundaries/0/dirichlet", json!(-1))], "concentration on 'bath'", "study/fields/0/boundaries"),
+        (bath, vec![("study/fields/0/boundaries/0/dirichlet", json!(-1))], "concentration on 'bath'", "study/fields/0/boundaries/0"),
+        (bath, vec![("study/fields/0/boundaries", json!([]))], "concentration on 'bath'", "study/fields/0/boundaries"),
         (channel, vec![("study/perfusion/k_across", table()), ("scene/dimension", json!(3))], "unknown map", "study/perfusion/k_across/map"),
         (channel, vec![("study/perfusion/terminal_conductance_total_um3_per_s_pa", json!({"A": 1}))], "takes no direction", "study/perfusion"),
         (channel, vec![("study/perfusion/boundaries/0/tag", json!("y_min"))], "requires opposite", "study/perfusion"),
         (channel, vec![("study/perfusion/boundaries/0/pressure", json!(1e300))], "unrepresentable", "study/perfusion"),
         (channel, vec![("study/fields/1/advection", json!(false))], "requires advection=true", "study/fields/1/advection"),
         (channel, vec![("study/fields/1/boundaries", json!([]))], "on the upstream", "study/fields/1/boundaries"),
+        (channel, vec![("study/fields/1/boundaries/0/dirichlet", json!(-1))], "on the upstream", "study/fields/1/boundaries/0"),
+        (channel, vec![("study/fields/1/boundaries/-", json!({"tag": "y_min", "dirichlet": 1}))], "on the upstream", "study/fields/1/boundaries/1"),
+        (channel, vec![("study/fields/1/boundaries/0/tag", json!("x_max"))], "on the upstream", "study/fields/1/boundaries"),
         (channel, vec![("study/fields/1/boundaries/-", json!({"tag": "x_max", "dirichlet": 0}))], "same reservoir faces", "study/fields"),
         (bath, vec![("study/fields/0/id", json!("flow"))], "array of the vessel pieces", "study/fields/0/id"),
         (bath, vec![("study/fields/0/id", json!("mri"))], "the id is the name", "study/fields/0/id"),
@@ -698,6 +704,7 @@ fn rows() -> Vec<Row> {
         (lobule_voxels, vec![("study/bile", json!({}))], "has no biliary tree", "study/bile"),
         (lobule_voxels, vec![("study/fields/0/boundaries/0/tag", json!("central_wall"))], "where the blood enters", "study/fields/0/boundaries/0/tag"),
         (lobule_voxels, vec![("study/fields/0/boundaries", json!([]))], "no dirichlet on", "study/fields/0/boundaries"),
+        (lobule_voxels, vec![("study/fields/0/boundaries/0", json!({"tag": "portal_wall", "flux": 1}))], "no dirichlet on", "study/fields/0/boundaries/0"),
         (lobule_voxels, vec![("study/voxel/inflow", inflow("central_wall", "tracer", json!([[0, 1]])))], "voxel.inflow[0]: tag", "study/voxel/inflow/0/tag"),
         (lobule_voxels, vec![("study/fields/0/diffusion", table())], "takes a constant, not a table", "study/fields/0/diffusion"),
         (lobule_voxels, vec![("scene/maps", json!([{"id": "m", "path": "m", "units": "1", "um_per_px": 1, "origin_um": [0, 0]}])), ("study/cells", cells(json!({"parameters": [{"id": "k", "value": {"map": "m", "points": [[0, 1], [1, 2]]}}]}))), ("study/cells/species", json!([{"field": "tracer", "species": "S_ext"}]))], "over the lobules' zonation", "study/cells/parameters/0"),
@@ -955,8 +962,12 @@ fn a_parameter_of_the_study_is_one_the_engine_can_set() {
     for (id, voxel, fem) in [
         ("Vmax", true, true),
         // a compartment with no species in it, and one with
-        ("Vvoxel", true, true),
+        ("spare", true, true),
         ("store", false, true),
+        // those that follow the tissue
+        ("Vext", false, true),
+        ("Vli", false, true),
+        ("Vvoxel", false, true),
         // set by rules
         ("stress", false, false),
         ("dead", false, true),
@@ -968,8 +979,302 @@ fn a_parameter_of_the_study_is_one_the_engine_can_set() {
         assert_eq!(of(channel(), id, same), voxel, "{id} on the voxel engine");
         assert_eq!(of(fem_cells(), id, same), fem, "{id} on finite elements");
     }
-    // a size worked out at the start may be a share of the voxel
-    assert!(of(channel(), "store", |m| m.compartments[3].assigned = true));
+    // the value of the study takes the place of a size worked out at the start
+    assert!(!of(channel(), "store", |m| m.compartments[3].assigned = true));
+    // the voxel engine takes this compartment for the whole voxel where the study names none
+    let (mut study, scene) = channel();
+    remove(&mut study, "/cells/volumes/voxel");
+    assert!(!of((study, scene), "Vvoxel", same));
+}
+
+#[test]
+fn a_refused_compartment_says_what_to_change() {
+    let of = |id: &str, voxel: bool| {
+        let (mut study, scene) = channel();
+        edit(
+            &mut study,
+            "/cells/parameters",
+            json!([{"id": id, "value": 1}]),
+        );
+        if !voxel {
+            remove(&mut study, "/cells/volumes/voxel");
+        }
+        let checked = check(&(study, scene), &facts(model()));
+        text(&checked, Part::Study, "/cells/parameters/0/id").to_owned()
+    };
+    assert_eq!(
+        of("Vext", true),
+        "The compartment 'Vext' follows the tissue (cells.volumes.blood), so the study cannot set \
+         its size as well: remove it here."
+    );
+    assert_eq!(
+        of("Vvoxel", false),
+        "The voxel engine takes the compartment 'Vvoxel' for the whole voxel, so the study cannot \
+         set its size: remove it here."
+    );
+    assert_eq!(
+        of("store", true),
+        "The voxel engine holds the compartment 'store', which has species in it, at the size the \
+         cell model gives it: remove it here, or change the size in the model."
+    );
+}
+
+#[test]
+fn a_compartment_given_for_two_volumes_is_an_error_of_the_voxel_engine() {
+    let with = |(mut study, scene): Pair, key: &str, id: &str| {
+        edit(&mut study, &format!("/cells/volumes/{key}"), json!(id));
+        errors(&check(&(study, scene), &facts(model())))
+    };
+    // the species of the study stay in the blood's compartment
+    assert_eq!(
+        with(channel(), "cells", "Vext"),
+        ["study/cells/volumes/cells"]
+    );
+    assert_eq!(
+        with(channel(), "voxel", "Vext"),
+        ["study/cells/volumes/voxel"]
+    );
+    let (mut study, scene) = channel();
+    remove(&mut study, "/cells/volumes/voxel");
+    let default = with((study, scene), "cells", "Vvoxel");
+    assert_eq!(default, ["study/cells/volumes/cells"]);
+    assert_eq!(with(fem_cells(), "cells", "Vext"), Vec::<String>::new());
+}
+
+#[test]
+fn a_parameter_that_is_a_linked_species_is_an_error_of_the_finite_elements() {
+    let (mut study, scene) = fem_cells();
+    let set = json!([{"id": "P_ext", "value": 1}, {"id": "S_ext", "value": 1}]);
+    edit(&mut study, "/cells/parameters", set);
+    let checked = check(&(study, scene), &facts(model()));
+    assert_eq!(errors(&checked), ["study/cells/parameters/1/id"]);
+}
+
+#[test]
+fn a_species_linked_twice_is_an_error_of_the_finite_elements() {
+    let (mut study, scene) = fem_cells();
+    let mut second = study["fields"][0].clone();
+    edit(&mut second, "/id", json!("second"));
+    edit(&mut study, "/fields/-", second);
+    let link = json!({"field": "second", "species": "S_ext"});
+    edit(&mut study, "/cells/species/-", link);
+    let checked = check(&(study, scene), &facts(model()));
+    assert_eq!(errors(&checked), ["study/cells/species/1/species"]);
+}
+
+const LISTED: usize = MAX_MESSAGES;
+
+#[test]
+fn past_a_number_of_messages_one_says_how_many_more_there_are() {
+    let with = |count: usize| {
+        let (mut study, scene) = lobules();
+        let row = |i| json!({"tag": format!("t{i}"), "dirichlet": 1});
+        let rows: Vec<_> = (0..count).map(row).collect();
+        edit(&mut study, "/fields/0/boundaries", json!(rows));
+        check(&(study, scene), &Facts::default())
+    };
+    let all = with(LISTED);
+    assert_eq!((all.messages.len(), all.errors()), (LISTED, LISTED));
+    let more = with(LISTED + 50);
+    assert_eq!(more.messages.len(), LISTED + 1);
+    assert_eq!(more.messages[..LISTED], all.messages[..]);
+    // every error is counted
+    assert_eq!(more.errors(), LISTED + 50);
+    let last = more.messages.last().unwrap();
+    assert_eq!(
+        (last.level, &last.at),
+        (Level::Error, &At::new(Part::Study, ""))
+    );
+    assert_eq!(
+        last.text,
+        "50 more messages are not listed, 50 of them errors."
+    );
+    let one = with(LISTED + 1);
+    let last = &one.messages.last().unwrap().text;
+    assert_eq!(last, "1 more message is not listed, 1 of them an error.");
+}
+
+#[test]
+fn an_error_is_listed_before_any_number_of_warnings() {
+    let (mut study, scene) = fem();
+    let row = |i| json!({"tag": format!("t{i}"), "dirichlet": 1});
+    let rows: Vec<_> = (0..LISTED + 50).map(row).collect();
+    edit(&mut study, "/fields/0/boundaries", json!(rows));
+    let (cells, _) = fem_cells();
+    edit(&mut study, "/cells", cells["cells"].clone());
+    edit(&mut study, "/cells/species/0/field", json!("oxygen"));
+    edit(&mut study, "/cells/species/0/species", json!("x"));
+    let checked = check(&(study, scene), &facts(model()));
+    assert_eq!((checked.messages.len(), checked.errors()), (LISTED + 1, 1));
+    text(&checked, Part::Study, "/cells/species/0/species");
+    let last = checked.messages.last().unwrap();
+    assert_eq!(last.level, Level::Warning);
+    assert_eq!(last.text, "51 more messages are not listed.");
+}
+
+/// A study from an address may be of any size. With each message held against all before it, or
+/// the model walked for each name, this one takes minutes; it takes a few seconds in a debug
+/// build.
+#[test]
+fn the_time_of_a_check_grows_with_the_study_and_not_with_its_square() {
+    const MANY: usize = 80_000;
+    let started = std::time::Instant::now();
+    let (mut study, scene) = channel();
+    let row = |i| json!({"tag": format!("t{i}"), "dirichlet": 1});
+    let rows: Vec<_> = (0..MANY).map(row).collect();
+    edit(&mut study, "/fields/0/boundaries", json!(rows));
+    let set: Vec<_> = (0..MANY)
+        .map(|i| json!({"id": format!("k{i}"), "value": 1}))
+        .collect();
+    edit(&mut study, "/cells/parameters", json!(set));
+    let mut model = model();
+    model
+        .parameters
+        .extend((0..MANY).map(|i| parameter(&format!("p{i}"), "per_min", None)));
+    let checked = check(&(study, scene), &facts(model));
+    assert!(checked.errors() >= 2 * MANY);
+    // the same of what the schema refuses
+    let (mut study, scene) = channel();
+    let row = |i| json!({"tag": format!("t{i}"), "dirichlet": "x"});
+    let rows: Vec<_> = (0..MANY).map(row).collect();
+    edit(&mut study, "/fields/0/boundaries", json!(rows));
+    let checked = check(&(study, scene), &Facts::default());
+    assert!(checked.errors() >= MANY);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 60, "{took:?}");
+}
+
+#[test]
+fn a_neighborhood_names_parameters_the_voxel_engine_can_use() {
+    let with = |near: Value, change: fn(&mut CellModel)| {
+        let (mut study, scene) = channel();
+        edit(&mut study, "/voxel/neighborhoods", json!([near]));
+        let mut model = model();
+        model
+            .parameters
+            .push(parameter("near", "dimensionless", None));
+        model
+            .parameters
+            .push(parameter("share", "dimensionless", None));
+        change(&mut model);
+        errors(&check(&(study, scene), &facts(model)))
+    };
+    let near = |occupancy: &str, target: &str, support: &str| {
+        json!({"occupancy": occupancy, "target": target, "support_target": support,
+               "operator": "face_contact"})
+    };
+    let at = |key| vec![format!("study/voxel/neighborhoods/0/{key}")];
+    let none = Vec::<String>::new();
+    assert_eq!(with(near("dead", "near", "share"), |_| {}), none);
+    // a state of a rate rule is what is read
+    for id in ["x", "stress", "near", "S"] {
+        assert_eq!(
+            with(near(id, "share", "near"), |_| {}),
+            at("occupancy"),
+            "{id}"
+        );
+    }
+    // a free parameter is what is written
+    for id in ["x", "stress", "dead", "Vmax", "Vvoxel"] {
+        assert_eq!(
+            with(near("dead", id, "share"), |_| {}),
+            at("target"),
+            "{id}"
+        );
+        let support = with(near("dead", "near", id), |_| {});
+        assert_eq!(support, at("support_target"), "{id}");
+    }
+    let assigned = |m: &mut CellModel| m.parameters.last_mut().unwrap().assigned = true;
+    assert_eq!(
+        with(near("dead", "near", "share"), assigned),
+        at("support_target")
+    );
+}
+
+#[test]
+fn an_output_only_an_algebraic_rule_could_set_is_a_warning() {
+    let with = |(mut study, scene): Pair| {
+        edit(&mut study, "/cells/outputs", json!(["free"]));
+        let mut model = model();
+        let mut free = parameter("free", "dimensionless", None);
+        free.constant = false;
+        model.parameters.push(free);
+        check(&(study, scene), &facts(model))
+    };
+    let checked = with(fem_cells());
+    let at = "study/cells/outputs/0".to_owned();
+    assert_eq!(told(&checked), [(Level::Warning, at)]);
+    assert_eq!(
+        checked.messages[0].text,
+        "Neither a reaction, a rate rule nor an assignment rule of the cell model sets 'free'. The \
+         run refuses it as an output unless an algebraic rule does, which Studio does not read."
+    );
+    assert_eq!(with(channel()).messages, []);
+}
+
+#[test]
+fn a_name_with_an_apostrophe_leads_to_its_own_place() {
+    let place_of = |(study, scene): Pair| {
+        let (message, origin) = refusal(&(study.clone(), scene.clone()));
+        let at = place(&message, &study, &scene, origin);
+        format!("{}{}", at.part, at.pointer)
+    };
+    let (mut study, scene) = mapped();
+    edit(&mut study, "/fields/0/diffusion/map", json!("it's"));
+    assert_eq!(place_of((study, scene)), "study/fields/0/diffusion/map");
+    let (mut study, scene) = bath();
+    edit(
+        &mut study,
+        "/fields/0/boundaries",
+        json!([{"tag": "it", "dirichlet": 1}, {"tag": "it's", "flux": 1}]),
+    );
+    assert_eq!(place_of((study, scene)), "study/fields/0/boundaries/1");
+    let (mut study, scene) = channel();
+    edit(&mut study, "/cells/species/0/field", json!("a'b"));
+    edit(&mut study, "/cells/species/0/species", json!("c'd"));
+    assert_eq!(place_of((study, scene)), "study/cells/species/0/field");
+}
+
+#[test]
+fn a_long_name_is_cut_where_it_is_quoted() {
+    let long = "x".repeat(5000);
+    let (mut study, scene) = channel();
+    edit(&mut study, "/cells/species/0/species", json!(long));
+    edit(&mut study, "/cells/volumes/cells", json!(long));
+    edit(
+        &mut study,
+        "/cells/parameters",
+        json!([{"id": long, "value": 1}]),
+    );
+    edit(&mut study, "/cells/outputs", json!([long]));
+    edit(&mut study, "/perfusion/boundaries/0/tag", json!(long));
+    edit(&mut study, "/voxel/cell_outputs", json!([long]));
+    let mut model = model();
+    model.species[2].id = long.clone();
+    model.parameters[0].id = "y".repeat(5000);
+    let mut facts = facts(model);
+    let path = format!("{long}/cell.xml");
+    edit(&mut study, "/cells/model", json!(path));
+    let at = At::new(Part::Study, "/cells/model");
+    facts.files.insert(at, FileFact::Missing);
+    let checked = check(&(study, scene), &facts);
+    let of_studio = checked.messages.iter().filter(|m| m.layer == Layer::Study);
+    let texts: Vec<_> = of_studio.map(|m| &m.text).collect();
+    assert!(texts.len() >= 6, "{texts:?}");
+    for text in &texts {
+        assert!(text.len() < 1200, "{} long: {}", text.len(), &text[..100]);
+    }
+    // of a path the end is kept, which names the file
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("...x") && t.contains("x/cell.xml is not there"))
+    );
+
+    let (mut study, scene) = channel();
+    edit(&mut study, &format!("/{long}"), json!(1));
+    let checked = check(&(study, scene), &Facts::default());
+    assert!(checked.messages[0].text.len() < 200);
 }
 
 #[test]

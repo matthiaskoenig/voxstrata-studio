@@ -5,6 +5,8 @@
 //! (`field 'oxygen': decay must be >= 0`), which is followed into the values as far as it goes.
 //! The others lead to their section.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use crate::command::{At, Part};
@@ -104,15 +106,20 @@ impl<'a> Spot<'a> {
         })
     }
 
-    /// The item of the list at this place whose `key` is `name`: the last one where the message
-    /// says it is there twice.
-    fn named(&self, key: &str, name: &str, last: bool) -> Option<Spot<'a>> {
-        let is = |item: &Value| item[key] == *name;
-        let index = match last {
-            true => self.items().iter().rposition(is),
-            false => self.items().iter().position(is),
-        };
-        self.item(index?)
+    /// The item of the list at this place whose `key` is the name in quotes that `text` begins
+    /// with, and what follows the name: the last item where the message says it is there twice.
+    ///
+    /// The name may hold a quote itself, so it is not read out of the text: the longest one of the
+    /// list that fits is taken.
+    fn named<'t>(&self, key: &str, text: &'t str, last: bool) -> Option<(Spot<'a>, &'t str)> {
+        let rest = |item: &Value| after_quoted(text, item[key].as_str()?);
+        let fits = self.items().iter().enumerate();
+        let fits = fits.filter_map(|(i, item)| Some((i, rest(item)?)));
+        let (index, rest) = match last {
+            true => fits.min_by_key(|(i, rest)| (rest.len(), std::cmp::Reverse(*i))),
+            false => fits.min_by_key(|(_, rest)| rest.len()),
+        }?;
+        Some((self.item(index)?, rest))
     }
 
     fn has(&self, key: &str) -> bool {
@@ -173,9 +180,11 @@ fn steps(text: &str) -> (Vec<Step<'_>>, &str) {
     }
 }
 
-/// The name in quotes that `text` begins with, and what follows it.
-fn quoted(text: &str) -> Option<(&str, &str)> {
-    text.strip_prefix('\'')?.split_once('\'')
+/// What follows `name` in quotes, which `text` begins with.
+fn after_quoted<'t>(text: &'t str, name: &str) -> Option<&'t str> {
+    text.strip_prefix('\'')?
+        .strip_prefix(name)?
+        .strip_prefix('\'')
 }
 
 fn version(message: &str, origin: Part) -> Option<At> {
@@ -195,13 +204,13 @@ fn version(message: &str, origin: Part) -> Option<At> {
 fn field(message: &str, study: &Spot) -> Option<At> {
     let fields = study.key("fields")?;
     for (start, last) in [("field id ", false), ("duplicate field id ", true)] {
-        if let Some((id, _)) = message.strip_prefix(start).and_then(quoted) {
-            return Some(fields.named("id", id, last)?.at.child("id"));
+        if let Some(id) = message.strip_prefix(start) {
+            return Some(fields.named("id", id, last)?.0.at.child("id"));
         }
     }
-    let (id, rest) = quoted(message.strip_prefix("field ")?)?;
-    let field = fields.named("id", id, false)?;
-    if let Some(at) = boundary_of(rest, &field) {
+    let (field, rest) = fields.named("id", message.strip_prefix("field ")?, false)?;
+    let of_boundary = boundary_of(rest, &field).or_else(|| condition_of(rest, &field, study));
+    if let Some(at) = of_boundary {
         return Some(at);
     }
     if let Some(Step::Key(key)) = steps(rest.trim_start_matches([':', ' '])).0.first()
@@ -229,10 +238,9 @@ fn boundary_of(text: &str, field: &Spot) -> Option<At> {
     let named = text.match_indices("boundary").find_map(|(at, word)| {
         let rest = &text[at + word.len()..];
         let rest = rest.strip_prefix(" tag").unwrap_or(rest);
-        let (tag, _) = quoted(rest.trim_start_matches([':', ' ']))?;
-        boundaries.named("tag", tag, last)
+        boundaries.named("tag", rest.trim_start_matches([':', ' ']), last)
     });
-    if let Some(boundary) = named {
+    if let Some((boundary, _)) = named {
         // Its tag is wrong, or what holds there.
         let of_tag = ["duplicate", "is no inflow tag", "where the blood enters"];
         return Some(match of_tag.iter().any(|words| text.contains(words)) {
@@ -242,39 +250,76 @@ fn boundary_of(text: &str, field: &Spot) -> Option<At> {
     }
     // The one tag there is, and not the one that is wrong.
     let (_, rest) = text.split_once("has one boundary, ")?;
-    let (only, _) = quoted(rest)?;
-    let wrong = boundaries.items().iter().position(|b| b["tag"] != *only)?;
+    let other = |b: &Value| {
+        b["tag"]
+            .as_str()
+            .is_some_and(|tag| after_quoted(rest, tag).is_none())
+    };
+    let wrong = boundaries.items().iter().position(other)?;
     Some(boundaries.at.child(wrong).child("tag"))
+}
+
+/// The boundary of `field` whose condition the voxel engine does not take, of a message that asks
+/// for a concentration (`give one nonnegative dirichlet concentration on 'bath'`). None where the
+/// field has no such boundary: the one asked for is missing.
+fn condition_of(text: &str, field: &Spot, study: &Spot) -> Option<At> {
+    let boundaries = field.key("boundaries")?;
+    if let Some((_, tag)) = text.split_once("dirichlet on ") {
+        return Some(boundaries.named("tag", tag, false)?.0.at);
+    }
+    if !text.contains("nonnegative dirichlet concentration") {
+        return None;
+    }
+    // The faces with a pressure are the only ones, where there is a perfusion.
+    let pressures = study.key("perfusion")?.key("boundaries");
+    let faces: Option<HashSet<_>> = pressures.map(|faces| {
+        faces
+            .items()
+            .iter()
+            .map(|face| face["tag"].as_str())
+            .collect()
+    });
+    let wrong = |boundary: &Value| {
+        let value = boundary["dirichlet"].as_f64();
+        value.is_none_or(|value| value < 0.0)
+            || (faces.as_ref()).is_some_and(|faces| !faces.contains(&boundary["tag"].as_str()))
+    };
+    let index = boundaries.items().iter().position(wrong)?;
+    Some(boundaries.at.child(index))
 }
 
 /// `map '<id>'` of the scene, and a map the scene does not have, at the first place that names it.
 fn map(message: &str, study: &Spot, scene: &Spot) -> Option<At> {
-    if let Some((id, _)) = message.strip_prefix("unknown map ").and_then(quoted) {
+    if let Some(id) = message.strip_prefix("unknown map ") {
         return naming_map(study.value?, &study.at, id);
     }
     let maps = scene.key("maps")?;
     for (start, last) in [("map id ", false), ("duplicate map id ", true)] {
-        if let Some((id, _)) = message.strip_prefix(start).and_then(quoted) {
-            return Some(maps.named("id", id, last)?.at.child("id"));
+        if let Some(id) = message.strip_prefix(start) {
+            return Some(maps.named("id", id, last)?.0.at.child("id"));
         }
     }
-    let (id, rest) = quoted(message.strip_prefix("map ")?)?;
-    Some(within(maps.named("id", id, false)?, rest).at)
+    let (map, rest) = maps.named("id", message.strip_prefix("map ")?, false)?;
+    Some(within(map, rest).at)
 }
 
-/// The first `map` in `value` that is `id`.
-fn naming_map(value: &Value, at: &At, id: &str) -> Option<At> {
+/// The first `map` in `value` that `text` names: `'<id>', the scene defines: ...`.
+fn naming_map(value: &Value, at: &At, text: &str) -> Option<At> {
+    let named = |value: &Value| {
+        let rest = value.as_str().and_then(|id| after_quoted(text, id));
+        rest.is_some_and(|rest| rest.starts_with(", the scene defines"))
+    };
     match value {
         Value::Object(object) => object.iter().find_map(|(key, value)| {
             let at = at.child(key);
-            match key == "map" && value == id {
+            match key == "map" && named(value) {
                 true => Some(at),
-                false => naming_map(value, &at, id),
+                false => naming_map(value, &at, text),
             }
         }),
         Value::Array(items) => {
             let mut items = items.iter().enumerate();
-            items.find_map(|(i, item)| naming_map(item, &at.child(i), id))
+            items.find_map(|(i, item)| naming_map(item, &at.child(i), text))
         }
         _ => None,
     }
@@ -305,33 +350,33 @@ fn path(message: &str, study: &Spot, scene: &Spot, origin: Part) -> Option<At> {
 
 /// The item of the list `spot` that the text after its path names, or the tag of the item `spot`.
 fn listed(spot: &Spot, rest: &str) -> Option<At> {
-    let named = quoted(rest.trim_start_matches([':', ' ']));
+    let name = rest.trim_start_matches([':', ' ']);
     // voxel.inflow[0]: 'X' is no inflow tag
-    if let Some((tag, _)) = named
-        && spot.value.is_some_and(|value| value["tag"] == *tag)
-    {
+    let tag = spot.value.and_then(|value| value["tag"].as_str());
+    if tag.is_some_and(|tag| after_quoted(name, tag).is_some()) {
         return Some(spot.at.child("tag"));
     }
     let last = rest.contains("duplicate");
-    // cells.species 'X': ..., cells.parameters 'k': ...
-    if let Some((name, after)) = quoted(rest.trim_start_matches(' ')) {
-        if let Some((_, field)) = after.split_once("unknown field ") {
-            let (field, _) = quoted(field)?;
-            let is = |item: &Value| item["species"] == *name && item["field"] == *field;
-            let index = spot.items().iter().position(is)?;
-            return Some(spot.at.child(index).child("field"));
-        }
-        if let Some(item) = spot.named("id", name, last) {
-            return Some(within(item, after).at);
-        }
+    // cells.species 'X': unknown field 'y', ...
+    if let Some((_, field)) = rest.split_once("': unknown field ") {
+        let is = |item: &Value| {
+            let of = |key: &str, text| after_quoted(text, item[key].as_str()?);
+            of("species", name).is_some() && of("field", field).is_some()
+        };
+        let index = spot.items().iter().position(is)?;
+        return Some(spot.at.child(index).child("field"));
+    }
+    // cells.parameters 'k': ...
+    if let Some((item, after)) = spot.named("id", name, last) {
+        return Some(within(item, after).at);
     }
     // perfusion.boundaries: ... of a tag
     let pressure = rest.split_once("pressure of ").map(|(_, tag)| tag);
     let tag = pressure
         .or_else(|| rest.split_once("tag ").map(|(_, tag)| tag))
         .filter(|text| text.starts_with('\''))
-        .unwrap_or(rest.trim_start_matches([':', ' ']));
-    let boundary = spot.named("tag", quoted(tag)?.0, last)?;
+        .unwrap_or(name);
+    let (boundary, _) = spot.named("tag", tag, last)?;
     Some(boundary.at.child(match pressure {
         Some(_) => "pressure",
         None => "tag",

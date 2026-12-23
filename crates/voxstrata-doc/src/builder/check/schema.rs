@@ -9,11 +9,8 @@ use jsonschema::error::{TypeKind, ValidationErrorKind};
 use jsonschema::{JsonType, ValidationError, Validator};
 use serde_json::{Map, Value, json};
 
-use super::{Layer, Level, Message};
+use super::{Layer, Level, Message, cut};
 use crate::command::{At, Part};
-
-/// The most characters a message quotes of a value.
-const MAX_QUOTED: usize = 60;
 
 /// A compiled schema.
 #[derive(Debug)]
@@ -58,7 +55,8 @@ impl Schema {
                 ValidationErrorKind::AdditionalProperties { unexpected }
                 | ValidationErrorKind::UnevaluatedProperties { unexpected } => {
                     for key in unexpected {
-                        let text = format!("{} knows no '{key}' here: remove it.", self.version);
+                        let version = self.version;
+                        let text = format!("{version} knows no '{}' here: remove it.", cut(key));
                         add(at.child(key), text);
                     }
                 }
@@ -150,10 +148,7 @@ fn type_name(kind: JsonType) -> &'static str {
 /// A value as a message names it: its start, where it is a long text.
 fn shown(value: &Value) -> String {
     match value {
-        Value::String(text) => match text.char_indices().nth(MAX_QUOTED) {
-            Some((end, _)) => format!("'{}...'", &text[..end]),
-            None => format!("'{text}'"),
-        },
+        Value::String(text) => format!("'{}'", cut(text)),
         Value::Array(_) => type_name(JsonType::Array).into(),
         Value::Object(_) => type_name(JsonType::Object).into(),
         value => value.to_string(),
