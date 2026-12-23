@@ -28,7 +28,7 @@ pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError, GpuErrorHook, set_gpu_error_hook};
 pub use fem::FemError;
 pub use pick::{Hit, PickFuture};
-pub use points::MAX_LABELS;
+pub use points::{MAX_LABELS, PointCloud, PointsDrawn};
 pub use renderer::{COLOR_FORMAT, DISPLAY_FORMAT, RenderedView, Renderer};
 pub use scene::{
     Arrow, Axis, BoxLayer, CATEGORIES, CATEGORY_COLOURS, Clip, Colormap, CutawayLayer, EDGE_MIN_PX,
@@ -40,6 +40,7 @@ pub use scene::{
 };
 pub use slice::plane_bricks;
 pub use slide::{Rgba8Tile, SlideId, SlideLevel, SlidePyramid, TileKey};
+pub use tubes::TubesDrawn;
 
 /// The WGSL of the renderer's shaders by name, as its pipelines are made of them (for the
 /// tests of the shaders: Chrome's WebGPU refuses some which naga takes).

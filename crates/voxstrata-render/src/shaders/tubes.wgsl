@@ -1,5 +1,6 @@
 // Tubes: each piece a capsule of its radius, ray cast in the box around it (its back faces, so a
-// camera inside the box still sees it), its depth the hit's. A box and a clip cut them: where
+// camera inside the box still sees it), its depth the hit's. The pieces of a large set too narrow
+// on the screen to show their round are strips facing the camera, shaded as cylinders. A box and a clip cut them: where
 // the ray meets the kept part first on a cut face, that face is drawn (the cap). As lines, each
 // piece a line from end to end. Coloured by tree or by value, lit as meshes are.
 
@@ -14,8 +15,8 @@ struct Uniforms {
     hi: vec4<f32>,
     // x: 1 by value, y: 1 log, z: the value of the first colour, w: of the last
     look: vec4<f32>,
-    // x: the colour map's row, y: the size of the proxy box's diagonal margin, z: the size of a
-    // pixel in the world (orthographic), or per unit of distance from the eye (perspective)
+    // x: the colour map's row, z: the size of a pixel in the world (orthographic), or per unit
+    // of distance from the eye (perspective)
     look2: vec4<f32>,
     // x: the trees shown, a bit each
     trees: vec4<u32>,
@@ -56,13 +57,6 @@ const REACH_PX: f32 = 1.0;
 // Where a piece not drawn is put: past the near plane, so nothing of it is rasterised.
 const NOWHERE: vec4<f32> = vec4<f32>(0.0, 0.0, -2.0, 1.0);
 
-// The corners of the box around a piece (bit 0: the end, bit 1 and 2: the sides), as twelve
-// triangles turning counter-clockwise seen from outside.
-const CUBE: array<u32, 36> = array<u32, 36>(
-    0u, 4u, 6u, 0u, 6u, 2u, 3u, 7u, 5u, 3u, 5u, 1u, 1u, 5u, 4u, 1u, 4u, 0u,
-    2u, 6u, 7u, 2u, 7u, 3u, 0u, 2u, 3u, 0u, 3u, 1u, 5u, 7u, 6u, 5u, 6u, 4u,
-);
-
 struct Piece {
     @location(0) a_radius: vec4<f32>,
     @location(1) b: vec3<f32>,
@@ -80,13 +74,17 @@ struct TubeOut {
     // of a narrow piece which a plane may cut: its own radius, the radius within which its cap
     // is near a pixel, and how far it is on its way to a wide one (0 to 1); else 0
     @location(5) @interpolate(flat) narrow: vec3<f32>,
+    // 1 where no plane may cut the piece: all of its capsule is kept
+    @location(6) @interpolate(flat) whole: u32,
+    // its colour, sRGB (lit there): found once a piece, not once a pixel
+    @location(7) @interpolate(flat) srgb: vec3<f32>,
 };
 
 struct LineOut {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,
-    @location(1) @interpolate(flat) tree: u32,
-    @location(2) @interpolate(flat) value: f32,
+    // its colour, linear
+    @location(1) @interpolate(flat) rgb: vec3<f32>,
 };
 
 fn shown(tree: u32) -> bool {
@@ -112,14 +110,44 @@ fn cut_away(a: vec3<f32>, b: vec3<f32>, r: f32) -> bool {
     return past || (u.lo.w > 0.5 && min(dot(m, a), dot(m, b)) - r * length(m) > u.clip.w);
 }
 
+// A corner of the box around a piece (`corner`'s bit 0: the end, bit 1 and 2: the sides; the
+// host's indices make twelve triangles of them, turning counter-clockwise seen from outside).
 @vertex
-fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
+fn vs_tube(@builtin(vertex_index) corner: u32, p: Piece) -> TubeOut {
+    return boxed(corner, p, false);
+}
+
+// As `vs_tube`, of the pieces a plane may cut alone: of pieces narrow enough to be drawn flat,
+// which `vs_flat` leaves to this.
+@vertex
+fn vs_tube_cut(@builtin(vertex_index) corner: u32, p: Piece) -> TubeOut {
+    return boxed(corner, p, true);
+}
+
+// The size of a pixel at the piece `a`-`b`, in the world: in perspective at its far end.
+fn pixel_at(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    var per_px = u.look2.z;
+    if u.eye.w > 0.5 {
+        per_px = per_px * max(distance(a, u.eye.xyz), distance(b, u.eye.xyz));
+    }
+    return per_px;
+}
+
+// Whether a plane may cut the piece `a`-`b` of radius `r` or its cap's reach, where a pixel is
+// `per_px`: what parts the pieces drawn flat from those among them drawn as capsules.
+fn cut_or_near(a: vec3<f32>, b: vec3<f32>, r: f32, per_px: f32) -> bool {
+    return may_be_cut(a, b, r + REACH_PX * per_px);
+}
+
+fn boxed(c: u32, p: Piece, cut_alone: bool) -> TubeOut {
     var out: TubeOut;
     out.a_radius = p.a_radius;
     out.b = p.b;
     out.tree = p.tree;
     out.value = p.value;
     out.narrow = vec3<f32>(0.0);
+    out.whole = 0u;
+    out.srgb = vec3<f32>(0.0);
     if !shown(p.tree) {
         out.position = NOWHERE;
         out.world = vec3<f32>(0.0);
@@ -128,9 +156,11 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     let a = p.a_radius.xyz;
     // a piece thinner than a pixel is drawn a pixel wide, or it would be dotted: it would miss
     // the pixels' centres along it (in perspective at its far end, so all of it is solid)
-    var per_px = u.look2.z;
-    if u.eye.w > 0.5 {
-        per_px = per_px * max(distance(a, u.eye.xyz), distance(p.b, u.eye.xyz));
+    let per_px = pixel_at(a, p.b);
+    if cut_alone && !cut_or_near(a, p.b, p.a_radius.w, per_px) {
+        out.position = NOWHERE;
+        out.world = vec3<f32>(0.0);
+        return out;
     }
     var radius = max(p.a_radius.w, MIN_WIDTH_PX * 0.5 * per_px);
     out.a_radius = vec4<f32>(a, radius);
@@ -149,6 +179,8 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
         out.world = vec3<f32>(0.0);
         return out;
     }
+    out.whole = u32(!may_be_cut(a, p.b, radius));
+    out.srgb = to_srgb(colour(p.tree, p.value));
     // a margin so the box's faces never touch the capsule's silhouette
     let r = radius * 1.02 + 1e-4;
     let along = p.b - a;
@@ -160,7 +192,6 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis_u.x) < 0.9);
     let axis_v = normalize(cross(axis_u, helper));
     let axis_w = cross(axis_u, axis_v);
-    let c = CUBE[vi];
     let end = select(a - axis_u * r, p.b + axis_u * r, (c & 1u) == 1u);
     let sv = select(-r, r, (c & 2u) == 2u);
     let sw = select(-r, r, (c & 4u) == 4u);
@@ -170,11 +201,69 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     return out;
 }
 
+struct FlatOut {
+    @builtin(position) position: vec4<f32>,
+    // across the strip, -1 to 1, and along it from its middle, in radii
+    @location(0) at: vec2<f32>,
+    // its colour, sRGB (lit there)
+    @location(1) @interpolate(flat) srgb: vec3<f32>,
+    // how far the axis is turned from the line of sight (0 along it, 1 across it), and half the
+    // length of the axis as seen, in radii
+    @location(2) @interpolate(flat) turned: vec2<f32>,
+};
+
+// A piece as a strip facing the camera, as wide and as long on the screen as its capsule (its
+// caps with it), as near as the capsule's front: `vi` 0 to 3, a triangle strip. Of the pieces
+// no plane may cut: the others are left to `vs_tube_cut`, which draws their caps.
+@vertex
+fn vs_flat(@builtin(vertex_index) vi: u32, p: Piece) -> FlatOut {
+    var out: FlatOut;
+    out.srgb = vec3<f32>(0.0);
+    out.at = vec2<f32>(0.0);
+    out.turned = vec2<f32>(1.0, 0.0);
+    let a = p.a_radius.xyz;
+    let per_px = pixel_at(a, p.b);
+    if !shown(p.tree) || cut_or_near(a, p.b, p.a_radius.w, per_px) {
+        out.position = NOWHERE;
+        return out;
+    }
+    out.srgb = to_srgb(colour(p.tree, p.value));
+    // a pixel wide at least, as the capsules are
+    let radius = max(p.a_radius.w, MIN_WIDTH_PX * 0.5 * per_px);
+    // towards the eye
+    var to = -u.eye.xyz;
+    if u.eye.w > 0.5 {
+        to = u.eye.xyz - 0.5 * (a + p.b);
+    }
+    to = normalize(to);
+    // the axis as seen: across the line of sight
+    let along = p.b - a;
+    let len = length(along);
+    var on = along - to * dot(along, to);
+    let seen = length(on);
+    let half = 0.5 * seen / radius;
+    if seen > 1e-5 * max(len, radius) {
+        on = on / seen;
+        out.turned = vec2<f32>(seen / len, half);
+    } else {
+        // seen end on: a square about it
+        let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(to.x) < 0.9);
+        on = normalize(cross(to, helper));
+        out.turned = vec2<f32>(0.0, half);
+    }
+    let side = cross(on, to);
+    let last = (vi & 1u) == 1u;
+    let end = select(a - on * radius, p.b + on * radius, last);
+    let across = select(-1.0, 1.0, (vi & 2u) == 2u);
+    out.at = vec2<f32>(across, select(-1.0 - half, 1.0 + half, last));
+    out.position = u.view_proj * vec4<f32>(end + side * (across * radius) + to * radius, 1.0);
+    return out;
+}
+
 @vertex
 fn vs_line(@builtin(vertex_index) vi: u32, p: Piece) -> LineOut {
     var out: LineOut;
-    out.tree = p.tree;
-    out.value = p.value;
+    out.rgb = colour(p.tree, p.value);
     let world = select(p.a_radius.xyz, p.b, vi == 1u);
     out.world = world;
     if !shown(p.tree) {
@@ -407,8 +496,32 @@ fn fs_tube(in: TubeOut) -> Lit {
         ro = u.eye.xyz;
         rd = normalize(in.world - ro);
     } else {
+        // an orthographic ray starts just before the piece: from as far as the longest piece of
+        // the set is long, the hit on a short one would be rounded to a visible grain
         rd = normalize(u.eye.xyz);
-        ro = in.world - rd * u.look2.y;
+        let wide = max(r, in.narrow.y);
+        ro = in.world - rd * (distance(pa, pb) + 6.0 * wide);
+    }
+    // a piece no plane may cut (nearly all of a large tree): where the ray meets its capsule,
+    // without the planes
+    if in.whole == 1u {
+        let t = capsule(ro, rd, pa, pb, r);
+        if t < 0.0 {
+            discard;
+        }
+        let hit = ro + rd * t;
+        let clip = u.view_proj * vec4<f32>(hit, 1.0);
+        let depth = clip.z / clip.w;
+        if depth < 0.0 || depth > 1.0 {
+            discard;
+        }
+        let n = capsule_normal(hit, pa, pb, r);
+        let light = AMBIENT + DIFFUSE * abs(dot(normalize(n), rd));
+        let rgb = to_linear(in.srgb * light);
+        var out: Lit;
+        out.colour = vec4<f32>(rgb * u.hi.w, u.hi.w);
+        out.depth = depth;
+        return out;
     }
     // a narrow piece is met as far out as its cap is near a pixel, and the cap is drawn by the
     // share of the pixel it covers: whole in each pixel whose middle it covers (or a pixel wide,
@@ -458,7 +571,7 @@ fn fs_tube(in: TubeOut) -> Lit {
     }
     // a cap on the cut face is unlit, as the tissue's cut face is: its colours the legend's
     let light = select(AMBIENT + DIFFUSE * abs(dot(normalize(n), rd)), 1.0, cut);
-    let rgb = to_linear(to_srgb(colour(in.tree, in.value)) * light);
+    let rgb = to_linear(in.srgb * light);
     let opacity = u.hi.w * share;
     var out: Lit;
     out.colour = vec4<f32>(rgb * opacity, opacity);
@@ -467,6 +580,24 @@ fn fs_tube(in: TubeOut) -> Lit {
     // two would show by turns, pixel by pixel; of caps which cross, the lowest tree's in front
     out.depth = select(depth, max(depth - lift, 0.0), cut);
     return out;
+}
+
+// A strip shaded as the cylinder it stands for, lit from the eye: no ray is cast, no pixel left
+// out and the depth is the strip's own, so what lies behind another is not shaded at all.
+@fragment
+fn fs_flat(in: FlatOut) -> @location(0) vec4<f32> {
+    // how far its surface faces the eye: the cylinder's, past its ends too (a piece of a tree is
+    // joined to the next, whose body is seen there), or where it is more the sphere's about an
+    // end (all there is of a piece seen end on)
+    let across = 1.0 - in.at.x * in.at.x;
+    let half = in.turned.y;
+    let from_end = min(abs(in.at.y + half), abs(in.at.y - half));
+    let body = in.turned.x * sqrt(max(across, 0.0));
+    let cap = sqrt(max(across - from_end * from_end, 0.0));
+    let light = AMBIENT + DIFFUSE * max(body, cap);
+    let rgb = to_linear(in.srgb * light);
+    let opacity = u.hi.w;
+    return vec4<f32>(rgb * opacity, opacity);
 }
 
 @fragment
@@ -479,5 +610,5 @@ fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
         discard;
     }
     let opacity = u.hi.w;
-    return vec4<f32>(colour(in.tree, in.value) * opacity, opacity);
+    return vec4<f32>(in.rgb * opacity, opacity);
 }

@@ -60,7 +60,8 @@ for the first settled picture, plays at 2 times a second and drags the view for 
 | vessels-ged, volume | 2.00 s | 60.7 fps | 17.8 ms | 16.6 / 19.1 / 24.0 | 1.93 / s |
 
 - The rate is the display's 60 Hz, which caps it. One frame of lobules7 in volume mode took 50 ms in the
-  worker and 71 ms on the page; it did not in the run before (17.4 and 25.6 ms), and was not looked into.
+  worker and 71 ms on the page. The run before had no such frame; its figures were not kept in the raw
+  file, so none are quoted here. It was not looked into.
 - The first picture is counted from the navigation, with the 16.5 MB of wasm loaded and compiled.
   **It misses "about a second"**, by 0.6 to 1.0 s (M1 had 1.4 to 1.6 s for voxels). See below.
 - The playback counts whole steps in 15 s (29 of 30), so 1.93 is 2 a second to within a step.
@@ -104,23 +105,67 @@ rate.
 
 ## Trees of 100 000 terminals
 
-`cube-quad-100000` alone, in 3D, in the desktop window as above. **It misses the target of 30 fps.**
+`cube-quad-100000` alone, in 3D, in the desktop window as above, at the view the store opens with
+(the whole cube, turning). The store holds four trees of 200 001 edges each, drawn as 800 004 pieces,
+and 400 004 terminal points. **It meets the target of 30 fps at this view** since its trees and
+terminals are drawn anew; before, it missed it at 6.5 fps.
 
-| Drawn | Window | fps | Frame p50, ms |
-| --- | --- | --- | --- |
-| tubes and terminals (the default) | 2486 x 1376 | 6.5 | 151 |
-| tubes and terminals | 1280 x 720 | 6.9 | 145 |
-| lines and terminals (`p1.vessels=lines`) | 2486 x 1376 | 12 | 84 |
-| terminals alone (`p1.vessels=off`) | 2486 x 1376 | 13 | 76 |
+| Drawn | Window | Before: fps | Before: frame p50, ms | After: fps | After: frame p50 / p90 / p99, ms |
+| --- | --- | --- | --- | --- | --- |
+| tubes and terminals (the default) | 2552 x 1376 | 6.5 | 151 | 60 | 14.9 / 19.8 / 22.7 |
+| tubes and terminals | 1280 x 720 | 6.9 | 145 | 65 | 12.7 / 19.8 / 22.8 |
+| lines and terminals (`p1.vessels=lines`) | 2552 x 1376 | 12 | 84 | 63 | 13.6 / 19.9 / 47.5 |
+| lines and terminals | 1280 x 720 | 12 | 84 | 79 | 10.4 / 19.7 / 21.0 |
+| terminals alone (`p1.vessels=off`) | 2552 x 1376 | 13 | 76 | 116 | 7.3 / 9.2 / 20.9 |
+| terminals alone | 1280 x 720 | 13 | 75 | 209 | 4.4 / 5.1 / 19.1 |
 
-- A quarter of the pixels takes nearly the same time, so the cost is the number of things drawn, not the
-  pixels they cover.
-- The terminals take about 76 ms, the tubes about 75 ms more, the lines about 8 ms.
-- The first picture takes 0.44 s, the memory is 261 MiB.
-- The earlier claim of 7.7 ms for 100 000 points does not hold for this store in the window.
+"Before" is the build of commit 32c6812 (the tubes and points of the first measurement, whose
+figures it repeats), "after" the build with the change, both measured on 2026-12-23 by the same
+commands in the same headless shell (the raw file has every line).
 
-Recorded only: nothing was tuned. The size of the terminals' markers is changed later, and by the
-second row alone that need not make them faster.
+**What cost the time before.** The first reading of these figures, that the cost was the number of
+things drawn and not the pixels they cover, was wrong for the terminals:
+
+- *The terminals: the pixels they fill.* A marker's size was fixed on the screen (5 px radius), so
+  400 004 of them filled the same number of pixels in a small window as in a large one, three times
+  over (inside, rim's depth, rim's colour), each pixel with a depth of its own, which the GPU cannot
+  reject early. That is why a quarter of the pixels took the same 76 ms. They also hid the trees.
+- *The tubes: vertices first, then pixels.* Each piece ran 36 vertices (28.8 million a frame), and
+  each of its pixels met a capsule by a ray, with a depth of its own. At this view nearly every
+  piece is under a pixel wide.
+
+**What changed.**
+
+- A set of more than 20 000 pieces is put on the GPU by the cells of its box, in each from the widest
+  piece to the narrowest. A cell out of the view is not drawn. In a cell, the pieces whose radius is
+  under a threshold at the cell's nearest place are drawn as flat strips facing the camera, shaded as
+  cylinders, without a ray and without a depth of their own; the others are capsules as before, from
+  8 shared corners a piece. The threshold is 1.5 px of radius in a view of 1100 x 620 and grows with
+  the pixels (about 2.2 px in the view of the 2552 x 1376 window); it grows from 0 with the number of
+  pieces between 20 000 and 200 000, so a smaller tree is drawn as it was. A piece a plane cuts is
+  always a capsule, with its cap. At this view 5 104 of the 800 004 pieces are capsules.
+- The terminals of a set of more than 1 024 points are drawn smaller where they are dense on the
+  screen, down to 1 px of radius, and past that a part of them alone, the same from frame to frame,
+  more of them the nearer the view: so that their discs cover at most half of the place the set
+  takes on the screen. Under 2 px a point is drawn in one pass. At this view in the 1280 x 720
+  window 8 237 of the 400 004 are drawn, which the status bar says. The trees show among them.
+- A piece's colour is found once a piece, not once a pixel, and a piece no plane may cut is met
+  without the planes.
+
+**What it does not reach.** With the camera inside the cube, where thousands of pieces are many
+pixels wide and lie in many layers behind each other, the 2552 x 1376 window draws 19 fps (51 ms a
+frame) 80 mm from the cube's middle and 23 fps (44 ms) 8 mm from it; before it drew 5.2 and 8.0 fps
+there. **That misses 30 fps.** What is left there, by taking the parts away in turn: about 7 ms for
+the window without the store, about 9 ms for the terminals, about 7 ms for the flat pieces, and the
+rest for the capsules, whose pixels are met by a ray in every layer because a depth of their own
+keeps the GPU from rejecting the hidden ones. Drawing still more pieces flat does not close it
+(tried up to 18 px of radius: 38 ms). The next step would be to draw the wide pieces which no plane
+cuts as real geometry, whose hidden pixels the GPU rejects; it was not done.
+
+The first picture takes 0.56 to 0.62 s (0.42 to 0.44 s before: the pieces and points are put in
+order once), the memory is 285 MiB (262 to 265 MiB before). The stores of 10 to 10 000 terminals
+named beside this one were not on this machine: that small trees are drawn as before rests on the
+tests and the pictures of the small fixtures, not on a measurement.
 
 ## The probe on a refined mesh
 
@@ -144,7 +189,7 @@ A probe reads one point a frame, so even the last costs under 3 ms; the scan sta
 | Target | Result |
 | --- | --- |
 | 30 fps on the iGPU at 1440p while interacting and playing | met for both FEM stores in both modes: 72 to 85 fps in the desktop window (93 % of 1440p, no screen), 60 fps in Chrome |
-| the same, trees of 100 000 terminals | **missed**: 6.5 fps |
+| the same, trees of 100 000 terminals | met at the view the store opens with: 60 fps at 2552 x 1376 (6.5 fps before the trees and terminals were drawn anew); **missed** with the camera inside the cube: 19 to 23 fps |
 | 60 fps on a discrete GPU | not measured: there is none here |
 | first picture about a second | met on the desktop: 0.5 to 0.7 s; **missed** in Chrome: 1.6 to 2.0 s (1.4 to 2.2 s over all runs); the opening of the store and the making of what is drawn take most of it |
 

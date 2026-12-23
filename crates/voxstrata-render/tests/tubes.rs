@@ -847,3 +847,285 @@ fn the_cap_of_a_vessel_about_a_pixel_wide_covers_its_share() {
         }
     }
 }
+
+/// A large tree: 216 000 thin pieces (radius 1 um, 9 um long, of tree 1) in rows along x
+/// filling a cube of 600 um about the origin, after four thick ones (radius 20 um, of tree 0)
+/// across it along y. Every `step`-th thin piece alone, for a smaller one of the same place.
+fn large_tree(step: usize) -> Vec<Tube> {
+    let mut pieces: Vec<Tube> = [-150.0, -50.0, 50.0, 150.0]
+        .into_iter()
+        .map(|x| Tube {
+            a: Vec3::new(x, -290.0, 0.0),
+            b: Vec3::new(x, 290.0, 0.0),
+            radius: 20.0,
+            tree: 0,
+            value: f32::NAN,
+        })
+        .collect();
+    let at = |i: usize| -295.0 + 10.0 * i as f32;
+    let mut k = 0;
+    for z in 0..60 {
+        for y in 0..60 {
+            for x in 0..60 {
+                k += 1;
+                if k % step != 0 {
+                    continue;
+                }
+                // (a little askew, so no row lies along a row of pixels)
+                let a = Vec3::new(at(x) - 4.5, at(y), at(z));
+                pieces.push(Tube {
+                    a,
+                    b: a + Vec3::new(9.0, 1.5, 1.0),
+                    radius: 1.0,
+                    tree: 1,
+                    value: f32::NAN,
+                });
+            }
+        }
+    }
+    pieces
+}
+
+/// The layers which draw `pieces` in sets small enough to be drawn as capsules, whatever their
+/// size on the screen: what a large set is compared with.
+fn as_small_sets(
+    gpu: &voxstrata_render::Gpu,
+    r: &mut Renderer,
+    pieces: &[Tube],
+    like: &TubesLayer,
+) -> Vec<Layer> {
+    pieces
+        .chunks(15_000)
+        .enumerate()
+        .map(|(i, part)| {
+            let id = 100 + i as u64;
+            r.add_tubes(gpu, id, part);
+            layer(
+                id,
+                LayerKind::Tubes(TubesLayer {
+                    tubes: id,
+                    ..like.clone()
+                }),
+            )
+        })
+        .collect()
+}
+
+/// The share of the pixels of `a` and `b` which differ by more than `levels` in a channel, and
+/// the mean difference of a channel: of the means over squares of `block` pixels a side (1: of
+/// the pixels themselves).
+fn apart(a: &image::RgbaImage, b: &image::RgbaImage, block: u32, levels: f32) -> (f32, f32) {
+    assert_eq!(a.dimensions(), b.dimensions());
+    let (w, h) = (a.width() / block, a.height() / block);
+    let mean = |img: &image::RgbaImage, x: u32, y: u32, c: usize| {
+        let mut sum = 0.0;
+        for dy in 0..block {
+            for dx in 0..block {
+                sum += f32::from(img.get_pixel(x * block + dx, y * block + dy).0[c]);
+            }
+        }
+        sum / (block * block) as f32
+    };
+    let mut far = 0u32;
+    let mut sum = 0.0;
+    for y in 0..h {
+        for x in 0..w {
+            let d = (0..3)
+                .map(|c| (mean(a, x, y, c) - mean(b, x, y, c)).abs())
+                .fold(0.0, f32::max);
+            far += u32::from(d > levels);
+            sum += d;
+        }
+    }
+    let n = (w * h) as f32;
+    (far as f32 / n, sum / n)
+}
+
+const LARGE: (u32, u32) = (256, 256);
+
+fn large_picture(
+    gpu: &voxstrata_render::Gpu,
+    r: &mut Renderer,
+    s: &RenderScene,
+) -> image::RgbaImage {
+    pollster::block_on(r.capture(gpu, s, 1, LARGE))
+}
+
+/// A camera a little off the axes over the large tree, `height` um across the view.
+fn over_the_large_tree(height: f32) -> Camera {
+    Camera {
+        eye: Vec3::new(0.3, 0.2, 1.0).normalize() * 2000.0,
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        projection: Projection::Orthographic {
+            height,
+            near: 1.0,
+            far: 5000.0,
+        },
+    }
+}
+
+#[test]
+fn the_narrow_pieces_of_a_large_tree_are_drawn_flat_and_look_as_capsules_do() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let pieces = large_tree(1);
+    r.add_tubes(&gpu, TUBES, &pieces);
+    let like = tubes(by_tree());
+    let small = as_small_sets(&gpu, &mut r, &pieces, &like);
+    // the cube fills most of the view: a pixel is 3.1 um at its middle, a thin piece's radius a
+    // third of one; orthographic, and in perspective from 1100 um
+    let orthographic = over_the_large_tree(800.0);
+    let perspective = Camera {
+        eye: orthographic.eye * (1100.0 / 2000.0),
+        projection: Projection::Perspective {
+            fov_y: 40f32.to_radians(),
+            near: 10.0,
+            far: 5000.0,
+        },
+        ..orthographic
+    };
+    for camera in [orthographic, perspective] {
+        let how = r.tubes_drawn(&like, &camera, LARGE);
+        assert_eq!(
+            how.capsules, 4,
+            "the thick pieces alone are capsules: {how:?}"
+        );
+        assert_eq!(how.flat, 216_000, "{how:?}");
+        assert_eq!(how.out_of_view, 0, "{how:?}");
+        let flat = large_picture(
+            &gpu,
+            &mut r,
+            &scene(camera, vec![layer(5, LayerKind::Tubes(like.clone()))]),
+        );
+        let capsules = large_picture(&gpu, &mut r, &scene(camera, small.clone()));
+        // a piece a pixel wide is lit by where in it the pixel's middle falls, flat or round:
+        // pixel by pixel the two differ as two pictures of capsules a pixel apart do, over 4
+        // by 4 they are one picture
+        let (far, mean) = apart(&flat, &capsules, 4, 32.0);
+        assert!(far < 0.01 && mean < 8.0, "far apart {far}, mean {mean}");
+    }
+    // a small tree of the same look is not drawn flat: nothing of it changes
+    let camera = orthographic;
+    let few = large_tree(40);
+    r.add_tubes(&gpu, TUBES, &few);
+    let how = r.tubes_drawn(&like, &camera, LARGE);
+    assert_eq!((how.capsules, how.flat), (few.len() as u32, 0), "{how:?}");
+}
+
+#[test]
+fn close_up_the_pieces_of_a_large_tree_are_capsules_and_those_out_of_view_are_left_out() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let pieces = large_tree(1);
+    r.add_tubes(&gpu, TUBES, &pieces);
+    let like = tubes(by_tree());
+    // 60 um across the view: a thin piece's radius is 4 pixels
+    let camera = over_the_large_tree(60.0);
+    let how = r.tubes_drawn(&like, &camera, LARGE);
+    assert_eq!(how.flat, 0, "{how:?}");
+    assert!(
+        how.out_of_view > 150_000 && how.capsules > 0,
+        "most of the cube is out of the view: {how:?}"
+    );
+    assert_eq!(how.capsules + how.out_of_view, pieces.len() as u32);
+    let large = large_picture(
+        &gpu,
+        &mut r,
+        &scene(camera, vec![layer(5, LayerKind::Tubes(like.clone()))]),
+    );
+    let small = as_small_sets(&gpu, &mut r, &pieces, &like);
+    let capsules = large_picture(&gpu, &mut r, &scene(camera, small));
+    let (far, mean) = apart(&large, &capsules, 1, 8.0);
+    assert!(far < 0.001 && mean < 0.1, "far apart {far}, mean {mean}");
+}
+
+#[test]
+fn the_values_and_the_picks_of_a_large_tree_are_of_its_pieces_in_their_order() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    // the thick pieces last, the widest not first: the order is the host's
+    let mut pieces = large_tree(1);
+    pieces.rotate_left(4);
+    let n = pieces.len();
+    r.add_tubes(&gpu, TUBES, &pieces);
+    // a value for the second thick piece (x = -50 um) and for the first thin one alone
+    let mut values = vec![f32::NAN; n];
+    values[n - 3] = 1.0;
+    values[0] = 0.0;
+    r.set_tube_values(&gpu, TUBES, &values);
+    let by_value = TubesLayer {
+        // (the thick pieces' tree alone: the thin ones lie over them)
+        visible_trees: 1,
+        colour: TubeColour::Value {
+            scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+            colormap: Colormap::Grey,
+            trees: vec![RED, BLUE],
+        },
+        ..tubes(by_tree())
+    };
+    let camera = Camera {
+        eye: Vec3::Z * 2000.0,
+        ..over_the_large_tree(800.0)
+    };
+    let s = scene(camera, vec![layer(5, LayerKind::Tubes(by_value))]);
+    let img = large_picture(&gpu, &mut r, &s);
+    // 3.125 um a pixel: x = -50 um is 16 px left of the middle, x = -150 um 48 px
+    let valued = img.get_pixel(112, 100);
+    assert!(
+        valued.0[0] > 200 && valued.0[1] > 200 && valued.0[2] > 200,
+        "the piece of value 1 is the map's white: {valued:?}"
+    );
+    let plain = img.get_pixel(80, 100);
+    assert!(
+        plain.0[0] > 100 && plain.0[1] < 40 && plain.0[2] < 40,
+        "the piece without a value is its tree's red: {plain:?}"
+    );
+    let hit = pollster::block_on(r.pick(&gpu, 1, [112, 100], None)).expect("the thick piece");
+    assert_eq!(hit.item as usize, n - 3);
+}
+
+#[test]
+fn a_large_tree_cut_by_a_clip_shows_the_caps_of_its_narrow_pieces() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    // the thin pieces alone, their rows along z: seen along z, cut at z = 0, each is its cap
+    let pieces: Vec<Tube> = large_tree(1)
+        .into_iter()
+        .skip(4)
+        .map(|t| Tube {
+            a: Vec3::new(t.a.z, t.a.y, t.a.x),
+            b: Vec3::new(t.b.z, t.b.y, t.b.x),
+            ..t
+        })
+        .collect();
+    r.add_tubes(&gpu, TUBES, &pieces);
+    let like = TubesLayer {
+        clip: Some(Clip::across(voxstrata_render::Axis::Z, 0.0, Side::Below)),
+        ..tubes(by_tree())
+    };
+    // 500 um across the view: a pixel is 1.95 um, a thin piece's radius half of one, drawn flat
+    // where no plane cuts it
+    let camera = Camera {
+        eye: Vec3::Z * 2000.0,
+        ..over_the_large_tree(500.0)
+    };
+    let how = r.tubes_drawn(&like, &camera, LARGE);
+    assert!(
+        how.capsules > 1000 && how.flat > 10 * how.capsules,
+        "the pieces the clip cuts are capsules, the others flat: {how:?}"
+    );
+    let large = large_picture(
+        &gpu,
+        &mut r,
+        &scene(camera, vec![layer(5, LayerKind::Tubes(like.clone()))]),
+    );
+    let small = as_small_sets(&gpu, &mut r, &pieces, &like);
+    let capsules = large_picture(&gpu, &mut r, &scene(camera, small));
+    let caps = capsules.pixels().filter(|p| drawn(p)).count();
+    assert!(caps > 1000, "the caps are drawn: {caps} pixels");
+    // what is seen is the caps on the cut, capsules in both, and through the narrow ones a
+    // little of the pieces behind them, flat in the one
+    let (far, mean) = apart(&large, &capsules, 4, 16.0);
+    assert!(far == 0.0 && mean < 3.0, "far apart {far}, mean {mean}");
+}

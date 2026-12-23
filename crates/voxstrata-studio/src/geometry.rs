@@ -49,6 +49,8 @@ pub struct Made {
     tubes: Vec<Tube>,
     /// Its point sets.
     points: Vec<(PointsId, Vec<Point>)>,
+    /// Its point sets as they are drawn: how many of a dense one a view draws.
+    clouds: Vec<(PointsId, voxstrata_render::PointCloud)>,
     /// Its areas by polygon set and tag: their triangles and their number.
     fems: Vec<(FemId, FemGeometry, usize)>,
     /// Its rasters.
@@ -130,7 +132,7 @@ impl Made {
             }));
         }
         let not_drawn = tubes.iter().filter(|t| t.tree >= MAX_TREES).count() as u32;
-        let mut points = Vec::new();
+        let mut points: Vec<(PointsId, Vec<Point>)> = Vec::new();
         let mut points_shown = Vec::new();
         for (k, set) in store.points().iter().enumerate() {
             let id = FIRST_GEOMETRY_POINTS + k as PointsId;
@@ -232,6 +234,10 @@ impl Made {
             store,
             shown,
             tubes,
+            clouds: points
+                .iter()
+                .map(|(id, points)| (*id, voxstrata_render::PointCloud::new(points)))
+                .collect(),
             points,
             fems,
             rasters,
@@ -303,9 +309,24 @@ impl Made {
         presenter.set_geometry(None);
     }
 
+    /// How many of the points of `layer` (one of its sets') a view of `size` pixels through
+    /// `camera` draws: of a dense set a part.
+    pub fn points_drawn(
+        &self,
+        layer: &voxstrata_render::PointsLayer,
+        camera: &voxstrata_render::Camera,
+        size: (u32, u32),
+    ) -> Option<voxstrata_render::PointsDrawn> {
+        self.clouds
+            .iter()
+            .find(|(id, _)| *id == layer.points)
+            .map(|(_, cloud)| cloud.drawn(layer, camera, size))
+    }
+
     /// What the status bar says of it: how many vessel pieces, points, areas, chains and
-    /// rasters it holds.
-    pub fn describe(&self) -> String {
+    /// rasters it holds, and how many of its points the panel looked at draws (`drawn`),
+    /// where those are not all.
+    pub fn describe(&self, drawn: Option<u32>) -> String {
         let count = |n: usize, one: &str, many: &str| {
             format!(
                 "{} {}",
@@ -317,6 +338,14 @@ impl Made {
         let points: usize = store.points().iter().map(|p| p.positions.len()).sum();
         let areas: usize = store.polygons().iter().map(|p| p.areas.len()).sum();
         let chains: usize = store.polygons().iter().map(|p| p.chains.len()).sum();
+        let points_said = match drawn {
+            Some(drawn) if (drawn as usize) < points => format!(
+                "{} of {}",
+                voxstrata_doc::format::format_count(u64::from(drawn)),
+                count(points, "point", "points")
+            ),
+            _ => count(points, "point", "points"),
+        };
         [
             (self.tubes.len(), "vessel piece", "vessel pieces"),
             (points, "point", "points"),
@@ -326,7 +355,13 @@ impl Made {
         ]
         .into_iter()
         .filter(|(n, _, _)| *n > 0)
-        .map(|(n, one, many)| count(n, one, many))
+        .map(|(n, one, many)| {
+            if one == "point" {
+                points_said.clone()
+            } else {
+                count(n, one, many)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" \u{00b7} ")
     }

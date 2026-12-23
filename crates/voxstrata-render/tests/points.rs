@@ -362,3 +362,124 @@ fn a_point_leaves_no_dark_fringe_on_what_is_drawn_after_it_behind_it() {
     }
     assert!(dark.is_empty(), "dark pixels at the edge: {dark:?}");
 }
+
+/// 100 000 points of label 0 spread over a cube of 600 um about the origin, each at a place
+/// of its own (no two frames of a test differ).
+fn cloud() -> Vec<Point> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1u64 << 24) as f32 * 600.0 - 300.0
+    };
+    (0..100_000)
+        .map(|_| Point {
+            at: Vec3::new(next(), next(), next()),
+            label: 0,
+            value: 0.0,
+        })
+        .collect()
+}
+
+/// Looking down z at the origin, orthographic, `height` um across the view.
+fn above(height: f32) -> Camera {
+    Camera {
+        projection: Projection::Orthographic {
+            height,
+            near: 1.0,
+            far: 1000.0,
+        },
+        ..from_above()
+    }
+}
+
+#[test]
+fn a_dense_set_is_drawn_small_and_in_part_and_more_of_it_as_the_view_nears() {
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    let points = cloud();
+    let like = layer(PointColour::Label(vec![RED]));
+    r.add_points(&gpu, like.points, &points);
+    let size = (256, 256);
+    let picture = |r: &mut Renderer, camera: Camera| {
+        let scene = RenderScene {
+            volume_bricks: None,
+            views: vec![View {
+                id: 1,
+                camera,
+                background: [0.0, 0.0, 0.0, 1.0],
+                layers: vec![1],
+                volume_scale: 1.0,
+            }],
+            layers: vec![Layer {
+                id: 1,
+                visible: true,
+                kind: LayerKind::Points(like.clone()),
+            }],
+        };
+        pollster::block_on(r.capture(&gpu, &scene, 1, size))
+    };
+    let red = |img: &image::RgbaImage| img.pixels().filter(|p| p.0[0] > 60).count() as f32;
+    // the cube 192 pixels across: at 5 px a point they would cover it 200 times over
+    let over = above(800.0);
+    let all = r.points_drawn(&like, &over, size);
+    assert_eq!(all.of, 100_000);
+    assert!(
+        all.drawn > 2_000 && all.drawn < 20_000,
+        "a part is drawn: {all:?}"
+    );
+    let img = picture(&mut r, over);
+    let covered = red(&img) / (192.0 * 192.0);
+    assert!(
+        (0.1..0.6).contains(&covered),
+        "the points leave room for what lies among them: {covered} of the cube"
+    );
+    // the same part in the next frame
+    assert_eq!(picture(&mut r, over), img);
+    // nearer, more of them, those drawn before among them: nothing that was red is not now
+    // (a point is drawn twice as far from the middle, at least as large)
+    let nearer = r.points_drawn(&like, &above(400.0), size);
+    assert!(nearer.drawn > 3 * all.drawn, "{nearer:?} after {all:?}");
+    let near = picture(&mut r, above(400.0));
+    let kept = (64..192u32)
+        .flat_map(|y| (64..192u32).map(move |x| (x, y)))
+        .filter(|&(x, y)| img.get_pixel(x, y).0[0] > 60)
+        .filter(|&(x, y)| {
+            let (nx, ny) = (2 * x as i32 - 128, 2 * y as i32 - 128);
+            // (the pixel's middle is half a pixel off in the nearer view)
+            (-1..=2).any(|dy| {
+                (-1..=2).any(|dx| {
+                    let (px, py) = (nx + dx, ny + dy);
+                    (0..256).contains(&px)
+                        && (0..256).contains(&py)
+                        && near.get_pixel(px as u32, py as u32).0[0] > 60
+                })
+            })
+        })
+        .count() as f32;
+    let before = (64..192u32)
+        .flat_map(|y| (64..192u32).map(move |x| (x, y)))
+        .filter(|&(x, y)| img.get_pixel(x, y).0[0] > 60)
+        .count() as f32;
+    assert!(
+        kept > 0.98 * before,
+        "{kept} of {before} places are still drawn"
+    );
+    // close up, where they are far apart on the screen: all of them, at their size
+    let close = above(20.0);
+    let whole = r.points_drawn(&like, &close, size);
+    assert_eq!(whole.drawn, whole.of, "{whole:?}");
+}
+
+#[test]
+fn the_points_of_a_set_of_few_are_all_drawn_at_their_size_however_small_the_view() {
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    let like = layer(PointColour::Label(vec![RED, GREEN, BLUE]));
+    r.add_points(&gpu, like.points, &three());
+    for height in [64.0, 6400.0] {
+        let drawn = r.points_drawn(&like, &above(height), (64, 64));
+        assert_eq!((drawn.drawn, drawn.of), (3, 3));
+    }
+}

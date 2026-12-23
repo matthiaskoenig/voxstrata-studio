@@ -266,6 +266,17 @@ impl Renderer {
         self.generation += 1;
     }
 
+    /// How the pieces of `layer` are drawn in a view of `size` pixels through `camera`: as
+    /// capsules, flat, or not at all where they lie out of the view.
+    pub fn tubes_drawn(
+        &self,
+        layer: &crate::TubesLayer,
+        camera: &crate::Camera,
+        size: (u32, u32),
+    ) -> crate::TubesDrawn {
+        self.tubes.drawn(layer, camera, size)
+    }
+
     /// Forget tubes `id`: their layers draw nothing.
     pub fn remove_tubes(&mut self, id: TubesId) {
         if self.tubes.remove(id) {
@@ -277,6 +288,17 @@ impl Renderer {
     pub fn add_points(&mut self, gpu: &Gpu, id: PointsId, points: &[Point]) {
         self.points.add(gpu, id, points);
         self.generation += 1;
+    }
+
+    /// How many of the points of `layer` a view of `size` pixels through `camera` draws: all
+    /// of them, or of a dense set a part.
+    pub fn points_drawn(
+        &self,
+        layer: &crate::PointsLayer,
+        camera: &crate::Camera,
+        size: (u32, u32),
+    ) -> crate::PointsDrawn {
+        self.points.drawn(layer, camera, size)
     }
 
     /// Forget points `id`: their layers draw nothing.

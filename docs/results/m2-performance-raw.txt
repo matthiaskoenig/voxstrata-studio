@@ -44,6 +44,69 @@ bile-200um cutaway: 59.5 fps 14.6 ms; 58.9 fps 14.3 ms
 bile-200um volume: 45.4 fps 20.6 ms; 46.1 fps 20.4 ms
 cube-quad-100000: 6.8 fps 143.9 ms; 6.8 fps 144.2 ms
 
+## The trees of 100 000 terminals, before and after they were drawn anew
+
+Measured on 2026-12-23 in the final fix wave, by the same commands, each build a release build.
+"Before" is the code of commit 32c6812, whose tubes and points are those of fa5389a above;
+"after" is the code of the commit which holds this text. The window ran in a headless GNOME Shell of
+its own on the same Intel UHD 770, in a runtime folder of its own, without a screen:
+
+$ dbus-run-session -- gnome-shell --headless --wayland --no-x11 --wayland-display=fix-0 \
+    --virtual-monitor 2560x1440@60
+
+Three other windows of Studio were open on the desktop meanwhile, at rest. The window came out
+2552 x 1376 where 2560 x 1440 was asked for (the shell's bar; 2486 x 1376 in the runs above).
+
+### Before
+
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.433151129,"seconds":15.017644152,"frames":97,"fps":6.459069013636327,"frame_ms":{"p50":150.89471600000002,"p90":153.304113,"p99":195.96903700000001,"max":196.073836},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":264.40625}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=lines" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.436202153,"seconds":15.010384823,"frames":176,"fps":11.725215714011544,"frame_ms":{"p50":84.081508,"p90":85.94398699999999,"p99":100.31518100000001,"max":145.87823},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":264.82421875}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=off" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.419967916,"seconds":15.037964493,"frames":195,"fps":12.967180504433978,"frame_ms":{"p50":75.953092,"p90":76.515045,"p99":90.10667699999999,"max":142.164689},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":261.37109375}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d" --size 1280x720 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[1280.0,720.0],"first_picture_s":0.418008723,"seconds":15.127574586,"frames":104,"fps":6.8748628148393385,"frame_ms":{"p50":144.869237,"p90":146.436345,"p99":164.34011800000002,"max":165.014148},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":264.23046875}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=lines" --size 1280x720 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[1280.0,720.0],"first_picture_s":0.409638339,"seconds":15.068643449,"frames":178,"fps":11.812609449712118,"frame_ms":{"p50":83.549155,"p90":86.340155,"p99":122.097794,"max":136.269859},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":262.796875}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=off" --size 1280x720 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[1280.0,720.0],"first_picture_s":0.441712485,"seconds":15.026484587,"frames":198,"fps":13.176734641667123,"frame_ms":{"p50":75.207072,"p90":75.95594899999999,"p99":93.580561,"max":113.48851},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":264.625}
+
+### After
+
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.624875559,"seconds":15.017171117,"frames":903,"fps":60.131165381592425,"frame_ms":{"p50":14.909168000000001,"p90":19.767570000000003,"p99":22.685736000000002,"max":81.61326700000001},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":284.9375}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=lines" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.556630549,"seconds":15.00463699,"frames":942,"fps":62.780592468035444,"frame_ms":{"p50":13.604966,"p90":19.874182,"p99":47.549307999999996,"max":79.81791100000001},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":284.37109375}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=off" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.591432325,"seconds":15.004663041,"frames":1735,"fps":115.63072061392785,"frame_ms":{"p50":7.328475,"p90":9.206586,"p99":20.865438,"max":93.11715},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":284.7109375}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d" --size 1280x720 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[1280.0,720.0],"first_picture_s":0.559943143,"seconds":15.010673038,"frames":970,"fps":64.62068673032941,"frame_ms":{"p50":12.745391,"p90":19.790985,"p99":22.831081,"max":52.860989999999994},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":284.80078125}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=lines" --size 1280x720 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[1280.0,720.0],"first_picture_s":0.54556148,"seconds":15.010568961,"frames":1189,"fps":79.21085490424936,"frame_ms":{"p50":10.351034,"p90":19.743852999999998,"p99":20.964995000000002,"max":52.047090999999995},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":284.77734375}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&p1.vessels=off" --size 1280x720 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[1280.0,720.0],"first_picture_s":0.556070666,"seconds":15.000270215,"frames":3131,"fps":208.729573209225,"frame_ms":{"p50":4.378075,"p90":5.0547580000000005,"p99":19.120751,"max":57.435605},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":284.6875}
+
+### From near by, before and after
+
+The same store with the camera inside its cube, 80 mm and 8 mm from the cube's middle (`cam=`),
+where its pieces are many pixels wide. The store of 10 000 terminals named beside this one was not
+on this machine and was not measured.
+
+Before:
+
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&cam=57000,57000,57000,30,20,80000" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.448801186,"seconds":15.089437209,"frames":78,"fps":5.16917887126217,"frame_ms":{"p50":187.783013,"p90":201.467889,"p99":210.23884900000002,"max":213.555511},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":264.6953125}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&cam=57000,57000,57000,30,20,8000" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.455696519,"seconds":15.061283282,"frames":120,"fps":7.967448573483382,"frame_ms":{"p50":124.19583800000001,"p90":130.151856,"p99":136.269055,"max":175.06583},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":261.84375}
+
+After:
+
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&cam=57000,57000,57000,30,20,80000" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.600219305,"seconds":15.045874522,"frames":290,"fps":19.274386448987297,"frame_ms":{"p50":51.087413999999995,"p90":55.828684,"p99":91.106043,"max":185.241377},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":284.94140625}
+$ voxstrata-studio "?store=<cube-quad-100000>&p1.view=3d&cam=57000,57000,57000,30,20,8000" --size 2560x1440 --bench 15
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.60445079,"seconds":15.014591362,"frames":342,"fps":22.77784268345511,"frame_ms":{"p50":44.142815,"p90":47.351240000000004,"p99":64.018782,"max":113.942083},"playback":{"speed_per_s":2.0,"steps_per_s":0.0},"peak_rss_mib":285.16015625}
+
 ## In Chrome
 
 Headless, by chrome-devtools-axi, with

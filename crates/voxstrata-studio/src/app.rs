@@ -313,6 +313,9 @@ struct Studio {
     slide_field_open: bool,
     /// The geometry's layers each panel drew last, by kind ([`GEOMETRY_KINDS`]).
     geometry_drawn: Vec<[u32; GEOMETRY_KINDS.len()]>,
+    /// The points of the geometry each panel drew in the last frame (none where it drew no
+    /// point set).
+    points_drawn: Vec<Option<u32>>,
     /// The layers each panel drew last, where they are kept ([`StudioApp::keep_drawn`]; a
     /// test's: the window keeps none otherwise).
     kept_layers: Option<Vec<Vec<voxstrata_render::Layer>>>,
@@ -1662,6 +1665,7 @@ impl Studio {
             slide_address: String::new(),
             slide_field_open: false,
             geometry_drawn: Vec::new(),
+            points_drawn: Vec::new(),
             kept_layers: None,
             kept_cameras: Vec::new(),
         };
@@ -3808,7 +3812,9 @@ impl Studio {
             let g = &self.grid;
             let what = match (self.presenter.mesh_source(), &self.dataset.geometry) {
                 (Some(mesh), _) => crate::mesh::describe(&mesh.summary()),
-                (None, Some(geometry)) => geometry.describe(),
+                (None, Some(geometry)) => {
+                    geometry.describe(self.points_drawn.get(self.selected).copied().flatten())
+                }
                 (None, None) => format!(
                     "{} \u{00d7} {} \u{00d7} {} \u{00b7} {} \u{00b7} {} \u{00b5}m",
                     g.dims[0],
@@ -4988,6 +4994,29 @@ impl Studio {
             self.geometry_drawn.resize(index + 1, kinds);
         }
         self.geometry_drawn[index] = kinds;
+        // how many of the geometry's points this panel draws: of a dense set a part
+        let camera = scene.views.iter().find(|v| v.id == id).map(|v| v.camera);
+        let points_drawn = camera.and_then(|camera| {
+            let made = [self.dataset.geometry.as_ref(), self.geometry.as_ref()];
+            let mut drawn = None;
+            for layer in &scene.layers {
+                if let LayerKind::Points(points) = &layer.kind
+                    && layer.visible
+                    && voxstrata_doc::present::is_geometry_layer(layer.id)
+                    && let Some(of) = made
+                        .iter()
+                        .flatten()
+                        .find_map(|m| m.points_drawn(points, &camera, size))
+                {
+                    drawn = Some(drawn.unwrap_or(0) + of.drawn);
+                }
+            }
+            drawn
+        });
+        if self.points_drawn.len() <= index {
+            self.points_drawn.resize(index + 1, None);
+        }
+        self.points_drawn[index] = points_drawn;
         if self.kept_layers.is_some() {
             if self.kept_cameras.len() <= index {
                 self.kept_cameras.resize(index + 1, None);
