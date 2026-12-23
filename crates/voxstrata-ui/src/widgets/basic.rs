@@ -295,6 +295,7 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, shortcut: Option<&str
         ui.painter()
             .rect_filled(rect, t.radii.control, with_alpha(fill, hover));
     }
+    focus_ring(ui, &response, t.radii.control);
     let color = if response.hovered() { p.text } else { p.muted };
     ui.painter().text(
         rect.center(),
@@ -369,6 +370,18 @@ pub fn choice_icon_button(
         None => tooltip.to_owned(),
     };
     response.on_hover_text(tip)
+}
+
+/// The ring of a control that has the keyboard's focus, on its edge.
+pub(super) fn focus_ring(ui: &Ui, response: &Response, radius: u8) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            radius,
+            Stroke::new(1.0, theme_in(ui).palette.accent),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 /// The one primary action of a surface (accent fill).
@@ -524,6 +537,15 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     };
     ui.painter()
         .circle(pos2(x, rect.center().y), 6.0, Color32::WHITE, edge);
+    if response.has_focus() {
+        // around it: its own edge is of the accent where it is on
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(255),
+            Stroke::new(1.0, p.accent),
+            StrokeKind::Outside,
+        );
+    }
     response
 }
 

@@ -9,12 +9,17 @@ repository.workspace = true
 [dependencies]
 egui.workspace = true
 egui-phosphor.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
+contracts.workspace = true
 eframe.workspace = true
 egui_kittest.workspace = true
 image.workspace = true
 tempfile.workspace = true
+# the edits of a form are done by the document they are for
+voxstrata-doc.workspace = true
+web-time.workspace = true
 
 [lints]
 workspace = true

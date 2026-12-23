@@ -1,7 +1,9 @@
 //! The gallery: every component in one page, for review, snapshots and the style guide.
 
 use egui::{Color32, Frame, Margin, RichText, Stroke, Ui, vec2};
+use serde_json::{Value, json};
 
+use crate::widgets::form::{Form, FormEdit, FormNote, NoEditors};
 use crate::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, ToastKind, Toasts,
     ValueSlider, chip, colormap_bar, field, icon_button, kbd, overlay, pill, primary_button,
@@ -358,4 +360,219 @@ pub fn gallery(ui: &mut Ui, s: &mut GalleryState) -> bool {
     });
     s.toasts.show(ui.ctx());
     theme_changed
+}
+
+/// What the gallery's form edits: a value with each construct a form draws.
+#[derive(Debug, Clone)]
+pub struct FormGallery {
+    schema: Value,
+    value: Value,
+    notes: Vec<FormNote>,
+    /// A place for the form to show in the next frame.
+    pub reveal: Option<String>,
+}
+
+impl Default for FormGallery {
+    fn default() -> Self {
+        let note = |pointer: &str, error, text: &str| FormNote {
+            pointer: pointer.into(),
+            error,
+            text: text.into(),
+        };
+        FormGallery {
+            schema: form_schema(),
+            value: json!({
+                "version": "sample/1",
+                "id": "ged",
+                "diffusion": 200.0,
+                "decay": -0.5,
+                "phase": "blood",
+                "centre_um": [120, 80.5, -40],
+                "conditions": [
+                    {"tag": "portal", "fixed": 1.2},
+                    {"tag": "central_vein_of_the_first_lobule", "flux": 0},
+                    {},
+                ],
+                "size": {"wall_um": 5},
+                "totals": {"A": 77710000.0},
+                "source": {"map": "zonation", "points": [[0, 0.1], [1, 0.4]]},
+                "extra": {"any": [1, 2]},
+            }),
+            notes: vec![
+                note("/decay", true, "It is -0.5, and the least is 0."),
+                note(
+                    "/conditions/1/flux",
+                    false,
+                    "A flux of 0 is the same as no condition at all: the tag can be left out.",
+                ),
+                note(
+                    "/conditions/2/tag",
+                    true,
+                    "'tag' is missing: give it a value.",
+                ),
+                note("/time", true, "'time' is missing: give it a value."),
+            ],
+            reveal: None,
+        }
+    }
+}
+
+impl FormGallery {
+    /// The value as it is edited.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// Does an edit of the form.
+    fn apply(&mut self, edit: FormEdit) {
+        let split = |pointer: &str| {
+            let (parent, key) = pointer.rsplit_once('/').unwrap_or_default();
+            (parent.to_owned(), key.replace("~1", "/").replace("~0", "~"))
+        };
+        match edit {
+            FormEdit::Set(at, value) => {
+                if let Some(old) = self.value.pointer_mut(&at) {
+                    *old = value;
+                }
+            }
+            FormEdit::Insert(at, index, value) => {
+                if let Some(Value::Array(items)) = self.value.pointer_mut(&at) {
+                    items.insert(index, value);
+                    return;
+                }
+                let (parent, key) = split(&at);
+                if let Some(Value::Object(object)) = self.value.pointer_mut(&parent) {
+                    object.insert(key, value);
+                }
+            }
+            FormEdit::Remove(at) => {
+                let (parent, key) = split(&at);
+                match (self.value.pointer_mut(&parent), key.parse::<usize>()) {
+                    (Some(Value::Array(items)), Ok(i)) => {
+                        items.remove(i);
+                    }
+                    (Some(Value::Object(object)), _) => {
+                        object.remove(&key);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// The schema of the gallery's form.
+fn form_schema() -> Value {
+    let positive = json!({"type": "number", "exclusiveMinimum": 0});
+    json!({
+        "type": "object",
+        "required": ["version", "id", "diffusion", "time"],
+        "properties": {
+            "version": {"const": "sample/1", "description": "The version of the format."},
+            "id": {"type": "string", "description": "The name of the field, once in a study."},
+            "diffusion": {"type": "number", "description": "How fast the field spreads."},
+            "time": {"$ref": "#/$defs/Time"},
+            "decay": {"type": "number", "default": 0.0},
+            "initial": {"type": "number", "default": 0.0},
+            "phase": {
+                "description": "The phase of the tissue the field lives in.",
+                "oneOf": [
+                    {"const": "blood", "description": "The blood of the sinusoids."},
+                    {"const": "bile", "description": "The bile of the canaliculi."},
+                ],
+            },
+            "solver": {"enum": ["batched", "engine"], "default": "batched"},
+            "advection": {"type": "boolean"},
+            "balance": {"type": "boolean", "default": true},
+            "centre_um": {
+                "type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+            },
+            "conditions": {"type": "array", "items": {"$ref": "#/$defs/Condition"}},
+            "size": {"$ref": "#/$defs/Size"},
+            "raster": {"anyOf": [{"$ref": "#/$defs/Size"}, {"type": "null"}]},
+            "totals": {
+                "type": "object",
+                "additionalProperties": positive,
+                "propertyNames": {"enum": ["A", "P", "V"]},
+            },
+            "source": {"anyOf": [{"type": "number"}, {"$ref": "#/$defs/Table"}]},
+            "terminal_conductance_total_um3_per_s_pa": {"type": "number"},
+            "extra": {"type": "object"},
+        },
+        "$defs": {
+            "Time": {"type": "object", "properties": {"end": positive}, "required": ["end"]},
+            "Size": {
+                "type": "object",
+                "properties": {
+                    "wall_um": {"type": "number", "default": 5.0},
+                    "interior_um": {"type": "number", "default": 20.0},
+                },
+            },
+            "Condition": {
+                "type": "object",
+                "properties": {
+                    "tag": {"type": "string"},
+                    "fixed": {"type": "number"},
+                    "flux": {"type": "number"},
+                },
+                "required": ["tag"],
+                "oneOf": [{"required": ["fixed"]}, {"required": ["flux"]}],
+            },
+            "Table": {
+                "type": "object",
+                "properties": {
+                    "map": {"type": "string"},
+                    "points": {"type": "array", "items": {
+                        "type": "array",
+                        "prefixItems": [{"type": "number"}, {"type": "number"}],
+                        "minItems": 2, "maxItems": 2,
+                    }},
+                },
+                "required": ["map", "points"],
+            },
+        },
+    })
+}
+
+/// The unit of a number of the gallery's form.
+fn form_unit(pointer: &str) -> Option<&'static str> {
+    let units = [
+        ("diffusion", "um^2/s"),
+        ("decay", "1/s"),
+        ("initial", "mM"),
+        ("_um", "um"),
+        ("fixed", "mM"),
+        ("flux", "mM*um/s"),
+        ("end", "s"),
+        ("/A", "um^3/(s*Pa)"),
+        ("_pa", "um^3/(s*Pa)"),
+    ];
+    // (the numbers of a place in space have the unit of its key)
+    let key = pointer.trim_end_matches(|c: char| c.is_ascii_digit() || c == '/');
+    let found = units.iter().find(|(end, _)| key.ends_with(end));
+    found.map(|(_, unit)| *unit)
+}
+
+/// Draw the form of the gallery in the width there is; `read_only` to look at alone.
+pub fn form_gallery(ui: &mut Ui, s: &mut FormGallery, read_only: bool) {
+    let reveal = if read_only { None } else { s.reveal.take() };
+    let out = ui
+        .push_id(read_only, |ui| {
+            Form {
+                root: &s.schema,
+                schema: &s.schema,
+                value: &s.value,
+                pointer: "",
+                notes: &s.notes,
+                units: &form_unit,
+                editors: &mut NoEditors,
+                read_only,
+                reveal: reveal.as_deref(),
+            }
+            .show(ui)
+        })
+        .inner;
+    for edit in out.edits {
+        s.apply(edit);
+    }
 }

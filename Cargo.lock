@@ -4660,12 +4660,16 @@ dependencies = [
 name = "voxstrata-ui"
 version = "0.1.0"
 dependencies = [
+ "contracts",
  "eframe",
  "egui",
  "egui-phosphor",
  "egui_kittest",
  "image",
+ "serde_json",
  "tempfile",
+ "voxstrata-doc",
+ "web-time",
 ]
 
 [[package]]

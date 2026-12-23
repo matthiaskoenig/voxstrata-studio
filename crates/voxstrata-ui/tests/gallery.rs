@@ -7,7 +7,7 @@ mod picture;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotResults};
-use voxstrata_ui::gallery::{GalleryState, gallery};
+use voxstrata_ui::gallery::{FormGallery, GalleryState, form_gallery, gallery};
 use voxstrata_ui::widgets::{format_value, fuzzy_score};
 use voxstrata_ui::{ThemeKind, install};
 
@@ -60,6 +60,71 @@ fn the_gallery_in_every_theme() {
         let mut h = harness(kind);
         h.run();
         let picture = h.render().expect("the gallery");
+        results.add(picture::compare(&picture, name));
+        results.extend_harness(&mut h);
+    }
+    check(results);
+}
+
+/// The gallery's form in columns of the widths `columns`, the second one read only.
+fn form(kind: ThemeKind, columns: &'static [f32], height: f32) -> Harness<'static, FormGallery> {
+    let width = columns.iter().map(|w| w + 24.0).sum();
+    let mut h = Harness::builder()
+        .with_size([width, height])
+        .with_max_steps(64)
+        .with_context_setup(move |ctx| install(ctx, kind))
+        .wgpu()
+        .build_ui_state(
+            |ui, s: &mut FormGallery| {
+                let window = ui.ctx().content_rect();
+                let panel = voxstrata_ui::theme(ui.ctx()).palette.panel;
+                ui.ctx()
+                    .layer_painter(egui::LayerId::background())
+                    .rect_filled(window, 0.0, panel);
+                let mut left = window.left() + 12.0;
+                for (i, width) in columns.iter().enumerate() {
+                    let room = egui::Rect::from_min_size(
+                        egui::pos2(left, window.top() + 12.0),
+                        egui::vec2(*width, window.height() - 24.0),
+                    );
+                    let builder = egui::UiBuilder::new().id_salt(i).max_rect(room);
+                    ui.scope_builder(builder, |ui| form_gallery(ui, s, i == 1));
+                    left += width + 24.0;
+                }
+            },
+            FormGallery::default(),
+        );
+    h.run();
+    // a number half typed and left, the last condition open, the focus on a field
+    let number = |h: &Harness<'static, FormGallery>, text: Option<&str>| {
+        let all: Vec<_> = h
+            .query_all_by_role_and_label(Role::TextInput, "initial")
+            .collect();
+        match text {
+            Some(text) => all[0].type_text(text),
+            None => all[0].focus(),
+        }
+    };
+    number(&h, None);
+    h.run();
+    number(&h, Some("1e"));
+    h.run();
+    h.state_mut().reveal = Some("/diffusion".into());
+    h.run();
+    h
+}
+
+#[test]
+fn the_form_in_light_and_dark_and_narrow() {
+    let mut results = SnapshotResults::new();
+    let wide: &[f32] = &[340.0, 300.0];
+    for (kind, columns, height, name) in [
+        (ThemeKind::GraphiteLight, wide, 1420.0, "form_light"),
+        (ThemeKind::GraphiteDark, wide, 1420.0, "form_dark"),
+        (ThemeKind::GraphiteDark, &[200.0], 1920.0, "form_narrow"),
+    ] {
+        let mut h = form(kind, columns, height);
+        let picture = h.render().expect("the form");
         results.add(picture::compare(&picture, name));
         results.extend_harness(&mut h);
     }

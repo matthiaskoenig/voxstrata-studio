@@ -3,6 +3,7 @@
 
 mod basic;
 mod colorbar;
+pub mod form;
 mod overlay;
 mod palette;
 mod segmented;

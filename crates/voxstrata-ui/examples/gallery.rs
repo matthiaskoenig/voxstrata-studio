@@ -1,10 +1,11 @@
 //! The voxstrata-ui gallery as a native window: `cargo run -p voxstrata-ui --example gallery`.
 
-use voxstrata_ui::gallery::{GalleryState, gallery};
+use voxstrata_ui::gallery::{FormGallery, GalleryState, form_gallery, gallery};
 use voxstrata_ui::{install, theme};
 
 struct App {
     state: GalleryState,
+    form: FormGallery,
 }
 
 impl eframe::App for App {
@@ -20,6 +21,11 @@ impl eframe::App for App {
                     if gallery(ui, &mut self.state) {
                         install(ui.ctx(), self.state.theme);
                     }
+                    ui.add_space(16.0);
+                    ui.columns(3, |columns| {
+                        form_gallery(&mut columns[0], &mut self.form, false);
+                        form_gallery(&mut columns[1], &mut self.form, true);
+                    });
                 });
             });
     }
@@ -38,7 +44,10 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let state = GalleryState::default();
             install(&cc.egui_ctx, state.theme);
-            Ok(Box::new(App { state }))
+            Ok(Box::new(App {
+                state,
+                form: FormGallery::default(),
+            }))
         }),
     )
 }
