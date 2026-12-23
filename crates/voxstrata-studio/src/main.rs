@@ -94,14 +94,20 @@ fn main() -> eframe::Result {
         pulse
     });
     let strict = screenshot.is_some() || bench.is_some();
+    // a window of a size asked for, a picture and a measurement start from nothing kept and
+    // keep nothing: the size the last window was left at would win over the one asked for
+    let apart = (size.is_some() || strict)
+        .then(|| std::env::temp_dir().join(format!("voxstrata-studio-{}.ron", std::process::id())));
     let ran = eframe::run_native(
         "Voxstrata Studio",
         {
             let mut options = voxstrata_studio::native_options();
             if let Some(size) = size {
                 options.viewport = options.viewport.with_inner_size(size);
-                // the size asked for, not the one the last window was left at
+            }
+            if let Some(apart) = &apart {
                 options.persist_window = false;
+                options.persistence_path = Some(apart.clone());
             }
             options
         },
@@ -136,6 +142,10 @@ fn main() -> eframe::Result {
             }))
         }),
     );
+    if let Some(apart) = &apart {
+        // (written when the window closes; a run which wrote none left none)
+        let _ = std::fs::remove_file(apart);
+    }
     // the window closed because it did not settle in time (said when it gave up)
     if voxstrata_studio::gave_up_waiting().is_some() {
         std::process::exit(1);
