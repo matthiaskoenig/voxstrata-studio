@@ -6,6 +6,7 @@
 //! commands, the title bar, the questions) is in `app/build.rs`.
 
 pub mod checks;
+pub mod editors;
 pub mod files;
 mod inspect;
 mod list;

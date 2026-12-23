@@ -154,7 +154,7 @@ pub fn unit(part: Part, pointer: &str) -> Option<&'static str> {
 }
 
 /// Whether `pointer` is one of the places `place`, whose `*` is any key or number.
-fn matches(place: &str, pointer: &str) -> bool {
+pub fn matches(place: &str, pointer: &str) -> bool {
     let mut tokens = pointer.split('/');
     place
         .split('/')

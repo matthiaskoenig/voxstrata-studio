@@ -5,8 +5,9 @@ use egui::{Response, RichText, Ui, vec2};
 use serde_json::Value;
 
 use super::number::{self, Draft, NumberBox, TextBox, name, text_box};
+use super::own::{Choice, ChoiceBox};
 use super::schema::{self, Kind, Shape, plain, prose};
-use super::{Drawer, Field, FormEdit, Side, focus_ring, is_in, popup_left, small_line, tip};
+use super::{Drawer, Field, FormEdit, Side, describe, focus_ring, is_in, small_line};
 use crate::widgets::switch;
 use crate::{icons, theme_in};
 
@@ -18,7 +19,7 @@ impl<'a> Drawer<'a> {
     pub(super) fn leaf(&mut self, ui: &mut Ui, field: &Field<'a>, shape: &Shape<'a>) {
         let asked = self.shown_now(field);
         let reveal = asked.is_some();
-        let description = shape.description.map(prose);
+        let description = field.said(shape);
         let mut side = field.side();
         if let Kind::Constant(_) = shape.kind
             && field.value.is_none()
@@ -64,7 +65,7 @@ impl<'a> Drawer<'a> {
             }
         });
         if let Some(response) = response {
-            let response = self.describe(response, shape, field.unit);
+            let response = describe(response, field.said(shape), field.unit);
             self.control(ui, &response, &field.pointer, reveal);
             self.keys(ui, field, &response);
         }
@@ -72,7 +73,7 @@ impl<'a> Drawer<'a> {
             let error = theme_in(ui).palette.error;
             small_line(ui, self.look, Some(icons::WARNING_CIRCLE), &half, error);
         }
-        self.under(ui, field);
+        field.show_notes(ui);
         self.side(ui, field, side, button.as_ref());
         if side == Side::Add
             && button.is_some_and(|b| b.clicked())
@@ -192,7 +193,8 @@ impl<'a> Drawer<'a> {
                             name: &title,
                             value,
                             hint: default.map_or_else(|| "-".into(), plain),
-                            unit,
+                            // (the names of a table's columns say it)
+                            unit: unit.filter(|_| self.columns.is_none()),
                             whole,
                             wrong: field.notes.iter().any(|note| {
                                 note.error
@@ -204,7 +206,7 @@ impl<'a> Drawer<'a> {
                         }
                         .show(ui, &mut draft);
                         self.keep(&pointer, draft);
-                        let response = self.describe(out.response, shape, unit);
+                        let response = describe(out.response, field.said(shape), unit);
                         let here = asked.as_ref() == Some(&pointer);
                         self.control(ui, &response, &pointer, here);
                         self.keys(ui, field, &response);
@@ -284,52 +286,24 @@ impl<'a> Drawer<'a> {
         shape: &Shape<'a>,
         choices: &[schema::Choice<'a>],
     ) -> Response {
-        let p = theme_in(ui).palette;
-        let id = self.control_id(&field.pointer);
-        let shown = match field.value {
-            Some(value) => RichText::new(plain(value)).color(p.text),
-            None => RichText::new(field.absent(shape.default)).color(p.muted),
-        };
-        let width = ui.available_width();
-        let mut chosen = None;
-        let response = ui
-            .scope(|ui| {
-                let wrong = field.wrong();
-                // its text starts where that of a field of text does
-                ui.spacing_mut().button_padding.x = 6.0;
-                let v = &mut ui.visuals_mut().widgets;
-                if wrong {
-                    v.inactive.bg_stroke.color = p.error;
-                    v.hovered.bg_stroke.color = p.error;
-                }
-                egui::ComboBox::from_id_salt(id)
-                    .selected_text(shown)
-                    .width(width)
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        for choice in choices {
-                            let on = field.value == Some(choice.value);
-                            let row = ui.selectable_label(on, plain(choice.value));
-                            let row = match choice.description {
-                                Some(d) => row.on_hover_ui(|ui| tip(ui, None, Some(&prose(d)))),
-                                None => row,
-                            };
-                            if row.clicked() {
-                                chosen = Some(choice.value);
-                                // (a key's click closes no popup by itself)
-                                ui.close();
-                            }
-                        }
-                    })
+        let options: Vec<_> = choices
+            .iter()
+            .map(|choice| Choice {
+                name: plain(choice.value),
+                chosen: field.value == Some(choice.value),
+                description: choice.description.map(prose),
+                off: None,
             })
-            .inner;
-        let left = popup_left(ui, response.inner.is_some());
-        let response = response.response;
-        name(&response, &field.title);
-        focus_ring(ui, &response);
-        if chosen.is_some() || left {
-            response.request_focus();
+            .collect();
+        let (response, chosen) = ChoiceBox {
+            salt: self.control_id(&field.pointer),
+            name: &field.title,
+            shown: field.shown(ui, shape.default),
+            wrong: field.wrong(),
+            width: ui.available_width(),
         }
+        .show(ui, &options);
+        let chosen = chosen.map(|i| choices[i].value);
         if let Some(value) = chosen.filter(|value| field.value != Some(value)) {
             self.give(field, value.clone());
         }
@@ -373,7 +347,7 @@ impl<'a> Drawer<'a> {
     pub(super) fn json(&mut self, ui: &mut Ui, field: &Field<'a>, shape: &Shape<'a>, why: &str) {
         let reveal = self.shown_now(field).is_some();
         let t = theme_in(ui);
-        let description = shape.description.map(prose);
+        let description = field.said(shape);
         let mut text = match field.value {
             Some(value @ (Value::Array(_) | Value::Object(_))) => {
                 serde_json::to_string_pretty(value).unwrap_or_default()
@@ -428,7 +402,7 @@ impl<'a> Drawer<'a> {
             focus_ring(ui, &response);
             response
         });
-        let response = self.describe(response, shape, field.unit);
+        let response = describe(response, description, field.unit);
         self.control(ui, &response, &field.pointer, reveal);
         small_line(ui, self.look, None, why, t.palette.muted);
         field.show_notes(ui);
@@ -437,7 +411,7 @@ impl<'a> Drawer<'a> {
 }
 
 /// What is said of a half-made number.
-fn not_yet(whole: bool) -> String {
+pub(super) fn not_yet(whole: bool) -> String {
     let number = if whole { "a whole number" } else { "a number" };
     format!("This is not {number} yet: it is not written.")
 }

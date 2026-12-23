@@ -548,7 +548,7 @@ impl Editors for FormOfEach {
             units: &|_| None,
             editors: self,
             read_only: field.read_only,
-            reveal: field.reveal.then_some(&*field.pointer),
+            reveal: field.reveal.as_deref(),
         }
         .show(ui);
         Some(out.edits)
@@ -711,7 +711,8 @@ fn an_editor_may_be_a_form_of_its_field_or_of_an_item() {
     app.notes = vec![note("/size/wall", "The wall is thin.")];
     let mut h = harness(app);
     assert_eq!(h.query_all_by_label("The wall is thin.").count(), 1);
-    type_into(&mut h, "wall", "0");
+    // (a form in a form says of which field its fields are)
+    type_into(&mut h, "size wall", "0");
     assert_eq!(h.state().value()["size"], json!({"wall": 50}));
     // an item being added is taken away again, or given its value
     click(&mut h, "Add to times");
@@ -1254,20 +1255,34 @@ fn the_variants_of_a_coefficient_and_of_a_mesh_are_shown_and_not_switched() {
         h.state().focused.as_deref(),
         Some("/fields/0/decay/points/1/1")
     );
-    h.get_by_label("Can also be a number. This form does not switch between them.");
+    // it is said on hover and to who does not see it, and is not in the way
+    let said = |h: &Harness<'static, App>, role, name: &str| {
+        let node = h.get_by_role_and_label(role, name);
+        node.accesskit_node().description().unwrap_or_default()
+    };
+    let number = "Can also be a number. This form does not switch between them.";
+    let table = "Can also be an object with map, points. This form does not switch between them.";
+    assert!(said(&h, Role::Button, "decay").ends_with(number));
+    assert!(said(&h, Role::TextInput, "diffusion").contains(table));
     assert!(
-        h.query_all_by_label(
-            "Can also be an object with map, points. This form does not switch between them."
-        )
-        .count()
-            >= 1
+        drawn(&h)
+            .iter()
+            .all(|(text, ..)| !text.contains("Can also be"))
     );
+    h.get_by_role_and_label(Role::TextInput, "diffusion")
+        .hover();
+    h.run_steps(60);
+    assert!(drawn(&h).iter().any(|(text, ..)| text.contains(table)));
 
     let h = sized(App::new(contracts::schema_scene(), scene()), 340.0, 1200.0);
     assert_eq!(text_field(&h, "format"), "voxels");
     assert_eq!(text_field(&h, "bounds_um 2 3"), "1000");
     assert_eq!(text_field(&h, "bead_um"), "");
-    h.get_by_label_contains("Can also be gmsh, or polygons, or lobules, or vessels");
+    let mesh = said(&h, Role::Button, "mesh");
+    assert!(
+        mesh.contains("Can also be gmsh, or polygons, or lobules, or vessels"),
+        "{mesh}"
+    );
 }
 
 #[test]
@@ -1346,4 +1361,208 @@ fn every_part_of_both_contracts_is_drawn() {
         assert_eq!(doc.unknown(), []);
         assert!(!h.state().edits.is_empty());
     }
+}
+
+// --- the parts of hand-made editors -------------------------------------------------------------
+
+/// The numbers of `x` with a button beside it, `y` as a form of its own, and what is in `size`
+/// and in `rows`.
+#[derive(Default)]
+struct Parts {
+    /// The place each part was asked to show.
+    asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl Editors for Parts {
+    fn edit(&mut self, ui: &mut Ui, field: &Field<'_>) -> Option<Vec<FormEdit>> {
+        match field.pointer.as_str() {
+            "/x" => {
+                let ((mut edits, half), remove) = field.row(ui, |ui| {
+                    let room = ui.available_width() - 60.0;
+                    let typed = ui
+                        .scope(|ui| {
+                            ui.set_max_width(room);
+                            field.number(ui)
+                        })
+                        .inner;
+                    let nine = ui.button("Nine").clicked();
+                    let nine = nine.then(|| field.give(json!(9)));
+                    (
+                        typed.edit.into_iter().chain(nine).collect::<Vec<_>>(),
+                        typed.half,
+                    )
+                });
+                if let Some(half) = half {
+                    field.say(ui, &half);
+                }
+                edits.extend(remove);
+                Some(edits)
+            }
+            "/axis" => {
+                let (chosen, remove) = field.row(ui, |ui| field.pick(ui, &["x", "y"], "No axis."));
+                let edit = chosen.map(|axis| field.give(json!(axis)));
+                Some(edit.into_iter().chain(remove).collect())
+            }
+            _ => None,
+        }
+    }
+
+    fn inside(&mut self, ui: &mut Ui, field: &Field<'_>) -> Option<Vec<FormEdit>> {
+        let at = match field.pointer.as_str() {
+            "/size" => field.child("wall")?,
+            "/rows" => field.clone(),
+            _ => return None,
+        };
+        self.asked.borrow_mut().extend(field.reveal.clone());
+        let place = match field.pointer.as_str() {
+            "/rows" => at.at().table(["left".into(), "right".into()]),
+            _ => at.at(),
+        };
+        let notes: Vec<FormNote> = at.notes.iter().map(|note| (*note).clone()).collect();
+        let out = Form {
+            root: at.root,
+            schema: at.schema,
+            at: place,
+            notes: &notes,
+            units: &|_| None,
+            editors: self,
+            read_only: at.read_only,
+            reveal: field.reveal.as_deref(),
+        }
+        .show(ui);
+        Some(out.edits)
+    }
+}
+
+fn parts(value: Value) -> App {
+    let point = json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2});
+    let schema = object(
+        json!({
+            "x": {"type": "number", "default": 5},
+            "z": {"type": "number"},
+            "axis": {"type": "string"},
+            "size": object(json!({"wall": {"type": "number"}, "bead": {"type": "number"}}), &[]),
+            "rows": {"type": "array", "items": point},
+        }),
+        &[],
+    );
+    let mut app = App::new(schema, value);
+    app.editors = Box::<Parts>::default();
+    app
+}
+
+#[test]
+fn a_number_stands_in_a_row_beside_what_its_editor_adds() {
+    let mut app = parts(json!({"z": 1}));
+    app.notes = vec![note("/x", "The number is wrong.")];
+    let mut h = harness(app);
+    assert_eq!(text_field(&h, "x"), "");
+    type_into(&mut h, "x", "1");
+    assert_eq!(h.state().value(), &json!({"z": 1, "x": 1}));
+    assert_eq!(h.state().focused.as_deref(), Some("/x"));
+    // half typed it is no edit, and says so once it is left
+    type_into(&mut h, "x", "e");
+    assert_eq!(h.state().value()["x"], 1);
+    h.get_by_role_and_label(Role::TextInput, "z").focus();
+    h.run();
+    assert_eq!(text_field(&h, "x"), "1e");
+    h.get_by_label("This is not a number yet: it is not written.");
+    h.get_by_label("The number is wrong.");
+    // Tab goes along the row
+    h.get_by_role_and_label(Role::TextInput, "x").focus();
+    h.run();
+    for name in ["Nine", "Remove x"] {
+        h.key_press(Key::Tab);
+        h.run();
+        assert!(h.get_by_role_and_label(Role::Button, name).is_focused());
+    }
+    click(&mut h, "Nine");
+    assert_eq!(text_field(&h, "x"), "9");
+    click(&mut h, "Remove x");
+    assert_eq!(h.state().value(), &json!({"z": 1}));
+    // it is shown when it is asked for
+    h.get_by_role_and_label(Role::TextInput, "z").focus();
+    h.state_mut().reveal = Some("/x".into());
+    h.run();
+    assert!(h.get_by_role_and_label(Role::TextInput, "x").is_focused());
+}
+
+#[test]
+fn a_name_is_picked_with_the_keyboard_and_one_not_offered_is_shown() {
+    let mut h = harness(parts(json!({"axis": "w"})));
+    let combo = |h: &Harness<'static, App>| {
+        let combo = h.get_by_role_and_label(Role::ComboBox, "axis");
+        (combo.value().unwrap_or_default(), combo.is_focused())
+    };
+    assert_eq!(combo(&h).0, "w");
+    h.state_mut().reveal = Some("/axis".into());
+    h.run();
+    assert!(combo(&h).1);
+    h.key_press(Key::Space);
+    h.run();
+    h.get_by_label("y").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().edits, [FormEdit::Set("/axis".into(), json!("y"))]);
+    assert_eq!(combo(&h), ("y".into(), true));
+}
+
+#[test]
+fn an_editor_draws_what_is_in_a_group_under_the_forms_own_heading() {
+    let mut app = parts(json!({"size": {"wall": 5, "bead": 1}}));
+    app.notes = vec![
+        note("/size", "Of the size."),
+        note("/size/wall", "Of the wall."),
+    ];
+    let parts = Parts::default();
+    let asked = parts.asked.clone();
+    app.editors = Box::new(parts);
+    let mut h = harness(app);
+    h.get_by_label("Of the size.");
+    h.get_by_label("Of the wall.");
+    assert!(h.query_by_role_and_label(Role::TextInput, "bead").is_none());
+    type_into(&mut h, "size wall", "0");
+    assert_eq!(h.state().value()["size"], json!({"wall": 50, "bead": 1}));
+    // it stands where the fields of the form do
+    let left = |name: &str| h.get_by_role_and_label(Role::TextInput, name).rect().left();
+    assert_eq!(left("size wall"), left("z"));
+    // closed it is not asked, and shown again when a place in it is
+    click(&mut h, "size");
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "size wall")
+            .is_none()
+    );
+    h.state_mut().reveal = Some("/size/wall".into());
+    h.run();
+    assert_eq!(*asked.borrow(), ["/size/wall"]);
+    let wall = h.get_by_role_and_label(Role::TextInput, "size wall");
+    assert!(wall.is_focused());
+    click(&mut h, "Remove size");
+    assert_eq!(h.state().value(), &json!({}));
+}
+
+#[test]
+fn a_table_names_its_columns_and_gives_them_the_room() {
+    let rows: Vec<Value> = (0..120).map(|i| json!([i, 0.5])).collect();
+    let mut h = sized(parts(json!({"rows": rows})), 300.0, 900.0);
+    let (left, right) = (
+        h.get_by_label("left").rect(),
+        h.get_by_label("right").rect(),
+    );
+    let boxes = ["rows 1 1", "rows 1 2"].map(|name| {
+        let rect = h.get_by_role_and_label(Role::TextInput, name).rect();
+        assert!(rect.width() > 80.0, "{name}: {rect:?}");
+        rect
+    });
+    assert!(left.bottom() <= boxes[0].top());
+    assert!((left.left() - boxes[0].left()).abs() < 8.0 && left.right() < right.left());
+    assert!((right.left() - boxes[1].left()).abs() < 8.0);
+    // it is drawn in pages, and one asked for is turned to
+    assert_eq!(h.query_all_by_role(Role::TextInput).count(), 102);
+    h.state_mut().reveal = Some("/rows/110/1".into());
+    h.run();
+    let there = h.get_by_role_and_label(Role::TextInput, "rows 111 2");
+    assert!(there.is_focused());
+    assert!(there.rect().top() > 0.0 && there.rect().bottom() < 900.0);
 }

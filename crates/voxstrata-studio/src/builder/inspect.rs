@@ -6,10 +6,11 @@ use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::builder::check::Level;
 use voxstrata_doc::builder::units::unit;
 use voxstrata_doc::command::{At, Command, Edit, Part};
-use voxstrata_ui::widgets::form::{Form, FormEdit, FormNote, FormOut, FormPlace, NoEditors};
+use voxstrata_ui::widgets::form::{Form, FormEdit, FormNote, FormOut, FormPlace};
 use voxstrata_ui::widgets::{MessageKind, icon_button, message_row};
 use voxstrata_ui::{icons, text, theme_in, weight};
 
+use super::editors::BuilderEditors;
 use super::outline::{SCENE, STUDY, field_index, removable, section_name};
 use super::{Builder, Place, absent, clear_of_bar, files, scrolled};
 
@@ -34,8 +35,14 @@ fn command(doc: &StudyDoc, part: Part, edits: Vec<FormEdit>) -> Option<Command> 
         FormEdit::Set(at, _) | FormEdit::Insert(at, ..) | FormEdit::Remove(at) => at.clone(),
     };
     let first = edits.first()?;
-    let at = At::new(part, place(first));
+    // a switch takes one key and gives another: it changes what holds them
+    let whole_of = |place: String| match place.rsplit_once('/') {
+        Some((outer, _)) if edits.len() > 1 => outer.to_owned(),
+        _ => place,
+    };
+    let at = At::new(part, whole_of(place(first)));
     let verb = match first {
+        _ if edits.len() > 1 => "Change",
         FormEdit::Set(..) => "Change",
         FormEdit::Insert(..) => "Add",
         FormEdit::Remove(..) => "Remove",
@@ -179,7 +186,11 @@ impl Builder {
                 at: FormPlace::of(whole, &at.pointer),
                 notes: &notes,
                 units: &|pointer| unit(part, pointer),
-                editors: &mut NoEditors,
+                editors: &mut BuilderEditors {
+                    doc: &self.doc,
+                    facts: &self.facts,
+                    part,
+                },
                 read_only: self.doc.read_only(),
                 reveal: reveal
                     .filter(|at| at.part == part)

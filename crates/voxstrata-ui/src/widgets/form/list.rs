@@ -103,7 +103,7 @@ impl<'a> Drawer<'a> {
             add = drawn.add;
             if !drawn.open {
                 if items.is_none() {
-                    self.under(ui, &field);
+                    field.show_notes(ui);
                 } else {
                     self.own_notes(ui, &field, |_| true);
                 }
@@ -115,9 +115,13 @@ impl<'a> Drawer<'a> {
             self.stands_for(ui, &field, heading.as_ref(), known);
             self.indented(ui, field.bare, |form, ui| {
                 form.own_notes(ui, &field, known);
+                if items.is_some() && form.inside(ui, &field) {
+                    return;
+                }
                 // the item being added counts: the page it starts is there before its value is
                 let all = len + usize::from(adding);
                 let page = form.pages(ui, &field, "items", all, |key| key.parse().ok());
+                form.column_names(ui);
                 for (i, value) in items
                     .into_iter()
                     .flatten()
@@ -184,6 +188,36 @@ impl<'a> Drawer<'a> {
                 // an empty list is all the form can make
                 None => self.out.edits.push(field.give(Value::Array(Vec::new()))),
             }
+        }
+    }
+
+    /// Says over the rows of a table what their numbers are.
+    fn column_names(&self, ui: &mut Ui) {
+        let (Some(names), Some(width)) = (&self.columns, self.look.column) else {
+            return;
+        };
+        let t = theme_in(ui);
+        let end = self.look.right - self.look.side;
+        let row = Rect::from_x_y_ranges(end - width..=end, ui.cursor().top()..=f32::INFINITY);
+        let row = row.with_max_y(row.top() + 16.0);
+        ui.allocate_rect(row, egui::Sense::hover());
+        let (left, right) = row.split_left_right_at_fraction(0.5);
+        // (as the boxes under them, with their gap of 4, and the text where theirs starts)
+        for (name, room) in names
+            .iter()
+            .zip([left, right.with_min_x(right.left() + 2.0)])
+        {
+            let room = room
+                .with_min_x(room.left() + 6.0)
+                .with_max_x(room.right() - 2.0);
+            let builder = UiBuilder::new()
+                .max_rect(room)
+                .layout(Layout::left_to_right(Align::Center));
+            let name = RichText::new(name)
+                .size(t.text.small)
+                .color(t.palette.muted);
+            let mut child = ui.new_child(builder);
+            child.add(egui::Label::new(name).truncate());
         }
     }
 
@@ -335,7 +369,7 @@ impl<'a> Drawer<'a> {
             }
             if !drawn.open {
                 if object.is_none() {
-                    self.under(ui, &field);
+                    field.show_notes(ui);
                 } else {
                     self.own_notes(ui, &field, |_| true);
                 }

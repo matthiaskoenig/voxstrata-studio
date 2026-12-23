@@ -8,6 +8,7 @@
 mod leaf;
 mod list;
 mod number;
+mod own;
 mod schema;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +23,7 @@ use super::{galley, galley_within, icon_button};
 use crate::{icons, theme_in, weight};
 pub use list::start;
 use number::{Draft, info};
+pub use own::{Choice, ChoiceBox, NumberEdit};
 use schema::{Group, Kind, Shape, alternative, called, fits, of_value, plain, prose, shape};
 
 /// A change of the value a form shows, at a JSON pointer (RFC 6901) of the whole value.
@@ -65,6 +67,14 @@ pub trait Editors {
     /// pointer: an editor may so draw a [`Form`] of its field, at [`Field::at`]. An editor shows the messages of its
     /// field: [`Field::row`] and a [`Form`] do, else [`Field::show_notes`].
     fn edit(&mut self, ui: &mut Ui, field: &Field<'_>) -> Option<Vec<FormEdit>>;
+
+    /// Draws what is in `field`, an object or a list that is there and open, under the heading the
+    /// form draws of it. `None`: the form draws the fields in it. As [`Editors::edit`] it is not
+    /// asked for the form's own pointer. The messages at the field itself are shown already, those
+    /// inside it are the editor's to show.
+    fn inside(&mut self, _ui: &mut Ui, _field: &Field<'_>) -> Option<Vec<FormEdit>> {
+        None
+    }
 }
 
 /// No hand-made editors.
@@ -142,8 +152,9 @@ pub struct Field<'a> {
     pub notes: Vec<&'a FormNote>,
     /// Whether it may not be edited.
     pub read_only: bool,
-    /// Whether it is to be shown now: what takes the keyboard asks for the focus.
-    pub reveal: bool,
+    /// The place to be shown now, the field's own or one inside it: what takes the keyboard there
+    /// asks for the focus. It is for [`Form::reveal`] of a form in the editor.
+    pub reveal: Option<String>,
     look: Look,
     place: Place,
     /// Whether it is an item being added, which can be taken away again.
@@ -156,7 +167,7 @@ pub struct Field<'a> {
     bare: bool,
     /// The unit of its numbers, said beside its name where they have no room for it.
     beside: Option<&'static str>,
-    /// A line said under it.
+    /// What is said of it after its description.
     caption: Option<String>,
     depth: usize,
 }
@@ -177,32 +188,16 @@ impl Field<'_> {
         FormEdit::Insert(self.place.at.clone(), self.place.index, value)
     }
 
-    /// The place of the field, for a [`Form`] of it: what that gives is put where
-    /// [`Field::give`] puts it.
-    pub fn at(&self) -> FormPlace<'_> {
-        let null = self.value.is_some_and(Value::is_null);
-        FormPlace {
-            value: self.value.filter(|value| !value.is_null()),
-            pointer: self.pointer.clone(),
-            name: self.name.clone(),
-            nowhere: false,
-            title: self.title.clone(),
-            place: if null {
-                Place {
-                    at: self.pointer.clone(),
-                    index: 0,
-                    into: Holder::Given,
-                    null,
-                }
-            } else {
-                self.place.clone()
-            },
-        }
-    }
-
     /// What the schema says the field means.
     pub fn description(&self) -> Option<String> {
         shape(self.root, self.schema).description.map(prose)
+    }
+
+    /// [`Field::description`] and what the form says of the field after it.
+    fn said(&self, shape: &Shape<'_>) -> Option<String> {
+        let said = shape.description.map(prose).into_iter();
+        let said: Vec<_> = said.chain(self.caption.clone()).collect();
+        (!said.is_empty()).then(|| said.join("\n\n"))
     }
 
     /// Draws the row of the field: its label, `content` in the column of the controls, the button
@@ -398,6 +393,19 @@ fn small_line(ui: &mut Ui, look: Look, icon: Option<&str>, text: &str, color: Co
     ui.add_space(2.0);
 }
 
+/// Draws `content` moved to the right, beside a line that says what it belongs to.
+fn indented<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let line = theme_in(ui).palette.line;
+    let room = ui.available_rect_before_wrap();
+    let room = room.with_min_x(room.left() + INDENT);
+    let drawn = ui.scope_builder(UiBuilder::new().max_rect(room), content);
+    let rect = drawn.response.rect;
+    let x = (rect.left() - INDENT + 6.0).round() + 0.5;
+    ui.painter()
+        .vline(x, rect.y_range(), Stroke::new(1.0, line));
+    drawn.inner
+}
+
 /// The ring of a control that has the keyboard's focus and draws none itself.
 fn focus_ring(ui: &Ui, response: &Response) {
     super::basic::focus_ring(ui, response, theme_in(ui).radii.control);
@@ -409,8 +417,24 @@ fn popup_left(ui: &Ui, open: bool) -> bool {
     open && ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
+/// Gives the control `response` what is `said` of its field as hover text and for assistive
+/// technology, with its unit: there may be no room for it in the control.
+fn describe(response: Response, said: Option<String>, unit: Option<&str>) -> Response {
+    let unit = unit.filter(|unit| !unit.is_empty());
+    let unit = unit.map(|unit| format!("Unit: {}", unit_text(unit)));
+    let said: Vec<String> = said.into_iter().chain(unit).collect();
+    if said.is_empty() {
+        return response;
+    }
+    let said = said.join("\n\n");
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_description(&*said));
+    response.on_hover_ui(|ui| tip(ui, None, Some(&said)))
+}
+
 /// A unit as it is read: `um^2/s` with its sign for micro and its power.
-fn unit_text(unit: &str) -> String {
+pub fn unit_text(unit: &str) -> String {
     let mut text = String::new();
     for part in unit.split_inclusive(|c: char| !c.is_alphanumeric()) {
         match part.strip_prefix("um") {
@@ -528,6 +552,10 @@ pub struct FormPlace<'a> {
     place: Place,
     /// Whether there is no such place, neither with a value nor for one.
     nowhere: bool,
+    /// How the rows around it are laid out, where it is a field of a form.
+    look: Option<Look>,
+    /// What the numbers of a row are, where its list is a table.
+    columns: Option<[String; 2]>,
 }
 
 impl<'a> FormPlace<'a> {
@@ -569,7 +597,16 @@ impl<'a> FormPlace<'a> {
                 null: there.is_some_and(Value::is_null),
             },
             nowhere,
+            look: None,
+            columns: None,
         }
+    }
+
+    /// Shows the list there, of rows of two numbers, as a table: `columns` say over the numbers
+    /// what each is, with its unit, and the numbers have the room.
+    pub fn table(mut self, columns: [String; 2]) -> FormPlace<'a> {
+        self.columns = Some(columns);
+        self
     }
 }
 
@@ -607,6 +644,9 @@ const OPEN_DEPTH: usize = 2;
 /// How far what is in a group is moved to the right, points.
 const INDENT: f32 = 12.0;
 
+/// The width of the numbers of the rows of a table, points.
+const ROW_NUMBER: f32 = 40.0;
+
 impl Form<'_> {
     /// Draws the form in the width there is. It does not scroll itself: put it in a scroll area.
     pub fn show(self, ui: &mut Ui) -> FormOut {
@@ -617,16 +657,26 @@ impl Form<'_> {
             title,
             place,
             nowhere,
+            look: around,
+            columns,
         } = self.at;
         let id = ui.make_persistent_id(("voxstrata-form", &pointer));
         let memory: Memory = ui.ctx().data_mut(|d| d.remove_temp(id)).unwrap_or_default();
         let width = ui.available_width();
         let side = if self.read_only { 0.0 } else { 26.0 };
-        let look = Look {
+        let mut look = Look {
             right: ui.cursor().left() + width,
             column: (width >= STACKED_BELOW).then(|| (width * 0.48).clamp(116.0, 260.0)),
             side,
         };
+        if columns.is_some() {
+            look.column = Some((width - side - ROW_NUMBER - 8.0).max(0.0));
+        } else if let Some(around) = around
+            && around.column.is_none_or(|column| column + 60.0 < width)
+        {
+            // its controls stand in the column of those around it
+            look.column = around.column;
+        }
         if nowhere {
             // (what was half typed in it went with the place)
             ui.ctx().data_mut(|d| d.remove_temp::<Memory>(id));
@@ -645,6 +695,8 @@ impl Form<'_> {
             reveal: self.reveal.map(Into::into),
             id,
             look,
+            nested: around.is_some(),
+            columns,
             memory,
             out: FormOut::default(),
         };
@@ -682,6 +734,10 @@ struct Drawer<'a> {
     reveal: Option<String>,
     id: Id,
     look: Look,
+    /// Whether it is the form of a field of another one.
+    nested: bool,
+    /// [`FormPlace::table`].
+    columns: Option<[String; 2]>,
     memory: Memory,
     out: FormOut,
 }
@@ -710,7 +766,7 @@ impl<'a> Drawer<'a> {
                 .filter(|note| is_in(&note.pointer, &pointer))
                 .collect(),
             read_only: self.read_only,
-            reveal: false,
+            reveal: None,
             look: self.look,
             place,
             draft: false,
@@ -729,9 +785,30 @@ impl<'a> Drawer<'a> {
         self.reveal.as_deref().is_some_and(|r| is_in(r, pointer))
     }
 
+    /// The place to show, where it is `pointer` or inside it.
+    fn asked_in(&self, pointer: &str) -> Option<String> {
+        self.reveal.clone().filter(|r| is_in(r, pointer))
+    }
+
+    /// Draws what is in `field` by its own editor; whether there is one.
+    fn inside(&mut self, ui: &mut Ui, field: &Field<'a>) -> bool {
+        if field.bare {
+            return false;
+        }
+        let mut field = field.clone();
+        field.reveal = self.asked_in(&field.pointer);
+        let before = ui.cursor().min;
+        let Some(edits) = self.editors.inside(ui, &field) else {
+            return false;
+        };
+        let drawn = Rect::from_min_max(before, pos2(self.look.right, ui.min_rect().bottom()));
+        self.own_editor(ui, &field, drawn, edits);
+        true
+    }
+
     /// Draws a field, by its own editor where there is one.
     fn field(&mut self, ui: &mut Ui, mut field: Field<'a>) {
-        field.reveal = self.reveals(&field.pointer);
+        field.reveal = self.asked_in(&field.pointer);
         if field.pointer != self.own || !field.bare {
             let before = ui.cursor().min;
             if let Some(edits) = self.editors.edit(ui, &field) {
@@ -747,17 +824,27 @@ impl<'a> Drawer<'a> {
 
     /// Takes in what a hand-made editor, drawn at `drawn`, did.
     fn own_editor(&mut self, ui: &Ui, field: &Field<'a>, drawn: Rect, edits: Vec<FormEdit>) {
-        if field.reveal {
+        let focused = ui.memory(|m| m.focused());
+        // (not by its response: egui takes the focus from a widget that is read in the pass of a
+        // click elsewhere, as on the message that led here)
+        let focused = focused.is_some_and(|id| {
+            ui.ctx().viewport(|viewport| {
+                let widget = viewport.this_pass.widgets.get(id);
+                widget.is_some_and(|widget| {
+                    widget.layer_id == ui.layer_id() && drawn.contains(widget.rect.center())
+                })
+            })
+        });
+        if focused {
+            self.out.focused = Some(field.pointer.clone());
+        }
+        if field.reveal.is_some() {
             self.reveal = None;
             self.memory.go_to = None;
-            ui.scroll_to_rect(drawn, None);
-        }
-        let focused = ui.memory(|m| m.focused());
-        if let Some(focused) = focused.and_then(|id| ui.ctx().read_response(id))
-            && focused.layer_id == ui.layer_id()
-            && drawn.contains(focused.rect.center())
-        {
-            self.out.focused = Some(field.pointer.clone());
+            // (what took the focus is scrolled to: the editor may be longer than what is in sight)
+            if !focused {
+                ui.scroll_to_rect(drawn, None);
+            }
         }
         for edit in edits {
             // (of a list that is null, the first item replaces it)
@@ -911,27 +998,6 @@ impl<'a> Drawer<'a> {
         }
     }
 
-    /// Gives the control `response` the description of its field as hover text and for assistive
-    /// technology, with its unit: there may be no room for it in the control.
-    fn describe(&self, response: Response, shape: &Shape<'_>, unit: Option<&str>) -> Response {
-        let unit = unit.filter(|unit| !unit.is_empty());
-        let unit = unit.map(|unit| format!("Unit: {}", unit_text(unit)));
-        let said: Vec<String> = shape
-            .description
-            .map(prose)
-            .into_iter()
-            .chain(unit)
-            .collect();
-        if said.is_empty() {
-            return response;
-        }
-        let said = said.join("\n\n");
-        response
-            .ctx
-            .accesskit_node_builder(response.id, |node| node.set_description(&*said));
-        response.on_hover_ui(|ui| tip(ui, None, Some(&said)))
-    }
-
     /// The id of the control at `pointer`.
     fn control_id(&self, pointer: &str) -> Id {
         self.id.with(pointer)
@@ -949,15 +1015,6 @@ impl<'a> Drawer<'a> {
                 Side::Add | Side::None => {}
             }
         }
-    }
-
-    /// The lines under a field: what is said of it, then its messages.
-    fn under(&self, ui: &mut Ui, field: &Field<'_>) {
-        if let Some(caption) = &field.caption {
-            let muted = theme_in(ui).palette.muted;
-            small_line(ui, self.look, None, caption, muted);
-        }
-        field.show_notes(ui);
     }
 
     /// The heading of a group, a list or a map: its name, `detail` after it, `summary` in the
@@ -1111,7 +1168,12 @@ impl<'a> Drawer<'a> {
             );
             ui.painter().galley(pos2(x, y), g, p.muted);
         }
-        let description = shape.description.map(prose);
+        let description = field.said(shape);
+        if let Some(description) = description.as_deref().filter(|_| openable) {
+            response
+                .ctx
+                .accesskit_node_builder(response.id, |node| node.set_description(description));
+        }
         if elided || description.is_some() {
             response
                 .clone()
@@ -1148,21 +1210,12 @@ impl<'a> Drawer<'a> {
         }
     }
 
-    /// Draws `content` moved to the right, beside a line that says what it belongs to.
+    /// Draws `content` moved to the right, but in the form's own place.
     fn indented(&mut self, ui: &mut Ui, bare: bool, content: impl FnOnce(&mut Self, &mut Ui)) {
         if bare {
             return content(self, ui);
         }
-        let line = theme_in(ui).palette.line;
-        let room = ui.available_rect_before_wrap();
-        let room = room.with_min_x(room.left() + INDENT);
-        let drawn = ui
-            .scope_builder(UiBuilder::new().max_rect(room), |ui| content(self, ui))
-            .response
-            .rect;
-        let x = (drawn.left() - INDENT + 6.0).round() + 0.5;
-        ui.painter()
-            .vline(x, drawn.y_range(), Stroke::new(1.0, line));
+        indented(ui, |ui| content(self, ui));
     }
 
     /// Shows the messages at `field` itself, and those inside it at a place that is none of
@@ -1206,7 +1259,7 @@ impl<'a> Drawer<'a> {
                 (None, false) => "not set",
             };
             let heading = self.heading(ui, &field, shape, summary, None, false);
-            self.under(ui, &field);
+            field.show_notes(ui);
             if heading.add {
                 self.memory.open.insert(field.pointer.clone(), true);
                 self.memory.go_to(field.pointer.clone());
@@ -1239,11 +1292,15 @@ impl<'a> Drawer<'a> {
         }
         self.stands_for(ui, &field, heading.as_ref(), known);
         self.indented(ui, field.bare, |form, ui| {
-            if let Some(caption) = &field.caption {
+            // (without a heading there is nothing to say it on hover)
+            if let Some(caption) = field.caption.as_ref().filter(|_| field.bare) {
                 let muted = theme_in(ui).palette.muted;
                 small_line(ui, form.look, None, caption, muted);
             }
             form.own_notes(ui, &field, known);
+            if form.inside(ui, &field) {
+                return;
+            }
             for (key, schema) in &group.fields {
                 let place = Place {
                     at: child(&field.pointer, key),
@@ -1253,6 +1310,10 @@ impl<'a> Drawer<'a> {
                 };
                 let mut inner = form.make(schema, object.get(*key), place.at.clone(), key, place);
                 inner.required = group.required.contains(key);
+                if form.nested && field.bare {
+                    // (it is one of several forms in a form)
+                    inner.title = format!("{} {key}", field.title);
+                }
                 inner.depth = field.depth + usize::from(!field.bare);
                 match group.kept_out_by(key, object) {
                     Some(other) if inner.value.is_none() => form.kept_out(ui, &inner, other),
