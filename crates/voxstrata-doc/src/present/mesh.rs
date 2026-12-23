@@ -1854,6 +1854,7 @@ impl Presenter {
                         min: lo,
                         max: hi,
                         color: colour,
+                        fill: Default::default(),
                     }),
                 });
             }

@@ -72,6 +72,11 @@ impl Presenter {
                 }
             } else if of_the_data(layer, mesh) {
                 layer.visible &= doc.shared.data_shown;
+            } else if let LayerKind::Box(bounds) = &mut layer.kind
+                && !doc.shared.data_shown
+            {
+                // nothing fills the box with the data hidden: all of its outline
+                bounds.fill = voxstrata_render::BoxFill::Nothing;
             }
         }
         // the slide under the data, in the store's frame

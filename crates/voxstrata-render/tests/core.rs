@@ -88,6 +88,7 @@ fn scene_with_box(background: [f32; 4]) -> RenderScene {
                 min: Vec3::splat(-1.0),
                 max: Vec3::splat(1.0),
                 color: [0.9, 0.9, 0.9, 1.0],
+                fill: Default::default(),
             }),
         }],
     }

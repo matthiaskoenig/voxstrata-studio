@@ -409,6 +409,7 @@ impl Presenter {
                     min: g.bounds.0,
                     max: g.bounds.1,
                     color: colour,
+                    fill: Default::default(),
                 }),
             );
         }

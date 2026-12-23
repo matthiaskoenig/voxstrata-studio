@@ -1172,6 +1172,7 @@ fn lines_behind_an_opaque_volume_are_hidden() {
             min: Vec3::new(8.0, 8.0, -10.0),
             max: Vec3::new(24.0, 24.0, -9.0),
             color: [1.0, 0.0, 0.0, 1.0],
+            fill: Default::default(),
         }),
     };
     let alone =

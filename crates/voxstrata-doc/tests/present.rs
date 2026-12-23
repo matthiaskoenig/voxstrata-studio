@@ -820,3 +820,41 @@ fn a_fitted_slice_keeps_clear_of_the_legend_in_its_corner_not_of_its_height_ever
         alone
     );
 }
+
+#[test]
+fn the_bounds_outline_is_drawn_where_no_opaque_data_fills_the_box() {
+    use voxstrata_render::{BoxFill, Clip, Side};
+    let (mut p, mut doc) = presenter([40, 30, 20]);
+    p.look.bounds = Some([0.5, 0.5, 0.5, 1.0]);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    let fill = |p: &mut Presenter, doc: &Document| {
+        let (scene, _, _) = p.frame(doc, &[port()]);
+        scene
+            .layers
+            .iter()
+            .find_map(|l| match l.kind {
+                LayerKind::Box(b) => Some(b.fill),
+                _ => None,
+            })
+            .expect("the bounds")
+    };
+    // the cutaway fills the box below the cut: the outline is drawn above it
+    let cut = Clip::across(voxstrata_render::Axis::Z, 20.0, Side::Below);
+    assert_eq!(fill(&mut p, &doc), BoxFill::Kept(cut));
+    // without a cut it fills all of it
+    doc.shared.clip = false;
+    assert_eq!(fill(&mut p, &doc), BoxFill::Whole);
+    doc.shared.clip = true;
+    // the data hidden: nothing fills it
+    doc.shared.data_shown = false;
+    assert_eq!(fill(&mut p, &doc), BoxFill::Nothing);
+    doc.shared.data_shown = true;
+    // a volume is seen through, and so is an iso-surface's boundary unless it is opaque
+    three_d(&mut doc, voxstrata_doc::Mode3d::Volume);
+    assert_eq!(fill(&mut p, &doc), BoxFill::Nothing);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Iso);
+    doc.shared.tissue_opacity = 0.3;
+    assert_eq!(fill(&mut p, &doc), BoxFill::Nothing);
+    doc.shared.tissue_opacity = 1.0;
+    assert_eq!(fill(&mut p, &doc), BoxFill::Kept(cut));
+}

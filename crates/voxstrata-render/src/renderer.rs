@@ -1568,16 +1568,38 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
                     if i & 4 == 0 { b.min.z } else { b.max.z },
                 ]
             };
+            // the part of the edge `from`-`to` which nothing fills
+            let free = |from: [f32; 3], to: [f32; 3]| match b.fill {
+                crate::BoxFill::Nothing => Some((from, to)),
+                crate::BoxFill::Whole => None,
+                crate::BoxFill::Kept(clip) => {
+                    // how far each end is past the plane, on the side cut away
+                    let m = clip.half_space();
+                    let normal = glam::Vec3::new(m[0], m[1], m[2]);
+                    let (a, b) = (glam::Vec3::from(from), glam::Vec3::from(to));
+                    let (da, db) = (normal.dot(a) - m[3], normal.dot(b) - m[3]);
+                    match (da > 0.0, db > 0.0) {
+                        (false, false) => None,
+                        (true, true) => Some((from, to)),
+                        (past_a, _) => {
+                            let on = (a + (b - a) * (da / (da - db))).to_array();
+                            Some(if past_a { (from, on) } else { (on, to) })
+                        }
+                    }
+                }
+            };
             let mut out = Vec::with_capacity(24);
             for i in 0..8usize {
                 for bit in [1usize, 2, 4] {
-                    if i & bit == 0 {
+                    if i & bit == 0
+                        && let Some((from, to)) = free(corner(i), corner(i | bit))
+                    {
                         out.push(LineVertex {
-                            position: corner(i),
+                            position: from,
                             color: b.color,
                         });
                         out.push(LineVertex {
-                            position: corner(i | bit),
+                            position: to,
                             color: b.color,
                         });
                     }

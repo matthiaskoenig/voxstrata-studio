@@ -389,6 +389,7 @@ fn the_box_leaves_no_dots_on_the_silhouette() {
             min,
             max,
             color: [1.0, 0.0, 1.0, 1.0],
+            fill: Default::default(),
         }),
     });
     both.views[0].layers.push(4);
@@ -422,4 +423,127 @@ fn the_box_leaves_no_dots_on_the_silhouette() {
     assert!(outline > 300, "{outline}");
     // (the edges across the faces end on it: their three ends)
     assert!(dots <= 6, "{dots} of {outline} pixels show the box");
+}
+
+/// The box around the grid, filled by the part a clip keeps: its outline is drawn where the part
+/// is not, above the cut, and nowhere along the part, neither over an edge between two of its
+/// faces nor as dots beside its outline.
+#[test]
+fn the_outline_of_a_box_the_part_kept_fills_is_drawn_where_the_part_is_not() {
+    let gpu = common::gpu();
+    let mut r = common::resident(&gpu, VOLUME, grid(), 0, &|_| 0.5);
+    let centre = Vec3::new(20.0, 15.0, 10.0);
+    // (the view Studio opens a grid with, from above its nearest corner)
+    let camera = Camera {
+        eye: centre + Vec3::new(60.0, -70.0, 45.0),
+        target: centre,
+        up: Vec3::Z,
+        projection: Projection::Perspective {
+            fov_y: 0.6,
+            near: 1.0,
+            far: 1000.0,
+        },
+    };
+    let clip = Clip::across(voxstrata_render::Axis::Z, 10.0, Side::Below);
+    let mut layer = cutaway(Some(clip));
+    layer.scale = Scale::Linear { lo: 0.0, hi: 1.0 };
+    let (min, max) = grid().bounds();
+    let size = (640, 480);
+    let with = |r: &mut voxstrata_render::Renderer, fill| {
+        let mut both = scene(camera, DARK, LayerKind::Cutaway(layer));
+        both.layers.push(Layer {
+            id: 4,
+            visible: true,
+            kind: LayerKind::Box(voxstrata_render::BoxLayer {
+                min,
+                max,
+                color: [1.0, 0.0, 1.0, 1.0],
+                fill,
+            }),
+        });
+        both.views[0].layers.push(4);
+        pollster::block_on(r.capture(&gpu, &both, 1, size))
+    };
+    let img = with(&mut r, voxstrata_render::BoxFill::Kept(clip));
+    // (the line's magenta, which no face has)
+    let line = |p: &image::Rgba<u8>| p.0[0] > 100 && p.0[1] < 60 && p.0[2] > 100;
+    // whether the outline is drawn at the place `at` of the world, to a pixel
+    let view_proj = camera.view_proj(size.0 as f32 / size.1 as f32);
+    let drawn_at = |img: &image::RgbaImage, at: Vec3| {
+        let clip = view_proj * at.extend(1.0);
+        let x = ((clip.x / clip.w * 0.5 + 0.5) * size.0 as f32) as i32;
+        let y = ((0.5 - clip.y / clip.w * 0.5) * size.1 as f32) as i32;
+        (-1..=1).any(|j| {
+            (-1..=1).any(|i| {
+                let (x, y) = (x + i, y + j);
+                (0..size.0 as i32).contains(&x)
+                    && (0..size.1 as i32).contains(&y)
+                    && line(img.get_pixel(x as u32, y as u32))
+            })
+        })
+    };
+    // along the part, on the edges which rise from its foot (that between its two faces towards
+    // the eye, and the two of its outline) and along its foot: no line
+    for (x, y) in [(40.0, 0.0), (0.0, 0.0), (40.0, 30.0)] {
+        for z in [1.0, 3.0, 5.0, 7.0, 9.0] {
+            let at = Vec3::new(x, y, z);
+            assert!(
+                !drawn_at(&img, at),
+                "the outline is drawn along the part at {at}"
+            );
+        }
+        // above the cut: the line
+        for z in [11.0, 14.0, 17.0, 19.0] {
+            let at = Vec3::new(x, y, z);
+            assert!(drawn_at(&img, at), "the outline is not drawn at {at}");
+        }
+    }
+    for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        for at in [
+            Vec3::new(40.0 * t, 0.0, 0.0),
+            Vec3::new(40.0, 30.0 * t, 0.0),
+        ] {
+            assert!(
+                !drawn_at(&img, at),
+                "the outline is drawn along the part at {at}"
+            );
+        }
+    }
+    // and no dot beside the part: every pixel of the outline is one of the lines above the cut
+    let mut alone = scene(camera, DARK, LayerKind::Cutaway(layer));
+    alone.layers[0] = Layer {
+        id: 3,
+        visible: true,
+        kind: LayerKind::Box(voxstrata_render::BoxLayer {
+            min,
+            max,
+            color: [1.0, 0.0, 1.0, 1.0],
+            fill: voxstrata_render::BoxFill::Kept(clip),
+        }),
+    };
+    let alone = pollster::block_on(r.capture(&gpu, &alone, 1, size));
+    let above = alone.pixels().filter(|p| line(p)).count();
+    assert!(
+        above > 600,
+        "the outline above the cut is drawn: {above} pixels"
+    );
+    let stray: Vec<(u32, u32)> = img
+        .enumerate_pixels()
+        .filter(|(x, y, p)| line(p) && !line(alone.get_pixel(*x, *y)))
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "pixels of the outline off its lines: {stray:?}"
+    );
+    // a box nothing fills keeps all of its outline (what the part hides of it aside)
+    let whole = with(&mut r, voxstrata_render::BoxFill::Nothing);
+    let all = whole.pixels().filter(|p| line(p)).count();
+    assert!(
+        all >= above,
+        "{all} pixels of the whole outline, {above} above the cut"
+    );
+    // one a body fills wholly has no outline to draw
+    let none = with(&mut r, voxstrata_render::BoxFill::Whole);
+    assert_eq!(none.pixels().filter(|p| line(p)).count(), 0);
 }

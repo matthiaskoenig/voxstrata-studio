@@ -79,6 +79,7 @@ impl Presenter {
                             min,
                             max,
                             color: colour,
+                            fill: Default::default(),
                         }),
                     });
                 }
@@ -114,8 +115,20 @@ impl Presenter {
                     },
                 )
             });
+            // what fills the grid's box, opaque: its edges are the box's there, and the box's
+            // outline is drawn where they are not
+            let kept = clip.map_or(
+                voxstrata_render::BoxFill::Whole,
+                voxstrata_render::BoxFill::Kept,
+            );
+            let mut fill = voxstrata_render::BoxFill::Nothing;
+            // (a time not written draws nothing)
+            let written = time < source.written();
             match (settings.mode, flat) {
                 (Mode3d::Cutaway, _) => {
+                    if written {
+                        fill = kept;
+                    }
                     layers.push(Layer {
                         id: first_layer,
                         visible: true,
@@ -175,6 +188,9 @@ impl Presenter {
                     });
                 }
                 (Mode3d::Iso, None) => {
+                    if written && doc.shared.tissue_opacity >= 1.0 {
+                        fill = kept;
+                    }
                     // the boundary, see-through, over the surfaces of the levels
                     layers.push(Layer {
                         id: first_layer,
@@ -314,6 +330,7 @@ impl Presenter {
                         min,
                         max,
                         color: colour,
+                        fill,
                     }),
                 });
             }

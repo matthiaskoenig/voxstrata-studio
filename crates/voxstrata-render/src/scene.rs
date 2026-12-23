@@ -887,4 +887,22 @@ pub struct BoxLayer {
     pub max: Vec3,
     /// The line colour (linear RGBA).
     pub color: [f32; 4],
+    /// What fills the box: along it the outline is not drawn.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fill: BoxFill,
+}
+
+/// What fills a box an outline is drawn of, opaque: the edges of the box are the edges of what
+/// fills it there, and the outline is drawn where they are not (a line along an edge of a body
+/// shows by turns, pixel by pixel, and as dots beside it).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BoxFill {
+    /// Nothing: all of the outline is drawn.
+    #[default]
+    Nothing,
+    /// All of it: none of the outline is drawn.
+    Whole,
+    /// The side a clip keeps: the outline is drawn on the side it cuts away.
+    Kept(Clip),
 }

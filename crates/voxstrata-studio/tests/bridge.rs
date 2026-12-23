@@ -53,6 +53,7 @@ fn scene() -> RenderScene {
                     min: Vec3::ZERO,
                     max: Vec3::splat(64.0),
                     color: [0.3, 0.3, 0.3, 1.0],
+                    fill: Default::default(),
                 }),
             },
             Layer {
