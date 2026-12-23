@@ -3,7 +3,8 @@
 //! is drawn capped at the top (a marker pointing up), never at the plot's edge; the first
 //! frame's marker is drawn whole, with room beside it. Its header shows the title, the last
 //! frame's time and the legend as far as they fit, in that order. Its axis is labelled in round
-//! steps, a few labels apart by room enough to read them.
+//! steps, a few labels apart by room enough to read them, its 0 with its grid line a little above
+//! the plot's bottom edge.
 
 use egui::{Stroke, Ui, vec2};
 use voxstrata_ui::{text, theme_in, weight};
@@ -19,6 +20,10 @@ const ROOM: f64 = 0.1;
 
 /// The plot's room above its axis's top, a share of it.
 const HEADROOM: f64 = 0.06;
+
+/// The plot's room under its axis' 0, points: half the label's height and a little, so that the
+/// 0 has its grid line and its label whole inside the plot.
+pub const FOOT: f64 = 8.0;
 
 /// The most labels on the plot's axis, 0 among them.
 pub const MOST_LABELS: usize = 5;
@@ -55,6 +60,8 @@ pub struct Drawn {
     pub frame: egui::Rect,
     /// Where the first frame is drawn, points (none: no frame).
     pub first: Option<egui::Pos2>,
+    /// Where the axis' 0 is drawn (its height in the window), points.
+    pub zero: f32,
 }
 
 impl Default for Drawn {
@@ -64,6 +71,7 @@ impl Default for Drawn {
             labels: Vec::new(),
             frame: egui::Rect::NOTHING,
             first: None,
+            zero: 0.0,
         }
     }
 }
@@ -93,7 +101,7 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> Drawn {
     header(ui, samples.last().copied());
     let top = axis_top(samples);
     // the plot fills the rest of the pane
-    let height = f64::from(ui.available_height());
+    let height = (f64::from(ui.available_height()) - FOOT).max(1.0);
     let step = axis_step(top * (1.0 + HEADROOM), height);
     let labels: Vec<f64> = (0..)
         .map(|i| f64::from(i) * step)
@@ -145,7 +153,11 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> Drawn {
             let room = f64::from(MARKER_RADIUS) + 1.0;
             let side = capacity as f64 * room / (width - 2.0 * room).max(1.0);
             plot.set_plot_bounds_x(-side..=capacity as f64 + side);
-            plot.set_plot_bounds_y(0.0..=top * (1.0 + HEADROOM));
+            // (the 0 above the plot's bottom edge by its foot)
+            let high = top * (1.0 + HEADROOM);
+            let height = f64::from(plot.transform().frame().height());
+            let foot = high * FOOT / (height - FOOT).max(1.0);
+            plot.set_plot_bounds_y(-foot..=high);
             plot.hline(
                 egui_plot::HLine::new("60 fps", 1000.0 / 60.0)
                     .color(p.muted)
@@ -182,6 +194,10 @@ pub fn show(ui: &mut Ui, samples: &[f32], capacity: usize) -> Drawn {
                 .transform
                 .position_from_point(&egui_plot::PlotPoint::new(0.0, capped(ms)))
         }),
+        zero: shown
+            .transform
+            .position_from_point(&egui_plot::PlotPoint::new(0.0, 0.0))
+            .y,
     }
 }
 

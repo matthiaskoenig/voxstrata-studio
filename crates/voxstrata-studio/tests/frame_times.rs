@@ -181,6 +181,31 @@ fn the_plot_draws_its_axis_above_the_frames_shown() {
 }
 
 #[test]
+fn the_axis_0_has_its_line_and_its_label_inside_the_plot() {
+    // the 0 of the axis is drawn above the plot's bottom edge, by half its label's height and
+    // a little: its grid line shows and its label is whole, at any height of the pane
+    for height in [120.0, 200.0, 420.0] {
+        let mut h = Harness::builder()
+            .with_size([260.0, height])
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_ui_state(
+                move |ui, drawn: &mut Drawn| *drawn = show(ui, &[16.7, 12.0, 0.0], 300),
+                Drawn::default(),
+            );
+        h.run();
+        let drawn = h.state();
+        let under = drawn.frame.bottom() - drawn.zero;
+        assert!(
+            (7.0..=9.0).contains(&under),
+            "at {height}: the axis' 0 at {} in the plot {:?}, {under} above its bottom",
+            drawn.zero,
+            drawn.frame
+        );
+        assert_eq!(drawn.labels.first(), Some(&0.0));
+    }
+}
+
+#[test]
 fn the_first_frame_is_drawn_whole_inside_the_plot() {
     // the first frame alone (its marker of the last frame), and one capped past the ceiling (its
     // marker pointing up)

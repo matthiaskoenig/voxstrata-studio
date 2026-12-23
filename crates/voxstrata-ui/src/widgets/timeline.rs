@@ -205,7 +205,9 @@ impl Timeline<'_> {
                 } else {
                     whole
                 };
-                let track_width = (ui.available_width() - label_width - 12.0).max(MIN_RAIL);
+                // (the rail, the row's spacing after it, the gap and the time fill the row)
+                let between = 12.0 + ui.spacing().item_spacing.x;
+                let track_width = (ui.available_width() - label_width - between).max(MIN_RAIL);
                 places[1] = self.rail(ui, track_width, &mut action);
                 ui.add_space(12.0);
                 self.time_label(ui, label_width, &value, &total, true);

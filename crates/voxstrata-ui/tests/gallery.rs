@@ -293,6 +293,8 @@ fn a_timeline_in_a_narrow_window_keeps_within_it() {
             .build_ui(move |ui| {
                 let times = [0.0, 1.0, 2.0, 4.0];
                 let (mut current, mut playing, mut held, mut speed) = (1, false, false, 2.0);
+                // (its room before it is drawn: a row past it would widen it)
+                let room = ui.max_rect();
                 let (row, _, places) = voxstrata_ui::widgets::Timeline {
                     times: &times,
                     current: &mut current,
@@ -304,11 +306,12 @@ fn a_timeline_in_a_narrow_window_keeps_within_it() {
                     unit: "s",
                 }
                 .show_with_rail(ui);
-                *seen.lock().unwrap() = (row.rect.right(), places[1].width());
+                // (how far the row runs past the room it was given)
+                *seen.lock().unwrap() = (row.rect.right() - room.right(), places[1].width());
             });
         h.run();
-        let (row, rail) = *right.lock().unwrap();
-        assert!(row <= width + 0.5, "at {width}: the row ends at {row}");
+        let (past, rail) = *right.lock().unwrap();
+        assert!(past <= 0.5, "at {width}: the row runs {past} past its room");
         assert!(rail >= 60.0, "at {width}: a rail of {rail}");
     }
 }

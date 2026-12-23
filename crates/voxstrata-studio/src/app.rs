@@ -1507,6 +1507,16 @@ impl StudioApp {
         self.server.as_ref()
     }
 
+    /// Say `label` where the server's address is said ([`ServerView::show_as`], for the
+    /// pictures of tests).
+    ///
+    /// [`ServerView::show_as`]: crate::server_view::ServerView::show_as
+    pub fn show_server_as(&mut self, label: &str) {
+        if let Some(view) = &mut self.server {
+            view.show_as(label);
+        }
+    }
+
     /// Whether the window shows the server (its stores and runs) rather than a store.
     pub fn showing_server(&self) -> bool {
         self.studio.is_none() || (self.server.is_some() && self.showing_server)

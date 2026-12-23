@@ -151,6 +151,12 @@ impl ServerView {
         ctx.request_repaint();
     }
 
+    /// Say `label` where the server's address is said (for the pictures of tests, whose server
+    /// answers at another port in each run).
+    pub fn show_as(&mut self, label: &str) {
+        self.label = label.to_owned();
+    }
+
     /// The server's root.
     pub fn base(&self) -> &Url {
         self.client.base()
@@ -449,7 +455,8 @@ impl ServerView {
         let t = theme_in(ui);
         let p = t.palette;
         let mut action = ServerAction::None;
-        ui.set_max_width(ui.available_width().min(960.0));
+        // (the heading over the window's width, the button to start a run at its right edge as
+        // the title bar's search over it; the lists under it in a column)
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if back && icon_button(ui, icons::ARROW_LEFT, "Back to the store", None).clicked() {
@@ -479,6 +486,7 @@ impl ServerView {
                 });
             }
         });
+        ui.set_max_width(ui.available_width().min(960.0));
         ui.add_space(12.0);
         let mut form = self.open.reason().is_some();
         match self.state.clone() {

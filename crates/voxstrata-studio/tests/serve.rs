@@ -12,7 +12,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
 use voxstrata_compute::serve::testing::{self, FakeServe};
-use voxstrata_compute::serve::{RunState, ServeMessage, StoreEntry, Url};
+use voxstrata_compute::serve::{RunState, ServeMessage, Url};
 use voxstrata_doc::present::NOT_WRITTEN;
 use voxstrata_io::testing::Result5Builder;
 use voxstrata_studio::server_view::Connection;
@@ -47,6 +47,14 @@ fn harness_sized(path: &Path, every: Duration, size: [f32; 2]) -> Harness<'stati
                 .expect("the window")
                 .with_refresh_every(every)
         })
+}
+
+/// The window of the server at `base`, which it names `label`: the fake server answers at a
+/// free port, another in each run, and the pictures show the name.
+fn named_harness(base: &Url, label: &str) -> Harness<'static, StudioApp> {
+    let mut h = server_harness(base);
+    h.state_mut().show_server_as(label);
+    h
 }
 
 fn server_harness(base: &Url) -> Harness<'static, StudioApp> {
@@ -105,26 +113,6 @@ fn snapshot(h: &mut Harness<'static, StudioApp>, results: &mut SnapshotResults, 
     h.event(egui::Event::PointerGone);
     settle(h);
     results.add(common::window_snapshot(h, name));
-}
-
-/// A fake server on `port` (its pictures show the address), else on any (pictures not compared).
-fn fake_on(port: u16, stores: Vec<StoreEntry>, token: Option<&str>) -> (FakeServe, bool) {
-    match FakeServe::start_on(port, stores.clone(), token) {
-        Ok(fake) => (fake, true),
-        Err(e) => {
-            eprintln!("port {port} is taken ({e}): the picture is not compared");
-            (FakeServe::start(stores, token), false)
-        }
-    }
-}
-
-/// The pictures compared (not on a machine which renders them otherwise).
-fn compare_if(results: SnapshotResults, fixed: bool) {
-    if fixed {
-        compare(results);
-    } else {
-        let _ = results.into_inner();
-    }
 }
 
 /// The pictures compared (not on a machine which renders them otherwise).
@@ -200,9 +188,9 @@ fn a_failed_refresh_shows_over_the_canvas() {
 fn the_server_lists_its_stores_and_opens_one() {
     let root = tempfile::tempdir().unwrap();
     builder().write(&root.path().join("runs/a/result.zarr"));
-    let (fake, fixed) = fake_on(47_811, vec![testing::store("runs/a", 3, 3)], None);
+    let fake = FakeServe::start(vec![testing::store("runs/a", 3, 3)], None);
     let fake = fake.with_files(root.path());
-    let mut h = server_harness(fake.base());
+    let mut h = named_harness(fake.base(), "127.0.0.1:47811");
     settle(&mut h);
     assert!(h.state().showing_server());
     assert_eq!(
@@ -236,13 +224,13 @@ fn the_server_lists_its_stores_and_opens_one() {
         .click();
     settle(&mut h);
     assert!(!h.state().showing_server());
-    compare_if(results, fixed);
+    compare(results);
 }
 
 #[test]
 fn a_server_needing_a_token_asks_for_it_once() {
-    let (fake, fixed) = fake_on(47_812, vec![testing::store("runs/a", 3, 3)], Some("s3cret"));
-    let mut h = server_harness(fake.base());
+    let fake = FakeServe::start(vec![testing::store("runs/a", 3, 3)], Some("s3cret"));
+    let mut h = named_harness(fake.base(), "127.0.0.1:47812");
     settle(&mut h);
     assert!(h.state().server_view().unwrap().asks_token());
     let label = h.state().server_view().unwrap().label().to_owned();
@@ -270,7 +258,7 @@ fn a_server_needing_a_token_asks_for_it_once() {
     let taken = view.credential().expect("the token typed");
     assert_eq!(taken.secret(), "s3cret");
     assert_eq!(taken.server(), fake.base().as_str());
-    compare_if(results, fixed);
+    compare(results);
 }
 
 #[test]
@@ -310,9 +298,16 @@ fn an_address_that_is_no_server_says_so_once() {
 
 #[test]
 fn a_run_starts_from_the_form_and_stop_says_so() {
-    let (fake, fixed) = fake_on(47_813, Vec::new(), None);
-    let mut h = server_harness(fake.base());
+    let fake = FakeServe::start(Vec::new(), None);
+    let mut h = named_harness(fake.base(), "127.0.0.1:47813");
     settle(&mut h);
+    // the button to start one stands at the window's right edge, as the title bar's search
+    // over it does (not at the end of the lists' column, in the middle of a wide window)
+    let button = h.get_by_role_and_label(Role::Button, "New run").rect();
+    assert!(
+        (button.right() - (1280.0 - 24.0)).abs() <= 1.0,
+        "the New run button at {button:?} in a window 1280 wide"
+    );
     h.get_by_role_and_label(Role::Button, "New run").click();
     settle(&mut h);
     type_into(&mut h, "Study", "nope.json");
@@ -347,7 +342,7 @@ fn a_run_starts_from_the_form_and_stop_says_so() {
         h.state().server_view().unwrap().runs()[0].state,
         RunState::Stopped
     );
-    compare_if(results, fixed);
+    compare(results);
 }
 
 #[test]
@@ -444,7 +439,7 @@ fn link_harness(
 fn a_link_keeps_the_server_its_store_came_from_and_the_token_typed_for_it() {
     let root = tempfile::tempdir().unwrap();
     builder().write(&root.path().join("runs/a/result.zarr"));
-    let (fake, _) = fake_on(0, vec![testing::store("runs/a", 3, 3)], Some("s3cret"));
+    let fake = FakeServe::start(vec![testing::store("runs/a", 3, 3)], Some("s3cret"));
     let fake = fake.with_files(root.path());
     let base = fake.base().to_string();
     let store = format!("{base}g/{}/stores/runs/a/result.zarr", testing::GENERATION);
