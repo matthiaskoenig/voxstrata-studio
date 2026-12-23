@@ -89,9 +89,10 @@ From three rounds a store and mode, ms from the navigation, of the page with mar
 
 Not changed here: it is a miss, for a later milestone.
 
-`cargo xtask web-e2e` times two more views while they turn, in the worker at 2560 x 1440, on the final
-build: a mesh with its vessel trees, flow lines and pressure lines, and a small cube's geometry with
-its trees and terminals: 16.7 ms a frame each (p95 16.9 and 16.8 ms), the display's rate.
+`cargo xtask web-e2e` times three more views while they turn, in the worker at 2560 x 1440, on the
+final build: the volume of a mesh, a mesh with its vessel trees, flow lines and pressure lines, and a
+small cube's geometry with its trees and terminals: 16.7 ms a frame each (p95 16.8 ms), the display's
+rate.
 
 ## Trees of 100 000 terminals
 

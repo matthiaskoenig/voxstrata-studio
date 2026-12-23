@@ -99,3 +99,11 @@ $ cargo run --release -p voxstrata-studio --example locate_time -- <lobules7> <v
 {"mesh":"uniform","cells":546750,"locator_s":0.053656994,"points":20250,"most_cells_in_a_bucket":48,"locate_us":{"p50":0.451,"p90":0.6759999999999999,"p99":1.335,"max":28.449}}
 {"mesh":"refined 100 : 1","cells":546750,"locator_s":0.047901282,"points":20250,"most_cells_in_a_bucket":4374,"locate_us":{"p50":1.342,"p90":9.959999999999999,"p99":42.344,"max":122.90599999999999}}
 {"mesh":"refined 10000 : 1","cells":546750,"locator_s":0.048646133,"points":20250,"most_cells_in_a_bucket":82944,"locate_us":{"p50":33.75,"p90":985.1250000000001,"p99":2248.816,"max":2655.184}}
+
+## The timed views of the browser check
+
+$ cargo xtask web-e2e
+
+the volume of a mesh orbited (worker, 2560 x 1440 px): frames 16.7 ms median (60 fps), 16.8 ms p95
+the vessel trees, flow lines and pressure lines of a mesh orbited (worker, 2560 x 1440 px): frames 16.7 ms median (60 fps), 16.8 ms p95
+a cube's geometry, its trees and terminal points, orbited (worker, 2560 x 1440 px): frames 16.7 ms median (60 fps), 16.8 ms p95
