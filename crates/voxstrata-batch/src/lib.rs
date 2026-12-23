@@ -192,6 +192,8 @@ pub struct Batch {
     clears: Vec<Clearance>,
     /// Whether the samples of the images' values were taken (they say which are drawn in log).
     sampled: bool,
+    /// The slide drawn under the data, whose tiles are read as the frames show them.
+    slide: Option<(voxstrata_render::SlideId, Arc<voxstrata_io::slide::Slide>)>,
 }
 
 /// Whether two surfaces wanted are the same.
@@ -296,8 +298,9 @@ impl Batch {
             ids.insert(name.clone(), id);
             by_name.insert(name, source);
         }
+        // (a panel of no variable shows a geometry alone: [`Batch::set_geometry`])
         for panel in &doc.panels {
-            if !ids.contains_key(&panel.variable) {
+            if !panel.variable.is_empty() && !ids.contains_key(&panel.variable) {
                 return Err(BatchError::Document(format!(
                     "panels.variable `{}`: not among the sources",
                     panel.variable
@@ -336,6 +339,7 @@ impl Batch {
             mesh_kept: voxstrata_doc::present::MeshKept::new(),
             clears: Vec::new(),
             sampled: false,
+            slide: None,
         })
     }
 
@@ -387,6 +391,7 @@ impl Batch {
             mesh_kept: voxstrata_doc::present::MeshKept::new(),
             clears: Vec::new(),
             sampled: false,
+            slide: None,
         })
     }
 
@@ -401,6 +406,100 @@ impl Batch {
             not_drawn,
             lumen: false,
         }));
+    }
+
+    /// Draw the geometry store of `pieces` over the data, or alone in the panels of no
+    /// variable (Studio's exports: the pieces its window made).
+    ///
+    /// # Errors
+    /// Where the device does not take its areas ([`BatchError::Data`], in the renderer's
+    /// words).
+    pub fn set_geometry(
+        &mut self,
+        pieces: &voxstrata_doc::present::GeometryPieces,
+    ) -> Result<(), BatchError> {
+        if !pieces.tubes.is_empty() {
+            let not_drawn = self.renderer.add_tubes(
+                &self.gpu,
+                voxstrata_doc::present::GEOMETRY_TUBES,
+                &pieces.tubes,
+            );
+            debug_assert!(
+                pieces
+                    .shown
+                    .trees
+                    .as_ref()
+                    .is_none_or(|t| t.not_drawn == not_drawn)
+            );
+        }
+        for (id, points) in &pieces.points {
+            self.renderer.add_points(&self.gpu, *id, points);
+        }
+        let refused = |e: voxstrata_render::FemError| {
+            BatchError::Data(format!("the geometry's areas are not drawn: {e}"))
+        };
+        for (id, geometry, cells) in &pieces.fems {
+            self.renderer
+                .add_fem(&self.gpu, *id, geometry)
+                .map_err(refused)?;
+            // no values: each area in its tag's colour
+            let none = vec![f32::NAN; *cells];
+            self.renderer
+                .set_fem_values(&self.gpu, *id, voxstrata_render::FemValues::PerCell(&none))
+                .map_err(refused)?;
+        }
+        self.presenter.set_geometry(Some(pieces.shown.clone()));
+        Ok(())
+    }
+
+    /// Draw the slide `slide` under the data as `layer` says (its brightness and contrast; the
+    /// document says whether it shows and how opaque it is): its tiles are read as the frames
+    /// show them.
+    pub fn set_slide(
+        &mut self,
+        slide: Arc<voxstrata_io::slide::Slide>,
+        layer: voxstrata_render::SlideLayer,
+    ) {
+        self.renderer.add_slide(layer.slide, slide.pyramid());
+        self.presenter.set_slide(Some(layer));
+        self.slide = Some((layer.slide, slide));
+    }
+
+    /// Read the tiles of the slide the views of `scene` show and do not have yet; whether any
+    /// were asked for.
+    async fn update_slide(
+        &mut self,
+        scene: &voxstrata_render::RenderScene,
+        tiles: &[Tile],
+    ) -> Result<bool, BatchError> {
+        let Some((id, slide)) = self.slide.clone() else {
+            return Ok(false);
+        };
+        let mut wanted = Vec::new();
+        for &(panel, [_, _, w, h]) in tiles {
+            let view = Presenter::view_id(panel);
+            for wish in self
+                .renderer
+                .slide_requests(scene, view, (w.max(1), h.max(1)))
+            {
+                if wish.0 == id && !wanted.contains(&wish.1) {
+                    wanted.push(wish.1);
+                }
+            }
+        }
+        for key in &wanted {
+            let tile = slide
+                .tile(key.level, key.tile)
+                .await
+                .map_err(|e| BatchError::Data(format!("the slide {}: {e}", slide.name)))?;
+            if !self.renderer.upload_slide_tile(&self.gpu, id, *key, &tile) {
+                return Err(BatchError::Data(format!(
+                    "the slide {}: a tile of level {} is not of its size",
+                    slide.name, key.level
+                )));
+            }
+        }
+        Ok(!wanted.is_empty())
     }
 
     /// Start from the pieces of the mesh another presenter made (Studio's window's): what it
@@ -500,6 +599,7 @@ impl Batch {
                 ));
             }
             let wanted = self.unread(wanted);
+            let missing = missing | self.update_slide(&scene, &tiles).await?;
             if wanted.is_empty()
                 && !missing
                 && !asked

@@ -59,11 +59,6 @@ fn reloads(
         is.dimensions(),
         "{what}: the picture's size"
     );
-    if let Ok(dir) = std::env::var("RELOAD_PICTURES") {
-        let name = what.replace(' ', "-");
-        was.save(format!("{dir}/{name}-was.png")).unwrap();
-        is.save(format!("{dir}/{name}-is.png")).unwrap();
-    }
     let differ = was
         .pixels()
         .zip(is.pixels())

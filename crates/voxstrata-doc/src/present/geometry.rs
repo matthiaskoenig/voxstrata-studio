@@ -132,6 +132,21 @@ pub struct GeometryShown {
     pub polygons: Vec<PolygonsShown>,
 }
 
+/// The pieces of a geometry store as a renderer takes them, with what the panels draw of
+/// them: what a window puts on its stage, and voxstrata-batch on its renderer for an export.
+#[derive(Clone, Debug)]
+pub struct GeometryPieces {
+    /// What the panels draw of it.
+    pub shown: GeometryShown,
+    /// The tubes of its graphs ([`GEOMETRY_TUBES`]; their trees those of `shown`).
+    pub tubes: Vec<voxstrata_render::Tube>,
+    /// Its point sets.
+    pub points: Vec<(PointsId, Vec<voxstrata_render::Point>)>,
+    /// Its areas by polygon set and tag: their triangles and the number of their cells (drawn
+    /// without values, each in its tag's colour).
+    pub fems: Vec<(FemId, voxstrata_render::FemGeometry, usize)>,
+}
+
 /// What an entry of a key marks: a point, an area or a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyMark {

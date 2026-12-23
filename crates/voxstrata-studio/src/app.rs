@@ -2441,14 +2441,6 @@ impl Studio {
         }
     }
 
-    /// The opacity the data is drawn at over the slide while one is shown; none while none is.
-    fn data_opacity_over_slide(&self) -> Option<f32> {
-        self.slide
-            .as_ref()
-            .filter(|s| s.visible)
-            .map(|s| s.data_opacity.clamp(0.0, 1.0))
-    }
-
     /// Show or hide the slide; shown again, the tiles that failed are read again.
     fn show_slide(&mut self, visible: bool) {
         let Some(slide) = &mut self.slide else {
@@ -2675,21 +2667,13 @@ impl Studio {
 
     /// Whether panel `index` draws data (a raster or a result) under the geometry.
     fn data_under(&self, index: usize) -> bool {
-        self.doc.shared.data_shown
-            && self
-                .doc
-                .panels
-                .get(index)
-                .is_some_and(|p| !p.variable.is_empty())
+        voxstrata_doc::present::data_under(&self.doc, index)
     }
 
     /// Whether panel `index` fills the geometry's areas: as asked, else where nothing is drawn
     /// under them (over data they are outlines alone, its colours read true).
     fn areas_filled(&self, index: usize) -> bool {
-        self.doc
-            .shared
-            .areas_filled
-            .unwrap_or(!self.data_under(index))
+        voxstrata_doc::present::areas_filled(&self.doc, index)
     }
 
     /// The opacity panel `index` fills the geometry's areas at; none where it does not.
@@ -4883,11 +4867,8 @@ impl Studio {
         // the document's time and the panel's picture
         self.doc.shared.time = self.times.get(self.time).copied();
         self.presenter.look.background = linear(self.view_bg);
-        self.presenter.look.bounds = self
-            .doc
-            .shared
-            .bounds_shown
-            .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
+        // (drawn where the document shows them: the presenter's to hide)
+        self.presenter.look.bounds = Some(linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
         // the tags' colours stand out on the views' background (dark in either theme)
         self.presenter.look.tags = crate::mesh::tag_colours();
         // a surface whose values could not be read: bare, in the theme's neutral
@@ -4896,14 +4877,16 @@ impl Studio {
         for (id, why) in self.stage.take_volume_refusals() {
             self.presenter.volume_refused(id, why);
         }
-        // over a slide shown, the data at its opacity over the slide (the document keeps the
-        // one the user set for the data alone, back as soon as the slide is hidden)
-        let alone = self.doc.shared.tissue_opacity;
-        if let Some(over) = self.data_opacity_over_slide() {
-            self.doc.shared.tissue_opacity = over;
+        // the slide under the data as the document keeps it: the presenter draws the data over
+        // it at its opacity over a slide, and shows and hides the layers as the document says
+        if let Some(slide) = &self.slide {
+            self.doc.shared.slide_shown = slide.visible;
+            self.doc.shared.slide_opacity = slide.opacity;
+            self.doc.shared.data_over_slide = slide.data_opacity.clamp(0.0, 1.0);
         }
+        self.presenter
+            .set_slide(self.slide.as_ref().map(crate::slide::Shown::layer));
         let (mut scene, requests, mut notes) = self.presenter.frame(&self.doc, &[port]);
-        self.doc.shared.tissue_opacity = alone;
         // the mesh's surfaces of this frame go on the stage before it draws
         crate::mesh::apply(&mut self.presenter, &mut self.stage);
         if scene
@@ -4989,43 +4972,16 @@ impl Studio {
                     };
             }
         }
-        crate::mesh::show_data(
-            &mut scene,
-            self.dataset.mesh().is_some(),
-            self.doc.shared.data_shown,
-        );
-        // the slide under the data, in the store's frame
-        if let Some(slide) = self.slide.as_ref().filter(|s| s.visible) {
-            let layer = voxstrata_doc::present::slide_layer(index);
-            scene.layers.push(voxstrata_render::Layer {
-                id: layer,
-                visible: true,
-                kind: LayerKind::Slide(slide.layer()),
-            });
-            if let Some(v) = scene.views.iter_mut().find(|v| v.id == id) {
-                v.layers.insert(0, layer);
-            }
-        }
         let mut kinds = [0; GEOMETRY_KINDS.len()];
-        for layer in &mut scene.layers {
-            if voxstrata_doc::present::is_geometry_layer(layer.id) {
-                if voxstrata_doc::present::is_area_fill_layer(layer.id) {
-                    layer.visible = self.doc.shared.geometry_shown && self.areas_filled(index);
-                    if let LayerKind::Fem(fill) = &mut layer.kind {
-                        fill.opacity = voxstrata_doc::present::area_opacity(self.data_under(index));
-                    }
-                } else {
-                    layer.visible = self.doc.shared.geometry_shown;
-                }
-                if layer.visible {
-                    kinds[match layer.kind {
-                        LayerKind::Tubes(_) => 0,
-                        LayerKind::Points(_) => 1,
-                        LayerKind::Fem(_) => 2,
-                        LayerKind::Lines(_) => 3,
-                        _ => 4,
-                    }] += 1;
-                }
+        for layer in &scene.layers {
+            if voxstrata_doc::present::is_geometry_layer(layer.id) && layer.visible {
+                kinds[match layer.kind {
+                    LayerKind::Tubes(_) => 0,
+                    LayerKind::Points(_) => 1,
+                    LayerKind::Fem(_) => 2,
+                    LayerKind::Lines(_) => 3,
+                    _ => 4,
+                }] += 1;
             }
         }
         if self.geometry_drawn.len() <= index {

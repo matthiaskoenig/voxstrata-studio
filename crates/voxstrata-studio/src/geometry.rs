@@ -261,6 +261,17 @@ impl Made {
         self.rasters.iter().map(|r| r.info.clone()).collect()
     }
 
+    /// Its pieces as a renderer takes them (an export's: voxstrata-batch draws them as the
+    /// window does).
+    pub fn pieces(&self) -> voxstrata_doc::present::GeometryPieces {
+        voxstrata_doc::present::GeometryPieces {
+            shown: self.shown.clone(),
+            tubes: self.tubes.clone(),
+            points: self.points.clone(),
+            fems: self.fems.clone(),
+        }
+    }
+
     /// Put the pieces on `stage` and show them in `presenter`.
     pub fn apply(&self, stage: &mut Stage, presenter: &mut Presenter) {
         if !self.tubes.is_empty() {

@@ -489,27 +489,6 @@ pub fn making(jobs: &MeshJobs) -> Option<String> {
     }
 }
 
-/// Show or hide (`visible`) the layers of `scene` of the store's data, as the Volume (Mesh)
-/// switch does: a volume's, or everything of a `mesh` (its surfaces, the outlines of its tags
-/// and its iso-surfaces), not the lines and arrows of its perfusion.
-pub fn show_data(scene: &mut voxstrata_render::RenderScene, mesh: bool, visible: bool) {
-    use voxstrata_render::LayerKind;
-    for layer in &mut scene.layers {
-        // the perfusion's lines are drawn over the data, not of it
-        let of_the_data = match layer.kind {
-            // the geometry over the data is shown on its own
-            _ if voxstrata_doc::present::is_geometry_layer(layer.id) => false,
-            LayerKind::Volume(_) | LayerKind::Cutaway(_) => true,
-            LayerKind::Lines(_) if voxstrata_doc::present::is_flow_layer(layer.id) => false,
-            LayerKind::Fem(_) | LayerKind::Lines(_) | LayerKind::Mesh(_) => mesh,
-            _ => false,
-        };
-        if of_the_data {
-            layer.visible = visible;
-        }
-    }
-}
-
 /// What the status bar says of a mesh: its vertices and cells.
 pub fn describe(mesh: &MeshSummary) -> String {
     let cells = if mesh.dim == 3 {

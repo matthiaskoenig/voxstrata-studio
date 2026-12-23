@@ -134,9 +134,42 @@ impl Studio {
     pub(super) fn export_batch(&self) -> Result<ExportBatch, voxstrata_batch::BatchError> {
         let mut doc = self.doc.clone();
         doc.shared.time = self.times.get(self.time).copied();
+        // the 3D camera as the window has it now, moved or fitted to its view: an export fits
+        // none of its own
+        let three_d = self.store_3d();
+        if let Some(view) = doc
+            .panels
+            .iter()
+            .position(|p| three_d && p.settings.view == voxstrata_doc::ViewKind::ThreeD)
+            .and_then(|i| self.views.get(i))
+        {
+            doc.shared.camera = Some(view.state());
+        }
         let look = self.presenter.look;
         let clears = self.clears.clone();
+        // what the window draws beside the data: the geometry, the slide under it (as the
+        // document keeps it) and a mesh store's vessel trees
+        let geometry = self.geometry.as_ref().map(|g| g.pieces());
+        let slide = self.slide.as_ref().map(|s| (s.slide.clone(), s.layer()));
+        if let Some(slide) = &self.slide {
+            doc.shared.slide_shown = slide.visible;
+            doc.shared.slide_opacity = slide.opacity;
+            doc.shared.data_over_slide = slide.data_opacity.clamp(0.0, 1.0);
+        }
+        let beside = move |batch: &mut voxstrata_batch::Batch| {
+            if let Some(pieces) = &geometry {
+                batch.set_geometry(pieces)?;
+            }
+            if let Some((slide, layer)) = slide {
+                batch.set_slide(slide, layer);
+            }
+            Ok::<(), voxstrata_batch::BatchError>(())
+        };
         if let Some(mesh) = self.dataset.mesh() {
+            let trees = self
+                .dataset
+                .vessels()
+                .map(|v| (v.tubes(), v.trees.to_vec()));
             let gpu = self.gpu.clone();
             let maker = self
                 .mesh_jobs
@@ -146,6 +179,10 @@ impl Studio {
             return Ok(Box::new(move || {
                 let mut batch = voxstrata_batch::Batch::with_mesh(&gpu, &doc, mesh, maker)?;
                 batch.seed_mesh(pieces);
+                if let Some((tubes, trees)) = trees {
+                    batch.set_mesh_tubes(&tubes, trees);
+                }
+                beside(&mut batch)?;
                 batch.set_look(look);
                 batch.set_clears(clears);
                 Ok(batch)
@@ -166,6 +203,7 @@ impl Studio {
             self.dataset.store.clone(),
             sources,
         )?;
+        beside(&mut batch)?;
         batch.set_look(look);
         batch.set_clears(clears);
         Ok(Box::new(move || Ok(batch)))

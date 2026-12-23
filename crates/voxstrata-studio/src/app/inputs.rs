@@ -47,6 +47,7 @@ fn create_new(
 /// Reserve a name for a file to be written into `dir` as `name` later (an export, drawn
 /// first): the first free one (`name`, else `stem-1.ending`, ...; never one `taken`), made as
 /// an empty file at once, so that another export asked for meanwhile takes the next.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn reserve(
     dir: &Path,
     name: &str,

@@ -22,18 +22,21 @@ use voxstrata_pipeline::iso::{default_levels, iso_lod, uniform_span};
 mod geometry;
 mod mesh;
 mod mesh_volume;
+mod shown;
 mod voxels;
 
 pub use geometry::{
     AREA_OPACITY, AREA_OVER_DATA, AreasShown, ChainsShown, FIRST_GEOMETRY_FEM,
-    FIRST_GEOMETRY_POINTS, GEOMETRY_TUBES, GeometryShown, KeyEntry, KeyMark, POINT_RADIUS_PX,
-    PointsShown, PolygonsShown, SetKey, area_opacity, is_area_fill_layer, is_geometry_layer,
+    FIRST_GEOMETRY_POINTS, GEOMETRY_TUBES, GeometryPieces, GeometryShown, KeyEntry, KeyMark,
+    POINT_RADIUS_PX, PointsShown, PolygonsShown, SetKey, area_opacity, is_area_fill_layer,
+    is_geometry_layer,
 };
 pub use mesh::{
     FIRST_MESH_ISO, GeometryKey, MESH_TUBES, MeshKept, MeshMade, MeshPieces, MeshUpdate, MeshWant,
     fem_refusal, make, mesh_images,
 };
 pub use mesh_volume::{PointsRead, PointsWant, grid_refused, make_brick, mesh_grid, read_points};
+pub use shown::{areas_filled, data_under};
 
 use crate::flow::Flow;
 pub use crate::flow::{
@@ -513,6 +516,8 @@ pub struct Presenter {
     mesh: Option<mesh::MeshShown>,
     /// The geometry store shown, on its own or over the data.
     geometry: Option<GeometryShown>,
+    /// The slide drawn under the data ([`Presenter::set_slide`]).
+    slide: Option<voxstrata_render::SlideLayer>,
     /// What the host is to forget of a mesh no longer shown.
     forgotten: Vec<MeshUpdate>,
     /// What the views draw besides the data.
@@ -588,6 +593,7 @@ impl Presenter {
             flow: Flow::default(),
             mesh: None,
             geometry: None,
+            slide: None,
             forgotten: Vec::new(),
             look: Look::default(),
             categories: BTreeMap::new(),
@@ -1209,6 +1215,38 @@ impl Presenter {
     /// The scene of `views`, the bricks their slices need (the coarsest level first) and what
     /// the panels say.
     pub fn frame(
+        &mut self,
+        doc: &Document,
+        views: &[ViewPort],
+    ) -> (RenderScene, Vec<Request>, Vec<PanelNote>) {
+        // over a slide shown, the data at its opacity over the slide (the document keeps the
+        // one set for the data alone, back as soon as the slide is hidden)
+        let over_slide;
+        let doc = if self.slide_shown(doc).is_some()
+            && doc.shared.tissue_opacity != doc.shared.data_over_slide
+        {
+            over_slide = {
+                let mut over = doc.clone();
+                over.shared.tissue_opacity = doc.shared.data_over_slide;
+                over
+            };
+            &over_slide
+        } else {
+            doc
+        };
+        // the bounds are drawn in the look's colour where the document shows them
+        let bounds = self.look.bounds;
+        if !doc.shared.bounds_shown {
+            self.look.bounds = None;
+        }
+        let (mut scene, requests, notes) = self.frame_of(doc, views);
+        self.look.bounds = bounds;
+        self.apply_shown(doc, &mut scene);
+        (scene, requests, notes)
+    }
+
+    /// [`Presenter::frame`] before the document's shown and hidden layers are applied.
+    fn frame_of(
         &mut self,
         doc: &Document,
         views: &[ViewPort],
