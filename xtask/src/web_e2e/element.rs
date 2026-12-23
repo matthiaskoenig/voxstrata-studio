@@ -191,6 +191,9 @@ const EARLY_MARKUP: &str = r#"<!DOCTYPE html>
 </html>
 "#;
 
+/// The voxel result without a geometry which `write_voxels` writes beside the page.
+const VOXELS: &str = "voxels-no-geometry.zarr";
+
 /// The query of the view the first check opens in the full page and in an element.
 const VIEW: &str = "p1.view=3d&p1.map=magma&time=5&theme=light";
 
@@ -1659,43 +1662,30 @@ fn token_of_markup(base: &str, server: &str, out: &Path) -> Result<(), String> {
     };
 
     // a geometry of another host, written before the store (a result with no geometry of its
-    // own, which reads the one named: the examples' voxel result, where it is)
-    let voxels = Path::new(super::opening::VOXELS);
-    if voxels.exists() {
-        let link = out.join("voxels.zarr");
-        let _ = std::fs::remove_file(&link);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(voxels, &link)
-            .map_err(|e| format!("{}: {e}", link.display()))?;
-        page(&format!(
-            r#"geometry="{elsewhere}" store="{base}voxels.zarr""#
-        ))?;
-        super::token::never_given_a_token(
-            &other,
-            "geometry-cube-quad.zarr",
-            "a geometry on another host, written before the store whose token was set early",
-        )?;
-        // (and before a locked store, which is read with the token)
-        page(&format!(
-            r#"geometry="{elsewhere}" store="{base}locked/voxels.zarr""#
-        ))?;
-        wait_on(
-            "a",
-            "the locked store, its geometry of another host written first",
-            Duration::from_secs(120),
-            |s| s["store"].is_string() && s["asks_token"] != true && s["settled"] == true,
-        )
-        .map_err(|why| format!("the store's host should be read with the token: {why}"))?;
-        super::token::never_given_a_token(
-            &other,
-            "geometry-cube-quad.zarr",
-            "a geometry on another host, written before the locked store whose token was set early",
-        )?;
-    } else {
-        println!(
-            "     (no voxel result here: the geometry written before the store is not checked)"
-        );
-    }
+    // own, which reads the one named)
+    super::write_voxels(&out.join(VOXELS))?;
+    page(&format!(r#"geometry="{elsewhere}" store="{base}{VOXELS}""#))?;
+    super::token::never_given_a_token(
+        &other,
+        "geometry-cube-quad.zarr",
+        "a geometry on another host, written before the store whose token was set early",
+    )?;
+    // (and before a locked store, which is read with the token)
+    page(&format!(
+        r#"geometry="{elsewhere}" store="{base}locked/{VOXELS}""#
+    ))?;
+    wait_on(
+        "a",
+        "the locked store, its geometry of another host written first",
+        Duration::from_secs(120),
+        |s| s["store"].is_string() && s["asks_token"] != true && s["settled"] == true,
+    )
+    .map_err(|why| format!("the store's host should be read with the token: {why}"))?;
+    super::token::never_given_a_token(
+        &other,
+        "geometry-cube-quad.zarr",
+        "a geometry on another host, written before the locked store whose token was set early",
+    )?;
 
     // a store of another host, written before the server
     page(&format!(r#"store="{elsewhere}" server="{server}""#))?;

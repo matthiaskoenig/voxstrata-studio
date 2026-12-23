@@ -62,5 +62,9 @@ required-features = ["testing"]
 name = "write_slide"
 required-features = ["testing"]
 
+[[example]]
+name = "write_voxels"
+required-features = ["testing"]
+
 [lints]
 workspace = true

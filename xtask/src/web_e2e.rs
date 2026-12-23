@@ -1003,6 +1003,17 @@ fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
 
 /// Write the slide fixture `fixture` of voxstrata-io's tests at `dir` (by its example).
 fn write_slide(fixture: &str, dir: &Path) -> Result<(), String> {
+    write_fixture("write_slide", &[fixture], dir)
+}
+
+/// Write a small voxel result without a geometry at `dir` (by voxstrata-io's example).
+fn write_voxels(dir: &Path) -> Result<(), String> {
+    write_fixture("write_voxels", &[], dir)
+}
+
+/// Run voxstrata-io's `example`, which writes a store of its tests at `dir`: its `args`, then
+/// `dir`.
+fn write_fixture(example: &str, args: &[&str], dir: &Path) -> Result<(), String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .args([
@@ -1013,18 +1024,18 @@ fn write_slide(fixture: &str, dir: &Path) -> Result<(), String> {
             "--features",
             "testing",
             "--example",
-            "write_slide",
+            example,
             "--",
-            fixture,
         ])
+        .args(args)
         .arg(dir)
         .output()
-        .map_err(|e| format!("write_slide: {e}"))?;
+        .map_err(|e| format!("{example}: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
         Err(format!(
-            "write_slide {fixture}: {}",
+            "{example} {args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         ))
     }

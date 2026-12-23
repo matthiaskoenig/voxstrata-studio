@@ -404,6 +404,11 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   attributes as `element.js` defines it: a token set before that (by an inline script) is
   bound by them together, `server`, else `store`, else `geometry`, whatever their order in the
   markup.
+
+  Between setting an early token and `customElements.whenDefined("voxstrata-studio")`, do not
+  change `store`, `server` or `geometry` to another host, or set `token` after that change: the
+  element sees only the attributes it has as it is defined, so the token would be bound to the
+  other host and sent there.
 - **Its size:** the element is a block as wide as its container; where the page fits it to its
   content (a float, an inline block, a centred flex row), it is 640 px wide, at most the
   window's width less 64 px (so it fits a phone's column), and a flex row narrower than that
