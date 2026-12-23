@@ -9,6 +9,7 @@ use voxstrata_ui::widgets::{MessageKind, count_messages, message_row, section};
 use voxstrata_ui::{icons, theme_in};
 
 use super::Builder;
+use super::editors::word;
 use super::list::{Heights, Row, list};
 use super::outline::{section_name, section_of};
 
@@ -30,7 +31,7 @@ pub(crate) fn place_name(doc: &StudyDoc, at: &At) -> String {
             Ok(i) => name.push_str(&format!(" {}", i + 1)),
             Err(_) => {
                 name.push_str(INSIDE);
-                name.push_str(&cut(&key.replace("~1", "/").replace("~0", "~")));
+                name.push_str(&cut(&word(key)));
             }
         }
     }

@@ -1,6 +1,5 @@
 //! A coefficient: a constant, or a function of a map of the scene, given by a table of points.
 
-use std::cmp::Ordering;
 use std::sync::Arc;
 
 use egui::{RichText, Ui};
@@ -48,6 +47,9 @@ impl BuilderEditors<'_> {
             own.say(ui, half);
         }
         let mut edits: Vec<FormEdit> = said.number.edit.into_iter().chain(remove).collect();
+        if said.table.is_some() {
+            field.forget(ui);
+        }
         match said.table {
             Some(true) => {
                 if let Some(map) = maps.first() {
@@ -74,41 +76,32 @@ impl BuilderEditors<'_> {
         edits
     }
 
-    /// Draws the points of a table, under the form's heading of them. They are sorted by their
-    /// first value once one that was typed is left, and those of the same first value are marked.
+    /// Draws the points of a table, under the form's heading of them. Those of the same first value
+    /// are marked. (When they are sorted is the builder's: `builder/order.rs`.)
     pub(super) fn points(&mut self, ui: &mut Ui, field: &Field<'_>) -> Vec<FormEdit> {
-        let id = ui.make_persistent_id(("points", &field.pointer));
-        let mut kept: Kept = ui.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
         let points = field.value.and_then(Value::as_array).map_or(&[][..], |v| v);
+        // the points of equal first values, of a revision
+        let id = ui.make_persistent_id(("equal", &field.pointer));
         let revision = self.doc.revision();
-
-        let mut notes = notes_inside(field);
-        let equal = match kept.equal.take() {
+        let kept: Option<(u64, Equal)> = ui.data(|d| d.get_temp(id));
+        let equal = match kept {
             Some((of, equal)) if of == revision => equal,
-            _ => equal_firsts(points).into(),
+            _ => {
+                let equal: Equal = equal_firsts(points).into();
+                ui.data_mut(|d| d.insert_temp(id, (revision, equal.clone())));
+                equal
+            }
         };
+        let mut notes = notes_inside(field);
         notes.extend(equal.iter().map(|(i, other)| FormNote {
             pointer: format!("{}/{i}/0", field.pointer),
             error: true,
             text: format!("The same first value as point {}.", other + 1),
         }));
-        kept.equal = Some((revision, equal));
-
-        let mut shown = field.clone();
-        shown.reveal = shown.reveal.or(kept.follow.take());
         let place = field.at().table(self.columns(&field.pointer));
-        let out = self.form(ui, &shown, place, &notes);
-        let mut edits = out.edits;
-        if edits.is_empty() {
-            let focused = out.focused.as_deref();
-            if let Some(sorted) = kept.leave(ui, focused, points, &field.pointer, revision) {
-                edits.push(FormEdit::Set(field.pointer.clone(), sorted));
-            }
-        } else {
-            kept.note(&edits, &field.pointer, revision);
-        }
-        ui.data_mut(|d| d.insert_temp(id, kept));
-        edits
+        let out = self.form(ui, field, place, &notes);
+        self.focused = out.focused.or(self.focused.take());
+        out.edits
     }
 
     /// What the two numbers of a point are, for the points at `pointer`.
@@ -150,13 +143,11 @@ fn own_row(ui: &mut Ui, field: &Field<'_>, table: bool, maps: &[&str]) -> Said {
     let options = [
         Choice {
             name: CONSTANT.into(),
-            chosen: !table,
             description: Some("One number everywhere.".into()),
             off: None,
         },
         Choice {
             name: FROM_MAP.into(),
-            chosen: table,
             description: Some("A table of the values of a map, and the number at each.".into()),
             off: (!table && maps.is_empty()).then(|| no_map.into()),
         },
@@ -167,8 +158,9 @@ fn own_row(ui: &mut Ui, field: &Field<'_>, table: bool, maps: &[&str]) -> Said {
         shown: RichText::new(if table { FROM_MAP } else { "" }),
         wrong: false,
         width: if table { width } else { SWITCH },
+        chosen: Some(usize::from(table)),
     }
-    .show(ui, &options);
+    .show(ui, options.len(), |i| options[i].clone());
     if table {
         field.shown_at(ui, &response);
     }
@@ -217,11 +209,6 @@ fn first_output(table: &Value) -> Option<&Value> {
     table.pointer("/points/0/1").filter(|v| v.is_number())
 }
 
-/// The first value of each point; none where one has none.
-fn firsts(points: &[Value]) -> Option<Vec<f64>> {
-    points.iter().map(|point| point[0].as_f64()).collect()
-}
-
 /// The points that have the first value of another: each with one of these.
 fn equal_firsts(points: &[Value]) -> Vec<(usize, usize)> {
     let firsts = points.iter().enumerate();
@@ -241,101 +228,8 @@ fn equal_firsts(points: &[Value]) -> Vec<(usize, usize)> {
     equal
 }
 
-/// The order of the points by their first value: the number of each. None where they are in order,
-/// or where one has no first value yet.
-fn order(points: &[Value]) -> Option<Vec<usize>> {
-    let firsts = firsts(points)?;
-    if firsts.is_sorted() {
-        return None;
-    }
-    let mut order: Vec<usize> = (0..points.len()).collect();
-    order.sort_by(|a, b| {
-        firsts[*a]
-            .partial_cmp(&firsts[*b])
-            .unwrap_or(Ordering::Equal)
-    });
-    Some(order)
-}
-
 /// Points of equal first values, each with one it is equal to.
 type Equal = Arc<[(usize, usize)]>;
-
-/// What a table keeps from frame to frame.
-#[derive(Clone, Default)]
-struct Kept {
-    /// The place whose first value was typed, until it is left, and the revision of the study
-    /// that it made: after another one it is not sorted for it.
-    typed: Option<(String, u64)>,
-    /// Whether nothing in the table had the focus in the last frame: it may be on its way.
-    lost: bool,
-    /// The place the focus was in, where the order moved it.
-    follow: Option<String>,
-    /// The points of equal first values, of a revision.
-    equal: Option<(u64, Equal)>,
-}
-
-impl Kept {
-    /// Notes the `edits` made in the points at `pointer`, which make the revision after
-    /// `revision`.
-    fn note(&mut self, edits: &[FormEdit], pointer: &str, revision: u64) {
-        let after = revision + 1;
-        for edit in edits {
-            match edit {
-                // both numbers of a new point are typed before it is moved
-                FormEdit::Insert(list, i, _) if list == pointer => {
-                    self.typed = Some((format!("{pointer}/{i}"), after));
-                }
-                FormEdit::Set(place, _) if place.ends_with("/0") => {
-                    self.typed = Some((place.clone(), after));
-                }
-                FormEdit::Remove(_) => self.typed = None,
-                _ => {}
-            }
-        }
-        self.lost = false;
-        if let Some((_, of)) = &mut self.typed {
-            *of = after;
-        }
-    }
-
-    /// The points in their order, once the place that was typed in is left, `focused` being the
-    /// one that has the focus now. The focus goes with its point.
-    fn leave(
-        &mut self,
-        ui: &Ui,
-        focused: Option<&str>,
-        points: &[Value],
-        pointer: &str,
-        revision: u64,
-    ) -> Option<Value> {
-        let (place, of) = self.typed.as_ref()?;
-        let there = focused.and_then(|focused| focused.strip_prefix(place.as_str()));
-        if *of == revision {
-            if there.is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
-                self.lost = false;
-                return None;
-            }
-            if focused.is_none() && !std::mem::replace(&mut self.lost, true) {
-                ui.ctx().request_repaint();
-                return None;
-            }
-        }
-        self.lost = false;
-        let (_, of) = self.typed.take()?;
-        let order = order(points).filter(|_| of == revision)?;
-        let inside = focused.and_then(|focused| focused.strip_prefix(pointer)?.strip_prefix('/'));
-        self.follow = inside.and_then(|inside| {
-            let (i, column) = inside.split_once('/')?;
-            let i: usize = i.parse().ok()?;
-            let now = order.iter().position(|was| *was == i)?;
-            Some(format!("{pointer}/{now}/{column}"))
-        });
-        if self.follow.is_some() {
-            ui.ctx().request_repaint();
-        }
-        Some(order.into_iter().map(|i| points[i].clone()).collect())
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -355,12 +249,5 @@ mod tests {
             2
         );
         assert_eq!(equal_firsts(&points(&[3.0; 1000])).len(), MAX_MARKED);
-    }
-
-    #[test]
-    fn points_are_ordered_only_where_they_are_not_and_equal_ones_stay() {
-        assert_eq!(order(&points(&[0.0, 1.0, 1.0])), None);
-        assert_eq!(order(&points(&[1.0, 0.0, 1.0])), Some(vec![1, 0, 2]));
-        assert_eq!(order(&[json!([1, 0]), json!([]), json!([0, 0])]), None);
     }
 }

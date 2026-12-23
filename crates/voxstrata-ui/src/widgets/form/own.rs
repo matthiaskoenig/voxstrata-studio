@@ -1,7 +1,9 @@
 //! What a hand-made editor makes its rows of: the controls of the form, for content of
 //! [`Field::row`], and forms of the field or of a part of it.
 
-use egui::{Align, Response, RichText, Ui};
+use std::borrow::Cow;
+
+use egui::{Align, Id, Response, RichText, Ui};
 use serde_json::Value;
 
 use super::leaf::not_yet;
@@ -11,8 +13,8 @@ use super::{
     Field, FormEdit, FormPlace, Holder, Place, child, describe, focus_ring, indented, popup_left,
     small_line, tip,
 };
-use crate::widgets::off_because;
-use crate::{icons, theme_in};
+use crate::widgets::{galley_within, off_because};
+use crate::{icons, theme_in, weight};
 
 /// What was typed in the control of [`Field::number`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,8 +30,6 @@ pub struct NumberEdit {
 pub struct Choice {
     /// What it is called.
     pub name: String,
-    /// Whether it is the one there is.
-    pub chosen: bool,
     /// What it means, on hover.
     pub description: Option<String>,
     /// Why it cannot be chosen now.
@@ -39,7 +39,7 @@ pub struct Choice {
 /// A box that opens a list of values to choose from.
 pub struct ChoiceBox<'a> {
     /// Tells it from others in the same `Ui`.
-    pub salt: egui::Id,
+    pub salt: Id,
     /// What it is called, for assistive technology.
     pub name: &'a str,
     /// What is chosen, as it is shown.
@@ -48,14 +48,68 @@ pub struct ChoiceBox<'a> {
     pub wrong: bool,
     /// How wide it is, points.
     pub width: f32,
+    /// The number of the value there is among those offered.
+    pub chosen: Option<usize>,
+}
+
+/// What an open list keeps from pass to pass.
+#[derive(Clone, Copy, Default)]
+struct Opened {
+    /// The width of its widest name so far, points: the list does not jump as it is scrolled.
+    width: f32,
+    /// The pass it was drawn in last, and how many it was drawn in.
+    pass: u64,
+    passes: u32,
+}
+
+/// The greatest width of a name in a list, points: the rest is in its hover text.
+const MAX_NAME: f32 = 360.0;
+
+/// The most characters of a name that are laid out in its row, more than [`MAX_NAME`] shows, and
+/// in its hover text.
+const MAX_LAID: usize = 200;
+const MAX_SAID: usize = 1000;
+
+/// The rows drawn on each side of those in sight, which the keyboard goes on to.
+const ROWS_AROUND: usize = 2;
+
+/// `name` on one line: what would break it, or is not to be seen, is written as an escape.
+fn one_line(name: &str) -> Cow<'_, str> {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if !name.contains(breaks) {
+        return name.into();
+    }
+    let mut line = String::new();
+    for c in name.chars() {
+        if breaks(c) {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line.into()
+}
+
+/// The first `most` characters of `text`; whether there are more.
+fn first(text: &str, most: usize) -> (&str, bool) {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => (&text[..end], true),
+        None => (text, false),
+    }
 }
 
 impl ChoiceBox<'_> {
-    /// Draws the box over `options`; its response, and the number of the one chosen just now. The
-    /// box then has the focus again.
-    pub fn show(self, ui: &mut Ui, options: &[Choice]) -> (Response, Option<usize>) {
+    /// Draws the box over `count` values; its response, and the number of the one chosen just now.
+    /// The box then has the focus again. `option` gives the values of the rows that are drawn:
+    /// none while the list is closed.
+    pub fn show(
+        self,
+        ui: &mut Ui,
+        count: usize,
+        option: impl Fn(usize) -> Choice,
+    ) -> (Response, Option<usize>) {
         let error = theme_in(ui).palette.error;
-        let mut chosen = None;
+        let mut picked = None;
         let drawn = ui.scope(|ui| {
             // its text starts where that of a field of text does
             ui.spacing_mut().button_padding.x = 6.0;
@@ -72,31 +126,118 @@ impl ChoiceBox<'_> {
                 .selected_text(self.shown)
                 .width(self.width)
                 .truncate()
-                .show_ui(ui, |ui| {
-                    for (i, option) in options.iter().enumerate() {
-                        let row = egui::Button::selectable(option.chosen, &*option.name);
-                        let row = ui.add_enabled(option.off.is_none(), row);
-                        let row = match (&option.off, &option.description) {
-                            (Some(why), _) => off_because(row, why),
-                            (None, Some(d)) => row.on_hover_ui(|ui| tip(ui, None, Some(d))),
-                            (None, None) => row,
-                        };
-                        if row.clicked() {
-                            chosen = Some(i);
-                            // (a key's click closes no popup by itself)
-                            ui.close();
-                        }
-                    }
-                })
+                .show_ui(ui, |ui| picked = rows(ui, self.chosen, count, option))
         });
-        let left = popup_left(ui, drawn.inner.inner.is_some());
+        let open = drawn.inner.inner.is_some();
+        let left = popup_left(ui, open);
         let response = drawn.inner.response;
         name(&response, self.name);
         focus_ring(ui, &response);
-        if chosen.is_some() || left {
+        if picked.is_some() || left {
             response.request_focus();
+        } else if open && !ui.clip_rect().intersects(response.rect) {
+            // its box is scrolled out of sight: it would lie over what it does not belong to
+            egui::Popup::close_all(ui.ctx());
         }
-        (response, chosen)
+        (response, picked)
+    }
+}
+
+/// Draws the rows in sight of an open list; the number of the one chosen just now.
+fn rows(
+    ui: &mut Ui,
+    chosen: Option<usize>,
+    count: usize,
+    option: impl Fn(usize) -> Choice,
+) -> Option<usize> {
+    let id = ui.scope_id().with("opened");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut opened: Opened = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if opened.pass + 1 < pass {
+        opened = Opened::default();
+    }
+    opened.pass = pass;
+    opened.passes += 1;
+
+    let height = ui.spacing().interact_size.y;
+    let pitch = height + ui.spacing().item_spacing.y;
+    let top = ui.cursor().top();
+    if let Some(chosen) = chosen.filter(|_| opened.passes <= 2) {
+        // (the list is not in its place in the first pass)
+        let at = egui::pos2(ui.cursor().left(), top + chosen as f32 * pitch);
+        let row = egui::Rect::from_min_size(at, egui::vec2(1.0, height));
+        ui.scroll_to_rect_animation(
+            row,
+            Some(Align::Center),
+            egui::style::ScrollAnimation::none(),
+        );
+        ui.ctx().request_repaint();
+    }
+    let sight = ui.clip_rect();
+    let row_at = |y: f32| ((y - top) / pitch).max(0.0) as usize;
+    let begin = row_at(sight.top()).saturating_sub(ROWS_AROUND).min(count);
+    let end = (row_at(sight.bottom()) + 1 + ROWS_AROUND).min(count);
+
+    let options: Vec<Choice> = (begin..end).map(&option).collect();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let padding = 2.0 * ui.spacing().button_padding.x;
+    let names: Vec<_> = options
+        .iter()
+        .map(|option| {
+            let line = one_line(&option.name);
+            let (name, more) = first(&line, MAX_LAID);
+            let color = ui.visuals().text_color();
+            let laid = galley_within(ui, name, font.clone(), color, weight::REGULAR, MAX_NAME);
+            opened.width = opened.width.max(laid.size().x + padding + 1.0);
+            let cut = more || laid.elided;
+            (name.to_owned(), cut.then(|| said_in_full(&line)))
+        })
+        .collect();
+    ui.data_mut(|d| d.insert_temp(id, opened));
+    ui.set_min_width(opened.width);
+
+    let mut picked = None;
+    // (each row has the same id whichever are drawn: the focus stays at it)
+    ui.skip_ahead_auto_ids(begin);
+    if begin > 0 {
+        ui.add_space(begin as f32 * pitch);
+    }
+    for (i, (option, (name, full))) in (begin..end).zip(options.iter().zip(names)) {
+        let row = egui::Button::selectable(chosen == Some(i), name).truncate();
+        let row = ui.add_enabled(option.off.is_none(), row);
+        if full.is_some() {
+            super::number::name(&row, &one_line(&option.name));
+        }
+        if row.gained_focus() {
+            row.scroll_to_me(None);
+        }
+        let row = match &option.off {
+            Some(why) => off_because(row, why),
+            None => row,
+        };
+        let row = if full.is_some() || option.description.is_some() {
+            row.on_hover_ui(|ui| tip(ui, full.as_deref(), option.description.as_deref()))
+        } else {
+            row
+        };
+        if row.clicked() {
+            picked = Some(i);
+            // (a key's click closes no popup by itself)
+            ui.close();
+        }
+    }
+    if end < count {
+        ui.add_space((count - end) as f32 * pitch);
+    }
+    picked
+}
+
+/// `name` for the hover text of a row that cuts it: a text longer than anyone reads is cut there
+/// too, and says how long it is.
+fn said_in_full(name: &str) -> String {
+    match first(name, MAX_SAID) {
+        (name, false) => name.into(),
+        (start, true) => format!("{start}\u{2026} ({} characters)", name.chars().count()),
     }
 }
 
@@ -164,12 +305,26 @@ impl<'a> Field<'a> {
         })
     }
 
+    /// Where what is typed in the field is kept; another place once it was forgotten.
+    fn drafts(&self, ui: &Ui) -> (Id, u32) {
+        let id = self.form.with(("form-drafts", &self.pointer));
+        (id, ui.data(|d| d.get_temp(id)).unwrap_or(0))
+    }
+
+    /// Lets go what is half typed in [`Field::number`], and in what is [`Field::indented`]: the
+    /// value is given in another way now, and it is not to come back with this one.
+    pub fn forget(&self, ui: &Ui) {
+        let (id, times) = self.drafts(ui);
+        ui.data_mut(|d| d.insert_temp(id, times.wrapping_add(1)));
+    }
+
     /// Draws the number of the field in the width there is, for content of [`Field::row`]. What
     /// is typed stays as it is typed, and is an edit once it is a number.
     pub fn number(&self, ui: &mut Ui) -> NumberEdit {
         let shape = shape(self.root, self.schema);
         let whole = matches!(shape.kind, Kind::Number { whole: true });
-        let id = ui.make_persistent_id(("form-number", &self.pointer));
+        let (drafts, times) = self.drafts(ui);
+        let id = drafts.with(("form-number", times));
         let mut draft: Option<Draft> = ui.data_mut(|d| d.remove_temp(id));
         let out = NumberBox {
             id,
@@ -198,37 +353,33 @@ impl<'a> Field<'a> {
     /// Draws a box to choose the text of the field from `names` in, for content of [`Field::row`];
     /// the one chosen just now. A text there is that is none of them is shown and marked as wrong.
     /// Where there are no names the list says `none`.
-    pub fn pick(&self, ui: &mut Ui, names: &[&str], none: &str) -> Option<String> {
+    pub fn pick(&self, ui: &mut Ui, names: &[impl AsRef<str>], none: &str) -> Option<String> {
         let shape = shape(self.root, self.schema);
         let text = self.value.and_then(Value::as_str);
-        let mut options: Vec<Choice> = names
-            .iter()
-            .map(|name| Choice {
-                name: (*name).into(),
-                chosen: text == Some(name),
-                ..Choice::default()
-            })
-            .collect();
-        if options.is_empty() {
-            options.push(Choice {
-                name: none.into(),
-                off: Some(none.into()),
-                ..Choice::default()
-            });
-        }
-        let strange = self.value.is_some() && !options.iter().any(|option| option.chosen);
+        let there = names.iter().position(|name| text == Some(name.as_ref()));
         let (response, chosen) = ChoiceBox {
             salt: ui.make_persistent_id(("form-pick", &self.pointer)),
             name: &self.title,
             shown: self.shown(ui, shape.default),
-            wrong: self.wrong() || strange,
+            wrong: self.wrong() || (self.value.is_some() && there.is_none()),
             width: ui.available_width(),
+            chosen: there,
         }
-        .show(ui, &options);
+        .show(ui, names.len().max(1), |i| match names.get(i) {
+            Some(name) => Choice {
+                name: name.as_ref().into(),
+                ..Choice::default()
+            },
+            None => Choice {
+                name: none.into(),
+                off: Some(none.into()),
+                ..Choice::default()
+            },
+        });
         let response = describe(response, self.said(&shape), None);
         self.shown_at(ui, &response);
-        let name = &options[chosen?];
-        (!name.chosen).then(|| name.name.clone())
+        let name = names.get(chosen.filter(|chosen| there != Some(*chosen))?)?;
+        Some(name.as_ref().into())
     }
 
     /// Gives the control `response` of the field the focus where it is to be shown.
@@ -256,7 +407,8 @@ impl<'a> Field<'a> {
     /// Draws `content` moved to the right, beside a line that says that it belongs to what is
     /// over it.
     pub fn indented<R>(&self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
-        indented(ui, content)
+        let (_, times) = self.drafts(ui);
+        indented(ui, |ui| ui.push_id(times, content).inner)
     }
 
     /// The value on one line, or what stands where there is none.
@@ -264,7 +416,10 @@ impl<'a> Field<'a> {
         let p = theme_in(ui).palette;
         match self.value.filter(|value| !value.is_null()) {
             Some(value) if value == "" => RichText::new("empty").color(p.muted),
-            Some(value) => RichText::new(plain(value)).color(p.text),
+            Some(value) => {
+                let text = plain(value);
+                RichText::new(first(&one_line(&text), MAX_LAID).0).color(p.text)
+            }
             None => RichText::new(self.absent(default)).color(p.muted),
         }
     }

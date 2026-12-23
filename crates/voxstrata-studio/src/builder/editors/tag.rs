@@ -2,7 +2,7 @@
 
 use egui::Ui;
 use serde_json::Value;
-use voxstrata_doc::builder::check::{Tags, tags};
+use voxstrata_doc::builder::check::Tags;
 use voxstrata_doc::command::Part;
 use voxstrata_ui::widgets::form::{Field, FormEdit};
 
@@ -11,8 +11,7 @@ use super::BuilderEditors;
 /// Draws a box to choose one of `tags` in for `field`; the one chosen just now. All are offered,
 /// also those that are named already: that a tag is there twice is the contract's to say.
 pub fn tag_picker(ui: &mut Ui, tags: &Tags, field: &Field<'_>) -> Option<String> {
-    let names: Vec<&str> = tags.names.iter().map(String::as_str).collect();
-    field.pick(ui, &names, "The scene has no tag.")
+    field.pick(ui, &tags.names, "The scene has no tag.")
 }
 
 /// The ids of the maps a study may name: those of the scene, and the zonation of its lobules.
@@ -31,12 +30,11 @@ impl BuilderEditors<'_> {
     /// The row of a tag. `None` while the tags are not known, as before a mesh is built, and where
     /// nothing is edited: the form's own field of text is right there.
     pub(super) fn tag(&self, ui: &mut Ui, field: &Field<'_>) -> Option<Vec<FormEdit>> {
-        let [study, scene] = [Part::Study, Part::Scene].map(|part| self.doc.value(part));
-        let tags = tags(scene, study, self.facts);
+        let tags = self.tags;
         if field.read_only || !tags.known {
             return None;
         }
-        Some(named(ui, field, |ui| tag_picker(ui, &tags, field)))
+        Some(named(ui, field, |ui| tag_picker(ui, tags, field)))
     }
 
     /// The row of the id of a map.

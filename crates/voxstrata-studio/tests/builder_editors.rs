@@ -152,14 +152,14 @@ fn a_boundary_switches_between_concentration_and_flux_in_one_step() {
     let at = "/fields/0/boundaries/0";
     let before = value(&h, "").to_string();
     assert!(chosen(&h, FIXED) && !chosen(&h, "Flux"));
-    assert_eq!(field(&h, "boundaries 1 dirichlet"), "1");
+    assert_eq!(field(&h, "boundaries 1 fixed concentration"), "1");
     tab(&mut h, "Flux");
     // the number is kept, the other key is gone
     assert_eq!(value(&h, at).to_string(), r#"{"tag":"x_min","flux":1}"#);
     assert!(chosen(&h, "Flux") && !chosen(&h, FIXED));
     assert_eq!(field(&h, "boundaries 1 flux"), "1");
     assert_says(&h, "Unit: mM\u{b7}\u{b5}m/s");
-    assert!(!says(&h, "boundaries 1 dirichlet"));
+    assert!(!says(&h, "boundaries 1 fixed concentration"));
     let step = h.state().builder().unwrap().doc.can_undo();
     assert_eq!(step, Some("Change boundaries 1 of field S"));
     undo(&mut h);
@@ -218,7 +218,7 @@ fn a_boundary_with_both_conditions_keeps_the_one_chosen() {
         });
         let mut h = show(&path, "S");
         assert!(!chosen(&h, FIXED) && !chosen(&h, "Flux"));
-        assert_eq!(field(&h, "boundaries 1 dirichlet"), "1");
+        assert_eq!(field(&h, "boundaries 1 fixed concentration"), "1");
         assert_eq!(field(&h, "boundaries 1 flux"), "7");
         tab(&mut h, chosen_one);
         assert_eq!(value(&h, "/fields/0/boundaries/0"), left);
@@ -243,7 +243,7 @@ fn the_channels_inlet_is_edited_and_only_that_number_changes_in_the_file() {
     let scene = std::fs::read(path.with_file_name("scene.json")).unwrap();
     let mut expected = json_of(&path);
     let mut h = show(&path, "S");
-    type_into(&mut h, "boundaries 1 dirichlet", "2.5");
+    type_into(&mut h, "boundaries 1 fixed concentration", "2.5");
     settle(&mut h);
     save(&mut h);
     until(&mut h, "the save", |h| !unsaved(h));
@@ -300,9 +300,58 @@ fn a_message_on_a_boundary_opens_it_and_leads_to_its_row() {
         "boundaries 3 tag"
     );
     assert_eq!(
-        lead(&mut h, "boundaries 2 \u{203a} dirichlet"),
-        "boundaries 2 dirichlet"
+        lead(&mut h, "boundaries 2 \u{203a} fixed concentration"),
+        "boundaries 2 fixed concentration"
     );
+}
+
+#[test]
+fn one_word_stands_for_the_fixed_concentration() {
+    let (_root, path) = changed_channel(|study| {
+        study["fields"][0]["boundaries"][0]["flux"] = json!(7);
+    });
+    let mut h = show(&path, "S");
+    assert_says(&h, "keep the fixed concentration (dirichlet) or the flux.");
+    tab(&mut h, FIXED);
+    // (what the contract says of the key may name it)
+    let shown = |h: &Window, role| {
+        let all = h.query_all_by_role(role);
+        let named = all.filter_map(|n| n.accesskit_node().label());
+        named.filter(|n| n.contains("dirichlet")).count()
+    };
+    for role in [Role::TextInput, Role::Button, Role::Tab, Role::Label] {
+        assert_eq!(shown(&h, role), 0, "{role:?}");
+    }
+    type_into(&mut h, "boundaries 1 fixed concentration", "3");
+    let step = h.state().builder().unwrap().doc.can_undo();
+    assert_eq!(step, Some("Change fixed concentration of field S"));
+}
+
+#[test]
+fn a_half_typed_number_is_dropped_by_a_switch() {
+    let (_root, path) = tissue(lobules(), |_| {});
+    let mut h = show(&path, "oxygen");
+    let not_yet = "This is not a number yet";
+    type_into(&mut h, "decay", "1e");
+    choose(&mut h, HOW, "From a map");
+    type_into(&mut h, "decay points 1 2", "2e");
+    choose(&mut h, HOW, "Constant");
+    assert_eq!(value(&h, DECAY), json!(0.1));
+    assert_eq!(field(&h, "decay"), "0.1");
+    assert!(!says(&h, not_yet));
+    choose(&mut h, HOW, "From a map");
+    assert_eq!(field(&h, "decay points 1 2"), "0.1");
+    assert!(!says(&h, not_yet));
+
+    type_into(&mut h, "boundaries 1 fixed concentration", "1e");
+    tab(&mut h, "Flux");
+    assert_eq!(field(&h, "boundaries 1 flux"), "0.1");
+    type_into(&mut h, "boundaries 1 flux", "2e");
+    tab(&mut h, FIXED);
+    assert_eq!(field(&h, "boundaries 1 fixed concentration"), "0.1");
+    tab(&mut h, "Flux");
+    assert_eq!(field(&h, "boundaries 1 flux"), "0.1");
+    assert!(!says(&h, not_yet));
 }
 
 // --- the tags -----------------------------------------------------------------------------------
@@ -495,6 +544,187 @@ fn the_points_are_sorted_when_a_first_value_is_left() {
     assert_eq!(value(&h, POINTS), typed);
 }
 
+/// The table in the study's file.
+fn saved_points(path: &Path) -> Value {
+    json_of(path).pointer(POINTS).expect("a table").clone()
+}
+
+/// The lobules with a table, 0.75 typed as its first value and the focus still there.
+fn half_way() -> (tempfile::TempDir, PathBuf, Window) {
+    let (root, path) = table(json!([[0, 1], [0.5, 2], [1, 3]]));
+    let mut h = show(&path, "oxygen");
+    type_into(&mut h, "decay points 1 1", "0.75");
+    settle(&mut h);
+    let typed = json!([[0.75, 1], [0.5, 2], [1, 3]]);
+    assert_eq!(value(&h, POINTS), typed);
+    assert_says(&h, "table values must be strictly increasing");
+    (root, path, h)
+}
+
+fn sorted_points() -> Value {
+    json!([[0.5, 2], [0.75, 1], [1, 3]])
+}
+
+/// Saves where something is not saved; the file has the points in order, and looking at them
+/// again changes nothing.
+fn stays_sorted(h: &mut Window, path: &Path, points: &Value) {
+    if unsaved(h) {
+        save(h);
+    }
+    assert_eq!(saved_points(path), *points);
+    select(h, "Time");
+    select(h, "oxygen");
+    wait(h);
+    assert_eq!(value(h, POINTS), *points);
+    assert!(!unsaved(h));
+}
+
+#[test]
+fn a_click_on_save_saves_the_points_in_order() {
+    let (_root, path, mut h) = half_way();
+    click(&mut h, "Save");
+    settle(&mut h);
+    assert_eq!(saved_points(&path), sorted_points());
+    assert!(!unsaved(&h));
+    stays_sorted(&mut h, &path, &sorted_points());
+    // the order is a step of its own, and taken back it is not done again
+    undo(&mut h);
+    wait(&mut h);
+    assert_eq!(value(&h, &format!("{POINTS}/0/0")), json!(0.75));
+}
+
+#[test]
+fn the_keys_save_the_points_in_order_and_the_focus_stays_at_its_point() {
+    let (_root, path, mut h) = half_way();
+    save(&mut h);
+    assert_eq!(saved_points(&path), sorted_points());
+    assert!(!unsaved(&h));
+    assert_eq!(focused(&h), "decay points 2 1");
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    assert_eq!(focused(&h), "decay points 2 2");
+    assert!(!unsaved(&h));
+    stays_sorted(&mut h, &path, &sorted_points());
+}
+
+#[test]
+fn another_section_or_mode_leaves_the_points_in_order() {
+    let (_root, path, mut h) = half_way();
+    select(&mut h, "Time");
+    assert_eq!(value(&h, POINTS), sorted_points());
+    assert_says(&h, "No errors");
+    stays_sorted(&mut h, &path, &sorted_points());
+
+    let (_root, path, mut h) = half_way();
+    tab(&mut h, "View");
+    assert_eq!(value(&h, POINTS), sorted_points());
+    tab(&mut h, "Build");
+    stays_sorted(&mut h, &path, &sorted_points());
+
+    // the form hidden, and its table closed
+    let (_root, _path, mut h) = half_way();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    settle(&mut h);
+    assert_eq!(value(&h, POINTS), sorted_points());
+    let (_root, _path, mut h) = half_way();
+    click(&mut h, "decay points");
+    settle(&mut h);
+    assert_eq!(value(&h, POINTS), sorted_points());
+}
+
+#[test]
+fn an_edit_elsewhere_leaves_the_points_in_order() {
+    let (_root, path, mut h) = half_way();
+    tab(&mut h, "Flux");
+    assert_eq!(value(&h, POINTS), sorted_points());
+    let flux = json!({"tag": "portal_wall", "flux": 0.1});
+    assert_eq!(value(&h, "/fields/0/boundaries/0"), flux);
+    stays_sorted(&mut h, &path, &sorted_points());
+
+    let (_root, path, mut h) = half_way();
+    click(&mut h, "Remove decay points 3");
+    settle(&mut h);
+    let left = json!([[0.5, 2], [0.75, 1]]);
+    assert_eq!(value(&h, POINTS), left);
+    stays_sorted(&mut h, &path, &left);
+
+    // one that comes while the focus is still in the point
+    let (_root, path, mut h) = half_way();
+    h.state_mut().edit_study(remove(&format!("{POINTS}/2")));
+    settle(&mut h);
+    assert_eq!(value(&h, POINTS), left);
+    stays_sorted(&mut h, &path, &left);
+    let (_root, _path, mut h) = half_way();
+    h.state_mut().edit_study(set("/time/end", json!(20)));
+    settle(&mut h);
+    assert_eq!(value(&h, POINTS), sorted_points());
+    assert_eq!(focused(&h), "decay points 2 1");
+}
+
+#[test]
+fn a_click_in_the_table_is_of_the_point_that_was_clicked() {
+    // the point goes to the end: another one is in its row once it is sorted
+    let (_root, _path, mut h) = half_way();
+    type_into(&mut h, "decay points 1 1", "5");
+    click(&mut h, "Remove decay points 3");
+    settle(&mut h);
+    assert_eq!(value(&h, POINTS), json!([[0.5, 2], [5, 1]]));
+
+    let (_root, _path, mut h) = half_way();
+    type_into(&mut h, "decay points 1 1", "5");
+    let cell = h.get_by_role_and_label(Role::TextInput, "decay points 3 2");
+    let at = cell.rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.drag_at(at);
+    h.step();
+    // (nothing moves under the pointer while it is pressed)
+    wait(&mut h);
+    assert_eq!(value(&h, &format!("{POINTS}/0/0")), json!(5));
+    h.drop_at(at);
+    settle(&mut h);
+    assert_eq!(value(&h, POINTS), json!([[0.5, 2], [1, 3], [5, 1]]));
+    assert_eq!(focused(&h), "decay points 2 2");
+}
+
+#[test]
+fn a_study_that_is_left_is_saved_with_its_points_in_order() {
+    let (_root, path, mut h) = half_way();
+    palette(&mut h, "New study");
+    until_said(&mut h, "Save the changes to");
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!(saved_points(&path), sorted_points());
+
+    let (_root, path, mut h) = half_way();
+    let viewport = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT);
+    viewport.unwrap().events.push(egui::ViewportEvent::Close);
+    h.step();
+    until_said(&mut h, "Save the changes to");
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!(saved_points(&path), sorted_points());
+}
+
+#[test]
+fn an_undo_while_a_first_value_is_typed_moves_no_point() {
+    let (_root, path, mut h) = half_way();
+    undo(&mut h);
+    let before = json!([[0, 1], [0.5, 2], [1, 3]]);
+    assert_eq!(value(&h, POINTS), before);
+    select(&mut h, "Time");
+    assert_eq!(value(&h, POINTS), before);
+    assert!(!unsaved(&h));
+    // done again, it is as it was typed
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    settle(&mut h);
+    assert_eq!(value(&h, &format!("{POINTS}/0/0")), json!(0.75));
+    // and saved, it is in order
+    save(&mut h);
+    assert_eq!(saved_points(&path), sorted_points());
+}
+
 #[test]
 fn a_new_point_goes_to_its_place_once_it_is_left() {
     let (_root, path) = table(json!([[0, 1], [1, 3]]));
@@ -602,7 +832,7 @@ fn a_study_that_is_read_only_shows_its_editors_and_takes_no_edit() {
     assert_eq!(field(&h, "decay map"), "zonation");
     assert_eq!(field(&h, "decay points 2 2"), "3");
     assert_eq!(field(&h, "boundaries 1 tag"), "portal_wall");
-    assert_eq!(field(&h, "boundaries 1 dirichlet"), "0.1");
+    assert_eq!(field(&h, "boundaries 1 fixed concentration"), "0.1");
     assert!(chosen(&h, FIXED));
     tab(&mut h, "Flux");
     assert!(h.query_by_role_and_label(Role::ComboBox, HOW).is_none());
@@ -684,5 +914,45 @@ fn the_tags_and_the_ways_to_give_a_coefficient_in_pictures() {
     h.get_by_role_and_label(Role::TextInput, "boundaries 1 tag")
         .focus();
     snapshot(&mut h, &mut results, "builder_tag_typed");
+    compare(results);
+}
+
+#[test]
+fn the_rarer_states_of_the_editors_in_pictures() {
+    let mut results = SnapshotResults::new();
+    // both conditions, and none
+    let (_root, path) = tissue(lobules(), |study| {
+        study["fields"][0]["boundaries"] = json!([
+            {"tag": "portal_wall", "dirichlet": 0.1, "flux": 7},
+            {"tag": "central_wall"},
+        ]);
+    });
+    let mut h = show(&path, "oxygen");
+    snapshot(&mut h, &mut results, "builder_conditions_dark");
+    h.state_mut().set_light();
+    snapshot(&mut h, &mut results, "builder_conditions_light");
+    // no map to choose
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "S");
+    open_box(&mut h, "How diffusion is given");
+    snapshot(&mut h, &mut results, "builder_no_map");
+    // a table of several pages, its numbers longer than their boxes
+    let rows = |n: usize| -> Vec<Value> {
+        let row = |i| json!([f64::from(i) / 7.0, 0.000_616_999_999_123 * f64::from(i)]);
+        (0..n as u32).map(row).collect()
+    };
+    let (_root, path) = table(json!(rows(250)));
+    let mut h = show(&path, "oxygen");
+    snapshot(&mut h, &mut results, "builder_pages_dark");
+    h.state_mut().set_light();
+    snapshot(&mut h, &mut results, "builder_pages_light");
+    // names of any length, and of more than one line
+    let mut scene = lobules();
+    scene["mesh"]["centre"]["tag"] = json!("central ".repeat(2500));
+    scene["mesh"]["outer_tag"] = json!("section\nedge\u{7}");
+    let (_root, path) = tissue(scene, |_| {});
+    let mut h = show(&path, "oxygen");
+    open_box(&mut h, "boundaries 1 tag");
+    snapshot(&mut h, &mut results, "builder_tags_long");
     compare(results);
 }

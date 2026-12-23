@@ -11,6 +11,7 @@ pub mod files;
 mod inspect;
 mod list;
 mod messages;
+mod order;
 mod outline;
 
 use std::collections::HashMap;
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
-use voxstrata_doc::builder::check::{Checked, Message};
+use voxstrata_doc::builder::check::{Checked, Message, Tags, tags};
 use voxstrata_doc::builder::facts::{Facts, FileFact};
 use voxstrata_doc::builder::{Role, SideFile, StudyDoc};
 use voxstrata_doc::command::{At, Command, Part, Patch};
@@ -112,6 +113,14 @@ pub struct Builder {
     too_large: Option<&'static str>,
     /// Why edits were refused, to be told.
     refused: Vec<String>,
+    /// A first value of a table that was typed, while its table waits to be sorted.
+    typed: Option<order::Typed>,
+    /// The place in a table that had the focus as the form was drawn last.
+    focused: Option<At>,
+    /// Whether nothing in a table had it for a pass: it may be on its way.
+    focus_lost: bool,
+    /// The tags of the scene, and what they were worked out of: the revision and the facts.
+    tags: Option<([u64; 2], Arc<Tags>)>,
     pub(crate) outline_shown: bool,
     pub(crate) form_shown: bool,
     /// Whether the list of messages is open under the views.
@@ -249,6 +258,10 @@ impl Builder {
             word_due: None,
             too_large: None,
             refused: Vec::new(),
+            typed: None,
+            focused: None,
+            focus_lost: false,
+            tags: None,
             outline_shown: true,
             form_shown: true,
             messages_shown: false,
@@ -325,29 +338,34 @@ impl Builder {
 
     /// Does `command`, or keeps why it is refused to be told.
     pub(crate) fn edit(&mut self, command: Command) {
+        self.edit_noting(command, None);
+    }
+
+    /// Does `command` and nothing else; whether it is done.
+    fn apply(&mut self, command: Command) -> bool {
         match self.doc.apply(command, Instant::now()) {
             Ok(patch) => {
                 self.shown.moved(&self.doc, &patch.touched);
                 self.keep_selection();
+                true
             }
             Err(why) => {
                 let why = why.words(|places| named(&self.doc, places));
                 let why = sentence(&why);
                 self.refused.push(format!("The edit was not made. {why}"));
+                false
             }
         }
     }
 
     /// Takes the last step back, and shows where.
     pub(crate) fn undo(&mut self) {
-        let patch = self.doc.undo();
-        self.show_change(patch);
+        self.step(false);
     }
 
     /// Does the step last undone again, and shows where.
     pub(crate) fn redo(&mut self) {
-        let patch = self.doc.redo();
-        self.show_change(patch);
+        self.step(true);
     }
 
     fn show_change(&mut self, patch: Option<Patch>) {
@@ -363,6 +381,7 @@ impl Builder {
     /// Selects the section of `at` and shows it in the outline, and the field there in the form,
     /// also where it has no value yet.
     pub(crate) fn go_to(&mut self, at: At) {
+        let at = self.sorted_place(at);
         self.select(outline::section_of(&at));
         self.keep_selection();
         self.reveal = Some(at);
@@ -371,6 +390,7 @@ impl Builder {
 
     /// Shows the form of `section`.
     pub(crate) fn select(&mut self, section: At) {
+        self.sort_points_left();
         self.selected = section;
         self.form_shown = true;
         self.tab = Tab::Form;
@@ -390,6 +410,20 @@ impl Builder {
         std::mem::take(&mut self.refused)
     }
 
+    /// The tags a boundary may name.
+    fn tags(&mut self) -> Arc<Tags> {
+        let of = [self.doc.revision(), self.facts_read];
+        match &self.tags {
+            Some((known, tags)) if *known == of => tags.clone(),
+            _ => {
+                let [study, scene] = [Part::Study, Part::Scene].map(|p| self.doc.value(p));
+                let tags = Arc::new(tags(scene, study, &self.facts));
+                self.tags = Some((of, tags.clone()));
+                tags
+            }
+        }
+    }
+
     // --- facts and checks -----------------------------------------------------------------------
 
     /// Takes the answers that are there and asks for what is out of date.
@@ -399,6 +433,9 @@ impl Builder {
         checks: &mut dyn Checks,
         disk: &Arc<dyn files::Files>,
     ) {
+        self.sort_points_once_left(ctx);
+        // (it is noted anew where the form is drawn)
+        self.focused = None;
         self.follow_files(ctx, disk);
         while let Some((id, checked)) = checks.take() {
             // (of the study as it was, or of another one)
@@ -536,8 +573,9 @@ impl Builder {
     }
 
     /// What saves the study in the file `study`, and its scene where it then names it; or why it
-    /// cannot be saved.
-    pub(crate) fn save_job(&self, study: PathBuf) -> Result<SaveJob, String> {
+    /// cannot be saved. What is saved has its points in order.
+    pub(crate) fn save_job(&mut self, study: PathBuf) -> Result<SaveJob, String> {
+        self.sort_points();
         let Some(scene) = self.scene_beside(&study) else {
             return Err(
                 "The study names no scene, so there is no file to save its scene in. Give the \
@@ -677,4 +715,29 @@ fn scrolled(ui: &mut egui::Ui, id: impl egui::AsIdSalt, content: impl FnOnce(&mu
 /// Whether there is no value at `at`: a null in a file counts as none.
 fn absent(doc: &StudyDoc, at: &At) -> bool {
     doc.get(at).is_none_or(Value::is_null)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use voxstrata_doc::command::Edit;
+
+    use super::*;
+
+    #[test]
+    fn the_tags_are_worked_out_once_for_a_study() {
+        let mut builder = Builder::new(StudyDoc::blank(), Place::New, 1);
+        let first = builder.tags();
+        assert_eq!(first.names, ["bath"]);
+        assert!(Arc::ptr_eq(&first, &builder.tags()));
+        builder.edit(Command {
+            label: "Change".into(),
+            edits: vec![Edit::Set {
+                at: At::new(Part::Study, "/time/end"),
+                value: json!(7),
+            }],
+            merge: None,
+        });
+        assert!(!Arc::ptr_eq(&first, &builder.tags()));
+    }
 }

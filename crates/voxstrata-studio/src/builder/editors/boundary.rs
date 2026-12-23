@@ -2,6 +2,7 @@
 
 use egui::Ui;
 use serde_json::Value;
+use voxstrata_doc::builder::units::unit;
 use voxstrata_ui::widgets::form::{Field, FormEdit};
 use voxstrata_ui::widgets::segmented_mixed;
 
@@ -12,6 +13,9 @@ const KEYS: [&str; 2] = ["dirichlet", "flux"];
 
 /// What each is called.
 const NAMES: [&str; 2] = ["Fixed concentration", "Flux"];
+
+/// What the row of its number is called, short for its column, and in full.
+const ROWS: [(&str, &str); 2] = [("concentration", "fixed concentration"), ("flux", "flux")];
 
 impl BuilderEditors<'_> {
     /// Draws what is in a boundary, under the form's heading of it. One with keys that the
@@ -25,7 +29,14 @@ impl BuilderEditors<'_> {
             return None;
         }
         let tag = field.child("tag")?;
-        let conditions = [field.child(KEYS[0])?, field.child(KEYS[1])?];
+        let mut conditions = [field.child(KEYS[0])?, field.child(KEYS[1])?];
+        for (condition, (name, title)) in conditions.iter_mut().zip(ROWS) {
+            condition.name = name.into();
+            condition.title = format!("{} {title}", field.title);
+            condition.unit = unit(self.part, &condition.pointer);
+            // (the switch takes it away)
+            condition.required = condition.value.is_some();
+        }
         let given = conditions
             .each_ref()
             .map(|condition| condition.value.is_some_and(|value| !value.is_null()));
@@ -53,12 +64,15 @@ impl BuilderEditors<'_> {
         let switch = segmented_mixed(ui, &mut chosen, &NAMES, Some(width), &off, mixed);
         for (i, condition) in conditions.iter().enumerate() {
             if shown.is_none_or(|shown| shown == i) {
-                let out = self.form(ui, condition, condition.at(), &notes_of(condition));
-                if !out.edits.is_empty() && shown.is_some() {
+                let (number, _) = condition.row(ui, |ui| condition.number(ui));
+                if let Some(half) = &number.half {
+                    condition.say(ui, half);
+                }
+                if number.edit.is_some() && shown.is_some() {
                     // (a null counts as none, but the contract takes no other key beside this one)
                     edits.extend(gone(&conditions[1 - i]));
                 }
-                edits.extend(out.edits);
+                edits.extend(number.edit);
             } else {
                 condition.show_notes(ui);
                 if condition.reveal.is_some() {
@@ -68,15 +82,14 @@ impl BuilderEditors<'_> {
             }
         }
         if switch.changed() {
+            for condition in &conditions {
+                condition.forget(ui);
+            }
             if given == [false, false] {
                 ui.data_mut(|d| d.insert_temp(id, chosen));
             } else {
                 ui.data_mut(|d| d.remove_temp::<usize>(id));
-                edits.extend(switched(
-                    &conditions[1 - chosen],
-                    &conditions[chosen],
-                    field,
-                ));
+                edits.extend(switched(&conditions, chosen, field));
             }
         }
         Some(edits)
@@ -89,12 +102,13 @@ fn gone(condition: &Field<'_>) -> Option<FormEdit> {
     there.then(|| FormEdit::Remove(condition.pointer.clone()))
 }
 
-/// The edits that make the condition `to` of `boundary` the one there is: it takes the number and
-/// the place of `from`, unless it has a number of its own.
-fn switched(from: &Field<'_>, to: &Field<'_>, boundary: &Field<'_>) -> Vec<FormEdit> {
+/// The edits that make the one `chosen` of the `conditions` of `boundary` the one there is: it
+/// takes the number and the place of the other, unless it has a number of its own.
+fn switched(conditions: &[Field<'_>; 2], chosen: usize, boundary: &Field<'_>) -> Vec<FormEdit> {
+    let [from, to] = [1 - chosen, chosen].map(|i| &conditions[i]);
     let number = from.value.cloned().unwrap_or_default();
     let keys = boundary.value.and_then(Value::as_object);
-    let place = keys.and_then(|keys| keys.keys().position(|key| *key == from.name));
+    let place = keys.and_then(|keys| keys.keys().position(|key| key == KEYS[1 - chosen]));
     let give = match to.value {
         Some(Value::Null) => Some(FormEdit::Set(to.pointer.clone(), number)),
         Some(_) => None,

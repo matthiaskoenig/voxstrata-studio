@@ -538,11 +538,19 @@ impl StudioApp {
 
     /// Goes on to `next`, at once where the study open loses nothing by it.
     fn leave(&mut self, next: Next) {
+        self.sort_points_left();
         if self.builder.as_ref().is_some_and(Builder::loses_work) {
             self.build.leaving = Some(next);
             self.base.ctx.request_repaint();
         } else {
             self.go(next);
+        }
+    }
+
+    /// Puts the points of a table in order that a value was typed in last.
+    fn sort_points_left(&mut self) {
+        if let Some(builder) = &mut self.builder {
+            builder.sort_points_left();
         }
     }
 
@@ -671,7 +679,7 @@ impl StudioApp {
     }
 
     fn save_study_to(&mut self, path: PathBuf) {
-        let Some(builder) = &self.builder else {
+        let Some(builder) = &mut self.builder else {
             return;
         };
         match builder.save_job(path) {
@@ -867,6 +875,7 @@ impl StudioApp {
         let closes = ctx.input(|i| i.viewport().close_requested());
         let loses = self.builder.as_ref().is_some_and(Builder::loses_work);
         if closes && loses && !self.build.given_up {
+            self.sort_points_left();
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.build.leaving = Some(Next::Close);
         }
@@ -912,7 +921,10 @@ impl StudioApp {
             (Ask::New, _) => self.leave(Next::New),
             (Ask::Save, _) => self.save_study(),
             (Ask::SaveAs, _) => self.save_study_as(),
-            (Ask::View, _) => self.build.shown = false,
+            (Ask::View, _) => {
+                self.sort_points_left();
+                self.build.shown = false;
+            }
             (Ask::Build, _) => self.build.shown = true,
             (Ask::Result, _) => self.ask_folder(FolderFor::Open),
             (Ask::Search, _) => match &mut self.studio {

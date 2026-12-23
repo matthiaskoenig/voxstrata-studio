@@ -10,7 +10,7 @@ use voxstrata_ui::widgets::form::{Form, FormEdit, FormNote, FormOut, FormPlace};
 use voxstrata_ui::widgets::{MessageKind, icon_button, message_row};
 use voxstrata_ui::{icons, text, theme_in, weight};
 
-use super::editors::BuilderEditors;
+use super::editors::{BuilderEditors, word};
 use super::outline::{SCENE, STUDY, field_index, removable, section_name};
 use super::{Builder, Place, absent, clear_of_bar, files, scrolled};
 
@@ -25,7 +25,7 @@ fn schema_at(pointer: &str) -> &'static Value {
 }
 
 /// The form's edits of `part` as one command.
-fn command(doc: &StudyDoc, part: Part, edits: Vec<FormEdit>) -> Option<Command> {
+pub(super) fn command(doc: &StudyDoc, part: Part, edits: Vec<FormEdit>) -> Option<Command> {
     let whole = doc.value(part);
     // where the value is: an item is inserted at its list
     let place = |edit: &FormEdit| match edit {
@@ -82,7 +82,7 @@ fn called(doc: &StudyDoc, at: &At) -> String {
     let key = keys.next().unwrap_or_default();
     let mut name = match key.parse::<usize>() {
         Ok(i) => format!("{} {}", keys.next().unwrap_or("item"), i + 1),
-        Err(_) => key.replace("~1", "/").replace("~0", "~"),
+        Err(_) => word(key),
     };
     let section = super::outline::section_of(at);
     if field_index(&section).is_some() && section != *at {
@@ -178,7 +178,15 @@ impl Builder {
                 text: m.text.clone(),
             })
             .collect();
+        let tags = self.tags();
         let whole = self.doc.value(part);
+        let mut editors = BuilderEditors {
+            doc: &self.doc,
+            facts: &self.facts,
+            tags: &tags,
+            part,
+            focused: None,
+        };
         let out = ui.push_id(part, |ui| {
             Form {
                 root,
@@ -186,11 +194,7 @@ impl Builder {
                 at: FormPlace::of(whole, &at.pointer),
                 notes: &notes,
                 units: &|pointer| unit(part, pointer),
-                editors: &mut BuilderEditors {
-                    doc: &self.doc,
-                    facts: &self.facts,
-                    part,
-                },
+                editors: &mut editors,
                 read_only: self.doc.read_only(),
                 reveal: reveal
                     .filter(|at| at.part == part)
@@ -198,9 +202,12 @@ impl Builder {
             }
             .show(ui)
         });
+        if let Some(focused) = editors.focused {
+            self.focused = Some(At::new(part, focused));
+        }
         let FormOut { edits, .. } = out.inner;
-        if let Some(command) = command(&self.doc, part, edits) {
-            self.edit(command);
+        if let Some(command) = command(&self.doc, part, edits.clone()) {
+            self.edit_by_form(command, part, &edits);
         }
     }
 

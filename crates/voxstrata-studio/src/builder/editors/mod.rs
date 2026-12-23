@@ -11,6 +11,7 @@ mod tag;
 
 use egui::Ui;
 use voxstrata_doc::builder::StudyDoc;
+use voxstrata_doc::builder::check::Tags;
 use voxstrata_doc::builder::facts::Facts;
 use voxstrata_doc::builder::units::{matches, unit};
 use voxstrata_doc::command::Part;
@@ -68,14 +69,32 @@ fn editor(part: Part, pointer: &str) -> Option<Editor> {
     }
 }
 
+/// Whether the points of a coefficient's table are at `pointer` of `part`.
+pub(super) fn is_points(part: Part, pointer: &str) -> bool {
+    editor(part, pointer) == Some(Editor::Points)
+}
+
+/// What Studio calls the key `key`, a token of a pointer: as it is, but for the one whose editor
+/// has another word for it.
+pub(super) fn word(key: &str) -> String {
+    match key {
+        "dirichlet" => "fixed concentration".into(),
+        _ => key.replace("~1", "/").replace("~0", "~"),
+    }
+}
+
 /// The editors of the forms of one file of a study.
 pub struct BuilderEditors<'a> {
     /// The study with its scene.
     pub doc: &'a StudyDoc,
     /// What is known of its files.
     pub facts: &'a Facts,
+    /// The tags of the scene.
+    pub tags: &'a Tags,
     /// The file the form is of.
     pub part: Part,
+    /// The place in a table of points that has the focus, once the form is drawn.
+    pub focused: Option<String>,
 }
 
 impl Editors for BuilderEditors<'_> {

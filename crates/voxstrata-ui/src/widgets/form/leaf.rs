@@ -286,23 +286,21 @@ impl<'a> Drawer<'a> {
         shape: &Shape<'a>,
         choices: &[schema::Choice<'a>],
     ) -> Response {
-        let options: Vec<_> = choices
-            .iter()
-            .map(|choice| Choice {
-                name: plain(choice.value),
-                chosen: field.value == Some(choice.value),
-                description: choice.description.map(prose),
-                off: None,
-            })
-            .collect();
         let (response, chosen) = ChoiceBox {
             salt: self.control_id(&field.pointer),
             name: &field.title,
             shown: field.shown(ui, shape.default),
             wrong: field.wrong(),
             width: ui.available_width(),
+            chosen: choices
+                .iter()
+                .position(|choice| field.value == Some(choice.value)),
         }
-        .show(ui, &options);
+        .show(ui, choices.len(), |i| Choice {
+            name: plain(choices[i].value),
+            description: choices[i].description.map(prose),
+            off: None,
+        });
         let chosen = chosen.map(|i| choices[i].value);
         if let Some(value) = chosen.filter(|value| field.value != Some(value)) {
             self.give(field, value.clone());

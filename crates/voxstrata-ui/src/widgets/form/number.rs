@@ -168,9 +168,9 @@ pub(super) fn text_box(ui: &mut Ui, text: &mut String, look: TextBox<'_>) -> Res
             v.widgets.inactive.bg_stroke.color = p.error;
             v.widgets.hovered.bg_stroke.color = p.error;
         }
-        // a text that is only read ends in an ellipsis where it does not fit, but with the focus,
-        // when the keys move through it
-        let elide = look.read_only && !ui.memory(|m| m.has_focus(look.id));
+        // a number, and a text that is only read, ends in an ellipsis where it does not fit, but
+        // with the focus, when the keys move through it
+        let elide = (look.read_only || look.mono) && !ui.memory(|m| m.has_focus(look.id));
         let style = if look.mono {
             egui::TextStyle::Monospace
         } else {

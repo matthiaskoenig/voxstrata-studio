@@ -156,6 +156,8 @@ pub struct Field<'a> {
     /// asks for the focus. It is for [`Form::reveal`] of a form in the editor.
     pub reveal: Option<String>,
     look: Look,
+    /// The id of the form it is in, which what is typed in it is kept under.
+    form: Id,
     place: Place,
     /// Whether it is an item being added, which can be taken away again.
     draft: bool,
@@ -768,6 +770,7 @@ impl<'a> Drawer<'a> {
             read_only: self.read_only,
             reveal: None,
             look: self.look,
+            form: self.id,
             place,
             draft: false,
             item_of: None,

@@ -117,11 +117,15 @@ fn words(error: &ValidationError) -> String {
         // Three kinds are left of alternatives told apart by their fields alone: a boundary and
         // the shape of a start.
         Kind::OneOfNotValid | Kind::AnyOf => match has(value, "tag") {
-            true => "The boundary holds nothing yet: give dirichlet or flux.".into(),
+            true => "The boundary holds nothing yet: give a fixed concentration (dirichlet) or a \
+                 flux."
+                .into(),
             false => "The region has no shape yet: give radius_um or semiaxes_um.".into(),
         },
         Kind::OneOfMultipleValid => {
-            "The boundary holds two conditions: keep dirichlet or flux.".into()
+            "The boundary holds two conditions: keep the fixed concentration (dirichlet) or the \
+             flux."
+                .into()
         }
         Kind::Not { .. } => {
             "The region has two shapes: keep radius_um, or semiaxes_um with rotation_deg.".into()

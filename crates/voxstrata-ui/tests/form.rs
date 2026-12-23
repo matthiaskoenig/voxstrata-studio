@@ -1,14 +1,14 @@
 //! The form component, operated through the accessibility tree: its edits are done by the
 //! document they are for, on schemas written here and on those of the contracts.
 
-use egui::accesskit::Role;
+use egui::accesskit::{Role, Toggled};
 use egui::{Key, Ui};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 use voxstrata_doc::command::{At, Command, Edit, History, Part};
 use voxstrata_ui::widgets::form::{
-    Editors, Field, Form, FormEdit, FormNote, FormOut, FormPlace, NoEditors,
+    Choice, ChoiceBox, Editors, Field, Form, FormEdit, FormNote, FormOut, FormPlace, NoEditors,
 };
 use voxstrata_ui::{ThemeKind, install};
 use web_time::Instant;
@@ -1506,6 +1506,166 @@ fn a_name_is_picked_with_the_keyboard_and_one_not_offered_is_shown() {
     h.run();
     assert_eq!(h.state().edits, [FormEdit::Set("/axis".into(), json!("y"))]);
     assert_eq!(combo(&h), ("y".into(), true));
+}
+
+/// A box to choose one of `count` names in, `name` giving each, in a panel that scrolls.
+fn a_box(
+    count: usize,
+    chosen: Option<usize>,
+    name: impl Fn(usize) -> String + 'static,
+) -> (
+    Harness<'static, Option<usize>>,
+    std::rc::Rc<std::cell::Cell<usize>>,
+) {
+    let made = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = made.clone();
+    let mut h = Harness::builder()
+        .with_size([700.0, 500.0])
+        .with_max_steps(64)
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+        .build_ui_state(
+            move |ui, picked: &mut Option<usize>| {
+                let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+                scroll.show(ui, |ui| {
+                    ui.add_space(60.0);
+                    let (_, now) = ChoiceBox {
+                        salt: egui::Id::unique("box"),
+                        name: "box",
+                        shown: "shown".into(),
+                        wrong: false,
+                        width: 140.0,
+                        chosen: picked.or(chosen),
+                    }
+                    .show(ui, count, |i| {
+                        counted.set(counted.get() + 1);
+                        Choice {
+                            name: name(i),
+                            ..Choice::default()
+                        }
+                    });
+                    *picked = now.or(*picked);
+                    ui.add_space(2000.0);
+                });
+            },
+            None,
+        );
+    h.run();
+    (h, made)
+}
+
+/// The names of the rows of an open list.
+fn rows(h: &Harness<'static, Option<usize>>) -> Vec<String> {
+    let rows = h.query_all_by_role(Role::Button);
+    rows.filter_map(|n| n.accesskit_node().label()).collect()
+}
+
+fn open_the_box(h: &mut Harness<'static, Option<usize>>) {
+    h.get_by_role(Role::ComboBox).click();
+    h.run();
+}
+
+#[test]
+fn a_list_makes_only_the_names_in_sight_and_none_while_it_is_closed() {
+    let (mut h, made) = a_box(100_000, None, |i| format!("tag {i}"));
+    assert_eq!(made.get(), 0);
+    open_the_box(&mut h);
+    assert!(rows(&h).len() < 30, "{}", rows(&h).len());
+    assert_eq!(rows(&h)[0], "tag 0");
+    made.set(0);
+    h.step();
+    assert!(made.get() > 0 && made.get() < 60, "{}", made.get());
+    // the keyboard goes on past the rows in sight
+    h.get_by_label("tag 0").focus();
+    h.run();
+    for _ in 0..40 {
+        h.key_press(Key::ArrowDown);
+        h.run();
+    }
+    assert!(h.get_by_label("tag 40").is_focused());
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(*h.state(), Some(40));
+    made.set(0);
+    h.step();
+    assert_eq!(made.get(), 0);
+    // the one there is, is in sight as the list opens
+    let (mut h, _) = a_box(100_000, Some(70_000), |i| format!("tag {i}"));
+    open_the_box(&mut h);
+    let row = h.get_by_label("tag 70000");
+    assert_eq!(row.accesskit_node().toggled(), Some(Toggled::True));
+}
+
+#[test]
+fn a_list_closes_when_its_box_is_scrolled_out_of_sight() {
+    let (mut h, _) = a_box(3, None, |i| format!("tag {i}"));
+    open_the_box(&mut h);
+    let wheel = |h: &mut Harness<'static, Option<usize>>, y| {
+        h.event(egui::Event::PointerMoved(egui::pos2(600.0, 400.0)));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run();
+    };
+    wheel(&mut h, -30.0);
+    assert_eq!(rows(&h).len(), 3, "its box is still there");
+    wheel(&mut h, -400.0);
+    assert_eq!(rows(&h), Vec::<String>::new());
+    // it is not scrolled back, and stays closed when it is in sight again
+    let hidden = h.get_by_role(Role::ComboBox).rect();
+    assert!(hidden.bottom() < 0.0, "{hidden:?}");
+    wheel(&mut h, 600.0);
+    assert_eq!(rows(&h), Vec::<String>::new());
+}
+
+#[test]
+fn a_name_in_a_list_is_one_line_cut_to_a_greatest_width() {
+    let long = "x".repeat(20_000);
+    let names = [long.clone(), "two\nlines\u{7}".into(), "short".into()];
+    let (mut h, _) = a_box(3, None, move |i| names[i].clone());
+    open_the_box(&mut h);
+    let rect = |h: &Harness<'static, Option<usize>>, name: &str| h.get_by_label(name).rect();
+    assert!(rect(&h, &long).width() <= 400.0, "{:?}", rect(&h, &long));
+    let height = rect(&h, "short").height();
+    let lines = "two\\nlines\\u{7}";
+    assert_eq!(rect(&h, lines).height(), height);
+    assert_eq!(rect(&h, &long).height(), height);
+    // on hover the name is said, as much of it as can be read
+    h.get_by_label(&long).hover();
+    h.run();
+    let tips = h.query_all_by_role(Role::Label);
+    let tips: Vec<String> = tips.filter_map(|n| n.value()).collect();
+    let tip = tips.iter().find(|t| t.starts_with("xxx"));
+    let tip = tip.unwrap_or_else(|| panic!("{tips:?}"));
+    assert!(tip.len() > 500 && tip.ends_with("(20000 characters)"));
+}
+
+#[test]
+fn a_number_that_is_cut_is_said_in_full_on_hover() {
+    let number = 0.000_616_999_999_123_456;
+    let mut app = parts(json!({"rows": [[number, 1]]}));
+    app.schema["properties"]["rows"]["items"]["minItems"] = json!(2);
+    let mut h = harness(app);
+    let full = |h: &Harness<'static, App>| {
+        let labels = h.query_all_by_role(Role::Label);
+        labels
+            .filter(|n| n.value().is_some_and(|v| v == number.to_string()))
+            .count()
+    };
+    assert_eq!(full(&h), 0);
+    let cell = "rows 1 1";
+    h.get_by_role_and_label(Role::TextInput, cell).hover();
+    h.run();
+    assert_eq!(full(&h), 1);
+    // edited it is all there
+    type_into(&mut h, cell, "5");
+    assert_eq!(
+        h.state().value()["rows"][0][0],
+        json!(0.000_616_999_999_123_456_5)
+    );
 }
 
 #[test]
