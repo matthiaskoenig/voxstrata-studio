@@ -8,6 +8,8 @@
 //! [`voxstrata_data::mesh::MeshSource`]; [`geometry`] those `voxstrata import` writes (contract
 //! `geometry/1`): the vessel graphs, point sets, polygon sets and rasters of a model.
 //! [`open_any`] opens any of them, by what the store says it is.
+//!
+//! [`sbml`] reads the names of an SBML cell model.
 
 use std::sync::Arc;
 
@@ -16,6 +18,7 @@ use contracts::GEOMETRY_VERSION;
 pub mod geometry;
 pub mod result4;
 pub mod result5;
+pub mod sbml;
 pub mod slide;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod testing;

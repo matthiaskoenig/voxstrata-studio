@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Level 3 version 2, written for these tests: the cell model of a channel. A drug D enters the
+     cells from the blood and becomes the metabolite M, which leaves them. The dead fraction of the
+     cells grows with M, and the enzyme follows the position in the channel. -->
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="channel_cell" substanceUnits="mmole" timeUnits="min" volumeUnits="litre" extentUnits="mmole">
+    <listOfUnitDefinitions>
+      <unitDefinition id="mmole">
+        <listOfUnits>
+          <unit kind="mole" exponent="1" scale="-3" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="min">
+        <listOfUnits>
+          <unit kind="second" exponent="1" scale="0" multiplier="60"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="mM">
+        <listOfUnits>
+          <unit kind="mole" exponent="1" scale="-3" multiplier="1"/>
+          <unit kind="litre" exponent="-1" scale="0" multiplier="1"/>
+        </listOfUnits>
+      </unitDefinition>
+      <unitDefinition id="per_min">
+        <listOfUnits>
+          <unit kind="second" exponent="-1" scale="0" multiplier="60"/>
+        </listOfUnits>
+      </unitDefinition>
+    </listOfUnitDefinitions>
+    <listOfCompartments>
+      <compartment id="V_blood" name="blood of the voxel" spatialDimensions="3" size="2.5e-10" units="litre" constant="true"/>
+      <compartment id="V_cells" name="cells of the voxel" spatialDimensions="3" size="7.5e-10" constant="true"/>
+      <compartment id="V_voxel" spatialDimensions="3" size="1e-09" units="litre" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="D_blood" name="drug in the blood" compartment="V_blood" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="M_blood" name="metabolite in the blood" compartment="V_blood" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="D" compartment="V_cells" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="M" compartment="V_cells" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="enzyme" compartment="V_cells" substanceUnits="dimensionless" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k_uptake" name="rate constant of the uptake" value="0.25" units="per_min" constant="true"/>
+      <parameter id="Km_D" name="half saturation of the turnover" value="0.5" units="mM" constant="true"/>
+      <parameter id="position" value="0.5" units="dimensionless" constant="true"/>
+      <parameter id="dead" name="dead fraction of the cells" value="0" units="dimensionless" constant="false"/>
+      <parameter id="V_max" value="NaN" constant="false"/>
+      <parameter id="inflow" value="0" constant="true"/>
+    </listOfParameters>
+    <listOfInitialAssignments>
+      <initialAssignment symbol="V_blood">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><times/><cn>0.25</cn><ci>V_voxel</ci></apply>
+        </math>
+      </initialAssignment>
+      <initialAssignment symbol="inflow">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><times/><ci>k_uptake</ci><ci>V_blood</ci></apply>
+        </math>
+      </initialAssignment>
+    </listOfInitialAssignments>
+    <listOfRules>
+      <assignmentRule variable="V_max">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><times/><ci>k_uptake</ci><ci>V_cells</ci></apply>
+        </math>
+      </assignmentRule>
+      <assignmentRule variable="enzyme">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>position</ci></math>
+      </assignmentRule>
+      <rateRule variable="dead">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><times/><ci>k_uptake</ci><ci>M</ci></apply>
+        </math>
+      </rateRule>
+    </listOfRules>
+    <listOfReactions>
+      <reaction id="uptake" reversible="false">
+        <listOfReactants>
+          <speciesReference species="D_blood" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="D" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci>k_uptake</ci><ci>V_blood</ci><ci>D_blood</ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction id="turnover" reversible="false">
+        <listOfReactants>
+          <speciesReference species="D" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="M" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <listOfModifiers>
+          <modifierSpeciesReference species="enzyme"/>
+        </listOfModifiers>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci>V_max</ci><ci>enzyme</ci><ci>D</ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction id="release" reversible="false">
+        <listOfReactants>
+          <speciesReference species="M" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="M_blood" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>

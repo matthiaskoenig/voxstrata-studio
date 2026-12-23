@@ -24,6 +24,7 @@ ruzstd.workspace = true
 crc32c.workspace = true
 lz4_flex.workspace = true
 miniz_oxide.workspace = true
+roxmltree.workspace = true
 futures-util.workspace = true
 voxstrata-devhost = { workspace = true, optional = true }
 

@@ -3,6 +3,7 @@
 
 pub mod credential;
 pub mod mesh;
+pub mod sbml;
 pub mod schedule;
 pub mod volume;
 

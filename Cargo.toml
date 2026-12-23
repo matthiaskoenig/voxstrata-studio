@@ -76,6 +76,8 @@ sha2 = "0.10"
 # Rust for both targets; blosc's framing and shuffles are decoded in voxstrata-io.
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 miniz_oxide = "0.8"
+# The XML of SBML cell models, pure Rust (the engine reads them with it too).
+roxmltree = "0.21"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
