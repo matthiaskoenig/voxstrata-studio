@@ -15,6 +15,9 @@ pub struct CellModel {
     pub compartments: Vec<Compartment>,
     /// Its parameters, without those of a single reaction's rate.
     pub parameters: Vec<Parameter>,
+    /// The stoichiometries of its reactions that have an id, which the simulator's finite
+    /// elements take as parameters.
+    pub stoichiometries: Vec<Stoichiometry>,
 }
 
 /// A species of the model.
@@ -41,8 +44,21 @@ pub struct Species {
     pub boundary: bool,
     /// Whether nothing changes it over a run.
     pub constant: bool,
+    /// Whether the model's math counts it as an amount and not as a concentration.
+    pub amount: bool,
     /// The rule that sets it, if one does.
     pub rule: Option<Rule>,
+}
+
+impl Species {
+    /// Whether it is a state of the model, which the simulator integrates over a run: reactions
+    /// may change it, or a rate rule does.
+    pub fn is_state(&self) -> bool {
+        match self.rule {
+            Some(rule) => rule == Rule::Rate,
+            None => !self.boundary && !self.constant,
+        }
+    }
 }
 
 /// A compartment of the model.
@@ -83,6 +99,15 @@ pub struct Parameter {
     /// Whether an initial assignment works out the value it starts at, in place of
     /// [`Parameter::value`].
     pub assigned: bool,
+}
+
+/// A stoichiometry with an id: how many of a species a reaction takes or makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stoichiometry {
+    /// Its id.
+    pub id: String,
+    /// The rule that sets it, if one does.
+    pub rule: Option<Rule>,
 }
 
 /// How a rule sets a value.

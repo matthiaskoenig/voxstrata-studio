@@ -40,6 +40,7 @@ pub enum FileFact {
 pub struct MeshTag {
     /// Its name, as a boundary of the study gives it.
     pub name: String,
-    /// The dimension of what it marks: 2 for faces, 3 for volumes.
+    /// The dimension of what it marks: 3 for volumes, 2 for the faces of a mesh in 3D and for the
+    /// areas of one in 2D, 1 for the edges of one in 2D.
     pub dim: u8,
 }

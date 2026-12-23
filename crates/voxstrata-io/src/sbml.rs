@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use roxmltree::{Document, Node};
-use voxstrata_data::sbml::{CellModel, Compartment, Parameter, Rule, Species};
+use voxstrata_data::sbml::{CellModel, Compartment, Parameter, Rule, Species, Stoichiometry};
 
 /// The largest file that is read, in bytes.
 pub const MAX_BYTES: usize = 64 << 20;
@@ -218,6 +218,7 @@ fn names(model: Node, level_3: bool) -> CellModel {
                 reacts: reacting.contains(id.as_str()) && !boundary,
                 boundary,
                 constant: flag(s, "constant").unwrap_or(false),
+                amount: flag(s, "hasOnlySubstanceUnits").unwrap_or(false),
                 rule: rule(&id),
                 compartment,
                 id,
@@ -238,11 +239,21 @@ fn names(model: Node, level_3: bool) -> CellModel {
             })
         })
         .collect();
+    let stoichiometries = references(model)
+        .filter_map(|reference| {
+            let id = text(reference, "id")?;
+            Some(Stoichiometry {
+                rule: rule(&id),
+                id,
+            })
+        })
+        .collect();
     CellModel {
         id: text(model, "id"),
         species,
         compartments,
         parameters,
+        stoichiometries,
     }
 }
 
@@ -262,14 +273,18 @@ fn rules<'a>(model: Node<'a, '_>) -> HashMap<&'a str, Rule> {
 
 /// The species that are a reactant or a product of a reaction.
 fn reacting<'a>(model: Node<'a, '_>) -> HashSet<&'a str> {
-    entries(model, "listOfReactions", "reaction")
-        .flat_map(|reaction| {
-            ["listOfReactants", "listOfProducts"]
-                .into_iter()
-                .flat_map(move |list| entries(reaction, list, "speciesReference"))
-        })
+    references(model)
         .filter_map(|reference| attribute(reference, "species"))
         .collect()
+}
+
+/// The reactants and products of the reactions.
+fn references<'a, 'input: 'a>(model: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
+    entries(model, "listOfReactions", "reaction").flat_map(|reaction| {
+        ["listOfReactants", "listOfProducts"]
+            .into_iter()
+            .flat_map(move |list| entries(reaction, list, "speciesReference"))
+    })
 }
 
 /// The elements `name` directly in `node`.

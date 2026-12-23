@@ -5,6 +5,7 @@
 //! file that was not changed is saved as the bytes read, a changed one with its keys in their
 //! order and its paths as they were written.
 
+pub mod check;
 pub mod facts;
 mod paths;
 mod unknown;

@@ -136,6 +136,39 @@ fn a_boundary_species_and_a_constant_one_say_so() {
 }
 
 #[test]
+fn a_species_says_whether_it_is_an_amount_and_a_state() {
+    let model = model(CHANNEL);
+    let enzyme = species(&model, "enzyme");
+    assert!(enzyme.amount && !enzyme.is_state());
+    let drug = species(&model, "D");
+    assert!(!drug.amount && drug.is_state());
+    let roles = self::model(ROLES);
+    let states: Vec<_> = (roles.species.iter())
+        .filter(|s| s.is_state())
+        .map(|s| &*s.id)
+        .collect();
+    assert_eq!(states, ["A", "B", "E", "F"]);
+    let rules = self::model(RULES);
+    assert!(species(&rules, "grows").is_state());
+    assert!(!species(&rules, "follows").is_state());
+}
+
+#[test]
+fn a_stoichiometry_with_an_id_is_named_with_its_rule() {
+    let model = model(&document(
+        "<model><listOfRules><rateRule variable=\"n\"/></listOfRules><listOfReactions><reaction>\
+         <listOfReactants><speciesReference id=\"n\" species=\"A\"/>\
+         <speciesReference species=\"B\"/></listOfReactants>\
+         <listOfProducts><speciesReference id=\"m\" species=\"C\"/></listOfProducts>\
+         </reaction></listOfReactions></model>",
+    ));
+    let found: Vec<_> = (model.stoichiometries.iter())
+        .map(|s| (&*s.id, s.rule))
+        .collect();
+    assert_eq!(found, [("n", Some(Rule::Rate)), ("m", None)]);
+}
+
+#[test]
 fn a_compartment_says_what_sets_its_size() {
     let model = model(RULES);
     let compartments: Vec<_> = (model.compartments.iter())

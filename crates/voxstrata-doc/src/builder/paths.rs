@@ -47,8 +47,15 @@ pub struct PathNotText {
     pub path: PathBuf,
 }
 
-/// The files named by the two values, the study's first.
+/// The files named by the two values, the study's first. A path that is still empty names none.
 pub(super) fn side_files(study: &Value, scene: &Value) -> Vec<SideFile> {
+    let mut files = paths(study, scene);
+    files.retain(|file| !file.path.is_empty());
+    files
+}
+
+/// The paths in the two values, the study's first, with those that are still empty.
+pub(super) fn paths(study: &Value, scene: &Value) -> Vec<SideFile> {
     let mut files = Vec::new();
     let mut add = |role, part, pointer: String| {
         let value = match part {
@@ -56,7 +63,7 @@ pub(super) fn side_files(study: &Value, scene: &Value) -> Vec<SideFile> {
             Part::Scene => scene,
         };
         let path = value.pointer(&pointer).and_then(Value::as_str);
-        if let Some(path) = path.filter(|path| !path.is_empty()) {
+        if let Some(path) = path {
             files.push(SideFile {
                 role,
                 at: At::new(part, pointer),
