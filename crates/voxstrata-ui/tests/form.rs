@@ -51,11 +51,13 @@ impl App {
         let reveal = self.reveal.take();
         let schema = self.schema.clone();
         let whole = self.value().clone();
-        let none = Value::Null;
+        let parent = self.pointer.rsplit_once('/').map(|(parent, _)| parent);
+        let keys = parent.and_then(|parent| whole.pointer(parent)?.as_object());
         let FormOut { edits, focused } = Form {
             root: &schema,
             schema: &schema,
-            value: whole.pointer(&self.pointer).unwrap_or(&none),
+            value: whole.pointer(&self.pointer),
+            index: keys.map_or(0, |keys| keys.len()),
             pointer: &self.pointer,
             notes: &self.notes,
             units: &self.units,
@@ -519,7 +521,8 @@ impl Editors for Nested {
         let out = Form {
             root: field.root,
             schema: field.schema,
-            value,
+            value: Some(value),
+            index: field.index(),
             pointer: &field.pointer,
             notes: &notes,
             units: &|_| None,
@@ -686,6 +689,314 @@ fn a_form_of_a_place_without_a_value_offers_to_add_it() {
     assert_eq!(h.state().value()["size"], json!({}));
     type_into(&mut h, "wall", "5");
     assert_eq!(h.state().value()["size"], json!({"wall": 5}));
+}
+
+/// Text after text typed as a user does, with frames between.
+fn type_slowly(h: &mut Harness<'static, App>, text: &str) {
+    for c in text.chars() {
+        h.event(egui::Event::Text(c.into()));
+        h.run();
+    }
+}
+
+#[test]
+fn what_is_typed_as_the_first_item_of_a_new_page_is_kept_whole() {
+    for (kind, typed) in [("number", json!(789)), ("string", json!("wall"))] {
+        for len in [49, 50, 100] {
+            let list = json!({"type": "array", "items": {"type": kind}});
+            let mut items: Vec<Value> = (0..len)
+                .map(|i| match kind {
+                    "number" => json!(i),
+                    _ => json!(format!("t{i}")),
+                })
+                .collect();
+            let app = App::new(
+                object(json!({"items": list}), &[]),
+                json!({"items": items.clone()}),
+            );
+            let mut h = sized(app, 340.0, 2000.0);
+            let text = typed.as_str().map_or(typed.to_string(), Into::into);
+            click(&mut h, "Add to items");
+            assert_eq!(h.state().focused, Some(format!("/items/{len}")));
+            type_slowly(&mut h, &text);
+            items.push(typed.clone());
+            assert_eq!(h.state().value()["items"], json!(items), "{kind} {len}");
+            assert_eq!(h.state().focused, Some(format!("/items/{len}")));
+            // and Enter goes on to the next one
+            h.key_press(Key::Enter);
+            h.run();
+            type_slowly(&mut h, &text);
+            items.push(typed.clone());
+            assert_eq!(h.state().value()["items"], json!(items), "{kind} {len}");
+        }
+    }
+}
+
+#[test]
+fn an_item_being_added_waits_on_its_own_page() {
+    let list = json!({"type": "array", "items": {"type": "number"}});
+    let items: Vec<u32> = (0..50).collect();
+    let app = App::new(object(json!({"items": list}), &[]), json!({"items": items}));
+    let mut h = sized(app, 340.0, 2000.0);
+    click(&mut h, "Add to items");
+    click(&mut h, "Earlier items of items");
+    assert_eq!(text_field(&h, "items 50"), "49");
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "items 51")
+            .is_none()
+    );
+    click(&mut h, "Add to items");
+    assert_eq!(h.state().focused.as_deref(), Some("/items/50"));
+    click(&mut h, "Do not add items 51");
+    assert_eq!(text_field(&h, "items 50"), "49");
+}
+
+/// How many fields of text are laid out.
+fn fields(h: &Harness<'static, App>) -> usize {
+    h.query_all_by_role(Role::TextInput).count()
+}
+
+/// `n` keys, each with its number.
+fn many_keys(n: usize) -> Value {
+    (0..n)
+        .map(|i| (format!("k{i:04}"), json!(i)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+#[test]
+fn a_large_map_is_drawn_in_pages() {
+    let map = json!({"type": "object", "additionalProperties": {"type": "number"}});
+    let mut app = App::new(
+        object(json!({"map": map}), &[]),
+        json!({"map": many_keys(1000)}),
+    );
+    app.notes = vec![note("/map/k0777", "It is odd.")];
+    let mut h = sized(app, 340.0, 2000.0);
+    // (and the field of a new name)
+    assert_eq!(fields(&h), 51);
+    h.get_by_label("1 - 50 of 1000");
+    click(&mut h, "Later entries of map");
+    assert_eq!(text_field(&h, "map k0050"), "50");
+    h.state_mut().reveal = Some("/map/k0777".into());
+    h.run();
+    assert_eq!(h.state().focused.as_deref(), Some("/map/k0777"));
+    h.get_by_label("It is odd.");
+    assert_eq!(fields(&h), 51);
+    // a new key comes last, on a page of its own
+    type_into(&mut h, "Name to add to map", "new");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().focused.as_deref(), Some("/map/new"));
+    type_slowly(&mut h, "789");
+    assert_eq!(h.state().value()["map"]["new"], 789);
+    assert_eq!(h.state().focused.as_deref(), Some("/map/new"));
+}
+
+#[test]
+fn many_unknown_keys_are_drawn_in_pages() {
+    let mut value = many_keys(1000);
+    value["x"] = json!(5);
+    let mut app = App::new(object(json!({"x": {"type": "number"}}), &[]), value);
+    app.notes = vec![note("/k0777", "It is not known.")];
+    let mut h = sized(app, 340.0, 4000.0);
+    assert_eq!(fields(&h), 51);
+    h.get_by_label("1 - 50 of 1000");
+    click(&mut h, "Later unknown keys");
+    assert_eq!(text_field(&h, "k0050"), "50");
+    h.state_mut().reveal = Some("/k0777".into());
+    h.run();
+    assert_eq!(h.state().focused.as_deref(), Some("/k0777"));
+    h.get_by_label("It is not known.");
+    assert_eq!(fields(&h), 51);
+}
+
+#[test]
+fn a_value_that_is_null_in_the_file_is_replaced() {
+    // the form's own value, a group: the document has its key already
+    let whole = json!({"version": "test/1", "name": "a", "size": null, "count": 1});
+    let mut app = App::new(every_kind(), whole);
+    app.schema = {
+        let mut size = app.schema["$defs"]["Size"].clone();
+        size["$defs"] = app.schema["$defs"].clone();
+        size
+    };
+    app.pointer = "/size".into();
+    let mut h = harness(app);
+    click(&mut h, "Add size");
+    assert_eq!(h.state().edits, [FormEdit::Set("/size".into(), json!({}))]);
+
+    // and one of each other kind, that is given at once or typed
+    for (schema, typed, given) in [
+        (json!({"type": ["number", "null"]}), "12", json!(12)),
+        (json!({"type": "number"}), "12", json!(12)),
+        (json!({"type": "string"}), "ab", json!("ab")),
+        (
+            json!({"type": ["array", "null"], "items": {"type": "number"}}),
+            "12",
+            json!([12]),
+        ),
+        (
+            json!({"type": "object", "additionalProperties": {"type": "number"}}),
+            "",
+            json!({}),
+        ),
+    ] {
+        let mut app = App::new(schema, json!({"a": 1, "x": null, "b": 2}));
+        app.pointer = "/x".into();
+        let mut h = harness(app);
+        if h.query_by_label("Add x").is_some() {
+            click(&mut h, "Add x");
+        } else {
+            h.get_by_role_and_label(Role::TextInput, "x").focus();
+            h.run();
+        }
+        type_slowly(&mut h, typed);
+        // (in its place among the keys)
+        let whole = json!({"a": 1, "x": given, "b": 2});
+        assert_eq!(h.state().value().to_string(), whole.to_string());
+    }
+}
+
+#[test]
+fn a_section_added_by_its_own_form_comes_after_the_others() {
+    let mut app = App::new(every_kind(), json!({"version": "test/1", "name": "a"}));
+    app.schema = {
+        let mut size = app.schema["$defs"]["Size"].clone();
+        size["$defs"] = app.schema["$defs"].clone();
+        size
+    };
+    app.pointer = "/size".into();
+    let mut h = harness(app);
+    click(&mut h, "Add size");
+    let keys: Vec<_> = h.state().value().as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["version", "name", "size"]);
+}
+
+#[test]
+fn a_place_that_cannot_be_edited_takes_the_focus_when_it_is_shown() {
+    // a key that another one keeps out
+    let mut app = of_contract(
+        contracts::schema_study(),
+        study(),
+        "/fields/0/boundaries/0/flux",
+    );
+    let place = "/fields/0/boundaries/0/flux";
+    app.notes = vec![note(place, "It is odd.")];
+    let h = sized(app, 340.0, 600.0);
+    assert_eq!(h.state().focused.as_deref(), Some(place));
+    let in_view = |rect: egui::Rect| rect.top() >= 0.0 && rect.bottom() <= 600.0;
+    assert!(in_view(h.get_by_label("not with dirichlet").rect()));
+    // a group that is not there, in a form that adds none
+    let mut app = of_contract(contracts::schema_study(), study(), "/voxel/mri/level");
+    app.read_only = true;
+    let h = sized(app, 340.0, 600.0);
+    assert_eq!(h.state().focused.as_deref(), Some("/voxel/mri"));
+    let node = h.root().children_recursive().find(|n| n.is_focused());
+    let node = node.expect("a focus");
+    assert_eq!(node.accesskit_node().value().as_deref(), Some("mri"));
+    assert_eq!(
+        node.accesskit_node().description().as_deref(),
+        Some("not set")
+    );
+    assert!(in_view(node.rect()));
+}
+
+// ---- how it looks ----
+
+/// The texts drawn: what they say, how they are laid out, and where.
+fn drawn(h: &Harness<'static, App>) -> Vec<(String, std::sync::Arc<egui::Galley>, egui::Rect)> {
+    fn texts(
+        shape: &egui::Shape,
+        out: &mut Vec<(String, std::sync::Arc<egui::Galley>, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                out.push((t.galley.text().into(), t.galley.clone(), rect));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        texts(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn a_read_only_text_that_does_not_fit_ends_in_an_ellipsis_and_is_whole_on_hover() {
+    let long = "central_vein_of_the_first_lobule_of_the_second_row";
+    let schema = object(
+        json!({"tag": {"type": "string"}, "b": {"type": "string"}}),
+        &[],
+    );
+    let mut app = App::new(schema, json!({"tag": long, "b": "short"}));
+    app.read_only = true;
+    let mut h = harness(app);
+    let elided = |h: &Harness<'static, App>, text: &str| {
+        let all = drawn(h);
+        let found = all.iter().find(|(said, ..)| said == text);
+        found.expect("the text").1.elided
+    };
+    assert!(elided(&h, long));
+    assert!(!elided(&h, "short"));
+    assert_eq!(text_field(&h, "tag"), long, "it is read out whole");
+    assert_eq!(h.query_all_by_label(long).count(), 0);
+    h.get_by_role_and_label(Role::TextInput, "tag").hover();
+    h.run();
+    assert_eq!(h.query_all_by_label(long).count(), 1);
+}
+
+#[test]
+fn the_texts_of_all_controls_start_in_one_column() {
+    let h = harness(App::new(every_kind(), every_value()));
+    let all = drawn(&h);
+    let left = |text: &str| {
+        let found = all.iter().find(|(said, ..)| said == text);
+        found.expect(text).2.left()
+    };
+    for text in ["bile", "y", "300", "3 items", "2 items"] {
+        if all.iter().any(|(said, ..)| said == text) {
+            let off = left(text) - left("liver");
+            assert!(off.abs() < 0.6, "{text}: {off}");
+        }
+    }
+}
+
+#[test]
+fn the_button_of_a_wide_row_is_on_the_line_of_its_label() {
+    let h = harness(App::new(every_kind(), every_value()));
+    let all = drawn(&h);
+    for name in ["centre", "length"] {
+        let label = all.iter().find(|(said, ..)| said == name).expect(name).2;
+        let button = h.get_by_label(&format!("Remove {name}")).rect();
+        let off = button.center().y - label.center().y;
+        assert!(off.abs() < 0.6, "{name}: {off}");
+    }
+}
+
+#[test]
+fn what_is_not_set_is_said_in_one_weight() {
+    let mut app = App::new(every_kind(), json!({}));
+    app.schema["properties"]["need"] = json!({"$ref": "#/$defs/Size"});
+    app.schema["required"] = json!(["name", "need"]);
+    let h = harness(app);
+    for text in ["not set", "missing"] {
+        let widths: Vec<f32> = drawn(&h)
+            .iter()
+            .filter(|(said, ..)| said == text)
+            .map(|(_, galley, _)| galley.size().x)
+            .collect();
+        assert!(widths.len() > 1, "{text}: {widths:?}");
+        let first = widths[0];
+        assert!(
+            widths.iter().all(|w| (w - first).abs() < 0.01),
+            "{text}: {widths:?}"
+        );
+    }
 }
 
 // ---- the contracts' schemas ----

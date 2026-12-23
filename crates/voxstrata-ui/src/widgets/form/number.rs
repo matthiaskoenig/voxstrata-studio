@@ -1,5 +1,6 @@
 //! Numbers edited as text: what is typed stays as it is typed, and is an edit once it is a number.
 
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{Id, Response, RichText, Role, TextEdit, Ui, Vec2, WidgetInfo};
 use serde_json::{Number, Value};
 
@@ -167,6 +168,20 @@ pub(super) fn text_box(ui: &mut Ui, text: &mut String, look: TextBox<'_>) -> Res
             v.widgets.inactive.bg_stroke.color = p.error;
             v.widgets.hovered.bg_stroke.color = p.error;
         }
+        // a text that is only read ends in an ellipsis where it does not fit, but with the focus,
+        // when the keys move through it
+        let elide = look.read_only && !ui.memory(|m| m.has_focus(look.id));
+        let style = if look.mono {
+            egui::TextStyle::Monospace
+        } else {
+            egui::TextStyle::Body
+        };
+        let font = style.resolve(ui.style());
+        let mut within = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
+            let mut job = LayoutJob::simple_singleline(text.as_str().into(), font.clone(), p.text);
+            job.wrap = TextWrapping::truncate_at_width(width);
+            ui.ctx().fonts_mut(|f| f.layout_job(job))
+        };
         let mut fixed = text.as_str();
         let mut edit = if look.read_only {
             TextEdit::singleline(&mut fixed)
@@ -194,11 +209,18 @@ pub(super) fn text_box(ui: &mut Ui, text: &mut String, look: TextBox<'_>) -> Res
                     .color(p.muted),
             );
         }
-        let response = edit.show(ui).response.response;
+        if elide {
+            edit = edit.layouter(&mut within);
+        }
+        let out = edit.show(ui);
+        let response = out.response.response;
         if look.read_only {
             super::focus_ring(ui, &response);
         }
         name(&response, look.name);
+        if out.galley.elided {
+            return response.on_hover_ui(|ui| super::tip(ui, None, Some(text)));
+        }
         response
     })
     .inner

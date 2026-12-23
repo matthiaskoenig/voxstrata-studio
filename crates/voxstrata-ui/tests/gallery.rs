@@ -637,6 +637,75 @@ fn contrast(a: [u8; 4], b: [u8; 4]) -> f32 {
 }
 
 #[test]
+fn a_space_beside_a_minus_or_a_dash_keeps_its_width() {
+    let h = harness(ThemeKind::GraphiteDark);
+    let width = |text: &str, weight: Option<f32>, size: f32| {
+        let font = egui::FontId::proportional(size);
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text.to_owned(), font, egui::Color32::WHITE);
+        if let Some(weight) = weight {
+            for section in &mut job.sections {
+                section.format.coords.push(b"wght", weight);
+            }
+        }
+        h.ctx.fonts_mut(|f| f.layout_job(job)).size().x
+    };
+    // (large, where a rounded advance is small against the space)
+    for weight in [None, Some(400.0), Some(600.0)] {
+        let width = |text: &str| width(text, weight, 100.0);
+        let space = width("n n") - width("nn");
+        for dash in ["-", "\u{2013}"] {
+            for with in [format!(" {dash}"), format!("{dash} ")] {
+                let kept = width(&format!("n{with}n")) - width(&format!("n{}n", with.trim()));
+                assert!(
+                    kept > 0.9 * space,
+                    "{with:?} at {weight:?}: {kept} of {space}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn text_of_no_stated_weight_is_regular() {
+    // the font file's own default is its thinnest
+    let h = harness(ThemeKind::GraphiteDark);
+    let width = |weight: Option<f32>| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            "missing, not set".to_owned(),
+            egui::FontId::proportional(100.0),
+            egui::Color32::WHITE,
+        );
+        if let Some(weight) = weight {
+            job.sections[0].format.coords.push(b"wght", weight);
+        }
+        h.ctx.fonts_mut(|f| f.layout_job(job)).size().x
+    };
+    let regular = width(Some(voxstrata_ui::weight::REGULAR));
+    assert_eq!(width(None), regular);
+    assert!(width(Some(voxstrata_ui::weight::SEMIBOLD)) > regular);
+}
+
+#[test]
+fn warnings_read_as_small_text_on_every_surface_of_the_light_theme() {
+    let p = voxstrata_ui::Theme::new(ThemeKind::GraphiteLight).palette;
+    // a pill's own wash is over the panel
+    let wash = |over: egui::Color32| over.lerp_to_gamma(p.warning, 0.14);
+    for (name, surface) in [
+        ("panel", p.panel),
+        ("window", p.bg),
+        ("raised", p.raised),
+        ("control", p.control),
+        ("pill", wash(p.panel)),
+        ("pill on the window", wash(p.bg)),
+    ] {
+        let ratio = contrast(p.warning.to_array(), surface.to_array());
+        println!("{name}: {ratio:.2}");
+        assert!(ratio >= 4.5, "{name}: {ratio:.2}");
+    }
+}
+
+#[test]
 fn thumbs_and_a_disabled_primary_read_on_a_light_panel() {
     let mut h = Harness::builder()
         .with_size([320.0, 140.0])

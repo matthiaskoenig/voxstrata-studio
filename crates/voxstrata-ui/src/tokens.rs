@@ -208,7 +208,7 @@ impl Theme {
                 overlay_muted: rgb(0x9aa3ad),
                 overlay_control: rgb(0x2a2e34),
                 success: rgb(0x2f9e44),
-                warning: rgb(0xb7791f),
+                warning: rgb(0x835310),
                 error: rgb(0xd12f35),
                 shadow: Color32::from_black_alpha(40),
             },

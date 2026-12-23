@@ -1,5 +1,8 @@
 //! Lists and maps: any count of values of one schema.
 
+use std::collections::HashMap;
+use std::ops::Range;
+
 use egui::{Align, Button, Layout, Rect, RichText, Ui, UiBuilder, vec2};
 use serde_json::{Map, Value};
 
@@ -9,7 +12,7 @@ use super::{Drawer, Field, Holder, Place, child, step};
 use crate::widgets::{icon_button, off_because};
 use crate::{icons, theme_in, weight};
 
-/// The most items drawn at once: a longer list is drawn in pages.
+/// The most items or keys drawn at once: more are drawn in pages.
 const PAGE: usize = 50;
 
 /// The value a new item of `schema` starts with: of an object the constants it has to have. None
@@ -111,31 +114,35 @@ impl<'a> Drawer<'a> {
             self.stands_for(ui, &field, heading.as_ref(), known);
             self.indented(ui, field.bare, |form, ui| {
                 form.own_notes(ui, &field, known);
-                let page = form.pages(ui, &field, len);
+                // the item being added counts: the page it starts is there before its value is
+                let all = len + usize::from(adding);
+                let page = form.pages(ui, &field, "items", all, |key| key.parse().ok());
                 for (i, value) in items
                     .into_iter()
                     .flatten()
                     .enumerate()
-                    .skip(page)
-                    .take(PAGE)
+                    .skip(page.start)
+                    .take(page.len())
                 {
                     let pointer = child(&field.pointer, &i.to_string());
                     let place = Place {
                         at: pointer.clone(),
                         index: i,
                         into: Holder::Given,
+                        null: false,
                     };
                     let mut inner = form.item(&field, item, Some(value), pointer, i, place);
                     inner.last = i + 1 == len;
                     form.field(ui, inner);
                 }
-                if adding {
+                if adding && page.contains(&len) {
                     let pointer = child(&field.pointer, &len.to_string());
                     let place = match items {
                         Some(_) => Place {
                             at: field.pointer.clone(),
                             index: len,
                             into: Holder::Given,
+                            null: false,
                         },
                         None => Place {
                             into: Holder::List,
@@ -196,55 +203,52 @@ impl<'a> Drawer<'a> {
         inner
     }
 
-    /// Draws which page of a list of `len` items is shown, where it has several: the first item
-    /// of the page.
-    fn pages(&mut self, ui: &mut Ui, field: &Field<'a>, len: usize) -> usize {
+    /// Draws which page of the `len` places in `field` is shown, where they have several, and
+    /// returns the places on it. `what` they are is said in the names of its buttons, and `at`
+    /// is the number of the place with a key. The page of a place to show is turned to.
+    fn pages(
+        &mut self,
+        ui: &mut Ui,
+        field: &Field<'a>,
+        what: &str,
+        len: usize,
+        at: impl Fn(&str) -> Option<usize>,
+    ) -> Range<usize> {
         let last = len.saturating_sub(1) / PAGE;
         let mut page = *self.memory.page.get(&field.pointer).unwrap_or(&0);
         let asked = self.reveal.as_deref().and_then(|r| step(r, &field.pointer));
-        if let Some(i) = asked.and_then(|key| key.parse::<usize>().ok()) {
+        if let Some(i) = asked.and_then(|key| at(&key)) {
             page = i / PAGE;
         }
         page = page.min(last);
+        let shown = page * PAGE..len.min((page + 1) * PAGE);
         if last > 0 {
             let t = theme_in(ui);
-            let shown = page * PAGE..len.min((page + 1) * PAGE);
+            let of = match &*field.title {
+                "" => what.to_owned(),
+                title => format!("{what} of {title}"),
+            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let title = &field.title;
-                ui.add_enabled_ui(page > 0, |ui| {
-                    if icon_button(
-                        ui,
-                        icons::CARET_LEFT,
-                        &format!("Earlier items of {title}"),
-                        None,
-                    )
-                    .clicked()
-                    {
-                        page -= 1;
-                    }
-                });
+                let turn = |ui: &mut Ui, on: bool, icon: &str, tooltip: String| {
+                    ui.add_enabled_ui(on, |ui| icon_button(ui, icon, &tooltip, None).clicked())
+                        .inner
+                };
+                if turn(ui, page > 0, icons::CARET_LEFT, format!("Earlier {of}")) {
+                    page -= 1;
+                }
                 let text = format!("{} - {} of {len}", shown.start + 1, shown.end);
                 ui.label(RichText::new(text).color(t.palette.muted));
-                ui.add_enabled_ui(page < last, |ui| {
-                    if icon_button(
-                        ui,
-                        icons::CARET_RIGHT,
-                        &format!("Later items of {title}"),
-                        None,
-                    )
-                    .clicked()
-                    {
-                        page += 1;
-                    }
-                });
+                if turn(ui, page < last, icons::CARET_RIGHT, format!("Later {of}")) {
+                    page += 1;
+                }
                 let elsewhere = |error: bool| {
                     field
                         .notes
                         .iter()
                         .filter(|note| note.error == error)
-                        .filter_map(|note| step(&note.pointer, &field.pointer)?.parse().ok())
-                        .filter(|i: &usize| *i < len && !shown.contains(i))
+                        .filter_map(|note| at(&step(&note.pointer, &field.pointer)?))
+                        .filter(|i| *i < len && !shown.contains(i))
                         .count()
                 };
                 for (error, icon, color) in [
@@ -255,13 +259,32 @@ impl<'a> Drawer<'a> {
                     if n > 0 {
                         let text = crate::text(format!("{icon} {n}"), weight::MEDIUM).color(color);
                         ui.label(text)
-                            .on_hover_text("Messages of the items that are not on this page.");
+                            .on_hover_text(format!("Messages of the {what} not on this page."));
                     }
                 }
             });
         }
         self.memory.page.insert(field.pointer.clone(), page);
-        page * PAGE
+        shown
+    }
+
+    /// [`Drawer::pages`] of the places with the keys `keys`.
+    pub(super) fn pages_of_keys<'k>(
+        &mut self,
+        ui: &mut Ui,
+        field: &Field<'a>,
+        what: &str,
+        keys: impl ExactSizeIterator<Item = &'k str>,
+    ) -> Range<usize> {
+        let len = keys.len();
+        // looked up only for the messages and a place to show
+        let wanted = len > PAGE && (!field.notes.is_empty() || self.reveals(&field.pointer));
+        let at: HashMap<&str, usize> = if wanted {
+            keys.enumerate().map(|(i, key)| (key, i)).collect()
+        } else {
+            HashMap::new()
+        };
+        self.pages(ui, field, what, len, |key| at.get(key).copied())
     }
 
     /// The button under a list or a map that adds to it; off where there is a reason `why`.
@@ -323,16 +346,22 @@ impl<'a> Drawer<'a> {
         self.stands_for(ui, &field, heading.as_ref(), known);
         self.indented(ui, field.bare, |form, ui| {
             form.own_notes(ui, &field, known);
-            let entries = object
-                .iter()
-                .map(|(key, value)| (key.as_str(), Some(value)));
             let new = adding.as_deref().filter(|key| !object.contains_key(*key));
-            for (key, value) in entries.chain(new.map(|key| (key, None))) {
+            let entries: Vec<_> = object
+                .iter()
+                .map(|(key, value)| (key.as_str(), Some(value)))
+                .chain(new.map(|key| (key, None)))
+                .collect();
+            let keys_there = entries.iter().map(|(key, _)| *key);
+            let page = form.pages_of_keys(ui, &field, "entries", keys_there);
+            let new_here = new.is_some() && page.contains(&len);
+            for &(key, value) in &entries[page] {
                 let pointer = child(&field.pointer, key);
                 let place = Place {
                     at: pointer.clone(),
                     index: len,
                     into: Holder::Given,
+                    null: false,
                 };
                 let mut inner = form.make(item, value, pointer, key, place);
                 inner.title = format!("{} {key}", field.title);
@@ -340,7 +369,7 @@ impl<'a> Drawer<'a> {
                 inner.draft = value.is_none();
                 form.field(ui, inner);
             }
-            if new.is_some() || field.read_only {
+            if new_here || field.read_only {
                 return;
             }
             let key = match keys {

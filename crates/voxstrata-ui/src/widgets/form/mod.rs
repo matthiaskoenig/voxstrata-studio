@@ -96,6 +96,8 @@ struct Place {
     index: usize,
     /// What the value is put into, where that is not there either.
     into: Holder,
+    /// Whether there is a null, which the value replaces.
+    null: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -168,7 +170,15 @@ impl Field<'_> {
             Holder::Given => value,
             Holder::List => Value::Array(vec![value]),
         };
+        if self.place.null {
+            return FormEdit::Set(self.place.at.clone(), value);
+        }
         FormEdit::Insert(self.place.at.clone(), self.place.index, value)
+    }
+
+    /// The number of the field among the keys of its object, for [`Form::index`].
+    pub fn index(&self) -> usize {
+        self.place.index
     }
 
     /// What the schema says the field means.
@@ -291,13 +301,9 @@ impl Field<'_> {
                 content(ui)
             },
         );
-        let button = side_button(
-            ui,
-            self.look,
-            side,
-            &self.title,
-            pos2(end, if wide { label.top() } else { control.top() }),
-        );
+        let line = if wide { label } else { control };
+        let at = pos2(end, line.center().y - h / 2.0);
+        let button = side_button(ui, self.look, side, &self.title, at);
         (inner.inner, button)
     }
 }
@@ -433,7 +439,7 @@ struct Memory {
     adding_key: BTreeMap<String, String>,
     /// What is typed as the new key of a map.
     typed_key: BTreeMap<String, String>,
-    /// The page of a long list.
+    /// The page of a long list or map, and of the many keys of a group that are not known.
     page: BTreeMap<String, usize>,
     /// A place to show once it is drawn, and for how many more frames.
     go_to: Option<(String, u8)>,
@@ -496,9 +502,14 @@ pub struct Form<'a> {
     pub root: &'a Value,
     /// The schema of the value.
     pub schema: &'a Value,
-    /// The value. Null is a place without a value, where the form offers to add one (as the first
-    /// key of its object).
-    pub value: &'a Value,
+    /// The value. `None` is a place that is not there: what the user gives is inserted, as key
+    /// number [`Form::index`] of its object. `Some(Null)` is a place that is there and holds null,
+    /// as a file may: the form shows it as one without a value too, but what the user gives
+    /// replaces the null ([`FormEdit::Set`]).
+    pub value: Option<&'a Value>,
+    /// The number the value gets among the keys of its object where it is not there: how many
+    /// keys that has, so that it comes after them. Not used where there is a value.
+    pub index: usize,
     /// The place of the value in the whole one, which every pointer of the form starts with.
     pub pointer: &'a str,
     /// The messages. Those of other places are left out.
@@ -555,12 +566,13 @@ impl Form<'_> {
             drawer.memory.go_to = frames.checked_sub(1).map(|left| (pointer, left));
             ui.ctx().request_repaint();
         }
-        let value = (!self.value.is_null()).then_some(self.value);
+        let value = self.value.filter(|value| !value.is_null());
         let key = self.pointer.rsplit('/').next().unwrap_or_default();
         let place = Place {
             at: self.pointer.into(),
-            index: 0,
+            index: self.index,
             into: Holder::Given,
+            null: self.value.is_some_and(Value::is_null),
         };
         let name = key.replace("~1", "/").replace("~0", "~");
         let mut field = drawer.make(self.schema, value, self.pointer.into(), &name, place);
@@ -899,10 +911,12 @@ impl<'a> Drawer<'a> {
         let sense = if openable {
             Sense::click()
         } else {
-            Sense::hover()
+            Sense::focusable_noninteractive()
         };
         let response = ui.allocate_rect(rect, Sense::hover());
-        let response = if openable {
+        // one that is not there and cannot be added takes the focus too, to be shown and read
+        let fixed = !openable && field.read_only;
+        let response = if openable || fixed {
             ui.interact(rect, self.control_id(&field.pointer), sense)
         } else {
             response
@@ -919,6 +933,13 @@ impl<'a> Drawer<'a> {
             if response.hovered() {
                 ui.painter().rect_filled(rect, t.radii.control, p.raised);
             }
+            focus_ring(ui, &response);
+        }
+        if fixed {
+            info(ui, &response, Role::Label, &field.title);
+            response
+                .ctx
+                .accesskit_node_builder(response.id, |node| node.set_description(summary));
             focus_ring(ui, &response);
         }
 
@@ -1021,7 +1042,10 @@ impl<'a> Drawer<'a> {
             field.side()
         };
         let button = side_button(ui, self.look, side, &field.title, pos2(end, at.y));
-        if openable {
+        if fixed {
+            let reveal = self.shown_now(field).is_some();
+            self.control(ui, &response, &field.pointer, reveal);
+        } else if openable {
             // one that is asked for itself, or for a place in it that has no field
             let reveal =
                 self.reveal.as_deref() == Some(&*field.pointer) && self.shown_now(field).is_some();
@@ -1143,6 +1167,7 @@ impl<'a> Drawer<'a> {
                     at: child(&field.pointer, key),
                     index: object.len(),
                     into: Holder::Given,
+                    null: false,
                 };
                 let mut inner = form.make(schema, object.get(*key), place.at.clone(), key, place);
                 inner.required = group.required.contains(key);
@@ -1164,18 +1189,27 @@ impl<'a> Drawer<'a> {
                 let text = format!("Give one of these: {}.", sets.join(", or "));
                 small_line(ui, form.look, None, &text, muted);
             }
-            for (key, value) in object {
-                if !group.fields.iter().any(|(known, _)| known == key) {
-                    let pointer = child(&field.pointer, key);
-                    let place = Place {
-                        at: pointer.clone(),
-                        index: object.len(),
-                        into: Holder::Given,
-                    };
-                    let inner = form.make(&Value::Null, Some(value), pointer, key, place);
-                    let shape = schema::shape(form.root, inner.schema);
-                    form.json(ui, &inner, &shape, "The schema has no field of this name.");
-                }
+            let unknown: Vec<_> = object
+                .iter()
+                .filter(|(key, _)| !group.fields.iter().any(|(known, _)| known == key))
+                .collect();
+            let page = form.pages_of_keys(
+                ui,
+                &field,
+                "unknown keys",
+                unknown.iter().map(|(key, _)| key.as_str()),
+            );
+            for (key, value) in &unknown[page] {
+                let pointer = child(&field.pointer, key);
+                let place = Place {
+                    at: pointer.clone(),
+                    index: object.len(),
+                    into: Holder::Given,
+                    null: false,
+                };
+                let inner = form.make(&Value::Null, Some(value), pointer, key, place);
+                let shape = schema::shape(form.root, inner.schema);
+                form.json(ui, &inner, &shape, "The schema has no field of this name.");
             }
         });
     }
@@ -1188,15 +1222,22 @@ impl<'a> Drawer<'a> {
         let why = format!("Only one of {} and {other} can be given.", field.name);
         let shape = schema::shape(self.root, field.schema);
         let description = shape.description.map(prose);
+        let id = self.control_id(&field.pointer);
         let (response, _) = field.line(ui, description.as_deref(), false, Side::None, |ui| {
+            let room = ui.max_rect();
             ui.add_space(6.0);
             let text = RichText::new(said).color(t.palette.muted);
-            ui.add(egui::Label::new(text).truncate())
+            ui.add(egui::Label::new(text).truncate());
+            // (it takes the focus, to be shown and read)
+            ui.interact(room, id, Sense::focusable_noninteractive())
         });
-        let response = response.on_hover_text(why);
-        if reveal {
-            response.scroll_to_me(Some(Align::Center));
-        }
+        info(ui, &response, Role::Label, &field.title);
+        response
+            .ctx
+            .accesskit_node_builder(response.id, |node| node.set_description(&*why));
+        focus_ring(ui, &response);
+        self.control(ui, &response, &field.pointer, reveal);
+        response.on_hover_text(why);
         field.show_notes(ui);
     }
 }

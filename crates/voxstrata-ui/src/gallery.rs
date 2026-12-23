@@ -561,7 +561,8 @@ pub fn form_gallery(ui: &mut Ui, s: &mut FormGallery, read_only: bool) {
             Form {
                 root: &s.schema,
                 schema: &s.schema,
-                value: &s.value,
+                value: Some(&s.value),
+                index: 0,
                 pointer: "",
                 notes: &s.notes,
                 units: &form_unit,

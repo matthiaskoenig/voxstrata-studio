@@ -5,7 +5,11 @@
 //! [`egui::RichText::variation`] (see [`crate::weight`]). The files are the Latin and Latin
 //! Extended subsets of the fonts in voxstrata's documentation, converted to TrueType (SIL Open
 //! Font License 1.1, `assets/fonts/OFL-*.txt`).
+//!
+//! `public-sans-latin.ttf` is changed: the kerning pairs of a space with a hyphen or an en dash
+//! are taken out. They close up to all of the space, so "is -0.5" read "is-0.5".
 
+use egui::epaint::text::VariationCoords;
 use egui::{FontData, FontDefinitions, FontFamily, FontTweak};
 
 const PUBLIC_SANS: &[u8] = include_bytes!("../assets/fonts/public-sans-latin.ttf");
@@ -22,8 +26,13 @@ pub fn definitions() -> FontDefinitions {
             FontData::from_static(bytes).tweak(tweak).into(),
         );
     };
-    add("public-sans", PUBLIC_SANS, FontTweak::default());
-    add("public-sans-ext", PUBLIC_SANS_EXT, FontTweak::default());
+    // the files' own default weight is the thinnest: text that states none is regular
+    let sans = FontTweak {
+        coords: VariationCoords::new([(b"wght", crate::weight::REGULAR)]),
+        ..FontTweak::default()
+    };
+    add("public-sans", PUBLIC_SANS, sans.clone());
+    add("public-sans-ext", PUBLIC_SANS_EXT, sans);
     // JetBrains Mono's large x-height reads big next to Public Sans: a little smaller
     let mono = FontTweak {
         scale: 0.94,

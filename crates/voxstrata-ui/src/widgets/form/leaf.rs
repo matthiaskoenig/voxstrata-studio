@@ -295,6 +295,8 @@ impl<'a> Drawer<'a> {
         let response = ui
             .scope(|ui| {
                 let wrong = field.wrong();
+                // its text starts where that of a field of text does
+                ui.spacing_mut().button_padding.x = 6.0;
                 let v = &mut ui.visuals_mut().widgets;
                 if wrong {
                     v.inactive.bg_stroke.color = p.error;
