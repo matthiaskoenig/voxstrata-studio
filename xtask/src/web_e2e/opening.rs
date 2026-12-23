@@ -14,7 +14,7 @@ use super::{
 };
 
 /// A voxel result, a mesh result: the examples', where they are.
-const VOXELS: &str =
+pub(super) const VOXELS: &str =
     "/datam2/workspaces/voxstrata-examples/example-voxel-bile-500um-308f3c9/run/result.zarr";
 const MESH: &str = "/datam2/workspaces/voxstrata-examples/lobules7-h150-308f3c9/result.zarr";
 

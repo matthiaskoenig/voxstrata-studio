@@ -400,9 +400,10 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
     attributes of that moment. `token = null` drops the token and its binding.
 
   So a page sets `token` after the attributes it belongs to, and a page which moves its element
-  to another server sets `token` again after them. An element in the page's markup is bound
-  the same way as one made by script: its attributes are taken in their order in the markup,
-  and a token set before `element.js` defined the element counts as set before them.
+  to another server sets `token` again after them. An element in the page's markup has all its
+  attributes as `element.js` defines it: a token set before that (by an inline script) is
+  bound by them together, `server`, else `store`, else `geometry`, whatever their order in the
+  markup.
 - **Its size:** the element is a block as wide as its container; where the page fits it to its
   content (a float, an inline block, a centred flex row), it is 640 px wide, at most the
   window's width less 64 px (so it fits a phone's column), and a flex row narrower than that

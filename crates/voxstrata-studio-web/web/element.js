@@ -146,8 +146,9 @@ class VoxstrataStudio extends HTMLElement {
   // names a server binds the token, and no moment is kept after it. (They wait here only where
   // Studio's code, which holds the rule, is not loaded yet.)
   #tokenAt = [];
-  // the attributes which can name a server, as each change of them told (in a page's markup:
-  // in their order there, as an element is defined or made)
+  // The attributes which can name a server, as they are: those the element has as it is made
+  // (all of a page's markup, where the element is defined after it was parsed: one moment,
+  // whatever their order there), then each change of them as it is told.
   #named = new Map();
   // the query of the view shown last: an element started anew shows it
   #view = null;
@@ -204,6 +205,13 @@ class VoxstrataStudio extends HTMLElement {
       },
       { capture: true },
     );
+    // The attributes it has already (an element of the page's markup, defined now): a token
+    // set before is bound by all of them, by the rule's rank, not by the first written. (The
+    // callbacks which tell them next tell nothing new. An element made by script has none.)
+    for (const name of VoxstrataStudio.observedAttributes) {
+      const value = this.getAttribute(name);
+      if (value !== null) this.#named.set(name, value);
+    }
     // a token the page set before the element was defined: an own property of the element,
     // over the class's; taken, and set through it
     if (Object.hasOwn(this, "token")) {
@@ -232,6 +240,8 @@ class VoxstrataStudio extends HTMLElement {
   }
 
   attributeChangedCallback(name, _old, value) {
+    // (told what is known: the attributes an element of the markup had as it was defined)
+    if ((this.#named.get(name) ?? null) === value) return;
     if (value === null) this.#named.delete(name);
     else this.#named.set(name, value);
     // the first change which names a server binds a token set before it: Studio, started

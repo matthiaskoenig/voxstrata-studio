@@ -357,13 +357,23 @@ fn an_elements_token_is_bound_by_the_first_moment_which_names_a_server_and_by_no
     assert_eq!(token_server_first_named(relative_first).as_deref(), of_page);
     let relative_after = [moment(&[]), moment(&[relative]), moment(&[("store", b)])];
     assert_eq!(token_server_first_named(relative_after).as_deref(), of_page);
-    // the attributes in the order a page's markup gives them: its store, then its server
-    let markup = [
+    // an element of a page's markup has all its attributes as it is defined: one moment, bound
+    // by the rule's rank (the server, else the store, else the geometry), whatever their order
+    let b_server = "http://b.example:9000/";
+    let markup = [moment(&[("geometry", b), ("store", a)])];
+    assert_eq!(token_server_first_named(markup).as_deref(), of_a);
+    let markup = [moment(&[
+        ("store", b),
+        ("server", "http://a.example:8000/"),
+    ])];
+    assert_eq!(token_server_first_named(markup).as_deref(), of_a);
+    // (set by script one after the other, each is a moment of its own: the first which names)
+    let script = [
         moment(&[]),
         moment(&[("store", a)]),
-        moment(&[("store", a), ("server", "http://b.example:9000/")]),
+        moment(&[("store", a), ("server", b_server)]),
     ];
-    assert_eq!(token_server_first_named(markup).as_deref(), of_a);
+    assert_eq!(token_server_first_named(script).as_deref(), of_a);
     // moments which name none bind to none
     let none = [moment(&[]), moment(&[("theme", "dark")])];
     assert_eq!(token_server_first_named(none), None);
