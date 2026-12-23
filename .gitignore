@@ -6,3 +6,5 @@ target/
 # spikes: lockfiles and wasm-bindgen output are made again
 spikes/*/Cargo.lock
 spikes/worker-render/web/worker_spike*
+*.new.png
+*.diff.png

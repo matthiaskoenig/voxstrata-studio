@@ -113,17 +113,54 @@ why, and what it costs if wrong. `Task N` is the task of [the M2 plan](../plans/
 7. Task 17: Ruling: item 45 (a narrow element), left out in M1 because Studio had no element, is ticked, since it has one and the check exists - cost if wrong: none.
 8. Task 17: Ruling: the native window was measured in a compositor of its own (GNOME Shell, headless) while the desktop was locked, and the results say so - cost if wrong: the open step below.
 
+### Of the final fix wave
+
+The whole branch was reviewed once more after Task 17 and what the review found was fixed in one
+wave. What was decided there:
+
+1. Final wave: Ruling: a token belongs to the server which took it (the origin of the store it opened), and is sent to no other origin: not on a redirect, not to a `geometry=`, `slide=` or second store on another host, natively and on the web. The element's `token` property is the token of the server of the element's store when Studio starts - cost if wrong: a second store on another host of the same owner asks for its own token.
+2. Final wave: Ruling: a camera nobody moved is fitted again whenever the view's shape changes and stays out of the link; a camera somebody put stays, its Reset is the fit of the new shape - one address at one size is one picture - cost if wrong: a link without `cam=` shows another framing in a window of another shape.
+3. Final wave: Ruling: what a document shows and hides is applied in one place (`Presenter::frame`), so that the window and voxstrata-batch cannot differ; the export shows what the window shows rather than saying what it leaves out - cost if wrong: none known.
+4. Final wave: Ruling: the pictures are compared in a pinned container (`ci/pictures/Dockerfile`, `cargo xtask pictures`), and a picture is the same with at most 100 pixels off of which at most 6 touch - a missing icon or a dot of 3 by 3 fails, single pixels of another rasteriser pass - cost if wrong: the limit, two constants.
+5. Final wave: Ruling: a set of more than 20000 tubes is drawn by its size on the screen: pieces under a pixel threshold as flat strips, the others as capsules, a ramp between; more than 20000 points are drawn smaller and in part by their density on the screen, and the status says how many ("8,237 of 400,004 points"). Small sets are drawn exactly as before - cost if wrong: thin vessels seen from near by are strips where they were capsules.
+6. Final wave: Ruling: `--size`, `--screenshot` and `--bench` keep their own persistence file: a measurement neither reads nor writes the user's window state - cost if wrong: none.
+7. Final wave: Ruling: the outline of the bounds is not drawn where the opaque data fills the box (a cutaway, an opaque iso boundary), only on the side cut away - cost if wrong: an edge missing where a store's data does not reach its box.
+8. Final wave: Ruling: all lanes of the totals share one time span, and where the lanes scroll their time axis stays in view under them; at 1280 x 800 two lanes of four show (three before, without an axis) - cost if wrong: one lane less in view.
+9. Final wave: Ruling: of two geometries (or slides) asked for one after the other, the one asked for last is shown, whichever arrives last - cost if wrong: none.
+10. Final wave: Ruling: in a low panel the legend, the geometry's keys and the time are not drawn where the readout or the tools would cover them (their room is kept, nothing moves), and the wheel hint of the element is not shown where it would cover the readout: at an element height of 406 px and below a phone shows no hint - cost if wrong: a reader on a low phone view is not told to hold Ctrl.
+11. Final wave: Ruling: a note of the HCC form is kept whole with what follows it where the inputs scroll, as a heading is - cost if wrong: the inputs end a row earlier.
+12. Final wave: Ruling: a decode worker which stops fails its reads at once and another is started in its place, three starts in a row at most; the other workers read on - cost if wrong: a constant.
+13. Final wave: Ruling: the button "New run" stands at the window's right edge, the lists under it stay a column - cost if wrong: its place.
+14. Final wave: Ruling: the tests of the server's window name their server (`show_server_as`) and run on any free port, so that their pictures are always compared - cost if wrong: a method for tests in the window.
+15. Final wave: Ruling: Studio's sources name no colour of their own; a test reads them and fails a colour written out (`tests/tokens.rs`). The totals' ink, the bounds' line and the marks' halo are tokens of voxstrata-ui - cost if wrong: none.
+
 ## Deferred minors, still open
 
-48 of the 61 deferred during M2, in the words of the reviews. The other 13 were routed to Tasks 15
-and 16 and closed there.
+48 of the 61 deferred during M2 were open at the end of Task 17, in the words of the reviews. The
+final wave closed those marked for it; what it closed is listed first, what stays open after it.
 
-### To fix or check before the merge
+### Closed in the final wave
 
-- Controller (user looked at the cube-quad-100000 geometry store, example-cube-trees-8db7f98): at 100000 terminals the terminal-point markers are drawn as large spheres that hide the trees (only red/blue spheres show); the screenshot reports 89.8 ms cpu on the Intel UHD 770 - re-measure with Task 17's frame rates (scratchpad cube100k.png). (MUST FIX in the final wave - visible) **Now:** measured in m2-performance.md (6.5 fps; 150 ms a frame); the marker size is still open.
-- Task 15: at 406 px element height the wheel hint covers the readout's bottom edge by about 3 pt, the CSS comment claims it is clear and the e2e does not check the readout (element.js, app.rs hint_over); at 1280x800 the HCC inputs end inside the paragraph "The tumour at the start..." with a faded line and a cut sliver on the separator, against carry 6's clean end (run_panel/view.rs, app/run.rs); on the phone the first totals lane's unit caption sits about 6 pt under "Values at 30 min" and reads as its second line (totals.rs); at 390 and 380 px element height the colour bar's box overlaps the view's reset button; at 398 px and below the readout covers part of the colour bar while the pointer is on the view; in panels about 240 pt narrow a readout with long coordinates can reach over the top-right tools. (MUST FIX in the final wave - visible)
-- Task 16: Important by Task 10's rule - a 3D camera nobody moved is left out of the link and refitted on a reload about 2 % larger, so one address shows two pictures; export.rs:81-108 picks the free name before drawing without reserving it, so a second export started meanwhile overwrites the first and both say "Saved", and the movie's free name has no test; stray pixels of the bounds' line along the hidden edges of the cut body (studio_cutaway, studio_iso, studio_vessels); the vessels' ends on the cut face are speckled (studio_vessels). (MUST FIX in the final wave) **Now:** of these the speckled ends of vessels on the cut face are fixed (Task 17: against the face and between trees first, between two pieces of one tree in its fix round 1); the others are open.
-- Task 16: voxstrata-ui/tests/picture/mod.rs:19 the 12-pixel limit may fail on CI's Linux runner (m1-rulings.md ruling 76 recorded 16 differing pixels for studio_main_window and studio_pinned there) - CI must run on the branch before a merge, which needs a push the user approves. (MUST CHECK before merge)
+- The store of 100000 terminals: the trees show and the overview draws at 60 fps (6.5 before), see
+  m2-performance.md. What it does not reach is under "left open" below.
+- The wheel hint over the readout at 406 px, the HCC inputs ending inside a paragraph, the unit
+  caption under "Values at 30 min", the colour bar's box over the reset button at 390 and 380 px,
+  the readout over the colour bar at 398 px and below, a readout with long coordinates over the
+  tools of a narrow panel (and the title under the tools, seen at 820 px).
+- A 3D camera nobody moved, refitted larger on a reload; two exports at once writing one file; the
+  stray pixels of the bounds' line along the cut body.
+- The pictures' limit on CI's Linux runner: the pictures are compared in a pinned container now
+  (ruling 4 of the final wave). That CI runs it is still to be seen, see the open steps.
+- `two_steps` looping for ever near 1e308; a malformed Zarr v3 array and a slide's coarser level
+  with another channel count, which panicked; an export leaving out what the window shows.
+- Of the totals: curves which seemed to start at 1 min (each lane had its own time span), the time
+  axis scrolling out of view, the legend fading mid-row at 390 px.
+
+### To check before the merge
+
+- CI has not run on the branch: nothing was pushed. The Linux job builds the pictures' container
+  and compares every picture in it; what can still differ on a runner is the CPU's vector width
+  (llvmpipe's code depends on it, the image does not pin it).
 
 ### The others
 
@@ -174,8 +211,9 @@ and 16 and closed there.
 
 ### Found in Task 17 and left open
 
-- The 100 000-terminal geometry store misses 30 fps (6.5 fps); the time goes to the number of its
-  terminals and pieces, not to its pixels (m2-performance.md).
+- The 100 000-terminal geometry store, seen from inside the cube at 2552 x 1376, draws at 19 to
+  23 fps (5 to 8 before): 30 fps is met at the overview (60 fps), missed from near by, where the
+  pieces which stay capsules fill the screen (m2-performance.md).
 - The first picture in Chrome takes 1.4 to 2.2 s, a miss of "about a second". The opening of the
   store in the mesh worker is 0.6 s of it for lobules7 and 1.0 s for vessels-ged, the making and
   drawing of what is seen 0.4 to 0.8 s, and one waits for the other (m2-performance.md).
@@ -190,16 +228,39 @@ and 16 and closed there.
 - The time bar and the panel's time say a run of 30 min in seconds (1800 s), the totals beside
   them in minutes; the viewer said minutes in both.
 - The lanes of the totals are made by the size of the values, so that while a run writes its first
-  times a curve can move to another lane.
+  times a curve can move to another lane. Looked at again in the final wave and left: the lanes are
+  a function of the values alone, so that a store read again shows the same lanes; freezing them
+  during a run would leave curves flat on the zero line, keeping what was joined would make the
+  picture depend on its history.
 - After a lobule run the viewer showed the pressure lines and the arrows from the start; Studio
   has them off until they are switched on.
+
+### Found in the final wave and left open
+
+- An export makes a second renderer with a full atlas budget beside the window's, and each Zarr
+  array may keep up to 128 MiB of chunks of its own: neither counts against one host budget. One
+  budget over the renderers and the caches is a design of its own (Task 1's note above is the same
+  matter) and was not begun at the end of a milestone.
+- `xtask web-e2e` does not run in CI: the token, link and hint checks run by hand. It needs
+  headless Chrome with WebGPU on a runner without a GPU, which cannot be tried without a push, and
+  its timings were set on a real GPU.
+- `app.rs` has more than 6000 lines; splitting views, inspector, data panel and legends into
+  modules is a change of its own, without a behaviour to test it by.
+- In a 2D panel 296 px wide the title lies over a corner of the fitted slice.
+- The side panels shown or hidden and the dock's layout are the window's, not the link's: a reload
+  opens them as the window's size asks.
+- The picture `m2-pictures/studio-web-lobule-run.webp` was made before the totals' lanes shared
+  one time span and shows the rate's lane starting at 1 min; it was made by hand and not made again.
+- A decode worker which stops is started again (ruling 12 of the final wave), but no check in a
+  browser stops one: the book of the pool is tested natively, the wiring to the workers is not.
 
 ## Open steps for the user
 
 Nothing below was done: each pushes or publishes.
 
-1. **Push `m2` and let CI run on every platform.** The pictures' limit (12 pixels) may fail on CI's
-   Linux runner, see above; only CI can say.
+1. **Push `m2` and let CI run on every platform.** The Linux job compares the pictures in a pinned
+   container (`cargo xtask pictures --workspace`), which was run here and not on a runner; only CI
+   can say.
 2. **Review, then merge and tag `v0.2.0`.**
 3. **Decide the three open points of [retiring-voxstrata-viewer.md](../retiring-voxstrata-viewer.md)**:
    where the example stores live, the canary job, the viewer's own results.
