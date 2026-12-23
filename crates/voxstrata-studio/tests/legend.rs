@@ -830,10 +830,13 @@ fn a_short_lane_keeps_its_unit_and_two_labels() {
         for (lane, labels) in in_view {
             // its unit along its axis, or as a caption in its own corner
             if !lane.along {
-                let caption = h.get_by_label(&lane.units).rect();
-                assert!(
-                    lane.rect.contains_rect(caption),
-                    "at {size:?}: the unit of {lane:?} at {caption:?}"
+                // (the inspector may show the same unit)
+                assert_eq!(
+                    h.query_all_by_label(&lane.units)
+                        .filter(|n| lane.rect.contains_rect(n.rect()))
+                        .count(),
+                    1,
+                    "at {size:?}: the unit of {lane:?}"
                 );
             }
             // two values or more labelled up it, a few however high it is (the time axis' under

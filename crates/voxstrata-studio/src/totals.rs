@@ -1,6 +1,6 @@
 //! The totals of a run over time (voxstrata-viewer's `TotalsPlot`): the time courses the engine
-//! writes (`totals/*`), at most [`MAX_TOTALS`] at once, each with a letter and a colour, a lane
-//! per unit, the time shown marked and the legend's values at it. They start with the fields'
+//! writes (`totals/*`), at most [`MAX_TOTALS`] at once, each with a letter and a colour, lanes
+//! by unit and magnitude, the time shown marked and the legend's values at it. They start with the fields'
 //! amounts; Choose lists every total by its group. A store's totals are read again whenever more
 //! output times are written; a read which fails is told until one succeeds (Retry, or the next
 //! times written).
@@ -9,6 +9,7 @@ use egui::{Color32, Key, RichText, Stroke, Ui};
 use voxstrata_doc::format::{NBSP, display_units, format_number};
 use voxstrata_io::result5::{TotalGroup, TotalSeries, Totals};
 use voxstrata_ui::theme_in;
+use voxstrata_ui::widgets::{MORE_BELOW, list_end, more_below, scroll_fades_at};
 
 use crate::axes::{
     Y_LABEL_SPACING, next_nice, nice_step, time_grid, value_grid, with_grid, y_axis,
@@ -180,17 +181,42 @@ pub struct Lane {
     pub lines: Vec<(usize, f64)>,
 }
 
-/// The lanes of the totals in `slots` (a lane per unit, in the order of their first total).
+/// How many times the largest value of a lane's smallest total its largest total's may be: more,
+/// and the small one's curve would lie flat on the zero line.
+const LANE_RATIO: f64 = 5.0;
+
+/// The largest finite value of a total, signs apart; 0 without one.
+fn magnitude(s: &TotalSeries) -> f64 {
+    let finite = s.values.iter().filter(|v| v.is_finite());
+    finite.fold(0.0, |m, v| m.max(v.abs()))
+}
+
+/// The lanes of the totals in `slots`: those of one unit and of like magnitude (within
+/// [`LANE_RATIO`]) share one, in the order of their first total. A total which is zero
+/// throughout is with the smallest of its unit.
 pub fn lanes(totals: &Totals, slots: &[Option<usize>]) -> Vec<Lane> {
-    let mut lanes: Vec<(String, Lane)> = Vec::new();
-    for (slot, series) in slots.iter().enumerate() {
-        let Some(s) = series.and_then(|i| totals.series.get(i)) else {
-            continue;
-        };
-        match lanes.iter_mut().find(|(units, _)| *units == s.units) {
-            Some((_, lane)) => lane.lines.push((slot, 1.0)),
+    let mut shown: Vec<(usize, &TotalSeries, f64)> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, series)| {
+            let s = totals.series.get((*series)?)?;
+            Some((slot, s, magnitude(s)))
+        })
+        .collect();
+    // from the largest: each opens a lane or joins the last of its unit
+    shown.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+    let mut lanes: Vec<(String, f64, Lane)> = Vec::new();
+    for (slot, s, size) in shown {
+        let joined = lanes
+            .iter_mut()
+            .rev()
+            .find(|(units, _, _)| *units == s.units)
+            .filter(|(_, largest, _)| size == 0.0 || size * LANE_RATIO >= *largest);
+        match joined {
+            Some((_, _, lane)) => lane.lines.push((slot, 1.0)),
             None => lanes.push((
                 s.units.clone(),
+                size,
                 Lane {
                     title: String::new(),
                     units: String::new(),
@@ -199,17 +225,14 @@ pub fn lanes(totals: &Totals, slots: &[Option<usize>]) -> Vec<Lane> {
             )),
         }
     }
+    for (_, _, lane) in &mut lanes {
+        lane.lines.sort_by_key(|&(slot, _)| slot);
+    }
+    lanes.sort_by_key(|(_, _, lane)| lane.lines[0].0);
     lanes
         .into_iter()
-        .map(|(units, mut lane)| {
+        .map(|(units, largest, mut lane)| {
             let shown = if let Some(suffix) = amount_suffix(&units) {
-                let largest = lane
-                    .lines
-                    .iter()
-                    .filter_map(|&(slot, _)| slots[slot].map(|i| &totals.series[i]))
-                    .flat_map(|s| s.values.iter())
-                    .filter(|v| v.is_finite())
-                    .fold(0.0_f64, |m, v| m.max(v.abs()));
                 let (scale, prefix) = mol_prefix(largest * MOL_PER_MM_UM3);
                 for line in &mut lane.lines {
                     line.1 = MOL_PER_MM_UM3 / scale;
@@ -333,11 +356,17 @@ pub struct TotalsView {
     drawn_lanes: Vec<DrawnLane>,
     /// Whether the time axis under the lanes is named (else the pane's header names its unit).
     time_named: bool,
+    /// The height of the time axis under the last lane, points.
+    axis_height: f32,
 }
 
-/// The height of a lane at its least (its plot's, but the time axis'): two labels up it,
+/// The height of a lane with room (its plot's, but the time axis'): two labels up it,
 /// points.
 const LANE_FLOOR: f32 = 2.0 * Y_LABEL_SPACING * (1.0 + 2.0 * crate::axes::MARGIN);
+
+/// The height of a lane where the pane is too low for all of them at [`LANE_FLOOR`]: a label at
+/// its top and one at its bottom, points. Lower still, they scroll.
+const LANE_LEAST: f32 = 1.01 * Y_LABEL_SPACING * (1.0 + 2.0 * crate::axes::MARGIN);
 
 /// The room between two lanes, points: the end labels of both are further apart than two of one
 /// lane, and the lower one's caption stands in it ([`CAPTION`]).
@@ -727,38 +756,35 @@ impl TotalsView {
         let n = lanes.len().max(1) as f32;
         let bare = (avail.y - LANE_TOP - named) / n;
         let head = match lanes.first() {
-            Some(first) if !along(ui, first, bare.max(LANE_FLOOR)) => CAPTION,
+            Some(first) if !along(ui, first, bare.max(LANE_LEAST)) => CAPTION,
             _ => LANE_TOP,
         };
         // (clear of the header, whose words stand over it where the lanes have the whole width)
         let head = if beside { head } else { head + 4.0 };
         let room = |gaps: f32| (avail.y - head - gaps) / n;
         self.time_named = beside && room(named) >= LANE_FLOOR;
-        let gaps = between + time_axis(ui, self.time_named);
+        self.axis_height = time_axis(ui, self.time_named);
+        if room(between + self.axis_height) < LANE_FLOOR {
+            // (low lanes, for which each point counts, without the room under its labels)
+            self.axis_height -= 2.0;
+        }
+        let gaps = between + self.axis_height;
         if beside {
             ui.horizontal_top(|ui| {
                 let plot_width = avail.x - LEGEND - 8.0;
                 ui.vertical(|ui| {
                     ui.set_width(plot_width);
-                    let height = room(gaps).max(LANE_FLOOR);
-                    // the lanes at their least height scroll where the pane is lower still,
-                    // faded at the edge they run past
-                    let fill = voxstrata_ui::theme_in(ui).palette.panel;
-                    let output = egui::ScrollArea::vertical()
-                        .id_salt("totals-lanes")
-                        .max_height(avail.y)
-                        .show(ui, |ui| {
-                            ui.add_space(head);
-                            self.lanes_ui(
-                                ui,
-                                &plotted,
-                                times,
-                                shown,
-                                [plot_width, height],
-                                &mut highlighted,
-                            );
-                        });
-                    voxstrata_ui::widgets::scroll_fades(ui, &output, fill);
+                    let height = room(gaps).max(LANE_LEAST);
+                    let size = [plot_width, height];
+                    self.scrolled_lanes_ui(
+                        ui,
+                        &plotted,
+                        times,
+                        shown,
+                        size,
+                        [avail.y, head],
+                        &mut highlighted,
+                    );
                 });
                 ui.vertical(|ui| {
                     ui.set_width(LEGEND);
@@ -771,28 +797,30 @@ impl TotalsView {
             });
         } else {
             // too narrow for both side by side: the legend under the lanes, a line a total; its
-            // room all of it where the lanes keep their least height, else what they leave (a
-            // line at least, scrolled), the lanes taking the rest
+            // room all of it where the lanes keep their height, else what they leave (three
+            // lines at least, scrolled), the lanes taking the rest and scrolling in it where it
+            // is less than they need
             let entries: usize = lanes.iter().map(|l| l.lines.len()).sum();
             let legend = entries as f32 * (LINE + LINE_GAP) + 6.0;
-            let one = (LINE + LINE_GAP).min(legend);
-            let legend_room = legend.min((avail.y - 10.0 - head - gaps - LANE_FLOOR * n).max(one));
-            let height = ((avail.y - 10.0 - head - gaps - legend_room) / n).max(LANE_FLOOR);
-            ui.add_space(head);
-            self.lanes_ui(
+            let least = (3.0 * (LINE + LINE_GAP)).min(legend);
+            let legend_room =
+                legend.min((avail.y - 10.0 - head - gaps - LANE_FLOOR * n).max(least));
+            let height = ((avail.y - 10.0 - head - gaps - legend_room) / n).max(LANE_LEAST);
+            let fill = p.panel;
+            self.scrolled_lanes_ui(
                 ui,
                 &plotted,
                 times,
                 shown,
                 [avail.x, height],
+                [avail.y - 10.0 - legend_room, head],
                 &mut highlighted,
             );
             ui.add_space(6.0);
             // what the lanes left, as they were drawn
-            let fill = p.panel;
             let output = egui::ScrollArea::vertical()
                 .id_salt("totals-legend")
-                .max_height(ui.available_height().max(one))
+                .max_height(ui.available_height().max(least))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = LINE_GAP;
                     legend_ui(ui, &plotted, at, true, &mut highlighted);
@@ -802,6 +830,56 @@ impl TotalsView {
         if highlighted != self.highlighted {
             self.highlighted = highlighted;
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// The lanes ([`TotalsView::lanes_ui`]) in the room `[height, head]` (points high, with so
+    /// much over the first): where they need more they scroll, the view ending on a whole lane
+    /// with how many follow said under it.
+    #[expect(clippy::too_many_arguments)]
+    fn scrolled_lanes_ui(
+        &mut self,
+        ui: &mut Ui,
+        plotted: &Plotted<'_>,
+        times: &[f64],
+        shown: f64,
+        size: [f32; 2],
+        [room, head]: [f32; 2],
+        highlighted: &mut Option<usize>,
+    ) {
+        let [_, height] = size;
+        let axis = self.axis_height;
+        let n = plotted.lanes.len();
+        let rows: Vec<[f32; 2]> = (0..n)
+            .map(|k| {
+                let top = head + k as f32 * (height + LANE_GAP);
+                // (under a lane but the last the lower half of its lowest label, short
+                // of the next lane's caption)
+                let under = if k + 1 == n { axis } else { 3.0 };
+                [top, top + height + under]
+            })
+            .collect();
+        let kept = ui.scope_id().with("totals-lanes-offset");
+        let offset: f32 = ui.ctx().data(|d| d.get_temp(kept)).unwrap_or_default();
+        let end = list_end(&rows, offset + room);
+        let output = egui::ScrollArea::vertical()
+            .id_salt("totals-lanes")
+            .max_height(end.map_or(room, |(end, _)| end - offset))
+            .show(ui, |ui| {
+                ui.add_space(head);
+                self.lanes_ui(ui, plotted, times, shown, size, highlighted);
+            });
+        let now = output.state.clamped_offset().y;
+        ui.ctx().data_mut(|d| d.insert_temp(kept, now));
+        scroll_fades_at(
+            ui,
+            &output,
+            theme_in(ui).palette.panel,
+            [true, end.is_none()],
+        );
+        if let Some((_, hidden)) = end {
+            more_below(ui, output.inner_rect, hidden);
+            ui.add_space(MORE_BELOW);
         }
     }
 
@@ -834,11 +912,7 @@ impl TotalsView {
         for (k, lane) in lanes.iter().enumerate() {
             let last = k + 1 == lanes.len();
             // the last lane is the time axis' higher
-            let x_axis = if last {
-                time_axis(ui, self.time_named)
-            } else {
-                0.0
-            };
+            let x_axis = if last { self.axis_height } else { 0.0 };
             let height = height + x_axis;
             if k > 0 {
                 ui.add_space(LANE_GAP);
@@ -1007,7 +1081,7 @@ fn time_axis(ui: &Ui, named: bool) -> f32 {
 
 /// The bounds of a lane `height` points high (its plot's) over `values`: rounded out to the
 /// least step of the labels (1, 2 or 5 times a power of ten, at least [`Y_LABEL_SPACING`]
-/// apart) such that two steps or more span them.
+/// apart) such that two steps or more span them (one in a lane too low for three labels).
 pub fn two_steps(values: impl Iterator<Item = f64>, height: f32) -> [f64; 2] {
     let (mut lo, mut hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
         (lo.min(v), hi.max(v))
@@ -1015,23 +1089,48 @@ pub fn two_steps(values: impl Iterator<Item = f64>, height: f32) -> [f64; 2] {
     if !lo.is_finite() || !hi.is_finite() {
         return [0.0, 1.0];
     }
-    if hi - lo <= 1e-9 * hi.abs().max(lo.abs()).max(1e-30) {
+    let constant = hi - lo <= 1e-9 * hi.abs().max(lo.abs()).max(1e-30);
+    if constant {
         // a total which does not change: a span about it
         let pad = (hi.abs() * 0.05).max(1e-12);
         lo -= pad;
         hi += pad;
     }
-    // the labels' step: the least nice one which keeps them apart over a span of two steps (the
-    // plot's room about them takes its share of the height)
-    let height = (f64::from(height) / (1.0 + 2.0 * f64::from(crate::axes::MARGIN)))
-        .max(f64::from(2.0 * Y_LABEL_SPACING));
+    // the labels' step: the least nice one which keeps them apart over a span of two steps, or of
+    // one where the lane is too low for two (the plot's room about them takes its share)
+    let spacing = f64::from(Y_LABEL_SPACING);
+    let height = f64::from(height) / (1.0 + 2.0 * f64::from(crate::axes::MARGIN));
+    let least = if height + 0.01 < 2.0 * spacing {
+        1.0
+    } else {
+        2.0
+    };
+    let height = height.max(least * spacing);
+    if least < 2.0 && lo < 0.0 && hi > 0.0 {
+        // a low lane about zero, which no two steps fit: zero and a step to the farther side,
+        // the nearer side as high as its values; where those are too high for it, their own span,
+        // zero alone labelled (the legend has the values)
+        let far = hi.max(-lo);
+        let near = hi.min(-lo);
+        let step = nice_step(far).max(far);
+        return match (step / (step + near) * height >= spacing, hi > -lo) {
+            (true, true) => [lo, step],
+            (true, false) => [-step, hi],
+            (false, _) => [lo, hi],
+        };
+    }
     let mut step = nice_step((hi - lo) / 2.0);
     loop {
         let a = (lo / step).floor() * step;
         let b = (hi / step).ceil() * step;
-        let b = b.max(a + 2.0 * step);
+        let b = b.max(a + least * step);
         if step / (b - a) * height >= f64::from(Y_LABEL_SPACING) {
             return [a, b];
+        }
+        if least < 2.0 && !constant && b - a > 3.0 * (hi - lo) {
+            // a low lane about a round number, which every step has as a bound: the curve
+            // filling it is worth more than a second label
+            return [lo, hi];
         }
         step = next_nice(step);
     }
@@ -1240,6 +1339,41 @@ mod tests {
                 "odd",
             ]
         );
+    }
+
+    #[test]
+    fn a_low_lane_whose_values_cross_zero_has_two_labels() {
+        // on a thread of its own: a search for its bounds which has no end is told, not waited for
+        for (values, want) in [
+            (vec![0.002, -0.4, -1.08], Some(2.0)),
+            (vec![-0.001, 0.17], Some(0.2)),
+            (vec![0.0, 0.17], Some(0.2)),
+            (vec![-3.0, 4.0], None),
+            (vec![99.9, 100.1], None),
+        ] {
+            let (tell, told) = std::sync::mpsc::channel();
+            let given = values.clone();
+            std::thread::spawn(move || tell.send(two_steps(given.into_iter(), LANE_LEAST)));
+            let bounds = told.recv_timeout(std::time::Duration::from_secs(5));
+            assert!(bounds.is_ok(), "no bounds for {values:?} in 5 s");
+            let [a, b] = bounds.unwrap();
+            for v in &values {
+                assert!((a..=b).contains(v), "{v} in {a} to {b}");
+            }
+            let Some(want) = want else {
+                // no two labels without flattening the curve: its values fill it
+                assert_eq!([a, b], [values[0], values[1]]);
+                continue;
+            };
+            // zero and one step from it, far enough apart for their labels
+            let far = a.abs().max(b.abs());
+            assert!((far - want).abs() < 1e-12, "{values:?}: {a} to {b}");
+            let apart = far / (b - a) * f64::from(LANE_LEAST) / 1.1;
+            assert!(
+                apart >= f64::from(Y_LABEL_SPACING),
+                "{values:?}: {apart} pt"
+            );
+        }
     }
 
     #[test]

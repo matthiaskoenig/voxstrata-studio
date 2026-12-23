@@ -130,17 +130,25 @@ impl RunPage {
                 let (tops, offset): (Vec<[f32; 2]>, f32) =
                     ui.ctx().data(|d| d.get_temp(kept)).unwrap_or_default();
                 let bottom = offset + ui.available_height();
+                // the variables' list, last in the inputs, ends on a whole row with how many
+                // follow said under it
+                let kept_rows = ui.scope_id().with("run-variables-rows");
+                let rows: Vec<[f32; 2]> =
+                    ui.ctx().data(|d| d.get_temp(kept_rows)).unwrap_or_default();
+                let list_end = voxstrata_ui::widgets::list_end(&rows, bottom);
                 let cut = tops
                     .iter()
                     .filter(|[top, under]| {
                         *top > offset + KEEP_ABOVE && *top < bottom && *under + KEEP_UNDER > bottom
                     })
                     .map(|[top, _]| *top)
-                    .fold(f32::INFINITY, f32::min);
+                    .fold(f32::INFINITY, f32::min)
+                    .min(list_end.map_or(f32::INFINITY, |(end, _)| end + 2.0));
                 // (the scroll bar in view without the pointer over the inputs: where they end
                 // between two rows, it alone says that there are more)
                 ui.spacing_mut().scroll.dormant_handle_opacity = 0.6;
                 let before = voxstrata_ui::widgets::headings(ui.ctx()).len();
+                let mut listed = Vec::new();
                 let output = egui::ScrollArea::vertical()
                     .id_salt("run-inputs")
                     .auto_shrink([false, false])
@@ -161,7 +169,7 @@ impl RunPage {
                                 if let Some(s) = studio {
                                     section(ui, "Variables");
                                     let fields = s.dataset.fields.clone();
-                                    s.field_rows(ui, &fields);
+                                    listed = s.field_rows(ui, &fields);
                                 }
                             });
                     });
@@ -174,7 +182,17 @@ impl RunPage {
                     .filter(|r| inner.x_range().contains(r.center().x))
                     .map(|r| [r.top() - inner.top() + now, r.bottom() - inner.top() + now])
                     .collect();
-                ui.ctx().data_mut(|d| d.insert_temp(kept, (tops, now)));
+                let rows: Vec<[f32; 2]> = listed
+                    .iter()
+                    .map(|r| [r.top() - inner.top() + now, r.bottom() - inner.top() + now])
+                    .collect();
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(kept, (tops, now));
+                    d.insert_temp(kept_rows, rows);
+                });
+                if let Some((_, hidden)) = list_end {
+                    voxstrata_ui::widgets::more_below(ui, inner, hidden);
+                }
                 // a row cut by the edge fades into the panel, where more of the inputs follow
                 // (an edge above a heading cuts none)
                 voxstrata_ui::widgets::scroll_fades_at(
@@ -528,4 +546,4 @@ fn waiting_timeline(ui: &mut Ui, scene: Scene, times: &[f64]) {
 const KEEP_ABOVE: f32 = 60.0;
 
 /// The room a heading needs under it in view (a row of what it heads), points.
-const KEEP_UNDER: f32 = 36.0;
+const KEEP_UNDER: f32 = 48.0;

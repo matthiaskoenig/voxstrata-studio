@@ -605,6 +605,36 @@ pub fn off_because(response: Response, why: &str) -> Response {
     response.on_disabled_hover_text(why)
 }
 
+/// The room of the line under a list which goes on ([`more_below`]), points.
+pub const MORE_BELOW: f32 = 20.0;
+
+/// Where a scrolled list of `rows` (their tops and bottoms in the content) ends whose room ends at
+/// `bottom` of it, and how many rows follow: after the last row whole in view with the line which
+/// says so ([`more_below`]) under it. None where the last row is in view, or none is whole.
+pub fn list_end(rows: &[[f32; 2]], bottom: f32) -> Option<(f32, usize)> {
+    if rows.last()?[1] <= bottom + 0.5 {
+        return None;
+    }
+    let whole = rows.iter().filter(|r| r[1] + MORE_BELOW <= bottom).count();
+    let end = rows.get(whole.checked_sub(1)?)?[1];
+    Some((end, rows.len() - whole))
+}
+
+/// The line under a list whose view is `list`: that `hidden` more rows follow, as it is scrolled.
+pub fn more_below(ui: &mut Ui, list: Rect, hidden: usize) {
+    let t = theme_in(ui);
+    let text = RichText::new(format!("{hidden} more below"))
+        .size(t.text.small)
+        .color(t.palette.muted);
+    let at = Rect::from_min_size(list.left_bottom(), vec2(list.width(), MORE_BELOW));
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(at)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    )
+    .add(egui::Label::new(text).selectable(false));
+}
+
 /// The height of the fade at the edge of a scroll area where its content goes on, points.
 pub const SCROLL_FADE: f32 = 20.0;
 

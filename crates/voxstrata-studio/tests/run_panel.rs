@@ -68,20 +68,21 @@ fn files(dir: &Path) -> Files {
     out
 }
 
-/// The chunks a run posts: the mesh (nothing written), then after each output time what it
+/// The chunks a run with `states` states in the cells posts: the mesh (nothing written), then after each output time what it
 /// wrote of it (its rows, the extents, the root with `written` raised).
-fn chunks_of_the_run() -> Vec<Vec<(String, Vec<u8>)>> {
+fn chunks_of_the_run(states: usize) -> Vec<Vec<(String, Vec<u8>)>> {
     let dir = tempfile::tempdir().unwrap();
     let mut before = Files::new();
     let mut steps = Vec::new();
     for n in 0..=TIMES.len() as u32 {
         let at = dir.path().join(n.to_string());
-        Result4Builder::squares([4, 3], 10.0, &TIMES)
+        let mut store = Result4Builder::squares([4, 3], 10.0, &TIMES)
             .field("S", |t, p| f64::from(t) + p[0] / 40.0)
-            .field("P", |t, p| f64::from(t) * p[1] / 30.0)
-            .totals(totals_written(n))
-            .written(n)
-            .write(&at);
+            .field("P", |t, p| f64::from(t) * p[1] / 30.0);
+        for k in 0..states {
+            store = store.field(&format!("cells.state{k}"), |t, _| f64::from(t));
+        }
+        store.totals(totals_written(n)).written(n).write(&at);
         let now = files(&at);
         let changed = now
             .iter()
@@ -198,7 +199,7 @@ fn harness(link: &str, isolation: Isolation) -> (Harness<'static, StudioApp>, Wo
         h,
         Worker {
             script,
-            chunks: chunks_of_the_run(),
+            chunks: chunks_of_the_run(0),
         },
     )
 }
@@ -909,11 +910,63 @@ fn a_runs_totals_show_amounts_and_inflow_and_keep_their_size() {
             "E S in through portal_wall"
         ]
     );
+    // each curve readable up its lane, whatever the magnitude of the others: what the cells took
+    // of S is thousands of times the amount of P
+    let lanes = h.state().totals_drawn_lanes();
+    for lane in &lanes {
+        for line in &lane.lines {
+            let up = line.iter().map(|at| at.y);
+            let (top, bottom) = up.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), y| {
+                (a.min(y), b.max(y))
+            });
+            assert!(
+                bottom - top > 0.1 * lane.height,
+                "a curve {} pt high in a lane of {} pt ({}, {:?})",
+                bottom - top,
+                lane.height,
+                lane.units,
+                lane.bounds
+            );
+        }
+    }
     assert_eq!(
-        h.state().totals_lanes(),
-        2,
-        "a lane of amounts, one of rates"
+        lanes.len(),
+        4,
+        "the amount of S with what the cells gave of P, that of P, what they took of S, the rate"
     );
+    // where the pane is too low for all of them it ends on a whole lane and says how many follow
+    for (size, hidden) in [
+        ([1280.0, 800.0], 1),
+        ([1400.0, 900.0], 0),
+        ([390.0, 844.0], 2),
+    ] {
+        h.set_size(size.into());
+        drawn(&mut h);
+        let pane = h.state().totals_rect();
+        let more: Vec<egui::Rect> = h
+            .query_all_by_label_contains("more below")
+            .map(|n| n.rect())
+            .filter(|r| pane.contains_rect(*r))
+            .collect();
+        let end = more.first().map_or(pane.bottom(), |r| r.top());
+        let lanes = h.state().totals_drawn_lanes();
+        let whole = lanes
+            .iter()
+            .filter(|l| l.rect.bottom() <= end + 1.0)
+            .count();
+        assert_eq!(
+            whole,
+            lanes.len() - hidden,
+            "at {size:?}: {lanes:?} in {pane:?}"
+        );
+        assert_eq!(more.len(), hidden.min(1), "at {size:?}");
+        if hidden > 0 {
+            let said = format!("{hidden} more below");
+            assert!(h.query_all_by_label(&said).next().is_some(), "{said}");
+        }
+    }
+    h.set_size(egui::vec2(1280.0, 800.0));
+    drawn(&mut h);
     // in mol with an SI prefix (2D: per um of the lobule's thickness)
     assert!(
         h.query_all_by_label_contains("fmol/µm").next().is_some(),
@@ -1265,4 +1318,97 @@ fn an_attribute_changed_during_a_run_is_the_next_runs_input() {
     assert_eq!(script.started.len(), 2);
     assert_eq!(script.started[0].lobule.radius_um, 300.0);
     assert_eq!(script.started[1].lobule.radius_um, 250.0);
+}
+
+/// The variables' rows of the run's store in the panel: their names and where they are, from the
+/// top.
+fn variable_rows(h: &Harness<'static, StudioApp>, names: &[String]) -> Vec<(String, egui::Rect)> {
+    let right = panel(h).inputs_rect().expect("the inputs").right();
+    let mut rows: Vec<(String, egui::Rect)> = names
+        .iter()
+        .flat_map(|name| {
+            h.query_all_by(move |n| n.label().is_some_and(|l| l == *name))
+                .map(|n| (name.clone(), n.rect()))
+        })
+        .filter(|(_, at)| at.right() <= right && at.height() > 20.0)
+        .collect();
+    rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    rows
+}
+
+#[test]
+fn the_runs_variables_end_on_a_whole_row_and_say_that_more_follow() {
+    let (mut h, mut worker) = started("scene=lobule2d");
+    worker.chunks = chunks_of_the_run(6);
+    worker.meshed();
+    until(&mut h, 20, "the run's store open", |a| {
+        a.times_written() == Some(0)
+    });
+    let names: Vec<String> = ["S", "P"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((0..6).map(|k| format!("cells.state{k}")))
+        .collect();
+    let mut seen = [false; 2];
+    for height in (640..1150).step_by(9) {
+        h.set_size(egui::vec2(1280.0, height as f32));
+        for _ in 0..4 {
+            h.step();
+        }
+        let area = panel(&h).inputs_rect().expect("the inputs");
+        let rows = variable_rows(&h, &names);
+        for (name, at) in &rows {
+            assert!(
+                at.bottom() <= area.bottom() + 0.5 || at.top() >= area.bottom() - 0.5,
+                "at {height} pt: the row {name} at {at:?} cut by the end of {area:?}"
+            );
+        }
+        let hidden = names.len()
+            - rows
+                .iter()
+                .filter(|(_, at)| at.bottom() <= area.bottom() + 0.5)
+                .count();
+        let more: Vec<egui::Rect> = h
+            .query_all_by_label(&format!("{hidden} more below"))
+            .map(|n| n.rect())
+            .collect();
+        // said where the list is in view and goes on, and nowhere else
+        let listed = hidden < names.len();
+        if hidden > 0 && listed {
+            seen[0] = true;
+            assert_eq!(more.len(), 1, "at {height} pt: {hidden} more said");
+            assert!(more[0].top() >= area.bottom() - 0.5, "under the last row");
+        } else {
+            seen[1] |= hidden == 0;
+            assert!(
+                h.query_all_by_label_contains("more below").next().is_none(),
+                "at {height} pt: nothing more to say"
+            );
+        }
+    }
+    assert_eq!(seen, [true, true], "a list cut and one whole");
+    // the list goes on to its last row as it is scrolled
+    h.set_size(egui::vec2(1280.0, 800.0));
+    h.step();
+    let area = panel(&h).inputs_rect().expect("the inputs");
+    h.hover_at(area.center());
+    for _ in 0..30 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -60.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    for _ in 0..30 {
+        h.step();
+    }
+    let area = panel(&h).inputs_rect().expect("the inputs");
+    let rows = variable_rows(&h, &names);
+    let last = rows.last().expect("rows");
+    assert_eq!(last.0, "cells.state5");
+    assert!(last.1.bottom() <= area.bottom() + 0.5, "{last:?} {area:?}");
+    assert!(h.query_all_by_label_contains("more below").next().is_none());
 }

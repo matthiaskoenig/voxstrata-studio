@@ -4068,9 +4068,11 @@ impl Studio {
 
     /// The rows of the variables `fields` in the sources: a click shows one in the selected
     /// panel.
-    fn field_rows(&mut self, ui: &mut Ui, fields: &[voxstrata_data::ImageInfo]) {
+    /// Returns where each row is.
+    fn field_rows(&mut self, ui: &mut Ui, fields: &[voxstrata_data::ImageInfo]) -> Vec<egui::Rect> {
         let p = theme_in(ui).palette;
         let mid = color(self.colormap(self.selected).sample(0.6));
+        let mut rows = Vec::with_capacity(fields.len());
         for f in fields {
             let shown = self.doc.panels.iter().any(|p| p.variable == f.name);
             let units = if f.units == "1" { "" } else { f.units.as_str() };
@@ -4080,10 +4082,13 @@ impl Studio {
                 RowState::Normal
             });
             row = row.dot(if shown { mid } else { p.muted });
-            if row.show(ui).clicked() {
+            let row = row.show(ui);
+            if row.clicked() {
                 self.switch_field(&f.name);
             }
+            rows.push(row.rect);
         }
+        rows
     }
 
     /// The sources' Add: a geometry store over the store shown, by its directory or URL (a row
