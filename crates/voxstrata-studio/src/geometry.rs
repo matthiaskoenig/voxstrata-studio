@@ -400,7 +400,7 @@ pub fn key_ui(
         .iter()
         .map(|e| {
             let text = ui.fonts_mut(|f| {
-                f.layout_no_wrap(e.name.clone(), font.clone(), egui::Color32::WHITE)
+                f.layout_no_wrap(e.name.clone(), font.clone(), egui::Color32::PLACEHOLDER)
             });
             SWATCH + INSIDE + text.size().x
         })

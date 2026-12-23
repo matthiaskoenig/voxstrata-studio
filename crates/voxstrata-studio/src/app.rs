@@ -1665,7 +1665,7 @@ impl Studio {
             stats: VecDeque::new(),
             uploads: 0,
             requests: 0,
-            view_bg: Color32::BLACK,
+            view_bg: voxstrata_ui::Theme::new(theme_kind).palette.view,
             busy: false,
             totals: Default::default(),
             about_open: false,
@@ -4909,7 +4909,7 @@ impl Studio {
         self.doc.shared.time = self.times.get(self.time).copied();
         self.presenter.look.background = linear(self.view_bg);
         // (drawn where the document shows them: the presenter's to hide)
-        self.presenter.look.bounds = Some(linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
+        self.presenter.look.bounds = Some(linear(voxstrata_ui::tokens::VIEW_BOUNDS));
         // the tags' colours stand out on the views' background (dark in either theme)
         self.presenter.look.tags = crate::mesh::tag_colours();
         // a surface whose values could not be read: bare, in the theme's neutral

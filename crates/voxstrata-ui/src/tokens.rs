@@ -360,6 +360,21 @@ pub const PIN_INKS: [(Color32, Color32); 8] = {
     ]
 };
 
+/// The ink of a letter written on each of [`TOTAL_COLOURS`], (light, dark).
+pub const TOTAL_INKS: (Color32, Color32) = (Color32::WHITE, Color32::from_rgb(11, 11, 11));
+
+/// The outline of the data's bounds in a 3D view, on the views' dark background (in either
+/// theme).
+pub const VIEW_BOUNDS: Color32 = rgb(0x5a616a);
+
+/// The dark line around a mark drawn over a view (a pinned point's marker, the ring where the
+/// probe reads), which keeps it apart from bright data under it.
+pub const MARK_HALO: Color32 = Color32::from_black_alpha(160);
+
+/// What fills a hollow marker (a pinned point behind the data), so that its number reads on
+/// the data.
+pub const MARK_SCRIM: Color32 = Color32::from_black_alpha(140);
+
 /// The colours of a mesh's tags (their outlines on a slice and their walls in 3D), by tag in
 /// the store's order: bright, on the views' dark background (in either theme).
 pub const TAG_COLOURS: [Color32; 8] = [

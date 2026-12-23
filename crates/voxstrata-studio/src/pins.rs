@@ -152,7 +152,7 @@ pub fn marker(painter: &Painter, centre: Pos2, number: u8, colour: Color32, holl
         painter.circle(
             centre,
             MARKER_RADIUS - 1.0,
-            Color32::from_black_alpha(140),
+            voxstrata_ui::tokens::MARK_SCRIM,
             Stroke::new(2.0, colour),
         );
         painter.text(
@@ -167,7 +167,7 @@ pub fn marker(painter: &Painter, centre: Pos2, number: u8, colour: Color32, holl
             centre,
             MARKER_RADIUS,
             colour,
-            Stroke::new(1.0, Color32::from_black_alpha(160)),
+            Stroke::new(1.0, voxstrata_ui::tokens::MARK_HALO),
         );
         painter.text(
             centre,

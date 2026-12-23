@@ -505,11 +505,7 @@ impl Studio {
             && let Some(at) = project(camera, rect, *position_um)
         {
             painter.circle_stroke(at, 5.0, Stroke::new(1.5, t.palette.text));
-            painter.circle_stroke(
-                at,
-                6.5,
-                Stroke::new(1.0, egui::Color32::from_black_alpha(160)),
-            );
+            painter.circle_stroke(at, 6.5, Stroke::new(1.0, voxstrata_ui::tokens::MARK_HALO));
         }
         out
     }

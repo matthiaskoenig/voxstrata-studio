@@ -42,39 +42,16 @@ pub const GROUPS: [(TotalGroup, &str); 5] = [
     (TotalGroup::Regions, "Regions"),
 ];
 
-/// The colour of slot `slot` (voxstrata-viewer's `--_total-1..8`, light and dark).
+/// The colour of slot `slot` ([`voxstrata_ui::tokens::TOTAL_COLOURS`], light and dark).
 pub fn colour(slot: usize, dark: bool) -> Color32 {
-    const LIGHT: [[u8; 3]; MAX_TOTALS] = [
-        [136, 34, 85],
-        [70, 110, 170],
-        [170, 90, 70],
-        [51, 34, 136],
-        [25, 85, 45],
-        [150, 60, 140],
-        [115, 115, 30],
-        [20, 95, 105],
-    ];
-    const DARK: [[u8; 3]; MAX_TOTALS] = [
-        [240, 160, 170],
-        [136, 204, 238],
-        [221, 204, 119],
-        [185, 185, 250],
-        [100, 175, 95],
-        [215, 125, 200],
-        [185, 180, 60],
-        [110, 205, 190],
-    ];
-    let [r, g, b] = if dark { DARK } else { LIGHT }[slot % MAX_TOTALS];
-    Color32::from_rgb(r, g, b)
+    let (light, on_dark) = voxstrata_ui::tokens::TOTAL_COLOURS[slot % MAX_TOTALS];
+    if dark { on_dark } else { light }
 }
 
 /// The ink of a letter on [`colour`].
 fn ink(dark: bool) -> Color32 {
-    if dark {
-        Color32::from_rgb(11, 11, 11)
-    } else {
-        Color32::WHITE
-    }
+    let (light, on_dark) = voxstrata_ui::tokens::TOTAL_INKS;
+    if dark { on_dark } else { light }
 }
 
 /// What an amount's units say: mol per this (`""`, `/µm` in 2D, `/s`, `/(µm·s)`); `None` for
