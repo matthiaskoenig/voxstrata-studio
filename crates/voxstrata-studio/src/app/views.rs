@@ -22,6 +22,9 @@ use crate::panel2d;
 use crate::probe::Aim;
 use crate::views::{ViewState, full_uv, pixels};
 
+/// The least width of a panel's title beside its tools, points.
+const LEAST_TITLE: f32 = 24.0;
+
 impl Studio {
     /// The chips of the variables over the panels, laid out by their number.
     pub(super) fn views_ui(&mut self, ui: &mut Ui) {
@@ -704,7 +707,6 @@ impl Studio {
                 .is_some_and(|(at, readout)| at.intersects(readout))
         };
         let title_at = overlay_rect(ui.ctx(), rect, Corner::TopLeft, oid.with("tl"));
-        let title_drawn = !covered(title_at);
         // the legend and the geometry's keys likewise, and where the panel is too low to hold
         // the legend under its tools (their rooms kept, so that nothing moves as they go)
         let at = |corner, key: &str| overlay_rect(ui.ctx(), rect, corner, oid.with(key));
@@ -717,9 +719,12 @@ impl Studio {
         };
         // what the tools leave of the panel's width at its top, for the content of an overlay
         // in its left corner (its margins and its line apart)
-        let beside_tools = at(Corner::TopRight, "tr").map_or(f32::INFINITY, |tools| {
-            (tools.left() - CHROME_GAP - rect.left() - OVERLAY_INSET - 18.0).max(24.0)
+        let left_by_tools = at(Corner::TopRight, "tr").map_or(f32::INFINITY, |tools| {
+            tools.left() - CHROME_GAP - rect.left() - OVERLAY_INSET - 18.0
         });
+        let beside_tools = left_by_tools.max(LEAST_TITLE);
+        // (no title where not even a letter or two of it fits: it would lie under the tools)
+        let title_drawn = !covered(title_at) && left_by_tools >= LEAST_TITLE;
         if title_drawn {
             // the title ends before the tools: without what the view is where both do not fit,
             // and cut short where it alone does not

@@ -3,7 +3,7 @@
 use egui::{Color32, Frame, Margin, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 
-use crate::widgets::form::{Form, FormEdit, FormNote, NoEditors};
+use crate::widgets::form::{Form, FormEdit, FormNote, FormPlace, NoEditors};
 use crate::widgets::{
     Colorbar, Command, CommandPalette, Corner, ListRow, RowState, Timeline, ToastKind, Toasts,
     ValueSlider, chip, colormap_bar, field, icon_button, kbd, overlay, pill, primary_button,
@@ -561,9 +561,7 @@ pub fn form_gallery(ui: &mut Ui, s: &mut FormGallery, read_only: bool) {
             Form {
                 root: &s.schema,
                 schema: &s.schema,
-                value: Some(&s.value),
-                index: 0,
-                pointer: "",
+                at: FormPlace::of(&s.value, ""),
                 notes: &s.notes,
                 units: &form_unit,
                 editors: &mut NoEditors,

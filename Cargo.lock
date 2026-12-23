@@ -4666,6 +4666,7 @@ dependencies = [
  "egui-phosphor",
  "egui_kittest",
  "image",
+ "read-fonts",
  "serde_json",
  "tempfile",
  "voxstrata-doc",

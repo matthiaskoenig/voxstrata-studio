@@ -7,7 +7,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 use voxstrata_doc::command::{At, Command, Edit, History, Part};
-use voxstrata_ui::widgets::form::{Editors, Field, Form, FormEdit, FormNote, FormOut, NoEditors};
+use voxstrata_ui::widgets::form::{
+    Editors, Field, Form, FormEdit, FormNote, FormOut, FormPlace, NoEditors,
+};
 use voxstrata_ui::{ThemeKind, install};
 use web_time::Instant;
 
@@ -51,14 +53,10 @@ impl App {
         let reveal = self.reveal.take();
         let schema = self.schema.clone();
         let whole = self.value().clone();
-        let parent = self.pointer.rsplit_once('/').map(|(parent, _)| parent);
-        let keys = parent.and_then(|parent| whole.pointer(parent)?.as_object());
         let FormOut { edits, focused } = Form {
             root: &schema,
             schema: &schema,
-            value: whole.pointer(&self.pointer),
-            index: keys.map_or(0, |keys| keys.len()),
-            pointer: &self.pointer,
+            at: FormPlace::of(&whole, &self.pointer),
             notes: &self.notes,
             units: &self.units,
             editors: self.editors.as_mut(),
@@ -516,14 +514,12 @@ impl Editors for Nested {
             let give = ten.then(|| field.give(json!(10)));
             return Some(give.into_iter().chain(remove).collect());
         }
-        let value = field.value.filter(|_| field.pointer == "/size")?;
+        field.value.filter(|_| field.pointer == "/size")?;
         let notes: Vec<FormNote> = field.notes.iter().map(|note| (*note).clone()).collect();
         let out = Form {
             root: field.root,
             schema: field.schema,
-            value: Some(value),
-            index: field.index(),
-            pointer: &field.pointer,
+            at: field.at(),
             notes: &notes,
             units: &|_| None,
             editors: self,
@@ -533,6 +529,110 @@ impl Editors for Nested {
         .show(ui);
         Some(out.edits)
     }
+}
+
+/// An editor of every number that is a form itself, also of one that is not there.
+struct FormOfEach;
+
+impl Editors for FormOfEach {
+    fn edit(&mut self, ui: &mut Ui, field: &Field<'_>) -> Option<Vec<FormEdit>> {
+        let place = field.pointer.starts_with("/l/") || field.pointer == "/x";
+        if !place {
+            return None;
+        }
+        let out = Form {
+            root: field.root,
+            schema: field.schema,
+            at: field.at(),
+            notes: &[],
+            units: &|_| None,
+            editors: self,
+            read_only: field.read_only,
+            reveal: field.reveal.then_some(&*field.pointer),
+        }
+        .show(ui);
+        Some(out.edits)
+    }
+}
+
+/// Types 12 in the form that `FormOfEach` draws at the field `name`, after `Add to`/`Add` the
+/// list where `add`, and returns the document's value.
+fn typed_in_a_form_of_its_own(value: Value, add: Option<&str>, name: &str) -> String {
+    let schema = object(
+        json!({
+            "l": {"type": ["array", "null"], "items": {"type": "number"}},
+            "x": {"type": "number"},
+        }),
+        &[],
+    );
+    let mut app = App::new(schema, value);
+    app.editors = Box::new(FormOfEach);
+    let mut h = harness(app);
+    if let Some(add) = add {
+        click(&mut h, add);
+    }
+    h.get_by_role_and_label(Role::TextInput, name).focus();
+    h.run();
+    type_slowly(&mut h, "12");
+    // the item is there: no other one is being added
+    assert!(h.query_by_label("Do not add l 1").is_none());
+    assert_eq!(h.query_all_by_role(Role::TextInput).count(), fields_of(&h));
+    h.state().value().to_string()
+}
+
+/// How many numbers the value of [`typed_in_a_form_of_its_own`] has places for.
+fn fields_of(h: &Harness<'static, App>) -> usize {
+    1 + h.state().value()["l"].as_array().map_or(0, Vec::len)
+}
+
+#[test]
+fn a_form_of_a_new_item_adds_it_to_its_list() {
+    let value = typed_in_a_form_of_its_own(json!({"l": [5], "x": 1}), Some("Add to l"), "l 2");
+    assert_eq!(value, json!({"l": [5, 12], "x": 1}).to_string());
+}
+
+#[test]
+fn a_form_of_the_first_item_of_an_absent_list_makes_the_list() {
+    let value = typed_in_a_form_of_its_own(json!({"x": 1}), Some("Add l"), "l 1");
+    assert_eq!(value, json!({"x": 1, "l": [12]}).to_string());
+}
+
+#[test]
+fn a_form_of_the_first_item_of_a_null_list_replaces_the_null() {
+    let mut app = App::new(
+        json!({"type": ["array", "null"], "items": {"type": "number"}}),
+        json!({"l": null, "x": 1}),
+    );
+    app.pointer = "/l".into();
+    app.editors = Box::new(FormOfEach);
+    let mut h = harness(app);
+    click(&mut h, "Add l");
+    h.get_by_role_and_label(Role::TextInput, "l 1").focus();
+    h.run();
+    type_slowly(&mut h, "12");
+    assert_eq!(h.state().value(), &json!({"l": [12], "x": 1}));
+    assert_eq!(h.query_all_by_role(Role::TextInput).count(), 1);
+}
+
+#[test]
+fn a_form_of_an_absent_key_a_null_key_or_a_null_item_gives_its_value() {
+    let value = typed_in_a_form_of_its_own(json!({"l": [5]}), None, "x");
+    assert_eq!(value, json!({"l": [5], "x": 12}).to_string());
+    let value = typed_in_a_form_of_its_own(json!({"x": null, "l": [5]}), None, "x");
+    assert_eq!(value, json!({"x": 12, "l": [5]}).to_string());
+    let value = typed_in_a_form_of_its_own(json!({"l": [5, null], "x": 1}), None, "l 2");
+    assert_eq!(value, json!({"l": [5, 12], "x": 1}).to_string());
+}
+
+#[test]
+fn a_form_of_the_item_after_the_last_adds_it() {
+    let mut app = App::new(json!({"type": "number"}), json!({"l": [5]}));
+    app.pointer = "/l/1".into();
+    let mut h = harness(app);
+    h.get_by_role(Role::TextInput).focus();
+    h.run();
+    type_slowly(&mut h, "12");
+    assert_eq!(h.state().value(), &json!({"l": [5, 12]}));
 }
 
 #[test]

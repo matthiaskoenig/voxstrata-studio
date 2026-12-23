@@ -16,6 +16,8 @@ contracts.workspace = true
 eframe.workspace = true
 egui_kittest.workspace = true
 image.workspace = true
+# the kerning of the fonts
+read-fonts = "0.46"
 tempfile.workspace = true
 # the edits of a form are done by the document they are for
 voxstrata-doc.workspace = true

@@ -61,7 +61,7 @@ pub trait Editors {
     /// for it, and the form draws the field. An empty list: it is drawn, and nothing changed.
     ///
     /// It is asked for every field, also for one without a value, but not for the form's own
-    /// pointer: an editor may so draw a [`Form`] of its field. An editor shows the messages of its
+    /// pointer: an editor may so draw a [`Form`] of its field, at [`Field::at`]. An editor shows the messages of its
     /// field: [`Field::row`] and a [`Form`] do, else [`Field::show_notes`].
     fn edit(&mut self, ui: &mut Ui, field: &Field<'_>) -> Option<Vec<FormEdit>>;
 }
@@ -176,9 +176,26 @@ impl Field<'_> {
         FormEdit::Insert(self.place.at.clone(), self.place.index, value)
     }
 
-    /// The number of the field among the keys of its object, for [`Form::index`].
-    pub fn index(&self) -> usize {
-        self.place.index
+    /// The place of the field, for a [`Form`] of it: what that gives is put where
+    /// [`Field::give`] puts it.
+    pub fn at(&self) -> FormPlace<'_> {
+        let null = self.value.is_some_and(Value::is_null);
+        FormPlace {
+            value: self.value.filter(|value| !value.is_null()),
+            pointer: self.pointer.clone(),
+            name: self.name.clone(),
+            title: self.title.clone(),
+            place: if null {
+                Place {
+                    at: self.pointer.clone(),
+                    index: 0,
+                    into: Holder::Given,
+                    null,
+                }
+            } else {
+                self.place.clone()
+            },
+        }
     }
 
     /// What the schema says the field means.
@@ -493,6 +510,50 @@ impl Memory {
     }
 }
 
+/// Where the value of a [`Form`] is, or is put where it is not there. It is made from the whole value
+/// or from a field, so that the edits of the form are ones that the whole value takes.
+///
+/// A place that is not there and one that holds null, as a file may, are both shown as one without
+/// a value. What the user gives is inserted at the first, after the other keys of its object
+/// ([`FormEdit::Insert`]), and replaces the null of the second ([`FormEdit::Set`]).
+#[derive(Clone, Debug)]
+pub struct FormPlace<'a> {
+    /// The value, where there is one that is not null.
+    value: Option<&'a Value>,
+    pointer: String,
+    name: String,
+    title: String,
+    place: Place,
+}
+
+impl<'a> FormPlace<'a> {
+    /// The place `pointer` (RFC 6901) of the value `whole`. The object or the list it is in has to
+    /// be there for a value to be added.
+    pub fn of(whole: &'a Value, pointer: &str) -> FormPlace<'a> {
+        let there = whole.pointer(pointer);
+        let (parent, key) = pointer.rsplit_once('/').unwrap_or_default();
+        let (at, index) = match whole.pointer(parent) {
+            // an item is added to its list, a key at its own place
+            Some(Value::Array(items)) if there.is_none() => (parent, items.len()),
+            Some(Value::Object(keys)) => (pointer, keys.len()),
+            _ => (pointer, 0),
+        };
+        let name = key.replace("~1", "/").replace("~0", "~");
+        FormPlace {
+            value: there.filter(|value| !value.is_null()),
+            pointer: pointer.into(),
+            title: name.clone(),
+            name,
+            place: Place {
+                at: at.into(),
+                index,
+                into: Holder::Given,
+                null: there.is_some_and(Value::is_null),
+            },
+        }
+    }
+}
+
 /// A form of one value.
 ///
 /// Its state (what is open, what is half typed) is kept under the id of the `Ui` it is shown in
@@ -502,16 +563,9 @@ pub struct Form<'a> {
     pub root: &'a Value,
     /// The schema of the value.
     pub schema: &'a Value,
-    /// The value. `None` is a place that is not there: what the user gives is inserted, as key
-    /// number [`Form::index`] of its object. `Some(Null)` is a place that is there and holds null,
-    /// as a file may: the form shows it as one without a value too, but what the user gives
-    /// replaces the null ([`FormEdit::Set`]).
-    pub value: Option<&'a Value>,
-    /// The number the value gets among the keys of its object where it is not there: how many
-    /// keys that has, so that it comes after them. Not used where there is a value.
-    pub index: usize,
-    /// The place of the value in the whole one, which every pointer of the form starts with.
-    pub pointer: &'a str,
+    /// The place of the value in the whole one, and the value: [`FormPlace::of`] the whole one, or
+    /// [`Field::at`] in a hand-made editor.
+    pub at: FormPlace<'a>,
     /// The messages. Those of other places are left out.
     pub notes: &'a [FormNote],
     /// The unit of the value at a pointer; an empty one is that of a number without a unit.
@@ -537,7 +591,14 @@ const INDENT: f32 = 12.0;
 impl Form<'_> {
     /// Draws the form in the width there is. It does not scroll itself: put it in a scroll area.
     pub fn show(self, ui: &mut Ui) -> FormOut {
-        let id = ui.make_persistent_id(("voxstrata-form", self.pointer));
+        let FormPlace {
+            value,
+            pointer,
+            name,
+            title,
+            place,
+        } = self.at;
+        let id = ui.make_persistent_id(("voxstrata-form", &pointer));
         let memory: Memory = ui.ctx().data_mut(|d| d.remove_temp(id)).unwrap_or_default();
         let width = ui.available_width();
         let side = if self.read_only { 0.0 } else { 26.0 };
@@ -548,7 +609,7 @@ impl Form<'_> {
         };
         let mut drawer = Drawer {
             root: self.root,
-            own: self.pointer,
+            own: &pointer,
             notes: self.notes,
             units: self.units,
             editors: self.editors,
@@ -560,22 +621,14 @@ impl Form<'_> {
             out: FormOut::default(),
         };
         if drawer.reveal.is_none()
-            && let Some((pointer, frames)) = drawer.memory.go_to.take()
+            && let Some((to, frames)) = drawer.memory.go_to.take()
         {
-            drawer.reveal = Some(pointer.clone());
-            drawer.memory.go_to = frames.checked_sub(1).map(|left| (pointer, left));
+            drawer.reveal = Some(to.clone());
+            drawer.memory.go_to = frames.checked_sub(1).map(|left| (to, left));
             ui.ctx().request_repaint();
         }
-        let value = self.value.filter(|value| !value.is_null());
-        let key = self.pointer.rsplit('/').next().unwrap_or_default();
-        let place = Place {
-            at: self.pointer.into(),
-            index: self.index,
-            into: Holder::Given,
-            null: self.value.is_some_and(Value::is_null),
-        };
-        let name = key.replace("~1", "/").replace("~0", "~");
-        let mut field = drawer.make(self.schema, value, self.pointer.into(), &name, place);
+        let mut field = drawer.make(self.schema, value, pointer.clone(), &name, place);
+        field.title = title;
         field.required = value.is_some();
         field.bare = true;
         ui.scope(|ui| {
@@ -679,7 +732,8 @@ impl<'a> Drawer<'a> {
             self.out.focused = Some(field.pointer.clone());
         }
         for edit in edits {
-            if field.draft && matches!(edit, FormEdit::Insert(..)) {
+            // (of a list that is null, the first item replaces it)
+            if field.draft && !matches!(edit, FormEdit::Remove(_)) {
                 self.added(field);
             }
             if edit == FormEdit::Remove(field.pointer.clone()) {

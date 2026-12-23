@@ -6,8 +6,10 @@
 //! Extended subsets of the fonts in voxstrata's documentation, converted to TrueType (SIL Open
 //! Font License 1.1, `assets/fonts/OFL-*.txt`).
 //!
-//! `public-sans-latin.ttf` is changed: the kerning pairs of a space with a hyphen or an en dash
-//! are taken out. They close up to all of the space, so "is -0.5" read "is-0.5".
+//! `public-sans-latin.ttf` is changed: six kerning pairs are taken out, those of a space with a
+//! hyphen, a soft hyphen and an en dash, each both ways. They close up to all of the space, so
+//! "is -0.5" read "is-0.5". `assets/fonts/public_sans_spaces.py` does it, to be run again on a new
+//! release of the font.
 
 use egui::epaint::text::VariationCoords;
 use egui::{FontData, FontDefinitions, FontFamily, FontTweak};

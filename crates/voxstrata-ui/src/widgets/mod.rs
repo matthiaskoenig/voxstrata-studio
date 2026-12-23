@@ -45,6 +45,34 @@ pub(crate) fn galley(
     ui.ctx().fonts_mut(|f| f.layout_job(job))
 }
 
+/// `job` laid out on the rows it takes at its width, broken so that they are of like length: no
+/// word stands alone on the last one. A text that does not fit its rows is left as it is.
+pub fn balanced(ui: &Ui, job: LayoutJob) -> Arc<Galley> {
+    let at = |width: f32| {
+        let mut job = job.clone();
+        job.wrap.max_width = width;
+        ui.ctx().fonts_mut(|f| f.layout_job(job))
+    };
+    let whole = at(job.wrap.max_width);
+    let rows = whole.rows.len();
+    if rows < 2 || whole.elided {
+        return whole;
+    }
+    // the least width, to a point, at which it takes no more rows
+    let (mut low, mut high) = (0.0, whole.size().x.ceil());
+    let mut best = whole;
+    while high - low > 1.0 {
+        let middle = f32::midpoint(low, high).round();
+        let tried = at(middle);
+        if tried.rows.len() <= rows && !tried.elided {
+            (best, high) = (tried, middle);
+        } else {
+            low = middle;
+        }
+    }
+    best
+}
+
 /// [`galley`] on one line of at most `width` points: a longer text ends in an ellipsis.
 pub(crate) fn galley_within(
     ui: &Ui,
