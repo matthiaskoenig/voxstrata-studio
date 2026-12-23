@@ -77,11 +77,15 @@ above are of after:
    `a_line_on_a_face_seen_at_an_angle_is_drawn_over_its_whole_width`).
 6. **Pale green specks on the cut face of the vessel store** were the biliary tree: its vessels are
    84 to 187 um in radius where a pixel is about 300 um, and each pixel a vessel touched was drawn
-   in full or not at all. A vessel thinner than a pixel now covers its share of it, so the tree
-   shows as a faint tint in place of specks (`the_cap_of_a_vessel_thinner_than_a_pixel_covers_its_share`).
+   in full or not at all. The end of a vessel up to two pixels wide is now drawn by the share it covers of
+   each pixel near it, in a window three pixels wide, whole only from four pixels on. One which the
+   cut meets across is a soft dot of two or three tinted pixels, one it meets along a thin pale green
+   line, as in the viewer; both are still there to see, and no pixel stands out alone
+   (`the_cap_of_a_vessel_about_a_pixel_wide_covers_its_share`).
 7. **After a lobule run the cells' totals and the portal inflow were missing.** The totals start
    with the amounts, what each substance received from the cells (less than nothing: taken up) and
-   the inflow of the first; the run's panel says the blood's portal inflow
+   the inflow of the first, those of like size in a lane of their own, so each curve can be read; the
+   run's panel says the blood's portal inflow
    (`a_runs_totals_show_amounts_and_inflow_and_keep_their_size`,
    `the_panel_runs_and_stops_a_fake_run_keeping_its_frames`).
 

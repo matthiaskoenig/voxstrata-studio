@@ -1,9 +1,11 @@
 # M2 results: performance
 
-All runs are of 2026-12-23, on the code of 1b8d6a8, on one machine: Intel Core with the integrated
+All runs are of 2026-12-23, on the code of fa5389a, on one machine: Intel Core with the integrated
 **Intel UHD 770** (ADL-S GT1, the 30 fps target), 20 threads, 62 GiB of memory, Linux 7.0, stores on
 the local SSD. There is no discrete GPU in it, so the 60 fps target of one is not measured. The output
-of every run, with its command, is in [`m2-performance-raw.txt`](m2-performance-raw.txt).
+of every run, with its command, is in [`m2-performance-raw.txt`](m2-performance-raw.txt). Chrome's
+memory and the probe were measured on 1b8d6a8, before the last change of the vessels' caps and of the
+totals, which touches neither; of the comparison with an earlier build only rates and medians were kept.
 
 | Store | What it is |
 | --- | --- |
@@ -28,21 +30,21 @@ It turns the 3D view all the time while it plays at 2 times a second.
 
 | Store, mode | First picture | fps | Frame p50 / p90 / p99 / max, ms | Playback | Peak memory |
 | --- | --- | --- | --- | --- | --- |
-| lobules7, cutaway | 0.53 s | 86 | 9.4 / 19.5 / 20.6 / 81 | 2.00 / s | 250 MiB |
-| lobules7, volume | 0.60 s | 83 | 10.0 / 19.5 / 21.1 / 81 | 2.00 / s | 298 MiB |
-| vessels-ged, cutaway | 0.53 s | 82 | 10.4 / 19.5 / 21.5 / 80 | 2.00 / s | 267 MiB |
-| vessels-ged, volume | 0.67 s | 70 | 11.6 / 19.7 / 21.5 / 84 | 2.00 / s | 318 MiB |
-| bile-200um, cutaway | 0.55 s | 55 | 16.8 / 20.4 / 47.1 / 99 | 2.00 / s | 343 MiB |
-| bile-200um, volume | 0.56 s | 40 | 23.7 / 27.9 / 48.4 / 83 | 2.00 / s | 322 MiB |
+| lobules7, cutaway | 0.50 s | 85 | 9.4 / 19.7 / 21.2 / 86 | 2.00 / s | 247 MiB |
+| lobules7, volume | 0.54 s | 82 | 9.9 / 19.6 / 47.4 / 82 | 1.99 / s | 301 MiB |
+| vessels-ged, cutaway | 0.54 s | 81 | 10.3 / 19.8 / 21.1 / 73 | 2.00 / s | 266 MiB |
+| vessels-ged, volume | 0.68 s | 72 | 11.5 / 19.9 / 21.2 / 72 | 2.00 / s | 324 MiB |
+| bile-200um, cutaway | 0.58 s | 55 | 17.0 / 20.6 / 53.3 / 77 | 2.00 / s | 333 MiB |
+| bile-200um, volume | 0.55 s | 40 | 24.1 / 28.5 / 46.1 / 88 | 2.00 / s | 316 MiB |
 
 The first picture is counted from the process's start; the files were most likely in the system's cache. The
 memory is the process's own (VmHWM), which on an integrated GPU may leave out part of what the
-driver holds. One frame of each run took 80 to 100 ms; which one was not looked into.
+driver holds. One frame of each run took 70 to 90 ms; which one was not looked into.
 
 Until this measurement a finite element store did not play at all: the first runs of the
 benchmark reported 0 steps a second. That is fixed (m2-parity.md), and the table is of the fixed
 build. The whole caps of the vessels (m2-parity.md) cost bile-200um about 2 to 3 ms a frame: the
-build before them drew it at 59 and 46 fps on the same day.
+build before them drew it at 59 and 46 fps, measured beside the one after it.
 
 ## In Chrome
 
@@ -52,14 +54,15 @@ for the first settled picture, plays at 2 times a second and drags the view for 
 
 | Store, mode | First picture | Render worker | Its longest gap | Page: p50 / p90 / max, ms | Playback |
 | --- | --- | --- | --- | --- | --- |
-| lobules7, cutaway | 1.40 s | 60.6 fps | 17.1 ms | 16.6 / 18.6 / 23.6 | 1.93 / s |
-| lobules7, volume | 1.58 s | 60.7 fps | 17.4 ms | 16.6 / 18.6 / 25.6 | 1.93 / s |
-| vessels-ged, cutaway | 1.79 s | 60.6 fps | 17.3 ms | 16.6 / 18.7 / 25.4 | 1.93 / s |
-| vessels-ged, volume | 2.01 s | 60.6 fps | 17.0 ms | 16.5 / 18.3 / 25.4 | 1.93 / s |
+| lobules7, cutaway | 1.56 s | 60.6 fps | 17.9 ms | 16.6 / 18.6 / 27.3 | 1.93 / s |
+| lobules7, volume | 1.59 s | 60.5 fps | 49.6 ms | 16.6 / 18.6 / 70.6 | 1.93 / s |
+| vessels-ged, cutaway | 1.83 s | 60.4 fps | 17.1 ms | 16.6 / 19.0 / 23.7 | 1.93 / s |
+| vessels-ged, volume | 2.00 s | 60.7 fps | 17.8 ms | 16.6 / 19.1 / 24.0 | 1.93 / s |
 
-- The rate is the display's 60 Hz, which caps it.
+- The rate is the display's 60 Hz, which caps it. One frame of lobules7 in volume mode took 50 ms in the
+  worker and 71 ms on the page; it did not in the run before (17.4 and 25.6 ms), and was not looked into.
 - The first picture is counted from the navigation, with the 16.5 MB of wasm loaded and compiled.
-  **It misses "about a second"**, by 0.4 to 1.0 s (M1 had 1.4 to 1.6 s for voxels). See below.
+  **It misses "about a second"**, by 0.6 to 1.0 s (M1 had 1.4 to 1.6 s for voxels). See below.
 - The playback counts whole steps in 15 s (29 of 30), so 1.93 is 2 a second to within a step.
 - **Memory** while playing, the proportional share (PSS) of the processes: the page 341 MiB
   (lobules7) and 377 MiB (vessels-ged), Chrome's GPU process 137 and 140 MiB. The page's JavaScript
@@ -67,24 +70,29 @@ for the first settled picture, plays at 2 times a second and drags the view for 
 
 ### What the first picture costs
 
-From three rounds a store and mode, ms from the navigation, of the page with marks in it:
+From three rounds a store and mode, of the page with marks in it; how long each step takes, ms:
 
 | Step | lobules7 | vessels-ged |
 | --- | --- | --- |
-| the page, the adapter, the wasm read and compiled, its code started | 77 to 88 | 78 to 115 |
-| the mesh worker started, the store opened in it | to 685 to 729 | to 1 104 to 1 173 |
-| the render worker started and the window's device ready | to 799 to 893 | to 1 193 to 1 273 |
-| the window made | to 817 to 922 | to 1 209 to 1 297 |
-| the first picture, cutaway | at 1 352 to 1 488 | at 1 770 to 1 850 |
-| the first picture, volume | at 1 514 to 1 672 | at 1 943 to 1 994 |
+| the page read, the wasm compiled and started | 105 to 156 | 132 to 145 |
+| the mesh worker started, the store opened in it | 575 to 592 | 969 to 1 018 |
+| the render worker started, the window made | 105 to 174 | 109 to 188 |
+| the window's first frame, up to the first question to the mesh worker | 92 to 98 | 94 to 97 |
+| cutaway: the surfaces cut in the mesh worker | 348 to 377 | 388 to 458 |
+| cutaway: sent to the render worker, drawn and settled | 63 to 66 | 62 to 65 |
+| volume: the bricks made of the mesh, drawn and settled | 617 to 741 | 631 to 792 |
+| **the first picture**, cutaway | at 1 355 to 1 422 | at 1 862 to 1 873 |
+| **the first picture**, volume | at 1 537 to 1 724 | at 1 958 to 2 225 |
 
-- The largest part is the opening of the store in the mesh worker, 0.55 to 0.6 s and about 1.0 s, more
-  for the larger mesh. The desktop has its first picture of the same stores in about half a second
-  altogether.
-- Nothing is drawn meanwhile: the render worker is started only after the store is open. Its start,
-  about 0.1 s, could run beside it.
-- From the window to the picture it takes 0.5 to 0.8 s more: the surfaces or the bricks of the mesh are
-  made and sent to the render worker.
+- Two steps take most of it: the opening of the store, and the making of what is drawn. The opening is
+  a third to two fifths of the time for lobules7 (0.6 s) and about half for vessels-ged (1.0 s). For
+  lobules7 in volume mode the bricks take longer than the opening.
+- They follow each other: the render worker is started only after the store is open, and nothing is
+  asked of the mesh worker before the window's first frame. The start of the render worker and the
+  window's first frame, 0.2 to 0.3 s together, could run beside the opening.
+- The desktop has its first picture of the same stores in 0.5 to 0.7 s altogether.
+- Not split further: what the opening does inside the mesh worker, and in volume mode the making of the
+  bricks from their drawing.
 - The wasm, from a local server, is under 0.1 s; over a network its download comes on top.
 
 Not changed here: it is a miss, for a later milestone.
@@ -100,15 +108,15 @@ rate.
 
 | Drawn | Window | fps | Frame p50, ms |
 | --- | --- | --- | --- |
-| tubes and terminals (the default) | 2486 x 1376 | 6.5 | 150 |
+| tubes and terminals (the default) | 2486 x 1376 | 6.5 | 151 |
 | tubes and terminals | 1280 x 720 | 6.9 | 145 |
 | lines and terminals (`p1.vessels=lines`) | 2486 x 1376 | 12 | 84 |
 | terminals alone (`p1.vessels=off`) | 2486 x 1376 | 13 | 76 |
 
 - A quarter of the pixels takes nearly the same time, so the cost is the number of things drawn, not the
   pixels they cover.
-- The terminals take about 76 ms, the tubes about 74 ms more, the lines about 8 ms.
-- The first picture takes 0.43 s, the memory is 261 MiB.
+- The terminals take about 76 ms, the tubes about 75 ms more, the lines about 8 ms.
+- The first picture takes 0.44 s, the memory is 261 MiB.
 - The earlier claim of 7.7 ms for 100 000 points does not hold for this store in the window.
 
 Recorded only: nothing was tuned. The size of the terminals' markers is changed later, and by the
@@ -135,9 +143,9 @@ A probe reads one point a frame, so even the last costs under 3 ms; the scan sta
 
 | Target | Result |
 | --- | --- |
-| 30 fps on the iGPU at 1440p while interacting and playing | met for both FEM stores in both modes: 70 to 86 fps in the desktop window (93 % of 1440p, no screen), 60 fps in Chrome |
+| 30 fps on the iGPU at 1440p while interacting and playing | met for both FEM stores in both modes: 72 to 85 fps in the desktop window (93 % of 1440p, no screen), 60 fps in Chrome |
 | the same, trees of 100 000 terminals | **missed**: 6.5 fps |
 | 60 fps on a discrete GPU | not measured: there is none here |
-| first picture about a second | met on the desktop: 0.5 to 0.7 s; **missed** in Chrome: 1.4 to 2.0 s, most of it opening the store in the mesh worker |
+| first picture about a second | met on the desktop: 0.5 to 0.7 s; **missed** in Chrome: 1.6 to 2.0 s (1.4 to 2.2 s over all runs); the opening of the store and the making of what is drawn take most of it |
 
 Still to do by hand, on the unlocked desktop: the command above, for the figures on a real screen.

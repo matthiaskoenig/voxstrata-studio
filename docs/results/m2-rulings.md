@@ -176,9 +176,12 @@ and 16 and closed there.
 
 - The 100 000-terminal geometry store misses 30 fps (6.5 fps); the time goes to the number of its
   terminals and pieces, not to its pixels (m2-performance.md).
-- The first picture in Chrome takes 1.4 to 2.0 s, a miss of "about a second": most of it is the
-  opening of the store in the mesh worker, and the render worker starts only after it
-  (m2-performance.md).
+- The first picture in Chrome takes 1.4 to 2.2 s, a miss of "about a second". The opening of the
+  store in the mesh worker is 0.6 s of it for lobules7 and 1.0 s for vessels-ged, the making and
+  drawing of what is seen 0.4 to 0.8 s, and one waits for the other (m2-performance.md).
+- A link without `p1.scale` can open an image in log which it showed linear before: the scale is
+  chosen from a sample of the image now (ruling 1 of Task 17), and a link says it only where the
+  reader chose it.
 - While the first sample of an image is read, the image is drawn linear, then turns to log: a frame
   or two on this machine, longer over a slow connection.
 - The pressure lines on a mesh's curved surface carry no direction of their surface, so that the
@@ -186,6 +189,8 @@ and 16 and closed there.
   cut face and a wall's outline it is whole.
 - The time bar and the panel's time say a run of 30 min in seconds (1800 s), the totals beside
   them in minutes; the viewer said minutes in both.
+- The lanes of the totals are made by the size of the values, so that while a run writes its first
+  times a curve can move to another lane.
 - After a lobule run the viewer showed the pressure lines and the arrows from the start; Studio
   has them off until they are switched on.
 
