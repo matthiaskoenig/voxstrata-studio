@@ -865,11 +865,12 @@ impl Studio {
             camera: None,
             ..shared
         };
-        self.geometry_visible = self.doc.shared.geometry_shown;
         if let Some(slide) = &mut self.slide {
             slide.visible = self.doc.shared.slide_shown;
             slide.opacity = self.doc.shared.slide_opacity;
+            slide.data_opacity = self.doc.shared.data_over_slide;
         }
+        self.totals.choose(self.doc.shared.totals.take());
         if let Some(t) = time
             && let Some(index) = nearest_time(&self.times, t)
         {
@@ -934,11 +935,12 @@ impl Studio {
             .iter()
             .map(|p| p.at[..dim].to_vec())
             .collect();
-        d.shared.geometry_shown = self.geometry_visible;
         if let Some(slide) = &self.slide {
             d.shared.slide_shown = slide.visible;
             d.shared.slide_opacity = slide.opacity;
+            d.shared.data_over_slide = slide.data_opacity;
         }
+        d.shared.totals = self.totals.chosen();
         d
     }
 
@@ -1061,6 +1063,11 @@ mod tests {
             "lobule.minutes",
             "p1.var",
             "p16.vessels.colour",
+            "data.shown",
+            "bounds.shown",
+            "geometry.areas",
+            "slide.data",
+            "totals",
         ] {
             assert!(names.iter().any(|n| n == name), "{name}");
         }
@@ -1071,7 +1078,8 @@ mod tests {
         // each panel's
         assert_eq!(
             names.len(),
-            30 + voxstrata_doc::hcc::NAMES.len()
+            voxstrata_doc::query::NAMES.len()
+                + voxstrata_doc::hcc::NAMES.len()
                 + voxstrata_doc::lobule::NAMES.len()
                 + 2
                 + 1

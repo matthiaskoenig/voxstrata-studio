@@ -98,6 +98,32 @@ pub fn overlay<R>(
     id: Id,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    laid_out(ui, view, corner, id, true, content)
+}
+
+/// The room of the overlay `id` in `corner` of `view`, which is not drawn: `content` is laid
+/// out as [`overlay`] lays it out and its size kept ([`overlay_rect`]), nothing of it is seen
+/// or takes the pointer. What keeps its room for the overlay while it is hidden asks here, so
+/// that the room is the same whether the overlay was ever drawn or not.
+pub fn overlay_room<R>(
+    ui: &mut Ui,
+    view: Rect,
+    corner: Corner,
+    id: Id,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    laid_out(ui, view, corner, id, false, content)
+}
+
+/// [`overlay`], drawn or (not `seen`) laid out alone.
+fn laid_out<R>(
+    ui: &mut Ui,
+    view: Rect,
+    corner: Corner,
+    id: Id,
+    seen: bool,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let t = theme(ui.ctx());
     let p = t.palette;
     // the size from the last frame places the overlay; a change asks for one more frame
@@ -110,6 +136,9 @@ pub fn overlay<R>(
         .with_class(crate::ON_OVERLAY);
     let inner = ui.scope_builder(content_builder, |ui| {
         ui.set_clip_rect(view.intersect(ui.clip_rect()));
+        if !seen {
+            ui.set_invisible();
+        }
         Frame::new()
             .fill(p.overlay)
             .stroke(Stroke::new(1.0, p.overlay_line))

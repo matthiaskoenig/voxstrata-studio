@@ -46,6 +46,11 @@ pub const NAMES: &[&str] = &[
     "geometry.shown",
     "slide.shown",
     "slide.opacity",
+    "slide.data",
+    "data.shown",
+    "bounds.shown",
+    "geometry.areas",
+    "totals",
     "loop",
     "speed",
     "autoplay",
@@ -212,6 +217,27 @@ fn names(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The names of a list by place (`a,,c`: the second place free), `none` for none; the free
+/// places after the last name are not kept.
+fn slots(text: &str) -> Vec<String> {
+    if text == "none" {
+        return Vec::new();
+    }
+    let mut slots: Vec<String> = text.split(',').map(|t| t.trim().to_owned()).collect();
+    while slots.last().is_some_and(String::is_empty) {
+        slots.pop();
+    }
+    slots
+}
+
+fn slots_text(slots: &[String]) -> String {
+    let last = slots.iter().rposition(|s| !s.is_empty());
+    match last {
+        None => "none".to_owned(),
+        Some(last) => slots[..=last].join(","),
+    }
+}
+
 fn names_text(names: &[String]) -> String {
     if names.is_empty() {
         "none".to_owned()
@@ -265,6 +291,7 @@ const PROJECTIONS: &[(&str, Projection)] = &[
     ("maximum", Projection::Maximum),
 ];
 const MOVING: &[(&str, bool)] = &[("adaptive", false), ("full", true)];
+const AREAS: &[(&str, bool)] = &[("outlined", false), ("filled", true)];
 const AXES: &[(&str, Axis)] = &[("x", Axis::X), ("y", Axis::Y), ("z", Axis::Z)];
 
 /// Who gave the names and values a document is read from, as its notes name it: a link (the
@@ -714,6 +741,33 @@ fn read_shared(
             Some(v) => s.slide_opacity = v,
             None => said = bad("a share from 0 to 1", "the slide is opaque"),
         },
+        "slide.data" => match share(value) {
+            Some(v) => s.data_over_slide = v,
+            None => {
+                said = bad(
+                    "a share from 0 to 1",
+                    "the data over a slide lets it show through",
+                )
+            }
+        },
+        "data.shown" => match switch(value) {
+            Some(v) => s.data_shown = v,
+            None => said = bad("1 or 0", "the data shows"),
+        },
+        "bounds.shown" => match switch(value) {
+            Some(v) => s.bounds_shown = v,
+            None => said = bad("1 or 0", "the bounds show"),
+        },
+        "geometry.areas" => match word(value, AREAS) {
+            Some(v) => s.areas_filled = Some(v),
+            None => {
+                said = bad(
+                    "filled or outlined",
+                    "the areas are filled where nothing is drawn under them",
+                )
+            }
+        },
+        "totals" => s.totals = Some(slots(value)),
         "loop" => match switch(value) {
             Some(v) => s.loop_ = v,
             None => said = bad("1 or 0", "playback loops"),
@@ -1179,6 +1233,21 @@ impl Document {
         }
         if s.slide_opacity != d.slide_opacity {
             put("slide.opacity", share_text(s.slide_opacity));
+        }
+        if s.data_over_slide != d.data_over_slide {
+            put("slide.data", share_text(s.data_over_slide));
+        }
+        if s.data_shown != d.data_shown {
+            put("data.shown", switch_text(s.data_shown).to_owned());
+        }
+        if s.bounds_shown != d.bounds_shown {
+            put("bounds.shown", switch_text(s.bounds_shown).to_owned());
+        }
+        if let Some(filled) = s.areas_filled {
+            put("geometry.areas", word_of(filled, AREAS).to_owned());
+        }
+        if let Some(totals) = &s.totals {
+            put("totals", slots_text(totals));
         }
         if s.loop_ != d.loop_ {
             put("loop", switch_text(s.loop_).to_owned());

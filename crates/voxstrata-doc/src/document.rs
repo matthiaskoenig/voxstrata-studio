@@ -434,7 +434,24 @@ pub struct Shared {
     pub slide_shown: bool,
     /// The slide's opacity, from 0 to 1 (`slide.opacity`).
     pub slide_opacity: f32,
+    /// The data's opacity over a slide which shows, from 0 to 1 (`slide.data`): the slide
+    /// shows through. Without a slide the data has its own opacity.
+    pub data_over_slide: f32,
+    /// Whether the data shows: the volume, the mesh or the raster of each panel
+    /// (`data.shown`).
+    pub data_shown: bool,
+    /// Whether the bounds of the store show (`bounds.shown`).
+    pub bounds_shown: bool,
+    /// Whether the geometry's areas are filled (`geometry.areas`); none: where nothing is
+    /// drawn under them (over data they are outlines alone, its colours read true).
+    pub areas_filled: Option<bool>,
+    /// The totals shown over time, by slot (`totals`; an empty name: a free slot); none:
+    /// the store's first ones.
+    pub totals: Option<Vec<String>>,
 }
+
+/// The opacity of the data over a slide before it is set ([`Shared::data_over_slide`]).
+pub const DATA_OVER_SLIDE: f32 = 0.6;
 
 /// The most pinned points.
 pub const MAX_PINS: usize = 8;
@@ -462,6 +479,11 @@ impl Default for Shared {
             geometry_shown: true,
             slide_shown: true,
             slide_opacity: 1.0,
+            data_over_slide: DATA_OVER_SLIDE,
+            data_shown: true,
+            bounds_shown: true,
+            areas_filled: None,
+            totals: None,
         }
     }
 }

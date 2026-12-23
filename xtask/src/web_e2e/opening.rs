@@ -70,6 +70,9 @@ pub fn checks(
     run("a_store_made_again_opens_from_its_old_link", &|| {
         made_again(base, out)
     });
+    run("a_reload_shows_the_view_as_it_was_left", &|| {
+        reload_shows_the_view(base, out)
+    });
     run("a_token_goes_to_no_other_host", &|| {
         super::token::goes_to_no_other_host(base, out)
     });
@@ -253,6 +256,83 @@ fn volumes_look(base: &str, out: &Path) -> Result<(), String> {
     }
     address_once("the same address", |q| q == address)?;
     console_clean()
+}
+
+/// a_reload_shows_the_view_as_it_was_left: the cube's geometry in 3D, its camera never moved;
+/// the window made narrower, the camera is fitted to the view's new shape and stays out of
+/// the address; the bounds hidden by the palette's command are in the address; reloaded, the
+/// page shows the camera of before and no bounds, at the same address.
+fn reload_shows_the_view(base: &str, out: &Path) -> Result<(), String> {
+    open(&format!("{base}?store={base}geometry-cube-quad.zarr"))?;
+    let first = wait_for("the cube is drawn", Duration::from_secs(120), drawn)?;
+    let size = eval("() => [window.innerWidth, window.innerHeight]")?;
+    let back = |result: Result<(), String>| {
+        // the window as it was, whatever came of the check
+        let (w, h) = (
+            size[0].as_f64().unwrap_or(1280.0),
+            size[1].as_f64().unwrap_or(800.0),
+        );
+        let _ = axi(&["resize", &format!("{w:.0}"), &format!("{h:.0}")]);
+        result
+    };
+    back((|| {
+        axi(&["resize", "820", "900"])?;
+        let distance = |s: &Value| s["cameras"][0]["distance"].as_f64().unwrap_or(0.0);
+        let narrow = wait_for(
+            "the camera is fitted to the narrower view",
+            Duration::from_secs(60),
+            |s| drawn(s) && (distance(s) - distance(&first)).abs() > 1e-3 * distance(&first),
+        )?;
+        if narrow["camera_moved"] != false {
+            return Err(format!("nobody moved the camera: {}", narrow["cameras"][0]));
+        }
+        axi(&["press", "Control+k"])?;
+        std::thread::sleep(Duration::from_millis(500));
+        axi(&["type", "Show or hide the bounds"])?;
+        std::thread::sleep(Duration::from_millis(500));
+        axi(&["press", "Enter"])?;
+        let address = address_once("the bounds hidden in the address", |q| {
+            q.contains("bounds.shown=0")
+        })?;
+        if address.contains("cam=") {
+            return Err(format!("a camera nobody moved is in no address: {address}"));
+        }
+        let left = wait_for("the bounds are hidden", Duration::from_secs(60), |s| {
+            drawn(s) && s["shown"]["bounds"] == false
+        })?;
+        picture(out, "e2e-reload-view.png");
+        let again = reload(drawn)?;
+        picture(out, "e2e-reload-view-again.png");
+        if again["shown"] != left["shown"] {
+            return Err(format!(
+                "after a reload of {address} the layers show {}, before {}",
+                again["shown"], left["shown"]
+            ));
+        }
+        let (was, is) = (&left["cameras"][0], &again["cameras"][0]);
+        let near = |key: &str, k: Option<usize>| {
+            let of = |c: &Value| match k {
+                Some(k) => c[key][k].as_f64(),
+                None => c[key].as_f64(),
+            };
+            match (of(was), of(is)) {
+                (Some(a), Some(b)) => (a - b).abs() <= 1e-4 * a.abs().max(1.0),
+                _ => false,
+            }
+        };
+        let same = near("distance", None)
+            && near("yaw", None)
+            && near("pitch", None)
+            && (0..3).all(|k| near("target", Some(k)))
+            && again["camera_moved"] == false;
+        if !same {
+            return Err(format!(
+                "after a reload of {address} the camera is {is}, before {was}"
+            ));
+        }
+        address_once("the same address", |q| q == address)?;
+        console_clean()
+    })())
 }
 
 /// The files below `dir`, by their paths in it.

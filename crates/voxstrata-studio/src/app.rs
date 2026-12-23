@@ -199,8 +199,6 @@ struct Studio {
     notes: Vec<PanelNote>,
     /// The bricks the panels drawn this frame want, by volume.
     wanted: Vec<(VolumeId, BrickKey)>,
-    volume_visible: bool,
-    bounds_visible: bool,
     views: Vec<ViewState>,
     time: usize,
     playback: Playback,
@@ -313,11 +311,6 @@ struct Studio {
     slide_address: String,
     /// Whether the field to type it in is open.
     slide_field_open: bool,
-    /// Whether the geometry is drawn.
-    geometry_visible: bool,
-    /// Whether the fills of the geometry's areas are drawn, as asked (their outlines are with
-    /// the rest); none: by default, where nothing is drawn under them ([`Studio::areas_filled`]).
-    areas_choice: Option<bool>,
     /// The geometry's layers each panel drew last, by kind ([`GEOMETRY_KINDS`]).
     geometry_drawn: Vec<[u32; GEOMETRY_KINDS.len()]>,
     /// The layers each panel drew last, where they are kept ([`StudioApp::keep_drawn`]; a
@@ -1097,7 +1090,7 @@ impl StudioApp {
 
     /// Whether the geometry is drawn (its switch).
     pub fn geometry_shown(&self) -> bool {
-        self.st().geometry_visible
+        self.st().doc.shared.geometry_shown
     }
 
     /// Show or hide the slide, as its switch does.
@@ -1449,6 +1442,7 @@ impl StudioApp {
     }
 
     /// Export the document as shown into `dir` (`movie`: over every time), as the commands do.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn export_to(&mut self, movie: bool, dir: std::path::PathBuf) {
         let ctx = self.base.ctx.clone();
         self.st_mut().export(&ctx, movie, dir);
@@ -1607,8 +1601,6 @@ impl Studio {
             stage,
             egui_renderer: base.egui_renderer.clone(),
             adapter: base.adapter.clone(),
-            volume_visible: true,
-            bounds_visible: true,
             views: Vec::new(),
             time: 0,
             playback: Playback::new(0),
@@ -1669,8 +1661,6 @@ impl Studio {
             geometry_field_open: false,
             slide_address: String::new(),
             slide_field_open: false,
-            geometry_visible: true,
-            areas_choice: None,
             geometry_drawn: Vec::new(),
             kept_layers: None,
             kept_cameras: Vec::new(),
@@ -1814,6 +1804,9 @@ struct LegendParts {
     mesh_legend: Option<String>,
     flow: Option<voxstrata_doc::present::FlowLegend>,
     keys: Vec<voxstrata_doc::present::SetKey>,
+    /// The keys of a geometry which is hidden: not drawn, their room kept (a fitted slice is
+    /// where it is with the geometry shown, whether it was ever shown in this window or not).
+    hidden_keys: Vec<voxstrata_doc::present::SetKey>,
     fill: Option<f32>,
 }
 
@@ -1860,7 +1853,7 @@ fn legend_extras(ui: &mut Ui, parts: &LegendParts, bar_width: f32, room: f32) {
     let width = room
         .min(crate::geometry::KEY_WIDTH)
         .max(bar_width.min(room));
-    for key in &parts.keys {
+    for key in parts.keys.iter().chain(&parts.hidden_keys) {
         crate::geometry::key_ui(ui, key, parts.fill, width);
     }
 }
@@ -2298,7 +2291,6 @@ impl Studio {
             self.unopened.retain(|n| *n != r.name);
         }
         self.geometry = Some(made);
-        self.areas_choice = None;
     }
 
     /// Forget variable `name`: its volume on the stage and in the presenter, its tubes, lumen
@@ -2424,6 +2416,7 @@ impl Studio {
         // as the link holds it
         shown.visible = self.doc.shared.slide_shown;
         shown.opacity = self.doc.shared.slide_opacity;
+        shown.data_opacity = self.doc.shared.data_over_slide;
         self.slide = Some(shown);
         self.doc.slide = Some(address);
     }
@@ -2682,7 +2675,7 @@ impl Studio {
 
     /// Whether panel `index` draws data (a raster or a result) under the geometry.
     fn data_under(&self, index: usize) -> bool {
-        self.volume_visible
+        self.doc.shared.data_shown
             && self
                 .doc
                 .panels
@@ -2693,13 +2686,16 @@ impl Studio {
     /// Whether panel `index` fills the geometry's areas: as asked, else where nothing is drawn
     /// under them (over data they are outlines alone, its colours read true).
     fn areas_filled(&self, index: usize) -> bool {
-        self.areas_choice.unwrap_or(!self.data_under(index))
+        self.doc
+            .shared
+            .areas_filled
+            .unwrap_or(!self.data_under(index))
     }
 
     /// The opacity panel `index` fills the geometry's areas at; none where it does not.
     fn areas_fill(&self, index: usize) -> Option<f32> {
         let drawn = self.geometry.as_ref().is_some_and(|g| g.has_areas())
-            && self.geometry_visible
+            && self.doc.shared.geometry_shown
             && self.areas_filled(index);
         drawn.then(|| voxstrata_doc::present::area_opacity(self.data_under(index)))
     }
@@ -2885,10 +2881,15 @@ impl Studio {
             categories: self.presenter.categories(&variable).map(<[String]>::to_vec),
             mesh_legend: self.presenter.mesh_legend(index).map(str::to_owned),
             flow: self.presenter.flow_legend(index),
-            keys: if self.geometry_visible {
+            keys: if self.doc.shared.geometry_shown {
                 self.presenter.geometry_keys(&self.doc, index)
             } else {
                 Vec::new()
+            },
+            hidden_keys: if self.doc.shared.geometry_shown {
+                Vec::new()
+            } else {
+                self.presenter.geometry_keys(&self.doc, index)
             },
             fill: self.areas_fill(index),
         }
@@ -3479,6 +3480,8 @@ impl Studio {
                 "Rendering",
                 "Maximum intensity projection (MIP)",
             ),
+            Command::new("view.bounds", "View", "Show or hide the bounds"),
+            Command::new("view.data", "View", "Show or hide the data"),
             Command::new("panel.left", "Window", "Show or hide the data panel").shortcut("Ctrl B"),
             Command::new("panel.right", "Window", "Show or hide the inspector").shortcut("Ctrl I"),
         ];
@@ -3545,6 +3548,8 @@ impl Studio {
                 self.views.iter_mut().for_each(ViewState::reset);
                 self.doc.shared.view2d = None;
             }
+            "view.bounds" => self.doc.shared.bounds_shown = !self.doc.shared.bounds_shown,
+            "view.data" => self.doc.shared.data_shown = !self.doc.shared.data_shown,
             "play.toggle" => self.toggle_play(now),
             "link.copy" => self.copy_asked = true,
             "time.first" => self.show_time(0, now),
@@ -3996,12 +4001,12 @@ impl Studio {
                 if has_values {
                     let row = ListRow::new(&variable)
                         .kind(noun)
-                        .icon(if self.volume_visible {
+                        .icon(if self.doc.shared.data_shown {
                             icons::EYE
                         } else {
                             icons::EYE_SLASH
                         })
-                        .state(if self.volume_visible {
+                        .state(if self.doc.shared.data_shown {
                             RowState::Active
                         } else {
                             RowState::Off
@@ -4009,17 +4014,17 @@ impl Studio {
                         .show(ui)
                         .on_hover_text("Click to show or hide");
                     if row.clicked() {
-                        self.volume_visible = !self.volume_visible;
+                        self.doc.shared.data_shown = !self.doc.shared.data_shown;
                     }
                 }
                 let row = ListRow::new("bounds")
                     .kind("box")
-                    .icon(if self.bounds_visible {
+                    .icon(if self.doc.shared.bounds_shown {
                         icons::EYE
                     } else {
                         icons::EYE_SLASH
                     })
-                    .state(if self.bounds_visible {
+                    .state(if self.doc.shared.bounds_shown {
                         RowState::Normal
                     } else {
                         RowState::Off
@@ -4027,17 +4032,17 @@ impl Studio {
                     .show(ui)
                     .on_hover_text("Click to show or hide");
                 if row.clicked() {
-                    self.bounds_visible = !self.bounds_visible;
+                    self.doc.shared.bounds_shown = !self.doc.shared.bounds_shown;
                 }
                 if let Some(g) = &self.geometry {
                     let row = ListRow::new(&g.shown.name)
                         .kind("geometry")
-                        .icon(if self.geometry_visible {
+                        .icon(if self.doc.shared.geometry_shown {
                             icons::EYE
                         } else {
                             icons::EYE_SLASH
                         })
-                        .state(if self.geometry_visible {
+                        .state(if self.doc.shared.geometry_shown {
                             RowState::Normal
                         } else {
                             RowState::Off
@@ -4045,12 +4050,12 @@ impl Studio {
                         .show(ui)
                         .on_hover_text("Click to show or hide");
                     if row.clicked() {
-                        self.geometry_visible = !self.geometry_visible;
+                        self.doc.shared.geometry_shown = !self.doc.shared.geometry_shown;
                     }
                     if g.has_areas() {
-                        let on = self.geometry_visible && self.areas_filled(self.selected);
+                        let on = self.doc.shared.geometry_shown && self.areas_filled(self.selected);
                         let row = ui
-                            .add_enabled_ui(self.geometry_visible, |ui| {
+                            .add_enabled_ui(self.doc.shared.geometry_shown, |ui| {
                                 ListRow::new(&g.shown.name)
                                     .kind("areas")
                                     .indent(1)
@@ -4062,7 +4067,7 @@ impl Studio {
                             })
                             .inner;
                         if row.clicked() {
-                            self.areas_choice = Some(!self.areas_filled(self.selected));
+                            self.doc.shared.areas_filled = Some(!self.areas_filled(self.selected));
                         }
                     }
                 }
@@ -4475,7 +4480,7 @@ impl Studio {
         }
         section(ui, "Display");
         field(ui, "Bounds", |ui| {
-            switch(ui, &mut self.bounds_visible, "Show bounds")
+            switch(ui, &mut self.doc.shared.bounds_shown, "Show bounds")
         });
         let (label, hint) = if self.dataset.mesh().is_some() {
             ("Mesh", "Show mesh")
@@ -4485,7 +4490,9 @@ impl Studio {
             ("Volume", "Show volume")
         };
         if !variable.is_empty() {
-            field(ui, label, |ui| switch(ui, &mut self.volume_visible, hint));
+            field(ui, label, |ui| {
+                switch(ui, &mut self.doc.shared.data_shown, hint)
+            });
             let caps = self.presenter.caps(&self.doc, i);
             let n = (self.doc.panels.len() > 1).then_some(i + 1);
             if let Some(panel) = self.doc.panels.get_mut(i) {
@@ -4495,18 +4502,18 @@ impl Studio {
         if let Some(g) = &self.geometry {
             let has_areas = g.has_areas();
             field(ui, "Geometry", |ui| {
-                switch(ui, &mut self.geometry_visible, "Show geometry")
+                switch(ui, &mut self.doc.shared.geometry_shown, "Show geometry")
             });
             if has_areas {
                 let mut filled = self.areas_filled(self.selected);
                 let changed = field(ui, "Areas", |ui| {
-                    ui.add_enabled_ui(self.geometry_visible, |ui| {
+                    ui.add_enabled_ui(self.doc.shared.geometry_shown, |ui| {
                         switch(ui, &mut filled, "Fill the areas")
                     })
                     .inner
                 });
                 if changed.changed() {
-                    self.areas_choice = Some(filled);
+                    self.doc.shared.areas_filled = Some(filled);
                 }
             }
         }
@@ -4842,8 +4849,10 @@ impl Studio {
 
         {
             let view = &mut self.views[index];
-            if view.needs_fit() && rect.is_positive() {
-                view.fit(rect.aspect_ratio());
+            // (fitted again where the view's shape changed and nobody moved its camera: one
+            // address shows one picture at one size, whatever sizes the window had before)
+            if rect.is_positive() {
+                view.fit_to(rect.aspect_ratio());
             }
             view.rect = rect;
         }
@@ -4875,7 +4884,9 @@ impl Studio {
         self.doc.shared.time = self.times.get(self.time).copied();
         self.presenter.look.background = linear(self.view_bg);
         self.presenter.look.bounds = self
-            .bounds_visible
+            .doc
+            .shared
+            .bounds_shown
             .then(|| linear(Color32::from_rgb(0x5a, 0x61, 0x6a)));
         // the tags' colours stand out on the views' background (dark in either theme)
         self.presenter.look.tags = crate::mesh::tag_colours();
@@ -4981,7 +4992,7 @@ impl Studio {
         crate::mesh::show_data(
             &mut scene,
             self.dataset.mesh().is_some(),
-            self.volume_visible,
+            self.doc.shared.data_shown,
         );
         // the slide under the data, in the store's frame
         if let Some(slide) = self.slide.as_ref().filter(|s| s.visible) {
@@ -4999,12 +5010,12 @@ impl Studio {
         for layer in &mut scene.layers {
             if voxstrata_doc::present::is_geometry_layer(layer.id) {
                 if voxstrata_doc::present::is_area_fill_layer(layer.id) {
-                    layer.visible = self.geometry_visible && self.areas_filled(index);
+                    layer.visible = self.doc.shared.geometry_shown && self.areas_filled(index);
                     if let LayerKind::Fem(fill) = &mut layer.kind {
                         fill.opacity = voxstrata_doc::present::area_opacity(self.data_under(index));
                     }
                 } else {
-                    layer.visible = self.geometry_visible;
+                    layer.visible = self.doc.shared.geometry_shown;
                 }
                 if layer.visible {
                     kinds[match layer.kind {
@@ -5337,6 +5348,20 @@ impl Studio {
                     ui.vertical(|ui| legend_extras(ui, &parts, bar_width, room));
                 });
                 keys_rect = overlay_rect(ui.ctx(), above, Corner::BottomRight, oid.with("keys"));
+            } else if !parts.hidden_keys.is_empty() {
+                // the keys of a geometry which is hidden: their room alone
+                let above = br.map_or(rect, |br| {
+                    rect.with_max_y(br.top() - CHROME_GAP + OVERLAY_INSET)
+                });
+                voxstrata_ui::widgets::overlay_room(
+                    ui,
+                    above,
+                    Corner::BottomRight,
+                    oid.with("keys"),
+                    |ui| {
+                        ui.vertical(|ui| legend_extras(ui, &parts, bar_width, room));
+                    },
+                );
             }
             if let (Some(at), Some(bar)) = (br, shown_bar) {
                 self.legends[index] = Some(parts.shown(bar, LegendPlace::Panel(at)));

@@ -182,9 +182,22 @@ impl ViewState {
         self.take_restored();
     }
 
-    /// Whether the view still needs fitting to its first size.
-    pub fn needs_fit(&self) -> bool {
-        self.fitted.is_none()
+    /// Fit the view to `aspect` (width / height) where it is not fitted to it: at first, and
+    /// whenever its shape changes. A camera nobody moved is then the fitted one of that shape,
+    /// whatever shapes the view had before (a link leaves such a camera out, and a window of
+    /// the same size opened on the link shows the same picture); a camera the user or a link
+    /// put stays where it is, and its home is the fit of the new shape.
+    pub fn fit_to(&mut self, aspect: f32) {
+        match self.fitted {
+            Some(at) if (at - aspect).abs() <= 1e-5 * aspect.abs() => {}
+            Some(_) if self.touched => {
+                let put = (self.target, self.distance, self.yaw, self.pitch);
+                (self.target, self.distance, self.yaw, self.pitch) = self.home;
+                self.fit(aspect);
+                (self.target, self.distance, self.yaw, self.pitch) = put;
+            }
+            _ => self.fit(aspect),
+        }
     }
 
     /// Keep turning about the vertical at `rate` radians a second (as after a release, without
@@ -377,6 +390,40 @@ mod tests {
                 (p.x / p.w).abs().max((p.y / p.w).abs())
             })
             .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_view_of_another_shape_is_fitted_again_where_nobody_moved_it() {
+        let (lo, hi) = (Vec3::ZERO, Vec3::new(100.0, 100.0, 20.0));
+        let fresh = |aspect: f32| {
+            let mut v = ViewState::new(lo, hi);
+            v.fit_to(aspect);
+            v
+        };
+        // fitted to its first shape, then of another: as a view which starts with that one
+        let mut v = fresh(1.6);
+        v.fit_to(0.7);
+        assert_eq!(v.state(), fresh(0.7).state());
+        assert!(!v.touched());
+        // moved by the user it stays where it was put, and its home is the fit of its shape
+        let mut v = fresh(1.6);
+        v.restore(voxstrata_doc::CameraState {
+            target: [10.0, 20.0, 5.0],
+            yaw: 30.0,
+            pitch: 20.0,
+            distance: 400.0,
+        });
+        let put = v.state();
+        v.fit_to(0.7);
+        assert_eq!(v.state(), put);
+        assert!(v.touched());
+        v.reset();
+        assert_eq!(v.state(), fresh(0.7).state());
+        // the same shape again changes nothing
+        let mut v = fresh(1.6);
+        v.distance *= 2.0;
+        v.fit_to(1.6);
+        assert!((extent(&v, 1.6) - FIT).abs() > 0.1);
     }
 
     #[test]

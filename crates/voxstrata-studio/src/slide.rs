@@ -14,7 +14,7 @@ use voxstrata_render::{SlideId, SlideLayer};
 use crate::bridge::{SlideRefusal, SlideSpec};
 
 /// The opacity the data is drawn at over a slide once one is shown (the slide shows through).
-pub const OPACITY_OVER_SLIDE: f32 = 0.6;
+pub const OPACITY_OVER_SLIDE: f32 = voxstrata_doc::DATA_OVER_SLIDE;
 
 /// `um` micrometres as Studio says them, to `digits` significant digits, the units after a
 /// space which does not break.

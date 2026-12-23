@@ -48,7 +48,7 @@ attributes.
 | `pins` | The pinned points, `x,y` or `x,y,z` in um, separated by `;`. At most 8 are kept. | none |
 | `slice` | The slice: the axis shown, `x`, `y` or `z`, with `:position` (um) after it or not, then the other axes' positions, `axis:position`, separated by `,`: `slice=y:40,x:12.5,z:-3`. Each axis keeps its own position. | `z`, each axis at its middle |
 | `frame` | How the 2D panels frame the slice: `cx,cy,um_per_point`. | fitted |
-| `cam` | The 3D camera: `tx,ty,tz,yaw,pitch,distance`, with the target in um, the angles in degrees and the distance > 0. It is written only once the camera has been moved, and a link's camera is kept for the store it comes with. | fitted |
+| `cam` | The 3D camera: `tx,ty,tz,yaw,pitch,distance`, with the target in um, the angles in degrees and the distance > 0. It is written only once the camera has been moved, and a link's camera is kept for the store it comes with. | fitted to the view's shape: a camera nobody moved is fitted again whenever the view changes its shape, so a window of the same size shows the same picture |
 | `clip` | Whether the 3D cutaway is clipped by the slice: `1` or `0`. | `1` |
 | `side` | The side of the slice that is cut away: `below` or `above`. | `below` |
 | `tissue.opacity` | The tissue's opacity, from 0 to 1. | `1` |
@@ -63,6 +63,11 @@ attributes.
 | `geometry.shown` | Whether the geometry is drawn: `1` or `0`. | `1` |
 | `slide.shown` | Whether the slide is drawn: `1` or `0`. | `1` |
 | `slide.opacity` | The slide's opacity, from 0 to 1. | `1` |
+| `slide.data` | The opacity of the data over a slide which shows, from 0 to 1: the slide shows through. Without a slide the data has its own opacity. | `0.6` |
+| `data.shown` | Whether the data is drawn (the volume, the mesh or the raster of each panel): `1` or `0`. | `1` |
+| `bounds.shown` | Whether the store's bounds are drawn: `1` or `0`. | `1` |
+| `geometry.areas` | Whether the geometry's areas are `filled` or `outlined`. | filled where nothing is drawn under them, outlined over data |
+| `totals` | The totals plotted over time, by their names in the store, in the order of their letters (`glucose.balance,,glucose.amount.cells`: the second letter free); `none` for none. A name the store does not have is left out. | the store's first ones |
 | `loop` | Whether playback loops: `1` or `0`. | `1` |
 | `speed` | Output times per second while playing (> 0). | `2` |
 | `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |

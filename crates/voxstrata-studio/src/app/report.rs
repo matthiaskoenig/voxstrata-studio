@@ -272,6 +272,17 @@ impl StudioApp {
             // each panel's camera (its 3D view's), the angles in degrees
             "cameras": s.views.iter().map(|v| v.state()).collect::<Vec<_>>(),
         });
+        // what the layers show, and whether somebody moved the first panel's camera
+        report["shown"] = serde_json::json!({
+            "data": s.doc.shared.data_shown,
+            "bounds": s.doc.shared.bounds_shown,
+            "geometry": s.doc.shared.geometry_shown,
+        });
+        report["camera_moved"] = s
+            .views
+            .first()
+            .is_some_and(crate::views::ViewState::touched)
+            .into();
         // how the volume views draw, to 0.001
         report["volume"] = volume;
         report

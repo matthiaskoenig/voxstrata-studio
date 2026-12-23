@@ -343,8 +343,10 @@ pub struct TotalsView {
     error: Option<String>,
     /// Per slot (letter) the total shown, by its name (kept over reads).
     slots: [Option<String>; MAX_TOTALS],
-    /// Whether the first totals were chosen (on the first read with any).
+    /// Whether the first totals were chosen (on the first read with any), or a link's.
     chosen: bool,
+    /// Whether a link chose them ([`TotalsView::choose`]): they are its until they are read.
+    given: bool,
     /// The slot highlighted (its legend entry or line pointed at or focused).
     highlighted: Option<usize>,
     /// The boundary tag whose inflows are shown first, beside the amounts (a run's portal
@@ -402,9 +404,18 @@ impl TotalsView {
     pub fn poll(&mut self, store: Option<&StoreInfo>) {
         let id = store.map_or(0, StoreInfo::id);
         if id != self.store {
+            // (a link's totals are of the store it opens: they come before its first poll)
+            let given = self.given && self.totals.is_none() && self.store == 0;
             *self = TotalsView {
                 store: id,
                 inflow: self.inflow.take(),
+                slots: if given {
+                    std::mem::take(&mut self.slots)
+                } else {
+                    Default::default()
+                },
+                chosen: given,
+                given,
                 ..TotalsView::default()
             };
         }
@@ -454,6 +465,43 @@ impl TotalsView {
                 self.slots[slot] = Some(totals.series[i].name.clone());
             }
         }
+    }
+
+    /// Show the totals `slots` (by slot, an empty name a free one) in place of the first ones,
+    /// as a link holds them; none: the first ones, unless some are chosen already.
+    pub fn choose(&mut self, slots: Option<Vec<String>>) {
+        let Some(given) = slots else {
+            return;
+        };
+        self.slots = Default::default();
+        for (slot, name) in self.slots.iter_mut().zip(given) {
+            *slot = (!name.is_empty()).then_some(name);
+        }
+        self.chosen = true;
+        self.given = true;
+    }
+
+    /// The totals shown by slot (an empty name: a free one) where they are not the first ones
+    /// ([`first_shown`]): what a link holds of them. None too before any are read, unless a
+    /// link gave them.
+    pub fn chosen(&self) -> Option<Vec<String>> {
+        let names = |slots: &[Option<String>]| -> Vec<String> {
+            let last = slots.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+            slots[..last]
+                .iter()
+                .map(|s| s.clone().unwrap_or_default())
+                .collect()
+        };
+        let Some(totals) = self.totals.as_ref().filter(|_| self.chosen) else {
+            return self.given.then(|| names(&self.slots));
+        };
+        let first: Vec<String> = first_shown(totals, self.inflow.as_deref())
+            .into_iter()
+            .take(MAX_TOTALS)
+            .map(|i| totals.series[i].name.clone())
+            .collect();
+        let shown = names(&self.slots);
+        (shown != first).then_some(shown)
     }
 
     /// Show first, beside each field's amount, what flows in of it through the boundary tag

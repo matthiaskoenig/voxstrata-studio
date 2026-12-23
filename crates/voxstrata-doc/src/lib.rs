@@ -16,10 +16,10 @@ pub mod said;
 mod schema;
 
 pub use document::{
-    Axis, BrowserRun, CameraState, Colormap, Document, Iso, MAX_PINS, Mode3d, Note, Panel,
-    PanelSettings, Projection, RangeMode, Shared, Side, SliceState, Source, Theme, VectorOverlay,
-    VesselColour, VesselStyle, View2d, ViewFormat, ViewKind, VolumeSettings, nearest_time,
-    resolve_var,
+    Axis, BrowserRun, CameraState, Colormap, DATA_OVER_SLIDE, Document, Iso, MAX_PINS, Mode3d,
+    Note, Panel, PanelSettings, Projection, RangeMode, Shared, Side, SliceState, Source, Theme,
+    VectorOverlay, VesselColour, VesselStyle, View2d, ViewFormat, ViewKind, VolumeSettings,
+    nearest_time, resolve_var,
 };
 pub use query::LINK_POINT_REACH;
 pub use schema::schema;

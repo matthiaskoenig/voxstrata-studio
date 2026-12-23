@@ -304,7 +304,12 @@ fn names_not_known_are_said_and_left_out() {
             "vessels.trees" => "A,V",
             "theme" => "light",
             // the switches on by default
-            "loop" | "clip" | "geometry.shown" | "slide.shown" => "0",
+            "loop" | "clip" | "geometry.shown" | "slide.shown" | "data.shown" | "bounds.shown" => {
+                "0"
+            }
+            "geometry.areas" => "outlined",
+            "slide.data" => "0.5",
+            "totals" => "glucose.balance,,glucose.amount.cells",
             n if n.ends_with("opacity") => "0.5",
             _ => "1",
         };
@@ -620,6 +625,26 @@ fn random_document(rng: &mut fastrand::Rng) -> Document {
     s.geometry_shown = rng.bool();
     s.slide_shown = rng.bool();
     s.slide_opacity = share(rng);
+    s.data_over_slide = share(rng);
+    s.data_shown = rng.bool();
+    s.bounds_shown = rng.bool();
+    s.areas_filled = [None, Some(true), Some(false)][rng.usize(..3)];
+    s.totals = rng.bool().then(|| {
+        let mut slots: Vec<String> = (0..rng.usize(..5))
+            .map(|i| {
+                if rng.bool() {
+                    format!("glucose.amount.t{i}")
+                } else {
+                    String::new()
+                }
+            })
+            .collect();
+        // (the free places after the last name are not a part of the choice)
+        while slots.last().is_some_and(String::is_empty) {
+            slots.pop();
+        }
+        slots
+    });
     d
 }
 
@@ -663,6 +688,8 @@ fn random_base(rng: &mut fastrand::Rng) -> Document {
     s.trees = None;
     s.theme = None;
     s.budget_mib = None;
+    s.areas_filled = None;
+    s.totals = None;
     base
 }
 
@@ -740,6 +767,62 @@ fn the_slides_and_the_geometrys_look_are_in_the_link() {
     assert_eq!(
         notes,
         ["The link's slide.opacity=2 is not a share from 0 to 1, so the slide is opaque."]
+    );
+}
+
+#[test]
+fn what_the_layers_hide_the_areas_and_the_totals_are_in_the_link() {
+    let link = "slide.data=0.45&data.shown=0&bounds.shown=0&geometry.areas=outlined\
+                &totals=glucose.balance,,glucose.amount.cells";
+    let (d, notes) = notes_of(link);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(d.shared.data_over_slide, 0.45);
+    assert!(!d.shared.data_shown && !d.shared.bounds_shown);
+    assert_eq!(d.shared.areas_filled, Some(false));
+    assert_eq!(
+        d.shared.totals.as_deref(),
+        Some(
+            &[
+                "glucose.balance".to_owned(),
+                String::new(),
+                "glucose.amount.cells".to_owned()
+            ][..]
+        )
+    );
+    assert_eq!(d.to_query(), link);
+    // none of the totals is a choice too, and the free places at the end are not kept
+    for (given, written) in [
+        ("totals=none", "totals=none"),
+        ("totals=a,,", "totals=a"),
+        ("geometry.areas=filled", "geometry.areas=filled"),
+    ] {
+        let (d, notes) = notes_of(given);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(d.to_query(), written);
+    }
+    // what is not understood is said, with what is shown in its place
+    let said = |link: &str| notes_of(link).1;
+    assert_eq!(
+        said("geometry.areas=1"),
+        [
+            "The link's geometry.areas=1 is not filled or outlined, so the areas are filled where \
+          nothing is drawn under them."
+        ]
+    );
+    assert_eq!(
+        said("data.shown=no"),
+        ["The link's data.shown=no is not 1 or 0, so the data shows."]
+    );
+    assert_eq!(
+        said("bounds.shown=2"),
+        ["The link's bounds.shown=2 is not 1 or 0, so the bounds show."]
+    );
+    assert_eq!(
+        said("slide.data=7"),
+        [
+            "The link's slide.data=7 is not a share from 0 to 1, so the data over a slide lets it \
+          show through."
+        ]
     );
 }
 
