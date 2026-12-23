@@ -77,6 +77,11 @@ fn on_dark(ui: &mut Ui) {
         w.bg_stroke.color = line;
     }
     v.widgets.noninteractive.bg_stroke.color = o.line;
+    let mut styles = ui.style().text_styles.clone();
+    for font in styles.values_mut() {
+        *font = crate::font_in(ui, font.clone());
+    }
+    ui.style_mut().text_styles = styles;
 }
 
 /// What `content` draws over a view in the space `builder` gives, without an overlay's ground:
@@ -232,6 +237,13 @@ pub fn scale_bar_backed(ui: &mut Ui, pixels: f32, label: &str) -> Response {
 
 /// A scale bar ([`scale_bar`]), `backed` on an overlay's backing ([`scale_bar_backed`]).
 fn bar(ui: &mut Ui, pixels: f32, label: &str, backed: bool) -> Response {
+    over_view(ui, UiBuilder::new(), |ui| {
+        bar_over(ui, pixels, label, backed)
+    })
+}
+
+/// What [`bar`] draws, over a view.
+fn bar_over(ui: &mut Ui, pixels: f32, label: &str, backed: bool) -> Response {
     let t = theme_in(ui);
     let p = t.palette;
     let g = galley(

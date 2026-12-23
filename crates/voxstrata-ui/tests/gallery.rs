@@ -9,7 +9,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotResults};
 use voxstrata_ui::gallery::{FormGallery, GalleryState, form_gallery, gallery};
 use voxstrata_ui::widgets::{format_value, fuzzy_score};
-use voxstrata_ui::{ThemeKind, install};
+use voxstrata_ui::{ThemeKind, install, text_in, weight};
 
 fn harness(kind: ThemeKind) -> Harness<'static, GalleryState> {
     let mut state = GalleryState::default();
@@ -842,46 +842,90 @@ fn ink(picture: &image::RgbaImage, r: egui::Rect, ppp: f32) -> f32 {
     pixels.iter().map(|l| l - floor).sum()
 }
 
-#[test]
-fn overlay_text_is_not_thin_in_the_light_theme() {
-    // the views are dark in every theme, and so are the overlays on them: their labels, light on
-    // dark, do not fall far behind those of the dark theme. They are drawn at their plain weight,
-    // where the dark theme makes its glyphs heavier (egui's way of light on dark, one setting for
-    // all text of a theme): about 0.76 of its ink
-    let mut inks = Vec::new();
-    for kind in [ThemeKind::GraphiteDark, ThemeKind::GraphiteLight] {
-        let mut h = Harness::builder()
-            .with_size([260.0, 80.0])
-            .with_context_setup(move |ctx| install(ctx, kind))
-            .wgpu()
-            .build_ui(|ui| {
-                let view = ui.max_rect();
-                ui.painter()
-                    .rect_filled(view, 0.0, voxstrata_ui::theme(ui.ctx()).palette.view);
-                voxstrata_ui::widgets::overlay(
-                    ui,
-                    view,
-                    voxstrata_ui::widgets::Corner::TopLeft,
-                    ui.scope_id().with("o"),
-                    |ui| {
-                        ui.label(egui::RichText::new("pressure").weak());
-                        ui.label(egui::RichText::new("792 Pa").monospace().strong());
-                    },
-                );
+/// The text over a view whose ink is compared between the themes: what it is, and its words.
+const OVER_VIEWS: [(&str, &str); 9] = [
+    ("regular", "Opening glucose"),
+    ("muted", "pressure"),
+    ("semibold", "trees.terminals"),
+    ("medium", "Cutaway"),
+    ("strong mono", "792.5 Pa"),
+    ("small", "Panel 1 glucose"),
+    ("small muted", "log over 6 decades"),
+    ("small mono", "100 \u{00b5}m"),
+    ("caption muted", "glucose [mM]"),
+];
+
+/// The ink and the rect of each of [`OVER_VIEWS`] on an overlay over a view of `ground`, at
+/// `ppp` pixels a point.
+fn over_view_inks(kind: ThemeKind, ground: egui::Color32, ppp: f32) -> Vec<(f32, egui::Rect)> {
+    use egui::RichText;
+    let mut h = Harness::builder()
+        .with_size([260.0, 320.0])
+        .with_pixels_per_point(ppp)
+        .with_context_setup(move |ctx| install(ctx, kind))
+        .wgpu()
+        .build_ui(move |ui| {
+            let view = ui.max_rect();
+            let scale = voxstrata_ui::theme(ui.ctx()).text;
+            ui.painter().rect_filled(view, 0.0, ground);
+            let corner = voxstrata_ui::widgets::Corner::TopLeft;
+            voxstrata_ui::widgets::overlay(ui, view, corner, ui.scope_id().with("o"), |ui| {
+                ui.vertical(|ui| {
+                    for (what, words) in OVER_VIEWS {
+                        let plain = RichText::new(words);
+                        ui.label(match what {
+                            "regular" => plain,
+                            "muted" => plain.weak(),
+                            "semibold" => text_in(ui, words, weight::SEMIBOLD),
+                            "medium" => text_in(ui, words, weight::MEDIUM),
+                            "strong mono" => plain.monospace().strong(),
+                            "small" => plain.size(scale.small),
+                            "small muted" => plain.weak().size(scale.small),
+                            "small mono" => plain.monospace().size(scale.small),
+                            _ => plain.weak().size(scale.caption),
+                        });
+                    }
+                });
             });
-        h.run();
-        let picture = h.render().expect("a picture");
-        let ppp = h.ctx.pixels_per_point();
-        let weak = ink(&picture, h.get_by_label("pressure").rect(), ppp);
-        let strong = ink(&picture, h.get_by_label("792 Pa").rect(), ppp);
-        inks.push((kind, weak, strong));
+        });
+    h.run();
+    let picture = h.render().expect("a picture");
+    OVER_VIEWS
+        .iter()
+        .map(|(_, words)| {
+            let rect = h.get_by_label(words).rect();
+            (ink(&picture, rect, ppp), rect)
+        })
+        .collect()
+}
+
+#[test]
+fn text_over_a_view_looks_the_same_in_both_themes() {
+    // the views are dark in every theme, and so are the overlays on them: the same words have
+    // the same strength there. egui makes the glyphs of a dark theme heavier (one setting for all
+    // text of a theme), and the light theme takes a heavier weight of the font over the views,
+    // whose letters are a little wider (the numbers' are not)
+    let dark = voxstrata_ui::Theme::new(ThemeKind::GraphiteDark)
+        .palette
+        .view;
+    let mut wrong = Vec::new();
+    for (ground, at) in [(dark, "dark"), (egui::Color32::from_gray(235), "a slide")] {
+        for ppp in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let of = |kind| over_view_inks(kind, ground, ppp);
+            let (dark, light) = (of(ThemeKind::GraphiteDark), of(ThemeKind::GraphiteLight));
+            for (((what, _), (a, ra)), (b, rb)) in OVER_VIEWS.iter().zip(dark).zip(light) {
+                let (ratio, wider) = (b / a, rb.width() / ra.width());
+                println!("{at} x{ppp} {what}: ink {ratio:.3}, width {wider:.4}");
+                if !(0.9..=1.1).contains(&ratio) {
+                    wrong.push(format!("{what} on {at} at {ppp}: ink {ratio:.3}"));
+                }
+                if (wider - 1.0).abs() > 0.04 || (ra.height() - rb.height()).abs() > 0.01 {
+                    wrong.push(format!("{what} at {ppp}: {ra:?} and {rb:?}"));
+                }
+            }
+        }
     }
-    let (_, dark_weak, dark_strong) = inks[0];
-    let (_, light_weak, light_strong) = inks[1];
-    assert!(
-        light_weak >= 0.7 * dark_weak && light_strong >= 0.7 * dark_strong,
-        "the labels' ink, light against dark: {inks:?}"
-    );
+    assert!(wrong.is_empty(), "light against dark: {wrong:#?}");
 }
 
 #[test]

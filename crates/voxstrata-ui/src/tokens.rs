@@ -202,7 +202,7 @@ impl Theme {
                 accent: ACCENT,
                 accent_soft: with_alpha(ACCENT, 0.12),
                 on_accent: Color32::WHITE,
-                overlay: Color32::from_rgba_unmultiplied(16, 17, 20, 190),
+                overlay: Color32::from_rgba_unmultiplied(20, 21, 24, 200),
                 overlay_line: with_alpha(Color32::WHITE, 0.10),
                 overlay_text: rgb(0xe9ecf0),
                 overlay_muted: rgb(0x9aa3ad),

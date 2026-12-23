@@ -184,6 +184,7 @@ impl Field<'_> {
             value: self.value.filter(|value| !value.is_null()),
             pointer: self.pointer.clone(),
             name: self.name.clone(),
+            nowhere: false,
             title: self.title.clone(),
             place: if null {
                 Place {
@@ -524,20 +525,36 @@ pub struct FormPlace<'a> {
     name: String,
     title: String,
     place: Place,
+    /// Whether there is no such place, neither with a value nor for one.
+    nowhere: bool,
 }
 
 impl<'a> FormPlace<'a> {
-    /// The place `pointer` (RFC 6901) of the value `whole`. The object or the list it is in has to
-    /// be there for a value to be added.
+    /// The place `pointer` (RFC 6901) of the value `whole`. These are places:
+    ///
+    /// - what is there, a null included;
+    /// - a key that an object which is there does not have: the value is added under it;
+    /// - in a list that is there, the number that is its length: the value is added as its last
+    ///   item, and the pointer is that item's from then on.
+    ///
+    /// Any other pointer is none: one further past the end of a list, one that is no number there
+    /// (`-` too, which would name a new item again after each edit), or one in something that is
+    /// not there or holds nothing. A [`Form`] of it says so and makes no edit. A pointer may so
+    /// outlive its item, which an undo took away.
     pub fn of(whole: &'a Value, pointer: &str) -> FormPlace<'a> {
         let there = whole.pointer(pointer);
         let (parent, key) = pointer.rsplit_once('/').unwrap_or_default();
-        let (at, index) = match whole.pointer(parent) {
+        let new = match whole.pointer(parent) {
+            _ if there.is_some() => None,
             // an item is added to its list, a key at its own place
-            Some(Value::Array(items)) if there.is_none() => (parent, items.len()),
-            Some(Value::Object(keys)) => (pointer, keys.len()),
-            _ => (pointer, 0),
+            Some(Value::Array(items)) if key == items.len().to_string() => {
+                Some((parent, items.len()))
+            }
+            Some(Value::Object(keys)) if pointer.starts_with('/') => Some((pointer, keys.len())),
+            _ => None,
         };
+        let nowhere = there.is_none() && new.is_none();
+        let (at, index) = new.unwrap_or((pointer, 0));
         let name = key.replace("~1", "/").replace("~0", "~");
         FormPlace {
             value: there.filter(|value| !value.is_null()),
@@ -550,6 +567,7 @@ impl<'a> FormPlace<'a> {
                 into: Holder::Given,
                 null: there.is_some_and(Value::is_null),
             },
+            nowhere,
         }
     }
 }
@@ -597,6 +615,7 @@ impl Form<'_> {
             name,
             title,
             place,
+            nowhere,
         } = self.at;
         let id = ui.make_persistent_id(("voxstrata-form", &pointer));
         let memory: Memory = ui.ctx().data_mut(|d| d.remove_temp(id)).unwrap_or_default();
@@ -607,6 +626,14 @@ impl Form<'_> {
             column: (width >= STACKED_BELOW).then(|| (width * 0.48).clamp(116.0, 260.0)),
             side,
         };
+        if nowhere {
+            // (what was half typed in it went with the place)
+            ui.ctx().data_mut(|d| d.remove_temp::<Memory>(id));
+            let text = format!("There is no place {pointer} in the value: nothing to edit.");
+            let muted = theme_in(ui).palette.muted;
+            small_line(ui, look, Some(icons::INFO), &text, muted);
+            return FormOut::default();
+        }
         let mut drawer = Drawer {
             root: self.root,
             own: &pointer,

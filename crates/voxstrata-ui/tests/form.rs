@@ -636,6 +636,75 @@ fn a_form_of_the_item_after_the_last_adds_it() {
 }
 
 #[test]
+fn a_form_of_no_place_says_so_and_edits_nothing() {
+    // past the item after the last, no number, a number as no pointer writes it, the pointer's
+    // own word for the end (which would stay it, and add an item with every key), in a value
+    // that holds nothing, in one that is not there, and no pointer
+    for pointer in [
+        "/l/2", "/l/9", "/l/x", "/l/01", "/l/-", "/n/a", "/o/a/b", "l",
+    ] {
+        for schema in [
+            json!({"type": "number"}),
+            json!({"type": "string"}),
+            json!({"type": "array", "items": {"type": "number"}}),
+        ] {
+            let whole = json!({"l": [5], "n": 1, "o": {}});
+            let mut app = App::new(schema, whole.clone());
+            app.pointer = pointer.into();
+            let mut h = harness(app);
+            let said = format!("There is no place {pointer} in the value");
+            assert!(h.query_by_label_contains(&said).is_some(), "{pointer}");
+            for role in [Role::TextInput, Role::Button, Role::ComboBox] {
+                assert_eq!(h.query_all_by_role(role).count(), 0, "{pointer}: {role:?}");
+            }
+            h.key_press(Key::Tab);
+            type_slowly(&mut h, "12");
+            assert_eq!(h.state().edits, [], "{pointer}");
+            assert_eq!(h.state().value(), &whole, "{pointer}");
+        }
+    }
+}
+
+#[test]
+fn a_form_whose_item_an_undo_takes_away_edits_no_other() {
+    let mut app = App::new(json!({"type": "number"}), json!({"l": [5]}));
+    let add = |index: usize, value: Value| Command {
+        label: "add".into(),
+        edits: vec![doc_edit(FormEdit::Insert("/l".into(), index, value))],
+        merge: None,
+    };
+    for (index, value) in [(1, json!(6)), (2, json!(7))] {
+        app.history
+            .apply(add(index, value), Instant::now())
+            .expect("an item");
+    }
+    app.pointer = "/l/2".into();
+    let mut h = harness(app);
+    h.get_by_role(Role::TextInput).focus();
+    h.run();
+    // both items go: the pointer is past the place of a new one
+    h.state_mut().history.undo();
+    h.state_mut().history.undo();
+    h.run();
+    type_slowly(&mut h, "12");
+    assert_eq!(h.state().value(), &json!({"l": [5]}));
+    assert_eq!(h.state().edits, []);
+    assert!(
+        h.query_by_label_contains("There is no place /l/2")
+            .is_some()
+    );
+    // it comes back with them, as it was
+    h.state_mut().history.redo();
+    h.state_mut().history.redo();
+    h.run();
+    h.get_by_role(Role::TextInput).focus();
+    h.run();
+    type_slowly(&mut h, "8");
+    assert_eq!(h.state().value()["l"][1], json!(6));
+    assert_eq!(h.state().value()["l"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
 fn an_editor_may_be_a_form_of_its_field_or_of_an_item() {
     let mut app = App::new(every_kind(), every_value());
     app.editors = Box::new(Nested);

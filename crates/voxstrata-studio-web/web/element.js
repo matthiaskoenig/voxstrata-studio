@@ -129,8 +129,9 @@ const STYLE = `
     opacity: 0; transition: opacity 0.2s;
   }
   .hint.shown { opacity: 1; }
-  /* where a view leaves it little room: as Studio's small text and its overlays' margins */
-  .hint.compact { font-size: 11px; line-height: 1.25; padding: 4px 8px; }
+  /* where a view leaves it little room: as Studio's small text, a little closer to its edges than
+     its overlays (beside a phone's readout "scroll to zoom," has but a few pixels to spare) */
+  .hint.compact { font-size: 11px; line-height: 1.25; padding: 4px 6px; }
   /* over a low view's overlays, in the place Studio gives (under its tools, and under the
      probe's readout at its top or above it at its bottom): at that place's bottom */
   .hint[data-fit="over"] { margin: auto auto 0; }

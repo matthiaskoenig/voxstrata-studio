@@ -30,6 +30,18 @@ pub use toasts::{ToastKind, Toasts};
 use egui::{Color32, FontId, Galley, Ui, text::LayoutJob};
 use std::sync::Arc;
 
+use crate::weight_in;
+
+/// The one line of `text` in `font` at `weight`, as `ui` draws them.
+fn weighted(ui: &Ui, text: &str, font: FontId, color: Color32, weight: f32) -> LayoutJob {
+    let weight = weight_in(ui, &font.family, weight);
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    for section in &mut job.sections {
+        section.format.coords.push(b"wght", weight);
+    }
+    job
+}
+
 /// Lay out `text` in `font` at `weight` (the brand fonts are variable).
 pub(crate) fn galley(
     ui: &Ui,
@@ -38,10 +50,7 @@ pub(crate) fn galley(
     color: Color32,
     weight: f32,
 ) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-    for section in &mut job.sections {
-        section.format.coords.push(b"wght", weight);
-    }
+    let job = weighted(ui, text, font, color, weight);
     ui.ctx().fonts_mut(|f| f.layout_job(job))
 }
 
@@ -82,10 +91,7 @@ pub(crate) fn galley_within(
     weight: f32,
     width: f32,
 ) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-    for section in &mut job.sections {
-        section.format.coords.push(b"wght", weight);
-    }
+    let mut job = weighted(ui, text, font, color, weight);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     ui.ctx().fonts_mut(|f| f.layout_job(job))
 }

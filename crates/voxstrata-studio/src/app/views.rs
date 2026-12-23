@@ -10,7 +10,7 @@ use voxstrata_ui::widgets::{
     Corner, OVERLAY_INSET, format_value, icon_button, over_view, overlay, overlay_rect, scale_bar,
     scale_bar_backed, segmented,
 };
-use voxstrata_ui::{icons, text, theme, theme_in, weight};
+use voxstrata_ui::{icons, text_in, theme, theme_in, weight};
 
 use super::legends::{
     CHROME_GAP, LEGEND_BAR, LegendParts, PanelChrome, bands, fitting_notes, format_length,
@@ -22,7 +22,8 @@ use crate::panel2d;
 use crate::probe::Aim;
 use crate::views::{ViewState, full_uv, pixels};
 
-/// The least width of a panel's title beside its tools, points.
+/// The least width of a panel's title beside its tools, points: less names nothing, and the
+/// panel's number stands before the tools in its place.
 const LEAST_TITLE: f32 = 24.0;
 
 impl Studio {
@@ -719,31 +720,35 @@ impl Studio {
         };
         // what the tools leave of the panel's width at its top, for the content of an overlay
         // in its left corner (its margins and its line apart)
+        // (what the panel's number took among them left out: whether it is there hangs on it)
+        let number_id = oid.with("number");
+        let number_took: f32 = ui.ctx().data(|d| d.get_temp(number_id)).unwrap_or_default();
         let left_by_tools = at(Corner::TopRight, "tr").map_or(f32::INFINITY, |tools| {
-            tools.left() - CHROME_GAP - rect.left() - OVERLAY_INSET - 18.0
+            tools.left() + number_took - CHROME_GAP - rect.left() - OVERLAY_INSET - 18.0
         });
         let beside_tools = left_by_tools.max(LEAST_TITLE);
         // (no title where not even a letter or two of it fits: it would lie under the tools)
-        let title_drawn = !covered(title_at) && left_by_tools >= LEAST_TITLE;
+        let title_fits = left_by_tools >= LEAST_TITLE;
+        let title_drawn = !covered(title_at) && title_fits;
         if title_drawn {
             // the title ends before the tools: without what the view is where both do not fit,
-            // and cut short where it alone does not
-            let width = |text: egui::WidgetText| {
-                text.into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Extend),
-                    f32::INFINITY,
-                    egui::TextStyle::Body,
-                )
-                .size()
-                .x
-            };
-            let name = text(title.as_str(), weight::SEMIBOLD);
-            let what = RichText::new(what).weak();
-            let both = width(name.clone().into())
-                + ui.spacing().item_spacing.x
-                + width(what.clone().into());
+            // and cut short where it alone does not (measured as it is drawn: in the overlay)
             overlay(ui, rect, Corner::TopLeft, oid.with("tl"), |ui| {
+                let width = |text: egui::WidgetText| {
+                    text.into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        egui::TextStyle::Body,
+                    )
+                    .size()
+                    .x
+                };
+                let name = text_in(ui, title.as_str(), weight::SEMIBOLD);
+                let what = RichText::new(what).weak();
+                let both = width(name.clone().into())
+                    + ui.spacing().item_spacing.x
+                    + width(what.clone().into());
                 ui.set_max_width(beside_tools);
                 ui.add(egui::Label::new(name).truncate());
                 if roomy && both <= beside_tools {
@@ -754,7 +759,22 @@ impl Studio {
         let store_3d = self.store_3d();
         let mut view_toggle = None;
         overlay(ui, rect, Corner::TopRight, oid.with("tr"), |ui| {
+            // (the row as high as its buttons from the start: the number is in their middle)
+            ui.spacing_mut().interact_size.y = t.sizes.control;
             ui.horizontal(|ui| {
+                // the number the legends and the settings name the panel by
+                let mut took = 0.0;
+                if !title_fits {
+                    let number = text_in(ui, (index + 1).to_string(), weight::SEMIBOLD);
+                    let named = format!("Panel {} \u{00b7} {title}", index + 1);
+                    let number = ui.label(number);
+                    took = number.rect.width() + ui.spacing().item_spacing.x;
+                    number.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, named.as_str())
+                    });
+                    number.on_hover_text(&named);
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(number_id, took));
                 if store_3d && roomy {
                     let mut kind = usize::from(three_d);
                     let toggle = segmented(ui, &mut kind, &["2D", "3D"], Some(84.0));
@@ -959,7 +979,9 @@ impl Studio {
                 egui::pos2(rect.left(), head + CHROME_GAP - OVERLAY_INSET),
                 egui::pos2(rect.right(), floor - CHROME_GAP + OVERLAY_INSET),
             );
-            let fitting = fitting_notes(ui, &notes, room);
+            // (measured as they are drawn: over the view)
+            let measure = egui::UiBuilder::new().max_rect(room);
+            let fitting = over_view(ui, measure, |ui| fitting_notes(ui, &notes, room));
             if !fitting.is_empty() {
                 overlay(ui, room, Corner::TopLeft, oid.with("notes"), |ui| {
                     ui.vertical(|ui| {
