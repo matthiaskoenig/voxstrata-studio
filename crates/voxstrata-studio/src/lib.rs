@@ -8,6 +8,7 @@ pub mod about;
 mod app;
 pub mod axes;
 pub mod bridge;
+pub mod builder;
 pub mod categories;
 pub mod chips;
 pub mod courses;
@@ -64,8 +65,8 @@ pub mod zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
 pub use app::{
-    FileSaver, FolderPicker, Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE,
-    StudioApp, Told, element_attributes, is_link,
+    FilePicker, FileSaver, FolderPicker, Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome,
+    STUDIO_PAGE, StudioApp, Told, element_attributes, is_link,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};

@@ -8,8 +8,8 @@ use voxstrata_ui::widgets::ToastKind;
 
 use super::panes::Panes;
 use super::{
-    DOCK_TABBED, Dock, DrawnFlow, NARROW, Pane, STATS, Studio, StudioApp, VIEWS_TABBED, layout,
-    link,
+    DOCK_TABBED, Dock, DrawnFlow, NARROW, Pane, STATS, Studio, StudioApp, VIEWS_TABBED, build,
+    layout, link,
 };
 use crate::dataset::Dataset;
 
@@ -60,7 +60,12 @@ impl eframe::App for StudioApp {
         self.follow_server(&ctx);
         self.follow_link_store(&ctx);
         self.follow_folders(&ctx);
-        if self.studio.is_none() && self.run.is_some() {
+        self.follow_build(&ctx);
+        if self.building() && self.studio.is_some() {
+            self.store_ui(ui, frame);
+        } else if self.building() {
+            self.build_ui(ui);
+        } else if self.studio.is_none() && self.run.is_some() {
             self.run_ui(ui);
         } else if self.studio.is_none() && self.server.is_none() {
             self.start_ui(ui);
@@ -74,6 +79,7 @@ impl eframe::App for StudioApp {
         if let Some(view) = &mut self.server {
             view.dialogs(&ctx);
         }
+        self.build_dialogs(&ctx);
         self.keep_turning(&ctx);
         if std::mem::take(&mut self.copy_asked) {
             self.copy_link(&ctx);
@@ -92,12 +98,17 @@ impl eframe::App for StudioApp {
 }
 
 impl StudioApp {
-    /// The window of the store open.
+    /// The window of the store open; in Build mode its views, with the study's panels around
+    /// them in place of its own.
     fn store_ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let (building, saving) = (self.building(), self.saving());
+        let mut asks = Vec::new();
         let Some(s) = self.studio.as_mut() else {
             return;
         };
+        let builder = self.builder.as_mut();
+        let has_study = builder.is_some();
         let t = theme(&ctx);
         let p = t.palette;
         s.view_bg = p.view;
@@ -110,10 +121,21 @@ impl StudioApp {
         s.modes_allowed();
         s.follow_link(&ctx);
         s.play(&ctx);
-        s.shortcuts(&ctx);
+        if !building {
+            s.shortcuts(&ctx);
+        }
         s.update_points(&ctx);
-        if let Some(id) = s.palette.show(&ctx, &s.commands()) {
-            s.run(&ctx, &id);
+        let mut commands = s.commands();
+        if building {
+            // (the store's side panels are not in sight)
+            commands.retain(|c| !c.id.starts_with("panel."));
+        }
+        commands.extend(build::commands(builder.as_deref(), building));
+        if let Some(id) = s.palette.show(&ctx, &commands) {
+            match build::asked_by(&id) {
+                Some(ask) => asks.push(ask),
+                None => s.run(&ctx, &id),
+            }
         }
 
         let bar = |fill: Color32, x: f32| {
@@ -121,18 +143,25 @@ impl StudioApp {
                 .fill(fill)
                 .inner_margin(egui::Margin::symmetric(x as i8, 0))
         };
-        Panel::top("title-bar")
-            .exact_size(40.0)
-            .frame(bar(p.panel, 12.0))
-            .show(ui, |ui| s.title_bar(ui));
+        // (the study's, while it is shown)
+        let study = builder.filter(|_| building);
+        if let Some(builder) = &study {
+            asks.extend(build::title_bar(ui, builder, saving));
+        } else {
+            Panel::top("title-bar")
+                .exact_size(40.0)
+                .frame(bar(p.panel, 12.0))
+                .show(ui, |ui| asks.extend(s.title_bar(ui, has_study)));
+        }
         Panel::bottom("status-bar")
             .exact_size(24.0)
             .frame(bar(p.panel, 12.0))
             .show(ui, |ui| {
                 s.status_bar(ui, frame.info().cpu_usage.map(|c| c * 1000.0))
             });
+        let views = study.is_none_or(|b| build::panels(ui, b));
         // a store of no times and no slice to move (a slide's geometry) has no timeline
-        if !s.times.is_empty() || s.presenter.slice_bar(&s.doc).is_some() {
+        if views && (!s.times.is_empty() || s.presenter.slice_bar(&s.doc).is_some()) {
             let shown = Panel::bottom("timeline")
                 .frame(
                     Frame::new()
@@ -145,7 +174,9 @@ impl StudioApp {
             s.marks.timeline = egui::Rect::NOTHING;
         }
         s.narrow = ui.ctx().content_rect().width() < NARROW;
-        let (left, right) = if s.narrow {
+        let (left, right) = if building {
+            (false, false)
+        } else if s.narrow {
             (s.narrow_left, s.narrow_right)
         } else {
             (s.show_left, s.show_right)
@@ -211,12 +242,14 @@ impl StudioApp {
         {
             self.tree.tiles.set_visible(pane, courses);
         }
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(6))
-            .show(ui, |ui| {
-                s.dock_tabs.clear();
-                self.tree.ui(&mut Panes { s, p }, ui);
-            });
+        if views {
+            egui::CentralPanel::default()
+                .frame(Frame::new().fill(p.bg).inner_margin(6))
+                .show(ui, |ui| {
+                    s.dock_tabs.clear();
+                    self.tree.ui(&mut Panes { s, p }, ui);
+                });
+        }
         let can_save = self.save_file.is_some()
             || self.base.export_dir.is_some()
             || cfg!(not(target_arch = "wasm32")) && self.pick_folder.is_some();
@@ -319,6 +352,9 @@ impl StudioApp {
         }
         if std::mem::take(&mut s.copy_asked) {
             self.copy_asked = true;
+        }
+        for ask in asks {
+            self.do_build(ask);
         }
     }
 

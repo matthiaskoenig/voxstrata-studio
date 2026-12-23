@@ -9,11 +9,14 @@ use voxstrata_ui::widgets::{
 use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme_in, weight};
 
 use super::legends::MODES_DIFFER;
-use super::{Marks, Studio, link, ranges};
+use super::{Marks, Studio, build, link, ranges};
 use crate::slice_bar;
 
 impl Studio {
-    pub(super) fn title_bar(&mut self, ui: &mut Ui) {
+    /// The title bar. Where a study is open beside the store (`study`), its tabs lead there:
+    /// returns that they were pressed.
+    pub(super) fn title_bar(&mut self, ui: &mut Ui, study: bool) -> Option<build::Ask> {
+        let mut ask = None;
         let t = theme_in(ui);
         let p = t.palette;
         ui.horizontal_centered(|ui| {
@@ -40,6 +43,9 @@ impl Studio {
                         self.run(ui.ctx(), id);
                     }
                 }
+                if study {
+                    ask = build::mode_switch(ui, false);
+                }
                 // the name in the room the search leaves, cut short with an ellipsis beyond
                 let room =
                     (ui.available_width() - t.sizes.control - ui.spacing().item_spacing.x).max(0.0);
@@ -63,7 +69,12 @@ impl Studio {
             }
             ui.label(text("voxstrata", weight::SEMIBOLD).size(t.text.title));
             ui.label(RichText::new("studio").color(p.muted).size(t.text.title));
-            ui.add_space(8.0);
+            if study {
+                ui.add_space(4.0);
+                ask = build::mode_switch(ui, false);
+            } else {
+                ui.add_space(8.0);
+            }
             ui.label(RichText::new("/").color(p.line));
             ui.label(text(self.dataset.name.as_str(), weight::MEDIUM));
             pill(ui, &self.dataset.contract, p.muted, false);
@@ -159,6 +170,7 @@ impl Studio {
                 }
             });
         });
+        ask
     }
 
     pub(super) fn status_bar(&self, ui: &mut Ui, cpu_ms: Option<f32>) {

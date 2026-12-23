@@ -1,5 +1,6 @@
-//! `voxstrata-studio [<store> [<field>] | <link>]`: open a store, a link's view (`docs/url.md`:
-//! a link Copy link gave, or its query `?store=...&p1.var=...`), or the synthetic field with
+//! `voxstrata-studio [<store> [<field>] | <study.json> | <link>]`: open a store, a study in Build
+//! mode, a link's view (`docs/url.md`: a link Copy link gave, or its query
+//! `?store=...&p1.var=...`), or the synthetic field with
 //! `--synthetic <edge>`; without either the window offers to open one; `--screenshot <png>` saves the window once
 //! every brick arrived and closes it, or fails when the window did not open, or did not settle,
 //! within `--wait`. A store may be an address (`http://host:port/...`): of a store
@@ -56,10 +57,11 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "voxstrata-studio [<store> [<field>] | <link>] [--synthetic <edge>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
-                     without a store or a link the window offers to open one\n\
+                    "voxstrata-studio [<store> [<field>] | <study.json> | <link>] [--synthetic <edge>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
+                     without a store, a study or a link the window offers to open one\n\
                      <store>: a directory, or the address of a store or of a server (voxstrata serve);\n\
                      \x20 a server's token: #token=<token> in its address, or VOXSTRATA_TOKEN\n\
+                     <study.json>: a study, opened to be edited (Build mode)\n\
                      <link>: a view's link (Copy link), or its query: '?store=<store>&p1.var=<field>'\n\
                      \x20 with the geometry, the slide, the time, the pins and the camera (docs/url.md)\n\
                      --screenshot: save the window once every brick arrived, then close\n\

@@ -8,10 +8,10 @@ use std::sync::mpsc;
 use egui::{Frame, Panel, RichText, Ui};
 use voxstrata_data::BoxFuture;
 use voxstrata_ui::widgets::{Command, ToastKind};
-use voxstrata_ui::{ThemeKind, text, theme, weight};
+use voxstrata_ui::{ThemeKind, icons, text, theme, weight};
 
 use super::link::{self, PageLink};
-use super::{Base, StudioApp};
+use super::{Base, StudioApp, build};
 use crate::dataset::{Dataset, OpenError};
 use crate::open_form::OpenAction;
 use crate::server_view::{ServerView, server_to_ask};
@@ -37,6 +37,8 @@ pub(super) enum FolderFor {
     },
     /// To save in it an input of the run the store keeps, its `inputs/<copy>`.
     Input(String),
+    /// To save the study in it.
+    Study,
 }
 
 /// A store on its way.
@@ -104,6 +106,11 @@ impl StudioApp {
         }
         if !(address.starts_with("http://") || address.starts_with("https://")) {
             let path = std::path::absolute(address).unwrap_or_else(|_| address.into());
+            if build::is_study(&path) {
+                let mut app = StudioApp::start(cc, None)?;
+                app.open_study(path);
+                return Ok(app);
+            }
             return match Dataset::open(&path, field.as_deref()) {
                 Ok(dataset) => StudioApp::new(cc, dataset),
                 Err(why) => failed(address, why.to_string()),
@@ -159,6 +166,9 @@ impl StudioApp {
 
     /// Why what was asked for did not open (none: nothing failed).
     pub fn opening_failed(&self) -> Option<&str> {
+        if let Some(why) = self.build.failed() {
+            return Some(why);
+        }
         match &self.server {
             Some(server) => server.form().reason(),
             None => self.form.reason(),
@@ -197,6 +207,7 @@ impl StudioApp {
         };
         let start = match purpose {
             FolderFor::Open => None,
+            FolderFor::Study => self.study_folder(),
             FolderFor::Export { .. } | FolderFor::Input(_) => self
                 .export_last
                 .clone()
@@ -214,6 +225,10 @@ impl StudioApp {
     /// Do what the folders chosen were asked for.
     pub(super) fn follow_folders(&mut self, ctx: &egui::Context) {
         for (purpose, folder) in self.folders.take() {
+            if purpose == FolderFor::Study {
+                self.save_study_in(folder.as_deref());
+                continue;
+            }
             let Some(folder) = folder else {
                 continue;
             };
@@ -232,6 +247,7 @@ impl StudioApp {
                 }
                 #[cfg(target_arch = "wasm32")]
                 FolderFor::Export { .. } => {}
+                FolderFor::Study => {}
                 FolderFor::Input(stored) => {
                     self.export_last = Some(folder.clone());
                     if let Some(s) = &mut self.studio {
@@ -421,6 +437,11 @@ impl StudioApp {
     pub(super) fn open_address(&mut self, ctx: &egui::Context, address: &str) {
         #[cfg(not(target_arch = "wasm32"))]
         if std::path::Path::new(address).is_absolute() || std::path::Path::new(address).exists() {
+            let path = std::path::absolute(address).unwrap_or_else(|_| address.into());
+            if build::is_study(&path) {
+                self.form.clear();
+                return self.open_study(path);
+            }
             return self.start_open(ctx, address.to_owned(), None);
         }
         let url = match crate::Url::parse(address) {
@@ -467,7 +488,7 @@ impl StudioApp {
         self.bare_title_bar(ui);
         let folders = self.pick_folder.is_some();
         let busy = self.opening.as_ref().map(|o| o.address.clone());
-        let mut action = None;
+        let (mut action, mut ask) = (None, None);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(24))
             .show(ui, |ui| {
@@ -499,10 +520,72 @@ impl StudioApp {
                                 );
                             });
                         }
+                        if build::OFFERED {
+                            ui.add_space(32.0);
+                            ask = self.start_study(ui);
+                        }
                     });
             });
         self.take_open_action(&ctx, action);
+        if let Some(ask) = ask {
+            self.do_build(ask);
+        }
         self.toasts.show(&ctx);
+    }
+
+    /// The way to a study, under the form to open a store; what its buttons ask.
+    fn start_study(&self, ui: &mut Ui) -> Option<build::Ask> {
+        let t = theme(ui.ctx());
+        let p = t.palette;
+        let mut ask = None;
+        ui.label(text("Build a study", weight::SEMIBOLD).size(t.text.title));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "What is simulated, and the tissue it is simulated on. A study is edited and \
+                 checked here, and saved in a folder of this machine.",
+            )
+            .color(p.muted),
+        );
+        ui.add_space(12.0);
+        if let Some(why) = self.build.failed() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(RichText::new(icons::WARNING).color(p.error).size(16.0));
+                let title = text("The study could not be opened", weight::SEMIBOLD);
+                ui.label(title.color(p.error));
+            });
+            ui.add(egui::Label::new(why).wrap());
+            ui.add_space(10.0);
+        }
+        ui.add_enabled_ui(self.study_opening().is_none(), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (icon, label, asked) in [
+                    (icons::FOLDER_OPEN, "Open study", build::Ask::Open),
+                    (icons::FILE_PLUS, "New study", build::Ask::New),
+                ] {
+                    let button = egui::Button::new(format!("{icon}  {label}"))
+                        .min_size(egui::vec2(0.0, t.sizes.control_large));
+                    let button = ui.add(button);
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                    });
+                    if button.clicked() {
+                        ask = Some(asked);
+                    }
+                }
+            });
+        });
+        if let Some(path) = self.study_opening() {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(14.0));
+                let opening = format!("Opening {}\u{2026}", path.display());
+                ui.add(egui::Label::new(RichText::new(opening).color(p.muted)).truncate());
+            });
+        }
+        ask
     }
 
     /// Do what the form to open something was told; the view of a link whose store did not
@@ -530,6 +613,7 @@ impl StudioApp {
     pub(super) fn bare_title_bar(&mut self, ui: &mut Ui) {
         let t = theme(ui.ctx());
         let p = t.palette;
+        let mut ask = None;
         Panel::top("title-bar")
             .exact_size(40.0)
             .frame(
@@ -542,6 +626,10 @@ impl StudioApp {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(text("voxstrata", weight::SEMIBOLD).size(t.text.title));
                     ui.label(RichText::new("studio").color(p.muted).size(t.text.title));
+                    if self.builder.is_some() {
+                        ui.add_space(4.0);
+                        ask = build::mode_switch(ui, false);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let search = voxstrata_ui::widgets::icon_button(
                             ui,
@@ -555,6 +643,9 @@ impl StudioApp {
                     });
                 });
             });
+        if let Some(ask) = ask {
+            self.do_build(ask);
+        }
     }
 
     /// The commands of a window which shows its server's list, or no store at all.
@@ -589,6 +680,7 @@ impl StudioApp {
         if !self.link_query().is_empty() {
             out.push(Command::new("link.copy", "View", "Copy link of this view"));
         }
+        out.extend(build::commands(self.builder.as_ref(), self.building()));
         out.extend(ThemeKind::ALL.map(|kind| {
             Command::new(
                 &format!("theme.{kind:?}"),
@@ -605,6 +697,9 @@ impl StudioApp {
         let Some(id) = self.palette.show(ctx, &commands) else {
             return;
         };
+        if let Some(ask) = build::asked_by(&id) {
+            return self.do_build(ask);
+        }
         match id.as_str() {
             "open.folder" => self.ask_folder(FolderFor::Open),
             "server.back" => self.showing_server = false,

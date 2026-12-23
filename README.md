@@ -17,6 +17,11 @@ headless pictures and movies. `docs/retiring-voxstrata-viewer.md` says what repl
 The design is `docs/superpowers/specs/2026-12-19-voxstrata-render-design.md` in the voxstrata
 repository; the plans are `docs/plans/`, the results of each milestone `docs/results/`.
 
+## Build mode
+
+`voxstrata-studio <study.json>` opens a study to be edited: its outline, a form for each section, the
+messages of its check, undo and save. "New study" in the start window begins one.
+
 ## Headless
 
 `voxstrata-batch render doc.json -o out.png` and `voxstrata-batch movie doc.json -o out.mp4` draw

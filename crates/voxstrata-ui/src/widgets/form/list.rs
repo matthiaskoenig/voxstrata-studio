@@ -16,8 +16,9 @@ use crate::{icons, theme_in, weight};
 const PAGE: usize = 50;
 
 /// The value a new item of `schema` starts with: of an object the constants it has to have. None
-/// for one that the user gives as a whole, as a number.
-pub(super) fn start(root: &Value, schema: &Value) -> Option<Value> {
+/// for one that the user gives as a whole, as a number. `root` is the schema that `$ref` points
+/// into.
+pub fn start(root: &Value, schema: &Value) -> Option<Value> {
     match shape(root, schema).kind {
         Kind::Group(group) => {
             let constants =

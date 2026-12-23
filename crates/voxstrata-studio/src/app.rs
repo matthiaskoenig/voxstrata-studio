@@ -33,6 +33,7 @@ use voxstrata_data::{Credential, Keyring};
 
 mod access;
 mod bars;
+mod build;
 mod data;
 mod data_panel;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,6 +47,7 @@ mod link_pins;
 mod occlusion;
 mod panes;
 mod points;
+pub use build::FilePicker;
 pub use host::Told;
 pub use legends::PanelChrome;
 pub use link::{
@@ -478,6 +480,10 @@ pub struct StudioApp {
     turning: Option<Turning>,
     /// The run of a page of a run in the browser (`?scene=`).
     run: Option<run::RunPage>,
+    /// The study open to be edited, shown or not.
+    builder: Option<crate::builder::Builder>,
+    /// What Build mode keeps beside it.
+    build: build::BuildMode,
 }
 
 /// How long a screenshot or a benchmark waits for the window to settle, unless told
@@ -674,6 +680,8 @@ impl StudioApp {
             #[cfg(not(target_arch = "wasm32"))]
             pulse: None,
             run: None,
+            builder: None,
+            build: Default::default(),
         }
     }
 

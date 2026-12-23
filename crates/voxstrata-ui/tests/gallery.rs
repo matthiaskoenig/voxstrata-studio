@@ -1043,3 +1043,48 @@ fn timeline_labels_keep_apart_where_the_first_is_wide() {
         }
     }
 }
+
+/// Draws `content` alone.
+fn alone(size: [f32; 2], content: impl FnMut(&mut egui::Ui) + 'static) -> Harness<'static> {
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+        .wgpu()
+        .build_ui(content);
+    h.run();
+    h
+}
+
+#[test]
+fn a_list_row_says_its_messages_and_shows_the_focus() {
+    use egui_kittest::kittest::NodeT;
+    use voxstrata_ui::widgets::ListRow;
+    let mut h = alone([240.0, 40.0], |ui| {
+        ListRow::new("Cells").messages(2, 1).show(ui);
+    });
+    let row = h.get_by_role_and_label(Role::ListItem, "Cells");
+    let said = row.accesskit_node().description();
+    assert_eq!(said.as_deref(), Some("2 errors, 1 warning"));
+    let before = h.render().unwrap();
+    h.get_by_role_and_label(Role::ListItem, "Cells").focus();
+    h.run();
+    assert!(before != h.render().unwrap(), "the focus is not shown");
+}
+
+#[test]
+fn a_message_is_a_button_that_grows_with_its_text() {
+    use voxstrata_ui::widgets::{MessageKind, message_row};
+    let long = "The boundary names no tag. The scene has x_min, x_max, y_min. ".repeat(6);
+    let h = alone([400.0, 400.0], move |ui| {
+        message_row(ui, MessageKind::Error, "Field S", "It is wrong.");
+        message_row(ui, MessageKind::Warning, "Perfusion", &long);
+    });
+    let short = h.get_by_role_and_label(Role::Button, "Error, Field S: It is wrong.");
+    let long = h.get_by(|n| {
+        n.label()
+            .is_some_and(|l| l.starts_with("Warning, Perfusion: "))
+    });
+    assert!(long.rect().height() > short.rect().height() + 30.0);
+    assert!(long.rect().top() >= short.rect().bottom());
+    assert!(long.rect().right() <= 400.0);
+}

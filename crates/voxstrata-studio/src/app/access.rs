@@ -101,6 +101,12 @@ impl StudioApp {
             self.settle_within.as_secs_f64(),
             self.unsettled()
         );
+        self.give_up_for(ctx, why);
+    }
+
+    /// Give up on a screenshot or a benchmark because of `why`: say it, and close the window.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn give_up_for(&mut self, ctx: &egui::Context, why: String) {
         eprintln!("{why}");
         let _ = GAVE_UP.set(why.clone());
         self.gave_up = Some(why);
@@ -120,6 +126,11 @@ impl StudioApp {
         if bench.first.is_none() {
             if !settled && bench.started.elapsed() >= self.settle_within {
                 self.give_up(ctx, "so nothing was measured");
+                return;
+            }
+            if settled && self.studio.is_none() {
+                let why = "There is no store to measure: a benchmark plays one.".to_owned();
+                self.give_up_for(ctx, why);
                 return;
             }
             if settled {
@@ -209,6 +220,11 @@ impl StudioApp {
             ctx.request_repaint();
             return;
         }
+        // (a store that does not open is told when the window is made, a study is read later)
+        if let Some(why) = self.build.failed() {
+            let why = format!("No picture was saved. {why}");
+            return self.give_up_for(ctx, why);
+        }
         *requested = true;
         let (path, seconds) = (path.clone(), started.elapsed().as_secs_f64());
         let window = ctx.clone();
@@ -238,6 +254,11 @@ impl StudioApp {
     pub fn settled(&self) -> bool {
         self.opening.is_none()
             && self.folders.in_flight() == 0
+            && self.build.settled()
+            && self
+                .builder
+                .as_ref()
+                .is_none_or(crate::builder::Builder::settled)
             && self.server.as_ref().is_none_or(|v| !v.busy())
             && self.studio.as_ref().is_none_or(Studio::settled)
     }
@@ -246,9 +267,11 @@ impl StudioApp {
     pub fn unsettled(&self) -> String {
         if self.studio.is_none() {
             return format!(
-                "no store open; opening {}, server busy {}",
+                "no store open; opening {}, server busy {}, study being read or saved {}, checked {}",
                 self.opening.is_some(),
-                self.server.as_ref().is_some_and(|v| v.busy())
+                self.server.as_ref().is_some_and(|v| v.busy()),
+                !self.build.settled(),
+                self.builder.as_ref().is_none_or(|b| b.errors().is_some())
             );
         }
         format!(

@@ -1,0 +1,523 @@
+//! The model builder: a study with its scene, opened in the window to be edited.
+//!
+//! [`Builder`] holds the document and what is worked out of it away from the window's thread: what
+//! is known of the files it names ([`files::facts`]) and what its check found ([`checks`]). An
+//! answer is kept only where it is of the document as it is now. The window's side of it (the
+//! commands, the title bar, the questions) is in `app/build.rs`.
+
+pub mod checks;
+pub mod files;
+mod inspect;
+mod messages;
+mod outline;
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use voxstrata_doc::builder::check::Checked;
+use voxstrata_doc::builder::facts::{Facts, FileFact};
+use voxstrata_doc::builder::{Role, SideFile, StudyDoc};
+use voxstrata_doc::command::{At, Command, Part, Patch};
+use voxstrata_ui::theme_in;
+use voxstrata_ui::widgets::{scroll_bar_room, scroll_fades};
+use web_time::Instant;
+
+use crate::open_form::sentence;
+use crate::reads::Reads;
+use checks::{CheckId, Checks};
+
+/// The name of a new study's file.
+const STUDY_FILE: &str = "study.json";
+
+/// How long an answer may be out of date before the window says that it checks, s: most checks
+/// are done sooner, and a word that comes and goes at every key is a flicker.
+const SAID_AFTER: f64 = 0.3;
+
+/// Where a study is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Nowhere yet: it is new, and asks for its folder when it is saved first.
+    New,
+    /// In this file.
+    Disk(PathBuf),
+    /// In memory, under a name.
+    Memory {
+        /// The name.
+        name: String,
+    },
+}
+
+/// The files of a study, each with its path.
+type Files = Vec<(SideFile, PathBuf)>;
+
+/// What a narrow window shows of Build mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tab {
+    #[default]
+    Outline,
+    Form,
+    Messages,
+    Views,
+}
+
+/// A study being built.
+pub struct Builder {
+    /// The study and its scene.
+    pub doc: StudyDoc,
+    /// Where the study is kept.
+    pub place: Place,
+    /// The section the form shows: a field, another section of the study, the whole scene, or the
+    /// study itself.
+    pub selected: At,
+    /// The last check's answer, and what it was of. It may be out of date: [`Builder::current`].
+    pub checked: Option<(CheckId, Checked)>,
+    /// What is known of the files the study names.
+    pub facts: Facts,
+    /// How many times other facts were read.
+    pub facts_read: u64,
+    /// The number of the document among those opened in the window.
+    document: u64,
+    /// The scene's file, as it was read or last saved.
+    scene_at: Option<PathBuf>,
+    /// A place for the form to show, once it is drawn.
+    reveal: Option<At>,
+    /// The check asked for last.
+    asked: Option<CheckId>,
+    /// Since when the answer is out of date (the window's clock, s).
+    stale_since: Option<f64>,
+    /// Whether the window says that it checks.
+    checking: bool,
+    /// The files named, and the revision they were read from.
+    files: Files,
+    files_of: Option<u64>,
+    /// Whether they are to be looked at again.
+    look_due: bool,
+    looking: Reads<(Files, Facts)>,
+    /// The revision that was saved, while the word on it waits for its check.
+    word_due: Option<u64>,
+    /// Why edits were refused, to be told.
+    refused: Vec<String>,
+    pub(crate) outline_shown: bool,
+    pub(crate) form_shown: bool,
+    pub(crate) tab: Tab,
+}
+
+/// What to save, and where.
+#[derive(Clone, Debug)]
+pub(crate) struct SaveJob {
+    /// The document it is of.
+    pub(crate) document: u64,
+    revision: u64,
+    study: PathBuf,
+    scene: PathBuf,
+    /// The two files' bytes and what each was read as, for [`files::save`].
+    pub(crate) files: Vec<(PathBuf, Vec<u8>)>,
+    pub(crate) read: Vec<Vec<u8>>,
+}
+
+impl Builder {
+    /// The study `doc` of `place`, the document of number `document`.
+    pub(crate) fn new(doc: StudyDoc, place: Place, document: u64) -> Builder {
+        let mut builder = Builder {
+            doc,
+            place,
+            selected: At::new(Part::Scene, ""),
+            checked: None,
+            facts: Facts::default(),
+            facts_read: 0,
+            document,
+            scene_at: None,
+            reveal: None,
+            asked: None,
+            stale_since: None,
+            checking: false,
+            files: Vec::new(),
+            files_of: None,
+            look_due: false,
+            looking: Reads::default(),
+            word_due: None,
+            refused: Vec::new(),
+            outline_shown: true,
+            form_shown: true,
+            tab: Tab::default(),
+        };
+        if let Place::Disk(path) = &builder.place {
+            builder.scene_at = builder.scene_beside(path);
+        }
+        builder
+    }
+
+    /// What the study is called.
+    pub fn name(&self) -> String {
+        match &self.place {
+            Place::New => "New study".into(),
+            Place::Memory { name } => name.clone(),
+            Place::Disk(path) => study_name(path),
+        }
+    }
+
+    /// Whether the study or its scene differs from what is on disk.
+    pub fn unsaved(&self) -> bool {
+        self.doc.changed(Part::Study) || self.doc.changed(Part::Scene)
+    }
+
+    /// Whether something the user did is lost where the study is left: not so for a new one that
+    /// was not touched.
+    pub(crate) fn loses_work(&self) -> bool {
+        self.unsaved() && !(self.place == Place::New && self.doc.revision() == 0)
+    }
+
+    pub(crate) fn document(&self) -> u64 {
+        self.document
+    }
+
+    /// What a check of the study as it is now is of.
+    fn check_id(&self) -> CheckId {
+        CheckId {
+            document: self.document,
+            revision: self.doc.revision(),
+            facts: self.facts_read,
+        }
+    }
+
+    /// What the check of the study as it is now found; none until it is done.
+    pub fn current(&self) -> Option<&Checked> {
+        let (id, checked) = self.checked.as_ref()?;
+        (*id == self.check_id()).then_some(checked)
+    }
+
+    /// How many errors the study has as it is now, with those that are not listed; none until its
+    /// check is done.
+    pub fn errors(&self) -> Option<usize> {
+        self.current().map(Checked::errors)
+    }
+
+    /// Whether nothing of the study is being worked out.
+    pub(crate) fn settled(&self) -> bool {
+        self.current().is_some()
+            && self.looked()
+            && self.stale_since.is_none()
+            && self.word_due.is_none()
+            && self.reveal.is_none()
+    }
+
+    /// Whether the facts are those of the files as they are named now.
+    fn looked(&self) -> bool {
+        self.files_of == Some(self.doc.revision())
+            && !self.look_due
+            && self.looking.in_flight() == 0
+    }
+
+    // --- edits ----------------------------------------------------------------------------------
+
+    /// Does `command`, or keeps why it is refused to be told.
+    pub(crate) fn edit(&mut self, command: Command) {
+        match self.doc.apply(command, Instant::now()) {
+            Ok(_) => self.keep_selection(),
+            Err(why) => {
+                let why = sentence(&why.to_string());
+                self.refused.push(format!("The edit was not made. {why}"));
+            }
+        }
+    }
+
+    /// Takes the last step back, and shows where.
+    pub(crate) fn undo(&mut self) {
+        let patch = self.doc.undo();
+        self.show_change(patch);
+    }
+
+    /// Does the step last undone again, and shows where.
+    pub(crate) fn redo(&mut self) {
+        let patch = self.doc.redo();
+        self.show_change(patch);
+    }
+
+    fn show_change(&mut self, patch: Option<Patch>) {
+        if let Some(at) = patch.and_then(|patch| patch.touched.into_iter().next()) {
+            self.go_to(at);
+        }
+    }
+
+    /// Selects the section of `at` and shows the field there, also where it has no value yet.
+    pub(crate) fn go_to(&mut self, at: At) {
+        self.select(outline::section_of(&at));
+        self.keep_selection();
+        self.reveal = Some(at);
+    }
+
+    /// Shows the form of `section`.
+    pub(crate) fn select(&mut self, section: At) {
+        self.selected = section;
+        self.form_shown = true;
+        self.tab = Tab::Form;
+        self.reveal = None;
+    }
+
+    /// A field that is gone is not selected any more.
+    fn keep_selection(&mut self) {
+        let field = self.selected.pointer.starts_with("/fields/");
+        if field && self.doc.get(&self.selected).is_none() {
+            self.selected = At::new(Part::Study, "/fields");
+        }
+    }
+
+    /// Why edits were refused since the last call.
+    pub(crate) fn take_refused(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.refused)
+    }
+
+    // --- facts and checks -----------------------------------------------------------------------
+
+    /// Takes the answers that are there and asks for what is out of date.
+    pub(crate) fn follow(&mut self, ctx: &egui::Context, checks: &mut dyn Checks) {
+        self.follow_files(ctx);
+        while let Some((id, checked)) = checks.take() {
+            // (of the study as it was, or of another one)
+            if id == self.check_id() {
+                self.checked = Some((id, checked));
+            }
+        }
+        let id = self.check_id();
+        if self.asked != Some(id) {
+            let [study, scene] = [Part::Study, Part::Scene].map(|p| self.doc.value(p).clone());
+            checks.ask(id, study, scene, self.facts.clone());
+            self.asked = Some(id);
+        }
+        let now = ctx.input(|i| i.time);
+        self.stale_since = match self.current() {
+            Some(_) => None,
+            None => Some(self.stale_since.unwrap_or(now)),
+        };
+        self.checking = self.stale_since.is_some_and(|since| {
+            // (nothing is known at all before the first answer)
+            self.checked.is_none() || now - since > SAID_AFTER
+        });
+    }
+
+    fn follow_files(&mut self, ctx: &egui::Context) {
+        for (files, facts) in self.looking.take() {
+            // (others are named since: they are looked at next)
+            if files == self.files {
+                self.know(facts);
+            }
+        }
+        if self.files_of != Some(self.doc.revision()) {
+            let files = self.named_files();
+            if files != self.files {
+                self.know(self.facts_kept(&files));
+                self.files = files;
+                self.look_due = true;
+            }
+            self.files_of = Some(self.doc.revision());
+        }
+        // another program may have changed them
+        let returned = |e: &egui::Event| matches!(e, egui::Event::WindowFocused(true));
+        self.look_due |= ctx.input(|i| i.events.iter().any(returned));
+        if self.look_due && self.looking.in_flight() == 0 {
+            self.look_due = false;
+            let (files, ctx) = (self.files.clone(), ctx.clone());
+            self.looking.spawn(async move {
+                let facts = files::facts(files.clone()).await;
+                ctx.request_repaint();
+                (files, facts)
+            });
+        }
+    }
+
+    /// Takes `facts` in: where they are others, what was checked is out of date.
+    fn know(&mut self, facts: Facts) {
+        if facts != self.facts {
+            self.facts = facts;
+            self.facts_read += 1;
+        }
+    }
+
+    /// What is still known once `files` are named: a file named anew is being read.
+    fn facts_kept(&self, files: &Files) -> Facts {
+        let mut facts = Facts::default();
+        for file in files {
+            let known = self.files.contains(file);
+            let fact = self.facts.files.get(&file.0.at).filter(|_| known);
+            if known && file.0.role == Role::CellModel {
+                facts.model = self.facts.model.clone();
+            }
+            let fact = fact.cloned().unwrap_or(FileFact::Reading);
+            facts.files.insert(file.0.at.clone(), fact);
+        }
+        facts
+    }
+
+    /// The files the study and its scene name, but the scene: the document holds that one, and
+    /// saving writes it. Those of a study without a folder have no place yet, but for an absolute
+    /// path.
+    fn named_files(&self) -> Files {
+        let study = match &self.place {
+            Place::Disk(path) => path.parent().map(Path::to_owned),
+            Place::New => None,
+            Place::Memory { .. } => return Vec::new(),
+        };
+        let scene = match &self.place {
+            Place::Disk(path) => self.scene_beside(path),
+            _ => None,
+        };
+        let scene = scene.and_then(|path| path.parent().map(Path::to_owned));
+        let files = self.doc.side_files().into_iter();
+        files
+            .filter(|file| file.role != Role::Scene)
+            .filter_map(|file| {
+                let folder = match file.beside {
+                    Part::Study => &study,
+                    Part::Scene => &scene,
+                };
+                let path = match folder {
+                    Some(folder) => folder.join(&file.path),
+                    None => PathBuf::from(&file.path),
+                };
+                path.is_absolute().then_some((file, path))
+            })
+            .collect()
+    }
+
+    /// The scene's file for a study in the file `study`; none where the study names none.
+    fn scene_beside(&self, study: &Path) -> Option<PathBuf> {
+        let scene = self.doc.value(Part::Study).get("scene")?.as_str()?;
+        (!scene.is_empty()).then(|| study.with_file_name(scene))
+    }
+
+    // --- saving ---------------------------------------------------------------------------------
+
+    /// The study's file in `folder`: called as it is, or as every new one.
+    pub(crate) fn file_in(&self, folder: &Path) -> PathBuf {
+        match &self.place {
+            Place::Disk(path) => folder.join(path.file_name().unwrap_or(STUDY_FILE.as_ref())),
+            _ => folder.join(STUDY_FILE),
+        }
+    }
+
+    /// What saves the study in the file `study`, and its scene where it then names it; or why it
+    /// cannot be saved.
+    pub(crate) fn save_job(&self, study: PathBuf) -> Result<SaveJob, String> {
+        let Some(scene) = self.scene_beside(&study) else {
+            return Err(
+                "The study names no scene, so there is no file to save its scene in. Give the \
+                 scene a name first."
+                    .into(),
+            );
+        };
+        // a file that is not the one read is another's, whatever was read of the first
+        let here = match &self.place {
+            Place::Disk(path) => Some(path),
+            _ => None,
+        };
+        let read = |part, same: bool| {
+            let read = self.doc.on_disk(part).filter(|_| same);
+            read.unwrap_or_default().to_vec()
+        };
+        Ok(SaveJob {
+            document: self.document,
+            revision: self.doc.revision(),
+            read: vec![
+                read(Part::Scene, self.scene_at.as_ref() == Some(&scene)),
+                read(Part::Study, here == Some(&study)),
+            ],
+            // (the scene first: a study never names one that is not there)
+            files: vec![
+                (scene.clone(), self.doc.bytes(Part::Scene)),
+                (study.clone(), self.doc.bytes(Part::Study)),
+            ],
+            study,
+            scene,
+        })
+    }
+
+    /// Takes in that `job` is done.
+    pub(crate) fn saved(&mut self, job: SaveJob) {
+        let parts = [Part::Scene, Part::Study].into_iter();
+        for (part, (_, bytes)) in parts.zip(job.files) {
+            self.doc.saved(part, bytes);
+        }
+        self.scene_at = Some(job.scene);
+        self.place = Place::Disk(job.study);
+        // what a relative path names may be another file now
+        self.files_of = None;
+        self.word_due = Some(job.revision);
+    }
+
+    /// The word on what was saved, once: how many errors it has, as soon as that is known.
+    pub(crate) fn take_saved_word(&mut self) -> Option<String> {
+        let revision = self.word_due?;
+        let word = if self.doc.revision() != revision {
+            // it goes on: what was saved is not checked any more
+            "Saved.".into()
+        } else if !self.looked() {
+            return None;
+        } else {
+            match self.errors()? {
+                0 => "Saved.".into(),
+                1 => "Saved with 1 error: it cannot run until it is gone.".into(),
+                n => format!("Saved with {n} errors: it cannot run until they are gone."),
+            }
+        };
+        self.word_due = None;
+        Some(word)
+    }
+}
+
+/// What the study in the file `path` is called: as its file, or as the folder of a file that is
+/// called as all are.
+pub(crate) fn study_name(path: &Path) -> String {
+    let file = files::file_name(path);
+    let folder = path.parent().and_then(Path::file_name);
+    match folder {
+        Some(folder) if file == STUDY_FILE => folder.to_string_lossy().into_owned(),
+        _ => {
+            let name = file.strip_suffix(".json").unwrap_or(&file);
+            name.strip_suffix(".study").unwrap_or(name).to_owned()
+        }
+    }
+}
+
+/// Draws `content` clear of the scroll bar at its right.
+fn clear_of_bar<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let right = scroll_bar_room(ui);
+    let mut room = ui.available_rect_before_wrap();
+    room.max.x -= right;
+    let builder = egui::UiBuilder::new().max_rect(room);
+    ui.scope_builder(builder, content).inner
+}
+
+/// Draws `content` in the room there is, scrolled where it is taller, and fades it at an edge that
+/// cuts it.
+fn scrolled(ui: &mut egui::Ui, id: impl egui::AsIdSalt, content: impl FnOnce(&mut egui::Ui)) {
+    let shown = egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, |ui| clear_of_bar(ui, content));
+    scroll_fades(ui, &shown, theme_in(ui).palette.panel);
+}
+
+/// Moves the focus along `rows` with the up and the down key: what stands beside a row is not
+/// between two of them.
+fn walk(ui: &egui::Ui, rows: &[egui::Response]) {
+    let Some(at) = rows.iter().position(egui::Response::has_focus) else {
+        return;
+    };
+    let pressed = |key| ui.input(|i| i.key_pressed(key));
+    let to = match (pressed(egui::Key::ArrowUp), pressed(egui::Key::ArrowDown)) {
+        (true, false) => at.checked_sub(1),
+        (false, true) => Some(at + 1),
+        _ => return,
+    };
+    // (egui's own move, which goes to what is nearest, is not made on top of this one)
+    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    if let Some(row) = to.and_then(|to| rows.get(to)) {
+        row.request_focus();
+        row.scroll_to_me(None);
+    }
+}
+
+/// Whether there is no value at `at`: a null in a file counts as none.
+fn absent(doc: &StudyDoc, at: &At) -> bool {
+    doc.get(at).is_none_or(Value::is_null)
+}

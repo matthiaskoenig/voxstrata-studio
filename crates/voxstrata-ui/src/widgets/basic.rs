@@ -8,7 +8,7 @@ use egui::{
 use super::{galley, galley_within};
 use crate::style::text;
 use crate::tokens::with_alpha;
-use crate::{theme, theme_in, weight};
+use crate::{icons, theme, theme_in, weight};
 
 /// An upper-case section label in a panel ("SOURCES"); a screen reader reads it as written
 /// ("Sources"), not letter by letter.
@@ -99,6 +99,8 @@ pub struct ListRow<'a> {
     tag_mono: bool,
     indent: u8,
     state: RowState,
+    /// How many errors and warnings it has.
+    messages: [usize; 2],
 }
 
 impl<'a> ListRow<'a> {
@@ -113,6 +115,7 @@ impl<'a> ListRow<'a> {
             tag_mono: false,
             indent: 0,
             state: RowState::Normal,
+            messages: [0, 0],
         }
     }
     /// What the label names, after it (`label · kind`): always shown whole, the label shortened
@@ -153,6 +156,12 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// How many errors and warnings what the row stands for has, at its end.
+    pub fn messages(mut self, errors: usize, warnings: usize) -> Self {
+        self.messages = [errors, warnings];
+        self
+    }
+
     /// Draw the row across the available width.
     pub fn show(self, ui: &mut Ui) -> Response {
         let t = theme_in(ui);
@@ -172,10 +181,15 @@ impl<'a> ListRow<'a> {
                 &whole,
             )
         });
-        // a screen reader hears the tag (units, a kind) after the label
-        if let Some(tag) = self.tag.filter(|t| !t.is_empty()) {
+        // a screen reader hears the messages and the tag (units, a kind) after the label
+        let counted = count_messages(self.messages[0], self.messages[1]);
+        let said: Vec<&str> = [counted.as_str(), self.tag.unwrap_or_default()]
+            .into_iter()
+            .filter(|said| !said.is_empty())
+            .collect();
+        if !said.is_empty() {
             ui.ctx()
-                .accesskit_node_builder(response.id, |node| node.set_description(tag));
+                .accesskit_node_builder(response.id, |node| node.set_description(said.join(", ")));
         }
         if !ui.is_rect_visible(rect) {
             return response;
@@ -208,6 +222,7 @@ impl<'a> ListRow<'a> {
             }
             _ => {}
         }
+        focus_ring(ui, &response, t.radii.control);
         let mut x = rect.left() + 6.0 + f32::from(self.indent) * 14.0;
         let cy = rect.center().y;
         let text_color = if self.state == RowState::Off {
@@ -230,6 +245,25 @@ impl<'a> ListRow<'a> {
             x += 15.0;
         }
         let mut right = rect.right() - 6.0;
+        for (kind, count) in [
+            (MessageKind::Warning, self.messages[1]),
+            (MessageKind::Error, self.messages[0]),
+        ] {
+            if count > 0 {
+                let (icon, color, _) = kind.look(&p);
+                let g = galley(
+                    ui,
+                    &format!("{icon} {count}"),
+                    FontId::proportional(t.text.body),
+                    color,
+                    weight::MEDIUM,
+                );
+                right -= g.size().x;
+                ui.painter()
+                    .galley(pos2(right, cy - g.size().y / 2.0), g, color);
+                right -= 8.0;
+            }
+        }
         if let Some(tag) = self.tag {
             let font = if self.tag_mono {
                 FontId::monospace(t.text.caption)
@@ -238,7 +272,8 @@ impl<'a> ListRow<'a> {
             };
             let g = galley(ui, tag, font, p.muted, weight::REGULAR);
             right -= g.size().x;
-            painter.galley(pos2(right, cy - g.size().y / 2.0), g, p.muted);
+            ui.painter()
+                .galley(pos2(right, cy - g.size().y / 2.0), g, p.muted);
             right -= 8.0;
         }
         // the kind whole after the label: the label gives way to it
@@ -274,6 +309,110 @@ impl<'a> ListRow<'a> {
         }
         response
     }
+}
+
+/// How grave a [`message_row`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageKind {
+    /// Something is wrong.
+    Error,
+    /// Something may be wrong.
+    Warning,
+    /// Something to know.
+    Note,
+}
+
+impl MessageKind {
+    /// Its icon, its colour and its name.
+    fn look(self, p: &crate::tokens::Palette) -> (&'static str, Color32, &'static str) {
+        match self {
+            MessageKind::Error => (icons::WARNING_CIRCLE, p.error, "Error"),
+            MessageKind::Warning => (icons::WARNING, p.warning, "Warning"),
+            MessageKind::Note => (icons::INFO, p.muted, "Note"),
+        }
+    }
+}
+
+/// `errors` and `warnings` in words; none where there are none.
+pub fn count_messages(errors: usize, warnings: usize) -> String {
+    let count = |n: usize, what: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        n => Some(format!("{n} {what}s")),
+    };
+    let counts = [count(errors, "error"), count(warnings, "warning")];
+    counts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+}
+
+/// Narrower than this, the text of a message stands under its place, points.
+const MESSAGE_STACKED: f32 = 480.0;
+
+/// A message about `place`, across the available width and on as many lines as it takes; it is
+/// pressed to go there.
+pub fn message_row(ui: &mut Ui, kind: MessageKind, place: &str, text: &str) -> Response {
+    let t = theme_in(ui);
+    let p = t.palette;
+    let (icon, color, name) = kind.look(&p);
+    let font = FontId::proportional(t.text.body);
+    let width = ui.available_width();
+    let (pad, lead) = (vec2(6.0, 4.0), 20.0);
+    let room = width - 2.0 * pad.x - lead;
+    // the places stand in a column of their own where there is room
+    let column = (width >= MESSAGE_STACKED).then(|| (width * 0.26).clamp(120.0, 200.0));
+    let place_width = column.unwrap_or(room);
+    let place_text = galley_within(
+        ui,
+        place,
+        font.clone(),
+        p.muted,
+        weight::REGULAR,
+        place_width,
+    );
+    let text_left = column.map_or(0.0, |column| column + 12.0);
+    let mut job = super::weighted(ui, text, font.clone(), p.text, weight::REGULAR);
+    job.break_on_newline = true;
+    job.wrap.max_width = room - text_left;
+    let text_galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let line = place_text.size().y;
+    let text_top = if column.is_some() { 0.0 } else { line + 2.0 };
+    let height = (text_top + text_galley.size().y + 2.0 * pad.y).max(t.sizes.control);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let said = if place.is_empty() {
+        format!("{name}: {text}")
+    } else {
+        format!("{name}, {place}: {text}")
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &said));
+    let elided = place_text.elided;
+    if ui.is_rect_visible(rect) {
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(response.id, response.hovered(), t.motion.fast);
+        if hover > 0.0 {
+            ui.painter()
+                .rect_filled(rect, t.radii.control, with_alpha(p.raised, hover));
+        }
+        focus_ring(ui, &response, t.radii.control);
+        // the first line stands as that of a row of one line does
+        let one_line = line + 2.0 * pad.y;
+        let top = rect.top() + pad.y + ((t.sizes.control - one_line) / 2.0).max(0.0);
+        let left = rect.left() + pad.x;
+        ui.painter().text(
+            pos2(left + 6.0, top + line / 2.0),
+            Align2::CENTER_CENTER,
+            icon,
+            FontId::proportional(t.text.body + 2.0),
+            color,
+        );
+        let at = pos2(left + lead, top);
+        ui.painter().galley(at, place_text, p.muted);
+        let at = at + vec2(text_left, text_top);
+        ui.painter().galley(at, text_galley, p.text);
+    }
+    if elided {
+        return response.on_hover_text(place);
+    }
+    response
 }
 
 /// A square icon button with a tooltip naming its action and shortcut.
@@ -668,6 +807,13 @@ pub fn more_below(ui: &mut Ui, list: Rect, hidden: usize) {
 /// The height of the fade at the edge of a scroll area where its content goes on, points.
 pub const SCROLL_FADE: f32 = 20.0;
 
+/// The room the bar of a scroll area takes at its right edge, over its content, points. What is
+/// in the area keeps clear of it.
+pub fn scroll_bar_room(ui: &Ui) -> f32 {
+    let s = &ui.spacing().scroll;
+    s.bar_inner_margin + s.bar_width + s.bar_outer_margin
+}
+
 /// Fade the edges of the scroll area of `output` into `fill` (the surface under it) where its
 /// content goes on past them: a row cut by the edge fades out rather than ending hard.
 pub fn scroll_fades<R>(ui: &Ui, output: &egui::scroll_area::ScrollAreaOutput<R>, fill: Color32) {
@@ -683,10 +829,7 @@ pub fn scroll_fades_at<R>(
     [top_edge, bottom_edge]: [bool; 2],
 ) {
     // the content's width, the scroll bar's room on its right left clear
-    let bar = {
-        let s = &ui.spacing().scroll;
-        s.bar_inner_margin + s.bar_width + s.bar_outer_margin
-    };
+    let bar = scroll_bar_room(ui);
     let rect = output
         .inner_rect
         .with_max_x(output.inner_rect.right() - bar);

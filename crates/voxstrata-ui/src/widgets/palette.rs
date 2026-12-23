@@ -179,6 +179,14 @@ impl CommandPalette {
                     for (i, (_, c)) in matches.iter().enumerate() {
                         let (rect, r) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                true,
+                                i == self.highlighted,
+                                &c.title,
+                            )
+                        });
                         if r.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                             self.highlighted = i;
                         }
