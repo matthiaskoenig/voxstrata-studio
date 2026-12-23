@@ -49,7 +49,8 @@ mod occlusion;
 mod points;
 pub use host::Told;
 pub use link::{
-    Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, credential_of_link, element_attributes, is_link,
+    Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, credential_of_element, credential_of_link,
+    element_attributes, is_link, token_server_of_element,
 };
 pub use start::{FileSaver, FolderPicker};
 mod readable;

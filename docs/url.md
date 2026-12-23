@@ -381,9 +381,12 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   never an attribute (a page's markup is read by anyone who reads the page; a `token` attribute
   is said and left out), never in an event, never in a link copied and never in the console. A
   token typed at a server's prompt in the element is kept in its `token`, for the server which
-  took it. A token the page sets is the token of the server of the element's store (its
-  `server`, else its `store`'s), and goes to no other host
-  ([Where a token goes](#where-a-token-goes)).
+  took it. A token the page sets is the token of the server the element's attributes name as
+  it is set (its `server`, else its `store`'s; where they name none yet, the first they name),
+  and goes to no other host ([Where a token goes](#where-a-token-goes)). It stays that
+  server's while the page sets no other: a `store` the page changes to another host, a store
+  the reader types, an element taken out of the page and put back are read without it. A page
+  which moves its element to another server sets `token` again, after the attributes.
 - **Its size:** the element is a block as wide as its container; where the page fits it to its
   content (a float, an inline block, a centred flex row), it is 640 px wide, at most the
   window's width less 64 px (so it fits a phone's column), and a flex row narrower than that

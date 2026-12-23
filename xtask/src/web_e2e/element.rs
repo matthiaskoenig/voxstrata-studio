@@ -403,6 +403,12 @@ pub fn checks(
         &["the server responded with a status of 404"],
     );
     run(
+        "a_token_set_on_the_element_stays_with_the_server_it_was_set_for",
+        &|| token_stays(base, &page, out),
+        // (the host named as a server is none: asked what it is, it has no such file)
+        &["the server responded with a status of 404"],
+    );
+    run(
         "a_token_set_before_the_element_is_defined_opens_its_store",
         &|| token_set_early(base),
         &[],
@@ -1350,6 +1356,100 @@ fn used_again(base: &str, page: &str) -> Result<(), String> {
         return Err(format!("the three should have used one instance: {made}"));
     }
     Ok(())
+}
+
+/// a_token_set_on_the_element_stays_with_the_server_it_was_set_for: the token a page sets on an
+/// element is that of the server its attributes name as it is set, for as long as the page sets
+/// no other. The page then names a store on another host and leaves the token alone: that host
+/// is read without it. And the reader types a store of another host into an element whose
+/// token is its server's, and the element is taken out of the page and put back (as a page
+/// left and come back to): that host is read without it, again.
+fn token_stays(base: &str, page: &str, out: &Path) -> Result<(), String> {
+    let other = voxstrata_devhost::serve(out.to_owned(), 0).map_err(|e| e.to_string())?;
+    let elsewhere = format!(
+        "http://127.0.0.1:{}/open/geometry-cube-quad.zarr",
+        other.port
+    );
+    let secret = voxstrata_devhost::LOCKED_TOKEN;
+    let opened = |s: &Value| s["geometry"].is_string() && s["settled"] == true;
+
+    // the page changes the store and leaves the token
+    open(page)?;
+    eval(&format!(
+        "() => {{ const e = document.createElement('voxstrata-studio'); e.id = 'a'; e.setAttribute('store', '{base}locked/geometry-cube-quad.zarr'); e.token = '{secret}'; document.getElementById('column').append(e); return 1 }}"
+    ))?;
+    wait_on(
+        "a",
+        "the locked geometry",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    super::token::forget(&other);
+    eval(&format!(
+        "() => {{ document.getElementById('a').setAttribute('store', '{elsewhere}'); return 1 }}"
+    ))?;
+    super::token::never_given_a_token(
+        &other,
+        "geometry-cube-quad.zarr",
+        "a store on another host, set on an element which holds its first store's token",
+    )?;
+    wait_on(
+        "a",
+        "the store of the other host",
+        Duration::from_secs(120),
+        opened,
+    )
+    .map_err(|why| format!("it should open, without the token: {why}"))?;
+    // (the token is still the first server's: its store opens again)
+    eval(&format!(
+        "() => {{ document.getElementById('a').setAttribute('store', '{base}locked/geometry-cube-quad.zarr'); return 1 }}"
+    ))?;
+    // (a locked store read without its token is not drawn: its server asks for the token)
+    std::thread::sleep(Duration::from_secs(2));
+    wait_on(
+        "a",
+        "the locked geometry, again",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+
+    // the reader types a store of another host, and the element is put into the page again
+    open(page)?;
+    eval(&format!(
+        "() => {{ const e = document.createElement('voxstrata-studio'); e.id = 'a'; e.setAttribute('server', '{base}'); e.token = '{secret}'; document.getElementById('column').append(e); return 1 }}"
+    ))?;
+    let s = wait_on("a", "the form shows", Duration::from_secs(60), |s| {
+        s["address_field"].is_array() && s["settled"] == true
+    })?;
+    let [x0, y0, x1, y1] = rect(&s["address_field"]).ok_or("no field")?;
+    click_in("a", 0.5 * (x0 + x1), 0.5 * (y0 + y1))?;
+    std::thread::sleep(Duration::from_millis(DOUBLE_CLICK_MS + 200));
+    axi(&["type", &elsewhere])?;
+    axi(&["press", "Enter"])?;
+    super::token::never_given_a_token(
+        &other,
+        "geometry-cube-quad.zarr",
+        "a store typed into an element",
+    )?;
+    wait_on("a", "the store typed", Duration::from_secs(120), opened)?;
+    super::token::forget(&other);
+    eval(
+        "() => { window.e2e.out = document.getElementById('a'); window.e2e.out.remove(); return 1 }",
+    )?;
+    std::thread::sleep(Duration::from_secs(1));
+    eval("() => { document.getElementById('column').append(window.e2e.out); return 1 }")?;
+    super::token::never_given_a_token(
+        &other,
+        "geometry-cube-quad.zarr",
+        "the store typed, its element taken out of the page and put back",
+    )?;
+    wait_on(
+        "a",
+        "the store typed, again",
+        Duration::from_secs(120),
+        opened,
+    )?;
+    never_shown(secret)
 }
 
 /// a_token_set_before_the_element_is_defined_opens_its_store: a page's script sets the token

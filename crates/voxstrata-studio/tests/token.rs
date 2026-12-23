@@ -235,3 +235,55 @@ fn a_redirect_to_another_host_does_not_take_the_token_along() {
         assert_no_token(&requests, &[LOCKED_TOKEN]);
     }
 }
+
+/// The attributes of an element: names and values.
+fn attributes(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+#[test]
+fn an_elements_token_is_bound_to_the_server_of_its_attributes_and_to_nothing_it_shows() {
+    use voxstrata_studio::{credential_of_element, token_server_of_element};
+    let a = "http://a.example:8000/runs/one/result.zarr";
+    let b = "http://b.example:9000/runs/two/result.zarr";
+    // the server of the store the attributes name, or the server they name
+    let of_store = token_server_of_element(attributes(&[("store", a), ("height", "400")]))
+        .expect("the store's server");
+    assert!(of_store.starts_with("http://a.example:8000/"), "{of_store}");
+    let of_server = token_server_of_element(attributes(&[("server", "http://a.example:8000/")]));
+    assert_eq!(of_server.as_deref(), Some("http://a.example:8000/"));
+    // attributes naming no server (nothing, a path, a synthetic field) bind to none
+    for none in [
+        attributes(&[]),
+        attributes(&[("store", "runs/one/result.zarr")]),
+        attributes(&[("synthetic", "64")]),
+    ] {
+        assert_eq!(token_server_of_element(none.clone()), None, "{none:?}");
+    }
+    // the token bound opens its server and is said to no other address: not a store of another
+    // host the element shows by now, whoever named it
+    let bound = credential_of_element(Some("s3cret"), Some(&of_store)).expect("bound");
+    assert_eq!(bound.bearer_for(a).as_deref(), Some("Bearer s3cret"));
+    assert_eq!(bound.bearer_for(b), None);
+    // a token bound to no server is no credential: nothing can send it
+    assert!(credential_of_element(Some("s3cret"), None).is_none());
+    assert!(credential_of_element(None, Some(&of_store)).is_none());
+    assert!(credential_of_element(Some("s3cret"), Some("runs/one")).is_none());
+    // the binding is of the attributes alone: a view on another host (what the reader typed,
+    // which an element started anew shows) is no argument of it, and the link of such a start
+    // would name the other host
+    let resumed =
+        voxstrata_studio::PageLink::resumed(&format!("store={b}"), attributes(&[("store", a)]));
+    let by_view = voxstrata_studio::credential_of_link(&resumed, "s3cret").expect("a server");
+    assert!(
+        by_view.bearer_for(b).is_some(),
+        "the hazard the binding avoids"
+    );
+    assert_eq!(
+        token_server_of_element(attributes(&[("store", a)])).as_deref(),
+        Some(of_store.as_str())
+    );
+}

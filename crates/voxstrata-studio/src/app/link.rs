@@ -280,6 +280,30 @@ pub fn credential_of_link(link: &PageLink, token: &str) -> Option<Credential> {
     }
 }
 
+/// The server a token is for which a page sets on its `<voxstrata-studio>` element, whose
+/// attributes are `attributes` as the page sets it: the server they name, else that of their
+/// store; none where they name neither at an `http` address. The element binds its token to
+/// this once and keeps the binding ([`credential_of_element`]): what the element shows later
+/// (a store its reader typed, the view it starts anew with) is not asked.
+pub fn token_server_of_element(
+    attributes: impl IntoIterator<Item = (String, String)>,
+) -> Option<String> {
+    match PageLink::of_element(attributes).opens() {
+        Opens::StoreOfServer(_, address) | Opens::Server(address) | Opens::Store(address) => {
+            crate::server_view::server_of(&address).map(|server| server.to_string())
+        }
+        Opens::Run(_) | Opens::Synthetic | Opens::Nothing => None,
+    }
+}
+
+/// The token `token` of an element as that of the server `token_for` it was bound to
+/// ([`token_server_of_element`], or the server which took a token its reader typed). A token
+/// bound to no server opens nothing and is sent nowhere: there is no other way from an
+/// element's token to a request, whatever the element shows.
+pub fn credential_of_element(token: Option<&str>, token_for: Option<&str>) -> Option<Credential> {
+    Credential::new(token_for?, token?)
+}
+
 /// The store of a link to open from the server's list, and the link.
 #[derive(Debug)]
 pub(super) struct LinkStore {

@@ -214,12 +214,23 @@ fn link_of(host: &web_sys::Element, view: Option<String>) -> PageLink {
     }
 }
 
+/// The server a token is for which the page sets on an element whose attributes are those of
+/// `at` (the element itself, or what holds its attributes as the token was set): the server
+/// they name, else their store's ([`voxstrata_studio::token_server_of_element`]); undefined
+/// where they name none. `element.js` binds the token to it once and keeps the binding.
+#[wasm_bindgen]
+pub fn token_server(at: &web_sys::Element) -> Option<String> {
+    voxstrata_studio::token_server_of_element(attributes_of(at))
+}
+
 /// Start Studio in the element `host` on its `canvas`, saying how it opens in `status`; the
 /// wasm `module` (compiled once by `element.js`) starts its workers from `base` (where
 /// `element.js` is). It shows the view `view` (the query of its last `change`, where it was
-/// started before), else its attributes; it reads the server of its store with `token` (the
-/// element's `token` property: the token of that server, sent to no other host), or, where
-/// the token was typed in the element, the server `token_for` which took it.
+/// started before), else its attributes; it reads with `token` (the element's `token`
+/// property) the server `token_for` the token is bound to and no other host: the server of the
+/// element's attributes as the page set the token ([`token_server`]), or the server which took
+/// a token typed in the element. A token bound to no server is not used: what the element
+/// shows (its view, a store its reader typed) never says where a token goes.
 /// `tell(kind, detail)` is given what the window tells (the element's events),
 /// `keep(token, server)` a token the reader typed at a server's prompt and that server.
 #[allow(clippy::too_many_arguments)]
@@ -237,10 +248,7 @@ pub async fn start_element(
     keep: js_sys::Function,
 ) -> Result<WebHandle, JsValue> {
     let link = link_of(&host, view);
-    let token = token.and_then(|token| match token_for {
-        Some(server) => voxstrata_studio::Credential::new(&server, &token),
-        None => voxstrata_studio::credential_of_link(&link, &token),
-    });
+    let token = voxstrata_studio::credential_of_element(token.as_deref(), token_for.as_deref());
     let shown = status.clone();
     let base = base.trim_end_matches('/').to_owned();
     let hooks = move |app: StudioApp| {

@@ -736,13 +736,18 @@ pub fn server_to_ask(url: &Url) -> Url {
 /// it is for: the server whose stores a store's address is under (else its host), or the server
 /// the address itself names. None where the address is no `http` address.
 pub fn credential_of(address: &str, token: &str) -> Option<Credential> {
+    Credential::new(server_of(address)?.as_str(), token)
+}
+
+/// The server the address `address` is of: the server whose stores a store's address is under
+/// (else its host), or the server the address itself names. None where it is no address.
+pub fn server_of(address: &str) -> Option<Url> {
     let url = Url::parse(address).ok()?;
-    let server = if is_store_url(url.as_str()) {
+    Some(if is_store_url(url.as_str()) {
         server_to_ask(&url)
     } else {
         ServeClient::new(url, None).base().clone()
-    };
-    Credential::new(server.as_str(), token)
+    })
 }
 
 /// The token in the fragment of `url` (`#token=...`), as the server prints its address.
