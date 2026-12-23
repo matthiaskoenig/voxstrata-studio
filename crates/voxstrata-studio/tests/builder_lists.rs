@@ -209,13 +209,19 @@ fn tab_reaches_every_row_of_a_long_outline_and_what_follows() {
     let list = List::Outline;
     let mut all = vec!["channel".to_owned(), "Scene".into(), "Fields".into()];
     all.extend((0..202).map(|i| format!("f{i}")));
-    let last = [
-        "Time",
-        "Cells",
-        "Sinusoids",
-        "Perfusion",
-        "Pharmacokinetics",
-    ];
+    all.extend(
+        [
+            "Time",
+            "Cells",
+            "Perfusion",
+            "Bile",
+            "Voxel",
+            "Mesh",
+            "Solver",
+            "Result",
+        ]
+        .map(String::from),
+    );
     focus(&mut h, list, "channel");
     let walk = |h: &mut Window, modifiers: Modifiers| {
         let mut seen = vec![list.focused_name(h)];
@@ -234,13 +240,7 @@ fn tab_reaches_every_row_of_a_long_outline_and_what_follows() {
         seen
     };
     let seen = walk(&mut h, Modifiers::NONE);
-    assert_eq!(seen[..all.len().min(seen.len())], all);
-    for name in last {
-        let row = h.query_by_role_and_label(Role::ListItem, name);
-        if row.is_some() {
-            assert!(seen.iter().any(|s| s == name), "{name} is passed over");
-        }
-    }
+    assert_eq!(seen, all);
     assert_eq!(list.focused_in_sight(&mut h), "Result");
     let mut back = walk(&mut h, Modifiers::SHIFT);
     back.reverse();

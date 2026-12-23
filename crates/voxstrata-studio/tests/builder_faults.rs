@@ -8,6 +8,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use build::*;
 use egui::accesskit::Role;
@@ -581,6 +582,96 @@ fn a_study_past_the_limit_is_saved_again_and_again_with_a_warning() {
     assert!(!says(&h, "larger than"));
 }
 
+/// What is said of the channel past the limit, before it is left.
+const TOO_LARGE: &str = "The study is larger than 32 MiB, and Studio will not open it again.";
+
+/// The channel's window, its study past the limit and not saved.
+fn past_the_limit(path: &Path) -> Window {
+    let given = path.display().to_string();
+    let mut h = harness([1280.0, 800.0], move |cc| {
+        let app = StudioApp::launch(cc, Some(&given), None).expect("the window opens");
+        app.with_checks(Box::new(NoChecks(None)))
+    });
+    settle(&mut h);
+    let large = "x".repeat(33 << 20);
+    h.state_mut()
+        .edit_study(set("/time/outputs", json!([large])));
+    settle(&mut h);
+    h
+}
+
+#[test]
+fn a_study_past_the_limit_is_told_of_before_a_new_one_takes_its_place() {
+    let (_root, path) = a_channel();
+    let mut h = past_the_limit(&path);
+    let place = |h: &Window| h.state().builder().unwrap().place.clone();
+    let begin = |h: &mut Window| {
+        palette(h, "New study");
+        settle(h);
+        // (Save has the focus)
+        h.key_press(Key::Enter);
+        until_said(h, TOO_LARGE);
+        assert_eq!(place(h), Place::Disk(path.clone()), "it is still open");
+        assert!(std::fs::metadata(&path).unwrap().len() > 33 << 20);
+    };
+    begin(&mut h);
+    // it can be made smaller yet
+    click(&mut h, "Keep it open");
+    settle(&mut h);
+    assert_eq!(place(&h), Place::Disk(path.clone()));
+    assert!(!unsaved(&h));
+    h.state_mut().edit_study(set("/time/dt", json!(0.5)));
+    settle(&mut h);
+    begin(&mut h);
+    let mut results = SnapshotResults::new();
+    h.set_size(vec2(900.0, 600.0));
+    // (the word on it as it was kept open goes)
+    for _ in 0..60 {
+        h.step();
+    }
+    snapshot(&mut h, &mut results, "builder_too_large");
+    compare(results);
+    click(&mut h, "Go on");
+    settle(&mut h);
+    assert_eq!(place(&h), Place::New);
+}
+
+#[test]
+fn a_study_past_the_limit_is_told_of_before_the_window_closes() {
+    let (_root, path) = a_channel();
+    let mut h = past_the_limit(&path);
+    let root = egui::ViewportId::ROOT;
+    let commands = |h: &Window| h.output().viewport_output[&root].commands.clone();
+    let events = |h: &mut Window, events: Vec<egui::ViewportEvent>| {
+        h.input_mut().viewports.get_mut(&root).unwrap().events = events;
+    };
+    events(&mut h, vec![egui::ViewportEvent::Close]);
+    h.step();
+    assert_eq!(commands(&h), [egui::ViewportCommand::CancelClose]);
+    events(&mut h, Vec::new());
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    let start = Instant::now();
+    while !says(&h, TOO_LARGE) {
+        assert!(!commands(&h).contains(&egui::ViewportCommand::Close));
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{:#?}",
+            words(&h)
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!commands(&h).contains(&egui::ViewportCommand::Close));
+    h.get_by_role_and_label(Role::Button, "Go on").click();
+    let mut all = Vec::new();
+    for _ in 0..4 {
+        h.step();
+        all.extend(commands(&h));
+    }
+    assert!(all.contains(&egui::ViewportCommand::Close));
+}
+
 #[test]
 fn a_study_is_not_saved_over_what_is_no_file() {
     let (root, path) = a_channel();
@@ -976,6 +1067,7 @@ fn the_question_about_a_shared_scene_in_pictures() {
     palette(&mut h, "save as");
     settle(&mut h);
     assert_says(&h, "both studies use it");
+    assert_says(&h, "The scene as it is now is lost.");
     let cancel = |h: &Window| h.get_by_role_and_label(Role::Button, "Cancel").rect();
     assert!(h.get_by_role_and_label(Role::Button, "Cancel").is_focused());
     snapshot(&mut h, &mut results, "builder_shared_scene_dark");

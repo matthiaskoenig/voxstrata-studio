@@ -111,6 +111,8 @@ pub(super) struct BuildMode {
     leaving: Option<Next>,
     /// What follows once the save under way is done.
     then: Option<Next>,
+    /// Told: what is wrong with the study as it was saved, before this follows.
+    warned: Option<(Next, String)>,
     replace: Option<Replace>,
     /// The document and its revision that the user gave up for the study being read.
     discarded: Option<(u64, u64)>,
@@ -134,6 +136,7 @@ impl Default for BuildMode {
             save_again: false,
             leaving: None,
             then: None,
+            warned: None,
             replace: None,
             discarded: None,
             given_up: false,
@@ -153,7 +156,7 @@ impl BuildMode {
 
     /// Whether a question waits for its answer.
     fn asks(&self) -> bool {
-        self.leaving.is_some() || self.replace.is_some()
+        self.leaving.is_some() || self.warned.is_some() || self.replace.is_some()
     }
 }
 
@@ -570,6 +573,7 @@ impl StudioApp {
         self.build.documents += 1;
         self.build.failed = None;
         self.build.replace = None;
+        self.build.warned = None;
         self.build.shown = true;
         // (what was to follow was to follow the study before)
         self.build.then = None;
@@ -705,8 +709,12 @@ impl StudioApp {
                     // (a save asked for since takes along what was edited since)
                     let again = self.build.save_again && builder.unsaved();
                     if !again && let Some(next) = self.build.then.take() {
-                        // asks again where something was edited while it was saved
-                        self.leave(next);
+                        // (a message would go with the window, or stay behind a study it is not of)
+                        match builder.take_too_large() {
+                            Some(large) => self.build.warned = Some((next, large)),
+                            // asks again where something was edited while it was saved
+                            None => self.leave(next),
+                        }
                     }
                 }
             }
@@ -981,6 +989,30 @@ impl StudioApp {
     pub(super) fn build_dialogs(&mut self, ctx: &egui::Context) {
         self.ask_replace(ctx);
         self.ask_leave(ctx);
+        self.ask_warned(ctx);
+    }
+
+    /// Tells what is wrong with the study that was saved, while it is still open to be changed.
+    fn ask_warned(&mut self, ctx: &egui::Context) {
+        let (Some((_, large)), Some(builder)) = (&self.build.warned, &self.builder) else {
+            return;
+        };
+        let question = Question {
+            id: "saved-too-large",
+            title: format!("Leave {}?", builder.name()),
+            body: vec![format!("It is saved. {large}")],
+            buttons: &["Go on", "Keep it open"],
+            focus: 1,
+        };
+        match question.ask(ctx) {
+            None => {}
+            Some(0) => {
+                if let Some((next, _)) = self.build.warned.take() {
+                    self.leave(next);
+                }
+            }
+            Some(_) => self.build.warned = None,
+        }
     }
 
     fn ask_leave(&mut self, ctx: &egui::Context) {
@@ -1049,10 +1081,12 @@ impl StudioApp {
         });
         let one = replace.files.len() == 1;
         let mut body: Vec<String> = body.collect();
-        body.push(
-            "What it holds is lost."
-                .replace("it holds", if one { "it holds" } else { "they hold" }),
-        );
+        let lost = match replace.files.as_slice() {
+            [(_, There::Shared)] => "The scene as it is now is lost.",
+            [_] => "What it holds is lost.",
+            _ => "What they hold is lost.",
+        };
+        body.push(lost.into());
         let question = Question {
             id: "replace-files",
             title: if one {

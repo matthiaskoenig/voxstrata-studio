@@ -622,13 +622,21 @@ impl Builder {
             }
         };
         self.word_due = None;
-        if let Some(what) = self.too_large.take() {
-            let most = files::MAX_STUDY >> 20;
-            word.push_str(&format!(
-                " {what} larger than {most} MiB, and Studio will not open it again."
-            ));
+        if let Some(large) = self.take_too_large() {
+            word.push(' ');
+            word.push_str(&large);
         }
         Some(word)
+    }
+
+    /// The word on a study saved past what Studio reads, once. It waits for no check: it is told
+    /// before the study is left.
+    pub(crate) fn take_too_large(&mut self) -> Option<String> {
+        let what = self.too_large.take()?;
+        let most = files::MAX_STUDY >> 20;
+        Some(format!(
+            "{what} larger than {most} MiB, and Studio will not open it again."
+        ))
     }
 }
 
