@@ -8,7 +8,7 @@ use voxstrata_data::volume::BrickSource;
 use voxstrata_ui::widgets::ToastKind;
 
 use super::Studio;
-use super::inputs::{free_path, is_there};
+use super::inputs::{is_there, reserve};
 
 /// What makes an export's batch, on the export's thread.
 pub(super) type ExportBatch =
@@ -56,6 +56,30 @@ impl Studio {
             })
             .collect();
         let (time, last) = (self.time, self.times.len().saturating_sub(1) as u32);
+        // its name is reserved now, before it is drawn: an export asked for meanwhile takes
+        // the next one, and neither writes over the other
+        let file = if movie {
+            format!("{name}.mp4")
+        } else {
+            format!("{name}-t{time}.png")
+        };
+        // (without ffmpeg a movie is a folder of frames: that is not there yet either)
+        let frames = |p: &std::path::Path| movie && is_there(&voxstrata_batch::frames_dir(p));
+        let path = match reserve(&dir, &file, frames) {
+            Ok(path) => path,
+            Err(e) => {
+                self.toasts.add(
+                    ctx,
+                    ToastKind::Error,
+                    format!(
+                        "The export failed: {file} could not be made in {}: {e}.",
+                        dir.display()
+                    ),
+                    8.0,
+                );
+                return;
+            }
+        };
         let (sender, ctx) = (self.exports.0.clone(), ctx.clone());
         self.toasts.add(
             &ctx,
@@ -69,42 +93,37 @@ impl Studio {
         );
         std::thread::spawn(move || {
             // a mesh's batch is made here: its presenter starts from the window's pieces
-            let mut batch = match made() {
-                Ok(batch) => batch,
-                Err(e) => {
-                    let _ = sender.send(Err(e.to_string()));
-                    ctx.request_repaint();
-                    return;
-                }
-            };
-            let result = if movie {
-                // (without ffmpeg the movie is a folder of frames: neither is there yet)
-                let file = format!("{name}.mp4");
-                let path = free_path(&dir, &file, |p| {
-                    is_there(p) || is_there(&voxstrata_batch::frames_dir(p))
-                });
-                pollster::block_on(voxstrata_batch::movie_of(
-                    &mut batch,
-                    size,
-                    0..=last,
-                    10,
-                    &path,
-                    &mut |_, _| {},
-                ))
-                .map(|made| match made {
-                    voxstrata_batch::MovieOutput::Mp4(p)
-                    | voxstrata_batch::MovieOutput::Frames(p) => (p, file),
-                })
-                .map_err(|e| e.to_string())
-            } else {
-                let file = format!("{name}-t{time}.png");
-                let path = free_path(&dir, &file, is_there);
-                pollster::block_on(batch.frame(size, None))
+            let result = made().map_err(|e| e.to_string()).and_then(|mut batch| {
+                if movie {
+                    pollster::block_on(voxstrata_batch::movie_of(
+                        &mut batch,
+                        size,
+                        0..=last,
+                        10,
+                        &path,
+                        &mut |_, _| {},
+                    ))
+                    .map(|made| match made {
+                        voxstrata_batch::MovieOutput::Mp4(p) => p,
+                        // (the frames are in a folder beside the name reserved, which goes)
+                        voxstrata_batch::MovieOutput::Frames(p) => {
+                            let _ = std::fs::remove_file(&path);
+                            p
+                        }
+                    })
                     .map_err(|e| e.to_string())
-                    .and_then(|picture| picture.save(&path).map_err(|e| e.to_string()))
-                    .map(|()| (path, file))
-            };
-            let _ = sender.send(result);
+                } else {
+                    pollster::block_on(batch.frame(size, None))
+                        .map_err(|e| e.to_string())
+                        .and_then(|picture| picture.save(&path).map_err(|e| e.to_string()))
+                        .map(|()| path.clone())
+                }
+            });
+            if result.is_err() {
+                // nothing was exported: the name reserved is free again
+                let _ = std::fs::remove_file(&path);
+            }
+            let _ = sender.send(result.map(|path| (path, file)));
             ctx.request_repaint();
         });
     }

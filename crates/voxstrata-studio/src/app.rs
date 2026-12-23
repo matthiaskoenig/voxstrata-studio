@@ -1448,6 +1448,12 @@ impl StudioApp {
         self.st_mut().stage.capture(index as u64)
     }
 
+    /// Export the document as shown into `dir` (`movie`: over every time), as the commands do.
+    pub fn export_to(&mut self, movie: bool, dir: std::path::PathBuf) {
+        let ctx = self.base.ctx.clone();
+        self.st_mut().export(&ctx, movie, dir);
+    }
+
     /// The document's picture at `size` pixels as it is shown now (its time, look and data), drawn
     /// by voxstrata-batch with every brick read: what Export picture writes.
     #[cfg(not(target_arch = "wasm32"))]

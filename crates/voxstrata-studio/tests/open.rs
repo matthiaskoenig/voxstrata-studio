@@ -902,3 +902,42 @@ fn an_export_goes_to_the_folder_chosen() {
     assert_eq!(std::fs::read(&first).unwrap(), picture);
     assert_ne!(std::fs::read(&next).unwrap(), picture);
 }
+
+#[test]
+fn two_exports_started_at_once_are_two_files() {
+    let root = tempfile::tempdir().unwrap();
+    // (a mesh store: its export is made and drawn on the export's own thread)
+    let store = root.path().join("run.zarr");
+    mesh(&store);
+    let to: PathBuf = root.path().join("figures");
+    std::fs::create_dir(&to).unwrap();
+    let mut h = harness([1280.0, 800.0], move |cc| {
+        StudioApp::launch(cc, Some(&store.display().to_string()), None).expect("the window opens")
+    });
+    settle(&mut h);
+    // the second is asked for before the first is drawn: each has a name of its own
+    h.state_mut().export_to(false, to.clone());
+    h.state_mut().export_to(false, to.clone());
+    let (first, next) = (to.join("run-t0.png"), to.join("run-t0-1.png"));
+    let start = Instant::now();
+    let both = |h: &Harness<'static, StudioApp>| {
+        says(h, &format!("Saved {}.", first.display()))
+            && says(
+                h,
+                &format!("Saved {}: run-t0.png was there already.", next.display()),
+            )
+    };
+    while !both(&h) {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "both exports should be said, each with its own file: {:?}",
+            words(&h)
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for file in [&first, &next] {
+        let picture = image::open(file).expect("the picture written");
+        assert!(picture.width() > 400, "{}", file.display());
+    }
+}

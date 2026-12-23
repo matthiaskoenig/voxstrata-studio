@@ -1093,8 +1093,8 @@ pub fn two_steps(values: impl Iterator<Item = f64>, height: f32) -> [f64; 2] {
     if constant {
         // a total which does not change: a span about it
         let pad = (hi.abs() * 0.05).max(1e-12);
-        lo -= pad;
-        hi += pad;
+        lo = (lo - pad).max(-f64::MAX);
+        hi = (hi + pad).min(f64::MAX);
     }
     // the labels' step: the least nice one which keeps them apart over a span of two steps, or of
     // one where the lane is too low for two (the plot's room about them takes its share)
@@ -1119,11 +1119,18 @@ pub fn two_steps(values: impl Iterator<Item = f64>, height: f32) -> [f64; 2] {
             (false, _) => [lo, hi],
         };
     }
-    let mut step = nice_step((hi - lo) / 2.0);
-    loop {
+    // (half the span, of the halves: the span of values at both ends of the numbers is beyond
+    // them)
+    let mut step = nice_step(hi / 2.0 - lo / 2.0);
+    // a few steps up always end the search but at the ends of the numbers, where a step or a
+    // bound is no number any more: there the values' own span is all there is to show
+    for _ in 0..STEP_ROUNDS {
         let a = (lo / step).floor() * step;
         let b = (hi / step).ceil() * step;
         let b = b.max(a + least * step);
+        if !(a.is_finite() && b.is_finite() && a < b) {
+            break;
+        }
         if step / (b - a) * height >= f64::from(Y_LABEL_SPACING) {
             return [a, b];
         }
@@ -1134,7 +1141,12 @@ pub fn two_steps(values: impl Iterator<Item = f64>, height: f32) -> [f64; 2] {
         }
         step = next_nice(step);
     }
+    [lo, hi]
 }
+
+/// The most steps tried for a lane's bounds ([`two_steps`]): each is the next nice one, about
+/// three a decade, and a lane's labels are apart within a few.
+const STEP_ROUNDS: usize = 64;
 
 /// A lane as it was drawn last.
 #[derive(Clone, Debug, PartialEq)]
@@ -1339,6 +1351,35 @@ mod tests {
                 "odd",
             ]
         );
+    }
+
+    #[test]
+    fn the_bounds_of_values_at_the_end_of_the_numbers_are_found() {
+        // on a thread of its own: a search which has no end is told, not waited for
+        for values in [
+            vec![1e308, 1.7e308],
+            vec![-1.7e308, 1.7e308],
+            vec![f64::MAX, f64::MAX],
+            vec![-f64::MAX, 0.0],
+            vec![f64::MIN_POSITIVE, 2.0 * f64::MIN_POSITIVE],
+            vec![5e-324, 1e-323],
+        ] {
+            for height in [LANE_LEAST, 200.0] {
+                let (tell, told) = std::sync::mpsc::channel();
+                let given = values.clone();
+                std::thread::spawn(move || tell.send(two_steps(given.into_iter(), height)));
+                let bounds = told.recv_timeout(std::time::Duration::from_secs(5));
+                assert!(bounds.is_ok(), "no bounds for {values:?} in 5 s");
+                let [a, b] = bounds.unwrap();
+                assert!(
+                    a < b && a.is_finite() && b.is_finite(),
+                    "{values:?}: {a} to {b}"
+                );
+                for v in &values {
+                    assert!((a..=b).contains(v), "{v} in {a} to {b}");
+                }
+            }
+        }
     }
 
     #[test]
