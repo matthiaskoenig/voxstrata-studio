@@ -7,8 +7,11 @@
 //! off here and there are another rasterizer's rounding, pixels off together are a change.
 //!
 //! The snapshots are made and compared on one pinned rasterizer (`ci/pictures`, `cargo xtask
-//! pictures`), where they are the same to the pixel; the allowance is for a run on the Mesa of
-//! one's own machine.
+//! pictures`), where they are the same to the pixel and the comparison is strict
+//! ([`Limit::PINNED`]: that image sets `VOXSTRATA_PICTURES=pinned`). On the Mesa of one's own
+//! machine the comparison is loose ([`Limit::OWN_MESA`]) and says so: it passes what another
+//! rasterizer rounds otherwise, and with it speckles a change of Studio could leave. The gate
+//! is the pinned one.
 
 use std::path::{Path, PathBuf};
 
@@ -19,14 +22,57 @@ use image::{Rgba, RgbaImage};
 /// rasterizers of other versions round by a level or two.
 const LEVELS: u8 = 8;
 
-/// How many pixels of a picture may be off, wherever they are: an edge which falls just at a
-/// sample is covered in one rasterizer and not in another, and a picture has many edges.
-const SCATTERED: usize = 100;
+/// The variable which says where the pictures are compared: `pinned` in the image of
+/// `ci/pictures` (its Dockerfile sets it), anything else on a machine's own Mesa.
+pub const WHERE: &str = "VOXSTRATA_PICTURES";
 
-/// How many pixels off may touch one another (by a side or a corner): what an edge rounded the
-/// other way leaves is a pixel here and one there, what a change of Studio leaves is a mark. A
-/// dot of 3 by 3 pixels is one; the smallest icon has several times as many.
-const TOGETHER: usize = 6;
+/// How far a picture may be off its snapshot and still be the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    /// How many pixels of a picture may be off (by more than [`LEVELS`]), wherever they are.
+    pub scattered: usize,
+    /// How many pixels off may touch one another (by a side or a corner).
+    pub together: usize,
+    /// What the limit is called where a comparison says it.
+    pub name: &'static str,
+}
+
+impl Limit {
+    /// On the pinned rasterizer: 12 pixels, as before the image was pinned, of which no more
+    /// than 4 touch. The image draws the same pixels in each run here; the allowance is for
+    /// another CPU under it (llvmpipe makes its code for the machine's vector width), which no
+    /// run on a CI runner has shown yet. Twenty speckles on a vessel's cap fail it.
+    pub const PINNED: Limit = Limit {
+        scattered: 12,
+        together: 4,
+        name: "strict, of the pinned rasterizer",
+    };
+
+    /// On a machine's own Mesa: 100 pixels wherever they are (an edge which falls just at a
+    /// sample is covered in one rasterizer and not in another, and a picture has many edges),
+    /// of which no more than 6 touch (a dot of 3 by 3 pixels is a mark; the smallest icon has
+    /// several times as many). It passes speckles too: it is no gate.
+    pub const OWN_MESA: Limit = Limit {
+        scattered: 100,
+        together: 6,
+        name: "LOOSE, of a machine's own Mesa (`cargo xtask pictures` compares strictly)",
+    };
+
+    /// The limit of where this runs: [`Limit::PINNED`] where [`WHERE`] says `pinned`, else
+    /// [`Limit::OWN_MESA`].
+    pub fn here() -> Limit {
+        Limit::of(std::env::var(WHERE).ok().as_deref())
+    }
+
+    /// The limit where [`WHERE`] is `place`.
+    pub fn of(place: Option<&str>) -> Limit {
+        if place == Some("pinned") {
+            Limit::PINNED
+        } else {
+            Limit::OWN_MESA
+        }
+    }
+}
 
 /// How `new` is off `old` (of the same size).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,9 +84,9 @@ pub struct Off {
 }
 
 impl Off {
-    /// Whether the two are one picture to the eye: drawn by another rasterizer at most.
-    pub fn same(self) -> bool {
-        self.pixels <= SCATTERED && self.together <= TOGETHER
+    /// Whether the two are one picture within `limit`.
+    pub fn same(self, limit: Limit) -> bool {
+        self.pixels <= limit.scattered && self.together <= limit.together
     }
 }
 
@@ -94,11 +140,24 @@ pub fn compare(new: &RgbaImage, name: &str) -> SnapshotResult {
         return Ok(());
     }
     let update = std::env::var("UPDATE_SNAPSHOTS").unwrap_or_default();
-    compare_in(Path::new("tests/snapshots"), new, name, &update)
+    let limit = Limit::here();
+    // (said once a test binary, where the limit is the loose one: such a run is no gate)
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if limit != Limit::PINNED {
+        SAID.call_once(|| eprintln!("snapshots: compared with the limit {}", limit.name));
+    }
+    compare_in(Path::new("tests/snapshots"), new, name, &update, limit)
 }
 
-/// [`compare`] with the snapshots of `folder`, updated as `update` (`UPDATE_SNAPSHOTS`) says.
-pub fn compare_in(folder: &Path, new: &RgbaImage, name: &str, update: &str) -> SnapshotResult {
+/// [`compare`] with the snapshots of `folder`, updated as `update` (`UPDATE_SNAPSHOTS`) says,
+/// within `limit`.
+pub fn compare_in(
+    folder: &Path,
+    new: &RgbaImage,
+    name: &str,
+    update: &str,
+    limit: Limit,
+) -> SnapshotResult {
     let at = |ending: &str| -> PathBuf { folder.join(format!("{name}{ending}.png")) };
     let write = |picture: &RgbaImage, path: PathBuf| {
         std::fs::create_dir_all(folder)
@@ -118,14 +177,15 @@ pub fn compare_in(folder: &Path, new: &RgbaImage, name: &str, update: &str) -> S
         }),
         Ok(old) if update == "force" && old != *new => return write(new, at("")),
         Ok(old) => match how_off(&old, new) {
-            how if how.same() => None,
+            how if how.same(limit) => None,
             Off {
                 pixels: n,
                 together,
             } => {
                 eprintln!(
-                    "snapshot {name}: {n} pixels differ (allowed {SCATTERED}), {together} of \
-                     them together (allowed {TOGETHER})"
+                    "snapshot {name}: {n} pixels differ (allowed {}), {together} of them \
+                     together (allowed {}); the limit is {}",
+                    limit.scattered, limit.together, limit.name
                 );
                 if update.is_empty() || update == "0" {
                     let mut diff = new.clone();

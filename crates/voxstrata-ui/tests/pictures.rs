@@ -4,6 +4,7 @@
 mod picture;
 
 use image::{Rgba, RgbaImage};
+use picture::Limit;
 
 /// A bar of a window, with the magnifier of a search button on it or not.
 fn bar(button: bool) -> RgbaImage {
@@ -39,7 +40,7 @@ fn edge(smooth: bool) -> RgbaImage {
 fn a_missing_button_or_a_changed_outline_fails_the_comparison() {
     let dir = tempfile::tempdir().expect("a folder");
     let compare = |new: &RgbaImage, name: &str, update: &str| {
-        picture::compare_in(dir.path(), new, name, update)
+        picture::compare_in(dir.path(), new, name, update, Limit::PINNED)
     };
     for (name, old, new) in [
         ("button", bar(false), bar(true)),
@@ -75,8 +76,10 @@ fn marked(marks: &[(u32, u32, u32, u32)]) -> RgbaImage {
 #[test]
 fn pixels_off_here_and_there_pass_and_a_small_mark_does_not() {
     let dir = tempfile::tempdir().expect("a folder");
-    let compare = |new: &RgbaImage| picture::compare_in(dir.path(), new, "plain", "");
-    picture::compare_in(dir.path(), &marked(&[]), "plain", "1").expect("made");
+    // (on a machine's own Mesa: the loose limit)
+    let loose = Limit::OWN_MESA;
+    let compare = |new: &RgbaImage| picture::compare_in(dir.path(), new, "plain", "", loose);
+    picture::compare_in(dir.path(), &marked(&[]), "plain", "1", loose).expect("made");
     // edges rounded the other way by another rasterizer: single pixels all over the picture,
     // more of them than a mark has
     let scattered = |n: u32| -> Vec<(u32, u32, u32, u32)> {
@@ -97,4 +100,57 @@ fn pixels_off_here_and_there_pass_and_a_small_mark_does_not() {
     for kept in ["plain.new.png", "plain.diff.png"] {
         assert!(dir.path().join(kept).is_file(), "{kept}");
     }
+}
+
+/// The caps of vessels on a cut face before and after their speckles were repaired (a part of
+/// `studio_vessels.png` of voxstrata-studio, before and at 42c1152).
+fn caps() -> [RgbaImage; 2] {
+    ["caps_speckled.png", "caps_clean.png"].map(|name| {
+        let path = std::path::Path::new("tests/picture").join(name);
+        image::open(&path).expect("the picture").to_rgba8()
+    })
+}
+
+#[test]
+fn the_speckled_caps_are_another_picture() {
+    // about twenty speckles on a cap, plain to the eye: 21 pixels, at most 5 of them together
+    let [speckled, clean] = caps();
+    let off = picture::how_off(&clean, &speckled);
+    assert_eq!((off.pixels, off.together), (21, 5));
+    assert!(
+        !off.same(Limit::PINNED),
+        "{off:?} passes as the same picture on the pinned rasterizer"
+    );
+    // the comparison itself fails it there, and says by which limit
+    let dir = tempfile::tempdir().expect("a folder");
+    picture::compare_in(dir.path(), &clean, "caps", "1", Limit::PINNED).expect("made");
+    picture::compare_in(dir.path(), &clean, "caps", "", Limit::PINNED).expect("the same");
+    picture::compare_in(dir.path(), &speckled, "caps", "", Limit::PINNED)
+        .expect_err("the speckled caps are a change");
+    // a machine's own Mesa is compared loosely, which passes them: that run is no gate, and
+    // its limit says that it is the loose one
+    assert!(off.same(Limit::OWN_MESA));
+    assert!(Limit::OWN_MESA.name.contains("LOOSE"));
+    assert!(!Limit::PINNED.name.contains("LOOSE"));
+}
+
+#[test]
+fn the_strict_limit_is_that_of_the_pinned_image_alone() {
+    assert_eq!(Limit::of(Some("pinned")), Limit::PINNED);
+    for elsewhere in [None, Some(""), Some("own"), Some("PINNED ")] {
+        assert_eq!(Limit::of(elsewhere), Limit::OWN_MESA, "{elsewhere:?}");
+    }
+    // no looser than 12 pixels off by more than 8 levels, as before the image was pinned
+    const {
+        assert!(Limit::PINNED.scattered <= 12 && Limit::PINNED.together <= Limit::PINNED.scattered);
+    }
+    // the image says where it is
+    let image = std::fs::read_to_string("../../ci/pictures/Dockerfile").expect("the image");
+    assert!(
+        image
+            .lines()
+            .any(|l| l.starts_with("ENV ") && l.contains("VOXSTRATA_PICTURES=pinned")),
+        "ci/pictures/Dockerfile sets {}=pinned",
+        picture::WHERE
+    );
 }

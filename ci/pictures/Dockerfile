@@ -28,6 +28,7 @@ RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-too
         --component rustfmt,clippy --target wasm32-unknown-unknown \
     && chmod -R a+rX /opt/rustup /opt/cargo
 
-# The tests draw on lavapipe and compare their pictures.
-ENV WGPU_ADAPTER_NAME=llvmpipe VOXSTRATA_GOLDEN=compare CARGO_TERM_COLOR=always
+# The tests draw on lavapipe and compare their pictures, strictly: this is the rasterizer the
+# snapshots are made on (crates/voxstrata-ui/tests/picture/mod.rs, Limit::PINNED).
+ENV WGPU_ADAPTER_NAME=llvmpipe VOXSTRATA_GOLDEN=compare VOXSTRATA_PICTURES=pinned CARGO_TERM_COLOR=always
 WORKDIR /src
