@@ -117,7 +117,8 @@ const STYLE = `
   .hint.shown { opacity: 1; }
   /* where a view leaves it little room: as Studio's small text and its overlays' margins */
   .hint.compact { font-size: 11px; line-height: 1.25; padding: 4px 8px; }
-  /* over a low view's overlays: at its bottom, clear of the readout at its top */
+  /* over a low view's overlays, in the place Studio gives (under its tools, and under the
+     probe's readout at its top or above it at its bottom): at that place's bottom */
   .hint[data-fit="over"] { margin: auto auto 0; }
 `;
 
@@ -451,9 +452,10 @@ class VoxstrataStudio extends HTMLElement {
 
   // The hint centred in a room Studio leaves clear over the view at (x, y) of the canvas (its
   // title, tools, notes, time, readout, legend and scale bar uncovered): the first it fits in,
-  // as it is or else compact. Where it fits none, compact at the view's bottom under its
-  // tools (never over the bars beside the view); where the view is too low for that it is not
-  // shown. Its `data-fit` says which: "room", "over" or "none".
+  // as it is or else compact. Where it fits none, compact under the view's tools and clear of
+  // its probe's readout, over its other overlays (never over the bars beside the view); where
+  // the view is too low for that it is not shown. Its `data-fit` says which: "room", "over" or
+  // "none".
   #placeHint(x, y) {
     const handle = this.#run?.handle;
     const rooms = handle ? handle.hint_rooms(x, y) : [];

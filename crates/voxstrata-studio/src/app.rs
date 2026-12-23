@@ -1378,7 +1378,8 @@ impl StudioApp {
     }
 
     /// Where such a hint may stand over the panel's overlays where it fits none of its rooms:
-    /// within the panel, under its tools ([`PanelChrome::hint_over`]), in the page's CSS pixels.
+    /// within the panel, under its tools and clear of its readout ([`PanelChrome::hint_over`]), in
+    /// the page's CSS pixels.
     pub fn hint_over(&self, at: [f32; 2]) -> Vec<[f32; 4]> {
         self.hint_rects(at, |c| c.hint_over.as_slice())
     }
@@ -1945,7 +1946,8 @@ pub struct PanelChrome {
     /// readout (where it is drawn, else where it was last): the band across its middle, then
     /// the one beside what is at its left, those of them with room.
     pub hint_rooms: Vec<egui::Rect>,
-    /// Where a hint may cover the panel's overlays: within it, under its tools (none where
+    /// Where a hint may cover the panel's overlays: within it, under its tools and clear of
+    /// its probe's readout (under it where it is at the panel's top, else above it; none where
     /// they leave no room).
     pub hint_over: Option<egui::Rect>,
 }
@@ -5261,11 +5263,45 @@ impl Studio {
                 .is_some_and(|(at, readout)| at.intersects(readout))
         };
         let title_at = overlay_rect(ui.ctx(), rect, Corner::TopLeft, oid.with("tl"));
-        if !covered(title_at) {
+        let title_drawn = !covered(title_at);
+        // the legend and the geometry's keys likewise, and where the panel is too low to hold
+        // the legend under its tools (their rooms kept, so that nothing moves as they go)
+        let at = |corner, key: &str| overlay_rect(ui.ctx(), rect, corner, oid.with(key));
+        let legend_drawn = {
+            let legend = at(Corner::BottomRight, "br");
+            let reaches_tools = legend
+                .zip(at(Corner::TopRight, "tr"))
+                .is_some_and(|(legend, tools)| legend.top() < tools.bottom() + CHROME_GAP);
+            !covered(legend) && !reaches_tools
+        };
+        // what the tools leave of the panel's width at its top, for the content of an overlay
+        // in its left corner (its margins and its line apart)
+        let beside_tools = at(Corner::TopRight, "tr").map_or(f32::INFINITY, |tools| {
+            (tools.left() - CHROME_GAP - rect.left() - OVERLAY_INSET - 18.0).max(24.0)
+        });
+        if title_drawn {
+            // the title ends before the tools: without what the view is where both do not fit,
+            // and cut short where it alone does not
+            let width = |text: egui::WidgetText| {
+                text.into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                )
+                .size()
+                .x
+            };
+            let name = text(title.as_str(), weight::SEMIBOLD);
+            let what = RichText::new(what).weak();
+            let both = width(name.clone().into())
+                + ui.spacing().item_spacing.x
+                + width(what.clone().into());
             overlay(ui, rect, Corner::TopLeft, oid.with("tl"), |ui| {
-                ui.label(text(title.as_str(), weight::SEMIBOLD));
-                if roomy {
-                    ui.label(RichText::new(what).weak());
+                ui.set_max_width(beside_tools);
+                ui.add(egui::Label::new(name).truncate());
+                if roomy && both <= beside_tools {
+                    ui.label(what);
                 }
             });
         }
@@ -5321,8 +5357,14 @@ impl Studio {
                 }
             });
         });
-        if let Some(&now) = self.times.get(self.time)
+        // (the time, as the legend, only where the panel holds it under what is at its top)
+        let time_drawn = self.times.get(self.time).is_some()
             && !covered(time)
+            && !time.zip(title_at).is_some_and(|(time, title)| {
+                title_drawn && time.top() < title.bottom() + CHROME_GAP
+            });
+        if let Some(&now) = self.times.get(self.time)
+            && time_drawn
         {
             let (per, unit) =
                 voxstrata_ui::widgets::readable_unit(&self.times, &self.dataset.time_unit());
@@ -5347,18 +5389,30 @@ impl Studio {
             let room = (rect.width() - 2.0 * OVERLAY_INSET - 18.0 - beside).max(0.0);
             let bar_width = LEGEND_BAR.min(room);
             let (shown_bar, br) = if body {
-                let bar = overlay(ui, rect, Corner::BottomRight, oid.with("br"), |ui| {
+                let body = |ui: &mut Ui| {
                     ui.vertical(|ui| {
                         self.legend_body(ui, index, &parts, (bar_width, room), oid.with("iso"))
                     })
                     .inner
-                });
+                };
+                let (corner, id) = (Corner::BottomRight, oid.with("br"));
+                let bar = if legend_drawn {
+                    overlay(ui, rect, corner, id, body)
+                } else {
+                    voxstrata_ui::widgets::overlay_room(ui, rect, corner, id, body)
+                };
                 let at = overlay_rect(ui.ctx(), rect, Corner::BottomRight, oid.with("br"));
-                (bar, at)
+                (bar.filter(|_| legend_drawn), at)
             } else {
                 (None, None)
             };
-            if parts.extras() {
+            let keys_at = |ui: &Ui| {
+                let above = br.map_or(rect, |br| {
+                    rect.with_max_y(br.top() - CHROME_GAP + OVERLAY_INSET)
+                });
+                overlay_rect(ui.ctx(), above, Corner::BottomRight, oid.with("keys"))
+            };
+            if parts.extras() && !covered(keys_at(ui)) {
                 let above = br.map_or(rect, |br| {
                     rect.with_max_y(br.top() - CHROME_GAP + OVERLAY_INSET)
                 });
@@ -5366,6 +5420,20 @@ impl Studio {
                     ui.vertical(|ui| legend_extras(ui, &parts, bar_width, room));
                 });
                 keys_rect = overlay_rect(ui.ctx(), above, Corner::BottomRight, oid.with("keys"));
+            } else if parts.extras() {
+                // (under the readout: their room alone)
+                let above = br.map_or(rect, |br| {
+                    rect.with_max_y(br.top() - CHROME_GAP + OVERLAY_INSET)
+                });
+                voxstrata_ui::widgets::overlay_room(
+                    ui,
+                    above,
+                    Corner::BottomRight,
+                    oid.with("keys"),
+                    |ui| {
+                        ui.vertical(|ui| legend_extras(ui, &parts, bar_width, room));
+                    },
+                );
             } else if !parts.hidden_keys.is_empty() {
                 // the keys of a geometry which is hidden: their room alone
                 let above = br.map_or(rect, |br| {
@@ -5403,8 +5471,19 @@ impl Studio {
                 - rect.top()
                 - OVERLAY_INSET
                 - 10.0;
+            // (beside the tools it ends before them: its place wraps there)
+            let tools = overlay_rect(ui.ctx(), rect, Corner::TopRight, oid.with("tr"));
+            let limit = readout
+                .zip(tools)
+                .filter(|(readout, tools)| readout.top() < tools.bottom() + CHROME_GAP)
+                .map(|_| beside_tools);
             overlay(ui, above, Corner::BottomLeft, probe_id, |ui| {
-                ui.vertical(|ui| self.probe_readout(ui, index, room));
+                ui.vertical(|ui| {
+                    if let Some(limit) = limit {
+                        ui.set_max_width(limit);
+                    }
+                    self.probe_readout(ui, index, room);
+                });
             });
             probe_rect = overlay_rect(ui.ctx(), above, Corner::BottomLeft, probe_id);
         }
@@ -5497,10 +5576,10 @@ impl Studio {
         // where it all is, for tests
         let ctx = ui.ctx().clone();
         let mut overlays: Vec<(&'static str, egui::Rect)> = [
-            (Corner::TopLeft, "tl", true),
+            (Corner::TopLeft, "tl", title_drawn),
             (Corner::TopRight, "tr", true),
-            (Corner::BottomLeft, "bl", shown[0]),
-            (Corner::BottomRight, "br", shown[1]),
+            (Corner::BottomLeft, "bl", shown[0] && time_drawn),
+            (Corner::BottomRight, "br", shown[1] && legend_drawn),
         ]
         .into_iter()
         .filter(|(_, _, on)| *on)
@@ -5515,20 +5594,23 @@ impl Studio {
             .into_iter()
             .filter_map(|(key, r)| Some((key, r?)))
             .collect();
-        let hint_rooms = hint_rooms(
-            rect,
-            &overlays,
-            view_toggle,
-            notes_rect,
-            drawn_bar,
-            // the probe's readout where it is drawn, else where it was last (a pointer on the
-            // panel brings it back)
-            probe_rect.or_else(|| overlay_rect(&ctx, above, Corner::BottomLeft, probe_id)),
-        );
+        // the probe's readout where it is drawn, else where it was last (a pointer on the panel
+        // brings it back)
+        let readout =
+            probe_rect.or_else(|| overlay_rect(&ctx, above, Corner::BottomLeft, probe_id));
+        let hint_rooms = hint_rooms(rect, &overlays, view_toggle, notes_rect, drawn_bar, readout);
         let tools = overlay_rect(&ctx, rect, Corner::TopRight, oid.with("tr"))
             .map_or(rect.top(), |r| r.bottom());
-        let hint_over = Some(rect.shrink(CHROME_GAP).with_min_y(tools + CHROME_GAP))
-            .filter(|r| r.is_positive());
+        // (under the tools, and under the readout at the panel's top or above it at its bottom)
+        let within = rect.shrink(CHROME_GAP).with_min_y(tools + CHROME_GAP);
+        let hint_over = Some(match readout {
+            Some(r) if r.center().y < rect.center().y => {
+                within.with_min_y(within.top().max(r.bottom() + CHROME_GAP))
+            }
+            Some(r) => within.with_max_y(r.top() - CHROME_GAP),
+            None => within,
+        })
+        .filter(|r| r.is_positive());
         self.chrome[index] = PanelChrome {
             panel: rect,
             slice,

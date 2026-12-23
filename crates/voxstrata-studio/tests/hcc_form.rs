@@ -1600,6 +1600,37 @@ fn the_form_cut_by_its_actions_keeps_each_heading_with_its_rows() {
 }
 
 #[test]
+fn the_form_cut_by_its_actions_cuts_no_note_of_several_lines() {
+    // at 1280 x 800 the inputs scroll under the actions: a note of several lines is whole in
+    // view or not in it, never ended by the edge after its first line
+    for dark in [true, false] {
+        let (mut h, _worker) = harness("scene=hcc");
+        if !dark {
+            h.state_mut().set_light();
+        }
+        h.set_size(egui::vec2(1280.0, 800.0));
+        ready(&mut h);
+        for _ in 0..6 {
+            h.step();
+        }
+        let rect = panel(&h).inputs_rect().expect("the inputs' scroll area");
+        let mut notes = 0;
+        for label in h.query_all_by_role(Role::Label) {
+            let at = label.rect();
+            if at.height() < 20.0 || !rect.x_range().contains(at.center().x) {
+                continue;
+            }
+            notes += 1;
+            assert!(
+                at.bottom() <= rect.bottom() + 0.5 || at.top() >= rect.bottom() - 0.5,
+                "dark {dark}: the note at {at:?} is cut by the end of {rect:?}"
+            );
+        }
+        assert!(notes > 0, "the form has notes of several lines");
+    }
+}
+
+#[test]
 fn the_form_shows_that_more_of_it_follows() {
     // at 1280 x 800 the inputs end between two sections: their scroll bar shows, the pointer
     // elsewhere, that there are more

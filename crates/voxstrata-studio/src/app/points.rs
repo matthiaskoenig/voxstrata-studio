@@ -578,13 +578,17 @@ impl Studio {
                         None if resampled => " \u{00b7} resampled".to_owned(),
                         None => String::new(),
                     };
-                    ui.label(
-                        RichText::new(format!(
-                            "{}{what}",
-                            voxstrata_doc::format::format_point(*position_um)
-                        ))
-                        .size(t.text.small)
-                        .weak(),
+                    // (wrapped where the readout's width is limited: beside a panel's tools)
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{}{what}",
+                                voxstrata_doc::format::format_point(*position_um)
+                            ))
+                            .size(t.text.small)
+                            .weak(),
+                        )
+                        .wrap(),
                     );
                 }
                 if let Some(flow) = flow

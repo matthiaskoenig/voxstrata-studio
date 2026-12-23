@@ -67,10 +67,11 @@ pub fn inputs_ui(ui: &mut Ui, s: &mut HccSettings, idle: bool) -> egui::Rect {
     dose_at
 }
 
-/// A note of the form under its control.
+/// A note of the form with its control: whole in view or not in it, where the inputs scroll
+/// (their edge ends it after no first line).
 fn note(ui: &mut Ui, text: &str) {
     let t = voxstrata_ui::theme_in(ui);
-    ui.add(
+    let said = ui.add(
         egui::Label::new(
             egui::RichText::new(text)
                 .color(t.palette.muted)
@@ -78,6 +79,7 @@ fn note(ui: &mut Ui, text: &str) {
         )
         .wrap(),
     );
+    voxstrata_ui::widgets::keep_whole(ui.ctx(), said.rect);
 }
 
 /// The model, and what it is.

@@ -1630,7 +1630,7 @@ fn hint_clear(id: &str, what: &str) -> Result<(), String> {
 
 /// Whether the hint of the element `id` is shown (its `data-fit` not "none"); shown, it lies
 /// within its panel, never over the bars beside the view (the time bar, the slice's) nor over
-/// the view's tools.
+/// the view's tools or its probe's readout.
 fn hint_kept_in_its_panel(id: &str, what: &str) -> Result<bool, String> {
     let hint = eval(&format!(
         "() => {{ const e = document.getElementById('{id}'); const c = e.shadowRoot.querySelector('canvas.studio').getBoundingClientRect(); const h = e.shadowRoot.querySelector('.hint'); const r = h.getBoundingClientRect(); return JSON.stringify({{ shown: h.classList.contains('shown') && getComputedStyle(h).visibility === 'visible', fit: h.dataset.fit, at: [r.left - c.left, r.top - c.top, r.right - c.left, r.bottom - c.top] }}) }}"
@@ -1662,10 +1662,18 @@ fn hint_kept_in_its_panel(id: &str, what: &str) -> Result<bool, String> {
         ));
     }
     let tools = &s["places"]["chrome"][0]["overlays"]["tr"];
+    // (the probe's readout, drawn as the pointer is on the panel: at its top where it is low)
+    let readout = &s["places"]["chrome"][0]["floating"]["probe"];
+    if readout.is_null() {
+        return Err(format!(
+            "{what}: the probe's readout should be drawn, the pointer on the panel: {s}"
+        ));
+    }
     for (key, r) in [
         ("timeline", &s["places"]["timeline"]),
         ("modes", &s["places"]["modes"]),
         ("tools", tools),
+        ("readout", readout),
     ] {
         if let Some(r) = rect(r)
             && at[0] < r[2]
@@ -1814,7 +1822,8 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
             ]);
         }
         // low elements, whose views leave rooms too low for the hint: it stays within its panel,
-        // over neither its tools nor the bars beside the view, or is not shown
+        // over neither its tools, its probe's readout nor the bars beside the view, or is not
+        // shown
         // (in the place of the one before, its room to scroll removed too: in the picture)
         eval(
             "() => { const a = document.getElementById('a'); a.nextElementSibling.remove(); a.remove(); return 1 }",
@@ -1843,7 +1852,8 @@ fn wheel(page: &str, out: &Path) -> Result<(), String> {
                     .to_string_lossy(),
             ]);
         }
-        if shown < 4 {
+        // (from 414 px up it fits under the readout; lower, nowhere clear of it)
+        if shown < 3 {
             return Err(format!(
                 "on a phone, low elements should show their hint where it fits the panel: {shown}"
             ));

@@ -54,8 +54,16 @@ fn record_heading(ctx: &egui::Context, rect: Rect) {
     });
 }
 
-/// Where the headings of the sections ([`section`]) drawn so far in this pass are, in the order
-/// they were drawn: a scroll area may keep a heading with what follows it.
+/// Keep `rect`, drawn in this pass, with what follows it as the heading of a section is kept
+/// ([`headings`]): a note of several lines, which a scroll area's edge would else end after its
+/// first.
+pub fn keep_whole(ctx: &egui::Context, rect: Rect) {
+    record_heading(ctx, rect);
+}
+
+/// Where the headings of the sections ([`section`]) drawn so far in this pass are (and what
+/// else is kept whole, [`keep_whole`]), in the order they were drawn: a scroll area may keep a
+/// heading with what follows it.
 pub fn headings(ctx: &egui::Context) -> Vec<Rect> {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| {

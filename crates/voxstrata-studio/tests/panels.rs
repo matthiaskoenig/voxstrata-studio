@@ -892,6 +892,88 @@ fn a_low_panel_keeps_the_readout_within_it() {
             "at {height}: the title under the readout"
         );
         assert_eq!(under("t"), 0, "at {height}: the time under the readout");
+        // the readout covers no part of the legend nor of the tools: what it would cover is
+        // not drawn while it is, as the title and the time; and the panel's parts keep apart
+        for (key, r) in &chrome.overlays {
+            assert!(
+                ["tl", "bl"].contains(key) || !r.intersects(readout),
+                "at {height}: the readout {readout:?} over the {key} at {r:?}"
+            );
+        }
+        assert_apart(&h, 0, &format!("at {height}, with the readout"));
+        // a hint over the panel, where no room is clear of all its parts, covers neither the
+        // tools nor the readout
+        if let Some(over) = chrome.hint_over {
+            let tools = chrome
+                .overlays
+                .iter()
+                .find(|(k, _)| *k == "tr")
+                .expect("tools");
+            assert!(
+                chrome.panel.contains_rect(over)
+                    && !over.intersects(tools.1)
+                    && !over.intersects(readout),
+                "at {height}: a hint in {over:?} over the tools {:?} or the readout {readout:?}",
+                tools.1
+            );
+        }
+        // the pointer away: the parts apart, however low the panel
+        h.hover_at(egui::pos2(1.0, height - 1.0));
+        settle(&mut h);
+        assert_apart(&h, 0, &format!("at {height}"));
+    }
+}
+
+#[test]
+fn the_title_and_the_readout_end_before_the_tools_in_a_narrow_panel() {
+    // panels narrow and low (two of a phone, one under the other; two side by side in a low
+    // window), each with its tools and its settings' button: neither the title nor the probe's
+    // readout, at the panel's top where it is low, reaches under them
+    // (of a large tissue: long coordinates)
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tissue.zarr");
+    Result5Builder::new([40, 24, 9], 487.3, &[0.0, 1.0])
+        .field("glucose", "mM", |t, z, y, x| (t + x + y + z) as f32 / 10.0)
+        .field("oxygen", "mM", |t, z, y, x| {
+            (7 + t + x + y + z) as f32 / 10.0
+        })
+        .write(&path);
+    for (size, view) in [
+        ([296.0, 560.0], voxstrata_doc::ViewKind::ThreeD),
+        ([500.0, 400.0], voxstrata_doc::ViewKind::ThreeD),
+        ([640.0, 400.0], voxstrata_doc::ViewKind::ThreeD),
+        ([760.0, 400.0], voxstrata_doc::ViewKind::ThreeD),
+        ([820.0, 560.0], voxstrata_doc::ViewKind::ThreeD),
+        ([1024.0, 420.0], voxstrata_doc::ViewKind::ThreeD),
+    ] {
+        let mut h = harness_of(&path, size);
+        settle(&mut h);
+        h.state_mut().show_variables(&["glucose", "oxygen"]);
+        for panel in &mut h.state_mut().document_mut().panels {
+            panel.settings.view = view;
+        }
+        settle(&mut h);
+        let what = format!("{view:?} at {size:?}");
+        for index in 0..2 {
+            assert_apart(&h, index, &format!("{what}, panel {index}"));
+        }
+        let panel = h.state().panel_chrome(0).expect("the panel").panel;
+        probe_at(&mut h, panel.center());
+        for _ in 0..3 {
+            h.step();
+        }
+        let chrome = h.state().panel_chrome(0).expect("the panel");
+        let readout = floating(&h, 0, "probe").expect("the readout");
+        let tools = chrome
+            .overlays
+            .iter()
+            .find(|(k, _)| *k == "tr")
+            .expect("the tools")
+            .1;
+        assert!(
+            !readout.intersects(tools.expand(2.0)),
+            "{what}: the readout {readout:?} under the tools {tools:?} of {panel:?}"
+        );
     }
 }
 

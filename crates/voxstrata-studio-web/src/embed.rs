@@ -66,8 +66,8 @@ impl WebHandle {
     }
 
     /// Where such a hint may stand over the panel's overlays where it fits none of these rooms:
-    /// within the panel, under its tools ([`StudioApp::hint_over`]; empty: nowhere); undefined
-    /// while the window is busy.
+    /// within the panel, under its tools and clear of its probe's readout
+    /// ([`StudioApp::hint_over`]; empty: nowhere); undefined while the window is busy.
     pub fn hint_over(&self, x: f32, y: f32) -> Option<Vec<f32>> {
         let app = self.runner.app_mut::<StudioApp>()?;
         Some(app.hint_over([x, y]).into_iter().flatten().collect())
