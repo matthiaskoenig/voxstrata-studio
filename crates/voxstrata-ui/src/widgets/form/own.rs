@@ -73,16 +73,35 @@ const MAX_SAID: usize = 1000;
 /// The rows drawn on each side of those in sight, which the keyboard goes on to.
 const ROWS_AROUND: usize = 2;
 
-/// `name` on one line: what would break it, or is not to be seen, is written as an escape.
+/// Whether `c` is not seen as itself in a line: it breaks it, takes no room, turns its direction,
+/// or looks like a space. These are the control characters, the spaces but the common one, and what
+/// Unicode calls default ignorable or a format character of any text (the marks of zero width and
+/// of direction, the selectors of variants, the tags).
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// `name` on one line, that no two names look alike for what is not seen: that is written as an
+/// escape, and so is the sign that begins one.
 fn one_line(name: &str) -> Cow<'_, str> {
-    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let breaks = |c: char| c == '\\' || unseen(c);
     if !name.contains(breaks) {
         return name.into();
     }
     let mut line = String::new();
     for c in name.chars() {
         if breaks(c) {
-            line.extend(c.escape_default());
+            match c {
+                '\\' | '\n' | '\r' | '\t' => line.extend(c.escape_default()),
+                _ => line.extend(c.escape_unicode()),
+            }
         } else {
             line.push(c);
         }

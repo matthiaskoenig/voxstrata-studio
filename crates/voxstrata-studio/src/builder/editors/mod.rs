@@ -14,7 +14,7 @@ use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::builder::check::Tags;
 use voxstrata_doc::builder::facts::Facts;
 use voxstrata_doc::builder::units::{matches, unit};
-use voxstrata_doc::command::Part;
+use voxstrata_doc::command::{At, Part};
 use voxstrata_ui::widgets::form::{Editors, Field, Form, FormEdit, FormNote, FormOut, FormPlace};
 
 /// The coefficients of a study: a number, or a table over a map.
@@ -69,16 +69,19 @@ fn editor(part: Part, pointer: &str) -> Option<Editor> {
     }
 }
 
-/// Whether the points of a coefficient's table are at `pointer` of `part`.
-pub(super) fn is_points(part: Part, pointer: &str) -> bool {
-    editor(part, pointer) == Some(Editor::Points)
+/// Whether `at` is the points of a coefficient's table.
+pub(super) fn is_points(at: &At) -> bool {
+    editor(at.part, &at.pointer) == Some(Editor::Points)
 }
 
-/// What Studio calls the key `key`, a token of a pointer: as it is, but for the one whose editor
-/// has another word for it.
-pub(super) fn word(key: &str) -> String {
+/// What Studio calls the value at `at`: its key, but for the one whose editor has another word for
+/// it.
+pub(super) fn word(at: &At) -> String {
+    let (outer, key) = at.pointer.rsplit_once('/').unwrap_or_default();
     match key {
-        "dirichlet" => "fixed concentration".into(),
+        "dirichlet" if editor(at.part, outer) == Some(Editor::Boundary) => {
+            "fixed concentration".into()
+        }
         _ => key.replace("~1", "/").replace("~0", "~"),
     }
 }

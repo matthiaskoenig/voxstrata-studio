@@ -1,21 +1,21 @@
 //! The order of the points of a map's table. A table is sorted by its first values, but not while
 //! one is being typed: what was typed is noted ([`Typed`]) and the table is sorted once the point
 //! is left, or before anything that would let the study go as it is: a save, another section or
-//! mode, or an edit elsewhere. Undo sorts nothing.
+//! mode, or another edit. The order is of the typing that asked for it: all that was typed in the
+//! point and the order are one step of undo then. While it is typed, undo goes through its pieces.
 
 use std::cmp::Ordering;
 
 use egui::Context;
 use serde_json::Value;
-use voxstrata_doc::command::{At, Command, Edit, Part};
-use voxstrata_ui::widgets::form::FormEdit;
+use voxstrata_doc::command::{At, Command, Edit, Mark};
 
 use super::Builder;
 use super::editors::is_points;
 use super::inspect::command;
 
 /// A point whose first value was typed, in a table that is not sorted for it yet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) struct Typed {
     /// The table.
     list: At,
@@ -23,37 +23,24 @@ pub(super) struct Typed {
     index: usize,
     /// Whether the point is new: both of its numbers are typed before it is moved.
     new: bool,
-    /// The first value before it was typed.
-    before: Option<Value>,
+    /// The moment before it was typed.
+    mark: Mark,
+}
+
+/// The table, the number of the point, and whether it is new, where `edit` gives one a first value.
+fn typed_by(edit: &Edit) -> Option<(At, usize, bool)> {
+    let (list, index, new) = match edit {
+        Edit::Set { at, .. } => {
+            let (list, index) = at.pointer.strip_suffix("/0")?.rsplit_once('/')?;
+            (At::new(at.part, list), index.parse().ok()?, false)
+        }
+        Edit::Insert { at, index, .. } => (at.clone(), *index, true),
+        Edit::Remove { .. } => return None,
+    };
+    is_points(&list).then_some((list, index, new))
 }
 
 impl Typed {
-    /// The point that `at` is the first value of.
-    fn at(at: &At) -> Option<Typed> {
-        let (list, index) = at.pointer.strip_suffix("/0")?.rsplit_once('/')?;
-        Some(Typed {
-            list: At::new(at.part, list),
-            index: index.parse().ok()?,
-            new: false,
-            before: None,
-        })
-        .filter(|typed| is_points(typed.list.part, &typed.list.pointer))
-    }
-
-    /// The point that `edit`, a form's of `part`, gives a first value.
-    fn by(part: Part, edit: &FormEdit) -> Option<Typed> {
-        match edit {
-            FormEdit::Set(at, _) => Typed::at(&At::new(part, &**at)),
-            FormEdit::Insert(list, index, _) if is_points(part, list) => Some(Typed {
-                list: At::new(part, &**list),
-                index: *index,
-                new: true,
-                before: None,
-            }),
-            _ => None,
-        }
-    }
-
     fn point(&self) -> At {
         self.list.child(self.index)
     }
@@ -116,57 +103,81 @@ fn place(edit: &Edit) -> &At {
 }
 
 impl Builder {
-    /// Does `command`, the `edits` of a form of `part`, and notes a first value typed by it.
-    pub(super) fn edit_by_form(&mut self, command: Command, part: Part, edits: &[FormEdit]) {
-        let typed = edits.iter().find_map(|edit| Typed::by(part, edit));
-        self.edit_noting(command, typed);
-    }
-
-    /// Does `command`. A table with a point typed before is sorted: before an edit elsewhere, and
-    /// after one in it, whose places are those of the table as it is.
-    pub(super) fn edit_noting(&mut self, command: Command, typed: Option<Typed>) {
-        let inside = |outer: &At| command.edits.iter().all(|edit| place(edit).is_in(outer));
-        if self.typed.as_ref().is_some_and(|was| !inside(&was.list)) {
-            self.sort_points();
+    /// Does the `edits` of a form as one command, and notes a first value typed by them.
+    pub(super) fn edit_by_form(&mut self, mut edits: Vec<Edit>) {
+        let goes_on = self.goes_on(&edits);
+        if !goes_on {
+            self.sort_points_for(&mut edits);
         }
-        // (one that goes on being typed)
-        let goes_on = self.typed.as_ref().is_some_and(|was| {
-            let point = was.point();
-            let whole = |edit: &Edit| *place(edit) == point;
-            inside(&point) && !command.edits.iter().any(whole)
-        });
-        let typed = typed.map(|mut typed| {
-            match &self.typed {
-                Some(was) if goes_on => typed.clone_from(was),
-                _ if !typed.new => {
-                    typed.before = self.doc.get(&typed.point().child(0)).cloned();
-                }
-                _ => {}
-            }
-            typed
-        });
-        if !self.apply(command) {
+        let Some(command) = command(&self.doc, edits) else {
             return;
-        }
-        if typed.is_some() {
+        };
+        let typed = command.edits.iter().find_map(typed_by);
+        let typed = typed.filter(|_| !goes_on).map(|(list, index, new)| Typed {
+            list,
+            index,
+            new,
+            mark: self.doc.mark(),
+        });
+        if self.apply(command) && typed.is_some() {
             self.typed = typed;
-        } else if !goes_on {
-            self.sort_points();
         }
     }
 
-    /// Sorts the table that a first value was typed in, as a step of its own. The focus goes with
-    /// its point.
-    pub(super) fn sort_points(&mut self) -> Option<Sorted> {
-        let list = self.typed.take()?.list;
-        let points = self.doc.get(&list)?.as_array()?;
-        let order = order(points)?;
-        let points = order.iter().map(|i| points[*i].clone()).collect();
-        let set = FormEdit::Set(list.pointer.clone(), Value::Array(points));
-        let command = command(&self.doc, list.part, vec![set])?;
-        if !self.apply(command) {
-            return None;
+    /// Does `command`, or keeps why it is refused to be told.
+    pub(crate) fn edit(&mut self, mut command: Command) {
+        if !self.goes_on(&command.edits) {
+            self.sort_points_for(&mut command.edits);
         }
+        self.apply(command);
+    }
+
+    /// Whether `edits` are in the point that is typed, and go on with it.
+    fn goes_on(&self, edits: &[Edit]) -> bool {
+        self.typed.as_ref().is_some_and(|typed| {
+            let point = typed.point();
+            let inside = |edit: &Edit| place(edit).is_in(&point) && *place(edit) != point;
+            edits.iter().all(inside)
+        })
+    }
+
+    /// Sorts the points before `edits` are done, which are of the table as it is: an edit of one of
+    /// its points goes with the point.
+    fn sort_points_for(&mut self, edits: &mut [Edit]) {
+        let Some(sorted) = self.sort_points() else {
+            return;
+        };
+        for edit in edits {
+            match edit {
+                Edit::Set { at, .. } | Edit::Insert { at, .. } | Edit::Remove { at } => {
+                    if let Some(now) = sorted.now(at) {
+                        *at = now;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sorts the table that a first value was typed in. What was typed and the order are one step
+    /// from then on, also where the last of it needed none. The focus goes with its point.
+    pub(super) fn sort_points(&mut self) -> Option<Sorted> {
+        let typed = self.typed.take()?;
+        let points = self.doc.get(&typed.list).and_then(Value::as_array);
+        let set = points.and_then(|points| {
+            let order = order(points)?;
+            let value = order.iter().map(|i| points[*i].clone()).collect();
+            let at = typed.list.clone();
+            Some((order, vec![Edit::Set { at, value }]))
+        });
+        let order = set.and_then(|(order, edits)| {
+            let command = command(&self.doc, edits)?;
+            self.apply(command).then_some(order)
+        });
+        self.doc.join_since(typed.mark);
+        let list = typed.list.clone();
+        // (pieces that are undone may be done again)
+        self.undone = self.doc.can_redo().is_some().then_some(typed);
+        let order = order?;
         let sorted = Sorted { list, order };
         let focused = self.focused.take().and_then(|at| sorted.now(&at));
         // (the button of a point is reached again from its numbers)
@@ -219,34 +230,27 @@ impl Builder {
         ctx.request_repaint();
     }
 
-    /// Takes a step back or, `again`, forwards, and shows where. A value that is still typed stays
-    /// noted, but not where it is again what it was.
+    /// Takes a step back or, `again`, forwards, and shows where. A value of which a piece is still
+    /// there stays noted, and is noted again when one is done again.
     pub(super) fn step(&mut self, again: bool) {
-        let mut typed = self.typed.take();
+        let typed = self.typed.take().or(self.undone.take());
         let patch = if again {
             self.doc.redo()
         } else {
             self.doc.undo()
         };
-        let touched = patch.as_ref().map_or(&[][..], |patch| &patch.touched);
-        if again && self.doc.can_redo().is_none() && typed.is_none() {
-            // (a step that sorts would come next)
-            typed = touched.first().and_then(Typed::at);
-        }
-        let typed = typed.filter(|typed| {
-            let point = self.doc.get(&typed.point());
-            let first = point.map(|point| &point[0]);
-            touched.iter().all(|at| at.is_in(&typed.list))
-                && first.is_some_and(|first| Some(first) != typed.before.as_ref())
-        });
         self.show_change(patch);
-        self.typed = typed;
+        match typed {
+            Some(typed) if self.doc.made_since(typed.mark) => self.typed = Some(typed),
+            typed => self.undone = typed,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use voxstrata_doc::command::Part;
 
     use super::*;
 
@@ -280,14 +284,21 @@ mod tests {
     #[test]
     fn only_the_first_value_of_a_table_is_noted() {
         let typed = |pointer: &str| {
-            let edit = FormEdit::Set(pointer.into(), json!(1));
-            Typed::by(Part::Study, &edit).map(|typed| typed.index)
+            let at = At::new(Part::Study, pointer);
+            let value = json!(1);
+            typed_by(&Edit::Set { at, value }).map(|(_, index, _)| index)
         };
         assert_eq!(typed("/fields/0/decay/points/12/0"), Some(12));
         assert_eq!(typed("/fields/0/decay/points/12/1"), None);
         assert_eq!(typed("/time/outputs/0"), None);
-        let new = FormEdit::Insert("/perfusion/k_along/points".into(), 3, json!([1, 2]));
-        assert!(Typed::by(Part::Study, &new).is_some_and(|typed| typed.new));
-        assert_eq!(Typed::by(Part::Scene, &new), None);
+        let new = |part| {
+            typed_by(&Edit::Insert {
+                at: At::new(part, "/perfusion/k_along/points"),
+                index: 3,
+                value: json!([1, 2]),
+            })
+        };
+        assert!(new(Part::Study).is_some_and(|(_, index, new)| index == 3 && new));
+        assert_eq!(new(Part::Scene), None);
     }
 }

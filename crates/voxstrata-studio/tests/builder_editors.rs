@@ -536,12 +536,214 @@ fn the_points_are_sorted_when_a_first_value_is_left() {
     settle(&mut h);
     assert_eq!(value(&h, POINTS), json!([[0.5, 2], [0.75, 1], [1, 3]]));
     assert_eq!(focused(&h), "decay points 2 2");
-    // the order is a step of its own, and taken back it is not done again
+    // the order is of the step that made it: undo gives the table that was there
+    assert_eq!(step(&h), Some("Change points 1 of field oxygen".into()));
     undo(&mut h);
-    assert_eq!(value(&h, POINTS), typed);
+    assert_eq!(value(&h, POINTS), json!([[0, 1], [0.5, 2], [1, 3]]));
+    assert_eq!(focused(&h), "decay points 1 1");
+    assert!(!unsaved(&h));
+    assert_eq!(step(&h), None);
+    redo(&mut h);
+    assert_eq!(value(&h, POINTS), sorted_points());
     h.key_press(Key::Tab);
     settle(&mut h);
-    assert_eq!(value(&h, POINTS), typed);
+    assert_eq!(value(&h, POINTS), sorted_points());
+    assert_eq!(step(&h), Some("Change points 1 of field oxygen".into()));
+}
+
+/// What undo takes back.
+fn step(h: &Window) -> Option<String> {
+    let doc = &h.state().builder().expect("a study").doc;
+    doc.can_undo().map(String::from)
+}
+
+fn redo(h: &mut Window) {
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    settle(h);
+}
+
+/// Longer than two edits of one step are apart.
+fn pause() {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+}
+
+/// [`half_way`], and after a pause 0.751 for the 0.75.
+fn in_pieces() -> (tempfile::TempDir, PathBuf, Window) {
+    let (root, path, mut h) = half_way();
+    pause();
+    type_into(&mut h, "decay points 1 1", "0.751");
+    settle(&mut h);
+    (root, path, h)
+}
+
+#[test]
+fn a_value_typed_in_pieces_is_one_step_once_it_is_left() {
+    let before = json!([[0, 1], [0.5, 2], [1, 3]]);
+    let first = |h: &Window| value(h, &format!("{POINTS}/0/0"));
+    let (_root, path, mut h) = in_pieces();
+    // while it is typed, undo and redo go through the pieces
+    undo(&mut h);
+    assert_eq!(first(&h), json!(0.75));
+    undo(&mut h);
+    assert_eq!(value(&h, POINTS), before);
+    redo(&mut h);
+    assert_eq!(first(&h), json!(0.75));
+    redo(&mut h);
+    assert_eq!(first(&h), json!(0.751));
+    // left, they are one with the order
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    let after = json!([[0.5, 2], [0.751, 1], [1, 3]]);
+    assert_eq!(value(&h, POINTS), after);
+    undo(&mut h);
+    assert_eq!(value(&h, POINTS), before);
+    assert_eq!(step(&h), None);
+    redo(&mut h);
+    assert_eq!(value(&h, POINTS), after);
+    save(&mut h);
+    assert_eq!(saved_points(&path), after);
+
+    // a piece that is done again alone is saved in order too
+    let (_root, path, mut h) = in_pieces();
+    undo(&mut h);
+    undo(&mut h);
+    redo(&mut h);
+    save(&mut h);
+    assert_eq!(saved_points(&path), sorted_points());
+
+    // where the last piece needs no order, none of those before it comes back
+    let (_root, path, mut h) = half_way();
+    pause();
+    type_into(&mut h, "decay points 1 1", "0.25");
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    assert_eq!(value(&h, POINTS), json!([[0.25, 1], [0.5, 2], [1, 3]]));
+    undo(&mut h);
+    assert_eq!(value(&h, POINTS), before);
+    save(&mut h);
+    assert!(!unsaved(&h));
+    assert_eq!(saved_points(&path), before);
+}
+
+#[test]
+fn an_undo_and_a_save_write_the_table_that_was_there() {
+    let before = json!([[0, 1], [0.5, 2], [1, 3]]);
+    let accepted = |path: &Path| {
+        contracts::Scene::read(path.with_file_name("scene.json")).expect("a scene");
+        contracts::Study::read(path).expect("a study the contract accepts");
+    };
+    for pieces in [false, true] {
+        let (_root, path, mut h) = if pieces { in_pieces() } else { half_way() };
+        click(&mut h, "Save");
+        settle(&mut h);
+        accepted(&path);
+        assert_ne!(saved_points(&path), before);
+        undo(&mut h);
+        assert_says(&h, "No errors");
+        save(&mut h);
+        assert_eq!(saved_points(&path), before);
+        accepted(&path);
+        assert!(!unsaved(&h));
+        redo(&mut h);
+        save(&mut h);
+        assert_ne!(saved_points(&path), before);
+        accepted(&path);
+    }
+}
+
+#[test]
+fn a_new_point_typed_with_a_pause_is_one_step() {
+    let before = json!([[0, 1], [1, 3]]);
+    let (_root, path) = table(before.clone());
+    let mut h = show(&path, "oxygen");
+    click(&mut h, "Add to decay points");
+    settle(&mut h);
+    type_into(&mut h, "decay points 3 1", "0.25");
+    pause();
+    type_into(&mut h, "decay points 3 2", "12");
+    pause();
+    type_into(&mut h, "decay points 3 2", "13");
+    pause();
+    type_into(&mut h, "decay points 3 1", "0.5");
+    h.get_by_role_and_label(Role::TextInput, "initial").focus();
+    settle(&mut h);
+    let after = json!([[0, 1], [0.5, 13], [1, 3]]);
+    assert_eq!(value(&h, POINTS), after);
+    assert_eq!(step(&h), Some("Add points 3 of field oxygen".into()));
+    undo(&mut h);
+    assert_eq!(value(&h, POINTS), before);
+    assert_eq!(step(&h), None);
+    redo(&mut h);
+    assert_eq!(value(&h, POINTS), after);
+    save(&mut h);
+    assert_eq!(saved_points(&path), after);
+}
+
+#[test]
+fn an_edit_that_ends_the_typing_is_a_step_of_its_own() {
+    let before = json!([[0, 1], [0.5, 2], [1, 3]]);
+    type Act = fn(&mut Window);
+    let acts: [(Act, &str); 4] = [
+        (|h| tab(h, "Flux"), "Change boundaries 1 of field oxygen"),
+        // (the third point, which is the second once they are in order)
+        (
+            |h| {
+                type_into(h, "decay points 1 1", "5");
+                click(h, "Remove decay points 3");
+                settle(h);
+                assert_eq!(value(h, POINTS), json!([[0.5, 2], [5, 1]]));
+            },
+            "Remove points 2 of field oxygen",
+        ),
+        (
+            |h| h.state_mut().edit_study(set("/time/end", json!(20))),
+            "Change it",
+        ),
+        (
+            |h| {
+                h.state_mut()
+                    .edit_study(set(&format!("{POINTS}/2/1"), json!(9)))
+            },
+            "Change it",
+        ),
+    ];
+    for (act, name) in acts {
+        let (_root, _path, mut h) = in_pieces();
+        act(&mut h);
+        settle(&mut h);
+        if name == "Change it" {
+            assert!(step(&h).is_some_and(|step| !step.contains("points 1")));
+        } else {
+            assert_eq!(step(&h).as_deref(), Some(name));
+        }
+        undo(&mut h);
+        let points = value(&h, POINTS);
+        let firsts: Vec<_> = points
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p[0].as_f64())
+            .collect();
+        assert!(firsts.len() == 3 && firsts.is_sorted(), "{points}");
+        assert_ne!(points, before);
+        assert_eq!(step(&h), Some("Change points 1 of field oxygen".into()));
+        undo(&mut h);
+        assert_eq!(value(&h, POINTS), before);
+        assert_eq!(step(&h), None);
+    }
+}
+
+#[test]
+fn a_step_is_named_by_a_key_and_the_number_in_its_list() {
+    let (_root, _path, mut h) = half_way();
+    assert_eq!(step(&h), Some("Change points 1 of field oxygen".into()));
+    select(&mut h, "Time");
+    type_into(&mut h, "outputs 2", "5");
+    assert_eq!(step(&h), Some("Change outputs 2".into()));
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "Scene");
+    type_into(&mut h, "bounds_um 2 1", "900");
+    assert_eq!(step(&h), Some("Change bounds_um 2".into()));
 }
 
 /// The table in the study's file.
@@ -587,10 +789,10 @@ fn a_click_on_save_saves_the_points_in_order() {
     assert_eq!(saved_points(&path), sorted_points());
     assert!(!unsaved(&h));
     stays_sorted(&mut h, &path, &sorted_points());
-    // the order is a step of its own, and taken back it is not done again
+    // the order is of the step that made it
     undo(&mut h);
     wait(&mut h);
-    assert_eq!(value(&h, &format!("{POINTS}/0/0")), json!(0.75));
+    assert_eq!(value(&h, POINTS), json!([[0, 1], [0.5, 2], [1, 3]]));
 }
 
 #[test]

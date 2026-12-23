@@ -16,7 +16,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use web_time::Instant;
 
-use crate::command::{At, Command, EditError, History, Part, Patch, text};
+use crate::command::{At, Command, EditError, History, Mark, Part, Patch, text};
 pub use paths::{PathNotText, Role, SideFile};
 
 /// The name of the scene beside the study in a blank study and in the copy of a run.
@@ -282,6 +282,22 @@ impl StudyDoc {
         let patch = self.history.redo()?;
         self.edited();
         Some(patch)
+    }
+
+    /// The moment now, for [`StudyDoc::join_since`]: what is done next is a step of its own.
+    pub fn mark(&mut self) -> Mark {
+        self.history.mark()
+    }
+
+    /// Whether a step made since `mark` can be undone.
+    pub fn made_since(&self, mark: Mark) -> bool {
+        self.history.made_since(mark)
+    }
+
+    /// Makes the steps since `mark` that can be undone one step, called as the first of them: no
+    /// value changes, and it is no new revision.
+    pub fn join_since(&mut self, mark: Mark) {
+        self.history.join_since(mark);
     }
 
     /// The label of the step [`StudyDoc::undo`] takes back.

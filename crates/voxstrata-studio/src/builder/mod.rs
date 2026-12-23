@@ -115,6 +115,8 @@ pub struct Builder {
     refused: Vec<String>,
     /// A first value of a table that was typed, while its table waits to be sorted.
     typed: Option<order::Typed>,
+    /// The same, once it is undone, all or some of it, while it can be done again.
+    undone: Option<order::Typed>,
     /// The place in a table that had the focus as the form was drawn last.
     focused: Option<At>,
     /// Whether nothing in a table had it for a pass: it may be on its way.
@@ -259,6 +261,7 @@ impl Builder {
             too_large: None,
             refused: Vec::new(),
             typed: None,
+            undone: None,
             focused: None,
             focus_lost: false,
             tags: None,
@@ -336,15 +339,12 @@ impl Builder {
 
     // --- edits ----------------------------------------------------------------------------------
 
-    /// Does `command`, or keeps why it is refused to be told.
-    pub(crate) fn edit(&mut self, command: Command) {
-        self.edit_noting(command, None);
-    }
-
-    /// Does `command` and nothing else; whether it is done.
+    /// Does `command` and nothing else, or keeps why it is refused to be told; whether it is done.
     fn apply(&mut self, command: Command) -> bool {
         match self.doc.apply(command, Instant::now()) {
             Ok(patch) => {
+                // (nothing can be done again now)
+                self.undone = None;
                 self.shown.moved(&self.doc, &patch.touched);
                 self.keep_selection();
                 true
@@ -373,7 +373,13 @@ impl Builder {
             return;
         };
         self.shown.moved(&self.doc, &patch.touched);
-        if let Some(at) = patch.touched.into_iter().next() {
+        // the first place; of a table and a place in it, the one that was changed last: the other
+        // may be another point's now
+        let place = patch.touched.into_iter().reduce(|place, at| {
+            let related = at.is_in(&place) || place.is_in(&at);
+            if related { at } else { place }
+        });
+        if let Some(at) = place {
             self.go_to(at);
         }
     }

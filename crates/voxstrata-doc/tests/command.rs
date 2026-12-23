@@ -198,6 +198,104 @@ fn a_pause_another_key_or_an_undo_starts_a_new_step() {
 }
 
 #[test]
+fn the_steps_since_a_mark_become_one() {
+    let mut h = history();
+    let now = Instant::now();
+    let do_it = |h: &mut History, label: &str, edits| h.apply(command(label, edits), now).unwrap();
+    do_it(&mut h, "Before", vec![set("/time/dt", 2.0)]);
+    let before = text(&h);
+    let mark = h.mark();
+    assert!(!h.made_since(mark));
+    h.join_since(mark);
+    assert_eq!(h.can_undo(), Some("Before"), "nothing to join");
+    // edits that name other items as the list changes under them
+    do_it(
+        &mut h,
+        "First",
+        vec![insert("/fields", 2, json!({"id": "c"}))],
+    );
+    do_it(&mut h, "Second", vec![set("/fields/2/id", "d")]);
+    do_it(
+        &mut h,
+        "Third",
+        vec![remove("/fields/0"), set("/fields/1/id", "e")],
+    );
+    do_it(
+        &mut h,
+        "Fourth",
+        vec![set("/fields", json!([{"id": "e"}, {"id": "b"}]))],
+    );
+    let after = text(&h);
+    assert!(h.made_since(mark));
+    h.join_since(mark);
+    assert_eq!(text(&h), after, "no value changes");
+    assert_eq!(h.can_undo(), Some("First"));
+    for _ in 0..2 {
+        h.undo().unwrap();
+        assert_eq!(text(&h), before);
+        assert_eq!(h.can_undo(), Some("Before"));
+        assert!(!h.made_since(mark));
+        h.redo().unwrap();
+        assert_eq!(text(&h), after);
+        assert!(h.made_since(mark));
+    }
+}
+
+#[test]
+fn a_joined_step_keeps_one_copy_of_what_changed() {
+    let mut h = history();
+    let mark = h.mark();
+    let now = Instant::now();
+    let list = |n: i64| -> Value { (0..100).map(|i| json!([i * n, 1])).collect() };
+    for n in 1..6 {
+        let edit = set("/fields", list(n));
+        h.apply(command("Whole", vec![edit]), now).unwrap();
+        let edit = set("/fields/3/0", 7 * n);
+        h.apply(command("One", vec![edit]), now).unwrap();
+    }
+    h.join_since(mark);
+    let undone = h.undo().unwrap();
+    assert_eq!(undone.touched, [study("/fields")]);
+    assert_eq!(undone.inverse.len(), 1);
+}
+
+#[test]
+fn a_mark_starts_a_new_step_and_outlives_the_oldest() {
+    // what is typed after it is not added to the step before it
+    let mut h = history();
+    let now = Instant::now();
+    h.apply(typed(2.0), now).unwrap();
+    let mark = h.mark();
+    h.apply(typed(3.0), now).unwrap();
+    h.join_since(mark);
+    // nor what is typed after they are joined to the one they are
+    h.apply(typed(4.0), now).unwrap();
+    for left in [3.0, 2.0, 10.0] {
+        h.undo().unwrap();
+        assert_eq!(h.get(&study("/time/end")), Some(&json!(left)));
+    }
+    // steps that are undone are not joined, and are done again as they were
+    h.redo().unwrap();
+    h.redo().unwrap();
+    h.undo().unwrap();
+    h.join_since(mark);
+    assert_eq!(h.can_undo(), Some("End time"));
+    h.redo().unwrap();
+    assert_eq!(h.get(&study("/time/end")), Some(&json!(3.0)));
+    // the steps there still are, where some since the mark are let go
+    let mut h = history();
+    let mark = h.mark();
+    for i in 0..HISTORY_LIMIT + 3 {
+        let edit = set("/time/end", i as f64);
+        h.apply(command("Step", vec![edit]), now).unwrap();
+    }
+    h.join_since(mark);
+    h.undo().unwrap();
+    assert_eq!(h.get(&study("/time/end")), Some(&json!(2.0)));
+    assert_eq!(h.can_undo(), None);
+}
+
+#[test]
 fn a_command_that_fails_halfway_changes_nothing() {
     let mut h = history();
     h.apply(command("First", vec![set("/time/dt", 2.0)]), Instant::now())

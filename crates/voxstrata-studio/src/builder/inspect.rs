@@ -24,66 +24,75 @@ fn schema_at(pointer: &str) -> &'static Value {
     }
 }
 
-/// The form's edits of `part` as one command.
-pub(super) fn command(doc: &StudyDoc, part: Part, edits: Vec<FormEdit>) -> Option<Command> {
-    let whole = doc.value(part);
-    // where the value is: an item is inserted at its list
-    let place = |edit: &FormEdit| match edit {
-        FormEdit::Insert(list, i, _) if whole.pointer(list).is_some_and(Value::is_array) => {
-            format!("{list}/{i}")
-        }
-        FormEdit::Set(at, _) | FormEdit::Insert(at, ..) | FormEdit::Remove(at) => at.clone(),
-    };
-    let first = edits.first()?;
-    // a switch takes one key and gives another: it changes what holds them
-    let whole_of = |place: String| match place.rsplit_once('/') {
-        Some((outer, _)) if edits.len() > 1 => outer.to_owned(),
-        _ => place,
-    };
-    let at = At::new(part, whole_of(place(first)));
-    let verb = match first {
-        _ if edits.len() > 1 => "Change",
-        FormEdit::Set(..) => "Change",
-        FormEdit::Insert(..) => "Add",
-        FormEdit::Remove(..) => "Remove",
-    };
-    // what is typed is one step; a switch or a choice is one each
-    let merge = match edits.as_slice() {
-        [FormEdit::Set(_, value) | FormEdit::Insert(_, _, value)]
-            if value.is_number() || value.is_string() =>
-        {
-            Some(format!("{part}{}", at.pointer))
-        }
-        _ => None,
-    };
-    let at_of = |pointer| At::new(part, pointer);
+/// The form's `edits` of `part` as the document's.
+fn edits_of(part: Part, edits: Vec<FormEdit>) -> Vec<Edit> {
+    let at = |pointer| At::new(part, pointer);
     let edits = edits.into_iter().map(|edit| match edit {
-        FormEdit::Set(at, value) => Edit::Set {
-            at: at_of(at),
+        FormEdit::Set(pointer, value) => Edit::Set {
+            at: at(pointer),
             value,
         },
-        FormEdit::Insert(at, index, value) => Edit::Insert {
-            at: at_of(at),
+        FormEdit::Insert(pointer, index, value) => Edit::Insert {
+            at: at(pointer),
             index,
             value,
         },
-        FormEdit::Remove(at) => Edit::Remove { at: at_of(at) },
+        FormEdit::Remove(pointer) => Edit::Remove { at: at(pointer) },
     });
+    edits.collect()
+}
+
+/// `edits` as one command, with its name; none where there are none.
+pub(super) fn command(doc: &StudyDoc, edits: Vec<Edit>) -> Option<Command> {
+    let (verb, at) = match edits.first()? {
+        Edit::Set { at, .. } => ("Change", at.clone()),
+        // where the value is: an item is inserted at its list
+        Edit::Insert { at, index, .. } if doc.get(at).is_some_and(Value::is_array) => {
+            ("Add", at.child(index))
+        }
+        Edit::Insert { at, .. } => ("Add", at.clone()),
+        Edit::Remove { at } => ("Remove", at.clone()),
+    };
+    // a switch takes one key and gives another: it changes what holds them
+    let (verb, at) = match at.pointer.rsplit_once('/') {
+        Some((outer, _)) if edits.len() > 1 => ("Change", At::new(at.part, outer)),
+        _ => (verb, at),
+    };
+    // what is typed is one step; a switch or a choice is one each
+    let merge = match edits.as_slice() {
+        [Edit::Set { value, .. } | Edit::Insert { value, .. }]
+            if value.is_number() || value.is_string() =>
+        {
+            Some(format!("{}{}", at.part, at.pointer))
+        }
+        _ => None,
+    };
     Some(Command {
         label: format!("{verb} {}", called(doc, &at)),
-        edits: edits.collect(),
+        edits,
         merge,
     })
 }
 
-/// What a step calls the value at `at`: its key, an item by its number, and the field it is in.
+/// What a step calls the value at `at`: its key, an item or what is in one by the key of the list
+/// and the number of the item, and the field it is in.
 fn called(doc: &StudyDoc, at: &At) -> String {
-    let mut keys = at.pointer.rsplit('/');
-    let key = keys.next().unwrap_or_default();
-    let mut name = match key.parse::<usize>() {
-        Ok(i) => format!("{} {}", keys.next().unwrap_or("item"), i + 1),
-        Err(_) => word(key),
-    };
+    let mut at_key = at.clone();
+    let mut number = None;
+    while let Some((outer, key)) = at_key.pointer.rsplit_once('/') {
+        let list = At::new(at.part, outer);
+        let index = key.parse::<usize>().ok();
+        // (a number may be a key too)
+        let Some(index) = index.filter(|_| doc.get(&list).is_some_and(Value::is_array)) else {
+            break;
+        };
+        number = Some(index + 1);
+        at_key = list;
+    }
+    let mut name = word(&at_key);
+    if let Some(number) = number {
+        name.push_str(&format!(" {number}"));
+    }
     let section = super::outline::section_of(at);
     if field_index(&section).is_some() && section != *at {
         let field = section_name(doc, &section);
@@ -206,8 +215,8 @@ impl Builder {
             self.focused = Some(At::new(part, focused));
         }
         let FormOut { edits, .. } = out.inner;
-        if let Some(command) = command(&self.doc, part, edits.clone()) {
-            self.edit_by_form(command, part, &edits);
+        if !edits.is_empty() {
+            self.edit_by_form(edits_of(part, edits));
         }
     }
 

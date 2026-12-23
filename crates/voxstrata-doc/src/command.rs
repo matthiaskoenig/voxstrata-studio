@@ -222,9 +222,15 @@ pub(crate) fn text(value: &Value) -> String {
 /// A step that can be undone or done again: the edits that do so.
 #[derive(Clone, Debug)]
 struct Step {
+    /// Its number among all steps made: undone and done again it keeps it.
+    made: u64,
     label: String,
     edits: Vec<Edit>,
 }
+
+/// A moment in a history, before the steps made after it ([`History::mark`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark(u64);
 
 /// The values of a study and its scene, with the steps made on them.
 #[derive(Clone, Debug)]
@@ -232,6 +238,8 @@ pub struct History {
     values: Values,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
+    /// How many steps were made.
+    made: u64,
     /// The `merge` key of the last step and when it was last added to, while it can be.
     merging: Option<(String, Instant)>,
 }
@@ -243,6 +251,7 @@ impl History {
             values: Values { study, scene },
             undo: VecDeque::new(),
             redo: Vec::new(),
+            made: 0,
             merging: None,
         }
     }
@@ -300,10 +309,14 @@ impl History {
                 edits.append(&mut step.edits);
                 step.edits = without_overwritten(edits);
             }
-            _ => self.undo.push_back(Step {
-                label: command.label.clone(),
-                edits,
-            }),
+            _ => {
+                self.made += 1;
+                self.undo.push_back(Step {
+                    made: self.made,
+                    label: command.label.clone(),
+                    edits,
+                });
+            }
         }
         if self.undo.len() > HISTORY_LIMIT {
             self.undo.pop_front();
@@ -333,6 +346,37 @@ impl History {
         Some(patch)
     }
 
+    /// The moment now. What is done next is a step of its own, also where its command could be
+    /// merged with the last.
+    pub fn mark(&mut self) -> Mark {
+        self.merging = None;
+        Mark(self.made)
+    }
+
+    /// Whether a step made since `mark` can be undone.
+    pub fn made_since(&self, mark: Mark) -> bool {
+        self.undo.back().is_some_and(|step| step.made > mark.0)
+    }
+
+    /// Makes the steps since `mark` that can be undone one step, called as the first of them. No
+    /// value changes, and what was undone can still be done again.
+    pub fn join_since(&mut self, mark: Mark) {
+        self.merging = None;
+        // (the numbers grow along the steps)
+        let first = self.undo.partition_point(|step| step.made <= mark.0);
+        let mut since = self.undo.split_off(first).into_iter();
+        let Some(mut joined) = since.next() else {
+            return;
+        };
+        for later in since {
+            let mut edits = later.edits;
+            edits.append(&mut joined.edits);
+            joined.edits = edits;
+        }
+        joined.edits = without_overwritten(joined.edits);
+        self.undo.push_back(joined);
+    }
+
     /// The label of the step [`History::undo`] takes back.
     pub fn can_undo(&self) -> Option<&str> {
         self.undo.back().map(|step| step.label.as_str())
@@ -351,6 +395,7 @@ impl History {
             .expect("a step is replayed on the values it was made on");
         self.merging = None;
         let reverse = Step {
+            made: step.made,
             label: step.label.clone(),
             edits: inverse.clone(),
         };

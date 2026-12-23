@@ -26,12 +26,16 @@ pub(crate) fn place_name(doc: &StudyDoc, at: &At) -> String {
     let mut name = cut(&section_name(doc, &section));
     // (the study's own `scene` is in the section of the scene, whose place is no part of its)
     let inside = at.pointer.strip_prefix(&section.pointer);
-    for key in inside.unwrap_or(&at.pointer).split('/').skip(1) {
+    let inside = inside.unwrap_or(&at.pointer);
+    let mut place = at.pointer[..at.pointer.len() - inside.len()].to_owned();
+    for key in inside.split('/').skip(1) {
+        place.push('/');
+        place.push_str(key);
         match key.parse::<usize>() {
             Ok(i) => name.push_str(&format!(" {}", i + 1)),
             Err(_) => {
                 name.push_str(INSIDE);
-                name.push_str(&cut(&word(key)));
+                name.push_str(&cut(&word(&At::new(at.part, &*place))));
             }
         }
     }
@@ -151,5 +155,26 @@ impl Builder {
             button.clicked()
         });
         bar.inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_boundary_has_a_fixed_concentration() {
+        let doc = StudyDoc::blank();
+        let name = |part, pointer: &str| place_name(&doc, &At::new(part, pointer));
+        let boundary = name(Part::Study, "/fields/0/boundaries/0/dirichlet");
+        assert!(boundary.ends_with("boundaries 1 \u{203a} fixed concentration"));
+        for (part, pointer) in [
+            (Part::Study, "/cells/totals/dirichlet"),
+            (Part::Study, "/fields/0/dirichlet"),
+            (Part::Scene, "/fields/0/boundaries/0/dirichlet"),
+        ] {
+            let name = name(part, pointer);
+            assert!(name.ends_with("dirichlet"), "{name}");
+        }
     }
 }

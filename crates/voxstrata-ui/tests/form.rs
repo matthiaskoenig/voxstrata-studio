@@ -1644,6 +1644,45 @@ fn a_name_in_a_list_is_one_line_cut_to_a_greatest_width() {
 }
 
 #[test]
+fn names_that_look_alike_are_told_apart_in_a_list() {
+    let marks = [
+        '\u{a0}',
+        '\u{ad}',
+        '\u{61c}',
+        '\u{200b}',
+        '\u{200d}',
+        '\u{200f}',
+        '\u{202a}',
+        '\u{202e}',
+        '\u{2060}',
+        '\u{2066}',
+        '\u{2069}',
+        '\u{3000}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{e0041}',
+    ];
+    let mut names = vec!["wall".to_owned(), "in\\nlet".into(), "in\nlet".into()];
+    names.extend(marks.map(|mark| format!("wa{mark}ll")));
+    let shown: Vec<String> = ["wall", "in\\\\nlet", "in\\nlet"]
+        .map(String::from)
+        .into_iter()
+        .chain(marks.map(|mark| format!("wa\\u{{{:x}}}ll", mark as u32)))
+        .collect();
+    // (a few at a time: only those in sight are made)
+    for (names, shown) in names.chunks(5).zip(shown.chunks(5)) {
+        let names = names.to_vec();
+        let (mut h, _) = a_box(names.len(), None, move |i| names[i].clone());
+        open_the_box(&mut h);
+        assert_eq!(rows(&h), shown);
+    }
+    // letters of any script, and a space, are as they are
+    let (mut h, _) = a_box(1, None, |_| "L\u{e4}ppchen \u{3b2}".into());
+    open_the_box(&mut h);
+    assert_eq!(rows(&h), ["L\u{e4}ppchen \u{3b2}"]);
+}
+
+#[test]
 fn a_number_that_is_cut_is_said_in_full_on_hover() {
     let number = 0.000_616_999_999_123_456;
     let mut app = parts(json!({"rows": [[number, 1]]}));
