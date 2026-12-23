@@ -36,12 +36,23 @@ const AMBIENT: f32 = 0.4;
 // The least width of a tube on the screen, px.
 const MIN_WIDTH_PX: f32 = 1.0;
 const DIFFUSE: f32 = 0.6;
+// The radii, px, up to which a cap is drawn by its share of each pixel it is near, and from which
+// on it is drawn whole in the pixels whose middle it covers, as the bodies are.
+const BY_SHARE_PX: f32 = 1.0;
+const WHOLE_PX: f32 = 2.0;
 // How far a cap is drawn in front of the cut face it lies on, in depth: as a surface on another
 // (fem.wgsl), less than the lines on a surface (glyphs.wgsl), which are drawn over it.
 const ON_SURFACE: f32 = 1e-5;
 // How far the cap of a tree is drawn in front of the next tree's, in depth (of the first eight
 // trees, whose first is still behind the lines): caps which cross lie at one depth.
 const TREE_STEP: f32 = 1e-6;
+// The places across a pixel, px from its middle, at which a narrow cap's share is taken: those of
+// equal weight of a smooth window three pixels wide (the quadratic B-spline). A dot smaller than a
+// pixel is spread over its neighbours by it, wherever in a pixel it lies: over a pixel's square
+// alone, one which lies in the middle of a pixel would fill it, a lone bright speck.
+const NEAR: array<f32, 6> = array<f32, 6>(-0.7063, -0.3529, -0.1117, 0.1117, 0.3529, 0.7063);
+// How far the farthest of those places is from the pixel's middle.
+const REACH_PX: f32 = 1.0;
 // Where a piece not drawn is put: past the near plane, so nothing of it is rasterised.
 const NOWHERE: vec4<f32> = vec4<f32>(0.0, 0.0, -2.0, 1.0);
 
@@ -66,8 +77,9 @@ struct TubeOut {
     @location(2) @interpolate(flat) b: vec3<f32>,
     @location(3) @interpolate(flat) tree: u32,
     @location(4) @interpolate(flat) value: f32,
-    // of a piece thinner than a pixel its own radius and half a pixel more, else 0
-    @location(5) @interpolate(flat) thin: vec2<f32>,
+    // of a narrow piece which a plane may cut: its own radius, the radius within which its cap
+    // is near a pixel, and how far it is on its way to a wide one (0 to 1); else 0
+    @location(5) @interpolate(flat) narrow: vec3<f32>,
 };
 
 struct LineOut {
@@ -107,7 +119,7 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     out.b = p.b;
     out.tree = p.tree;
     out.value = p.value;
-    out.thin = vec2<f32>(0.0);
+    out.narrow = vec3<f32>(0.0);
     if !shown(p.tree) {
         out.position = NOWHERE;
         out.world = vec3<f32>(0.0);
@@ -122,14 +134,14 @@ fn vs_tube(@builtin(vertex_index) vi: u32, p: Piece) -> TubeOut {
     }
     var radius = max(p.a_radius.w, MIN_WIDTH_PX * 0.5 * per_px);
     out.a_radius = vec4<f32>(a, radius);
-    // its caps are drawn by their share of the pixels they touch, whose middles may lie half a
-    // pixel's diagonal off them
-    if radius > p.a_radius.w {
-        let reach = p.a_radius.w + 0.75 * per_px;
+    // the caps of a narrow piece are drawn by their share of the pixels they are near
+    if p.a_radius.w < WHOLE_PX * per_px {
+        let reach = p.a_radius.w + REACH_PX * per_px;
         // (only where a plane may cut it: the rest, nearly all of a large tree, is met once)
-        if may_be_cut(a, p.b, max(radius, reach)) {
-            out.thin = vec2<f32>(p.a_radius.w, reach);
-            radius = max(radius, reach);
+        if may_be_cut(a, p.b, reach) {
+            let wide = smoothstep(BY_SHARE_PX, WHOLE_PX, p.a_radius.w / per_px);
+            out.narrow = vec3<f32>(p.a_radius.w, reach, wide);
+            radius = reach;
         }
     }
     if cut_away(a, p.b, radius) {
@@ -261,6 +273,12 @@ fn capsule_normal(p: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, r: f32) -> vec3<f3
     return (p - pa - ba * h) / r;
 }
 
+// How far `p` lies from the axis `pa`-`pb`.
+fn off_axis(p: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>) -> f32 {
+    let ba = pb - pa;
+    return distance(p, pa + ba * clamp(dot(p - pa, ba) / max(dot(ba, ba), 1e-20), 0.0, 1.0));
+}
+
 struct Lit {
     @location(0) colour: vec4<f32>,
     @builtin(frag_depth) depth: f32,
@@ -335,10 +353,10 @@ fn meet(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, r: f32) -> M
 }
 
 // The share of the pixel of the ray `ro`, `rd` which the cap of the capsule on the plane through
-// `hit` across `n` covers, of 16 places over it.
+// `hit` across `n` covers: of 16 places over it, or for a `narrow` piece of 36 about it (`NEAR`).
 fn cap_share(
     ro: vec3<f32>, rd: vec3<f32>, hit: vec3<f32>, n: vec3<f32>,
-    pa: vec3<f32>, pb: vec3<f32>, r: f32,
+    pa: vec3<f32>, pb: vec3<f32>, r: f32, narrow: bool,
 ) -> f32 {
     // the screen's axes in the world, and the size of a pixel there at the hit
     let m = transpose(u.view_proj);
@@ -346,30 +364,36 @@ fn cap_share(
     if u.eye.w > 0.5 {
         px = px * dot(hit - ro, normalize(m[3].xyz));
     }
-    let ba = pb - pa;
     // well inside the cap (nearly all of a wide one): farther from its edge than the places are
     // from the hit, on a plane seen at an angle
-    let inside = r - distance(hit, pa + ba * clamp(dot(hit - pa, ba) / max(dot(ba, ba), 1e-20), 0.0, 1.0));
-    if inside * abs(dot(n, rd)) > px {
+    let inside = r - off_axis(hit, pa, pb);
+    if inside * abs(dot(n, rd)) > select(1.0, 2.0, narrow) * px {
         return 1.0;
     }
+    // a pixel's step to the right and up, on the plane along the ray (over a pixel or two the rays
+    // are parallel)
     let right = normalize(m[0].xyz) * px;
     let up = normalize(m[1].xyz) * px;
+    let on_right = right - rd * (dot(n, right) / dot(n, rd));
+    let on_up = up - rd * (dot(n, up) / dot(n, rd));
+    // the hit and the steps from the axis' start, and how far along the axis they go
+    let ba = pb - pa;
+    let per = ba / max(dot(ba, ba), 1e-20);
+    let at = hit - pa;
+    let go = vec3<f32>(dot(at, per), dot(on_right, per), dot(on_up, per));
     var covered = 0.0;
-    for (var i = 0u; i < 16u; i = i + 1u) {
-        let x = (f32(i % 4u) - 1.5) * 0.25;
-        let y = (f32(i / 4u) - 1.5) * 0.25;
-        // the ray there: past the point beside the hit, from the eye or along the view
-        let beside = hit + right * x + up * y;
-        var along = rd;
-        if u.eye.w > 0.5 {
-            along = beside - ro;
+    let side = select(4u, 6u, narrow);
+    for (var i = 0u; i < side; i = i + 1u) {
+        let y = select((f32(i) - 1.5) * 0.25, NEAR[i], narrow);
+        let row = at + on_up * y;
+        let row_go = go.x + go.z * y;
+        for (var j = 0u; j < side; j = j + 1u) {
+            let x = select((f32(j) - 1.5) * 0.25, NEAR[j], narrow);
+            let off = row + on_right * x - ba * clamp(row_go + go.y * x, 0.0, 1.0);
+            covered += select(0.0, 1.0, dot(off, off) <= r * r);
         }
-        let p = beside + along * (dot(n, hit - beside) / dot(n, along));
-        let h = clamp(dot(p - pa, ba) / max(dot(ba, ba), 1e-20), 0.0, 1.0);
-        covered += select(0.0, 1.0, distance(p, pa + ba * h) <= r);
     }
-    return covered / 16.0;
+    return covered / f32(side * side);
 }
 
 @fragment
@@ -386,24 +410,25 @@ fn fs_tube(in: TubeOut) -> Lit {
         rd = normalize(u.eye.xyz);
         ro = in.world - rd * u.look2.y;
     }
-    // a piece thinner than a pixel is drawn a pixel wide, but its cap by the share of the pixel
-    // it covers: a pixel wide it would be a bright speck on the cut face
-    let thin = in.thin.y > 0.0;
+    // a narrow piece is met as far out as its cap is near a pixel, and the cap is drawn by the
+    // share of the pixel it covers: whole in each pixel whose middle it covers (or a pixel wide,
+    // as the body of a thin piece is) it would be a bright speck on the cut face
+    let narrow = in.narrow.y > 0.0;
     var share = 1.0;
-    var met = meet(ro, rd, pa, pb, select(r, in.thin.y, thin));
+    var met = meet(ro, rd, pa, pb, select(r, in.narrow.y, narrow));
     if met.cut {
-        share = cap_share(
-            ro, rd, ro + rd * met.t, met.normal, pa, pb, select(r, in.thin.x, thin),
-        );
-        // a wider piece cut at its tip or its side may have a cap smaller than a pixel too: one
+        let on_cap = ro + rd * met.t;
+        let own = select(r, in.narrow.x, narrow);
+        let exact = cap_share(ro, rd, on_cap, met.normal, pa, pb, own, narrow);
+        // a wide piece cut at its tip or its side may have a cap smaller than a pixel too: one
         // which covers less than half of a pixel whose middle it covers (at an edge, or it would
         // be more) fades with what it covers
-        if !thin {
-            share = min(1.0, 2.0 * share);
-        }
+        let whole = select(0.0, min(1.0, 2.0 * exact), !narrow || off_axis(on_cap, pa, pb) <= own);
+        // from the one to the other as the radius grows, so no radius is a step
+        share = mix(exact, whole, select(1.0, in.narrow.z, narrow));
     }
-    // off its cap a thin piece is its body, a pixel wide
-    if thin && met.found && (!met.cut || share == 0.0) {
+    // off its cap a narrow piece is its body, a pixel wide at least
+    if narrow && met.found && (!met.cut || share == 0.0) {
         share = 1.0;
         met = meet(ro, rd, pa, pb, r);
         met.found = met.found && !met.cut;

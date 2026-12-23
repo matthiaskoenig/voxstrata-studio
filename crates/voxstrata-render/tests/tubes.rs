@@ -723,11 +723,45 @@ fn linear(c: u8) -> f32 {
     }
 }
 
+/// The share of the pixel `x`, `y` (of 64 x 64, 1 um each, the middle at 0) which the plane z = 0
+/// cuts of the tube of `radius` through `at` along `along`, by the smooth window three pixels wide
+/// about it (the quadratic B-spline): what a picture shows of what is smaller than its pixels.
+fn covered(x: u32, y: u32, at: Vec3, along: Vec3, radius: f32) -> f32 {
+    const N: u32 = 24;
+    let axis = along.normalize();
+    let place = |i: u32| 3.0 * (i as f32 + 0.5) / N as f32 - 1.5;
+    let weight = |d: f32| {
+        if d.abs() < 0.5 {
+            0.75 - d * d
+        } else {
+            0.5 * (1.5 - d.abs()).powi(2)
+        }
+    };
+    let middle = Vec3::new(x as f32 + 0.5 - 32.0, 31.5 - y as f32, 0.0);
+    if (middle - at).cross(axis).length() > radius + 2.2 {
+        return 0.0;
+    }
+    let (mut share, mut all) = (0.0, 0.0);
+    for i in 0..N * N {
+        let (dx, dy) = (place(i % N), place(i / N));
+        let w = weight(dx) * weight(dy);
+        let p = middle + Vec3::new(dx, dy, 0.0);
+        all += w;
+        if (p - at).cross(axis).length() <= radius {
+            share += w;
+        }
+    }
+    share / all
+}
+
 /// The caps of vessels thinner than a pixel on a cut: each pixel takes the vessel's colour by the
 /// share of it the cap covers, so a cap looks as large as it is, whether the plane cuts the
-/// vessel across (a dot) or along (a sliver). Drawn a pixel wide it would be a bright speck.
+/// vessel across (a dot) or along (a sliver). Drawn a pixel wide it would be a bright speck. The
+/// same of vessels as wide as a pixel or two, with no step where they pass a pixel: each pixel by
+/// its share up to two pixels wide, and as much in all beyond. A dot is spread over the pixels
+/// about it: a lone bright pixel is a speck, wherever it lies.
 #[test]
-fn the_cap_of_a_vessel_thinner_than_a_pixel_covers_its_share() {
+fn the_cap_of_a_vessel_about_a_pixel_wide_covers_its_share() {
     use voxstrata_render::Axis;
     let gpu = common::gpu();
     let mut r = renderer(&gpu);
@@ -743,8 +777,27 @@ fn the_cap_of_a_vessel_thinner_than_a_pixel_covers_its_share() {
         },
     };
     for camera in [looking(Vec3::Z, 64.0), perspective] {
-        for (radius, slope) in [(0.3f32, 10.0f32), (0.25, 0.05), (0.15, 0.1)] {
+        for (radius, slope) in [
+            (0.15f32, 0.1f32),
+            (0.25, 0.05),
+            (0.3, 10.0),
+            (0.4, 10.0),
+            (0.49, 10.0),
+            (0.51, 10.0),
+            (0.62, 10.0),
+            (0.62, 0.3),
+            (0.8, 10.0),
+            (1.0, 10.0),
+            (1.0, 0.3),
+            (1.3, 10.0),
+            (1.6, 10.0),
+            (1.9, 10.0),
+            (2.1, 10.0),
+            (3.0, 10.0),
+        ] {
             let mut shown = 0.0;
+            // the most a pixel is drawn past its share, and short of it
+            let (mut over, mut under) = (0.0f32, 0.0f32);
             let places = 24;
             for k in 0..places {
                 // at places all over a pixel
@@ -764,12 +817,17 @@ fn the_cap_of_a_vessel_thinner_than_a_pixel_covers_its_share() {
                 let mut vessel = tubes(by_tree());
                 vessel.clip = Some(Clip::across(Axis::Z, 0.0, Side::Below));
                 // the tissue under the cut, which hides the rest of the vessel
-                vessel.bounds.0.z = -1e-3;
+                vessel.bounds.0.z = -1e-4;
                 let img = capture(
                     &gpu,
                     &mut r,
                     &scene(camera, vec![layer(1, LayerKind::Tubes(vessel))]),
                 );
+                for (x, y, p) in img.enumerate_pixels() {
+                    let share = covered(x, y, at, along, radius);
+                    over = over.max(linear(p.0[0]) - share);
+                    under = under.max(share - linear(p.0[0]));
+                }
                 shown += img.pixels().map(|p| linear(p.0[0])).sum::<f32>() / places as f32;
             }
             // the ellipse the plane cuts
@@ -779,6 +837,13 @@ fn the_cap_of_a_vessel_thinner_than_a_pixel_covers_its_share() {
                 (shown / area - 1.0).abs() < 0.15,
                 "radius {radius}, slope {slope}: {shown} px drawn of {area}"
             );
+            if radius <= 1.0 {
+                assert!(
+                    over < 0.15 && under < 0.15,
+                    "radius {radius}, slope {slope}: a pixel is drawn {over} past its share, \
+                     one {under} short of it"
+                );
+            }
         }
     }
 }
