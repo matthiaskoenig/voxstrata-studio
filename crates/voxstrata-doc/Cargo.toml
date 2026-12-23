@@ -1,6 +1,6 @@
 [package]
 name = "voxstrata-doc"
-description = "The view/1 document of voxstrata-studio: sources, pipeline, layers and their visual mapping, views, time; commands, undo and patches"
+description = "The view/1 document of voxstrata-studio: sources, pipeline, layers and their visual mapping, views, time; the study being built; commands, undo and patches"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,9 @@ voxstrata-data.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+contracts.workspace = true
+thiserror.workspace = true
+web-time.workspace = true
 
 [dev-dependencies]
 jsonschema = { version = "0.30", default-features = false }

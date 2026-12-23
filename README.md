@@ -41,7 +41,7 @@ and Edge from a folder of this machine. A store of
 | `voxstrata-io` | readers: Zarr v3/OME-Zarr, voxstrata contracts, VTK, slides, DICOM, NIfTI |
 | `voxstrata-pipeline` | the demand-driven filter graph |
 | `voxstrata-kernels` | GPU compute kernels with CPU twins: brick statistics, log histograms, marching cubes, contours |
-| `voxstrata-doc` | the view/1 document, commands, undo |
+| `voxstrata-doc` | the view/1 document, the study being built, commands, undo |
 | `voxstrata-compute` | local, SSH, Slurm, voxstrata serve and browser runs |
 | `voxstrata-ui` | the Graphite design system on egui |
 | `voxstrata-studio` | the application (native) |

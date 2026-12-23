@@ -1,0 +1,296 @@
+//! Commands on the two values of a study: edits at JSON pointers, their inverse, and the steps
+//! of undo.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use voxstrata_doc::command::{At, Command, Edit, EditError, HISTORY_LIMIT, History, Part};
+use web_time::Instant;
+
+fn history() -> History {
+    History::new(
+        json!({
+            "version": "study/1",
+            "scene": "scene.json",
+            "fields": [{"id": "a", "diffusion": 1.0, "decay": 0.5}, {"id": "b", "diffusion": 2.0}],
+            "time": {"end": 10.0, "dt": 1.0},
+        }),
+        json!({"version": "scene/1", "a/b": {"m~n": 1}}),
+    )
+}
+
+fn study(pointer: &str) -> At {
+    At::new(Part::Study, pointer)
+}
+
+fn set(pointer: &str, value: impl Into<Value>) -> Edit {
+    Edit::Set {
+        at: study(pointer),
+        value: value.into(),
+    }
+}
+
+fn insert(pointer: &str, index: usize, value: impl Into<Value>) -> Edit {
+    Edit::Insert {
+        at: study(pointer),
+        index,
+        value: value.into(),
+    }
+}
+
+fn remove(pointer: &str) -> Edit {
+    Edit::Remove { at: study(pointer) }
+}
+
+fn command(label: &str, edits: Vec<Edit>) -> Command {
+    Command {
+        label: label.into(),
+        edits,
+        merge: None,
+    }
+}
+
+fn typed(value: f64) -> Command {
+    Command {
+        label: "End time".into(),
+        edits: vec![set("/time/end", value)],
+        merge: Some("/time/end".into()),
+    }
+}
+
+/// Both values as text: the order of the keys counts, which `==` of two values does not see.
+fn text(h: &History) -> String {
+    format!("{}\n{}", h.value(Part::Study), h.value(Part::Scene))
+}
+
+#[test]
+fn undo_restores_a_removed_key_in_its_place() {
+    let mut h = history();
+    let before = text(&h);
+    let patch = h
+        .apply(
+            command("Remove diffusion", vec![remove("/fields/0/diffusion")]),
+            Instant::now(),
+        )
+        .unwrap();
+    assert_eq!(patch.label, "Remove diffusion");
+    assert_eq!(patch.touched, [study("/fields/0/diffusion")]);
+    assert_eq!(patch.inverse, [insert("/fields/0/diffusion", 1, 1.0)]);
+    let after = text(&h);
+    assert_ne!(after, before);
+    let undone = h.undo().unwrap();
+    assert_eq!(text(&h), before);
+    assert_eq!(undone.inverse, [remove("/fields/0/diffusion")]);
+    h.redo().unwrap();
+    assert_eq!(text(&h), after);
+}
+
+#[test]
+fn every_edit_is_undone_and_done_again() {
+    let mut h = history();
+    let mut texts = vec![text(&h)];
+    for edits in [
+        vec![insert("/fields", 1, json!({"id": "c"}))],
+        vec![insert("/fields", 3, json!({"id": "last"}))],
+        vec![remove("/fields/0")],
+        vec![insert("/time/adaptive", 0, true)],
+        vec![set("/time", json!({"end": 1.0}))],
+        // one edit builds on the one before it
+        vec![
+            insert("/cells", 2, json!({})),
+            insert("/cells/model", 0, "cell.xml"),
+            set("/cells/model", "other.xml"),
+        ],
+        vec![Edit::Set {
+            at: At::new(Part::Scene, "/a~1b/m~0n"),
+            value: json!(2),
+        }],
+        vec![set("", json!({"version": "study/1"}))],
+    ] {
+        h.apply(command("step", edits), Instant::now()).unwrap();
+        texts.push(text(&h));
+    }
+    for want in texts.iter().rev().skip(1) {
+        h.undo().unwrap();
+        assert_eq!(&text(&h), want);
+    }
+    assert!(h.undo().is_none());
+    for want in &texts[1..] {
+        h.redo().unwrap();
+        assert_eq!(&text(&h), want);
+    }
+    assert!(h.redo().is_none());
+}
+
+#[test]
+fn a_change_of_a_list_touches_the_list() {
+    let mut h = history();
+    let patch = h
+        .apply(
+            command("Remove a", vec![remove("/fields/0"), set("/time/dt", 2.0)]),
+            Instant::now(),
+        )
+        .unwrap();
+    // the items after it moved
+    assert_eq!(patch.touched, [study("/fields"), study("/time/dt")]);
+    let patch = h.undo().unwrap();
+    assert_eq!(patch.touched, [study("/time/dt"), study("/fields")]);
+}
+
+#[test]
+fn typing_a_number_is_one_step_of_undo() {
+    let mut h = history();
+    let before = text(&h);
+    let start = Instant::now();
+    // each within a second of the one before, together longer than a second
+    for (i, value) in [2.0, 24.0, 240.0].into_iter().enumerate() {
+        h.apply(typed(value), start + Duration::from_millis(900 * i as u64))
+            .unwrap();
+    }
+    assert_eq!(h.can_undo(), Some("End time"));
+    h.undo().unwrap();
+    assert_eq!(text(&h), before);
+    assert_eq!(h.can_undo(), None);
+    h.redo().unwrap();
+    assert_eq!(h.get(&study("/time/end")), Some(&json!(240.0)));
+}
+
+#[test]
+fn a_pause_another_key_or_an_undo_starts_a_new_step() {
+    let start = Instant::now();
+    let steps = |h: &mut History| {
+        let mut n = 0;
+        while h.undo().is_some() {
+            n += 1;
+        }
+        n
+    };
+
+    let mut h = history();
+    h.apply(typed(2.0), start).unwrap();
+    h.apply(typed(3.0), start + Duration::from_millis(1001))
+        .unwrap();
+    assert_eq!(steps(&mut h), 2);
+
+    let mut h = history();
+    h.apply(typed(2.0), start).unwrap();
+    h.apply(
+        Command {
+            merge: Some("/time/dt".into()),
+            ..command("Step", vec![set("/time/dt", 2.0)])
+        },
+        start,
+    )
+    .unwrap();
+    h.apply(command("No key", vec![set("/time/dt", 3.0)]), start)
+        .unwrap();
+    h.apply(command("No key", vec![set("/time/dt", 4.0)]), start)
+        .unwrap();
+    assert_eq!(steps(&mut h), 4);
+
+    let mut h = history();
+    h.apply(typed(2.0), start).unwrap();
+    h.apply(command("Step", vec![set("/time/dt", 2.0)]), start)
+        .unwrap();
+    h.undo().unwrap();
+    h.apply(typed(3.0), start).unwrap();
+    assert_eq!(steps(&mut h), 2);
+}
+
+#[test]
+fn a_command_that_fails_halfway_changes_nothing() {
+    let mut h = history();
+    h.apply(command("First", vec![set("/time/dt", 2.0)]), Instant::now())
+        .unwrap();
+    h.undo().unwrap();
+    let before = text(&h);
+    for (edit, want) in [
+        (
+            set("/time/nothing", 1),
+            EditError::Missing(study("/time/nothing")),
+        ),
+        (set("/fields/2", 1), EditError::Missing(study("/fields/2"))),
+        (set("time", 1), EditError::Missing(study("time"))),
+        (
+            remove("/time/nothing"),
+            EditError::Missing(study("/time/nothing")),
+        ),
+        (
+            remove("/fields/01"),
+            EditError::Missing(study("/fields/01")),
+        ),
+        (remove(""), EditError::Whole(Part::Study)),
+        (
+            insert("/time/dt", 0, 1),
+            EditError::Taken(study("/time/dt")),
+        ),
+        (
+            insert("/no/where", 0, 1),
+            EditError::Missing(study("/no/where")),
+        ),
+        (
+            insert("/time/dt/x", 0, 1),
+            EditError::Missing(study("/time/dt/x")),
+        ),
+        (
+            insert("/fields", 3, 1),
+            EditError::Place {
+                at: study("/fields"),
+                index: 3,
+                len: 2,
+            },
+        ),
+        (
+            insert("/time/new", 3, 1),
+            EditError::Place {
+                at: study("/time/new"),
+                index: 3,
+                len: 2,
+            },
+        ),
+    ] {
+        let edits = vec![set("/time/end", 99.0), remove("/fields/0/id"), edit];
+        let got = h.apply(command("Fails", edits), Instant::now());
+        assert_eq!(got, Err(want));
+        assert_eq!(text(&h), before);
+        assert_eq!((h.can_undo(), h.can_redo()), (None, Some("First")));
+    }
+}
+
+#[test]
+fn a_new_command_drops_what_was_undone() {
+    let mut h = history();
+    let now = Instant::now();
+    h.apply(command("First", vec![set("/time/dt", 2.0)]), now)
+        .unwrap();
+    h.apply(command("Second", vec![set("/time/dt", 3.0)]), now)
+        .unwrap();
+    h.undo().unwrap();
+    assert_eq!(
+        (h.can_undo(), h.can_redo()),
+        (Some("First"), Some("Second"))
+    );
+    h.apply(command("Third", vec![set("/time/end", 3.0)]), now)
+        .unwrap();
+    assert_eq!((h.can_undo(), h.can_redo()), (Some("Third"), None));
+    assert!(h.redo().is_none());
+    assert_eq!(h.get(&study("/time/dt")), Some(&json!(2.0)));
+}
+
+#[test]
+fn the_oldest_steps_are_let_go() {
+    let mut h = history();
+    for i in 0..HISTORY_LIMIT + 3 {
+        h.apply(
+            command("Step", vec![set("/time/end", i as f64)]),
+            Instant::now(),
+        )
+        .unwrap();
+    }
+    let mut steps = 0;
+    while h.undo().is_some() {
+        steps += 1;
+    }
+    assert_eq!(steps, HISTORY_LIMIT);
+    assert_eq!(h.get(&study("/time/end")), Some(&json!(2.0)));
+}
