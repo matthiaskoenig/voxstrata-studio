@@ -143,27 +143,29 @@ things drawn and not the pixels they cover, was wrong for the terminals:
   8 shared corners a piece. The threshold is 1.5 px of radius in a view of 1100 x 620 and grows with
   the pixels (about 2.2 px in the view of the 2552 x 1376 window); it grows from 0 with the number of
   pieces between 20 000 and 200 000, so a smaller tree is drawn as it was. A piece a plane cuts is
-  always a capsule, with its cap. At this view 5 104 of the 800 004 pieces are capsules.
+  always a capsule, with its cap. At this view all but a few thousand of the 800 004 pieces are
+  flat (the count was read in a trial and is not kept in the raw file).
 - The terminals of a set of more than 1 024 points are drawn smaller where they are dense on the
   screen, down to 1 px of radius, and past that a part of them alone, the same from frame to frame,
   more of them the nearer the view: so that their discs cover at most half of the place the set
   takes on the screen. Under 2 px a point is drawn in one pass. At this view in the 1280 x 720
-  window 8 237 of the 400 004 are drawn, which the status bar says. The trees show among them.
+  window about one in fifty of the 400 004 is drawn, which the status bar says (it said 8 237;
+  the status bar's text is not in the raw file). The trees show among them.
 - A piece's colour is found once a piece, not once a pixel, and a piece no plane may cut is met
   without the planes.
 
 **What it does not reach.** With the camera inside the cube, where thousands of pieces are many
 pixels wide and lie in many layers behind each other, the 2552 x 1376 window draws 19 fps (51 ms a
 frame) 80 mm from the cube's middle and 23 fps (44 ms) 8 mm from it; before it drew 5.2 and 8.0 fps
-there. **That misses 30 fps.** What is left there, by taking the parts away in turn: about 7 ms for
-the window without the store, about 9 ms for the terminals, about 7 ms for the flat pieces, and the
-rest for the capsules, whose pixels are met by a ray in every layer because a depth of their own
-keeps the GPU from rejecting the hidden ones. Drawing still more pieces flat does not close it
-(tried up to 18 px of radius: 38 ms). The next step would be to draw the wide pieces which no plane
-cuts as real geometry, whose hidden pixels the GPU rejects; it was not done.
+there. **That misses 30 fps.** Trials which took the parts away in turn put the larger part of
+what is left on the capsules, whose pixels are met by a ray in every layer because a depth of
+their own keeps the GPU from rejecting the hidden ones, and less on the terminals and the flat
+pieces; drawing still more pieces flat did not close it. The figures of these trials were not
+kept in the raw file and are not given here. The next step would be to draw the wide pieces which
+no plane cuts as real geometry, whose hidden pixels the GPU rejects; it was not done.
 
-The first picture takes 0.56 to 0.62 s (0.42 to 0.44 s before: the pieces and points are put in
-order once), the memory is 285 MiB (262 to 265 MiB before). The stores of 10 to 10 000 terminals
+The first picture takes 0.55 to 0.62 s (0.41 to 0.44 s before: the pieces and points are put in
+order once), the memory is 285 MiB (261 to 265 MiB before). The stores of 10 to 10 000 terminals
 named beside this one were not on this machine: that small trees are drawn as before rests on the
 tests and the pictures of the small fixtures, not on a measurement.
 

@@ -118,11 +118,11 @@ why, and what it costs if wrong. `Task N` is the task of [the M2 plan](../plans/
 The whole branch was reviewed once more after Task 17 and what the review found was fixed in one
 wave. What was decided there:
 
-1. Final wave: Ruling: a token belongs to the server which took it (the origin of the store it opened), and is sent to no other origin: not on a redirect, not to a `geometry=`, `slide=` or second store on another host, natively and on the web. The element's `token` property is the token of the server of the element's store when Studio starts - cost if wrong: a second store on another host of the same owner asks for its own token.
+1. Final wave: Ruling: a token belongs to the server which took it (the origin of the store it opened), and is sent to no other origin: not on a redirect, not to a `geometry=`, `slide=` or second store on another host, natively and on the web. A token a page sets on its element is bound once, to the server the element's attributes name as it is set (`server`, else `store`'s; where they name none yet, the first they name), and stays that server's until the page sets `token` again: a `store` the page changes to another host, a store the reader types and an element taken out of the page and put back are read without it. A token bound to no server is no credential and is sent nowhere - cost if wrong: a page which moves its element to another server has to set its token again, and a second store on another host of the same owner asks for its own token.
 2. Final wave: Ruling: a camera nobody moved is fitted again whenever the view's shape changes and stays out of the link; a camera somebody put stays, its Reset is the fit of the new shape - one address at one size is one picture - cost if wrong: a link without `cam=` shows another framing in a window of another shape.
 3. Final wave: Ruling: what a document shows and hides is applied in one place (`Presenter::frame`), so that the window and voxstrata-batch cannot differ; the export shows what the window shows rather than saying what it leaves out - cost if wrong: none known.
-4. Final wave: Ruling: the pictures are compared in a pinned container (`ci/pictures/Dockerfile`, `cargo xtask pictures`), and a picture is the same with at most 100 pixels off of which at most 6 touch - a missing icon or a dot of 3 by 3 fails, single pixels of another rasteriser pass - cost if wrong: the limit, two constants.
-5. Final wave: Ruling: a set of more than 20000 tubes is drawn by its size on the screen: pieces under a pixel threshold as flat strips, the others as capsules, a ramp between; more than 20000 points are drawn smaller and in part by their density on the screen, and the status says how many ("8,237 of 400,004 points"). Small sets are drawn exactly as before - cost if wrong: thin vessels seen from near by are strips where they were capsules.
+4. Final wave: Ruling: the pictures are compared in a pinned container (`ci/pictures/Dockerfile`, `cargo xtask pictures`), strictly: at most 12 pixels off by more than 8 levels, as before the container, of which at most 4 touch (the container says where it is by `VOXSTRATA_PICTURES=pinned`). It draws the same pixels in each run here; the 12 are for another CPU under it, which no run on a runner has shown yet, and can go to 0 once CI shows the pictures equal there. On a machine's own Mesa the limit is loose (100 pixels, 6 touching) and says in its output that it is the loose one: such a run is no gate, it passes speckles - cost if wrong: the limits, four constants.
+5. Final wave: Ruling: a set of more than 20000 tubes is drawn by its size on the screen: pieces under a pixel threshold as flat strips, the others as capsules, a ramp between; more than 1024 points are drawn smaller where they are dense on the screen, and past 1 px of radius in part, and the status says how many ("8,237 of 400,004 points"). Small sets are drawn exactly as before - cost if wrong: thin vessels seen from near by are strips where they were capsules.
 6. Final wave: Ruling: `--size`, `--screenshot` and `--bench` keep their own persistence file: a measurement neither reads nor writes the user's window state - cost if wrong: none.
 7. Final wave: Ruling: the outline of the bounds is not drawn where the opaque data fills the box (a cutaway, an opaque iso boundary), only on the side cut away - cost if wrong: an edge missing where a store's data does not reach its box.
 8. Final wave: Ruling: all lanes of the totals share one time span, and where the lanes scroll their time axis stays in view under them; at 1280 x 800 two lanes of four show (three before, without an axis) - cost if wrong: one lane less in view.
@@ -253,6 +253,14 @@ final wave closed those marked for it; what it closed is listed first, what stay
   one time span and shows the rate's lane starting at 1 min; it was made by hand and not made again.
 - A decode worker which stops is started again (ruling 12 of the final wave), but no check in a
   browser stops one: the book of the pool is tested natively, the wiring to the workers is not.
+
+## Open decisions for the owner
+
+- **`VOXSTRATA_TOKEN` names no server.** Natively the token of the environment goes to whichever
+  server the link or address opened names (documented in docs/url.md). With the variable
+  exported, opening a link somebody else wrote gives the token to the host that link names. A
+  fix needs the token's server stated beside it (a second variable, or the server in the
+  variable's value), which changes the interface: the owner's decision, not changed here.
 
 ## Open steps for the user
 
