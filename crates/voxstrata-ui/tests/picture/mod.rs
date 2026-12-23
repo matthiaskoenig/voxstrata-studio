@@ -141,10 +141,16 @@ pub fn compare(new: &RgbaImage, name: &str) -> SnapshotResult {
     }
     let update = std::env::var("UPDATE_SNAPSHOTS").unwrap_or_default();
     let limit = Limit::here();
-    // (said once a test binary, where the limit is the loose one: such a run is no gate)
+    // (said once a test binary, where the limit is the loose one: such a run is no gate; written
+    // to the standard error itself, which the test harness does not keep back as it does what
+    // a passing test prints)
     static SAID: std::sync::Once = std::sync::Once::new();
     if limit != Limit::PINNED {
-        SAID.call_once(|| eprintln!("snapshots: compared with the limit {}", limit.name));
+        SAID.call_once(|| {
+            use std::io::Write;
+            let said = format!("snapshots: compared with the limit {}\n", limit.name);
+            let _ = std::io::stderr().write_all(said.as_bytes());
+        });
     }
     compare_in(Path::new("tests/snapshots"), new, name, &update, limit)
 }
