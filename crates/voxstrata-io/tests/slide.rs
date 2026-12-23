@@ -318,3 +318,63 @@ fn a_blosc_frame_which_lies_about_its_size_is_refused_before_it_is_read() {
     lying[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(zarr2::decode_compressed("blosc", &lying, chunk.len()).is_err());
 }
+
+/// Open the slide at `path` after `change` was applied to the `.zarray` of its level `level`:
+/// what it says where it is refused.
+fn opened_with(path: &Path, level: u32, change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let at = path.join(format!("0/{level}/.zarray"));
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&at).expect("the level's metadata")).unwrap();
+    change(&mut meta);
+    std::fs::write(&at, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let store: std::sync::Arc<dyn Store> = std::sync::Arc::new(FsStore::new(path));
+    match pollster::block_on(Slide::open(store)) {
+        Ok(slide) => {
+            // (a slide which opens must then read: no tile of it may panic)
+            for k in 0..slide.levels.len() as u8 {
+                let _ = pollster::block_on(slide.tile(k, [0, 0]));
+            }
+            "it opened".to_owned()
+        }
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn a_slide_whose_levels_differ_in_channels_or_planes_is_refused_naming_the_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.zarr");
+    // a coarser level of one channel where the first has three (an index past its values
+    // where its tile is read)
+    SlideBuilder::small().write(&path);
+    let why = opened_with(&path, 1, |meta| {
+        let channel = meta["shape"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|n| n.as_u64() == Some(3))
+            .expect("the channel axis");
+        meta["shape"][channel] = 1.into();
+        meta["chunks"][channel] = 1.into();
+    });
+    assert!(
+        why.contains("level 1") && why.contains("1 channel") && why.contains("3"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_slide_stored_in_tiles_too_large_to_read_is_refused_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.zarr");
+    // a level which claims one chunk of 70000 by 70000 pixels (its count overflows 32 bits)
+    SlideBuilder::small().write(&path);
+    let why = opened_with(&path, 0, |meta| {
+        let rank = meta["shape"].as_array().unwrap().len();
+        meta["shape"][rank - 2] = 70_000.into();
+        meta["shape"][rank - 1] = 70_000.into();
+        meta["chunks"][rank - 2] = 70_000.into();
+        meta["chunks"][rank - 1] = 70_000.into();
+    });
+    assert!(why.contains("more than is read at once"), "{why}");
+}

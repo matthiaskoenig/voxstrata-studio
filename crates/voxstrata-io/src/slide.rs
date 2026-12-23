@@ -423,6 +423,35 @@ impl Slide {
             }
         }
         let channels = channel.map_or(1, |c| shape[c]);
+        // every level has the first one's channels and its one plane: a tile of any level is
+        // read as one of the first
+        for (k, array) in arrays.iter().enumerate().skip(1) {
+            let level = array.shape();
+            for (i, name) in names.iter().enumerate() {
+                if i == x || i == y || level[i] == shape[i] {
+                    continue;
+                }
+                let plural = |n: u64| if n == 1 { "" } else { "s" };
+                return Err(not_a_slide(if Some(i) == channel {
+                    format!(
+                        "its level {k} has {} channel{}, its first level {}",
+                        level[i],
+                        plural(level[i]),
+                        shape[i]
+                    )
+                } else {
+                    format!(
+                        "its level {k} has {} plane{} along {name}, its first level {}",
+                        level[i],
+                        plural(level[i]),
+                        shape[i]
+                    )
+                }));
+            }
+        }
+        if arrays.len() > usize::from(u8::MAX) {
+            return Err(not_a_slide(format!("it has {} levels", arrays.len())));
+        }
         let full = arrays[0].unsigned_max().unwrap_or(1.0);
         let colour = match channels {
             3 => Colour::Rgb { full },
@@ -561,7 +590,7 @@ impl Slide {
                 }
                 values[k]
             };
-            let mut pixels = Vec::with_capacity((rows * cols * 4) as usize);
+            let mut pixels = Vec::with_capacity(rows as usize * cols as usize * 4);
             for i in 0..rows as usize {
                 for j in 0..cols as usize {
                     match self.colour {

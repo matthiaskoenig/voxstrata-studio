@@ -39,6 +39,10 @@ use crate::zarr3::{Store, metadata, metadata_if_any};
 /// The root key of a store written before the rename to voxstrata.
 const OLD_KEY: &str = "slidesim";
 
+/// The most levels of an image which names none (they are then asked for one after another,
+/// each half the one before: a host which answers every path is not asked for ever).
+pub(crate) const MAX_LEVELS: usize = 32;
+
 /// An image open whose levels' holdings the store reads again as it grows: its group, the paths
 /// of its levels, its times and what they hold (gone with the image).
 #[derive(Clone)]

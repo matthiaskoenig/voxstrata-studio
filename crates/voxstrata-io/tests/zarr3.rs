@@ -325,3 +325,77 @@ fn an_http_store_sends_a_token_only_to_the_server_it_was_given_for() {
         "{request}"
     );
 }
+
+/// The metadata of a plain `float32` array of `shape` in chunks of `chunk`.
+fn plain(shape: Value, chunk: Value) -> Value {
+    json!({
+        "zarr_format": 3, "node_type": "array", "shape": shape, "data_type": "float32",
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": chunk}},
+        "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+        "fill_value": 0.0,
+        "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+    })
+}
+
+/// What reading the whole of the array `meta` describes says, from a store which holds nothing
+/// else: it must be words, never a panic.
+fn read_whole(meta: &Value) -> Result<usize, String> {
+    use voxstrata_io::zarr3::MemoryStore;
+    let array = Array::from_metadata("a", meta).map_err(|e| e.to_string())?;
+    let store = MemoryStore::new();
+    let hi = array.shape().to_vec();
+    let lo = vec![0; hi.len()];
+    pollster::block_on(array.read_region(&store, &lo, &hi))
+        .map(|values| values.len())
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn an_array_whose_chunks_do_not_match_its_shape_is_refused_in_words() {
+    // a chunk of no extent along an axis (a division by zero where it is read)
+    let why = read_whole(&plain(json!([4, 4]), json!([4, 0]))).unwrap_err();
+    assert!(why.contains("its chunks do not match its shape"), "{why}");
+    // chunks of another rank than the shape (an index past the end where it is read)
+    let why = read_whole(&plain(json!([4, 4]), json!([4]))).unwrap_err();
+    assert!(why.contains("its chunks do not match its shape"), "{why}");
+    let why = read_whole(&plain(json!([4]), json!([4, 4]))).unwrap_err();
+    assert!(why.contains("its chunks do not match its shape"), "{why}");
+    // inner chunks of a shard, the same
+    let mut sharded = plain(json!([8, 8]), json!([8, 8]));
+    sharded["codecs"] = json!([{"name": "sharding_indexed", "configuration": {
+        "chunk_shape": [8],
+        "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+        "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+    }}]);
+    let why = read_whole(&sharded).unwrap_err();
+    assert!(why.contains("inner chunks must tile the shard"), "{why}");
+}
+
+#[test]
+fn an_array_which_claims_more_than_can_be_read_at_once_is_refused_in_words() {
+    // a chunk of more elements than fit a machine's memory (or a 32-bit size)
+    let huge = 1u64 << 40;
+    let why = read_whole(&plain(json!([huge, huge]), json!([huge, huge]))).unwrap_err();
+    assert!(why.contains("more than is read at once"), "{why}");
+    // a product of sizes which overflows 64 bits
+    let most = u64::MAX;
+    let why = read_whole(&plain(json!([most, most, most]), json!([most, most, most]))).unwrap_err();
+    assert!(why.contains("more than is read at once"), "{why}");
+    // small chunks, but a region of more elements than are read at once
+    let why = read_whole(&plain(json!([huge, huge]), json!([64, 64]))).unwrap_err();
+    assert!(why.contains("more than is read at once"), "{why}");
+    // a shard of more inner chunks than an index is read for
+    let mut sharded = plain(json!([huge, huge]), json!([huge, huge]));
+    sharded["codecs"] = json!([{"name": "sharding_indexed", "configuration": {
+        "chunk_shape": [1, 1],
+        "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+        "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+    }}]);
+    let why = read_whole(&sharded).unwrap_err();
+    assert!(why.contains("more than is read at once"), "{why}");
+    // what is read at once still is: an array of a common size
+    assert_eq!(
+        read_whole(&plain(json!([300, 300]), json!([64, 64]))),
+        Ok(90_000)
+    );
+}

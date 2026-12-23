@@ -276,6 +276,7 @@ impl Array2 {
         let dtype = meta["dtype"].as_str().unwrap_or_default();
         let (kind, little) = Kind::parse(dtype)
             .ok_or_else(|| meta_error(&what, format!("the data type {dtype} is not read")))?;
+        crate::zarr3::check_chunks(&what, &shape, &chunk, &chunk, kind.size())?;
         if meta["order"].as_str().is_some_and(|o| o != "C") {
             return Err(meta_error(&what, "only C order is read"));
         }
@@ -365,8 +366,7 @@ impl Array2 {
         let decoded =
             futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk(store, c))).await;
         let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
-        let total: u64 = extent.iter().product();
-        let mut out = vec![self.fill; total as usize];
+        let mut out = crate::zarr3::room(&extent, self.fill, &self.path)?;
         for (chunk, values) in chunks.iter().zip(decoded) {
             let Some(values) = values? else {
                 continue;

@@ -594,6 +594,72 @@ pub const DEFAULT_INDEX_CACHE: usize = 16 << 20;
 /// The decoded chunks an array keeps by default (in bytes of `f32`).
 pub const DEFAULT_CHUNK_CACHE: usize = 128 << 20;
 
+/// The most bytes of one chunk as it is decoded: a chunk which claims more is refused before
+/// room is made for it (its size is only what its metadata says).
+pub const MAX_CHUNK_BYTES: u64 = 1 << 30;
+
+/// The most elements of one region read at once.
+pub const MAX_REGION_ELEMENTS: u64 = 1 << 28;
+
+/// The most chunks one region is read from at once.
+pub const MAX_REGION_CHUNKS: u64 = 1 << 20;
+
+/// The most inner chunks of one shard (its index has 16 bytes for each).
+pub const MAX_SHARD_CHUNKS: u64 = 1 << 22;
+
+/// What a store which claims more than is read at once is told.
+fn too_much(what: &str, of: impl std::fmt::Display) -> DataError {
+    meta_error(
+        what,
+        format!(
+            "{of}, more than is read at once. Its metadata is wrong, or it has to be written \
+             in smaller chunks"
+        ),
+    )
+}
+
+/// The product of `sizes`; none where it overflows.
+pub(crate) fn product(sizes: impl IntoIterator<Item = u64>) -> Option<u64> {
+    sizes.into_iter().try_fold(1u64, u64::checked_mul)
+}
+
+/// The chunks of an array of `shape` have the shape `chunk`: of its rank, none of no extent,
+/// and one of at most [`MAX_CHUNK_BYTES`] of elements of `size` bytes (`read`: the chunks read
+/// one at a time, a shard's inner chunks).
+pub(crate) fn check_chunks(
+    what: &str,
+    shape: &[u64],
+    chunk: &[u64],
+    read: &[u64],
+    size: usize,
+) -> Result<(), DataError> {
+    if chunk.len() != shape.len() || chunk.contains(&0) {
+        return Err(meta_error(what, "its chunks do not match its shape"));
+    }
+    let bytes = product(read.iter().copied()).and_then(|n| n.checked_mul(size as u64));
+    match bytes {
+        Some(bytes) if bytes <= MAX_CHUNK_BYTES => Ok(()),
+        _ => Err(too_much(
+            what,
+            format_args!("a chunk of {read:?} elements of {size} bytes"),
+        )),
+    }
+}
+
+/// Room for the `extent` of a region, each element `fill`; an error in words where the machine
+/// has not that much (never an abort).
+pub(crate) fn room<T: Copy>(extent: &[u64], fill: T, what: &str) -> Result<Vec<T>, DataError> {
+    let total = product(extent.iter().copied())
+        .filter(|n| *n <= MAX_REGION_ELEMENTS)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| too_much(what, format_args!("a region of {extent:?} elements")))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| too_much(what, format_args!("a region of {extent:?} elements")))?;
+    out.resize(total, fill);
+    Ok(out)
+}
+
 fn shape(v: &Value, what: &str, key: &str) -> Result<Vec<u64>, DataError> {
     v.as_array()
         .and_then(|a| a.iter().map(Value::as_u64).collect::<Option<Vec<u64>>>())
@@ -647,6 +713,9 @@ impl Array {
         let codecs = meta["codecs"]
             .as_array()
             .ok_or_else(|| meta_error(what, "no codecs"))?;
+        if chunk.len() != shape_.len() || chunk.contains(&0) {
+            return Err(meta_error(what, "its chunks do not match its shape"));
+        }
         let (chain, sharding) = match codecs.first() {
             Some(c) if c["name"].as_str() == Some("sharding_indexed") => {
                 if codecs.len() > 1 {
@@ -661,6 +730,13 @@ impl Array {
                     || chunk.iter().zip(&inner).any(|(c, i)| *i == 0 || c % i != 0)
                 {
                     return Err(meta_error(what, "inner chunks must tile the shard"));
+                }
+                let inner_chunks = product(chunk.iter().zip(&inner).map(|(c, i)| c / i));
+                if inner_chunks.is_none_or(|n| n > MAX_SHARD_CHUNKS) {
+                    return Err(too_much(
+                        what,
+                        format_args!("a shard of {chunk:?} in chunks of {inner:?}"),
+                    ));
                 }
                 let empty = Vec::new();
                 let sharding = Sharding {
@@ -684,6 +760,8 @@ impl Array {
             }
             _ => (parse_chain(codecs, what)?, None),
         };
+        let read = sharding.as_ref().map_or(&chunk, |s| &s.inner);
+        check_chunks(what, &shape_, &chunk, read, dtype.size())?;
         Ok(Array {
             path: path.trim_matches('/').to_owned(),
             shape: shape_,
@@ -938,8 +1016,7 @@ impl Array {
             futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_cached(store, c)))
                 .await;
         let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
-        let total: u64 = extent.iter().product();
-        let mut out = vec![self.fill; total as usize];
+        let mut out = room(&extent, self.fill, &self.path)?;
         let cs = self.read_chunk_shape();
         for (chunk, values) in chunks.iter().zip(decoded) {
             let Some(values) = values? else {
@@ -998,8 +1075,7 @@ impl Array {
             futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_bytes(store, c)))
                 .await;
         let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
-        let total: u64 = extent.iter().product();
-        let mut out = vec![fill; total as usize];
+        let mut out = room(&extent, fill, &self.path)?;
         let cs = self.read_chunk_shape();
         for (chunk, values) in chunks.iter().zip(decoded) {
             let Some((bytes, little)) = values? else {
@@ -1033,8 +1109,25 @@ pub(crate) fn chunks_in(
             format!("the region {lo:?}..{hi:?} is outside {shape:?}"),
         ));
     }
+    if cs.len() != nd || cs.contains(&0) {
+        return Err(meta_error(path, "its chunks do not match its shape"));
+    }
+    let elements = product((0..nd).map(|a| hi[a] - lo[a]));
+    if elements.is_none_or(|n| n > MAX_REGION_ELEMENTS) {
+        return Err(too_much(
+            path,
+            format_args!("a region of {lo:?}..{hi:?} elements"),
+        ));
+    }
     let first: Vec<u64> = (0..nd).map(|a| lo[a] / cs[a]).collect();
     let last: Vec<u64> = (0..nd).map(|a| (hi[a] - 1) / cs[a]).collect();
+    let count = product((0..nd).map(|a| last[a] - first[a] + 1));
+    if count.is_none_or(|n| n > MAX_REGION_CHUNKS) {
+        return Err(too_much(
+            path,
+            format_args!("a region of {lo:?}..{hi:?} in chunks of {cs:?}"),
+        ));
+    }
     let mut chunks = Vec::new();
     let mut c = first.clone();
     loop {

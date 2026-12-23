@@ -81,7 +81,9 @@ impl ZarrField {
                 }
             }
             None => {
-                while let Ok(array) = open(&levels.len().to_string()) {
+                while levels.len() < super::MAX_LEVELS
+                    && let Ok(array) = open(&levels.len().to_string())
+                {
                     levels.push(array);
                 }
             }

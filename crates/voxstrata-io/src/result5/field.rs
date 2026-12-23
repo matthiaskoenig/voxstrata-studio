@@ -47,17 +47,21 @@ impl ResultField {
                     metas.push(meta);
                 }
             }
-            None => loop {
-                let path = format!("{}/{}", spec.group, levels.len());
-                let Ok(meta) = metadata(store.as_ref(), &path).await else {
-                    break;
-                };
-                let Ok(array) = Array::from_metadata(&path, &meta) else {
-                    break;
-                };
-                levels.push(array);
-                metas.push(meta);
-            },
+            // (each level halves the one before: more than these there cannot be, and a host
+            // which answers every path is not asked for ever)
+            None => {
+                while levels.len() < super::MAX_LEVELS {
+                    let path = format!("{}/{}", spec.group, levels.len());
+                    let Ok(meta) = metadata(store.as_ref(), &path).await else {
+                        break;
+                    };
+                    let Ok(array) = Array::from_metadata(&path, &meta) else {
+                        break;
+                    };
+                    levels.push(array);
+                    metas.push(meta);
+                }
+            }
         }
         *spec.held.write().expect("the image's levels") =
             super::held::Held::from_levels(&metas, spec.times());
