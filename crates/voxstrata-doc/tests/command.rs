@@ -294,3 +294,91 @@ fn the_oldest_steps_are_let_go() {
     assert_eq!(steps, HISTORY_LIMIT);
     assert_eq!(h.get(&study("/time/end")), Some(&json!(2.0)));
 }
+
+#[test]
+fn a_long_drag_is_undone_by_one_edit() {
+    let mut h = history();
+    let before = text(&h);
+    let start = Instant::now();
+    for i in 0..5000 {
+        let now = start + Duration::from_millis(16 * i);
+        h.apply(typed(100.0 + i as f64), now).unwrap();
+    }
+    let after = text(&h);
+    let undone = h.undo().unwrap();
+    assert_eq!(text(&h), before);
+    // both ways: what does it again, and what undid it
+    assert_eq!(undone.inverse, [set("/time/end", 5099.0)]);
+    let again = h.redo().unwrap();
+    assert_eq!(text(&h), after);
+    assert_eq!(again.inverse, [set("/time/end", 10.0)]);
+}
+
+#[test]
+fn a_merged_step_of_edits_that_build_on_each_other_is_undone() {
+    let merged = |edits: Vec<Vec<Edit>>| {
+        let mut h = history();
+        let before = text(&h);
+        let now = Instant::now();
+        for edits in edits {
+            let command = Command {
+                merge: Some("drag".into()),
+                ..command("Drag", edits)
+            };
+            h.apply(command, now).unwrap();
+        }
+        let after = text(&h);
+        h.undo().unwrap();
+        assert_eq!(text(&h), before);
+        assert_eq!(h.can_undo(), None);
+        h.redo().unwrap();
+        assert_eq!(text(&h), after);
+    };
+    // the same pointer is another item once one before it is removed
+    merged(vec![
+        vec![insert("/fields", 2, json!({"id": "c"}))],
+        vec![set("/fields/1", "x")],
+        vec![remove("/fields/0")],
+        vec![set("/fields/1", "y")],
+    ]);
+    // a value set inside one that is replaced before and after
+    merged(vec![
+        vec![set("/time", json!({"end": 5.0}))],
+        vec![set("/time/end", 6.0)],
+        vec![set("/time", 7.0)],
+        vec![set("/time", json!({"end": 8.0}))],
+        vec![set("/time/end", 9.0)],
+    ]);
+    // a key that is added and then typed into
+    merged(vec![
+        vec![insert("/time/adaptive", 1, false)],
+        vec![set("/time/adaptive", true)],
+        vec![set("/time/adaptive", 1)],
+    ]);
+}
+
+#[test]
+fn a_command_that_changes_nothing_is_no_step() {
+    let mut h = history();
+    let now = Instant::now();
+    h.apply(command("First", vec![set("/time/dt", 2.0)]), now)
+        .unwrap();
+    h.undo().unwrap();
+    let before = text(&h);
+    for edits in [
+        vec![],
+        vec![set("/time/end", 10.0)],
+        vec![set("/time/end", 11.0), set("/time/end", 10.0)],
+    ] {
+        let patch = h.apply(command("Nothing", edits), now).unwrap();
+        assert_eq!(patch.label, "Nothing");
+        assert_eq!((patch.inverse, patch.touched), (vec![], vec![]));
+        assert_eq!(text(&h), before);
+        assert_eq!((h.can_undo(), h.can_redo()), (None, Some("First")));
+    }
+    // another order of the keys is a change of the file
+    let reordered = json!({"dt": 1.0, "end": 10.0});
+    h.apply(command("Order", vec![set("/time", reordered)]), now)
+        .unwrap();
+    assert_eq!((h.can_undo(), h.can_redo()), (Some("Order"), None));
+}

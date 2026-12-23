@@ -60,6 +60,12 @@ impl At {
         At::new(self.part, format!("{}/{token}", self.pointer))
     }
 
+    /// Whether this is the place `outer` or one inside it.
+    fn is_in(&self, outer: &At) -> bool {
+        let rest = self.pointer.strip_prefix(&outer.pointer);
+        self.part == outer.part && rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    }
+
     /// The pointer of the value that holds this place, and the key or index (unescaped) in it;
     /// none for the whole value.
     fn split(&self) -> Option<(&str, String)> {
@@ -150,7 +156,20 @@ pub enum EditError {
     /// The whole value of a file cannot be removed.
     #[error("the whole {0} cannot be removed")]
     Whole(Part),
-    /// The study has fields this version of Studio does not know, so it is not edited.
+    /// The command would leave fields the pinned contracts do not know.
+    #[error("Studio does not know {}", list(.0))]
+    Unknown(Vec<At>),
+    /// The command would leave a file of another version, or of none.
+    #[error("the {part} would {}, and Studio writes {expected}", version(.found))]
+    Version {
+        /// The file.
+        part: Part,
+        /// The version it would give, if it is text.
+        found: Option<String>,
+        /// The version written.
+        expected: &'static str,
+    },
+    /// The study was read with fields this version of Studio does not know, so it is not edited.
     #[error("the study is read only: Studio does not know {}", list(.0))]
     ReadOnly(Vec<At>),
 }
@@ -158,6 +177,19 @@ pub enum EditError {
 fn list(places: &[At]) -> String {
     let places: Vec<String> = places.iter().map(At::to_string).collect();
     places.join(", ")
+}
+
+fn version(found: &Option<String>) -> String {
+    match found {
+        Some(version) => format!("be {version}"),
+        None => "have no version".into(),
+    }
+}
+
+/// A value on one line. Values are compared as text, because `==` does not see the order of the
+/// keys.
+pub(crate) fn text(value: &Value) -> String {
+    value.to_string()
 }
 
 /// A step that can be undone or done again: the edits that do so.
@@ -203,9 +235,31 @@ impl History {
 
     /// Does a command at the time `now`; what was undone can no longer be done again. A command
     /// that fails changes nothing, also when a later edit of it fails.
+    ///
+    /// A command that leaves the values as they are is no step: what was undone can still be done
+    /// again, and the patch has no edits and no places.
     pub fn apply(&mut self, command: Command, now: Instant) -> Result<Patch, EditError> {
+        self.apply_checked(command, now, |_, _| Ok(()))
+    }
+
+    /// [`History::apply`], refused with the error of `check` for the study and the scene as the
+    /// command would leave them.
+    pub(crate) fn apply_checked(
+        &mut self,
+        command: Command,
+        now: Instant,
+        check: impl FnOnce(&Value, &Value) -> Result<(), EditError>,
+    ) -> Result<Patch, EditError> {
         let mut values = self.values.clone();
         let (inverse, touched) = values.edit(command.edits)?;
+        if values.same(&self.values) {
+            return Ok(Patch {
+                label: command.label,
+                inverse: Vec::new(),
+                touched: Vec::new(),
+            });
+        }
+        check(&values.study, &values.scene)?;
         self.values = values;
 
         let merges = matches!(
@@ -217,7 +271,7 @@ impl History {
         match self.undo.back_mut() {
             Some(step) if merges => {
                 edits.append(&mut step.edits);
-                step.edits = edits;
+                step.edits = without_overwritten(edits);
             }
             _ => self.undo.push_back(Step {
                 label: command.label.clone(),
@@ -282,6 +336,31 @@ impl History {
     }
 }
 
+/// `edits` without each `Set` that a later one overwrites, by setting the same place or one it is
+/// in: a value dragged for a minute is taken back by one edit. Only the edits of a run of `Set`s
+/// are compared, as a pointer may name another item after an `Insert` or a `Remove`.
+fn without_overwritten(edits: Vec<Edit>) -> Vec<Edit> {
+    let mut kept: Vec<Edit> = Vec::new();
+    for edit in edits.into_iter().rev() {
+        let overwritten = match &edit {
+            Edit::Set { at, .. } => kept
+                .iter()
+                .rev()
+                .map_while(|later| match later {
+                    Edit::Set { at, .. } => Some(at),
+                    _ => None,
+                })
+                .any(|later| at.is_in(later)),
+            _ => false,
+        };
+        if !overwritten {
+            kept.push(edit);
+        }
+    }
+    kept.reverse();
+    kept
+}
+
 #[derive(Clone, Debug)]
 struct Values {
     study: Value,
@@ -289,6 +368,10 @@ struct Values {
 }
 
 impl Values {
+    fn same(&self, other: &Values) -> bool {
+        text(&self.study) == text(&other.study) && text(&self.scene) == text(&other.scene)
+    }
+
     /// Does the edits in their order: the edits that take them back, in the order to do them, and
     /// the places changed. After an error the edits before the failed one are done.
     fn edit(&mut self, edits: Vec<Edit>) -> Result<(Vec<Edit>, Vec<At>), EditError> {

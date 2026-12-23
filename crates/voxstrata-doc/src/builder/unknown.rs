@@ -4,19 +4,22 @@
 //! the wrong type or a missing one is an error to fix, while a field of a later version is one
 //! Studio could only damage.
 
+use std::sync::LazyLock;
+
 use serde_json::{Map, Value};
 
 use crate::command::{At, Part};
 
+/// The schemas of the two contracts, which `contracts` makes anew each time it is asked.
+static STUDY: LazyLock<Value> = LazyLock::new(contracts::schema_study);
+static SCENE: LazyLock<Value> = LazyLock::new(contracts::schema_scene);
+
 /// The unknown fields of the two values, the study's first, each in the order of its file.
 pub(super) fn fields(study: &Value, scene: &Value) -> Vec<At> {
     let mut unknown = Vec::new();
-    for (part, value, schema) in [
-        (Part::Study, study, contracts::schema_study()),
-        (Part::Scene, scene, contracts::schema_scene()),
-    ] {
-        let walk = Walk { root: &schema };
-        walk.value(value, &[&schema], At::new(part, ""), &mut unknown);
+    for (part, value, schema) in [(Part::Study, study, &*STUDY), (Part::Scene, scene, &*SCENE)] {
+        let walk = Walk { root: schema };
+        walk.value(value, &[schema], At::new(part, ""), &mut unknown);
     }
     unknown
 }

@@ -72,6 +72,10 @@ fn a_study_opened_and_saved_is_the_same_bytes() {
     }
 }
 
+/// One value of the file differs, and every other value and the order of all keys are as they were
+/// read. The text of the others may differ: a changed file is written anew, so a number may be
+/// spelled another way (the editor's `1e-09` is written `1e-9`) and a list on one line is spread
+/// over several.
 #[test]
 fn one_edit_changes_one_value_of_the_file() {
     let (study, scene) = sources("channel/study.json");
@@ -80,20 +84,17 @@ fn one_edit_changes_one_value_of_the_file() {
         .unwrap();
     assert!(doc.changed(Part::Study) && !doc.changed(Part::Scene));
     assert_eq!(doc.bytes(Part::Scene), scene.bytes);
+    // what the file on disk is compared with before it is written over
+    assert_eq!(doc.on_disk(Part::Study), Some(&study.bytes[..]));
 
-    let (before, after) = (
-        String::from_utf8(study.bytes.clone()).unwrap(),
-        String::from_utf8(doc.bytes(Part::Study)).unwrap(),
-    );
-    assert!(after.ends_with("}\n"));
-    assert_eq!(before.lines().count(), after.lines().count());
-    // Lines are compared by what they say: the editor writes 1e-09 where Rust writes 1e-9.
-    let differing: Vec<_> = before
-        .lines()
-        .zip(after.lines())
-        .filter(|(a, b)| a.replace("1e-09", "1e-9") != **b)
-        .collect();
-    assert_eq!(differing, [("    \"end\": 20,", "    \"end\": 40,")]);
+    let written = doc.bytes(Part::Study);
+    assert!(written.ends_with(b"}\n"));
+    let before: Value = serde_json::from_slice(&study.bytes).unwrap();
+    let mut after: Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(after["time"]["end"], 40);
+    after["time"]["end"] = json!(20);
+    // as text, which shows the order of the keys
+    assert_eq!(after.to_string(), before.to_string());
 
     // undone, the file is the one read
     doc.undo().unwrap();
@@ -111,6 +112,7 @@ fn a_saved_file_is_the_one_a_change_is_measured_from() {
     doc.apply(set(Part::Study, "/time/end", 50), Instant::now())
         .unwrap();
     doc.saved(Part::Study, written.clone());
+    assert_eq!(doc.on_disk(Part::Study), Some(&written[..]));
     assert!(doc.changed(Part::Study));
     doc.undo().unwrap();
     assert!(!doc.changed(Part::Study));
@@ -266,7 +268,7 @@ fn the_copy_of_a_run_names_the_copied_scene_and_absolute_files() {
     let named = |dir: &Path, path: &str| json!(dir.join(path).to_str().unwrap());
 
     let doc = open("channel/study.json");
-    let (study, scene) = doc.absolute(&study_dir, &scene_dir);
+    let (study, scene) = doc.absolute(&study_dir, &scene_dir).unwrap();
     assert_eq!(study["scene"], "scene.json");
     assert_eq!(study["cells"]["model"], named(&study_dir, "cell.xml"));
     assert_eq!(&scene, doc.value(Part::Scene));
@@ -278,7 +280,7 @@ fn the_copy_of_a_run_names_the_copied_scene_and_absolute_files() {
 
     // a folder given from the working directory is made absolute too
     let doc = open("contracts/study-perfusion.json");
-    let (study, scene) = doc.absolute(Path::new("s"), Path::new("s/scenes"));
+    let (study, scene) = doc.absolute(Path::new("s"), Path::new("s/scenes")).unwrap();
     assert_eq!(study["scene"], "scene.json");
     assert_eq!(scene["mesh"]["path"], named(&scene_dir, "mesh.msh"));
     assert_eq!(
@@ -291,11 +293,11 @@ fn the_copy_of_a_run_names_the_copied_scene_and_absolute_files() {
     let mut doc = open("channel/study.json");
     let model = set(Part::Study, "/cells/model", elsewhere.to_str().unwrap());
     doc.apply(model, Instant::now()).unwrap();
-    let (study, _) = doc.absolute(&study_dir, &scene_dir);
+    let (study, _) = doc.absolute(&study_dir, &scene_dir).unwrap();
     assert_eq!(study["cells"]["model"], elsewhere.to_str().unwrap());
     doc.apply(set(Part::Study, "/cells/model", ""), Instant::now())
         .unwrap();
-    let (study, _) = doc.absolute(&study_dir, &scene_dir);
+    let (study, _) = doc.absolute(&study_dir, &scene_dir).unwrap();
     assert_eq!(study["cells"]["model"], "");
 }
 
@@ -319,6 +321,10 @@ fn a_blank_study_passes_the_contract() {
     assert_eq!(bounds_um, [[0.0; 3], [800.0, 100.0, 100.0]]);
     assert_eq!(voxel_um, 100.0);
     // it is on no disk yet
+    assert_eq!(
+        (doc.on_disk(Part::Study), doc.on_disk(Part::Scene)),
+        (None, None)
+    );
     assert!(doc.changed(Part::Study) && doc.changed(Part::Scene));
     // saved, it opens as a study to edit
     let saved = |name: &str, part| Source {
@@ -375,4 +381,116 @@ fn what_cannot_be_opened_names_its_file() {
     };
     let error = StudyDoc::read(alone, scene).unwrap_err();
     assert_eq!(error.to_string(), "alone.json names no scene");
+}
+
+#[test]
+fn a_command_that_leaves_the_contract_is_refused() {
+    let mut doc = open("contracts/study-perfusion.json");
+    let before = (doc.bytes(Part::Study), doc.bytes(Part::Scene));
+    let insert = |part, pointer: &str| Command {
+        label: "Insert".into(),
+        edits: vec![
+            Edit::Set {
+                at: At::new(Part::Study, "/time/end"),
+                value: json!(20),
+            },
+            Edit::Insert {
+                at: At::new(part, pointer),
+                index: 0,
+                value: json!(1),
+            },
+        ],
+        merge: None,
+    };
+    for (command, want) in [
+        (
+            insert(Part::Study, "/bogus"),
+            "Studio does not know /bogus of the study",
+        ),
+        (
+            insert(Part::Scene, "/units/time"),
+            "Studio does not know /units/time of the scene",
+        ),
+        // the keys of the old format are left
+        (
+            set(Part::Scene, "/mesh/format", "avascular"),
+            "Studio does not know /mesh/path of the scene",
+        ),
+        (
+            set(Part::Study, "/version", "study/2"),
+            "the study would be study/2, and Studio writes study/1",
+        ),
+        (
+            set(Part::Scene, "/version", 1),
+            "the scene would have no version, and Studio writes scene/1",
+        ),
+        (
+            set(Part::Study, "", json!([])),
+            "the study would have no version, and Studio writes study/1",
+        ),
+        (
+            set(
+                Part::Scene,
+                "",
+                json!({"version": "scene/1", "a": 1, "b": 2}),
+            ),
+            "Studio does not know /a of the scene, /b of the scene",
+        ),
+    ] {
+        let error = doc.apply(command, Instant::now());
+        assert_eq!(error.map_err(|e| e.to_string()), Err(want.to_owned()));
+        assert_eq!((doc.bytes(Part::Study), doc.bytes(Part::Scene)), before);
+        assert_eq!((doc.revision(), doc.can_undo()), (0, None));
+    }
+
+    // the format with its keys, and a whole value of the contract
+    let mesh = json!({"format": "avascular", "bounds_um": [[0, 0, 0], [1, 1, 1]], "voxel_um": 1});
+    doc.apply(set(Part::Scene, "/mesh", mesh), Instant::now())
+        .unwrap();
+    let whole = json!({"version": "study/1", "scene": "scene.json", "fields": []});
+    doc.apply(set(Part::Study, "", whole), Instant::now())
+        .unwrap();
+    assert!(!doc.read_only());
+}
+
+#[test]
+fn a_command_that_changes_nothing_is_no_revision() {
+    let mut doc = open("channel/study.json");
+    doc.apply(set(Part::Study, "/time/end", 20), Instant::now())
+        .unwrap();
+    assert_eq!((doc.revision(), doc.can_undo()), (0, None));
+    assert!(!doc.changed(Part::Study));
+}
+
+#[test]
+fn the_copy_of_a_run_names_its_scene_whatever_the_study_says() {
+    let dir = std::env::current_dir().unwrap();
+    let remove = Command {
+        label: "Remove".into(),
+        edits: vec![Edit::Remove {
+            at: At::new(Part::Study, "/scene"),
+        }],
+        merge: None,
+    };
+    for command in [set(Part::Study, "/scene", ""), remove] {
+        let mut doc = open("channel/study.json");
+        doc.apply(command, Instant::now()).unwrap();
+        let (study, _) = doc.absolute(&dir, &dir).unwrap();
+        assert_eq!(study.get("scene"), Some(&json!("scene.json")));
+    }
+}
+
+/// JSON cannot hold such a path, and a changed one would name another file.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_not_text_is_an_error_that_names_it() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = Path::new("/data").join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    let doc = open("channel/study.json");
+    let error = doc.absolute(&dir, Path::new("/data")).unwrap_err();
+    assert_eq!(error.path, dir.join("cell.xml"));
+    assert!(error.to_string().contains("/data/caf"), "{error}");
+    // no file of the study is beside the scene, so its folder does not matter
+    doc.absolute(Path::new("/data"), &dir).unwrap();
 }

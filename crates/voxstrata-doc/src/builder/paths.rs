@@ -1,6 +1,6 @@
 //! The files a study and its scene name, and where they are.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -34,6 +34,17 @@ pub struct SideFile {
     pub path: String,
     /// The file whose folder a relative path starts from.
     pub beside: Part,
+}
+
+/// A path that a study cannot name, because JSON holds only text.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{} is not a path a study can name: a folder in it has a name that is not UTF-8. Rename it.",
+    path.display()
+)]
+pub struct PathNotText {
+    /// The path.
+    pub path: PathBuf,
 }
 
 /// The files named by the two values, the study's first.
@@ -73,7 +84,8 @@ pub(super) fn side_files(study: &Value, scene: &Value) -> Vec<SideFile> {
 
 /// `path` from the folder `dir`, as `contracts` resolves it: `dir` is made absolute, an absolute
 /// `path` stays.
-pub(super) fn absolute(dir: &Path, path: &str) -> String {
+pub(super) fn absolute(dir: &Path, path: &str) -> Result<String, PathNotText> {
     let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    dir.join(path).to_string_lossy().into_owned()
+    let path = dir.join(path).into_os_string().into_string();
+    path.map_err(|path| PathNotText { path: path.into() })
 }

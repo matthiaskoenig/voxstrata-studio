@@ -48,8 +48,9 @@ glam = { version = "0.33", features = ["bytemuck"] }
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The order of the keys is kept: a study is written with its keys as its author ordered them
-# (crates/voxstrata-doc/src/builder).
-serde_json = { version = "1", features = ["preserve_order"] }
+# (crates/voxstrata-doc/src/builder). Its numbers are read exactly, so that they are written with
+# the value they had.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 web-time = "1"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 # HTTP of the native client of voxstrata serve (the browser uses fetch).

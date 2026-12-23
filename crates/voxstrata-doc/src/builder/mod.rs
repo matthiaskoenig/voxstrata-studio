@@ -13,8 +13,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 use web_time::Instant;
 
-use crate::command::{At, Command, EditError, History, Part, Patch};
-pub use paths::{Role, SideFile};
+use crate::command::{At, Command, EditError, History, Part, Patch, text};
+pub use paths::{PathNotText, Role, SideFile};
 
 /// The name of the scene beside the study in a blank study and in the copy of a run.
 const SCENE_FILE: &str = "scene.json";
@@ -91,20 +91,41 @@ fn parse(source: &Source, expected: &'static str) -> Result<Value, ReadError> {
         name: source.name.clone(),
         message: e.to_string(),
     })?;
+    check_version(&value, expected).map_err(|found| ReadError::Version {
+        name: source.name.clone(),
+        found,
+        expected,
+    })?;
+    Ok(value)
+}
+
+/// An error where a value is not of the version `expected`: the version it gives, if any.
+fn check_version(value: &Value, expected: &str) -> Result<(), Option<String>> {
     match value.get("version").and_then(Value::as_str) {
-        Some(version) if version == expected => Ok(value),
-        found => Err(ReadError::Version {
-            name: source.name.clone(),
-            found: found.map(Into::into),
-            expected,
-        }),
+        Some(version) if version == expected => Ok(()),
+        found => Err(found.map(Into::into)),
     }
 }
 
-/// A value on one line. Values are compared as text, because `==` does not see the order of the
-/// keys.
-fn text(value: &Value) -> String {
-    value.to_string()
+/// Refuses values that Studio would not read again as a study to edit: of another version, or
+/// with fields the pinned contracts do not know.
+fn check(study: &Value, scene: &Value) -> Result<(), EditError> {
+    for (part, value, expected) in [
+        (Part::Study, study, contracts::STUDY_VERSION),
+        (Part::Scene, scene, contracts::SCENE_VERSION),
+    ] {
+        check_version(value, expected).map_err(|found| EditError::Version {
+            part,
+            found,
+            expected,
+        })?;
+    }
+    let unknown = unknown::fields(study, scene);
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(EditError::Unknown(unknown))
+    }
 }
 
 /// A file as it was last read or saved.
@@ -230,13 +251,19 @@ impl StudyDoc {
     }
 
     /// Does a command at the time `now`. One that fails changes nothing, and a read-only
-    /// document takes none.
+    /// document takes none. A command is refused that would leave a file of another version or
+    /// with a field the pinned contracts do not know: such a file is never written.
+    ///
+    /// A command that leaves the values as they are is no step and no new revision; its patch
+    /// has no edits and no places.
     pub fn apply(&mut self, command: Command, now: Instant) -> Result<Patch, EditError> {
         if self.read_only() {
             return Err(EditError::ReadOnly(self.unknown.clone()));
         }
-        let patch = self.history.apply(command, now)?;
-        self.edited();
+        let patch = self.history.apply_checked(command, now, check)?;
+        if !patch.inverse.is_empty() {
+            self.edited();
+        }
         Ok(patch)
     }
 
@@ -272,6 +299,10 @@ impl StudyDoc {
 
     /// What to save as a file: the bytes read or last saved where it is not changed since,
     /// otherwise its value over several lines, with nothing added.
+    ///
+    /// A changed file keeps the order of its keys and every value that was not edited, not their
+    /// text: a number may be spelled another way (`1e-09` as `1e-9`), and a list on one line is
+    /// spread over several.
     pub fn bytes(&self, part: Part) -> Vec<u8> {
         match &self.file(part).disk {
             Some(disk) if !self.changed(part) => disk.bytes.clone(),
@@ -282,6 +313,13 @@ impl StudyDoc {
                 text.into_bytes()
             }
         }
+    }
+
+    /// The bytes of a file as it was read or last saved, also when it is changed since: what the
+    /// file on disk still holds unless another program wrote it. None for one never saved.
+    pub fn on_disk(&self, part: Part) -> Option<&[u8]> {
+        let disk = self.file(part).disk.as_ref()?;
+        Some(&disk.bytes)
     }
 
     /// Whether a file differs from the one read or last saved.
@@ -321,17 +359,23 @@ impl StudyDoc {
     }
 
     /// The study and the scene as a run gets them, copied beside each other into its folder: the
-    /// study names the copied scene, `scene.json`, and every other file by its absolute path.
-    /// `study_dir` and `scene_dir` are the folders the two files are in.
-    pub fn absolute(&self, study_dir: &Path, scene_dir: &Path) -> (Value, Value) {
+    /// study names the copied scene, `scene.json`, whatever it says itself, and every other file
+    /// by its absolute path. `study_dir` and `scene_dir` are the folders the two files are in.
+    pub fn absolute(
+        &self,
+        study_dir: &Path,
+        scene_dir: &Path,
+    ) -> Result<(Value, Value), PathNotText> {
         let mut study = self.value(Part::Study).clone();
         let mut scene = self.value(Part::Scene).clone();
-        for file in self.side_files() {
-            let path = match (file.role, file.beside) {
-                (Role::Scene, _) => SCENE_FILE.into(),
-                (_, Part::Study) => paths::absolute(study_dir, &file.path),
-                (_, Part::Scene) => paths::absolute(scene_dir, &file.path),
+        study["scene"] = SCENE_FILE.into();
+        let files = self.side_files().into_iter();
+        for file in files.filter(|file| file.role != Role::Scene) {
+            let dir = match file.beside {
+                Part::Study => study_dir,
+                Part::Scene => scene_dir,
             };
+            let path = paths::absolute(dir, &file.path)?;
             let value = match file.at.part {
                 Part::Study => &mut study,
                 Part::Scene => &mut scene,
@@ -340,7 +384,7 @@ impl StudyDoc {
                 *value = path.into();
             }
         }
-        (study, scene)
+        Ok((study, scene))
     }
 
     fn file(&self, part: Part) -> &File {
