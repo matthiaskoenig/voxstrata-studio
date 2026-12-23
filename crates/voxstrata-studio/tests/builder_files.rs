@@ -127,7 +127,7 @@ fn a_file_that_cannot_be_written_says_why_and_stays() {
     let missing = root.path().join("no/such/folder/study.json");
     let folder = missing.parent().unwrap().display().to_string();
     match save(&missing, "new", "") {
-        Err(SaveError::Failed { path, why }) => {
+        Err(SaveError::Failed { path, why, .. }) => {
             assert_eq!(path, missing);
             assert_eq!(why, format!("there is no folder {folder}"));
         }

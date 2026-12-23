@@ -5,10 +5,13 @@ use std::future::Future;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// Runs reads and hands back their results.
+///
+/// A read that panics has no result, and is not in flight any more: [`Reads::panics`] says why.
 pub struct Reads<T> {
-    sender: Sender<T>,
-    results: Receiver<T>,
+    sender: Sender<Result<T, String>>,
+    results: Receiver<Result<T, String>>,
     in_flight: usize,
+    panics: Vec<String>,
 }
 
 impl<T: Send + 'static> Default for Reads<T> {
@@ -18,6 +21,7 @@ impl<T: Send + 'static> Default for Reads<T> {
             sender,
             results,
             in_flight: 0,
+            panics: Vec::new(),
         }
     }
 }
@@ -29,7 +33,9 @@ impl<T: Send + 'static> Reads<T> {
         self.in_flight += 1;
         let sender = self.sender.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(pollster::block_on(read));
+            // (nothing of the read is used after it panicked)
+            let read = std::panic::AssertUnwindSafe(|| pollster::block_on(read));
+            let _ = sender.send(std::panic::catch_unwind(read).map_err(|why| said(&*why)));
         });
     }
 
@@ -39,21 +45,40 @@ impl<T: Send + 'static> Reads<T> {
         self.in_flight += 1;
         let sender = self.sender.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let _ = sender.send(read.await);
+            let _ = sender.send(Ok(read.await));
         });
     }
 
     /// The results since the last call.
     pub fn take(&mut self) -> Vec<T> {
-        let out: Vec<T> = self.results.try_iter().collect();
-        self.in_flight -= out.len();
+        let mut out = Vec::new();
+        for result in self.results.try_iter() {
+            self.in_flight -= 1;
+            match result {
+                Ok(result) => out.push(result),
+                Err(why) => self.panics.push(why),
+            }
+        }
         out
+    }
+
+    /// Why reads panicked that [`Reads::take`] met since the last call.
+    pub fn panics(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.panics)
     }
 
     /// The reads not back yet.
     pub fn in_flight(&self) -> usize {
         self.in_flight
     }
+}
+
+/// What a panic said.
+#[cfg(not(target_arch = "wasm32"))]
+fn said(why: &(dyn std::any::Any + Send)) -> String {
+    let text = why.downcast_ref::<&str>().map(|s| (*s).to_owned());
+    let text = text.or_else(|| why.downcast_ref::<String>().cloned());
+    text.unwrap_or_else(|| "it stopped without a word".into())
 }
 
 /// Runs reads and hands back their results in the order the reads were asked for, whichever

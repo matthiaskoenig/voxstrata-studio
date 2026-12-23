@@ -61,7 +61,7 @@ impl At {
     }
 
     /// Whether this is the place `outer` or one inside it.
-    pub(crate) fn is_in(&self, outer: &At) -> bool {
+    pub fn is_in(&self, outer: &At) -> bool {
         let rest = self.pointer.strip_prefix(&outer.pointer);
         self.part == outer.part && rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
     }

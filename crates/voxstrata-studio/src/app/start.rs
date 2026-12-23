@@ -37,8 +37,11 @@ pub(super) enum FolderFor {
     },
     /// To save in it an input of the run the store keeps, its `inputs/<copy>`.
     Input(String),
-    /// To save the study in it.
-    Study,
+    /// To save the study in it that was opened as the number `document`.
+    Study {
+        /// The number.
+        document: u64,
+    },
 }
 
 /// A store on its way.
@@ -207,7 +210,7 @@ impl StudioApp {
         };
         let start = match purpose {
             FolderFor::Open => None,
-            FolderFor::Study => self.study_folder(),
+            FolderFor::Study { .. } => self.study_folder(),
             FolderFor::Export { .. } | FolderFor::Input(_) => self
                 .export_last
                 .clone()
@@ -225,8 +228,8 @@ impl StudioApp {
     /// Do what the folders chosen were asked for.
     pub(super) fn follow_folders(&mut self, ctx: &egui::Context) {
         for (purpose, folder) in self.folders.take() {
-            if purpose == FolderFor::Study {
-                self.save_study_in(folder.as_deref());
+            if let FolderFor::Study { document } = purpose {
+                self.save_study_in(document, folder.as_deref());
                 continue;
             }
             let Some(folder) = folder else {
@@ -247,7 +250,7 @@ impl StudioApp {
                 }
                 #[cfg(target_arch = "wasm32")]
                 FolderFor::Export { .. } => {}
-                FolderFor::Study => {}
+                FolderFor::Study { .. } => {}
                 FolderFor::Input(stored) => {
                     self.export_last = Some(folder.clone());
                     if let Some(s) = &mut self.studio {
@@ -409,6 +412,12 @@ impl StudioApp {
     /// server's list where it came from one, else alone.
     fn open_failed(&mut self, address: &str, why: &str) {
         self.tell_failed(why);
+        if self.building() {
+            // (the form to open another is not in sight)
+            let ctx = self.base.ctx.clone();
+            let why = format!("The result could not be opened. {why}");
+            self.note(&ctx, ToastKind::Error, why);
+        }
         match &mut self.server {
             Some(view) if !view.is_none() => view.form_mut().failed(None, why),
             _ => {

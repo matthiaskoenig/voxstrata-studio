@@ -1,275 +1,23 @@
 //! Build mode: a study opened, shown as an outline with forms, checked while it is edited, and
 //! saved.
 
+#[path = "common/build.rs"]
+mod build;
 mod common;
-#[path = "common/study.rs"]
-mod study;
 
-use std::cell::RefCell;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use common::settle;
+use build::*;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
+use egui_kittest::SnapshotResults;
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::{Harness, SnapshotResults};
 use serde_json::{Value, json};
 use study::channel;
-use voxstrata_doc::builder::check::{Checked, Checker};
-use voxstrata_doc::builder::facts::{Facts, FileFact};
-use voxstrata_doc::command::{At, Command, Edit, Part};
+use voxstrata_doc::builder::facts::FileFact;
+use voxstrata_doc::command::{At, Part};
 use voxstrata_studio::builder::Place;
-use voxstrata_studio::builder::checks::{CheckId, Checks};
 use voxstrata_studio::{Dataset, StudioApp};
-
-type Window = Harness<'static, StudioApp>;
-
-fn harness(
-    size: [f32; 2],
-    build: impl FnOnce(&mut eframe::CreationContext<'_>) -> StudioApp + 'static,
-) -> Window {
-    Harness::builder()
-        .with_size(size)
-        .with_max_steps(64)
-        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
-        .build_eframe(build)
-}
-
-/// The window `voxstrata-studio <path>` opens.
-fn opened(path: &Path) -> Window {
-    opened_sized(path, [1440.0, 900.0])
-}
-
-fn opened_sized(path: &Path, size: [f32; 2]) -> Window {
-    let mut h = launched(path, size, |app| app);
-    settle(&mut h);
-    h
-}
-
-fn launched(path: &Path, size: [f32; 2], with: fn(StudioApp) -> StudioApp) -> Window {
-    let path = path.display().to_string();
-    harness(size, move |cc| {
-        with(StudioApp::launch(cc, Some(&path), None).expect("the window opens"))
-    })
-}
-
-/// A folder with the channel in it, and the channel's study.json.
-fn a_channel() -> (tempfile::TempDir, PathBuf) {
-    let root = tempfile::tempdir().unwrap();
-    let path = channel(root.path());
-    (root, path)
-}
-
-/// The channel, `change` made in its study.json.
-fn changed_channel(change: impl FnOnce(&mut Value)) -> (tempfile::TempDir, PathBuf) {
-    let (root, path) = a_channel();
-    let mut value = json_of(&path);
-    change(&mut value);
-    std::fs::write(&path, value.to_string()).unwrap();
-    (root, path)
-}
-
-fn json_of(path: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-}
-
-/// The value at `pointer` of the study open.
-fn value(h: &Window, pointer: &str) -> Value {
-    let builder = h.state().builder().expect("a study is open");
-    let at = At::new(Part::Study, pointer);
-    builder.doc.get(&at).cloned().unwrap_or_default()
-}
-
-fn unsaved(h: &Window) -> bool {
-    h.query_by_label("Not saved").is_some()
-}
-
-/// Selects the row `name` of the outline.
-fn select(h: &mut Window, name: &str) {
-    h.get_by_role_and_label(Role::ListItem, name).click();
-    settle(h);
-}
-
-fn button(h: &Window, name: &str) -> bool {
-    h.query_by_role_and_label(Role::Button, name).is_some()
-}
-
-fn click(h: &mut Window, name: &str) {
-    h.get_by_role_and_label(Role::Button, name).click();
-    h.step();
-}
-
-/// Types `text` into the field `name`, in place of what it holds.
-fn type_into(h: &mut Window, name: &str, text: &str) {
-    h.get_by_role_and_label(Role::TextInput, name).focus();
-    h.step();
-    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.step();
-    h.get_by_role_and_label(Role::TextInput, name)
-        .type_text(text);
-    h.step();
-    h.step();
-}
-
-fn field(h: &Window, name: &str) -> String {
-    let field = h.get_by_role_and_label(Role::TextInput, name);
-    field.value().unwrap_or_default()
-}
-
-/// The words the window shows.
-fn words(h: &Window) -> Vec<String> {
-    h.query_all_by(|_| true)
-        .filter(|n| n.accesskit_node().role() != Role::TextRun)
-        .flat_map(|n| {
-            let n = n.accesskit_node();
-            [n.label(), n.value(), n.description()]
-        })
-        .flatten()
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
-fn says(h: &Window, part: &str) -> bool {
-    words(h).iter().any(|w| w.contains(part))
-}
-
-fn assert_says(h: &Window, part: &str) {
-    assert!(says(h, part), "{part:?} is not said: {:#?}", words(h));
-}
-
-fn until(h: &mut Window, what: &str, done: impl Fn(&Window) -> bool) {
-    let start = Instant::now();
-    while !done(h) {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "waited for {what}: {:#?}",
-            words(h)
-        );
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Steps until a message says `text`: it goes again by itself.
-fn until_said(h: &mut Window, text: &str) {
-    until(h, text, |h| says(h, text));
-}
-
-fn save_keys(h: &mut Window) {
-    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
-    h.step();
-}
-
-fn save(h: &mut Window) {
-    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
-    h.step();
-    settle(h);
-}
-
-fn set(pointer: &str, value: Value) -> Command {
-    Command {
-        label: "edit".into(),
-        edits: vec![Edit::Set {
-            at: At::new(Part::Study, pointer),
-            value,
-        }],
-        merge: None,
-    }
-}
-
-/// Asks for no file and no folder but those given, one after another.
-fn picks(
-    paths: &[&Path],
-) -> impl Fn(Option<PathBuf>) -> voxstrata_data::BoxFuture<'static, Option<PathBuf>> + 'static {
-    let mut paths: Vec<PathBuf> = paths.iter().map(|p| p.to_path_buf()).collect();
-    paths.reverse();
-    let paths = RefCell::new(paths);
-    move |_| Box::pin(std::future::ready(paths.borrow_mut().pop()))
-}
-
-/// Checks of which each waits, on a thread, until the test lets it go.
-#[derive(Clone, Default)]
-struct Held(Rc<RefCell<HeldChecks>>);
-
-#[derive(Default)]
-struct HeldChecks {
-    asked: Vec<(CheckId, Facts)>,
-    gates: Vec<mpsc::Sender<()>>,
-    answers: Vec<mpsc::Receiver<(CheckId, Checked)>>,
-}
-
-impl Checks for Held {
-    fn ask(&mut self, id: CheckId, study: Value, scene: Value, facts: Facts) {
-        let mut held = self.0.borrow_mut();
-        let (gate, open) = mpsc::channel();
-        let (send, answer) = mpsc::channel();
-        held.asked.push((id, facts.clone()));
-        held.gates.push(gate);
-        held.answers.push(answer);
-        std::thread::spawn(move || {
-            if open.recv().is_ok() {
-                let checked = Checker::new().check(&study, &scene, &facts);
-                let _ = send.send((id, checked));
-            }
-        });
-    }
-
-    fn take(&mut self) -> Option<(CheckId, Checked)> {
-        let held = self.0.borrow();
-        held.answers.iter().find_map(|a| a.try_recv().ok())
-    }
-}
-
-impl Held {
-    /// The checks asked for.
-    fn asked(&self) -> Vec<CheckId> {
-        self.0.borrow().asked.iter().map(|(id, _)| *id).collect()
-    }
-
-    fn last(&self) -> CheckId {
-        *self.asked().last().expect("a check was asked for")
-    }
-
-    fn let_go(&self, id: CheckId) {
-        let held = self.0.borrow();
-        let i = held.asked.iter().position(|(of, _)| *of == id).unwrap();
-        held.gates[i].send(()).unwrap();
-    }
-}
-
-/// The channel's window whose checks are held, once its files are read.
-fn held(path: &Path) -> (Window, Held) {
-    let checks = Held::default();
-    let (given, path) = (checks.clone(), path.display().to_string());
-    let mut h = harness([1440.0, 900.0], move |cc| {
-        StudioApp::launch(cc, Some(&path), None)
-            .expect("the window opens")
-            .with_checks(Box::new(given))
-    });
-    let read = |h: &Window| {
-        let builder = h.state().builder();
-        builder.is_some_and(|b| b.facts.model.is_some())
-    };
-    until(&mut h, "the facts", read);
-    h.step();
-    (h, checks)
-}
-
-fn checked(h: &Window) -> Option<CheckId> {
-    let builder = h.state().builder().expect("a study is open");
-    builder.checked.as_ref().map(|(id, _)| *id)
-}
-
-/// Steps for a while: what should not happen has had its time.
-fn wait(h: &mut Window) {
-    for _ in 0..20 {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
 
 // --- opening ------------------------------------------------------------------------------------
 
@@ -516,6 +264,9 @@ fn an_answer_for_older_facts_is_let_go() {
     checks.let_go(newer);
     until(&mut h, "the answer", |h| checked(h) == Some(newer));
     h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::J);
+    h.step();
+    h.step();
     assert_says(&h, "cell.xml is not there: choose the cell model again.");
 }
 
@@ -560,6 +311,7 @@ fn the_facts_are_read_again_when_a_path_changes() {
         .edit_study(set("/cells/model", json!("cell-3.xml")));
     settle(&mut h);
     assert_eq!(fact(&h), (Some(FileFact::Missing), false));
+    open_messages(&mut h);
     assert_says(&h, "cell-3.xml is not there");
     h.state_mut()
         .edit_study(set("/cells/model", json!("cell-2.xml")));
@@ -579,13 +331,10 @@ fn a_message_leads_to_its_field() {
     });
     let mut h = opened(&path);
     assert_says(&h, "2 errors");
-    let of = |h: &Window, name: &str| {
-        let row = h.get_by_role_and_label(Role::ListItem, name);
-        row.accesskit_node().description().unwrap_or_default()
-    };
-    assert_eq!(of(&h, "P"), "1 error");
-    assert_eq!(of(&h, "Perfusion"), "1 error");
-    assert_eq!(of(&h, "S"), "");
+    assert_eq!(counted(&h, "P"), "1 error");
+    assert_eq!(counted(&h, "Perfusion"), "1 error");
+    assert_eq!(counted(&h, "S"), "");
+    open_messages(&mut h);
     let row = |h: &Window, part: &str| {
         let rows: Vec<_> = h
             .query_all_by_role(Role::Button)
@@ -757,7 +506,7 @@ fn a_study_with_unknown_fields_cannot_be_saved() {
     let before = std::fs::read(&path).unwrap();
     let mut h = opened(&path);
     assert_says(&h, "This study is read only");
-    assert_says(&h, "/time/speed of the study");
+    assert_says(&h, "does not know Time \u{203a} speed");
     assert!(!button(&h, "Save"));
     assert!(!button(&h, "Add bile"));
     select(&mut h, "Cells");
@@ -804,7 +553,7 @@ fn a_new_study_asks_for_its_folder_at_its_first_save() {
     assert!(!unsaved(&h));
     assert_eq!(json_of(&path)["scene"], json!("scene.json"));
     assert_eq!(json_of(&free.join("scene.json"))["dimension"], json!(3));
-    // the next goes there without a question, and one without a folder is given up
+    // the next goes there without a question
     h.state_mut().edit_study(set("/time/dt", json!(2)));
     save(&mut h);
     assert_eq!(json_of(&path)["time"]["dt"], json!(2));
@@ -839,6 +588,7 @@ fn a_study_is_saved_as_another_in_another_folder() {
     assert!(copy.join("scene.json").exists());
     assert_eq!(std::fs::read(&path).unwrap(), before);
     // its paths stay as they are written, so its cell model is missed there
+    open_messages(&mut h);
     assert_says(&h, "cell.xml is not there");
 }
 
@@ -1049,6 +799,7 @@ fn the_messages_are_walked_through_by_the_arrows() {
         study["fields"][0]["diffusion"] = json!(-1);
     });
     let mut h = opened(&path);
+    open_messages(&mut h);
     let focused = |h: &Window| {
         let rows = h.query_all_by_role(Role::Button);
         let mut rows = rows.filter(|n| n.is_focused());
@@ -1092,21 +843,6 @@ fn a_picture_of_a_study_that_does_not_open_is_given_up() {
 
 // --- pictures -----------------------------------------------------------------------------------
 
-fn snapshot(h: &mut Window, results: &mut SnapshotResults, name: &str) {
-    h.event(egui::Event::PointerGone);
-    settle(h);
-    results.add(common::window_snapshot(h, name));
-}
-
-/// The pictures compared (not on a machine which renders them otherwise).
-fn compare(results: SnapshotResults) {
-    if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
-        let _ = results.into_inner();
-    } else {
-        results.unwrap();
-    }
-}
-
 #[test]
 fn the_channel_in_both_themes() {
     let (_root, path) = a_channel();
@@ -1130,6 +866,7 @@ fn a_study_with_errors_in_pictures() {
     let mut results = SnapshotResults::new();
     let mut h = opened(&path);
     select(&mut h, "P");
+    open_messages(&mut h);
     snapshot(&mut h, &mut results, "builder_messages");
     h.set_size(vec2(390.0, 760.0));
     settle(&mut h);

@@ -3,6 +3,7 @@
 //! before a file is replaced or a study is left.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use egui::{Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, RichText, Ui, vec2};
 use voxstrata_data::BoxFuture;
@@ -17,8 +18,8 @@ use voxstrata_ui::{icons, text, theme, theme_in, weight};
 use super::start::FolderFor;
 use super::{NARROW, StudioApp, empty_state};
 use crate::builder::checks::{Checks, ThreadChecks};
-use crate::builder::files::{self, SaveError, file_name};
-use crate::builder::{Builder, Place, SaveJob, Tab, study_name};
+use crate::builder::files::{Disk, Files, SaveError, file_name};
+use crate::builder::{Builder, Place, SaveJob, Tab, place_name, study_name};
 use crate::reads::Reads;
 
 /// Asks the reader for a file, starting in the folder given; none: they chose none.
@@ -47,13 +48,19 @@ pub(super) enum Ask {
     /// Show or hide a side panel.
     Outline,
     Form,
+    /// Show or hide the list of messages.
+    Messages,
+    /// Choose a result to see beside the study.
+    Result,
 }
 
 /// What follows once the study is left.
 #[derive(Clone, Debug)]
 enum Next {
-    /// The study of this file is opened.
+    /// The study of this file is read, to be opened.
     Open(PathBuf),
+    /// This one, which was read from the file, is opened.
+    Show(PathBuf, Box<StudyDoc>),
     /// A new one is begun.
     New,
     /// The window closes.
@@ -64,13 +71,27 @@ enum Next {
 struct Replace {
     /// What to save then: what was found is what was read.
     job: SaveJob,
-    /// The files, and whether Studio had read them before another program changed them.
-    files: Vec<(PathBuf, bool)>,
+    /// The files, and what each is.
+    files: Vec<(PathBuf, There)>,
+}
+
+/// What a file is that a save would replace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum There {
+    /// The one Studio read, changed by another program since.
+    Changed,
+    /// Another one than the study's.
+    Another,
+    /// Another one than the scene's.
+    AnotherScene,
+    /// The scene of the study this one is saved from.
+    Shared,
 }
 
 /// The mode's state beside the study.
-#[derive(Default)]
 pub(super) struct BuildMode {
+    /// Where studies are read and saved.
+    disk: Arc<dyn Files>,
     /// Whether the window shows the study.
     shown: bool,
     /// How many studies were opened: the number of the last.
@@ -91,8 +112,33 @@ pub(super) struct BuildMode {
     /// What follows once the save under way is done.
     then: Option<Next>,
     replace: Option<Replace>,
+    /// The document and its revision that the user gave up for the study being read.
+    discarded: Option<(u64, u64)>,
     /// Whether the window closes over what is not saved.
     given_up: bool,
+}
+
+impl Default for BuildMode {
+    fn default() -> BuildMode {
+        BuildMode {
+            disk: Arc::new(Disk),
+            shown: false,
+            documents: 0,
+            checks: None,
+            pick: None,
+            picked: Reads::default(),
+            opening: None,
+            opened: Reads::default(),
+            failed: None,
+            saves: Reads::default(),
+            save_again: false,
+            leaving: None,
+            then: None,
+            replace: None,
+            discarded: None,
+            given_up: false,
+        }
+    }
 }
 
 impl BuildMode {
@@ -163,6 +209,7 @@ pub(super) fn commands(builder: Option<&Builder>, shown: bool) -> Vec<Command> {
         new("build.view", "Go back to the views"),
         new("build.outline", "Show or hide the outline").shortcut("Ctrl B"),
         new("build.form", "Show or hide the form").shortcut("Ctrl I"),
+        new("build.messages", "Show or hide the messages").shortcut("Ctrl J"),
     ]);
     out
 }
@@ -180,6 +227,7 @@ pub(super) fn asked_by(id: &str) -> Option<Ask> {
         "build.show" => Ask::Build,
         "build.outline" => Ask::Outline,
         "build.form" => Ask::Form,
+        "build.messages" => Ask::Messages,
         _ => return None,
     })
 }
@@ -351,23 +399,38 @@ pub(super) fn panels(ui: &mut Ui, builder: &mut Builder) -> bool {
             .show(ui, |ui| match builder.tab {
                 Tab::Outline => builder.outline(ui),
                 Tab::Form => builder.inspector(ui),
-                Tab::Messages => builder.messages_panel(ui),
+                Tab::Messages => {
+                    builder.messages_bar(ui, BAR, false);
+                    builder.messages(ui);
+                }
                 Tab::Views => {}
             });
         return false;
     }
-    if builder.has_messages() {
-        Panel::bottom("messages")
+    // the line of the messages stands at the same height whatever there are, and their list is
+    // opened on request: the views do not jump while a value is typed
+    let toggled = if builder.messages_shown {
+        let panel = Panel::bottom("messages")
             .resizable(true)
             .default_size(150.0)
             .size_range(72.0..=(size.y * 0.5).max(72.0))
-            .frame(scrolled(12, 4))
-            .show(ui, |ui| builder.messages_panel(ui));
+            .frame(scrolled(12, 4));
+        let shown = panel.show(ui, |ui| {
+            let toggled = builder.messages_bar(ui, BAR, true);
+            builder.messages(ui);
+            toggled
+        });
+        shown.inner
     } else {
-        Panel::bottom("no-messages")
-            .exact_size(36.0)
-            .frame(panel(12, 4))
-            .show(ui, |ui| builder.messages_panel(ui));
+        let panel = Panel::bottom("messages-closed")
+            .exact_size(BAR + 8.0)
+            .frame(panel(12, 4));
+        panel
+            .show(ui, |ui| builder.messages_bar(ui, BAR, true))
+            .inner
+    };
+    if toggled {
+        builder.messages_shown = !builder.messages_shown;
     }
     if builder.outline_shown {
         Panel::left("outline")
@@ -388,30 +451,45 @@ pub(super) fn panels(ui: &mut Ui, builder: &mut Builder) -> bool {
     true
 }
 
+/// The height of the line over the messages, points.
+const BAR: f32 = 28.0;
+
 /// The fields of a read-only study that are named one by one.
 const UNKNOWN_NAMED: usize = 4;
+
+/// The most lines of the notice on a read-only study; the whole of it is in its hover text.
+const NOTICE_LINES: usize = 3;
 
 fn read_only_notice(ui: &mut Ui, builder: &Builder) {
     let p = theme_in(ui).palette;
     let unknown = builder.doc.unknown();
-    let named: Vec<String> = unknown
-        .iter()
-        .take(UNKNOWN_NAMED)
-        .map(|at| at.to_string())
-        .collect();
+    let named = unknown.iter().take(UNKNOWN_NAMED);
+    let named: Vec<String> = named.map(|at| place_name(&builder.doc, at)).collect();
     let more = match unknown.len().saturating_sub(UNKNOWN_NAMED) {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
+    // (what to do comes first: names that are long are cut at the end)
     let why = format!(
-        "This study is read only: it has fields that this version of Studio does not know and \
-         would lose. They are {}{more}.",
-        named.join(", ")
+        "This study is read only. Edit it in a text editor, or open it with a newer version of \
+         Studio: this one does not know {}{more}, and would lose {}.",
+        named.join(", "),
+        if unknown.len() == 1 { "it" } else { "them" }
     );
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(RichText::new(icons::WARNING).color(p.warning).size(14.0));
-        ui.add(egui::Label::new(why).wrap());
+        let font = egui::FontSelection::Default;
+        let mut job = egui::WidgetText::from(RichText::new(&why)).into_layout_job(
+            ui.style(),
+            font,
+            egui::Align::Min,
+        );
+        let job_mut = Arc::make_mut(&mut job);
+        job_mut.wrap.max_width = ui.available_width();
+        job_mut.wrap.max_rows = NOTICE_LINES;
+        let galley = ui.fonts_mut(|f| f.layout_job(job_mut.clone()));
+        ui.add(egui::Label::new(galley)).on_hover_text(&why);
     });
 }
 
@@ -419,6 +497,12 @@ impl StudioApp {
     /// The window, which checks its studies with `checks`.
     pub fn with_checks(mut self, checks: Box<dyn Checks>) -> StudioApp {
         self.build.checks = Some(checks);
+        self
+    }
+
+    /// The window, which reads and saves its studies with `files` in place of the disk's own.
+    pub fn with_files(mut self, files: Arc<dyn Files>) -> StudioApp {
+        self.build.disk = files;
         self
     }
 
@@ -477,11 +561,13 @@ impl StudioApp {
                 self.build.given_up = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Next::Show(path, doc) => self.show_study(*doc, Place::Disk(path)),
             Next::Open(path) => {
                 self.build.failed = None;
                 self.build.opening = Some(path.clone());
+                let disk = self.build.disk.clone();
                 self.build.opened.spawn(async move {
-                    let opened = files::open(path.clone()).await;
+                    let opened = disk.open(path.clone()).await;
                     ctx.request_repaint();
                     (path, opened)
                 });
@@ -494,6 +580,10 @@ impl StudioApp {
         self.build.failed = None;
         self.build.replace = None;
         self.build.shown = true;
+        // (what was to follow was to follow the study before)
+        self.build.then = None;
+        self.build.save_again = false;
+        self.build.discarded = None;
         self.builder = Some(Builder::new(doc, place, self.build.documents));
     }
 
@@ -537,25 +627,51 @@ impl StudioApp {
         }
         match builder.place.clone() {
             Place::Disk(path) => self.save_study_to(path),
-            Place::New | Place::Memory { .. } => self.ask_folder(FolderFor::Study),
+            Place::New | Place::Memory { .. } => self.ask_study_folder(),
         }
     }
 
     fn save_study_as(&mut self) {
         let writable = |b: &Builder| !b.doc.read_only();
         if self.builder.as_ref().is_some_and(writable) && self.build.saves.in_flight() == 0 {
-            self.ask_folder(FolderFor::Study);
+            self.ask_study_folder();
         }
     }
 
-    /// Saves the study in the folder chosen; none: it is not saved, and not left either.
-    pub(super) fn save_study_in(&mut self, folder: Option<&Path>) {
-        match (&self.builder, folder) {
+    /// Asks for the folder to save the study in. One dialog is open at a time: where there is one
+    /// already the study is not saved, and not left.
+    fn ask_study_folder(&mut self) {
+        let Some(document) = self.builder.as_ref().map(Builder::document) else {
+            return;
+        };
+        if self.folders.in_flight() > 0 {
+            self.build.then = None;
+            let ctx = self.base.ctx.clone();
+            let why = "The study is not saved: a folder is being chosen already. Finish or cancel \
+                       that first.";
+            self.note(&ctx, ToastKind::Error, why.to_owned());
+            return;
+        }
+        self.ask_folder(FolderFor::Study { document });
+    }
+
+    /// Saves the study `document` in the folder chosen for it; none: it is not saved, and not left
+    /// either.
+    pub(super) fn save_study_in(&mut self, document: u64, folder: Option<&Path>) {
+        let open = self.builder.as_ref();
+        match (open.filter(|b| b.document() == document), folder) {
             (Some(builder), Some(folder)) => {
                 let path = builder.file_in(folder);
                 self.save_study_to(path);
             }
-            _ => self.build.then = None,
+            (Some(_), None) => self.build.then = None,
+            (None, Some(_)) => {
+                let ctx = self.base.ctx.clone();
+                let why = "Nothing is saved: the study the folder was chosen for is not open any \
+                           more.";
+                self.note(&ctx, ToastKind::Error, why.to_owned());
+            }
+            (None, None) => {}
         }
     }
 
@@ -577,10 +693,12 @@ impl StudioApp {
         }
     }
 
-    fn start_save(&mut self, job: SaveJob) {
+    fn start_save(&mut self, mut job: SaveJob) {
         let ctx = self.base.ctx.clone();
+        let disk = self.build.disk.clone();
         self.build.saves.spawn(async move {
-            let done = files::save(job.files.clone(), job.read.clone()).await;
+            job.meet();
+            let done = disk.save(job.files.clone(), job.read.clone()).await;
             ctx.request_repaint();
             (job, done)
         });
@@ -603,18 +721,37 @@ impl StudioApp {
             }
             Err(SaveError::Changed(theirs)) if of.is_some() => {
                 let mut files = Vec::new();
-                for ((path, _), read) in job.files.iter().zip(&mut job.read) {
-                    if let Some((_, there)) = theirs.iter().find(|(of, _)| of == path) {
-                        files.push((path.clone(), !read.is_empty()));
-                        read.clone_from(there);
-                    }
+                let shared = job.same_scene && job.sharer.is_some();
+                let read = job.files.iter().zip(&mut job.read).enumerate();
+                for (i, ((path, _), read)) in read {
+                    let Some((_, there)) = theirs.iter().find(|(of, _)| of == path) else {
+                        continue;
+                    };
+                    let what = match (i, read.is_empty()) {
+                        (_, false) => There::Changed,
+                        (0, true) if shared => There::Shared,
+                        (0, true) => There::AnotherScene,
+                        _ => There::Another,
+                    };
+                    files.push((path.clone(), what));
+                    read.clone_from(there);
                 }
+                job.asked = true;
                 self.build.replace = Some(Replace { job, files });
             }
             Err(error) => {
                 self.build.then = None;
                 let why = match error {
-                    SaveError::Failed { path, why } => format!("{}: {why}.", path.display()),
+                    SaveError::Failed { path, why, written } => {
+                        if let Some(builder) = of {
+                            builder.wrote(&job, &written);
+                        }
+                        let mut why = format!("{}: {why}.", path.display());
+                        for path in written {
+                            why.push_str(&format!(" {} is written already.", file_name(&path)));
+                        }
+                        why
+                    }
                     SaveError::Changed(_) => "Another program changed its file.".to_owned(),
                 };
                 self.note(
@@ -633,27 +770,18 @@ impl StudioApp {
         for path in self.build.picked.take().into_iter().flatten() {
             self.open_study(path);
         }
-        for (path, opened) in self.build.opened.take() {
-            // (another was asked for since)
-            if self.build.opening.as_ref() != Some(&path) {
-                continue;
-            }
-            self.build.opening = None;
-            match opened {
-                Ok(doc) => self.show_study(doc, Place::Disk(path)),
-                Err(why) => {
-                    // the start says it beside the way to another one, a window with something
-                    // in it in a message
-                    if self.studio.is_some() || self.server.is_some() || self.building() {
-                        let why = format!("The study could not be opened. {why}");
-                        self.note(ctx, ToastKind::Error, why);
-                    }
-                    self.build.failed = Some(why);
-                }
-            }
+        // (a study that was read waits while something is asked)
+        if !self.build.asks() {
+            self.take_opened(ctx);
         }
         for (job, done) in self.build.saves.take() {
             self.take_save(ctx, job, done);
+        }
+        for why in self.build.saves.panics() {
+            self.build.then = None;
+            self.build.save_again = false;
+            let why = format!("The study is not saved. Studio failed while it wrote it: {why}.");
+            self.note(ctx, ToastKind::Error, why);
         }
         if self.build.saves.in_flight() == 0 && std::mem::take(&mut self.build.save_again) {
             self.save_study();
@@ -664,6 +792,11 @@ impl StudioApp {
                 self.do_build(ask);
             }
         }
+        if self.build.opening.is_some() || self.saving() {
+            // (an answer may come just after its thread woke the window, and one that panicked
+            // wakes none)
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         let Some(builder) = &mut self.builder else {
             return;
         };
@@ -671,11 +804,10 @@ impl StudioApp {
             .build
             .checks
             .get_or_insert_with(|| Box::new(ThreadChecks::new(ctx.clone())));
-        builder.follow(ctx, checks.as_mut());
+        builder.follow(ctx, checks.as_mut(), &self.build.disk);
         let word = builder.take_saved_word();
         let refused = builder.take_refused();
         if !builder.settled() {
-            // (an answer may come just after its thread woke the window)
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         if let Some(word) = word {
@@ -688,6 +820,47 @@ impl StudioApp {
         for why in refused {
             self.note(ctx, ToastKind::Error, why);
         }
+    }
+
+    /// Shows the study that was read, or why it was not. What was edited while it was read is asked
+    /// about first.
+    fn take_opened(&mut self, ctx: &egui::Context) {
+        for (path, opened) in self.build.opened.take() {
+            // (another was asked for since)
+            if self.build.opening.as_ref() != Some(&path) {
+                continue;
+            }
+            self.build.opening = None;
+            let present = self.builder.as_ref();
+            let present = present.map(|b| (b.document(), b.doc.revision()));
+            let discarded = self.build.discarded.take();
+            match opened {
+                Ok(doc) => {
+                    let next = Next::Show(path, Box::new(doc));
+                    if discarded.is_some() && discarded == present {
+                        self.go(next);
+                    } else {
+                        self.leave(next);
+                    }
+                }
+                Err(why) => self.open_study_failed(ctx, why),
+            }
+        }
+        for why in self.build.opened.panics() {
+            self.build.opening = None;
+            let why = format!("Studio failed while it read the study: {why}.");
+            self.open_study_failed(ctx, why);
+        }
+    }
+
+    fn open_study_failed(&mut self, ctx: &egui::Context, why: String) {
+        // the start says it beside the way to another one, a window with something in it in a
+        // message
+        if self.studio.is_some() || self.server.is_some() || self.building() {
+            let why = format!("The study could not be opened. {why}");
+            self.note(ctx, ToastKind::Error, why);
+        }
+        self.build.failed = Some(why);
     }
 
     /// Keeps the window open over what is not saved, and asks.
@@ -718,6 +891,7 @@ impl StudioApp {
             (Modifiers::COMMAND, Key::S, Ask::Save),
             (Modifiers::COMMAND, Key::B, Ask::Outline),
             (Modifiers::COMMAND, Key::I, Ask::Form),
+            (Modifiers::COMMAND, Key::J, Ask::Messages),
         ];
         let pressed = |modifiers, key| {
             ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
@@ -740,6 +914,7 @@ impl StudioApp {
             (Ask::SaveAs, _) => self.save_study_as(),
             (Ask::View, _) => self.build.shown = false,
             (Ask::Build, _) => self.build.shown = true,
+            (Ask::Result, _) => self.ask_folder(FolderFor::Open),
             (Ask::Search, _) => match &mut self.studio {
                 Some(s) => s.palette.open = true,
                 None => self.palette.open = true,
@@ -749,6 +924,7 @@ impl StudioApp {
             (Ask::Redo, Some(builder)) => builder.redo(),
             (Ask::Outline, Some(builder)) => builder.outline_shown = !builder.outline_shown,
             (Ask::Form, Some(builder)) => builder.form_shown = !builder.form_shown,
+            (Ask::Messages, Some(builder)) => builder.messages_shown = !builder.messages_shown,
         }
         self.base.ctx.request_repaint();
     }
@@ -767,17 +943,34 @@ impl StudioApp {
             return;
         };
         let p = theme(&ctx).palette;
-        let asks = title_bar(ui, builder, saving);
+        let mut asks = title_bar(ui, builder, saving);
+        let opening = self.opening.as_ref().map(|opening| &opening.address);
         if panels(ui, builder) {
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(p.bg).inner_margin(24))
                 .show(ui, |ui| {
-                    empty_state(
-                        ui,
-                        icons::CUBE,
-                        "Nothing is drawn yet",
-                        "Open a result to see it here beside the study.",
-                    );
+                    let body = match opening {
+                        Some(address) => format!("Opening {address}\u{2026}"),
+                        None => "Open a result to see it here beside the study.".into(),
+                    };
+                    empty_state(ui, icons::CUBE, "Nothing is drawn yet", &body);
+                    ui.add_space(10.0);
+                    ui.vertical_centered(|ui| {
+                        let label = format!("{}  Open a result", icons::FOLDER_OPEN);
+                        let height = theme_in(ui).sizes.control_large;
+                        let button = egui::Button::new(label).min_size(vec2(0.0, height));
+                        let button = ui.add_enabled(opening.is_none(), button);
+                        button.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                opening.is_none(),
+                                "Open a result",
+                            )
+                        });
+                        if button.clicked() {
+                            asks.push(Ask::Result);
+                        }
+                    });
                 });
         }
         self.toasts.show(&ctx);
@@ -802,10 +995,12 @@ impl StudioApp {
             return;
         }
         let what = match next {
-            Next::Open(path) if matches!(&builder.place, Place::Disk(open) if open == path) => {
+            Next::Open(path) | Next::Show(path, _) if matches!(&builder.place, Place::Disk(open) if open == path) => {
                 "The study is read again from its file.".to_owned()
             }
-            Next::Open(path) => format!("{} is opened in its place.", study_name(path)),
+            Next::Open(path) | Next::Show(path, _) => {
+                format!("{} is opened in its place.", study_name(path))
+            }
             Next::New => "A new study is begun in its place.".to_owned(),
             Next::Close => "Studio closes.".to_owned(),
         };
@@ -823,6 +1018,8 @@ impl StudioApp {
                 self.save_study();
             }
             Some(1) => {
+                // (the study stays while the other is read: what is edited then is asked about)
+                self.build.discarded = Some((builder.document(), builder.doc.revision()));
                 if let Some(next) = self.build.leaving.take() {
                     self.go(next);
                 }
@@ -835,13 +1032,23 @@ impl StudioApp {
         let Some(replace) = &self.build.replace else {
             return;
         };
-        let body = replace.files.iter().map(|(path, read)| {
+        let sharer = replace.job.sharer.as_deref().map(|path| path.display());
+        let body = replace.files.iter().map(|(path, there)| {
             let name = file_name(path);
-            if *read {
-                format!("{name} was changed by another program since it was read here.")
-            } else {
-                let folder = path.parent().unwrap_or(path).display();
-                format!("{name} is there already, in {folder}, and is another file.")
+            let folder = path.parent().unwrap_or(path).display();
+            match (there, &sharer) {
+                (There::Changed, _) => {
+                    format!("{name} was changed by another program since it was read here.")
+                }
+                (There::Shared, Some(sharer)) => format!(
+                    "{name} is the scene of {sharer} as well: both studies use it, and it changes \
+                     for both. To keep that one as it is, cancel and give the scene another name."
+                ),
+                (There::AnotherScene, _) => format!(
+                    "{name} is there already, in {folder}, and is another file. The scene open \
+                     here is saved in its place; that file is not loaded."
+                ),
+                _ => format!("{name} is there already, in {folder}, and is another file."),
             }
         });
         let one = replace.files.len() == 1;

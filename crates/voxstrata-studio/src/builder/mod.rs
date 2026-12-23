@@ -11,10 +11,12 @@ mod inspect;
 mod messages;
 mod outline;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
-use voxstrata_doc::builder::check::Checked;
+use voxstrata_doc::builder::check::{Checked, Message};
 use voxstrata_doc::builder::facts::{Facts, FileFact};
 use voxstrata_doc::builder::{Role, SideFile, StudyDoc};
 use voxstrata_doc::command::{At, Command, Part, Patch};
@@ -25,6 +27,7 @@ use web_time::Instant;
 use crate::open_form::sentence;
 use crate::reads::Reads;
 use checks::{CheckId, Checks};
+pub(crate) use messages::place_name;
 
 /// The name of a new study's file.
 const STUDY_FILE: &str = "study.json";
@@ -77,8 +80,14 @@ pub struct Builder {
     pub facts_read: u64,
     /// The number of the document among those opened in the window.
     document: u64,
+    /// What is shown of it.
+    shown: Shown,
     /// The scene's file, as it was read or last saved.
     scene_at: Option<PathBuf>,
+    /// The study this one was saved from under another name, while both use one scene.
+    scene_shared: Option<PathBuf>,
+    /// What a save that failed wrote.
+    wrote: HashMap<PathBuf, Vec<u8>>,
     /// A place for the form to show, once it is drawn.
     reveal: Option<At>,
     /// The check asked for last.
@@ -99,6 +108,8 @@ pub struct Builder {
     refused: Vec<String>,
     pub(crate) outline_shown: bool,
     pub(crate) form_shown: bool,
+    /// Whether the list of messages is open under the views.
+    pub(crate) messages_shown: bool,
     pub(crate) tab: Tab,
 }
 
@@ -110,9 +121,99 @@ pub(crate) struct SaveJob {
     revision: u64,
     study: PathBuf,
     scene: PathBuf,
+    /// The scene's file so far, and what was read of it.
+    scene_known: Option<(PathBuf, Vec<u8>)>,
+    /// Whether the scene is saved as it was, or over what a save that failed wrote.
+    scene_kept: bool,
+    /// Whether the scene goes into the file it was read from, by whichever path.
+    pub(crate) same_scene: bool,
+    /// The study that uses the scene's file as well, where it is the one it was read from.
+    pub(crate) sharer: Option<PathBuf>,
+    /// Whether [`SaveJob::meet`] is done.
+    met: bool,
+    /// Whether the user was asked, and lets the files be replaced.
+    pub(crate) asked: bool,
     /// The two files' bytes and what each was read as, for [`files::save`].
     pub(crate) files: Vec<(PathBuf, Vec<u8>)>,
     pub(crate) read: Vec<Vec<u8>>,
+}
+
+impl SaveJob {
+    /// Finds out whether the scene is saved into the file it was read from, by whichever path:
+    /// that is no other file, but one that another study may use as well. It asks the disk.
+    pub(crate) fn meet(&mut self) {
+        if std::mem::replace(&mut self.met, true) {
+            return;
+        }
+        let Some((known, read)) = &self.scene_known else {
+            return;
+        };
+        self.same_scene = files::same_file(known, &self.scene);
+        if self.same_scene {
+            // a change for the other study is one to ask about
+            let asks = self.sharer.is_some() && !self.scene_kept;
+            self.read[0] = if asks { Vec::new() } else { read.clone() };
+        }
+    }
+}
+
+/// What the window shows of the last answer.
+#[derive(Default)]
+struct Shown {
+    messages: Vec<Message>,
+    /// The errors and the warnings at each place, listed or not.
+    places: HashMap<At, [usize; 2]>,
+    /// The same of each section of the outline.
+    sections: HashMap<At, [usize; 2]>,
+    /// All errors and warnings.
+    counts: [usize; 2],
+    /// Whether an edit moved places since, so that some are not shown any more.
+    moved: bool,
+    /// How high each message is drawn, in a list of the width.
+    heights: (f32, Vec<f32>),
+}
+
+impl Shown {
+    fn new(checked: &Checked) -> Shown {
+        let mut shown = Shown {
+            messages: checked.messages.clone(),
+            places: checked.counts().clone(),
+            ..Shown::default()
+        };
+        shown.count();
+        // (a check that failed has an error and no place)
+        shown.counts[0] = shown.counts[0].max(checked.errors());
+        shown
+    }
+
+    fn count(&mut self) {
+        self.sections.clear();
+        self.counts = [0; 2];
+        for (at, counts) in &self.places {
+            let section = self.sections.entry(outline::section_of(at)).or_default();
+            for (level, count) in counts.iter().enumerate() {
+                section[level] += count;
+                self.counts[level] += count;
+            }
+        }
+    }
+
+    /// Lets go what was said of places that `touched` moved or took away: what stands at such a
+    /// place now is another value, until the next answer.
+    fn moved(&mut self, doc: &StudyDoc, touched: &[At]) {
+        let gone = |at: &At| {
+            let mut outer = touched.iter().filter(|outer| at.is_in(outer));
+            outer.any(|outer| at != outer || doc.get(outer).is_none())
+        };
+        let before = (self.places.len(), self.messages.len());
+        self.places.retain(|at, _| !gone(at));
+        self.messages.retain(|message| !gone(&message.at));
+        if (self.places.len(), self.messages.len()) != before {
+            self.heights.1.clear();
+            self.moved = true;
+            self.count();
+        }
+    }
 }
 
 impl Builder {
@@ -126,7 +227,10 @@ impl Builder {
             facts: Facts::default(),
             facts_read: 0,
             document,
+            shown: Shown::default(),
             scene_at: None,
+            scene_shared: None,
+            wrote: HashMap::new(),
             reveal: None,
             asked: None,
             stale_since: None,
@@ -139,6 +243,7 @@ impl Builder {
             refused: Vec::new(),
             outline_shown: true,
             form_shown: true,
+            messages_shown: false,
             tab: Tab::default(),
         };
         if let Place::Disk(path) = &builder.place {
@@ -213,7 +318,10 @@ impl Builder {
     /// Does `command`, or keeps why it is refused to be told.
     pub(crate) fn edit(&mut self, command: Command) {
         match self.doc.apply(command, Instant::now()) {
-            Ok(_) => self.keep_selection(),
+            Ok(patch) => {
+                self.shown.moved(&self.doc, &patch.touched);
+                self.keep_selection();
+            }
             Err(why) => {
                 let why = sentence(&why.to_string());
                 self.refused.push(format!("The edit was not made. {why}"));
@@ -234,7 +342,11 @@ impl Builder {
     }
 
     fn show_change(&mut self, patch: Option<Patch>) {
-        if let Some(at) = patch.and_then(|patch| patch.touched.into_iter().next()) {
+        let Some(patch) = patch else {
+            return;
+        };
+        self.shown.moved(&self.doc, &patch.touched);
+        if let Some(at) = patch.touched.into_iter().next() {
             self.go_to(at);
         }
     }
@@ -270,11 +382,17 @@ impl Builder {
     // --- facts and checks -----------------------------------------------------------------------
 
     /// Takes the answers that are there and asks for what is out of date.
-    pub(crate) fn follow(&mut self, ctx: &egui::Context, checks: &mut dyn Checks) {
-        self.follow_files(ctx);
+    pub(crate) fn follow(
+        &mut self,
+        ctx: &egui::Context,
+        checks: &mut dyn Checks,
+        disk: &Arc<dyn files::Files>,
+    ) {
+        self.follow_files(ctx, disk);
         while let Some((id, checked)) = checks.take() {
             // (of the study as it was, or of another one)
             if id == self.check_id() {
+                self.shown = Shown::new(&checked);
                 self.checked = Some((id, checked));
             }
         }
@@ -295,12 +413,22 @@ impl Builder {
         });
     }
 
-    fn follow_files(&mut self, ctx: &egui::Context) {
+    fn follow_files(&mut self, ctx: &egui::Context, disk: &Arc<dyn files::Files>) {
         for (files, facts) in self.looking.take() {
             // (others are named since: they are looked at next)
             if files == self.files {
                 self.know(facts);
             }
+        }
+        if let Some(why) = self.looking.panics().pop() {
+            // nothing is known of them, and it is said at each
+            let why = format!("Studio failed while it read the file: {why}.");
+            let mut facts = self.facts.clone();
+            for fact in facts.files.values_mut() {
+                *fact = FileFact::Unreadable(why.clone());
+            }
+            facts.model = None;
+            self.know(facts);
         }
         if self.files_of != Some(self.doc.revision()) {
             let files = self.named_files();
@@ -317,8 +445,9 @@ impl Builder {
         if self.look_due && self.looking.in_flight() == 0 {
             self.look_due = false;
             let (files, ctx) = (self.files.clone(), ctx.clone());
+            let disk = disk.clone();
             self.looking.spawn(async move {
-                let facts = files::facts(files.clone()).await;
+                let facts = disk.facts(files.clone()).await;
                 ctx.request_repaint();
                 (files, facts)
             });
@@ -410,17 +539,29 @@ impl Builder {
             Place::Disk(path) => Some(path),
             _ => None,
         };
-        let read = |part, same: bool| {
-            let read = self.doc.on_disk(part).filter(|_| same);
+        let read = |part, path: &Path, same: bool| {
+            let disk = self.doc.on_disk(part).filter(|_| same);
+            let read = self.wrote.get(path).map(Vec::as_slice).or(disk);
             read.unwrap_or_default().to_vec()
         };
+        let sharer = match here {
+            Some(here) if *here != study => Some(here.clone()),
+            _ => self.scene_shared.clone(),
+        };
+        let known = self.scene_at.as_ref();
         Ok(SaveJob {
             document: self.document,
             revision: self.doc.revision(),
             read: vec![
-                read(Part::Scene, self.scene_at.as_ref() == Some(&scene)),
-                read(Part::Study, here == Some(&study)),
+                read(Part::Scene, &scene, known == Some(&scene)),
+                read(Part::Study, &study, here == Some(&study)),
             ],
+            scene_known: known.map(|path| (path.clone(), read(Part::Scene, path, true))),
+            scene_kept: !self.doc.changed(Part::Scene) || self.wrote.contains_key(&scene),
+            same_scene: false,
+            sharer,
+            met: false,
+            asked: false,
             // (the scene first: a study never names one that is not there)
             files: vec![
                 (scene.clone(), self.doc.bytes(Part::Scene)),
@@ -433,15 +574,25 @@ impl Builder {
 
     /// Takes in that `job` is done.
     pub(crate) fn saved(&mut self, job: SaveJob) {
+        // (a scene the user let be replaced is changed for both studies with their word)
+        self.scene_shared = job.sharer.filter(|_| job.same_scene && !job.asked);
         let parts = [Part::Scene, Part::Study].into_iter();
         for (part, (_, bytes)) in parts.zip(job.files) {
             self.doc.saved(part, bytes);
         }
+        self.wrote.clear();
         self.scene_at = Some(job.scene);
         self.place = Place::Disk(job.study);
         // what a relative path names may be another file now
         self.files_of = None;
         self.word_due = Some(job.revision);
+    }
+
+    /// Takes in that of `job`, which failed, the files `written` are on disk: they are Studio's
+    /// own when it is saved again.
+    pub(crate) fn wrote(&mut self, job: &SaveJob, written: &[PathBuf]) {
+        let files = job.files.iter().filter(|(path, _)| written.contains(path));
+        self.wrote.extend(files.cloned());
     }
 
     /// The word on what was saved, once: how many errors it has, as soon as that is known.
@@ -494,6 +645,39 @@ fn scrolled(ui: &mut egui::Ui, id: impl egui::AsIdSalt, content: impl FnOnce(&mu
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| clear_of_bar(ui, content));
+    scroll_fades(ui, &shown, theme_in(ui).palette.panel);
+}
+
+/// Between two rows of a list, points.
+const ROW_GAP: f32 = 2.0;
+
+/// Draws of `count` rows, each `height` high, those in sight and one beyond at each end, which the
+/// arrows then lead to.
+fn scrolled_rows(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    height: f32,
+    count: usize,
+    mut row: impl FnMut(&mut egui::Ui, usize) -> egui::Response,
+) {
+    let step = height + ROW_GAP;
+    let area = egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false]);
+    let shown = area.show_viewport(ui, |ui, view| {
+        ui.set_height((step * count as f32 - ROW_GAP).max(0.0));
+        let first = ((view.min.y / step).floor() as usize).saturating_sub(1);
+        let last = ((view.max.y / step).ceil() as usize + 1).min(count);
+        let mut room = ui.max_rect();
+        room.min.y += first as f32 * step;
+        room.max.x -= scroll_bar_room(ui);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+            ui.spacing_mut().item_spacing.y = ROW_GAP;
+            let rows = (first..last).map(|i| ui.push_id(i, |ui| row(ui, i)).inner);
+            let rows: Vec<_> = rows.collect();
+            walk(ui, &rows);
+        });
+    });
     scroll_fades(ui, &shown, theme_in(ui).palette.panel);
 }
 

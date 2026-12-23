@@ -139,6 +139,13 @@ impl Builder {
                     self.whole(ui);
                 } else if at.part == Part::Scene {
                     self.form(ui, &At::new(Part::Study, "/scene"), reveal.as_ref());
+                    if !self.doc.read_only() {
+                        let muted = theme_in(ui).palette.muted;
+                        let what = "Another name saves this scene there. It does not load that \
+                                    file.";
+                        let what = RichText::new(what).color(muted).size(t.text.small);
+                        ui.add(egui::Label::new(what).wrap());
+                    }
                     ui.add_space(4.0);
                     self.form(ui, &at, reveal.as_ref());
                 } else {
@@ -155,7 +162,7 @@ impl Builder {
             Part::Study => (&*STUDY, schema_at(&at.pointer)),
             Part::Scene => (&*SCENE, &*SCENE),
         };
-        let messages = self.checked.iter().flat_map(|(_, c)| &c.messages);
+        let messages = self.shown.messages.iter();
         let notes: Vec<FormNote> = messages
             .filter(|m| m.at.part == part && m.level != Level::Note)
             .map(|m| FormNote {
@@ -204,7 +211,7 @@ impl Builder {
             Place::New => line(ui, "Study", "Not saved yet: it asks for its folder.".into()),
             Place::Memory { name } => line(ui, "Study", name.clone()),
         }
-        for message in self.checked.iter().flat_map(|(_, c)| &c.messages) {
+        for message in &self.shown.messages {
             let section = super::outline::section_of(&message.at);
             if section != self.selected {
                 continue;

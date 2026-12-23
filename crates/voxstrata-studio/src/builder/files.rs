@@ -2,13 +2,60 @@
 //! its future runs away from the window's thread ([`crate::reads::Reads`]).
 
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{Error, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use voxstrata_data::BoxFuture;
 use voxstrata_doc::builder::facts::{Facts, FileFact};
 use voxstrata_doc::builder::{ReadError, Role, SideFile, Source, StudyDoc, scene_path};
+
+/// The most bytes read of a study. One of 100000 fields, written over several lines, is about 20 MiB:
+/// what is larger was not written as a study, and its values would take ten times its size in memory.
+pub const MAX_STUDY: u64 = 32 << 20;
+
+/// The most bytes read of a scene, which holds less than a study: its mesh and its maps are files
+/// of their own.
+pub const MAX_SCENE: u64 = 32 << 20;
+
+/// The most bytes read of a cell model: what the reader of SBML takes. The network of a whole
+/// genome is about half of it.
+pub const MAX_MODEL: u64 = voxstrata_io::sbml::MAX_BYTES as u64;
+
+/// Where the files of studies are read and written, away from the window's thread.
+pub trait Files: Send + Sync {
+    /// Opens the study at `path` with the scene it names; or says why not, in a sentence.
+    fn open(&self, path: PathBuf) -> BoxFuture<'static, Result<StudyDoc, String>>;
+    /// Saves `files`, each of which held `read` ([`save`]).
+    fn save(
+        &self,
+        files: Vec<(PathBuf, Vec<u8>)>,
+        read: Vec<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), SaveError>>;
+    /// What is known of the files a study names ([`facts`]).
+    fn facts(&self, files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts>;
+}
+
+/// The files of this machine.
+pub struct Disk;
+
+impl Files for Disk {
+    fn open(&self, path: PathBuf) -> BoxFuture<'static, Result<StudyDoc, String>> {
+        open(path)
+    }
+
+    fn save(
+        &self,
+        files: Vec<(PathBuf, Vec<u8>)>,
+        read: Vec<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), SaveError>> {
+        save(files, read)
+    }
+
+    fn facts(&self, files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts> {
+        facts(files)
+    }
+}
 
 /// Why files were not saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +69,8 @@ pub enum SaveError {
         path: PathBuf,
         /// Why not: words that follow a colon.
         why: String,
+        /// The files that were written before it.
+        written: Vec<PathBuf>,
     },
 }
 
@@ -30,10 +79,39 @@ pub fn open(path: PathBuf) -> BoxFuture<'static, Result<StudyDoc, String>> {
     Box::pin(async move { read_study(&path).map_err(|why| with_stop(&why)) })
 }
 
+/// That `path` leads to a file: a folder has no bytes, a pipe may never end or never begin, and a
+/// device may do either.
+fn is_file(path: &Path) -> std::io::Result<()> {
+    let there = fs::metadata(path)?;
+    if there.is_dir() {
+        return Err(Error::other("it is a folder, not a file"));
+    }
+    if !there.is_file() {
+        return Err(Error::other("it is a pipe or a device, not a file"));
+    }
+    Ok(())
+}
+
+/// The bytes of the file at `path`, at most `limit`, which is the most Studio reads of `what`.
+fn read(path: &Path, limit: u64, what: &str) -> std::io::Result<Vec<u8>> {
+    is_file(path)?;
+    let mut bytes = Vec::new();
+    // (its size is not asked: it may grow while it is read)
+    let read = fs::File::open(path)?.take(limit + 1);
+    let mut read = std::io::BufReader::with_capacity(1 << 16, read);
+    read.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        let most = limit >> 20;
+        let why = format!("it is larger than {most} MiB, the most Studio reads of {what}");
+        return Err(Error::other(why));
+    }
+    Ok(bytes)
+}
+
 fn read_study(path: &Path) -> Result<StudyDoc, String> {
     let study = Source {
         name: file_name(path),
-        bytes: fs::read(path).map_err(|e| match e.kind() {
+        bytes: read(path, MAX_STUDY, "a study").map_err(|e| match e.kind() {
             ErrorKind::NotFound => format!("There is no file {}", path.display()),
             _ => format!("{} cannot be read: {e}", path.display()),
         })?,
@@ -42,7 +120,7 @@ fn read_study(path: &Path) -> Result<StudyDoc, String> {
     let beside = path.with_file_name(&scene);
     let scene = Source {
         name: file_name(&beside),
-        bytes: fs::read(&beside).map_err(|e| match e.kind() {
+        bytes: read(&beside, MAX_SCENE, "a scene").map_err(|e| match e.kind() {
             ErrorKind::NotFound => {
                 let name = study.name.clone();
                 ReadError::SceneMissing { name, scene }.to_string()
@@ -76,6 +154,7 @@ fn failed(path: &Path, why: impl ToString) -> SaveError {
     SaveError::Failed {
         path: path.to_owned(),
         why: why.to_string(),
+        written: Vec::new(),
     }
 }
 
@@ -93,7 +172,8 @@ fn save_all(files: Vec<(PathBuf, Vec<u8>)>, read: &[Vec<u8>]) -> Result<(), Save
     let mut changed = Vec::new();
     let mut due = Vec::new();
     for (((path, bytes), target), read) in files.iter().zip(&targets).zip(read) {
-        let there = match fs::read(target) {
+        // (what is there may be a study or a scene)
+        let there = match self::read(target, MAX_STUDY.max(MAX_SCENE), "a study or a scene") {
             Ok(there) => Some(there),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) => return Err(failed(path, e)),
@@ -112,10 +192,32 @@ fn save_all(files: Vec<(PathBuf, Vec<u8>)>, read: &[Vec<u8>]) -> Result<(), Save
         let temporary = Temporary::write(target, bytes).map_err(|why| failed(path, why))?;
         written.push((path, target, temporary));
     }
-    for (path, target, temporary) in written {
-        fs::rename(&temporary.0, target).map_err(|e| failed(path, e))?;
+    place(written, |from, to| fs::rename(from, to))
+}
+
+/// Moves each file written to its place with `rename`. One that fails says which are there
+/// already.
+fn place(
+    files: Vec<(&PathBuf, &PathBuf, Temporary)>,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), SaveError> {
+    let mut written = Vec::new();
+    for (path, target, temporary) in files {
+        if let Err(e) = rename(&temporary.0, target) {
+            return Err(SaveError::Failed {
+                path: path.clone(),
+                why: e.to_string(),
+                written,
+            });
+        }
+        written.push(path.clone());
     }
     Ok(())
+}
+
+/// Whether two paths lead to the same file.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The file that `path` names: where it is a link, the file it leads to.
@@ -196,14 +298,16 @@ fn look(role: Role, path: &Path, facts: &mut Facts) -> std::io::Result<()> {
         // (a map is an array in a Zarr store, which is a folder)
         Role::Map => Ok(()),
         Role::Vessels if folder => Ok(()),
-        Role::Vessels => Err(std::io::Error::other("it is a file, not a folder")),
-        _ if folder => Err(std::io::Error::other("it is a folder, not a file")),
+        Role::Vessels => Err(Error::other("it is a file, not a folder")),
         Role::CellModel => {
-            let model = voxstrata_io::sbml::read(&fs::read(path)?);
-            facts.model = Some(Arc::new(model.map_err(std::io::Error::other)?));
+            let model = voxstrata_io::sbml::read(&read(path, MAX_MODEL, "a cell model")?);
+            facts.model = Some(Arc::new(model.map_err(Error::other)?));
             Ok(())
         }
-        Role::Scene | Role::Mesh | Role::Polygons => fs::File::open(path).map(drop),
+        Role::Scene | Role::Mesh | Role::Polygons => {
+            is_file(path)?;
+            fs::File::open(path).map(drop)
+        }
     }
 }
 
@@ -211,4 +315,30 @@ fn look(role: Role, path: &Path, facts: &mut Facts) -> std::io::Result<()> {
 /// its spelling.)
 fn with_stop(why: &str) -> String {
     format!("{}.", why.trim_end_matches('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_cannot_take_its_place_says_which_did() {
+        let root = tempfile::tempdir().unwrap();
+        let [a, b] = ["a.json", "b.json"].map(|name| root.path().join(name));
+        let write = |path: &PathBuf| Temporary::write(path, b"new").unwrap();
+        let files = vec![(&a, &a, write(&a)), (&b, &b, write(&b))];
+        let done = place(files, |from, to| match to == b {
+            true => Err(Error::other("the disk is gone")),
+            false => fs::rename(from, to),
+        });
+        let failed = SaveError::Failed {
+            path: b.clone(),
+            why: "the disk is gone".into(),
+            written: vec![a.clone()],
+        };
+        assert_eq!(done, Err(failed));
+        // nothing else is left
+        let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
+        assert_eq!((left.len(), fs::read(&a).unwrap()), (1, b"new".to_vec()));
+    }
 }

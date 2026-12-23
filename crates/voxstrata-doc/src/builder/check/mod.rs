@@ -90,6 +90,8 @@ pub struct Checked {
     pub engine: Option<Engine>,
     /// The errors that are not listed.
     unlisted_errors: usize,
+    /// The errors and the warnings at each place, listed or not.
+    counts: HashMap<At, [usize; 2]>,
 }
 
 impl Checked {
@@ -99,6 +101,29 @@ impl Checked {
         // The message that stands for the others is an error itself where one of them is.
         errors.count() + self.unlisted_errors.saturating_sub(1)
     }
+
+    /// What there is to say of a study whose check did not end, because of `why`: one error, as
+    /// nobody knows then whether the study can run.
+    pub fn failed(why: &str) -> Checked {
+        let text = format!(
+            "The check failed: {why}. This is a fault of Studio. The next edit checks again."
+        );
+        Checked {
+            messages: vec![Message {
+                level: Level::Error,
+                at: At::new(Part::Study, ""),
+                text,
+                layer: Layer::Study,
+            }],
+            ..Checked::default()
+        }
+    }
+
+    /// How many errors and how many warnings there are at each place that has one, with those
+    /// that are not listed.
+    pub fn counts(&self) -> &HashMap<At, [usize; 2]> {
+        &self.counts
+    }
 }
 
 /// The messages of a check while it runs.
@@ -106,6 +131,8 @@ impl Checked {
 struct Told {
     /// The gravest level told at each place.
     places: HashMap<At, Level>,
+    /// The errors and the warnings told at each place.
+    at_places: HashMap<At, [usize; 2]>,
     /// The messages in their order, of each level no more than can be listed.
     messages: Vec<Message>,
     /// How many there are of each level.
@@ -119,6 +146,9 @@ impl Told {
         let place = self.places.entry(message.at.clone()).or_insert(level);
         *place = level.min(*place);
         self.counts[level as usize] += 1;
+        if level != Level::Note {
+            self.at_places.entry(message.at.clone()).or_default()[level as usize] += 1;
+        }
         if self.counts[level as usize] <= MAX_MESSAGES {
             self.messages.push(message);
         }
@@ -178,8 +208,9 @@ impl Told {
     }
 }
 
-/// A text as a message quotes it: its start, where it is long.
-fn cut(text: &str) -> String {
+/// A text as a message quotes it: its start, where it is long. (A name in a file may be of any
+/// length.)
+pub fn cut(text: &str) -> String {
     match text.char_indices().nth(MAX_QUOTED) {
         Some((end, _)) => format!("{}...", &text[..end]),
         None => text.into(),
@@ -245,6 +276,7 @@ impl Checker {
         }
         cross::contracts(study, scene, &checked, &mut told);
         cross::studio(study, scene, facts, checked.engine, &mut told);
+        checked.counts = std::mem::take(&mut told.at_places);
         (checked.messages, checked.unlisted_errors) = told.listed();
         checked
     }

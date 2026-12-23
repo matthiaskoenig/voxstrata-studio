@@ -1,19 +1,17 @@
 //! The outline: the sections of a study, each with the number of its errors, and what adds one
 //! that the study lacks.
 
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use egui::{RichText, Ui, vec2};
 use serde_json::Value;
 use voxstrata_doc::builder::StudyDoc;
-use voxstrata_doc::builder::check::Level;
 use voxstrata_doc::command::{At, Command, Edit, Part};
 use voxstrata_ui::widgets::form::start;
 use voxstrata_ui::widgets::{ListRow, RowState};
 use voxstrata_ui::{icons, theme_in};
 
-use super::{Builder, absent, scrolled, walk};
+use super::{Builder, absent, scrolled_rows};
 
 /// The schemas of the two contracts, which `contracts` makes anew each time it is asked.
 pub(super) static STUDY: LazyLock<Value> = LazyLock::new(contracts::schema_study);
@@ -152,71 +150,66 @@ const ADD: f32 = 44.0;
 impl Builder {
     /// Draws the outline.
     pub(crate) fn outline(&mut self, ui: &mut Ui) {
-        let mut counts: HashMap<At, [usize; 2]> = HashMap::new();
-        for message in self.checked.iter().flat_map(|(_, c)| &c.messages) {
-            let count = counts.entry(section_of(&message.at)).or_default();
-            match message.level {
-                Level::Error => count[0] += 1,
-                Level::Warning => count[1] += 1,
-                Level::Note => {}
-            }
-        }
         let study = |pointer: &str| At::new(Part::Study, pointer);
         let fields = study(FIELDS);
         let count = self.doc.get(&fields).and_then(Value::as_array);
         let count = count.map_or(0, Vec::len);
-        let mut rows = vec![
-            (study(""), 0, self.name()),
-            (At::new(Part::Scene, ""), 1, "Scene".into()),
-            (fields.clone(), 1, "Fields".into()),
-        ];
-        rows.extend((0..count).map(|i| {
-            let at = fields.child(i);
-            let name = field_id(&self.doc, &at).unwrap_or_else(|| format!("Field {}", i + 1));
-            (at, 2, name)
-        }));
-        let sections = SECTIONS.iter();
-        rows.extend(sections.map(|(key, name)| (study(&format!("/{key}")), 1, (*name).into())));
-        let (mut chosen, mut added) = (None, None);
-        let mut drawn = Vec::with_capacity(rows.len());
-        scrolled(ui, "outline", |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (at, depth, name) in &rows {
-                let lacks = *depth == 1 && at.part == Part::Study && absent(&self.doc, at);
-                let list = *at == fields;
-                let state = if *at == self.selected {
-                    RowState::Active
-                } else if lacks {
-                    RowState::Off
-                } else {
-                    RowState::Normal
-                };
-                let [errors, warnings] = counts.get(at).copied().unwrap_or_default();
-                let mut row = ListRow::new(name)
-                    .indent(*depth)
-                    .state(state)
-                    .messages(errors, warnings);
-                if *depth == 0 {
-                    row = row.icon(icons::TREE_STRUCTURE);
-                }
-                let adds = (lacks || list) && !self.doc.read_only();
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let width = ui.available_width() - if adds { ADD + 4.0 } else { 0.0 };
-                    let row = ui.scope(|ui| {
-                        ui.set_max_width(width);
-                        row.show(ui)
-                    });
-                    if row.inner.clicked() {
-                        chosen = Some(at.clone());
-                    }
-                    if adds && add_button(ui, at, list).clicked() {
-                        added = Some(at.clone());
-                    }
-                    drawn.push(row.inner);
-                });
+        // the rows by their number: the study, its scene, the fields with one each, the sections
+        let row = |i: usize| match i {
+            0 => (study(""), 0, self.name()),
+            1 => (At::new(Part::Scene, ""), 1, "Scene".into()),
+            2 => (fields.clone(), 1, "Fields".into()),
+            _ if i - 3 < count => {
+                let at = fields.child(i - 3);
+                let name = field_id(&self.doc, &at);
+                let name = name.unwrap_or_else(|| format!("Field {}", i - 2));
+                (at, 2, name)
             }
-            walk(ui, &drawn);
+            _ => {
+                let (key, name) = SECTIONS[i - 3 - count];
+                (study(&format!("/{key}")), 1, name.into())
+            }
+        };
+        let (mut chosen, mut added) = (None, None);
+        let height = theme_in(ui).sizes.control;
+        let rows = 3 + count + SECTIONS.len();
+        scrolled_rows(ui, "outline", height, rows, |ui, i| {
+            let (at, depth, name) = row(i);
+            let lacks = depth == 1 && at.part == Part::Study && absent(&self.doc, &at);
+            let list = at == fields;
+            let state = if at == self.selected {
+                RowState::Active
+            } else if lacks {
+                RowState::Off
+            } else {
+                RowState::Normal
+            };
+            let counts = self.shown.sections.get(&at).copied();
+            let [errors, warnings] = counts.unwrap_or_default();
+            let mut row = ListRow::new(&name)
+                .indent(depth)
+                .state(state)
+                .messages(errors, warnings);
+            if depth == 0 {
+                row = row.icon(icons::TREE_STRUCTURE);
+            }
+            let adds = (lacks || list) && !self.doc.read_only();
+            let drawn = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let width = ui.available_width() - if adds { ADD + 4.0 } else { 0.0 };
+                let row = ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    row.show(ui)
+                });
+                if row.inner.clicked() {
+                    chosen = Some(at.clone());
+                }
+                if adds && add_button(ui, &at, list).clicked() {
+                    added = Some(at.clone());
+                }
+                row.inner
+            });
+            drawn.inner
         });
         if let Some(at) = chosen {
             self.select(at);

@@ -319,7 +319,8 @@ fn every_schema_error_is_told_with_its_pointer() {
         ("study/cells/rtol", "It must be more than 0, not 0."),
         (
             "study/voxel/a~0b",
-            "study/1 knows no 'a~b' here: remove it.",
+            "study/1 knows no 'a~b' here. Remove it in a text editor, or open the study with a \
+             version of Studio that knows it.",
         ),
         (
             "study/voxel/initial_states/0/center_um",
@@ -1415,4 +1416,37 @@ fn the_engine_of_a_study_is_the_simulators() {
     }
     // every format of the contract
     assert_eq!(formats.len(), 6);
+}
+
+#[test]
+fn every_error_is_counted_at_its_place_listed_or_not() {
+    let (mut study, scene) = lobules();
+    let row = |i| json!({"tag": format!("t{i}"), "dirichlet": 1});
+    let rows: Vec<_> = (0..LISTED + 50).map(row).collect();
+    edit(&mut study, "/fields/0/boundaries", json!(rows));
+    let checked = check(&(study, scene), &Facts::default());
+    let counts = checked.counts();
+    let past = At::new(
+        Part::Study,
+        format!("/fields/0/boundaries/{}/tag", LISTED + 49),
+    );
+    assert!(checked.messages.iter().all(|m| m.at != past));
+    assert_eq!(counts.get(&past), Some(&[1, 0]));
+    let errors: usize = counts.values().map(|[errors, _]| errors).sum();
+    assert_eq!(errors, checked.errors());
+    // the message that stands for the others is of no place
+    assert_eq!(counts.get(&At::new(Part::Study, "")), None);
+    // warnings are counted beside them
+    let (study, scene) = fem();
+    let checked = check(&(study, scene), &Facts::default());
+    let warnings = checked
+        .messages
+        .iter()
+        .filter(|m| m.level == Level::Warning);
+    let counted: usize = checked
+        .counts()
+        .values()
+        .map(|[_, warnings]| warnings)
+        .sum();
+    assert_eq!(counted, warnings.count());
 }

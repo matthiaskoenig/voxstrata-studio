@@ -56,7 +56,12 @@ impl Schema {
                 | ValidationErrorKind::UnevaluatedProperties { unexpected } => {
                     for key in unexpected {
                         let version = self.version;
-                        let text = format!("{version} knows no '{}' here: remove it.", cut(key));
+                        // (Studio opens such a study to be read only)
+                        let text = format!(
+                            "{version} knows no '{}' here. Remove it in a text editor, or open the \
+                             study with a version of Studio that knows it.",
+                            cut(key)
+                        );
                         add(at.child(key), text);
                     }
                 }
