@@ -19,7 +19,7 @@ use super::start::FolderFor;
 use super::{NARROW, StudioApp, empty_state};
 use crate::builder::checks::{Checks, ThreadChecks};
 use crate::builder::files::{Disk, Files, SaveError, file_name};
-use crate::builder::{Builder, Place, SaveJob, Tab, place_name, study_name};
+use crate::builder::{Builder, Place, SaveJob, Tab, named, study_name};
 use crate::reads::Reads;
 
 /// Asks the reader for a file, starting in the folder given; none: they chose none.
@@ -454,26 +454,17 @@ pub(super) fn panels(ui: &mut Ui, builder: &mut Builder) -> bool {
 /// The height of the line over the messages, points.
 const BAR: f32 = 28.0;
 
-/// The fields of a read-only study that are named one by one.
-const UNKNOWN_NAMED: usize = 4;
-
 /// The most lines of the notice on a read-only study; the whole of it is in its hover text.
 const NOTICE_LINES: usize = 3;
 
 fn read_only_notice(ui: &mut Ui, builder: &Builder) {
     let p = theme_in(ui).palette;
     let unknown = builder.doc.unknown();
-    let named = unknown.iter().take(UNKNOWN_NAMED);
-    let named: Vec<String> = named.map(|at| place_name(&builder.doc, at)).collect();
-    let more = match unknown.len().saturating_sub(UNKNOWN_NAMED) {
-        0 => String::new(),
-        n => format!(" and {n} more"),
-    };
     // (what to do comes first: names that are long are cut at the end)
     let why = format!(
         "This study is read only. Edit it in a text editor, or open it with a newer version of \
-         Studio: this one does not know {}{more}, and would lose {}.",
-        named.join(", "),
+         Studio: this one does not know {}, and would lose {}.",
+        named(&builder.doc, unknown),
         if unknown.len() == 1 { "it" } else { "them" }
     );
     ui.horizontal_top(|ui| {
@@ -736,7 +727,7 @@ impl StudioApp {
                     files.push((path.clone(), what));
                     read.clone_from(there);
                 }
-                job.asked = true;
+                job.share_agreed |= files.iter().any(|(_, what)| *what == There::Shared);
                 self.build.replace = Some(Replace { job, files });
             }
             Err(error) => {
@@ -907,6 +898,7 @@ impl StudioApp {
 
     /// Does what is asked of Build mode.
     pub(super) fn do_build(&mut self, ask: Ask) {
+        let narrow = self.base.ctx.content_rect().width() < NARROW;
         match (ask, &mut self.builder) {
             (Ask::Open, _) => self.pick_study(),
             (Ask::New, _) => self.leave(Next::New),
@@ -922,6 +914,10 @@ impl StudioApp {
             (_, None) => {}
             (Ask::Undo, Some(builder)) => builder.undo(),
             (Ask::Redo, Some(builder)) => builder.redo(),
+            // (the parts are tabs in a narrow window)
+            (Ask::Outline, Some(builder)) if narrow => builder.tab = Tab::Outline,
+            (Ask::Form, Some(builder)) if narrow => builder.tab = Tab::Form,
+            (Ask::Messages, Some(builder)) if narrow => builder.tab = Tab::Messages,
             (Ask::Outline, Some(builder)) => builder.outline_shown = !builder.outline_shown,
             (Ask::Form, Some(builder)) => builder.form_shown = !builder.form_shown,
             (Ask::Messages, Some(builder)) => builder.messages_shown = !builder.messages_shown,

@@ -138,13 +138,10 @@ pub struct Patch {
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum EditError {
     /// The place of an edit does not exist, or for a new key the object it goes into.
-    #[error("there is no place {0}")]
     Missing(At),
     /// A new key is there already.
-    #[error("{0} is there already")]
     Taken(At),
     /// An item or a key goes beyond the end of its list or object.
-    #[error("{at} cannot be added at place {index} of {len}")]
     Place {
         /// The list or the new key.
         at: At,
@@ -154,13 +151,10 @@ pub enum EditError {
         len: usize,
     },
     /// The whole value of a file cannot be removed.
-    #[error("the whole {0} cannot be removed")]
     Whole(Part),
     /// The command would leave fields the pinned contracts do not know.
-    #[error("Studio does not know {}", list(.0))]
     Unknown(Vec<At>),
     /// The command would leave a file of another version, or of none.
-    #[error("the {part} would {}, and Studio writes {expected}", version(.found))]
     Version {
         /// The file.
         part: Part,
@@ -170,8 +164,41 @@ pub enum EditError {
         expected: &'static str,
     },
     /// The study was read with fields this version of Studio does not know, so it is not edited.
-    #[error("the study is read only: Studio does not know {}", list(.0))]
     ReadOnly(Vec<At>),
+}
+
+impl EditError {
+    /// The error in words, with places called as `names` says: at least one is given to it.
+    pub fn words(&self, names: impl Fn(&[At]) -> String) -> String {
+        let name = |at: &At| names(std::slice::from_ref(at));
+        match self {
+            EditError::Missing(at) => format!("there is no place {}", name(at)),
+            EditError::Taken(at) => format!("{} is there already", name(at)),
+            EditError::Place { at, index, len } => {
+                format!("{} cannot be added at place {index} of {len}", name(at))
+            }
+            EditError::Whole(part) => format!("the whole {part} cannot be removed"),
+            EditError::Unknown(places) => format!("Studio does not know {}", names(places)),
+            EditError::Version {
+                part,
+                found,
+                expected,
+            } => {
+                let version = version(found);
+                format!("the {part} would {version}, and Studio writes {expected}")
+            }
+            EditError::ReadOnly(places) => format!(
+                "the study is read only: Studio does not know {}",
+                names(places)
+            ),
+        }
+    }
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.words(list))
+    }
 }
 
 fn list(places: &[At]) -> String {

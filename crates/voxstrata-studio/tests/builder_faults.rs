@@ -19,7 +19,7 @@ use study::channel;
 use voxstrata_data::BoxFuture;
 use voxstrata_doc::builder::check::{Checked, Checker};
 use voxstrata_doc::builder::facts::{Facts, FileFact};
-use voxstrata_doc::builder::{SideFile, StudyDoc};
+use voxstrata_doc::builder::{SideFile, Source, StudyDoc, scene_path};
 use voxstrata_doc::command::{At, Part};
 use voxstrata_studio::StudioApp;
 use voxstrata_studio::builder::Place;
@@ -31,6 +31,8 @@ use voxstrata_studio::builder::files::{self, Files, SaveError};
 struct Tampered {
     /// Holds the next open until it is told to go on.
     hold: Mutex<Option<mpsc::Receiver<()>>>,
+    /// Panics at the next open.
+    open_panics: AtomicBool,
     /// Panics at the next save.
     panics: AtomicBool,
     /// Panics at the next look at the side files.
@@ -44,7 +46,9 @@ type Saved = BoxFuture<'static, Result<(), SaveError>>;
 impl Files for Tampered {
     fn open(&self, path: PathBuf) -> BoxFuture<'static, Result<StudyDoc, String>> {
         let hold = self.hold.lock().unwrap().take();
+        let panics = self.open_panics.swap(false, Ordering::SeqCst);
         Box::pin(async move {
+            assert!(!panics, "the disk is upside down");
             if let Some(hold) = hold {
                 let _ = hold.recv();
             }
@@ -102,6 +106,59 @@ fn choosing(path: Option<&Path>, folders: &[&Path]) -> Window {
     });
     settle(&mut h);
     h
+}
+
+/// The disk with the folder `/home/ada` in it, whose files are in the folder of a test: a picture
+/// may show their paths.
+struct Elsewhere(PathBuf);
+
+const HOME: &str = "/home/ada";
+
+impl Elsewhere {
+    fn real(&self, path: &Path) -> PathBuf {
+        match path.strip_prefix(HOME) {
+            Ok(inside) => self.0.join(inside),
+            Err(_) => path.to_owned(),
+        }
+    }
+}
+
+impl Files for Elsewhere {
+    fn open(&self, path: PathBuf) -> BoxFuture<'static, Result<StudyDoc, String>> {
+        let source = |path: &Path| Source {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            bytes: std::fs::read(self.real(path)).unwrap(),
+        };
+        let study = source(&path);
+        let scene = source(&path.with_file_name(scene_path(&study).unwrap()));
+        let read = StudyDoc::read(study, scene).map_err(|e| e.to_string());
+        Box::pin(std::future::ready(read))
+    }
+
+    fn save(&self, files: Vec<(PathBuf, Vec<u8>)>, read: Vec<Vec<u8>>) -> Saved {
+        let paths: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
+        let real = files.into_iter().map(|(path, b)| (self.real(&path), b));
+        let real: Vec<_> = real.collect();
+        Box::pin(async move {
+            let there: Vec<PathBuf> = real.iter().map(|(path, _)| path.clone()).collect();
+            let named =
+                |path: &PathBuf| paths[there.iter().position(|p| p == path).unwrap()].clone();
+            match files::save(real, read).await {
+                Err(SaveError::Changed(theirs)) => {
+                    let theirs = theirs.into_iter().map(|(path, b)| (named(&path), b));
+                    Err(SaveError::Changed(theirs.collect()))
+                }
+                done => done,
+            }
+        })
+    }
+
+    fn facts(&self, files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts> {
+        let files = files
+            .into_iter()
+            .map(|(file, path)| (file, self.real(&path)));
+        files::facts(files.collect())
+    }
 }
 
 fn place(h: &Window) -> Place {
@@ -171,16 +228,37 @@ fn what_is_edited_while_another_study_is_read_is_asked_about() {
     assert_eq!(json_of(&other)["time"]["dt"], json!(0.125));
 }
 
-/// "Save as" of a study whose scene both studies then use, and a plain save after it.
-fn shared_scene(scene_is: impl Fn(&Path) -> String) {
+/// The channel, whose study names its scene as `scene_is` says, and an empty folder beside it.
+struct Shared {
+    root: tempfile::TempDir,
+    path: PathBuf,
+    scene: PathBuf,
+    /// What the scene holds.
+    before: Vec<u8>,
+    copy: PathBuf,
+}
+
+fn shared(scene_is: impl Fn(&Path) -> String) -> Shared {
     let (root, path) = a_channel();
     let scene = path.with_file_name("scene.json");
     let mut value = json_of(&path);
     value["scene"] = json!(scene_is(&scene));
     std::fs::write(&path, value.to_string()).unwrap();
-    let before = std::fs::read(&scene).unwrap();
     let copy = root.path().join("copy");
     std::fs::create_dir(&copy).unwrap();
+    Shared {
+        before: std::fs::read(&scene).unwrap(),
+        root,
+        path,
+        scene,
+        copy,
+    }
+}
+
+/// "Save as" of a study whose scene both studies then use, and a plain save after it.
+fn shared_scene(scene_is: impl Fn(&Path) -> String) {
+    let of = shared(scene_is);
+    let (path, scene, before, copy) = (of.path, of.scene, of.before, of.copy);
     let mut h = choosing(Some(&path), &[&copy, &copy]);
     h.state_mut()
         .edit_study(set_scene("/mesh/voxel_um", json!(50)));
@@ -223,6 +301,42 @@ fn a_scene_named_by_its_whole_path_is_not_changed_for_the_original_unasked() {
 #[test]
 fn a_scene_both_studies_lead_to_is_not_changed_for_the_original_unasked() {
     shared_scene(|_| "../channel/scene.json".into());
+}
+
+/// The same where "Save as" also replaces a study that is there: the question names that one alone.
+fn shared_scene_over_a_study(scene_is: impl Fn(&Path) -> String) {
+    let of = shared(scene_is);
+    let there = of.copy.join("study.json");
+    std::fs::write(&there, "{}").unwrap();
+    let mut h = choosing(Some(&of.path), &[&of.copy]);
+    palette(&mut h, "save as");
+    settle(&mut h);
+    assert_says(&h, "study.json is there already");
+    assert!(!says(&h, "both studies use it"));
+    click(&mut h, "Replace");
+    settle(&mut h);
+    assert_eq!(place(&h), Place::Disk(there));
+    h.state_mut()
+        .edit_study(set_scene("/mesh/voxel_um", json!(50)));
+    save(&mut h);
+    assert_eq!(std::fs::read(&of.scene).unwrap(), of.before);
+    assert_says(&h, "both studies use it");
+    assert_says(&h, &of.path.display().to_string());
+    // asked once: with the user's word it is not asked again
+    click(&mut h, "Replace");
+    settle(&mut h);
+    assert_eq!(json_of(&of.scene)["mesh"]["voxel_um"], json!(50));
+    h.state_mut()
+        .edit_study(set_scene("/mesh/voxel_um", json!(25)));
+    save(&mut h);
+    assert!(!says(&h, "both studies use it") && !unsaved(&h));
+    drop(of.root);
+}
+
+#[test]
+fn a_scene_stays_shared_where_only_the_study_was_replaced() {
+    shared_scene_over_a_study(|scene| scene.display().to_string());
+    shared_scene_over_a_study(|_| "../channel/scene.json".into());
 }
 
 #[test]
@@ -431,6 +545,43 @@ fn a_study_or_a_scene_of_any_kind_is_refused_and_the_start_goes_on() {
 }
 
 #[test]
+fn a_study_past_the_limit_is_saved_again_and_again_with_a_warning() {
+    let (_root, path) = a_channel();
+    let given = path.display().to_string();
+    let mut h = harness([1280.0, 800.0], move |cc| {
+        let app = StudioApp::launch(cc, Some(&given), None).expect("the window opens");
+        app.with_checks(Box::new(NoChecks(None)))
+    });
+    settle(&mut h);
+    let large = "x".repeat(33 << 20);
+    h.state_mut()
+        .edit_study(set("/time/outputs", json!([large])));
+    for dt in [0.5, 0.125] {
+        h.state_mut().edit_study(set("/time/dt", json!(dt)));
+        settle(&mut h);
+        save_keys(&mut h);
+        until_said(
+            &mut h,
+            "Saved. The study is larger than 32 MiB, and Studio will not open it again.",
+        );
+        assert!(!unsaved(&h));
+        let size = std::fs::metadata(&path).unwrap().len();
+        assert!(size > 33 << 20, "{size}");
+        assert_eq!(json_of(&path)["time"]["dt"], json!(dt));
+        // (the message goes before the next)
+        for _ in 0..60 {
+            h.step();
+        }
+        assert!(!says(&h, "Saved."));
+    }
+    // back within the limit nothing is said of it
+    h.state_mut().edit_study(set("/time/outputs", json!([1])));
+    save_keys(&mut h);
+    until_said(&mut h, "Saved.");
+    assert!(!says(&h, "larger than"));
+}
+
+#[test]
 fn a_study_is_not_saved_over_what_is_no_file() {
     let (root, path) = a_channel();
     let mut h = opened(&path);
@@ -468,6 +619,24 @@ fn a_check_that_panics_is_told_and_checks_go_on() {
     h.state_mut().edit_study(set("/time/dt", json!(0.5)));
     settle(&mut h);
     assert_says(&h, "No errors");
+}
+
+#[test]
+fn an_open_that_panics_is_told_and_the_next_is_done() {
+    let (root, path) = a_channel();
+    let other = other_channel(root.path());
+    let (mut h, disk) = tampered(&path);
+    disk.open_panics.store(true, Ordering::SeqCst);
+    h.state_mut().open_study(other.clone());
+    until_said(
+        &mut h,
+        "The study could not be opened. Studio failed while it read the study: the disk is upside \
+         down.",
+    );
+    assert_eq!(place(&h), Place::Disk(path), "the study stays");
+    h.state_mut().open_study(other.clone());
+    settle(&mut h);
+    assert_eq!(place(&h), Place::Disk(other));
 }
 
 #[test]
@@ -781,6 +950,40 @@ fn the_states_of_a_study_in_pictures() {
         h.step();
     }
     results.add(common::window_snapshot(&mut h, "builder_refused"));
+    compare(results);
+}
+
+#[test]
+fn the_question_about_a_shared_scene_in_pictures() {
+    let of = shared(|_| format!("{HOME}/studies/channel/scene.json"));
+    let folder = of.root.path().join("studies");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::rename(of.root.path().join("channel"), folder.join("channel")).unwrap();
+    std::fs::create_dir(folder.join("channel-fine")).unwrap();
+    let mut results = SnapshotResults::new();
+    let disk = Arc::new(Elsewhere(of.root.path().to_owned()));
+    let pick = picks(&[Path::new("/home/ada/studies/channel-fine")]);
+    let mut h = harness([900.0, 600.0], move |cc| {
+        let app = StudioApp::start(cc, None).expect("the window opens");
+        let mut app = app.with_files(disk).with_folder_picker(Box::new(pick));
+        app.open_study("/home/ada/studies/channel/study.json".into());
+        app
+    });
+    settle(&mut h);
+    h.state_mut()
+        .edit_study(set_scene("/mesh/voxel_um", json!(50)));
+    settle(&mut h);
+    palette(&mut h, "save as");
+    settle(&mut h);
+    assert_says(&h, "both studies use it");
+    let cancel = |h: &Window| h.get_by_role_and_label(Role::Button, "Cancel").rect();
+    assert!(h.get_by_role_and_label(Role::Button, "Cancel").is_focused());
+    snapshot(&mut h, &mut results, "builder_shared_scene_dark");
+    h.state_mut().set_light();
+    snapshot(&mut h, &mut results, "builder_shared_scene_light");
+    h.set_size(vec2(390.0, 760.0));
+    snapshot(&mut h, &mut results, "builder_shared_scene_phone");
+    assert!(cancel(&h).bottom() < 760.0);
     compare(results);
 }
 

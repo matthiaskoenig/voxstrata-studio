@@ -8,6 +8,7 @@
 pub mod checks;
 pub mod files;
 mod inspect;
+mod list;
 mod messages;
 mod outline;
 
@@ -27,7 +28,7 @@ use web_time::Instant;
 use crate::open_form::sentence;
 use crate::reads::Reads;
 use checks::{CheckId, Checks};
-pub(crate) use messages::place_name;
+pub(crate) use messages::named;
 
 /// The name of a new study's file.
 const STUDY_FILE: &str = "study.json";
@@ -90,6 +91,8 @@ pub struct Builder {
     wrote: HashMap<PathBuf, Vec<u8>>,
     /// A place for the form to show, once it is drawn.
     reveal: Option<At>,
+    /// Whether the outline is to scroll to the section selected, once it is drawn.
+    follow_selected: bool,
     /// The check asked for last.
     asked: Option<CheckId>,
     /// Since when the answer is out of date (the window's clock, s).
@@ -104,6 +107,8 @@ pub struct Builder {
     looking: Reads<(Files, Facts)>,
     /// The revision that was saved, while the word on it waits for its check.
     word_due: Option<u64>,
+    /// What of it is past what Studio reads, in words.
+    too_large: Option<&'static str>,
     /// Why edits were refused, to be told.
     refused: Vec<String>,
     pub(crate) outline_shown: bool,
@@ -131,8 +136,8 @@ pub(crate) struct SaveJob {
     pub(crate) sharer: Option<PathBuf>,
     /// Whether [`SaveJob::meet`] is done.
     met: bool,
-    /// Whether the user was asked, and lets the files be replaced.
-    pub(crate) asked: bool,
+    /// Whether the user was asked about the scene another study uses, and lets it change for both.
+    pub(crate) share_agreed: bool,
     /// The two files' bytes and what each was read as, for [`files::save`].
     pub(crate) files: Vec<(PathBuf, Vec<u8>)>,
     pub(crate) read: Vec<Vec<u8>>,
@@ -169,8 +174,8 @@ struct Shown {
     counts: [usize; 2],
     /// Whether an edit moved places since, so that some are not shown any more.
     moved: bool,
-    /// How high each message is drawn, in a list of the width.
-    heights: (f32, Vec<f32>),
+    /// Where each message starts in their list, in one of the width.
+    starts: (f32, Vec<f32>),
 }
 
 impl Shown {
@@ -209,7 +214,7 @@ impl Shown {
         self.places.retain(|at, _| !gone(at));
         self.messages.retain(|message| !gone(&message.at));
         if (self.places.len(), self.messages.len()) != before {
-            self.heights.1.clear();
+            self.starts.1.clear();
             self.moved = true;
             self.count();
         }
@@ -232,6 +237,7 @@ impl Builder {
             scene_shared: None,
             wrote: HashMap::new(),
             reveal: None,
+            follow_selected: false,
             asked: None,
             stale_since: None,
             checking: false,
@@ -240,6 +246,7 @@ impl Builder {
             look_due: false,
             looking: Reads::default(),
             word_due: None,
+            too_large: None,
             refused: Vec::new(),
             outline_shown: true,
             form_shown: true,
@@ -323,7 +330,8 @@ impl Builder {
                 self.keep_selection();
             }
             Err(why) => {
-                let why = sentence(&why.to_string());
+                let why = why.words(|places| named(&self.doc, places));
+                let why = sentence(&why);
                 self.refused.push(format!("The edit was not made. {why}"));
             }
         }
@@ -351,11 +359,13 @@ impl Builder {
         }
     }
 
-    /// Selects the section of `at` and shows the field there, also where it has no value yet.
+    /// Selects the section of `at` and shows it in the outline, and the field there in the form,
+    /// also where it has no value yet.
     pub(crate) fn go_to(&mut self, at: At) {
         self.select(outline::section_of(&at));
         self.keep_selection();
         self.reveal = Some(at);
+        self.follow_selected = true;
     }
 
     /// Shows the form of `section`.
@@ -561,7 +571,7 @@ impl Builder {
             same_scene: false,
             sharer,
             met: false,
-            asked: false,
+            share_agreed: false,
             // (the scene first: a study never names one that is not there)
             files: vec![
                 (scene.clone(), self.doc.bytes(Part::Scene)),
@@ -574,8 +584,9 @@ impl Builder {
 
     /// Takes in that `job` is done.
     pub(crate) fn saved(&mut self, job: SaveJob) {
-        // (a scene the user let be replaced is changed for both studies with their word)
-        self.scene_shared = job.sharer.filter(|_| job.same_scene && !job.asked);
+        // (one that is changed for both studies with the user's word is not asked about again)
+        self.scene_shared = job.sharer.filter(|_| job.same_scene && !job.share_agreed);
+        self.too_large = files::too_large(&job.files[1].1, &job.files[0].1);
         let parts = [Part::Scene, Part::Study].into_iter();
         for (part, (_, bytes)) in parts.zip(job.files) {
             self.doc.saved(part, bytes);
@@ -598,7 +609,7 @@ impl Builder {
     /// The word on what was saved, once: how many errors it has, as soon as that is known.
     pub(crate) fn take_saved_word(&mut self) -> Option<String> {
         let revision = self.word_due?;
-        let word = if self.doc.revision() != revision {
+        let mut word: String = if self.doc.revision() != revision {
             // it goes on: what was saved is not checked any more
             "Saved.".into()
         } else if !self.looked() {
@@ -611,6 +622,12 @@ impl Builder {
             }
         };
         self.word_due = None;
+        if let Some(what) = self.too_large.take() {
+            let most = files::MAX_STUDY >> 20;
+            word.push_str(&format!(
+                " {what} larger than {most} MiB, and Studio will not open it again."
+            ));
+        }
         Some(word)
     }
 }
@@ -646,59 +663,6 @@ fn scrolled(ui: &mut egui::Ui, id: impl egui::AsIdSalt, content: impl FnOnce(&mu
         .auto_shrink([false, false])
         .show(ui, |ui| clear_of_bar(ui, content));
     scroll_fades(ui, &shown, theme_in(ui).palette.panel);
-}
-
-/// Between two rows of a list, points.
-const ROW_GAP: f32 = 2.0;
-
-/// Draws of `count` rows, each `height` high, those in sight and one beyond at each end, which the
-/// arrows then lead to.
-fn scrolled_rows(
-    ui: &mut egui::Ui,
-    id: impl egui::AsIdSalt,
-    height: f32,
-    count: usize,
-    mut row: impl FnMut(&mut egui::Ui, usize) -> egui::Response,
-) {
-    let step = height + ROW_GAP;
-    let area = egui::ScrollArea::vertical()
-        .id_salt(id)
-        .auto_shrink([false, false]);
-    let shown = area.show_viewport(ui, |ui, view| {
-        ui.set_height((step * count as f32 - ROW_GAP).max(0.0));
-        let first = ((view.min.y / step).floor() as usize).saturating_sub(1);
-        let last = ((view.max.y / step).ceil() as usize + 1).min(count);
-        let mut room = ui.max_rect();
-        room.min.y += first as f32 * step;
-        room.max.x -= scroll_bar_room(ui);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-            ui.spacing_mut().item_spacing.y = ROW_GAP;
-            let rows = (first..last).map(|i| ui.push_id(i, |ui| row(ui, i)).inner);
-            let rows: Vec<_> = rows.collect();
-            walk(ui, &rows);
-        });
-    });
-    scroll_fades(ui, &shown, theme_in(ui).palette.panel);
-}
-
-/// Moves the focus along `rows` with the up and the down key: what stands beside a row is not
-/// between two of them.
-fn walk(ui: &egui::Ui, rows: &[egui::Response]) {
-    let Some(at) = rows.iter().position(egui::Response::has_focus) else {
-        return;
-    };
-    let pressed = |key| ui.input(|i| i.key_pressed(key));
-    let to = match (pressed(egui::Key::ArrowUp), pressed(egui::Key::ArrowDown)) {
-        (true, false) => at.checked_sub(1),
-        (false, true) => Some(at + 1),
-        _ => return,
-    };
-    // (egui's own move, which goes to what is nearest, is not made on top of this one)
-    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-    if let Some(row) = to.and_then(|to| rows.get(to)) {
-        row.request_focus();
-        row.scroll_to_me(None);
-    }
 }
 
 /// Whether there is no value at `at`: a null in a file counts as none.

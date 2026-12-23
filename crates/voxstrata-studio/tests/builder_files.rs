@@ -266,3 +266,20 @@ fn of_the_checks_that_wait_only_the_newest_is_done() {
     std::thread::sleep(Duration::from_millis(50));
     assert!(checks.take().is_none());
 }
+
+#[test]
+fn a_file_past_the_limit_is_compared_with_what_was_written() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("study.json");
+    let large = |c: &str| c.repeat(33 << 20);
+    save(&path, &large("a"), "").unwrap();
+    save(&path, &large("b"), &large("a")).unwrap();
+    // also where it is small again, and where another program made it as large
+    save(&path, "c", &large("b")).unwrap();
+    std::fs::write(&path, large("d")).unwrap();
+    let there = vec![(path.clone(), large("d").into_bytes())];
+    assert_eq!(
+        save(&path, &large("e"), "c"),
+        Err(SaveError::Changed(there))
+    );
+}

@@ -131,6 +131,18 @@ fn read_study(path: &Path) -> Result<StudyDoc, String> {
     StudyDoc::read(study, scene).map_err(|e| e.to_string())
 }
 
+/// What of a `study` and its `scene` is past what [`Disk`] opens, as the start of a sentence.
+pub(crate) fn too_large(study: &[u8], scene: &[u8]) -> Option<&'static str> {
+    let [study, scene] =
+        [(study, MAX_STUDY), (scene, MAX_SCENE)].map(|(bytes, most)| bytes.len() as u64 > most);
+    match (study, scene) {
+        (true, true) => Some("The study and its scene are each"),
+        (true, false) => Some("The study is"),
+        (false, true) => Some("The scene is"),
+        (false, false) => None,
+    }
+}
+
 /// The name of the file at `path`, for messages.
 pub(crate) fn file_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
@@ -172,8 +184,10 @@ fn save_all(files: Vec<(PathBuf, Vec<u8>)>, read: &[Vec<u8>]) -> Result<(), Save
     let mut changed = Vec::new();
     let mut due = Vec::new();
     for (((path, bytes), target), read) in files.iter().zip(&targets).zip(read) {
-        // (what is there may be a study or a scene)
-        let there = match self::read(target, MAX_STUDY.max(MAX_SCENE), "a study or a scene") {
+        // (what is there may be a study or a scene, and one past the limit that was saved here)
+        let known = bytes.len().max(read.len()) as u64;
+        let most = MAX_STUDY.max(MAX_SCENE).max(known);
+        let there = match self::read(target, most, "a study or a scene") {
             Ok(there) => Some(there),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) => return Err(failed(path, e)),

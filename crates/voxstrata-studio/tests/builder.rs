@@ -197,7 +197,15 @@ fn an_edit_that_is_refused_says_why_and_changes_nothing() {
     let mut wrong = set("/time", json!({"dt": 1, "end": 1, "speed": 2}));
     wrong.label = "Change time".into();
     h.state_mut().edit_study(wrong);
-    until_said(&mut h, "Studio does not know /time/speed of the study");
+    until_said(
+        &mut h,
+        "The edit was not made. Studio does not know Time \u{203a} speed.",
+    );
+    // a place that has no words of its own keeps its pointer
+    h.state_mut().edit_study(remove(""));
+    until_said(&mut h, "The whole study cannot be removed.");
+    h.state_mut().edit_study(set("/fields/7/charge", json!(1)));
+    until_said(&mut h, "There is no place Field 8 \u{203a} charge.");
     assert_eq!(value(&h, "/time/end"), json!(20));
     assert!(!unsaved(&h));
 }

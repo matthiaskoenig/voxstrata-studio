@@ -8,8 +8,9 @@ use voxstrata_doc::command::{At, Part};
 use voxstrata_ui::widgets::{MessageKind, count_messages, message_row, section};
 use voxstrata_ui::{icons, theme_in};
 
+use super::Builder;
+use super::list::{Heights, Row, list};
 use super::outline::{section_name, section_of};
-use super::{Builder, ROW_GAP, scrolled, walk};
 
 /// Between the parts of a place.
 const INSIDE: &str = " \u{203a} ";
@@ -36,8 +37,26 @@ pub(crate) fn place_name(doc: &StudyDoc, at: &At) -> String {
     name
 }
 
-/// How much of a list beyond its edges is drawn, so that the arrows lead there, points.
-const BEYOND: f32 = 48.0;
+/// The places that are named one by one where several are.
+const NAMED: usize = 4;
+
+/// `places` in the words of the messages, or as a pointer where one has none, and how many more
+/// there are.
+pub(crate) fn named(doc: &StudyDoc, places: &[At]) -> String {
+    let names = places.iter().take(NAMED).map(|at| {
+        let name = place_name(doc, at);
+        if name.is_empty() {
+            at.to_string()
+        } else {
+            name
+        }
+    });
+    let mut words = names.collect::<Vec<_>>().join(", ");
+    if places.len() > NAMED {
+        words.push_str(&format!(" and {} more", places.len() - NAMED));
+    }
+    words
+}
 
 impl Builder {
     /// How many messages are listed.
@@ -72,45 +91,29 @@ impl Builder {
         let mut chosen = None;
         let mut order: Vec<&Message> = self.shown.messages.iter().collect();
         order.sort_by_key(|message| message.level);
-        let (width, mut heights) = std::mem::take(&mut self.shown.heights);
+        let (width, mut starts) = std::mem::take(&mut self.shown.starts);
         let room = ui.available_width();
         if width != room {
-            heights.clear();
+            starts.clear();
         }
-        let known = heights.len() == order.len();
-        scrolled(ui, "messages", |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut drawn = Vec::new();
-            for (i, message) in order.iter().enumerate() {
-                // one that is out of sight only takes its room, once that is known
-                if known {
-                    let size = vec2(ui.available_width(), heights[i]);
-                    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
-                    if !ui.is_rect_visible(rect.expand(BEYOND)) {
-                        ui.add_space(heights[i] + ROW_GAP);
-                        continue;
-                    }
-                }
-                let kind = match message.level {
-                    Level::Error => MessageKind::Error,
-                    Level::Warning => MessageKind::Warning,
-                    Level::Note => MessageKind::Note,
-                };
-                let place = place_name(&self.doc, &message.at);
-                let row = ui.push_id(i, |ui| message_row(ui, kind, &place, &message.text));
-                let row = row.inner;
-                ui.add_space(ROW_GAP);
-                if row.clicked() {
-                    chosen = Some(message.at.clone());
-                }
-                if !known {
-                    heights.push(row.rect.height());
-                }
-                drawn.push(row);
+        let heights = Heights::Measured(&mut starts);
+        // (one place may have more than one message)
+        let key = |i: usize| (i, &order[i].at);
+        list(ui, "messages", order.len(), heights, None, key, |ui, i| {
+            let message = order[i];
+            let kind = match message.level {
+                Level::Error => MessageKind::Error,
+                Level::Warning => MessageKind::Warning,
+                Level::Note => MessageKind::Note,
+            };
+            let place = place_name(&self.doc, &message.at);
+            let row = message_row(ui, kind, &place, &message.text);
+            if row.clicked() {
+                chosen = Some(message.at.clone());
             }
-            walk(ui, &drawn);
+            Row { row, beside: None }
         });
-        self.shown.heights = (room, heights);
+        self.shown.starts = (room, starts);
         if let Some(at) = chosen {
             self.go_to(at);
         }
