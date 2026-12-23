@@ -50,11 +50,15 @@ fn numbers(root: &Value, schema: &Value, pointer: &str, found: &mut Vec<String>)
     }
 }
 
-fn all(part: Part) -> Vec<String> {
-    let schema = match part {
+fn schema(part: Part) -> Value {
+    match part {
         Part::Study => contracts::schema_study(),
         Part::Scene => contracts::schema_scene(),
-    };
+    }
+}
+
+fn all(part: Part) -> Vec<String> {
+    let schema = schema(part);
     let mut found = Vec::new();
     numbers(&schema, &schema, "", &mut found);
     found.sort();
@@ -70,6 +74,57 @@ fn every_number_of_both_schemas_has_a_unit() {
         let without: Vec<_> = all.iter().filter(|p| unit(part, p).is_none()).collect();
         assert!(without.is_empty(), "{part}: {without:#?}");
     }
+}
+
+/// The places of the schemas of objects with named keys in `schema`, which is at `path`.
+fn objects(schema: &Value, path: &str, found: &mut Vec<String>) {
+    match schema {
+        Value::Object(keys) => {
+            if keys.get("properties").is_some_and(Value::is_object) {
+                found.push(path.into());
+            }
+            for (key, value) in keys {
+                let key = key.replace('~', "~0").replace('/', "~1");
+                objects(value, &format!("{path}/{key}"), found);
+            }
+        }
+        Value::Array(items) => {
+            for (i, value) in items.iter().enumerate() {
+                objects(value, &format!("{path}/{i}"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_number_added_to_any_object_is_missed_in_the_table() {
+    // a `*` of the table never stands for a key that a schema names
+    let mut unseen = Vec::new();
+    for part in [Part::Study, Part::Scene] {
+        let schema = schema(part);
+        let mut places = Vec::new();
+        objects(&schema, "", &mut places);
+        assert!(places.len() > 10, "{part}: {places:?}");
+        for place in places {
+            let mut more = schema.clone();
+            let object = more.pointer_mut(&place).expect("an object");
+            object["properties"]["new_number"] = serde_json::json!({"type": "number"});
+            let mut found = Vec::new();
+            numbers(&more, &more, "", &mut found);
+            let new: Vec<_> = found
+                .iter()
+                .filter(|p| p.ends_with("/new_number"))
+                .collect();
+            assert!(!new.is_empty(), "{part}: {place} is not walked");
+            unseen.extend(
+                new.into_iter()
+                    .filter(|p| unit(part, p).is_some())
+                    .map(|p| format!("{part} {place}: {p}")),
+            );
+        }
+    }
+    assert!(unseen.is_empty(), "{unseen:#?}");
 }
 
 #[test]

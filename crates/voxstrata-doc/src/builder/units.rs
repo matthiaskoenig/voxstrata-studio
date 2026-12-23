@@ -10,7 +10,8 @@ const OF_MAP: &str = "map unit";
 /// A unit that is not the contracts' to say: that of the quantity in the cell model.
 const OF_MODEL: &str = "model unit";
 
-/// The units by place; `*` is any item of a list, or any key of a map.
+/// The units by place; `*` is any item of a list, or any key of a map: a key that a schema names
+/// stands here by its name, so that the test misses one that is new.
 const STUDY: &[(&str, &str)] = &[
     ("/bile/fraction", ""),
     ("/bile/k", "um^2"),
@@ -73,8 +74,14 @@ const STUDY: &[(&str, &str)] = &[
     ("/voxel/initial_states/*/radius_um", "um"),
     ("/voxel/initial_states/*/rotation_deg/*", "deg"),
     ("/voxel/initial_states/*/semiaxes_um/*", "um"),
-    ("/voxel/mri/agents/*/r1/*", "1/(mM*s)"),
-    ("/voxel/mri/agents/*/r2s/*", "1/(mM*s)"),
+    ("/voxel/mri/agents/*/r1/bile", "1/(mM*s)"),
+    ("/voxel/mri/agents/*/r1/blood", "1/(mM*s)"),
+    ("/voxel/mri/agents/*/r1/cells", "1/(mM*s)"),
+    ("/voxel/mri/agents/*/r1/lumen", "1/(mM*s)"),
+    ("/voxel/mri/agents/*/r2s/bile", "1/(mM*s)"),
+    ("/voxel/mri/agents/*/r2s/blood", "1/(mM*s)"),
+    ("/voxel/mri/agents/*/r2s/cells", "1/(mM*s)"),
+    ("/voxel/mri/agents/*/r2s/lumen", "1/(mM*s)"),
     ("/voxel/mri/field_t", "T"),
     ("/voxel/mri/flip_deg", "deg"),
     ("/voxel/mri/level", ""),
@@ -107,7 +114,13 @@ const SCENE: &[(&str, &str)] = &[
     ("/mesh/radius_cutoff_um", "um"),
     ("/mesh/rings", ""),
     ("/mesh/seed", ""),
-    ("/mesh/size/*", "um"),
+    ("/mesh/size/bead_um", "um"),
+    ("/mesh/size/dist_max_um", "um"),
+    ("/mesh/size/dist_min_um", "um"),
+    ("/mesh/size/interior_um", "um"),
+    ("/mesh/size/max_um", "um"),
+    ("/mesh/size/min_um", "um"),
+    ("/mesh/size/wall_um", "um"),
     ("/mesh/terminal_ball_um", "um"),
     ("/mesh/voxel_um", "um"),
     ("/slide/um_per_px", "um/px"),
