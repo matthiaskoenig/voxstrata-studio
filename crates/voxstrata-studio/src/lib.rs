@@ -12,6 +12,7 @@ pub mod categories;
 pub mod chips;
 pub mod courses;
 mod dataset;
+pub mod decode_pool;
 pub mod flow;
 pub mod flow_ui;
 pub mod frame_times;

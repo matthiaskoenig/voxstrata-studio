@@ -2,7 +2,9 @@
 //! sources a description names and the tiles of slides, and hand them back as transferred
 //! buffers, so that neither the page's thread nor the render worker decodes. The loaders of the
 //! thread that starts the pool (the render worker, or the page where no worker draws) read
-//! through it ([`voxstrata_studio::set_reader`], [`voxstrata_studio::set_tile_reader`]).
+//! through it ([`voxstrata_studio::set_reader`], [`voxstrata_studio::set_tile_reader`]). A
+//! worker which stops fails its reads at once and another is started in its place
+//! ([`voxstrata_studio::decode_pool`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,6 +21,7 @@ use voxstrata_studio::bridge::{
     Asked, DataError, GuideSaid, SlideSpec, SourceDesc, SourceSpec, decode, encode, guide_heard,
     guide_said,
 };
+use voxstrata_studio::decode_pool::Book;
 use voxstrata_studio::host::{Opened, open_spec, read_brick};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -40,20 +43,27 @@ type Answer = Rc<RefCell<Option<Result<Read, DataError>>>>;
 struct Waiting {
     answer: Answer,
     waker: Option<std::task::Waker>,
-    member: usize,
 }
 
+/// A decode worker running, with what it calls.
 struct Member {
     worker: web_sys::Worker,
-    in_flight: usize,
     _onmessage: Closure<dyn FnMut(web_sys::MessageEvent)>,
     _onerror: Closure<dyn FnMut(web_sys::ErrorEvent)>,
 }
 
 struct Pool {
-    members: Vec<Member>,
+    /// The workers by place (none: the place given up, or its worker not started).
+    members: Vec<Option<Member>>,
+    /// Which worker each read waits for.
+    book: Book,
     waiting: HashMap<u32, Waiting>,
-    next: u32,
+    /// The wasm module and the script the workers start from.
+    module: JsValue,
+    script: String,
+    /// The worker which stopped last: its closure may be the one running, so that it is let go
+    /// with the next.
+    retired: Option<Member>,
 }
 
 thread_local! {
@@ -64,47 +74,101 @@ fn field(object: &JsValue, name: &str) -> JsValue {
     Reflect::get(object, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED)
 }
 
+/// Start the decode worker of place `place` (from `script`, the wasm `module`).
+fn run(module: &JsValue, script: &str, place: usize) -> Result<Member, JsValue> {
+    let options = web_sys::WorkerOptions::new();
+    options.set_type(web_sys::WorkerType::Module);
+    options.set_name(&format!("decode-{place}"));
+    let worker = web_sys::Worker::new_with_options(script, &options)?;
+    // where the page starts the pool (the render worker's stops with it)
+    crate::leaving::stop_on_leaving(&worker);
+    let onmessage =
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+            answered(&event.data())
+        });
+    worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+    let onerror =
+        Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
+            stopped(place, &event.message());
+        });
+    worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+    let init = Object::new();
+    Reflect::set(&init, &"module".into(), module)?;
+    worker.post_message(&init)?;
+    Ok(Member {
+        worker,
+        _onmessage: onmessage,
+        _onerror: onerror,
+    })
+}
+
 /// Start `size` decode workers (from `script`, the wasm `module`) and read through them.
 pub fn start(module: &JsValue, size: u32, script: &str) -> Result<(), JsValue> {
     let mut members = Vec::new();
-    for i in 0..size as usize {
-        let options = web_sys::WorkerOptions::new();
-        options.set_type(web_sys::WorkerType::Module);
-        options.set_name(&format!("decode-{i}"));
-        let worker = web_sys::Worker::new_with_options(script, &options)?;
-        // where the page starts the pool (the render worker's stops with it)
-        crate::leaving::stop_on_leaving(&worker);
-        let onmessage = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
-            move |event: web_sys::MessageEvent| answered(&event.data()),
-        );
-        worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
-        let onerror =
-            Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
-                web_sys::console::error_1(
-                    &format!("A decode worker failed: {}", event.message()).into(),
-                );
-            });
-        worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
-        let init = Object::new();
-        Reflect::set(&init, &"module".into(), module)?;
-        worker.post_message(&init)?;
-        members.push(Member {
-            worker,
-            in_flight: 0,
-            _onmessage: onmessage,
-            _onerror: onerror,
-        });
+    for place in 0..size as usize {
+        members.push(Some(run(module, script, place)?));
     }
     POOL.with(|p| {
         *p.borrow_mut() = Some(Pool {
+            book: Book::new(members.len()),
             members,
             waiting: HashMap::new(),
-            next: 1,
+            module: module.clone(),
+            script: script.to_owned(),
+            retired: None,
         })
     });
     voxstrata_studio::set_reader(read);
     voxstrata_studio::set_tile_reader(read_tile);
     Ok(())
+}
+
+/// The decode worker of place `place` stopped (`why`, in the browser's words): the reads which
+/// waited for it fail at once (the loader asks again what is still wanted), and another worker
+/// is started in its place, unless the place stopped [`STARTS`] times in a row; the other
+/// workers read on.
+///
+/// [`STARTS`]: voxstrata_studio::decode_pool::STARTS
+fn stopped(place: usize, why: &str) {
+    web_sys::console::error_1(&format!("A decode worker stopped: {why}").into());
+    let failed = POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        let Some(pool) = p.as_mut() else {
+            return Vec::new();
+        };
+        let stopped = pool.book.stopped(place);
+        if let Some(member) = pool.members.get_mut(place).and_then(Option::take) {
+            member.worker.terminate();
+            pool.retired = Some(member);
+        }
+        if stopped.start {
+            match run(&pool.module, &pool.script, place) {
+                Ok(member) => pool.members[place] = Some(member),
+                Err(e) => {
+                    web_sys::console::error_2(&"A decode worker could not be started:".into(), &e);
+                    pool.book.not_started(place);
+                }
+            }
+        } else {
+            web_sys::console::error_1(
+                &format!("The decode worker {place} stopped too often: it is not started again")
+                    .into(),
+            );
+        }
+        stopped
+            .failed
+            .iter()
+            .filter_map(|id| pool.waiting.remove(id))
+            .collect::<Vec<_>>()
+    });
+    for waiting in failed {
+        *waiting.answer.borrow_mut() = Some(Err(DataError::Failed(format!(
+            "a decode worker stopped: {why}"
+        ))));
+        if let Some(waker) = waiting.waker {
+            waker.wake();
+        }
+    }
 }
 
 /// Let the pool go (its element is let go): its workers terminated, each read waiting failed,
@@ -118,7 +182,7 @@ pub fn let_go() {
     let Some(pool) = pool else {
         return;
     };
-    for member in &pool.members {
+    for member in pool.members.iter().flatten() {
         member.worker.terminate();
     }
     for (_, waiting) in pool.waiting {
@@ -168,10 +232,11 @@ fn answered(data: &JsValue) {
         let Some(pool) = p.as_mut() else {
             return;
         };
+        // (an answer of a worker taken for stopped is of no read)
+        if pool.book.answered(id).is_none() {
+            return;
+        }
         if let Some(waiting) = pool.waiting.remove(&id) {
-            if let Some(m) = pool.members.get_mut(waiting.member) {
-                m.in_flight = m.in_flight.saturating_sub(1);
-            }
             *waiting.answer.borrow_mut() = Some(result);
             if let Some(waker) = waiting.waker {
                 waker.wake();
@@ -243,28 +308,31 @@ fn ask(asked: &Asked) -> Pin<Box<dyn Future<Output = Result<Read, DataError>>>> 
     let sent = POOL.with(|p| {
         let mut p = p.borrow_mut();
         let pool = p.as_mut().ok_or("no decode pool")?;
-        let member = (0..pool.members.len())
-            .min_by_key(|&i| pool.members[i].in_flight)
-            .ok_or("a decode pool of no worker")?;
-        let id = pool.next;
-        pool.next = pool.next.wrapping_add(1).max(1);
+        let (id, member) = pool.book.ask().ok_or("no decode worker is running")?;
         let message = Object::new();
         let bytes = Uint8Array::from(&request[..]);
-        Reflect::set(&message, &"id".into(), &id.into()).map_err(|_| "a message")?;
-        Reflect::set(&message, &"request".into(), &bytes).map_err(|_| "a message")?;
         let transfer = Array::of1(&bytes.buffer());
-        pool.members[member]
-            .worker
-            .post_message_with_transfer(&message, &transfer)
-            .map_err(|_| "the decode worker took no message")?;
-        pool.members[member].in_flight += 1;
+        let posted = Reflect::set(&message, &"id".into(), &id.into())
+            .and_then(|_| Reflect::set(&message, &"request".into(), &bytes))
+            .map_err(|_| "a message")
+            .and_then(|_| {
+                pool.members[member]
+                    .as_ref()
+                    .ok_or("no decode worker is running")?
+                    .worker
+                    .post_message_with_transfer(&message, &transfer)
+                    .map_err(|_| "the decode worker took no message")
+            });
+        if let Err(why) = posted {
+            pool.book.not_sent(id);
+            return Err(why);
+        }
         let answer: Answer = Rc::new(RefCell::new(None));
         pool.waiting.insert(
             id,
             Waiting {
                 answer: answer.clone(),
                 waker: None,
-                member,
             },
         );
         Ok::<_, &str>(Reading { id, answer })
