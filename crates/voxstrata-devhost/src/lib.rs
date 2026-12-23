@@ -7,7 +7,8 @@
 //! which takes no suffix range (Azure's blobs); under `/open/` as a host which lets any page
 //! read it and takes any header, a bearer token too (what a careless or a hostile host does: the
 //! tests look there for a token which must not arrive); under `/locked/` only to a request with
-//! the bearer token [`LOCKED_TOKEN`] (as `voxstrata serve` answers), else 401. A path under
+//! the bearer token [`LOCKED_TOKEN`] (as `voxstrata serve` answers), else 401, and `/locked/open/`
+//! so to a page of another host too. A path under
 //! `/to/<port>/` is answered with a redirect to the rest of it on that port of 127.0.0.1 (a
 //! server which sends its reader to another host). A path of no file whose `.json` is one is answered with
 //! that, and whose `.events` is one with its server-sent events, the stream then held open: a
@@ -154,11 +155,13 @@ fn answer(mut stream: TcpStream, root: &Path, told: &Sender<String>) -> std::io:
     let _ = told.send(asked.text.clone());
     if let Some(rest) = asked.path.strip_prefix("/locked/").map(str::to_owned) {
         let bearer = format!("Bearer {LOCKED_TOKEN}");
-        if asked.authorization.as_deref() != Some(bearer.as_str()) {
+        // (a browser asks whether it may send the token, a preflight, without it; and a page
+        // of another host is let see that the token is asked for)
+        if asked.method != "OPTIONS" && asked.authorization.as_deref() != Some(bearer.as_str()) {
             return write!(
                 stream,
                 "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"voxstrata serve\"\r\n\
-                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+                 Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
         }
         asked.path = format!("/{rest}");

@@ -214,22 +214,38 @@ fn link_of(host: &web_sys::Element, view: Option<String>) -> PageLink {
     }
 }
 
-/// The server a token is for which the page sets on an element whose attributes are those of
-/// `at` (the element itself, or what holds its attributes as the token was set): the server
-/// they name, else their store's ([`voxstrata_studio::token_server_of_element`]); undefined
-/// where they name none. `element.js` binds the token to it once and keeps the binding.
+/// The server the token of an element is bound to, by the `moments` `element.js` kept of it:
+/// the one at which the page set the token and, while it was bound to none, each change after
+/// it of an attribute which can name a server, in their order. Each moment is an array of
+/// strings, the page's base address then (`document.baseURI`) and after it the names and values
+/// then of the element's attributes which can name a server
+/// ([`voxstrata_studio::TOKEN_ATTRIBUTES`]). It is the server of the first moment whose attributes name
+/// one ([`voxstrata_studio::token_server_first_named`]: their `server`, else their store's; an
+/// address relative to the page is the page's own), undefined where none does. The element as
+/// it is now is no argument: `element.js` keeps the binding, and asks this only of what it
+/// copied as the page set each.
 #[wasm_bindgen]
-pub fn token_server(at: &web_sys::Element) -> Option<String> {
-    voxstrata_studio::token_server_of_element(attributes_of(at))
+pub fn token_server(moments: js_sys::Array) -> Option<String> {
+    let text = |value: JsValue| value.as_string().unwrap_or_default();
+    voxstrata_studio::token_server_first_named(moments.iter().map(|moment| {
+        let moment = js_sys::Array::from(&moment);
+        let base = moment.get(0).as_string();
+        let attributes = (1..moment.length())
+            .step_by(2)
+            .map(|i| (text(moment.get(i)), text(moment.get(i + 1))))
+            .filter(|(name, _)| !is_html_attribute(name))
+            .collect();
+        (attributes, base)
+    }))
 }
 
 /// Start Studio in the element `host` on its `canvas`, saying how it opens in `status`; the
 /// wasm `module` (compiled once by `element.js`) starts its workers from `base` (where
 /// `element.js` is). It shows the view `view` (the query of its last `change`, where it was
 /// started before), else its attributes; it reads with `token` (the element's `token`
-/// property) the server `token_for` the token is bound to and no other host: the server of the
-/// element's attributes as the page set the token ([`token_server`]), or the server which took
-/// a token typed in the element. A token bound to no server is not used: what the element
+/// property) the server `token_for` the token is bound to and no other host: the first server
+/// the element's attributes named once the page had set the token ([`token_server`]), or the
+/// server which took a token typed in the element. A token bound to no server is not used: what the element
 /// shows (its view, a store its reader typed) never says where a token goes.
 /// `tell(kind, detail)` is given what the window tells (the element's events),
 /// `keep(token, server)` a token the reader typed at a server's prompt and that server.

@@ -381,12 +381,28 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   never an attribute (a page's markup is read by anyone who reads the page; a `token` attribute
   is said and left out), never in an event, never in a link copied and never in the console. A
   token typed at a server's prompt in the element is kept in its `token`, for the server which
-  took it. A token the page sets is the token of the server the element's attributes name as
-  it is set (its `server`, else its `store`'s; where they name none yet, the first they name),
-  and goes to no other host ([Where a token goes](#where-a-token-goes)). It stays that
-  server's while the page sets no other: a `store` the page changes to another host, a store
-  the reader types, an element taken out of the page and put back are read without it. A page
-  which moves its element to another server sets `token` again, after the attributes.
+  took it.
+
+  A token the page sets is bound to one server and goes to no other host
+  ([Where a token goes](#where-a-token-goes)). The binding is made as the page sets things,
+  from the element's attributes of that moment, never from what the element shows later:
+  - `token` is set and the attributes name a server: it is that server's. They name it by
+    `server`, else by `store`, else by `geometry`.
+  - `token` is set and they name none: it is bound to no server and sent nowhere, until the
+    first change of `store`, `server` or `geometry` which names a server. It is bound to that
+    one as the change is made. A store set after it, also before Studio's code has loaded, is
+    read without the token.
+  - An address relative to the page names the page's own host (resolved against the
+    document's base address).
+  - The binding stays: a `store` the page changes to another host, a store the reader types,
+    an element taken out of the page and put back are read without the token.
+  - Setting `token` again, also to the value it has, drops the binding and binds anew by the
+    attributes of that moment. `token = null` drops the token and its binding.
+
+  So a page sets `token` after the attributes it belongs to, and a page which moves its element
+  to another server sets `token` again after them. An element in the page's markup is bound
+  the same way as one made by script: its attributes are taken in their order in the markup,
+  and a token set before `element.js` defined the element counts as set before them.
 - **Its size:** the element is a block as wide as its container; where the page fits it to its
   content (a float, an inline block, a centred flex row), it is 640 px wide, at most the
   window's width less 64 px (so it fits a phone's column), and a flex row narrower than that

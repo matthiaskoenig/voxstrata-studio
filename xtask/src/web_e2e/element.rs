@@ -151,6 +151,29 @@ const EARLY: &str = r#"<!DOCTYPE html>
 </html>
 "#;
 
+/// A page whose script sets the token of its element before `element.js` defines it, and its
+/// stores once it is defined, while Studio's code still loads: first `{first}`, then `{second}`;
+/// `{token}` filled in.
+const EARLY_UNBOUND: &str = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>A token set early, its stores late</title>
+  <link rel="icon" href="data:,">
+  <script type="module" src="./element.js"></script>
+  <script type="module">
+    const a = document.getElementById("a");
+    a.setAttribute("store", "{first}");
+    a.setAttribute("store", "{second}");
+  </script>
+</head>
+<body>
+  <voxstrata-studio id="a"></voxstrata-studio>
+  <script>document.getElementById("a").token = "{token}";</script>
+</body>
+</html>
+"#;
+
 /// The query of the view the first check opens in the full page and in an element.
 const VIEW: &str = "p1.view=3d&p1.map=magma&time=5&theme=light";
 
@@ -407,6 +430,27 @@ pub fn checks(
         &|| token_stays(base, &page, out),
         // (the host named as a server is none: asked what it is, it has no such file)
         &["the server responded with a status of 404"],
+    );
+    run(
+        "a_token_set_before_its_server_is_bound_to_the_first_server_the_page_names",
+        &|| token_binds_first(base, &page, out),
+        // (a store's address relative to the page does not open in an element)
+        &[
+            "voxstrata-studio:",
+            "the server responded with a status of 40",
+        ],
+    );
+    run(
+        "a_token_set_again_is_bound_anew_also_where_it_is_the_same",
+        &|| token_set_again(&page, out),
+        // (the first host refuses its store in the end, and the element says so; asked whether
+        // it is a server, this host of files lets no page of another host read the answer)
+        &[
+            "voxstrata-studio:",
+            "the server responded with a status of 40",
+            "blocked by CORS policy",
+            "net::ERR_FAILED",
+        ],
     );
     run(
         "a_token_set_before_the_element_is_defined_opens_its_store",
@@ -1449,6 +1493,181 @@ fn token_stays(base: &str, page: &str, out: &Path) -> Result<(), String> {
         Duration::from_secs(120),
         opened,
     )?;
+    never_shown(secret)
+}
+
+/// a_token_set_before_its_server_is_bound_to_the_first_server_the_page_names: a token is bound
+/// as the page sets it, or at the first change of the element's attributes which names a
+/// server, and by the attributes of that moment alone. The page sets the token, then a store of
+/// its own host, then a store of another host, all before Studio's code has loaded: the other
+/// host is read without the token, and the first still opens with it, also once the element
+/// was taken out of the page and put back. An address relative to the page names the page's own
+/// host: set before the token or after it, a store of another host set later is read without
+/// the token. And the same for an element of the page's markup whose token is set before
+/// `element.js` defines it: with its store in the markup, and with its stores set once it is
+/// defined.
+fn token_binds_first(base: &str, page: &str, out: &Path) -> Result<(), String> {
+    let other = voxstrata_devhost::serve(out.to_owned(), 0).map_err(|e| e.to_string())?;
+    let elsewhere = format!(
+        "http://127.0.0.1:{}/open/geometry-cube-quad.zarr",
+        other.port
+    );
+    let locked = format!("{base}locked/geometry-cube-quad.zarr");
+    let secret = voxstrata_devhost::LOCKED_TOKEN;
+    let opened = |s: &Value| s["geometry"].is_string() && s["settled"] == true;
+    // the other host is read without the token, and the page's own still opens with it
+    let stays = |what: &str| -> Result<(), String> {
+        super::token::never_given_a_token(&other, "geometry-cube-quad.zarr", what)?;
+        wait_on(
+            "a",
+            "the store of the other host",
+            Duration::from_secs(120),
+            opened,
+        )
+        .map_err(|why| format!("{what}: it should open, without the token: {why}"))?;
+        eval(&format!(
+            "() => {{ document.getElementById('a').setAttribute('store', '{locked}'); return 1 }}"
+        ))?;
+        // (a locked store read without its token is not drawn: its server asks for the token)
+        std::thread::sleep(Duration::from_secs(2));
+        wait_on(
+            "a",
+            "the locked geometry",
+            Duration::from_secs(120),
+            geometry_drawn,
+        )
+        .map_err(|why| format!("{what}: the page's host should be read with the token: {why}"))?;
+        Ok(())
+    };
+    let create = "const e = document.createElement('voxstrata-studio'); e.id = 'a';";
+    let append = "document.getElementById('column').append(e);";
+
+    // the token, then a store of the page's host, then one of another, before the code loaded
+    open(page)?;
+    eval(&format!(
+        "() => {{ {create} e.token = '{secret}'; {append} e.setAttribute('store', '{locked}'); e.setAttribute('store', '{elsewhere}'); return 1 }}"
+    ))?;
+    stays("a store on another host, set after the first store a token set early was bound to")?;
+    // (taken out and put back, the binding is kept)
+    eval(
+        "() => { window.e2e.out = document.getElementById('a'); window.e2e.out.remove(); return 1 }",
+    )?;
+    std::thread::sleep(Duration::from_secs(1));
+    eval("() => { document.getElementById('column').append(window.e2e.out); return 1 }")?;
+    std::thread::sleep(Duration::from_secs(2));
+    wait_on(
+        "a",
+        "the locked geometry, its element put back",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+
+    // a store relative to the page, then the token; later a store of another host
+    open(page)?;
+    eval(&format!(
+        "() => {{ {create} e.setAttribute('store', '/locked/geometry-cube-quad.zarr'); e.token = '{secret}'; {append} return 1 }}"
+    ))?;
+    std::thread::sleep(Duration::from_secs(1));
+    super::token::forget(&other);
+    eval(&format!(
+        "() => {{ document.getElementById('a').setAttribute('store', '{elsewhere}'); return 1 }}"
+    ))?;
+    stays("a store on another host, set on an element whose token was set with a relative store")?;
+
+    // the token, then a store relative to the page, then a store of another host
+    open(page)?;
+    super::token::forget(&other);
+    eval(&format!(
+        "() => {{ {create} e.token = '{secret}'; {append} e.setAttribute('store', '/locked/geometry-cube-quad.zarr'); e.setAttribute('store', '{elsewhere}'); return 1 }}"
+    ))?;
+    stays("a store on another host, set after a relative store a token set early was bound to")?;
+    never_shown(secret)?;
+
+    // the page's markup: the token set before the element is defined, its store in the markup
+    open(&format!("{base}element-early.html"))?;
+    wait_on(
+        "a",
+        "the locked geometry, its token set early",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    super::token::forget(&other);
+    eval(&format!(
+        "() => {{ document.getElementById('a').setAttribute('store', '{elsewhere}'); return 1 }}"
+    ))?;
+    stays("a store on another host, set on an element of the markup whose token was set early")?;
+
+    // the page's markup: the token set before the element is defined, its stores once it is
+    std::fs::write(
+        out.join("element-early-unbound.html"),
+        EARLY_UNBOUND
+            .replace("{first}", &locked)
+            .replace("{second}", &elsewhere)
+            .replace("{token}", secret),
+    )
+    .map_err(|e| e.to_string())?;
+    super::token::forget(&other);
+    open(&format!("{base}element-early-unbound.html"))?;
+    stays("a store on another host, the second set on an element defined with its token")
+}
+
+/// a_token_set_again_is_bound_anew_also_where_it_is_the_same: a page moves its element from a
+/// locked store of one host to a locked store of another which takes the same token, and sets
+/// `token` again, to the value it has: the second host is read with it, and the first no
+/// longer, when the page names its store again and sets no token.
+fn token_set_again(page: &str, out: &Path) -> Result<(), String> {
+    let first = voxstrata_devhost::serve(out.to_owned(), 0).map_err(|e| e.to_string())?;
+    let second = voxstrata_devhost::serve(out.to_owned(), 0).map_err(|e| e.to_string())?;
+    let locked = |host: &voxstrata_devhost::Served| {
+        format!(
+            "http://127.0.0.1:{}/locked/open/geometry-cube-quad.zarr",
+            host.port
+        )
+    };
+    let secret = voxstrata_devhost::LOCKED_TOKEN;
+    open(page)?;
+    eval(&format!(
+        "() => {{ const e = document.createElement('voxstrata-studio'); e.id = 'a'; e.setAttribute('store', '{}'); e.token = '{secret}'; document.getElementById('column').append(e); return 1 }}",
+        locked(&first)
+    ))?;
+    wait_on(
+        "a",
+        "the locked geometry of the first host",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )?;
+    eval(&format!(
+        "() => {{ const e = document.getElementById('a'); e.setAttribute('store', '{}'); e.token = '{secret}'; return 1 }}",
+        locked(&second)
+    ))?;
+    std::thread::sleep(Duration::from_secs(2));
+    wait_on(
+        "a",
+        "the locked geometry of the second host",
+        Duration::from_secs(120),
+        geometry_drawn,
+    )
+    .map_err(|why| format!("the token set again should be the second host's: {why}"))?;
+    super::token::forget(&first);
+    eval(&format!(
+        "() => {{ document.getElementById('a').setAttribute('store', '{}'); return 1 }}",
+        locked(&first)
+    ))?;
+    super::token::never_given_a_token(
+        &first,
+        "geometry-cube-quad.zarr",
+        "the first host, once the token was set again for the second",
+    )?;
+    // (refused there, its store is not drawn)
+    let s = wait_on(
+        "a",
+        "the first host refused",
+        Duration::from_secs(60),
+        |s| s["settled"] == true,
+    )?;
+    if geometry_drawn(&s) {
+        return Err("the first host's locked store should not open without the token".into());
+    }
     never_shown(secret)
 }
 

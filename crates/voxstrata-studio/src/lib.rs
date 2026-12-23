@@ -69,7 +69,10 @@ pub use app::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
-pub use app::{credential_of_element, credential_of_link, token_server_of_element};
+pub use app::{
+    TOKEN_ATTRIBUTES, credential_of_element, credential_of_link, token_server_first_named,
+    token_server_of_element,
+};
 pub use dataset::{Dataset, FieldOpener, OpenError, Shown, StoreInfo, VesselsOf};
 pub use legend::{LegendPlace, LegendShown};
 #[cfg(target_arch = "wasm32")]

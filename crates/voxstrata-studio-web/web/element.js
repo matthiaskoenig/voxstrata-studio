@@ -15,9 +15,13 @@
 // attribute (the page's markup is read by anyone who reads the page), never in an event, never
 // in a link copied and never in the console; a token typed at a server's prompt in the element
 // is kept in it. A token set before this script defined the element (an inline script of the
-// page) is taken as the element is defined. A token the page sets is that of the server its
-// attributes name as it is set (`server`, else `store`'s) and of no other host, until the page
-// sets `token` again: set it after the attributes it belongs to.
+// page) is taken as the element is defined. A token the page sets is bound to one server and
+// goes to no other host: the server its attributes name as it is set (`server`, else `store`'s,
+// else `geometry`'s; an address relative to the page is the page's own host), and where they
+// name none, the first server a later change of them names, as that change is made. It stays
+// that server's until the page sets `token` again (also to the value it has), which binds it
+// anew by the attributes of that moment; `token = null` drops it. So: set `token` after the
+// attributes it belongs to, and set it again after moving the element to another server.
 //
 // Events (not bubbling): `change` once the view is first shown and on each change of it, its
 // detail `{ query, document }` (the query of its link, as Studio's page would hold it in its
@@ -125,15 +129,26 @@ const STYLE = `
 `;
 
 class VoxstrataStudio extends HTMLElement {
+  // The attributes which can name the server a token is for (voxstrata_studio's
+  // TOKEN_ATTRIBUTES, held the same by its test): each change of them is heard as it is made.
+  static observedAttributes = ["store", "server", "geometry"];
+
   #token = null;
-  // The server the token is for, and the only host it is sent to: bound once, to the server of
-  // the element's attributes as the page set the token, or the server which took a token typed
-  // in the element. Never what the element shows by now (a store its reader typed, the view it
-  // starts anew with), and kept over every start. null: not bound, and sent nowhere.
+  // The server the token is for, and the only host it is sent to: bound once, by the rule of
+  // `token_server` over the moments kept below, or the server which took a token typed in the
+  // element. Never what the element shows by now (a store its reader typed, the view it starts
+  // anew with, its attributes as it starts), and kept over every start. null: not bound, and
+  // sent nowhere.
   #tokenFor = null;
-  // The element's attributes as the page set a token not bound yet (Studio's code, which
-  // reads them, was not loaded): what it is bound by once it is.
-  #tokenAt = null;
+  // The moments a token not bound yet is bound by, each copied as it was: the one at which the
+  // page set the token, and each change after it of an attribute which can name a server. A
+  // moment is the page's base address and those attributes, as they were then. The first which
+  // names a server binds the token, and no moment is kept after it. (They wait here only where
+  // Studio's code, which holds the rule, is not loaded yet.)
+  #tokenAt = [];
+  // the attributes which can name a server, as each change of them told (in a page's markup:
+  // in their order there, as an element is defined or made)
+  #named = new Map();
   // the query of the view shown last: an element started anew shows it
   #view = null;
   // Studio's attributes as the view shows them (their names and values)
@@ -205,26 +220,41 @@ class VoxstrataStudio extends HTMLElement {
 
   set token(value) {
     const token = value == null || value === "" ? null : String(value);
-    if (token === this.#token) return;
+    const [was, wasFor] = [this.#token, this.#tokenFor];
+    // set again, also to the value it has: bound anew, by this moment
     this.#token = token;
     this.#tokenFor = null;
-    this.#tokenAt = null;
-    if (token !== null) {
-      this.#tokenAt = document.createElement("div");
-      for (const a of this.attributes) this.#tokenAt.setAttribute(a.name, a.value);
-      this.#bind(this.#run?.glue);
-    }
-    if (this.#run) this.#restart();
+    this.#tokenAt = [];
+    this.#moment();
+    // (the same token of the same server: Studio runs on)
+    const same = token === was && this.#tokenFor === wasFor && this.#tokenAt.length === 0;
+    if (this.#run && !same) this.#restart();
   }
 
-  // Bind the page's token to its server, once: by the attributes as the page set it, and where
-  // they named no server then (the page sets its store after its token), by the attributes now.
-  // Both are the page's; the view is not asked.
+  attributeChangedCallback(name, _old, value) {
+    if (value === null) this.#named.delete(name);
+    else this.#named.set(name, value);
+    // the first change which names a server binds a token set before it: Studio, started
+    // without the token, starts anew with it
+    if (this.#moment() && this.#run?.started) this.#restart();
+  }
+
+  // Keep this moment for a token bound to no server yet, and bind it where the moments kept
+  // name one. Whether it is bound now.
+  #moment() {
+    if (this.#token === null || this.#tokenFor !== null) return false;
+    this.#tokenAt.push([document.baseURI, ...[...this.#named].flat()]);
+    return this.#bind(this.#run?.glue);
+  }
+
+  // Bind the token to the first server its moments name, by Studio's rule (`glue`'s, once it
+  // is loaded): the moments alone are asked, never the element as it is by now. Whether it is
+  // bound now.
   #bind(glue) {
-    if (!glue || this.#token === null || this.#tokenFor !== null) return;
-    const then = this.#tokenAt ? glue.token_server(this.#tokenAt) : undefined;
-    this.#tokenFor = then ?? glue.token_server(this) ?? null;
-    if (this.#tokenFor !== null) this.#tokenAt = null;
+    if (!glue || this.#token === null || this.#tokenFor !== null) return false;
+    this.#tokenFor = glue.token_server(this.#tokenAt) ?? null;
+    this.#tokenAt = [];
+    return this.#tokenFor !== null;
   }
 
   /** What the element shows, as JSON (for a page's tests); "null" before Studio runs. */
@@ -346,7 +376,7 @@ class VoxstrataStudio extends HTMLElement {
         (token, server) => {
           this.#token = token;
           this.#tokenFor = server;
-          this.#tokenAt = null;
+          this.#tokenAt = [];
         },
       );
       run.handle = await run.started;

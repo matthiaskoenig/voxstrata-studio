@@ -280,24 +280,52 @@ pub fn credential_of_link(link: &PageLink, token: &str) -> Option<Credential> {
     }
 }
 
-/// The server a token is for which a page sets on its `<voxstrata-studio>` element, whose
-/// attributes are `attributes` as the page sets it: the server they name, else that of their
-/// store; none where they name neither at an `http` address. The element binds its token to
-/// this once and keeps the binding ([`credential_of_element`]): what the element shows later
-/// (a store its reader typed, the view it starts anew with) is not asked.
+/// The attributes of a `<voxstrata-studio>` element which can name the server its token is for
+/// ([`token_server_of_element`]): `element.js` hears each change of these as it is made.
+pub const TOKEN_ATTRIBUTES: [&str; 3] = ["store", "server", "geometry"];
+
+/// The server a token is for which a page sets on its `<voxstrata-studio>` element, by the
+/// element's attributes `attributes` of one moment and the address `base` its page resolved
+/// addresses against at that moment (`document.baseURI`): the server they name, else that of
+/// their store; an address relative to the page is the page's own. None where they name
+/// neither at an `http` address. The moment is the page's ([`token_server_first_named`]): what
+/// the element shows later (a store its reader typed, the view it starts anew with) is not
+/// asked.
 pub fn token_server_of_element(
     attributes: impl IntoIterator<Item = (String, String)>,
+    base: Option<&str>,
 ) -> Option<String> {
-    match PageLink::of_element(attributes).opens() {
+    let attributes = attributes.into_iter().map(|(name, value)| {
+        let whole = base
+            .filter(|_| TOKEN_ATTRIBUTES.contains(&name.trim()))
+            .and_then(|base| crate::server_view::whole_address(&value, base));
+        (name, whole.unwrap_or(value))
+    });
+    let server = match PageLink::of_element(attributes).opens() {
         Opens::StoreOfServer(_, address) | Opens::Server(address) | Opens::Store(address) => {
-            crate::server_view::server_of(&address).map(|server| server.to_string())
+            crate::server_view::server_of(&address)
         }
         Opens::Run(_) | Opens::Synthetic | Opens::Nothing => None,
-    }
+    }?;
+    matches!(server.scheme(), "http" | "https").then(|| server.to_string())
+}
+
+/// The server the token of a `<voxstrata-studio>` element is bound to: that of the first of
+/// `moments` whose attributes name one ([`token_server_of_element`]). The moments are, in
+/// their order, the one at which the page set the token and, while it is bound to none, each
+/// change of [`TOKEN_ATTRIBUTES`] after it; each is the element's attributes and its page's
+/// base address as they were then. Nothing later than the first moment which names a server
+/// is asked: not a store the page sets next, not the attributes as the element starts.
+pub fn token_server_first_named(
+    moments: impl IntoIterator<Item = (Vec<(String, String)>, Option<String>)>,
+) -> Option<String> {
+    moments
+        .into_iter()
+        .find_map(|(attributes, base)| token_server_of_element(attributes, base.as_deref()))
 }
 
 /// The token `token` of an element as that of the server `token_for` it was bound to
-/// ([`token_server_of_element`], or the server which took a token its reader typed). A token
+/// ([`token_server_first_named`], or the server which took a token its reader typed). A token
 /// bound to no server opens nothing and is sent nowhere: there is no other way from an
 /// element's token to a request, whatever the element shows.
 pub fn credential_of_element(token: Option<&str>, token_for: Option<&str>) -> Option<Credential> {

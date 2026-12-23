@@ -250,18 +250,33 @@ fn an_elements_token_is_bound_to_the_server_of_its_attributes_and_to_nothing_it_
     let a = "http://a.example:8000/runs/one/result.zarr";
     let b = "http://b.example:9000/runs/two/result.zarr";
     // the server of the store the attributes name, or the server they name
-    let of_store = token_server_of_element(attributes(&[("store", a), ("height", "400")]))
+    let of_store = token_server_of_element(attributes(&[("store", a), ("height", "400")]), None)
         .expect("the store's server");
     assert!(of_store.starts_with("http://a.example:8000/"), "{of_store}");
-    let of_server = token_server_of_element(attributes(&[("server", "http://a.example:8000/")]));
+    let of_server =
+        token_server_of_element(attributes(&[("server", "http://a.example:8000/")]), None);
     assert_eq!(of_server.as_deref(), Some("http://a.example:8000/"));
-    // attributes naming no server (nothing, a path, a synthetic field) bind to none
-    for none in [
-        attributes(&[]),
-        attributes(&[("store", "runs/one/result.zarr")]),
-        attributes(&[("synthetic", "64")]),
+    // attributes naming no server (nothing, a path with no page to be relative to, a synthetic
+    // field, an empty store) bind to none
+    let page = "http://page.example/docs/figure.html";
+    for (none, base) in [
+        (attributes(&[]), None),
+        (attributes(&[]), Some(page)),
+        (attributes(&[("store", "runs/one/result.zarr")]), None),
+        (attributes(&[("synthetic", "64")]), Some(page)),
+        (attributes(&[("store", " ")]), Some(page)),
+        (attributes(&[("height", "runs/one")]), Some(page)),
+        // (a page read from a file has no host to send a token to)
+        (
+            attributes(&[("store", "runs/one/result.zarr")]),
+            Some("file:///home/reader/figure.html"),
+        ),
     ] {
-        assert_eq!(token_server_of_element(none.clone()), None, "{none:?}");
+        assert_eq!(
+            token_server_of_element(none.clone(), base),
+            None,
+            "{none:?} {base:?}"
+        );
     }
     // the token bound opens its server and is said to no other address: not a store of another
     // host the element shows by now, whoever named it
@@ -283,7 +298,105 @@ fn an_elements_token_is_bound_to_the_server_of_its_attributes_and_to_nothing_it_
         "the hazard the binding avoids"
     );
     assert_eq!(
-        token_server_of_element(attributes(&[("store", a)])).as_deref(),
+        token_server_of_element(attributes(&[("store", a)]), None).as_deref(),
         Some(of_store.as_str())
     );
+}
+
+#[test]
+fn an_address_relative_to_the_page_binds_a_token_to_the_pages_own_host() {
+    use voxstrata_studio::{credential_of_element, token_server_of_element};
+    let page = "http://page.example:8080/docs/figure.html";
+    let b = "http://b.example:9000/open/result.zarr";
+    for store in ["/locked/result.zarr", "data/result.zarr", "../result.zarr"] {
+        let server = token_server_of_element(attributes(&[("store", store)]), Some(page))
+            .unwrap_or_else(|| panic!("{store} names the page's host"));
+        assert_eq!(server, "http://page.example:8080/", "{store}");
+        let bound = credential_of_element(Some("s3cret"), Some(&server)).expect("bound");
+        assert_eq!(bound.bearer_for(b), None);
+        assert!(
+            bound
+                .bearer_for("http://page.example:8080/locked/result.zarr/zarr.json")
+                .is_some()
+        );
+    }
+    // a relative server likewise, and it is asked before the store
+    let server = token_server_of_element(
+        attributes(&[("store", b), ("server", "/serve/")]),
+        Some(page),
+    );
+    assert_eq!(server.as_deref(), Some("http://page.example:8080/serve/"));
+    // a whole address is itself, whatever the page
+    let whole = token_server_of_element(attributes(&[("store", b)]), Some(page));
+    assert_eq!(whole.as_deref(), Some("http://b.example:9000/"));
+}
+
+#[test]
+fn an_elements_token_is_bound_by_the_first_moment_which_names_a_server_and_by_none_after_it() {
+    use voxstrata_studio::token_server_first_named;
+    let page = Some("http://page.example/docs/figure.html".to_owned());
+    let a = "http://a.example:8000/locked/result.zarr";
+    let b = "http://b.example:9000/open/result.zarr";
+    let moment = |pairs: &[(&str, &str)]| (attributes(pairs), page.clone());
+    let of_a = Some("http://a.example:8000/");
+    // the token set with its store: that moment, whatever the page sets next
+    let set_with = [moment(&[("store", a)]), moment(&[("store", b)])];
+    assert_eq!(token_server_first_named(set_with).as_deref(), of_a);
+    // the token set before any attribute: the first change which names a server, and not the
+    // one after it (the store the page sets next, before Studio's code has loaded)
+    let set_before = [
+        moment(&[]),
+        moment(&[("store", a)]),
+        moment(&[("store", b)]),
+    ];
+    assert_eq!(token_server_first_named(set_before).as_deref(), of_a);
+    // a relative store is the page's host, set before the token or after it
+    let of_page = Some("http://page.example/");
+    let relative = ("store", "/locked/result.zarr");
+    let relative_first = [moment(&[relative]), moment(&[("store", b)])];
+    assert_eq!(token_server_first_named(relative_first).as_deref(), of_page);
+    let relative_after = [moment(&[]), moment(&[relative]), moment(&[("store", b)])];
+    assert_eq!(token_server_first_named(relative_after).as_deref(), of_page);
+    // the attributes in the order a page's markup gives them: its store, then its server
+    let markup = [
+        moment(&[]),
+        moment(&[("store", a)]),
+        moment(&[("store", a), ("server", "http://b.example:9000/")]),
+    ];
+    assert_eq!(token_server_first_named(markup).as_deref(), of_a);
+    // moments which name none bind to none
+    let none = [moment(&[]), moment(&[("theme", "dark")])];
+    assert_eq!(token_server_first_named(none), None);
+    assert_eq!(token_server_first_named([]), None);
+}
+
+#[test]
+fn the_element_hears_each_change_of_the_attributes_which_can_name_a_tokens_server() {
+    let script = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../voxstrata-studio-web/web/element.js"),
+    )
+    .expect("element.js");
+    let names: Vec<String> = voxstrata_studio::TOKEN_ATTRIBUTES
+        .iter()
+        .map(|name| format!("{name:?}"))
+        .collect();
+    let heard = format!("static observedAttributes = [{}];", names.join(", "));
+    assert!(
+        script.contains(&heard),
+        "element.js should hear each of them as it is set: {heard}"
+    );
+    // each of them names a server, and no other attribute of a link does
+    let address = "http://a.example:8000/runs/one/result.zarr";
+    for name in voxstrata_studio::element_attributes() {
+        let named = voxstrata_studio::token_server_of_element(
+            attributes(&[(name.as_str(), address)]),
+            None,
+        );
+        assert_eq!(
+            named.is_some(),
+            voxstrata_studio::TOKEN_ATTRIBUTES.contains(&name.as_str()),
+            "{name}"
+        );
+    }
 }

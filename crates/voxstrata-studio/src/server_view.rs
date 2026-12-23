@@ -750,6 +750,16 @@ pub fn server_of(address: &str) -> Option<Url> {
     })
 }
 
+/// The address `address`, relative to the page at `base`, as a whole one (as the page's browser
+/// resolves it). None where it is a whole address already, or empty, or `base` is none.
+pub fn whole_address(address: &str, base: &str) -> Option<String> {
+    let address = address.trim();
+    if address.is_empty() || Url::parse(address).is_ok() {
+        return None;
+    }
+    Some(Url::parse(base).ok()?.join(address).ok()?.into())
+}
+
 /// The token in the fragment of `url` (`#token=...`), as the server prints its address.
 pub fn token_of(url: &Url) -> Option<String> {
     url.fragment()?
