@@ -70,6 +70,9 @@ pub fn checks(
     run("a_store_made_again_opens_from_its_old_link", &|| {
         made_again(base, out)
     });
+    run("a_token_goes_to_no_other_host", &|| {
+        super::token::goes_to_no_other_host(base, out)
+    });
     Ok(())
 }
 

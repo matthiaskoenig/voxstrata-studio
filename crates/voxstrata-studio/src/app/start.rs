@@ -92,6 +92,7 @@ impl StudioApp {
             let (_, token) = link::link_of(address);
             let token = token.or_else(|| std::env::var("VOXSTRATA_TOKEN").ok());
             let link = PageLink::read(link::link_of(address).0);
+            let token = token.and_then(|t| link::credential_of_link(&link, &t));
             let store = match link.opens() {
                 link::Opens::Store(store) => store,
                 _ => String::new(),
@@ -114,6 +115,7 @@ impl StudioApp {
         };
         let token = token_of(&url).or_else(|| std::env::var("VOXSTRATA_TOKEN").ok());
         url.set_fragment(None);
+        let token = token.and_then(|t| crate::server_view::credential_of(url.as_str(), &t));
         if !is_store_url(url.as_str()) {
             return StudioApp::server(cc, url, token);
         }
@@ -286,11 +288,7 @@ impl StudioApp {
         path: Option<String>,
         again: bool,
     ) {
-        let token = self
-            .server
-            .as_ref()
-            .and_then(|v| v.token())
-            .or_else(|| self.link_token.clone());
+        let token = self.credential_for(&address);
         let (sender, answer) = mpsc::channel();
         let wake = ctx.clone();
         let at = address.clone();
@@ -439,7 +437,11 @@ impl StudioApp {
                 return;
             }
         };
-        let token = crate::server_view::token_of(&url);
+        let token = crate::server_view::token_of(&url)
+            .and_then(|t| crate::server_view::credential_of(url.as_str(), &t));
+        if let Some(token) = &token {
+            self.keep_credential(token.clone());
+        }
         if crate::server_view::is_store_url(url.as_str()) {
             let mut store = url.clone();
             store.set_fragment(None);

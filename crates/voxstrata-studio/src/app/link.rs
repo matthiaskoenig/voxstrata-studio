@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use voxstrata_data::Credential;
 use voxstrata_doc::query::{Given, MAX_PANELS, NAMES, PANEL_NAMES, is_name, pairs_of, query_of};
 use voxstrata_doc::{Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var};
 use voxstrata_ui::ThemeKind;
@@ -262,8 +263,22 @@ pub fn is_link(text: &str) -> bool {
 /// What is given the query of the window's link on each change (the page's address).
 pub(super) type AddressWriter = Box<dyn FnMut(&str)>;
 
-/// What is given a token the reader typed and a server took, to keep for the tab.
-pub(super) type TokenKeeper = Box<dyn FnMut(&str)>;
+/// What is given a token the reader typed and a server took, to keep for the tab: the token
+/// with the server it is for.
+pub(super) type TokenKeeper = Box<dyn FnMut(&Credential)>;
+
+/// The token `token` given with the link `link` (in its fragment, the element's property, the
+/// environment), as that of the server it is for: the link's server, else that of its store. A
+/// geometry, a slide or anything else the link names on another host is not that server, and
+/// is read without it.
+pub fn credential_of_link(link: &PageLink, token: &str) -> Option<Credential> {
+    match link.opens() {
+        Opens::StoreOfServer(_, address) | Opens::Server(address) | Opens::Store(address) => {
+            crate::server_view::credential_of(&address, token)
+        }
+        Opens::Run(_) | Opens::Synthetic | Opens::Nothing => None,
+    }
+}
 
 /// The store of a link to open from the server's list, and the link.
 #[derive(Debug)]
@@ -393,6 +408,7 @@ impl StudioApp {
         let (query, token) = link_of(text);
         let token = token.or_else(|| std::env::var("VOXSTRATA_TOKEN").ok());
         let link = PageLink::read(query);
+        let token = token.and_then(|t| credential_of_link(&link, &t));
         let server = |address: &str| -> Result<StudioApp, String> {
             let url = crate::Url::parse(address).map_err(|e| format!("{address}: {e}"))?;
             StudioApp::server(cc, url, token.clone())
@@ -426,14 +442,34 @@ impl StudioApp {
     /// link held that Studio does not know said. Where the window shows a server's list (the
     /// link's store is of that server, or could not be opened by itself), the link's store is
     /// opened from it; where that fails for want of a token, again once the server took one.
-    pub fn with_view(mut self, link: PageLink, token: Option<String>) -> StudioApp {
+    pub fn with_view(mut self, link: PageLink, token: Option<Credential>) -> StudioApp {
         self.show_view(link, token);
         self
     }
 
+    /// Keep `credential`: what is read from its server from now on is read with it.
+    pub(super) fn keep_credential(&mut self, credential: Credential) {
+        if let Some(s) = &mut self.studio {
+            s.keys.keep(credential.clone());
+        }
+        self.keys.keep(credential);
+    }
+
+    /// The token to read `address` with: the one the server shown took, where the address is
+    /// that server's, else the one given for the address' own server; none for any other.
+    pub(super) fn credential_for(&self, address: &str) -> Option<Credential> {
+        self.server
+            .as_ref()
+            .and_then(|v| v.credential())
+            .filter(|c| c.covers(address))
+            .or_else(|| self.keys.for_address(address))
+    }
+
     /// Show the view of `link`, as [`StudioApp::with_view`] does.
-    pub(super) fn show_view(&mut self, link: PageLink, token: Option<String>) {
-        self.link_token = token.clone();
+    pub(super) fn show_view(&mut self, link: PageLink, token: Option<Credential>) {
+        if let Some(token) = token {
+            self.keep_credential(token);
+        }
         self.theme_choice = link.view.shared.theme;
         let reduced = self.reduced_motion;
         let ctx = self.base.ctx.clone();
@@ -445,7 +481,7 @@ impl StudioApp {
             run.panel.take_inputs(&link);
         }
         match &mut self.studio {
-            Some(s) => s.take_link(&link, token, !reduced),
+            Some(s) => s.take_link(&link, !reduced),
             None => {
                 let store = match link.opens() {
                     Opens::StoreOfServer(store, _) | Opens::Store(store)
@@ -495,7 +531,7 @@ impl StudioApp {
 
     /// The window, which gives `keep` a token the reader typed once its server took it (the
     /// page keeps it for the tab, never in its address), so that a reload reads with it.
-    pub fn with_token_keeper(mut self, keep: Box<dyn FnMut(&str)>) -> StudioApp {
+    pub fn with_token_keeper(mut self, keep: Box<dyn FnMut(&Credential)>) -> StudioApp {
         self.on_token = Some(keep);
         self
     }
@@ -635,7 +671,7 @@ impl StudioApp {
     /// after (a Retry, a token typed) where it did not open.
     pub(super) fn follow_link_store(&mut self, ctx: &egui::Context) {
         if let Some(token) = self.server.as_mut().and_then(|v| v.take_accepted_token()) {
-            self.link_token = Some(token.clone());
+            self.keep_credential(token.clone());
             if let Some(keep) = &mut self.on_token {
                 keep(&token);
             }
@@ -779,7 +815,7 @@ impl Studio {
     /// store; its geometry and slide read with `token`; playback starts by itself where it asks
     /// and `autoplay` allows. A panel of a variable the store has not is left out, and said by
     /// the number the link gave it.
-    pub(super) fn take_link(&mut self, link: &PageLink, token: Option<String>, autoplay: bool) {
+    pub(super) fn take_link(&mut self, link: &PageLink, autoplay: bool) {
         let ctx = self.ctx.clone();
         self.given = link.given;
         let images = self.dataset.fields.clone();
@@ -854,10 +890,10 @@ impl Studio {
         // (a geometry shown alone is the store: the same not added over itself)
         let own = self.dataset.address.clone();
         if let Some(geometry) = doc.geometry.filter(|g| Some(address_of(g)) != own) {
-            self.add_geometry(&geometry, token.clone());
+            self.add_geometry(&geometry);
         }
         if let Some(slide) = doc.slide {
-            self.add_slide(&slide, token);
+            self.add_slide(&slide);
         }
         self.autoplay_due = autoplay && self.doc.shared.autoplay;
     }

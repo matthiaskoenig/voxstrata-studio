@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use voxstrata_studio::Credential;
 
 use voxstrata_render::Gpu;
 use voxstrata_studio::run_panel::RunPanel;
@@ -174,7 +175,7 @@ fn said(failed: &Option<(String, String)>) -> Option<(&str, &str)> {
 /// a link which names nothing the form, else the synthetic field.
 async fn opening(
     link: &PageLink,
-    token: Option<String>,
+    token: Option<Credential>,
     form: bool,
     run_panel: impl FnOnce() -> RunPanel,
 ) -> Result<Opening, String> {
@@ -229,8 +230,9 @@ pub struct Embedding {
     pub link_base: String,
     /// The view to show.
     pub link: PageLink,
-    /// The token locked stores are read with.
-    pub token: Option<String>,
+    /// The token of the link's server (its store's), where the page has one: it is read with
+    /// it, and nothing on another host is.
+    pub token: Option<Credential>,
     /// Says how Studio opens, or why it cannot (empty: nothing to say).
     pub status: Box<dyn Fn(&str)>,
     /// The most decode workers to start.
@@ -358,7 +360,8 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                         crate::download::save(name, "application/octet-stream", &[part])
                     }));
                 let app = hooks(app);
-                // the view of the link, its geometry and slide read with the token
+                // the view of the link; its geometry and slide are read with the token only where
+                // they are on the token's own server
                 Ok(Box::new(app.with_view(page, view_token)))
             }),
         )

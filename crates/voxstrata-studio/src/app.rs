@@ -37,6 +37,7 @@ use points::Points;
 pub(crate) use points::axis_label;
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
+use voxstrata_data::{Credential, Keyring};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
@@ -47,7 +48,9 @@ mod link_pins;
 mod occlusion;
 mod points;
 pub use host::Told;
-pub use link::{Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, element_attributes, is_link};
+pub use link::{
+    Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, credential_of_link, element_attributes, is_link,
+};
 pub use start::{FileSaver, FolderPicker};
 mod readable;
 mod run;
@@ -244,6 +247,9 @@ struct Studio {
     toasts: Toasts,
     /// The theme shown (the document's choice, else the system's).
     theme_kind: ThemeKind,
+    /// The tokens the window was given, each for its server: what is added over the store is
+    /// read with the one of its own address ([`Studio::credential_for`]).
+    keys: Keyring,
     /// The time shown when playback last rested: a link holds it while playing.
     rest: usize,
     /// Whether playback starts by itself once the store has two times (a link's `autoplay`).
@@ -432,8 +438,9 @@ pub struct StudioApp {
     link_store: Option<link::LinkStore>,
     /// The page the window's link opens (Copy link): the page's own on the web.
     link_base: String,
-    /// The token the stores of a link are read with (the tab's: in memory only).
-    link_token: Option<String>,
+    /// The tokens the window was given, each for its server (the tab's: in memory only). What
+    /// is read asks it for the token of its own address ([`StudioApp::credential_for`]).
+    keys: Keyring,
     /// Whether the reader asked the system for reduced motion: no playback by itself.
     reduced_motion: bool,
     /// Whether Copy link was clicked.
@@ -579,7 +586,7 @@ impl StudioApp {
     pub fn server_with_link(
         cc: &eframe::CreationContext<'_>,
         base: voxstrata_compute::serve::Url,
-        token: Option<String>,
+        token: Option<Credential>,
         link: std::rc::Rc<dyn Link>,
     ) -> Result<StudioApp, String> {
         let server = crate::server_view::ServerView::new(&cc.egui_ctx, base, token);
@@ -603,7 +610,7 @@ impl StudioApp {
     pub fn server(
         cc: &eframe::CreationContext<'_>,
         base: voxstrata_compute::serve::Url,
-        token: Option<String>,
+        token: Option<Credential>,
     ) -> Result<StudioApp, String> {
         let server = crate::server_view::ServerView::new(&cc.egui_ctx, base, token);
         Ok(StudioApp::of(Base::new(cc)?, None, Some(server)))
@@ -642,7 +649,7 @@ impl StudioApp {
             page_theme: None,
             link_store: None,
             link_base: STUDIO_PAGE.to_owned(),
-            link_token: None,
+            keys: Keyring::default(),
             reduced_motion: false,
             copy_asked: false,
             clock: None,
@@ -1059,7 +1066,7 @@ impl StudioApp {
     /// Add the geometry store at `address` (a directory, or a URL) over the store shown, as
     /// the sources' Add does: opened off the window's thread, said where it is not added.
     pub fn add_geometry(&mut self, address: &str) {
-        self.st_mut().add_geometry(address, None);
+        self.st_mut().add_geometry(address);
     }
 
     /// The name of the geometry drawn (none: none).
@@ -1070,7 +1077,7 @@ impl StudioApp {
     /// Show the OME-Zarr slide at `address` (a directory, or a URL) under the store shown:
     /// opened off the window's thread, refused where it is not of the store's slide frame.
     pub fn add_slide(&mut self, address: &str) {
-        self.st_mut().add_slide(address, None);
+        self.st_mut().add_slide(address);
     }
 
     /// The name of the slide under the store (none: none).
@@ -1623,6 +1630,7 @@ impl Studio {
             palette: CommandPalette::default(),
             toasts: Toasts::default(),
             theme_kind,
+            keys: Keyring::default(),
             rest: 0,
             autoplay_due: false,
             given: voxstrata_doc::query::Given::Link,
@@ -2310,7 +2318,7 @@ impl Studio {
     /// Add the geometry store at `address` (a directory, or a URL) over the store shown: opened
     /// and made off the window's thread; refused where it is in another slide's frame, or where
     /// the window shows a geometry alone (no store to lie over).
-    fn add_geometry(&mut self, address: &str, token: Option<String>) {
+    fn add_geometry(&mut self, address: &str) {
         let address = link::address_of(address.trim());
         if address.is_empty() {
             return;
@@ -2329,7 +2337,7 @@ impl Studio {
             .filter(|n| !self.rasters.contains_key(n))
             .collect();
         let slide = self.dataset.slide();
-        let token = token.or_else(|| self.store_token());
+        let token = self.credential_for(&address);
         let sender = self.geometry_added.0.clone();
         let wake = self.ctx.clone();
         self.geometry_adding += 1;
@@ -2344,14 +2352,15 @@ impl Studio {
         wasm_bindgen_futures::spawn_local(work);
     }
 
-    /// Open the slide at `address` (a directory, or a URL read with `token`, else with the
-    /// store's) off the window's thread, to lie under the store once accepted in its frame.
-    fn add_slide(&mut self, address: &str, token: Option<String>) {
+    /// Open the slide at `address` (a directory, or a URL read with the token given for its
+    /// server, if any) off the window's thread, to lie under the store once accepted in its
+    /// frame.
+    fn add_slide(&mut self, address: &str) {
         let address = link::address_of(address.trim());
         if address.is_empty() {
             return;
         }
-        let token = token.or_else(|| self.store_token());
+        let token = self.credential_for(&address);
         let sender = self.slide_added.0.clone();
         let wake = self.ctx.clone();
         self.slide_adding += 1;
@@ -2454,8 +2463,16 @@ impl Studio {
         }
     }
 
-    /// The bearer token the store shown is read with (none: none, or on this machine's disk).
-    fn store_token(&self) -> Option<String> {
+    /// The token to read `address` with: the one given for its server, else that of the store
+    /// shown where it is of the same server; none for any other address.
+    fn credential_for(&self, address: &str) -> Option<Credential> {
+        self.keys
+            .for_address(address)
+            .or_else(|| self.store_credential().filter(|c| c.covers(address)))
+    }
+
+    /// The token the store shown is read with (none: none, or on this machine's disk).
+    fn store_credential(&self) -> Option<Credential> {
         match &self.dataset.spec {
             Some(crate::bridge::SourceSpec::Store { token, .. }) => token.clone(),
             _ => self
@@ -4135,7 +4152,7 @@ impl Studio {
         );
         match added {
             Some(Some(address)) => {
-                self.add_geometry(&address, None);
+                self.add_geometry(&address);
                 self.geometry_field_open = false;
             }
             Some(None) => self.geometry_field_open = false,
@@ -4173,7 +4190,7 @@ impl Studio {
         );
         match added {
             Some(Some(address)) => {
-                self.add_slide(&address, None);
+                self.add_slide(&address);
                 self.slide_field_open = false;
             }
             Some(None) => self.slide_field_open = false,
@@ -6145,8 +6162,8 @@ impl StudioApp {
             .filter(|v| v.connected())
             .map(|v| v.base().to_string());
         let link = link.unwrap_or_else(|| link::PageLink::read(""));
-        let token = self.link_token.clone();
-        studio.take_link(&link, token, !self.reduced_motion);
+        studio.keys = self.keys.clone();
+        studio.take_link(&link, !self.reduced_motion);
         if studio.doc.shared.theme.is_none() {
             studio.doc.shared.theme = self.theme_choice;
         }
@@ -6178,7 +6195,7 @@ fn geometry_alone_refusal(address: &str, shown: &str) -> String {
 /// a store of the variables `taken` in the frame of `slide`; or why it does not.
 async fn open_geometry(
     address: String,
-    token: Option<String>,
+    token: Option<Credential>,
     taken: Vec<String>,
     slide: Option<contracts::Slide>,
 ) -> Result<crate::geometry::Made, String> {

@@ -217,9 +217,11 @@ fn link_of(host: &web_sys::Element, view: Option<String>) -> PageLink {
 /// Start Studio in the element `host` on its `canvas`, saying how it opens in `status`; the
 /// wasm `module` (compiled once by `element.js`) starts its workers from `base` (where
 /// `element.js` is). It shows the view `view` (the query of its last `change`, where it was
-/// started before), else its attributes; it reads locked stores with `token` (the element's
-/// `token` property). `tell(kind, detail)` is given what the window tells (the element's
-/// events), `keep(token)` a token the reader typed at a server's prompt.
+/// started before), else its attributes; it reads the server of its store with `token` (the
+/// element's `token` property: the token of that server, sent to no other host), or, where
+/// the token was typed in the element, the server `token_for` which took it.
+/// `tell(kind, detail)` is given what the window tells (the element's events),
+/// `keep(token, server)` a token the reader typed at a server's prompt and that server.
 #[allow(clippy::too_many_arguments)]
 #[wasm_bindgen]
 pub async fn start_element(
@@ -230,10 +232,15 @@ pub async fn start_element(
     base: String,
     view: Option<String>,
     token: Option<String>,
+    token_for: Option<String>,
     tell: js_sys::Function,
     keep: js_sys::Function,
 ) -> Result<WebHandle, JsValue> {
     let link = link_of(&host, view);
+    let token = token.and_then(|token| match token_for {
+        Some(server) => voxstrata_studio::Credential::new(&server, &token),
+        None => voxstrata_studio::credential_of_link(&link, &token),
+    });
     let shown = status.clone();
     let base = base.trim_end_matches('/').to_owned();
     let hooks = move |app: StudioApp| {
@@ -244,7 +251,11 @@ pub async fn start_element(
             }
         }))
         .with_token_keeper(Box::new(move |token| {
-            let _ = keep.call1(&JsValue::NULL, &token.into());
+            let _ = keep.call2(
+                &JsValue::NULL,
+                &token.secret().into(),
+                &token.server().into(),
+            );
         }))
     };
     let handle = run(Embedding {

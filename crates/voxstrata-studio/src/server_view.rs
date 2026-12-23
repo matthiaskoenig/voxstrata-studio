@@ -17,6 +17,7 @@ use crate::new_run::{NewRunAction, NewRunForm};
 use crate::open_form::{OpenAction, OpenForm};
 use crate::reads::Reads;
 use crate::token::{TokenAction, TokenPrompt};
+use voxstrata_data::Credential;
 
 /// What the view says of an address where something else than a server answers.
 pub const NO_SERVER: &str = "is not voxstrata serve";
@@ -90,9 +91,9 @@ pub struct ServerView {
     /// How many times the server answered what it is.
     answers: u64,
     /// The token the reader typed, until the server answers.
-    typed: Option<String>,
+    typed: Option<Credential>,
     /// The token the reader typed and the server took, until the window keeps it.
-    accepted: Option<String>,
+    accepted: Option<Credential>,
     notes: Vec<(ToastKind, String)>,
     /// The stores written further since asked.
     grown: Vec<String>,
@@ -112,8 +113,8 @@ fn host_port(url: &Url) -> String {
 
 impl ServerView {
     /// The server at `base`, asked with `token`.
-    pub fn new(ctx: &egui::Context, base: Url, token: Option<String>) -> ServerView {
-        let client = ServeClient::new(base, token);
+    pub fn new(ctx: &egui::Context, base: Url, credential: Option<Credential>) -> ServerView {
+        let client = ServeClient::new(base, credential);
         let mut view = ServerView {
             label: host_port(client.base()),
             client,
@@ -232,8 +233,8 @@ impl ServerView {
         self.answers
     }
 
-    /// The token the reader typed, once the server took it (once).
-    pub fn take_accepted_token(&mut self) -> Option<String> {
+    /// The token the reader typed, once the server took it (once): this server's.
+    pub fn take_accepted_token(&mut self) -> Option<Credential> {
         self.accepted.take()
     }
 
@@ -242,9 +243,9 @@ impl ServerView {
         &self.label
     }
 
-    /// The token the server took (or was given).
-    pub fn token(&self) -> Option<String> {
-        self.client.token().map(str::to_owned)
+    /// The token the server took (or was given), and that it is this server's.
+    pub fn credential(&self) -> Option<Credential> {
+        self.client.credential().cloned()
     }
 
     /// The connection.
@@ -371,7 +372,7 @@ impl ServerView {
                 // asked once: again only when a token given was refused (the prompt is where
                 // it was, what was typed in it)
                 if self.state != Connection::NeedsToken || self.token.open {
-                    self.token.ask(self.client.token().is_some());
+                    self.token.ask(self.client.credential().is_some());
                 }
                 self.state = Connection::NeedsToken;
             }
@@ -422,8 +423,9 @@ impl ServerView {
     pub fn dialogs(&mut self, ctx: &egui::Context) {
         match self.token.show(ctx, &self.label) {
             TokenAction::Connect(token) => {
-                self.typed = Some(token.clone());
-                self.client = ServeClient::new(self.client.base().clone(), Some(token));
+                // (typed for this server: it is this server's, and goes nowhere else)
+                self.client = ServeClient::with_token(self.client.base().clone(), &token);
+                self.typed = self.client.credential().cloned();
                 self.ask(ctx);
             }
             // given up while the server is asked with it: its answer, whichever, is not taken
@@ -719,6 +721,20 @@ pub fn server_to_ask(url: &Url) -> Url {
         root.set_fragment(None);
         root
     })
+}
+
+/// The token `token`, given together with the address `address` (in its fragment, in the
+/// environment of the command which names it, in the link which opens it), as that of the server
+/// it is for: the server whose stores a store's address is under (else its host), or the server
+/// the address itself names. None where the address is no `http` address.
+pub fn credential_of(address: &str, token: &str) -> Option<Credential> {
+    let url = Url::parse(address).ok()?;
+    let server = if is_store_url(url.as_str()) {
+        server_to_ask(&url)
+    } else {
+        ServeClient::new(url, None).base().clone()
+    };
+    Credential::new(server.as_str(), token)
 }
 
 /// The token in the fragment of `url` (`#token=...`), as the server prints its address.

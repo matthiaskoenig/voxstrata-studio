@@ -5,6 +5,7 @@ use std::io::Read;
 use std::time::Duration;
 
 use super::{Ended, ServeError, Sink, SseParser, StreamEvent, after};
+use voxstrata_data::Credential;
 
 /// The longest a request may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -18,6 +19,9 @@ fn agent(timeout: Option<Duration>) -> ureq::Agent {
         .timeout_global(timeout)
         .timeout_connect(Some(CONNECT))
         .timeout_recv_response(Some(CONNECT))
+        // (the default, said here because the token's safety rests on it: a redirect is
+        // followed without the token)
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
         .build()
         .new_agent()
 }
@@ -40,11 +44,11 @@ fn lost(e: ureq::Error) -> ServeError {
 pub(super) async fn request(
     method: &str,
     url: &str,
-    token: Option<&str>,
+    credential: Option<&Credential>,
     body: Option<String>,
 ) -> Result<(u16, String), ServeError> {
     let agent = agent(Some(TIMEOUT));
-    let bearer = token.map(|t| format!("Bearer {t}"));
+    let bearer = credential.and_then(|c| c.bearer_for(url));
     let answer = match method {
         "POST" => {
             let mut r = agent.post(url).header("Content-Type", "application/json");
@@ -78,11 +82,11 @@ pub(super) async fn request(
 }
 
 /// Read the events at `url` into `sink` on a thread, connecting again after each drop.
-pub(super) fn follow(url: String, token: Option<String>, sink: Sink) {
+pub(super) fn follow(url: String, credential: Option<Credential>, sink: Sink) {
     std::thread::spawn(move || {
         let mut drops = 0;
         while !sink.stopped() {
-            let ended = connect(&url, token.as_deref(), &sink);
+            let ended = connect(&url, credential.as_ref(), &sink);
             if sink.stopped() {
                 return;
             }
@@ -108,10 +112,10 @@ pub(super) fn follow(url: String, token: Option<String>, sink: Sink) {
 }
 
 /// One connection of an event stream, until it ends.
-fn connect(url: &str, token: Option<&str>, sink: &Sink) -> Ended {
+fn connect(url: &str, credential: Option<&Credential>, sink: &Sink) -> Ended {
     let mut r = agent(None).get(url).header("Accept", "text/event-stream");
-    if let Some(t) = token {
-        r = r.header("Authorization", format!("Bearer {t}"));
+    if let Some(bearer) = credential.and_then(|c| c.bearer_for(url)) {
+        r = r.header("Authorization", bearer);
     }
     let answer = match r.call() {
         Ok(a) => a,

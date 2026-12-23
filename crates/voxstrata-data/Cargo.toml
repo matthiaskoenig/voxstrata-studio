@@ -12,6 +12,7 @@ contracts.workspace = true
 glam.workspace = true
 robust.workspace = true
 thiserror.workspace = true
+url.workspace = true
 web-time.workspace = true
 serde = { workspace = true, optional = true }
 

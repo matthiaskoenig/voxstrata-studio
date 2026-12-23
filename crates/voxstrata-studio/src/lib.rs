@@ -60,6 +60,7 @@ pub mod watchdog;
 mod web;
 pub mod zip;
 
+pub use app::credential_of_link;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;
 pub use app::{
@@ -74,8 +75,10 @@ pub use legend::{LegendPlace, LegendShown};
 pub use loader::IN_FLIGHT;
 #[cfg(target_arch = "wasm32")]
 pub use loader::{ReadFn, set_reader, unset_reader};
+pub use server_view::credential_of;
 pub use tiles::{TileReadFn, set_tile_reader, unset_tile_reader};
 pub use voxstrata_compute::serve::Url;
+pub use voxstrata_data::{Credential, Keyring};
 pub use voxstrata_doc::said;
 /// The folders of the reader's machine a page holds.
 #[cfg(target_arch = "wasm32")]

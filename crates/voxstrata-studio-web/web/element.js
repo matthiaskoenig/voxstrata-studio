@@ -123,6 +123,9 @@ const STYLE = `
 
 class VoxstrataStudio extends HTMLElement {
   #token = null;
+  // The server a token typed in the element was taken by (null: the token is the page's, for
+  // the server of the element's own store).
+  #tokenFor = null;
   // the query of the view shown last: an element started anew shows it
   #view = null;
   // Studio's attributes as the view shows them (their names and values)
@@ -196,6 +199,7 @@ class VoxstrataStudio extends HTMLElement {
     const token = value == null || value === "" ? null : String(value);
     if (token === this.#token) return;
     this.#token = token;
+    this.#tokenFor = null;
     if (this.#run) this.#restart();
   }
 
@@ -312,9 +316,11 @@ class VoxstrataStudio extends HTMLElement {
         BASE.href,
         this.#view,
         this.#token,
+        this.#tokenFor,
         (kind, detail) => this.#tell(generation, kind, detail),
-        (token) => {
+        (token, server) => {
           this.#token = token;
+          this.#tokenFor = server;
         },
       );
       run.handle = await run.started;

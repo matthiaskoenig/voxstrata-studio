@@ -4454,6 +4454,7 @@ dependencies = [
  "ureq",
  "url",
  "voxstrata-compute",
+ "voxstrata-data",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4468,6 +4469,7 @@ dependencies = [
  "robust",
  "serde",
  "thiserror 2.0.21",
+ "url",
  "voxstrata-render",
  "web-time",
 ]

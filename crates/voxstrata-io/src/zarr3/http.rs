@@ -9,20 +9,27 @@ use web_sys::{AbortSignal, Request, RequestInit, Response};
 
 use super::ranges::{self, Answer, Ends, Transport};
 use super::{BoxFuture, ByteRange, Store};
-use voxstrata_data::DataError;
+use voxstrata_data::{Credential, DataError};
 
 /// Seconds a read may take before it is given up (a server that never answers would otherwise
 /// hold the read, and every brick waiting on its chunk, for good).
 pub const TIMEOUT_SECONDS: u32 = 30;
 
-/// A store under a base URL: key `a/b` is `<base>/a/b`, with an optional bearer token. Parts of
-/// files are asked for by `Range` headers, and must come as such (206).
+/// A store under a base URL: key `a/b` is `<base>/a/b`, read with the token of its server where
+/// one was given for it. Parts of files are asked for by `Range` headers, and must come as such
+/// (206). A request which carries the token follows no redirect: a page cannot see where one
+/// leads, and the token goes to no other host.
 #[derive(Debug, Clone)]
 pub struct HttpStore {
     base: String,
-    token: Option<String>,
+    credential: Option<Credential>,
     ends: Arc<Ends>,
 }
+
+/// What a read with a token says where its server answers with a redirect.
+pub const REDIRECT_WITH_TOKEN: &str = "its server sends the reader on to another address \
+     (a redirect). A read with a token follows none, so that the token reaches no other \
+     server. Give the address the store is at now.";
 
 fn error(what: &str, e: impl std::fmt::Debug) -> DataError {
     DataError::Store {
@@ -51,23 +58,26 @@ fn origin() -> String {
 }
 
 impl HttpStore {
-    /// The store under `base` (its own query, if any, sent with each of its files), sending
-    /// `token` as a bearer token (none: no `Authorization` header).
-    pub fn new(base: &str, token: Option<String>) -> HttpStore {
+    /// The store under `base` (its own query, if any, sent with each of its files), read with
+    /// `credential` where that was given for its address (else, and with none: no
+    /// `Authorization` header).
+    pub fn new(base: &str, credential: Option<Credential>) -> HttpStore {
+        // (one given for another place is of no use here: it is not kept)
+        let credential = credential.filter(|c| c.covers(base));
         // a suffix range is no simple header: of another origin it is asked for first, per file,
         // which a range from a first to a last byte is not (with a token every request is)
         let page = origin();
         let own = base
             .strip_prefix(page.as_str())
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?']));
-        let ends = if own || token.is_some() {
+        let ends = if own || credential.is_some() {
             Ends::by_suffix()
         } else {
             Ends::by_first_and_last()
         };
         HttpStore {
             base: base.to_owned(),
-            token,
+            credential,
             ends: Arc::new(ends),
         }
     }
@@ -82,6 +92,10 @@ impl HttpStore {
         let url = self.url(key);
         let init = RequestInit::new();
         init.set_method(method);
+        // with the token no redirect is followed (the page is given it unread, and says so)
+        if self.credential.as_ref().is_some_and(|c| c.covers(&url)) {
+            init.set_redirect(web_sys::RequestRedirect::Manual);
+        }
         let signal = AbortSignal::timeout_with_u32(TIMEOUT_SECONDS * 1000);
         init.set_signal(Some(&signal));
         let request = Request::new_with_str_and_init(&url, &init).map_err(|e| error(&url, e))?;
@@ -89,9 +103,10 @@ impl HttpStore {
         if let Some(range) = range {
             headers.set("Range", &range).map_err(|e| error(&url, e))?;
         }
-        if let Some(token) = &self.token {
+        let bearer = self.credential.as_ref().and_then(|c| c.bearer_for(&url));
+        if let Some(bearer) = &bearer {
             headers
-                .set("Authorization", &format!("Bearer {token}"))
+                .set("Authorization", bearer)
                 .map_err(|e| error(&url, e))?;
         }
         let global = js_sys::global();
@@ -107,6 +122,9 @@ impl HttpStore {
             .map_err(|_| self.lost(&signal))?
             .dyn_into()
             .map_err(|e: JsValue| error(&url, e))?;
+        if response.type_() == web_sys::ResponseType::Opaqueredirect {
+            return Err(failed(&url, REDIRECT_WITH_TOKEN.to_owned()));
+        }
         Ok((response, signal))
     }
 

@@ -2,6 +2,7 @@
 //! `voxstrata serve` (or any server answering `Range` requests) serves, and measuring the reader.
 
 use std::sync::Arc;
+use voxstrata_data::Credential;
 
 use futures_util::StreamExt;
 use voxstrata_io::result5::ResultStore;
@@ -17,7 +18,7 @@ impl Dataset {
     /// (the bearer token of `voxstrata serve`).
     pub async fn open_url(
         url: &str,
-        token: Option<String>,
+        token: Option<Credential>,
         field: Option<String>,
     ) -> Result<Dataset, OpenError> {
         Dataset::open_http(url, token, field)
@@ -28,7 +29,7 @@ impl Dataset {
     /// [`Dataset::open_url`], its address not named.
     async fn open_http(
         url: &str,
-        token: Option<String>,
+        token: Option<Credential>,
         field: Option<String>,
     ) -> Result<Dataset, OpenError> {
         let http = voxstrata_io::zarr3::store_at(url, token.clone());
@@ -71,7 +72,7 @@ impl Dataset {
 /// Where a store is read: a decode worker opens its fields there again.
 struct Where {
     url: String,
-    token: Option<String>,
+    token: Option<Credential>,
 }
 
 async fn open(
@@ -108,7 +109,7 @@ async fn open(
 /// [`IN_FLIGHT`] at once as the window does; the bricks per second (each 1 MiB of `f32`).
 pub async fn bench_bricks(
     url: &str,
-    token: Option<String>,
+    token: Option<Credential>,
     field: &str,
     level: u8,
     time: u32,

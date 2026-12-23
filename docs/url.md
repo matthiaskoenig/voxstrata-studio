@@ -137,6 +137,27 @@ it again. The token never appears in the query, the address bar, "Copy link" or 
 A token in the query is said and left out. Natively, the token comes from the link's fragment
 or from `VOXSTRATA_TOKEN`.
 
+### Where a token goes
+
+A token is the token of one server: the server of the link's `server`, else the server its
+`store` is under (`<server>g/<generation>/stores/<store>` or `<server>stores/<store>`, the server
+under any path), else the store's host. It is sent with requests to that server, under its path,
+and with no other request:
+
+- A `geometry`, a `slide` or a second store on another host (another scheme, name or port) is
+  read without it, whether the link names it, the reader types its address, or a server's list
+  points there. A server which asks for a token of its own shows its prompt, and that token is
+  again its own.
+- A redirect is followed without it. In a browser a request which carries a token follows no
+  redirect at all (a page cannot see where one leads), and Studio says that the server sends
+  its reader on to another address.
+- A token kept for the tab is kept with its server (`history.state.token` and `tokenFor`): a
+  reload reads only that server with it, whatever the address names by then.
+- A token typed at a prompt is the token of the server which asked.
+
+The window holds one token a server. What is read asks for the token of its own address and
+gets none for any other, so the rule does not depend on which part of Studio reads.
+
 A token typed at a server's prompt is kept for the tab the same way, once the server takes it,
 and never goes in the address. A link of a store and its server (`store=…&server=…`) opens the
 server's list first. Where the tab has no token, the server asks for it, and the store opens
@@ -177,8 +198,8 @@ old link opens the store at its new one, which the address then names.
 
 A store is read by ranges of its files, so its server answers a `Range` request with 206 and
 `Content-Range`. A server that takes no range counted from a file's end (`bytes=-N`) works too:
-Studio then learns the file's length first. A token goes only to the server it was given for;
-without one, no `Authorization` header is sent. A store on another origin than the page needs a
+Studio then learns the file's length first. A token goes only to the server it was given for
+([Where a token goes](#where-a-token-goes)); without one, no `Authorization` header is sent. A store on another origin than the page needs a
 CORS rule on its host: for the page's origin, the methods `GET` and `HEAD` and the header `Range`
 (and `Authorization` with a token), exposing `Content-Range`, `Content-Length`,
 `Content-Encoding` and `ETag`. A bucket on S3 also needs `s3:ListBucket`, else it answers 403,
@@ -354,7 +375,10 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   (also before `element.js` defines the element: the element takes it as it is defined). It is
   never an attribute (a page's markup is read by anyone who reads the page; a `token` attribute
   is said and left out), never in an event, never in a link copied and never in the console. A
-  token typed at a server's prompt in the element is kept in its `token`.
+  token typed at a server's prompt in the element is kept in its `token`, for the server which
+  took it. A token the page sets is the token of the server of the element's store (its
+  `server`, else its `store`'s), and goes to no other host
+  ([Where a token goes](#where-a-token-goes)).
 - **Its size:** the element is a block as wide as its container; where the page fits it to its
   content (a float, an inline block, a centred flex row), it is 640 px wide, at most the
   window's width less 64 px (so it fits a phone's column), and a flex row narrower than that

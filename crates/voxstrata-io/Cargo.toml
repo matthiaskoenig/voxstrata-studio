@@ -39,7 +39,7 @@ js-sys.workspace = true
 web-sys = { workspace = true, features = [
   "AbortSignal", "Blob", "BroadcastChannel", "DomException", "File", "FileSystemDirectoryHandle",
   "FileSystemFileHandle", "FileSystemHandle", "Headers", "MessageEvent", "Request", "RequestInit",
-  "RequestMode", "Response", "Window", "WorkerGlobalScope",
+  "RequestMode", "RequestRedirect", "Response", "ResponseType", "Window", "WorkerGlobalScope",
 ] }
 
 [dev-dependencies]

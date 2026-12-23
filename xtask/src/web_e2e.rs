@@ -20,6 +20,7 @@ mod hcc;
 mod opening;
 mod png;
 mod run;
+mod token;
 
 use std::path::Path;
 use std::process::{Command, ExitCode};

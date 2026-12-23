@@ -266,7 +266,10 @@ fn a_server_needing_a_token_asks_for_it_once() {
     assert!(!view.asks_token());
     assert_eq!(view.connection(), &Connection::Open);
     assert_eq!(view.stores().len(), 1);
-    assert_eq!(view.token().as_deref(), Some("s3cret"));
+    // the token typed is this server's: it opens it and nothing else
+    let taken = view.credential().expect("the token typed");
+    assert_eq!(taken.secret(), "s3cret");
+    assert_eq!(taken.server(), fake.base().as_str());
     compare_if(results, fixed);
 }
 
@@ -422,10 +425,16 @@ fn link_harness(
         .with_max_steps(64)
         .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
-            StudioApp::server(cc, base, token.clone())
+            let token = token.and_then(|t| voxstrata_studio::credential_of(base.as_str(), &t));
+            StudioApp::server(cc, base.clone(), token.clone())
                 .expect("the window")
                 .with_token_keeper(Box::new(move |t| {
-                    let _ = kept.send(t.to_owned());
+                    assert_eq!(
+                        t.server(),
+                        base.as_str(),
+                        "the token is kept for its server"
+                    );
+                    let _ = kept.send(t.secret().to_owned());
                 }))
                 .with_view(voxstrata_studio::PageLink::read(&link), token)
         })

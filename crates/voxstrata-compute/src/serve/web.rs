@@ -7,6 +7,12 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{ReadableStreamDefaultReader, Request, RequestInit, Response};
 
 use super::{Ended, ServeError, Sink, SseParser, StreamEvent, after};
+use voxstrata_data::Credential;
+
+/// What a request with a token says where the server answers with a redirect.
+const REDIRECT_WITH_TOKEN: &str = "the server sends its reader on to another address (a \
+     redirect). A request with a token follows none, so that the token reaches no other \
+     server. Give the address the server is at now.";
 
 /// The origin of the page.
 fn origin() -> String {
@@ -43,11 +49,17 @@ fn fetch(request: &Request) -> Promise {
 fn new_request(
     method: &str,
     url: &str,
-    token: Option<&str>,
+    credential: Option<&Credential>,
     body: Option<&str>,
 ) -> Result<Request, ServeError> {
     let init = RequestInit::new();
     init.set_method(method);
+    let bearer = credential.and_then(|c| c.bearer_for(url));
+    // with the token no redirect is followed: a page cannot see where one leads, and the token
+    // goes to no other host
+    if bearer.is_some() {
+        init.set_redirect(web_sys::RequestRedirect::Manual);
+    }
     if let Some(body) = body {
         init.set_body(&JsValue::from_str(body));
     }
@@ -57,8 +69,8 @@ fn new_request(
     if body.is_some() {
         let _ = headers.set("Content-Type", "application/json");
     }
-    if let Some(t) = token {
-        let _ = headers.set("Authorization", &format!("Bearer {t}"));
+    if let Some(bearer) = &bearer {
+        let _ = headers.set("Authorization", bearer);
     }
     Ok(request)
 }
@@ -67,14 +79,17 @@ fn new_request(
 pub(super) async fn request(
     method: &str,
     url: &str,
-    token: Option<&str>,
+    credential: Option<&Credential>,
     body: Option<String>,
 ) -> Result<(u16, String), ServeError> {
-    let request = new_request(method, url, token, body.as_deref())?;
+    let request = new_request(method, url, credential, body.as_deref())?;
     let answer: Response = JsFuture::from(fetch(&request))
         .await
         .map_err(lost)?
         .unchecked_into();
+    if answer.type_() == web_sys::ResponseType::Opaqueredirect {
+        return Err(ServeError::Network(REDIRECT_WITH_TOKEN.to_owned()));
+    }
     let status = answer.status();
     let text = JsFuture::from(answer.text().map_err(lost)?)
         .await
@@ -100,11 +115,11 @@ async fn sleep(ms: i32) {
 }
 
 /// Read the events at `url` into `sink` as a task, connecting again after each drop.
-pub(super) fn follow(url: String, token: Option<String>, sink: Sink) {
+pub(super) fn follow(url: String, credential: Option<Credential>, sink: Sink) {
     wasm_bindgen_futures::spawn_local(async move {
         let mut drops = 0;
         while !sink.stopped() {
-            let ended = connect(&url, token.as_deref(), &sink).await;
+            let ended = connect(&url, credential.as_ref(), &sink).await;
             if sink.stopped() {
                 return;
             }
@@ -131,12 +146,12 @@ pub(super) fn follow(url: String, token: Option<String>, sink: Sink) {
 }
 
 /// One connection of an event stream, until it ends.
-async fn connect(url: &str, token: Option<&str>, sink: &Sink) -> Ended {
+async fn connect(url: &str, credential: Option<&Credential>, sink: &Sink) -> Ended {
     let failed = |error| Ended {
         opened: false,
         error,
     };
-    let request = match new_request("GET", url, token, None) {
+    let request = match new_request("GET", url, credential, None) {
         Ok(r) => r,
         Err(e) => return failed(e),
     };
@@ -145,6 +160,9 @@ async fn connect(url: &str, token: Option<&str>, sink: &Sink) -> Ended {
         Ok(a) => a.unchecked_into(),
         Err(e) => return failed(lost(e)),
     };
+    if answer.type_() == web_sys::ResponseType::Opaqueredirect {
+        return failed(ServeError::Network(REDIRECT_WITH_TOKEN.to_owned()));
+    }
     let status = answer.status();
     if !(200..300).contains(&status) {
         let text = match answer.text() {

@@ -23,6 +23,7 @@ pub use contracts::serve::{
 };
 pub use sse::SseParser;
 pub use url::Url;
+pub use voxstrata_data::Credential;
 
 #[cfg(not(target_arch = "wasm32"))]
 use native as transport;
@@ -141,7 +142,7 @@ impl Sink {
 #[derive(Debug, Clone)]
 pub struct ServeClient {
     base: Url,
-    token: Option<String>,
+    credential: Option<Credential>,
 }
 
 /// The message of an error answer: the server's own words where it gave them.
@@ -168,16 +169,28 @@ pub fn store_below(href: &str) -> Option<&str> {
 }
 
 impl ServeClient {
-    /// The client of the server at `base` (its root, where `/api` is), sending `token` as a
-    /// bearer token.
-    pub fn new(mut base: Url, token: Option<String>) -> ServeClient {
+    /// The client of the server at `base` (its root, where `/api` is), asked with `credential`
+    /// where that was given for this server (one given for another is not kept).
+    pub fn new(mut base: Url, credential: Option<Credential>) -> ServeClient {
         if !base.path().ends_with('/') {
             let path = format!("{}/", base.path());
             base.set_path(&path);
         }
         base.set_query(None);
         base.set_fragment(None);
-        ServeClient { base, token }
+        let credential = credential.filter(|c| c.covers(base.as_str()));
+        ServeClient { base, credential }
+    }
+
+    /// The client of the server at `base`, asked with `token`: a token typed for this server,
+    /// or one its own address held.
+    pub fn with_token(base: Url, token: &str) -> ServeClient {
+        let client = ServeClient::new(base, None);
+        let credential = Credential::new(client.base.as_str(), token);
+        ServeClient {
+            credential,
+            ..client
+        }
     }
 
     /// The server's root.
@@ -185,9 +198,9 @@ impl ServeClient {
         &self.base
     }
 
-    /// The token sent.
-    pub fn token(&self) -> Option<&str> {
-        self.token.as_deref()
+    /// The token the server is asked with, and that it is this server's.
+    pub fn credential(&self) -> Option<&Credential> {
+        self.credential.as_ref()
     }
 
     /// The URL of `path` below the root (`api/stores`).
@@ -211,7 +224,7 @@ impl ServeClient {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), ServeError> {
-        transport::request(method, &self.url(path), self.token.as_deref(), body).await
+        transport::request(method, &self.url(path), self.credential.as_ref(), body).await
     }
 
     /// The message answered to `method` on `path` (with `body`), or why there is none.
@@ -305,7 +318,7 @@ impl ServeClient {
             wake: Arc::new(wake),
             stop: stop.clone(),
         };
-        transport::follow(self.url("api/events"), self.token.clone(), sink);
+        transport::follow(self.url("api/events"), self.credential.clone(), sink);
         EventStream { events, stop }
     }
 }

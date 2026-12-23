@@ -95,7 +95,7 @@ fn messages_round_trip() {
     let source = SourceDesc {
         spec: SourceSpec::Store {
             url: "http://127.0.0.1:8787/g/0123456789ab/stores/runs/a/result.zarr".into(),
-            token: Some("secret".into()),
+            token: voxstrata_studio::Credential::new("http://127.0.0.1:8787/", "secret"),
             field: "glucose".into(),
         },
         grid: grid(),
@@ -183,7 +183,7 @@ fn messages_round_trip() {
             },
             spec: voxstrata_studio::bridge::SlideSpec {
                 url: "http://127.0.0.1:8787/slide.ome.zarr".into(),
-                token: Some("t0ken".into()),
+                token: voxstrata_studio::Credential::new("http://127.0.0.1:8787/", "t0ken"),
             },
         },
         ToWorker::RemoveSlide { id: 1 },

@@ -9,6 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use voxstrata_data::Credential;
 
 use serde::{Deserialize, Serialize};
 use voxstrata_data::mesh::{FemMesh, MeshSource, MeshSummary, MeshVar};
@@ -218,7 +219,7 @@ pub enum ToMesh {
         /// Where the store is.
         url: String,
         /// The bearer token of `voxstrata serve`.
-        token: Option<String>,
+        token: Option<Credential>,
     },
     /// Open the store of the page's run `run`, which the page holds as it is written: the
     /// worker reads its keys from the page ([`live_store`]).
@@ -764,7 +765,11 @@ pub struct RemoteMesh {
 
 impl RemoteMesh {
     /// Open the store at `url` (read with `token`) in the worker `ask` reaches.
-    pub async fn open(url: &str, token: Option<String>, ask: AskFn) -> Result<RemoteMesh, String> {
+    pub async fn open(
+        url: &str,
+        token: Option<Credential>,
+        ask: AskFn,
+    ) -> Result<RemoteMesh, String> {
         let open = ToMesh::Open {
             url: url.to_owned(),
             token,
@@ -1114,7 +1119,7 @@ impl MeshServer {
     /// The store at `url`, read with `token`, held ([`MeshServer::new`]).
     pub async fn open_url(
         url: &str,
-        token: Option<String>,
+        token: Option<Credential>,
         new_gpu: Option<GpuFn>,
     ) -> Result<MeshServer, String> {
         let store = voxstrata_io::zarr3::store_at(url, token);

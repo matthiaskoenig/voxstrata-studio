@@ -239,7 +239,7 @@ fn an_http_store_tells_when_a_key_was_last_written_by_its_last_modified() {
         "HTTP/1.1 200 OK\r\nLast-Modified: Sat, 12 Dec 2026 12:10:31 GMT\r\nContent-Length: 2\r\n\
          Connection: close\r\n\r\n",
     );
-    let store = HttpStore::new(&base, Some("t0ken".to_owned()));
+    let store = HttpStore::new(&base, voxstrata_data::Credential::new(&base, "t0ken"));
     let modified = pollster::block_on(store.modified("zarr.json")).unwrap();
     assert_eq!(modified, Some(LAST_OUTPUT as f64));
     let request = got.recv().unwrap();
@@ -281,6 +281,47 @@ fn a_store_whose_address_holds_a_query_asks_each_file_with_it() {
     let request = got.recv().unwrap();
     assert!(
         request.starts_with("HEAD /s.zarr/zarr.json?sig=abc "),
+        "{request}"
+    );
+}
+
+#[test]
+fn an_http_store_sends_a_token_only_to_the_server_it_was_given_for() {
+    use voxstrata_data::Credential;
+    use voxstrata_io::zarr3::{ByteRange, HttpStore, Store};
+    let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    // its own server: sent, with a read and with the question when a key was written
+    let (base, got) = server(ok);
+    let own = HttpStore::new(&base, Credential::new(&base, "t0ken"));
+    pollster::block_on(own.get("zarr.json", ByteRange::All)).unwrap();
+    assert!(got.recv().unwrap().contains("Bearer t0ken"));
+    // another server's (another port of this host): never
+    let (other, got) = server(ok);
+    let foreign = HttpStore::new(&other, Credential::new(&base, "t0ken"));
+    pollster::block_on(foreign.get("zarr.json", ByteRange::All)).unwrap();
+    let request = got.recv().unwrap();
+    assert!(request.starts_with("GET /zarr.json "), "{request}");
+    assert!(
+        !request.to_ascii_lowercase().contains("authorization"),
+        "{request}"
+    );
+    assert!(!request.contains("t0ken"), "{request}");
+    let (other, got) = server(ok);
+    let foreign = HttpStore::new(&other, Credential::new(&base, "t0ken"));
+    pollster::block_on(foreign.modified("zarr.json")).unwrap();
+    let request = got.recv().unwrap();
+    assert!(
+        !request.to_ascii_lowercase().contains("authorization"),
+        "{request}"
+    );
+    // a store whose address leaves its server's path
+    let (other, got) = server(ok);
+    let inner = Credential::new(&format!("{other}/serve/"), "t0ken");
+    let outside = HttpStore::new(&format!("{other}/elsewhere/a.zarr"), inner);
+    pollster::block_on(outside.get("zarr.json", ByteRange::All)).unwrap();
+    let request = got.recv().unwrap();
+    assert!(
+        !request.to_ascii_lowercase().contains("authorization"),
         "{request}"
     );
 }

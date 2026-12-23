@@ -398,8 +398,9 @@ pub fn checks(
     );
     run(
         "a_locked_store_is_read_with_the_token_property_which_is_never_shown",
-        &|| token(base, &page),
-        &[],
+        &|| token(base, &page, out),
+        // (the slide of the other host is a Zarr v2 store: it is asked for a zarr.json first)
+        &["the server responded with a status of 404"],
     );
     run(
         "a_token_set_before_the_element_is_defined_opens_its_store",
@@ -865,7 +866,10 @@ fn back_forward(base: &str, page: &str) -> Result<(), String> {
 /// under the host's `/locked/` draws with its `token` property set; Copy link copies its view's
 /// link; the token is in no attribute, no event, no link copied and no console line. A token
 /// given as an attribute is said and left out.
-fn token(base: &str, page: &str) -> Result<(), String> {
+fn token(base: &str, page: &str, out: &Path) -> Result<(), String> {
+    // another host, which takes any header and tells what it was asked
+    let slide = super::token::slide_elsewhere(out)?;
+    let other = voxstrata_devhost::serve(out.to_owned(), 0).map_err(|e| e.to_string())?;
     open(page)?;
     let secret = voxstrata_devhost::LOCKED_TOKEN;
     eval(&format!(
@@ -889,6 +893,22 @@ fn token(base: &str, page: &str) -> Result<(), String> {
         return Err(format!("Copy link should copy the view's link: {link}"));
     }
     never_shown(secret)?;
+    // the token is that of the element's store: a slide the element names on another host is
+    // read without it
+    eval(&format!(
+        "() => {{ const e = document.createElement('voxstrata-studio'); e.id = 'c'; e.setAttribute('store', '{base}locked/geometry-slide-field.zarr'); e.setAttribute('slide', 'http://127.0.0.1:{}/open/{slide}'); e.token = '{secret}'; document.getElementById('column').append(e); return 1 }}",
+        other.port
+    ))?;
+    wait_on("c", "the locked store", Duration::from_secs(120), |s| {
+        s["geometry"].is_string() && s["settled"] == true
+    })?;
+    super::token::never_given_a_token(&other, slide, "an element's slide on another host")?;
+    wait_on(
+        "c",
+        "the slide of the other host",
+        Duration::from_secs(120),
+        |s| s["slide"].is_object() && s["settled"] == true,
+    )?;
     put(
         r#"<voxstrata-studio id="b" token="seen-by-all" style="height: 120px"></voxstrata-studio>"#,
     )?;

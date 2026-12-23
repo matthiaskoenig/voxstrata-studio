@@ -4,6 +4,7 @@
 //! or writes the page's address or history (`cargo xtask check-deps` holds every other one, and
 //! `element.js`, to that).
 
+use voxstrata_studio::Credential;
 use voxstrata_studio::PageLink;
 use wasm_bindgen::prelude::*;
 
@@ -51,9 +52,10 @@ fn write_address(query: &str) {
     }
 }
 
-/// Keep `token` (typed by the reader, taken by its server) for the tab: in this page's entry
-/// of its history (`history.state.token`), never in its address, where a reload finds it.
-fn keep_token(token: &str) {
+/// Keep `token` (typed by the reader, taken by its server) for the tab, with the server it is
+/// for: in this page's entry of its history (`history.state.token` and `tokenFor`), never in
+/// its address, where a reload finds it.
+fn keep_token(token: &Credential) {
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -66,7 +68,8 @@ fn keep_token(token: &str) {
         .ok()
         .filter(|s| s.is_object())
         .unwrap_or_else(|| js_sys::Object::new().into());
-    let kept = js_sys::Reflect::set(&state, &"token".into(), &token.into());
+    let kept = js_sys::Reflect::set(&state, &"token".into(), &token.secret().into())
+        .and_then(|_| js_sys::Reflect::set(&state, &"tokenFor".into(), &token.server().into()));
     let url = format!(
         "{}{}",
         location.pathname().unwrap_or_default(),
@@ -88,16 +91,20 @@ pub async fn bench_bricks(
     level: u8,
     time: u32,
 ) -> Result<f64, JsValue> {
+    let token = token.and_then(|t| voxstrata_studio::credential_of(&url, &t));
     voxstrata_studio::bench_bricks(&url, token, &field, level, time)
         .await
         .map_err(|e| JsValue::from_str(&e))
 }
 
-/// The token of `voxstrata serve` the page reads with: from the fragment (`#token=`), which
-/// it then leaves (the address bar and the history are seen and kept: it is a password), to
-/// stay only with this page's entry of the tab's history (`history.state`), where a page
-/// loaded again (reloaded, or back from the back/forward cache, [`crate::leaving`]) finds it.
-fn page_token(window: &web_sys::Window) -> Result<Option<String>, JsValue> {
+/// The token of `voxstrata serve` the page reads with, as that of the server it is for: from
+/// the fragment (`#token=`), where it is the token of the server of `page` (its `server`, else
+/// its store's), which it then leaves (the address bar and the history are seen and kept: it is
+/// a password), to stay only with this page's entry of the tab's history (`history.state`,
+/// with its server), where a page loaded again (reloaded, or back from the back/forward cache,
+/// [`crate::leaving`]) finds it. A token kept is that of the server it was kept for, whatever
+/// the page's address names by now.
+fn page_token(window: &web_sys::Window, page: &PageLink) -> Result<Option<Credential>, JsValue> {
     let location = window.location();
     let history = window.history()?;
     let Some(token) = location
@@ -105,18 +112,26 @@ fn page_token(window: &web_sys::Window) -> Result<Option<String>, JsValue> {
         .ok()
         .and_then(|h| h.strip_prefix("#token=").map(str::to_owned))
     else {
-        let kept = history
-            .state()
-            .ok()
-            .and_then(|state| js_sys::Reflect::get(&state, &"token".into()).ok())
-            .and_then(|token| token.as_string());
-        return Ok(kept);
+        let state = history.state().ok();
+        let kept = |name: &str| {
+            state
+                .as_ref()
+                .and_then(|state| js_sys::Reflect::get(state, &name.into()).ok())
+                .and_then(|value| value.as_string())
+        };
+        return Ok(kept("token")
+            .zip(kept("tokenFor"))
+            .and_then(|(token, server)| Credential::new(&server, &token)));
     };
+    let token = voxstrata_studio::credential_of_link(page, &token);
     let state = js_sys::Object::new();
-    js_sys::Reflect::set(&state, &"token".into(), &token.as_str().into())?;
+    if let Some(token) = &token {
+        js_sys::Reflect::set(&state, &"token".into(), &token.secret().into())?;
+        js_sys::Reflect::set(&state, &"tokenFor".into(), &token.server().into())?;
+    }
     let path = format!("{}{}", location.pathname()?, location.search()?);
     history.replace_state_with_url(&state, "", Some(&path))?;
-    Ok(Some(token))
+    Ok(token)
 }
 
 /// Load the page again when it is shown from the browser's back/forward cache (its workers
@@ -152,8 +167,8 @@ pub async fn start(
     crate::leaving::on_the_page(&window)?;
     load_again_from_the_cache(&window)?;
     let location = window.location();
-    let token = page_token(&window)?;
     let page = PageLink::read(&location.search()?);
+    let token = page_token(&window, &page)?;
     let canvas = window
         .document()
         .and_then(|d| d.get_element_by_id(canvas_id))

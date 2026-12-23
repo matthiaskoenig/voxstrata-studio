@@ -18,8 +18,9 @@ use voxstrata_render::{FemGeometry, FemId, MAX_TREES, Point, PointsId, Segment, 
 use crate::bridge::{FemData, SourceSpec};
 use crate::stage::Stage;
 
-/// Where a store over HTTP is read: its address and the bearer token of `voxstrata serve`.
-pub type At = (String, Option<String>);
+/// Where a store over HTTP is read: its address, and the token of its server where one was
+/// given for it.
+pub type At = (String, Option<voxstrata_data::Credential>);
 
 /// A raster's bricks (or why they are not drawn) and where a render worker reads it again
 /// (none: on this machine's disk).

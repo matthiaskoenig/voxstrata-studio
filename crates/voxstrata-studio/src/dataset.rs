@@ -2,6 +2,7 @@
 //! to know about it.
 
 use std::sync::{Arc, mpsc};
+use voxstrata_data::Credential;
 
 use voxstrata_data::BoxFuture;
 use voxstrata_data::mesh::MeshSource;
@@ -471,7 +472,7 @@ impl Dataset {
     /// The first field of the store at `address`: a URL (read with `token`,
     /// [`Dataset::open_current`]), or a directory of this machine. It blocks on the network or
     /// the disk: run it off the window's thread.
-    pub async fn open_at(address: &str, token: Option<String>) -> Result<Dataset, OpenError> {
+    pub async fn open_at(address: &str, token: Option<Credential>) -> Result<Dataset, OpenError> {
         #[cfg(not(target_arch = "wasm32"))]
         if !(address.starts_with("http://") || address.starts_with("https://")) {
             return Dataset::open(std::path::Path::new(address), None);
@@ -483,7 +484,7 @@ impl Dataset {
     /// (its generation is gone) is opened where its server serves it now.
     pub async fn open_current(
         url: &str,
-        token: Option<String>,
+        token: Option<Credential>,
         field: Option<String>,
     ) -> Result<Dataset, OpenError> {
         let opened = Dataset::open_url(url, token.clone(), field.clone()).await;
@@ -532,7 +533,7 @@ impl Dataset {
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn open_url(
         url: &str,
-        token: Option<String>,
+        token: Option<Credential>,
         field: Option<String>,
     ) -> Result<Dataset, OpenError> {
         Dataset::open_http(url, token, field)
@@ -544,7 +545,7 @@ impl Dataset {
     #[cfg(not(target_arch = "wasm32"))]
     async fn open_http(
         url: &str,
-        token: Option<String>,
+        token: Option<Credential>,
         field: Option<String>,
     ) -> Result<Dataset, OpenError> {
         use voxstrata_io::zarr3::HttpStore;

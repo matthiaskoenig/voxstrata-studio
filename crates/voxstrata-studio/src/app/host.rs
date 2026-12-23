@@ -88,8 +88,7 @@ impl StudioApp {
         if link.opens() != PageLink::read(&self.link_query()).opens() {
             return false;
         }
-        let token = self.link_token.clone();
-        self.show_view(link, token);
+        self.show_view(link, None);
         // shown in the next frame, which nothing else may ask for
         self.base.ctx.request_repaint();
         true

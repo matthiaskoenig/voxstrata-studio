@@ -15,7 +15,10 @@ fn store(path: &str, written: u32) -> StoreEntry {
 }
 
 fn client(fake: &FakeServe, token: Option<&str>) -> ServeClient {
-    ServeClient::new(fake.base().clone(), token.map(str::to_owned))
+    match token {
+        Some(token) => ServeClient::with_token(fake.base().clone(), token),
+        None => ServeClient::new(fake.base().clone(), None),
+    }
 }
 
 /// The events within `wait`, until `done` says enough.
@@ -237,4 +240,24 @@ fn a_started_run_streams_and_stop_says_so() {
     assert_eq!(stopped.state, RunState::Stopped);
     let got = collect(&stream, Duration::from_secs(5), |got| !got.is_empty());
     assert_eq!(got, vec![StreamEvent::Message(ServeMessage::Run(stopped))]);
+}
+
+#[test]
+fn a_client_asks_with_a_token_only_the_server_it_was_given_for() {
+    use voxstrata_compute::serve::Credential;
+    let locked = FakeServe::start(vec![store("runs/a", 3)], Some("s3cret"));
+    let other = FakeServe::start(vec![store("runs/b", 3)], Some("s3cret"));
+    let given = Credential::new(locked.base().as_str(), "s3cret");
+    // its own server takes it
+    let own = ServeClient::new(locked.base().clone(), given.clone());
+    assert!(own.credential().is_some());
+    assert!(pollster::block_on(own.stores()).is_ok());
+    // a client of another server is not given it: that server, which would take the very same
+    // token, is asked without one
+    let foreign = ServeClient::new(other.base().clone(), given);
+    assert!(foreign.credential().is_none());
+    assert_eq!(
+        pollster::block_on(foreign.stores()).unwrap_err(),
+        ServeError::Unauthorized
+    );
 }

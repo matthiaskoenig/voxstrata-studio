@@ -9,6 +9,7 @@
 //! bricks the atlas holds, what failed, whether it rests, the picks, its frame times.
 
 use std::sync::Arc;
+use voxstrata_data::Credential;
 
 use serde::{Deserialize, Serialize};
 /// Why a read failed, as it crosses between the page's workers (encoded as their messages are).
@@ -25,8 +26,8 @@ use voxstrata_render::{
 pub struct SlideSpec {
     /// The slide store's address (a URL; natively also a directory).
     pub url: String,
-    /// The bearer token it is read with.
-    pub token: Option<String>,
+    /// The token of its server, where one was given for it.
+    pub token: Option<Credential>,
 }
 
 /// Why the device which draws does not show a slide the window opened.
@@ -61,8 +62,8 @@ pub enum SourceSpec {
     Store {
         /// The store's address.
         url: String,
-        /// The bearer token of `voxstrata serve`.
-        token: Option<String>,
+        /// The token of its server, where one was given for it.
+        token: Option<Credential>,
         /// The field.
         field: String,
     },
@@ -70,8 +71,8 @@ pub enum SourceSpec {
     Raster {
         /// The store's address.
         url: String,
-        /// The bearer token of `voxstrata serve`.
-        token: Option<String>,
+        /// The token of its server, where one was given for it.
+        token: Option<Credential>,
         /// The raster's id.
         raster: String,
     },

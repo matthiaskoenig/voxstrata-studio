@@ -165,7 +165,7 @@ fn the_worker_makes_its_pieces_again_on_a_new_device_once_its_device_is_lost() {
 fn an_opening_is_told_from_its_first_byte() {
     let open = ToMesh::Open {
         url: "http://127.0.0.1/s/result.zarr".to_owned(),
-        token: Some("t".to_owned()),
+        token: voxstrata_studio::Credential::new("http://127.0.0.1/", "t"),
     };
     assert!(ToMesh::is_open(&encode(&open)));
     // the opening of the page's run's store too: a worker started again holds it first

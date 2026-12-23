@@ -1,6 +1,7 @@
 //! The dataset model of voxstrata-studio: typed arrays, multiscale grids, meshes, graphs, tile
 //! pyramids, time axes, units and coordinate frames.
 
+pub mod credential;
 pub mod mesh;
 pub mod schedule;
 pub mod volume;
@@ -9,6 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub use contracts::{ImageKind, TagKind};
+pub use credential::{Credential, Keyring};
 
 /// A boxed future, `Send` off the web (browser futures hold JavaScript values).
 #[cfg(not(target_arch = "wasm32"))]

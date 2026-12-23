@@ -5,6 +5,7 @@
 //! ([`crate::slide_bar`]) shows and hides it and sets its brightness, contrast and opacity.
 
 use std::sync::Arc;
+use voxstrata_data::Credential;
 
 use voxstrata_doc::format::{NBSP, distinct_digits, format_count, format_number};
 use voxstrata_io::slide::{Fit, Refusal, Slide};
@@ -177,7 +178,7 @@ pub async fn open_spec(spec: &SlideSpec) -> Result<Slide, String> {
 
 /// Open the slide at `address` (a directory, or a URL read with `token`); why it could not be,
 /// in the window's words.
-pub async fn open(address: String, token: Option<String>) -> Added {
+pub async fn open(address: String, token: Option<Credential>) -> Added {
     let spec = SlideSpec {
         url: address,
         token,

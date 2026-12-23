@@ -7,17 +7,19 @@ use std::time::Duration;
 
 use super::ranges::{self, Answer, Ends, Transport};
 use super::{BoxFuture, ByteRange, Store};
-use voxstrata_data::DataError;
+use voxstrata_data::{Credential, DataError};
 
 /// Seconds a read may take before it is given up.
 pub const TIMEOUT_SECONDS: u64 = 30;
 
-/// A store under a base URL: key `a/b` is `<base>/a/b`, with an optional bearer token. Parts of
-/// files are asked for by `Range` headers, and must come as such (206).
+/// A store under a base URL: key `a/b` is `<base>/a/b`, read with the token of its server where
+/// one was given for it. Parts of files are asked for by `Range` headers, and must come as such
+/// (206). A redirect is followed without the token (ureq never takes an `Authorization` header
+/// along one), so that it reaches no other host.
 #[derive(Debug, Clone)]
 pub struct HttpStore {
     base: String,
-    token: Option<String>,
+    credential: Option<Credential>,
     agent: ureq::Agent,
     ends: Arc<Ends>,
 }
@@ -65,8 +67,8 @@ impl Transport for HttpStore {
         if let Some(range) = range {
             request = request.header("Range", range);
         }
-        if let Some(token) = &self.token {
-            request = request.header("Authorization", format!("Bearer {token}"));
+        if let Some(bearer) = self.bearer(&url) {
+            request = request.header("Authorization", bearer);
         }
         let answer = request.call().map_err(|e| lost(&url, &e))?;
         let header = |name: &str| {
@@ -107,20 +109,31 @@ impl Transport for HttpStore {
 }
 
 impl HttpStore {
-    /// The store under `base` (its own query, if any, sent with each of its files), sending
-    /// `token` as a bearer token (none: no `Authorization` header).
-    pub fn new(base: &str, token: Option<String>) -> HttpStore {
+    /// The store under `base` (its own query, if any, sent with each of its files), read with
+    /// `credential` where that was given for its address (else, and with none: no
+    /// `Authorization` header).
+    pub fn new(base: &str, credential: Option<Credential>) -> HttpStore {
+        // (one given for another place is of no use here: it is not kept)
+        let credential = credential.filter(|c| c.covers(base));
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // (the default, said here because the token's safety rests on it)
+            .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
             .timeout_global(Some(Duration::from_secs(TIMEOUT_SECONDS)))
             .build()
             .new_agent();
         HttpStore {
             base: base.to_owned(),
-            token,
+            credential,
             agent,
             ends: Arc::new(Ends::by_suffix()),
         }
+    }
+
+    /// The `Authorization` header of a request to `url`: the token, where it was given for
+    /// that address.
+    fn bearer(&self, url: &str) -> Option<String> {
+        self.credential.as_ref()?.bearer_for(url)
     }
 
     /// The bytes of `key` in `range`; none where the server has no such file.
@@ -134,8 +147,8 @@ impl HttpStore {
     pub fn modified_blocking(&self, key: &str) -> Result<Option<f64>, DataError> {
         let url = self.url(key);
         let mut request = self.agent.head(&url);
-        if let Some(token) = &self.token {
-            request = request.header("Authorization", format!("Bearer {token}"));
+        if let Some(bearer) = self.bearer(&url) {
+            request = request.header("Authorization", bearer);
         }
         let answer = request.call().map_err(|e| lost(&url, &e))?;
         match answer.status().as_u16() {

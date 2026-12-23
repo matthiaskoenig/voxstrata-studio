@@ -4,8 +4,12 @@
 //! served as a host which compresses does (nginx's `gzip on`); under `/whole/` as one which knows
 //! no ranges does (whole, whatever was asked); under `/bucket/` as object storage with a CORS rule
 //! does (S3, R2: read by any page, no bearer token taken), and under `/blobs/` as one of these
-//! which takes no suffix range (Azure's blobs); under `/locked/` only to a request with the bearer token [`LOCKED_TOKEN`] (as
-//! `voxstrata serve` answers), else 401. A path of no file whose `.json` is one is answered with
+//! which takes no suffix range (Azure's blobs); under `/open/` as a host which lets any page
+//! read it and takes any header, a bearer token too (what a careless or a hostile host does: the
+//! tests look there for a token which must not arrive); under `/locked/` only to a request with
+//! the bearer token [`LOCKED_TOKEN`] (as `voxstrata serve` answers), else 401. A path under
+//! `/to/<port>/` is answered with a redirect to the rest of it on that port of 127.0.0.1 (a
+//! server which sends its reader to another host). A path of no file whose `.json` is one is answered with
 //! that, and whose `.events` is one with its server-sent events, the stream then held open: a
 //! static stand-in of a server's API (`api.json`, `api/events.events`). The requests are told
 //! as they come ([`Served::asked`]).
@@ -159,6 +163,19 @@ fn answer(mut stream: TcpStream, root: &Path, told: &Sender<String>) -> std::io:
         }
         asked.path = format!("/{rest}");
     }
+    if let Some((port, rest)) = asked
+        .path
+        .strip_prefix("/to/")
+        .and_then(|rest| rest.split_once('/'))
+        && port.parse::<u16>().is_ok()
+    {
+        // (any page may follow it: what it leads to decides who reads that)
+        return write!(
+            stream,
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port}/{rest}\r\n\
+             Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    }
     answer_file(stream, root, &asked)
 }
 
@@ -209,7 +226,10 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
     let compressing = under("/gzip/");
     let whole = under("/whole/");
     let blobs = under("/blobs/");
-    let bucket = under("/bucket/").or_else(|| blobs.clone());
+    let open = under("/open/");
+    let bucket = under("/bucket/")
+        .or_else(|| blobs.clone())
+        .or_else(|| open.clone());
     let range = asked
         .range
         .as_deref()
@@ -221,11 +241,16 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
             return write!(
                 stream,
                 "HTTP/1.1 200 OK\r\n{headers}Access-Control-Allow-Methods: GET, HEAD\r\n\
-                 Access-Control-Allow-Headers: Range\r\nContent-Length: 0\r\n\
-                 Connection: close\r\n\r\n"
+                 Access-Control-Allow-Headers: Range{}\r\nContent-Length: 0\r\n\
+                 Connection: close\r\n\r\n",
+                if open.is_some() {
+                    ", Authorization"
+                } else {
+                    ""
+                }
             );
         }
-        if asked.authorization.is_some() {
+        if asked.authorization.is_some() && open.is_none() {
             return write!(
                 stream,
                 "HTTP/1.1 400 Bad Request\r\n{headers}Content-Length: 0\r\n\

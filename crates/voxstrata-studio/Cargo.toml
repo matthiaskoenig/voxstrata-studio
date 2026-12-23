@@ -11,7 +11,7 @@ voxstrata-doc = { workspace = true, features = ["serde"] }
 voxstrata-pipeline.workspace = true
 voxstrata-kernels.workspace = true
 voxstrata-render = { workspace = true, features = ["serde"] }
-voxstrata-data.workspace = true
+voxstrata-data = { workspace = true, features = ["serde"] }
 voxstrata-io = { workspace = true, features = ["serde"] }
 voxstrata-ui.workspace = true
 voxstrata-compute.workspace = true

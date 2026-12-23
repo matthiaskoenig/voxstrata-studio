@@ -79,9 +79,9 @@ pub trait Store: Send + Sync {
     }
 }
 
-/// The store at `address`: a URL, read with `token` (its bearer token); a directory of this
-/// machine; in the browser, a folder the reader chose (`folder::keep`).
-pub fn store_at(address: &str, token: Option<String>) -> Arc<dyn Store> {
+/// The store at `address`: a URL, read with `credential` where that was given for it; a
+/// directory of this machine; in the browser, a folder the reader chose (`folder::keep`).
+pub fn store_at(address: &str, credential: Option<voxstrata_data::Credential>) -> Arc<dyn Store> {
     #[cfg(target_arch = "wasm32")]
     if folder::is_folder(address) {
         return Arc::new(folder::FolderStore::new(address));
@@ -90,7 +90,7 @@ pub fn store_at(address: &str, token: Option<String>) -> Arc<dyn Store> {
     if !(address.starts_with("http://") || address.starts_with("https://")) {
         return Arc::new(FsStore::new(std::path::Path::new(address)));
     }
-    Arc::new(HttpStore::new(address, token))
+    Arc::new(HttpStore::new(address, credential))
 }
 
 /// The days from 1970-01-01 to the date `y`-`m`-`d` of the proleptic Gregorian calendar.
