@@ -8,7 +8,8 @@ use voxstrata_ui::widgets::{
 };
 use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme_in, weight};
 
-use super::{MODES_DIFFER, Marks, Studio, link, ranges};
+use super::legends::MODES_DIFFER;
+use super::{Marks, Studio, link, ranges};
 use crate::slice_bar;
 
 impl Studio {

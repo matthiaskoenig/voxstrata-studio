@@ -12,10 +12,11 @@ use voxstrata_ui::widgets::{
 };
 use voxstrata_ui::{icons, text, theme, theme_in, weight};
 
-use super::{
-    CHROME_GAP, GEOMETRY_KINDS, LEGEND_BAR, LegendParts, PanelChrome, STATS, Studio, bands,
-    fitting_notes, format_length, hint_rooms, layer_clip, legend_extras, linear, nice_length,
+use super::legends::{
+    CHROME_GAP, LEGEND_BAR, LegendParts, PanelChrome, bands, fitting_notes, format_length,
+    hint_rooms, legend_extras,
 };
+use super::{GEOMETRY_KINDS, STATS, Studio, layer_clip, linear, nice_length};
 use crate::legend::LegendPlace;
 use crate::panel2d;
 use crate::probe::Aim;
