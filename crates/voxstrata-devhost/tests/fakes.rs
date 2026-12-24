@@ -110,6 +110,40 @@ fn the_first_root_is_half_until_it_may_be_whole() {
 }
 
 #[test]
+fn a_frame_and_the_end_wait_for_their_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("frames"),
+        &[("0/zarr.json", "first"), ("1/zarr.json", "second")],
+    );
+    let program = fakes::simulator(&json!({"frames": "frames", "gates": "go"}), dir.path());
+    let root = dir.path().join("out/result.zarr/zarr.json");
+    std::thread::scope(|scope| {
+        let out = dir.path().join("out");
+        let ran = scope.spawn(move || run(&program, &["run", "s", "--out", out.to_str().unwrap()]));
+        let holds = |text: &str| {
+            let started = Instant::now();
+            while std::fs::read_to_string(&root).unwrap_or_default() != text {
+                assert!(started.elapsed() < BOUND);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!root.exists());
+        write(dir.path(), &[("go0", "")]);
+        holds("first");
+        std::thread::sleep(Duration::from_millis(50));
+        holds("first");
+        write(dir.path(), &[("go1", "")]);
+        holds("second");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!ran.is_finished(), "it did not wait at its end");
+        write(dir.path(), &[("go2", "")]);
+        assert_eq!(ran.join().unwrap().status.code(), Some(0));
+    });
+}
+
+#[test]
 fn a_mesh_is_the_first_frame() {
     let dir = tempfile::tempdir().unwrap();
     write(

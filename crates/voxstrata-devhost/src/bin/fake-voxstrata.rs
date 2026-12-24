@@ -10,7 +10,7 @@ use serde_json::Value;
 use voxstrata_devhost::fakes::{CHILD_LIVES, SCRIPT};
 
 /// The keys a script may have.
-const KEYS: [&str; 14] = [
+const KEYS: [&str; 15] = [
     "version",
     "name",
     "version_ms",
@@ -18,6 +18,7 @@ const KEYS: [&str; 14] = [
     "lines",
     "frames",
     "half_until",
+    "gates",
     "step_ms",
     "exit",
     "stderr",
@@ -105,7 +106,11 @@ fn play() -> Result<u8, String> {
                         &dir.join(whole),
                     )?;
                 }
-                for frame in (0..).map(|i| frames.join(i.to_string())) {
+                for i in 0.. {
+                    if let Some(gates) = script["gates"].as_str() {
+                        wait_for(&dir.join(format!("{gates}{i}")))?;
+                    }
+                    let frame = frames.join(i.to_string());
                     if !frame.is_dir() {
                         break;
                     }
@@ -188,10 +193,15 @@ fn half(from: &Path, to: &Path, whole: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to)
         .and_then(|()| std::fs::write(to.join("zarr.json"), &root[..root.len() / 2]))
         .map_err(|e| format!("{}: {e}", to.display()))?;
+    wait_for(whole)
+}
+
+/// Wait until the file at `path` is there. (Not for ever: a test that failed makes none.)
+fn wait_for(path: &Path) -> Result<(), String> {
     let started = std::time::Instant::now();
-    while !whole.exists() {
+    while !path.exists() {
         if started.elapsed() > CHILD_LIVES {
-            return Err(format!("{} did not come", whole.display()));
+            return Err(format!("{} did not come", path.display()));
         }
         std::thread::sleep(Duration::from_millis(2));
     }
