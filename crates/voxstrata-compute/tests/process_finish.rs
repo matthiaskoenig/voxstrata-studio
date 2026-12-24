@@ -68,15 +68,17 @@ fn finish_ends_every_process_of_studio() {
         let _ = wake.send(());
     }));
     runner.start(request.clone());
-    let told = told_until(
-        &mut runner,
-        &woken,
-        |e| matches!(e, RunEvent::Log(line) if line.parse::<i32>().is_ok()),
-    );
-    let Some(RunEvent::Log(pid)) = told.last() else {
-        unreachable!()
+    let mut told = Vec::new();
+    let pid = |events: &[RunEvent]| {
+        events.iter().find_map(|e| match e {
+            RunEvent::Log(line) => line.parse::<i32>().ok(),
+            _ => None,
+        })
     };
-    groups.push(pid.parse().unwrap());
+    told_until(&mut runner, &woken, &mut told, "its number", |events| {
+        pid(events).is_some()
+    });
+    groups.push(pid(&told).unwrap());
 
     // called from two threads at once, as the window's end and the watchdog may
     let finished = finishing(2);
@@ -98,32 +100,21 @@ fn finish_ends_every_process_of_studio() {
     let late = Watched::try_start(launch(std::env::current_exe().unwrap(), &["--list"]));
     assert!(matches!(late, Err(StartError::Closing)));
     // the run was stopped too, and the next is before it has a process
-    let stopped = RunEvent::Ended(RunEnd::Stopped);
-    told_until(&mut runner, &woken, |e| *e == stopped);
+    let stopped = |events: &[RunEvent]| events.last() == Some(&RunEvent::Ended(RunEnd::Stopped));
+    told_until(&mut runner, &woken, &mut told, "its end", stopped);
+    told.clear();
     runner.start(request);
-    let told = told_until(&mut runner, &woken, |e| *e == stopped);
+    told_until(
+        &mut runner,
+        &woken,
+        &mut told,
+        "the end of the next",
+        stopped,
+    );
     assert!(!told.contains(&RunEvent::State(RunState::Running)));
     // and with nothing left it returns, however often it is called
     let again = finishing(1);
     again.recv_timeout(BOUND).expect("a later one returns");
-}
-
-/// What `runner` tells up to the event that is `last`, waited for by its wakes.
-fn told_until(
-    runner: &mut LocalRunner,
-    woken: &Receiver<()>,
-    last: impl Fn(&RunEvent) -> bool,
-) -> Vec<RunEvent> {
-    let mut told = Vec::new();
-    loop {
-        told.extend(runner.take());
-        if let Some(at) = told.iter().position(&last) {
-            told.truncate(at + 1);
-            return told;
-        }
-        let woken = woken.recv_timeout(BOUND);
-        assert!(woken.is_ok(), "it did not come: {told:?}");
-    }
 }
 
 /// Call `finish` on `threads` threads at once: a message as each returns. (On threads of their

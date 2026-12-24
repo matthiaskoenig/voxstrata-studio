@@ -106,6 +106,9 @@ pub trait Runner {
 pub enum RunEvent {
     /// It got to this state.
     State(RunState),
+    /// The folder of the disk it has for itself, once that is made. It is told once, and also for a
+    /// run that then fails. (Only of a run on this machine.)
+    Folder(PathBuf),
     /// A line for the log, as text alone. Of many that are not taken the oldest are let go.
     Log(String),
     /// Its store can be opened. It is told once.
@@ -141,7 +144,8 @@ pub enum StoreAt {
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunEnd {
-    /// It reached its end.
+    /// It reached its end. A [`RunEvent::Store`] may not have come: a simulator that ends without
+    /// an error and without a result is done too, and the log says that there is none.
     Done {
         /// How long the simulator ran.
         seconds: f64,

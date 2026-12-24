@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tempfile::TempDir;
 use voxstrata_compute::process::{Ended, Launch, Process, ProcessEvent, StartError, Stream};
+use voxstrata_compute::run::{RunEvent, Runner};
 use voxstrata_devhost::fakes;
 
 /// How long anything here is waited for before the test fails.
@@ -118,6 +119,28 @@ impl Watched {
         match self.events.last() {
             Some(ProcessEvent::Ended(ended)) => ended.clone(),
             _ => unreachable!(),
+        }
+    }
+}
+
+/// Add what `runner` tells to `events` until they fulfil `done`, looking again at each wake.
+pub fn told_until(
+    runner: &mut dyn Runner,
+    woken: &Receiver<()>,
+    events: &mut Vec<RunEvent>,
+    what: &str,
+    done: impl Fn(&[RunEvent]) -> bool,
+) {
+    let end = Instant::now() + BOUND;
+    loop {
+        events.extend(runner.take());
+        if done(events) {
+            return;
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if woken.recv_timeout(left).is_err() {
+            let last = &events[events.len().saturating_sub(5)..];
+            panic!("{what} did not come; the last it told: {last:?}");
         }
     }
 }

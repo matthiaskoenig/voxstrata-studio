@@ -122,18 +122,7 @@ impl Bench {
 
     /// Wait until what it told fulfils `done`, looking again at each wake.
     fn until(&mut self, what: &str, done: impl Fn(&[RunEvent]) -> bool) {
-        let end = Instant::now() + BOUND;
-        loop {
-            self.events.extend(self.runner.take());
-            if done(&self.events) {
-                return;
-            }
-            let left = end.saturating_duration_since(Instant::now());
-            if self.woken.recv_timeout(left).is_err() {
-                let last = &self.events[self.events.len().saturating_sub(5)..];
-                panic!("{what} did not come; the last it told: {last:?}");
-            }
-        }
+        told_until(&mut self.runner, &self.woken, &mut self.events, what, done);
     }
 
     /// Wait for the end: it is told once and last, and nothing is left of the simulator.
@@ -206,6 +195,14 @@ impl Bench {
         stores.collect()
     }
 
+    fn folders(&self) -> Vec<&PathBuf> {
+        let folders = self.events.iter().filter_map(|e| match e {
+            RunEvent::Folder(folder) => Some(folder),
+            _ => None,
+        });
+        folders.collect()
+    }
+
     fn sub(&self, name: &str) -> PathBuf {
         self.runs().join(name)
     }
@@ -260,8 +257,9 @@ fn a_run_gets_its_own_folder_and_a_copy_of_the_study() {
     assert!(log.contains("one\ntwo\n") && log.contains("x\n"), "{log}");
     assert_eq!(bench.states(), [RunState::Starting, RunState::Running]);
     assert_eq!(bench.events[0], RunEvent::State(RunState::Starting));
-    // the first line says where the run is
-    assert!(bench.logs()[0].contains(sub.to_str().unwrap()));
+    // where it is, once and before the simulator runs
+    assert_eq!(bench.folders(), [&sub]);
+    assert_eq!(bench.events[1], RunEvent::Folder(sub.clone()));
     assert!(
         ["one", "two", "x"]
             .iter()
@@ -382,6 +380,17 @@ fn held() -> (
     std::sync::mpsc::Sender<()>,
     Receiver<()>,
 ) {
+    held_then(std::env::current_exe().unwrap().into())
+}
+
+/// [`held`], where the lookup then finds that the compiler is `named` so.
+fn held_then(
+    named: OsString,
+) -> (
+    impl Fn(&str) -> Option<OsString> + Send + Sync,
+    std::sync::mpsc::Sender<()>,
+    Receiver<()>,
+) {
     let (go, gone) = channel::<()>();
     let (at, held) = channel();
     let gate = Mutex::new((gone, at));
@@ -390,7 +399,7 @@ fn held() -> (
         let _ = gate.1.send(());
         // (an error: the test let it go for good)
         let _ = gate.0.recv_timeout(BOUND);
-        Some(std::env::current_exe().unwrap().into())
+        Some(named.clone())
     };
     (env, go, held)
 }
@@ -428,6 +437,67 @@ fn a_stop_before_the_process_is_there_starts_none() {
         ]
     );
     assert_eq!((bench.pids().len(), bench.subs().len()), (0, 0));
+}
+
+/// What a run tells that is stopped while its lookup is held, which then goes on.
+fn stopped_while_held(
+    named: OsString,
+    change: impl Fn(&Bench, &mut LocalOptions),
+) -> Vec<RunEvent> {
+    let (env, go, held) = held_then(named);
+    let mut bench = Bench::with(json!({"lines": ["up"]}), env);
+    let mut request = bench.request();
+    let TargetOptions::Local(options) = &mut request.options;
+    change(&bench, options);
+    bench.runner.start(request);
+    held.recv_timeout(BOUND).unwrap();
+    bench.runner.stop();
+    drop(go);
+    bench.end();
+    assert_eq!(bench.pids().len(), 0);
+    std::mem::take(&mut bench.events)
+}
+
+#[test]
+fn a_stop_before_a_step_that_fails_ends_as_stopped() {
+    let ends = [
+        RunEvent::State(RunState::Starting),
+        RunEvent::State(RunState::Stopping),
+        RunEvent::Ended(RunEnd::Stopped),
+    ];
+    let found = OsString::from(std::env::current_exe().unwrap());
+    // no compiler
+    let missing = "/no/such/compiler".into();
+    assert_eq!(stopped_while_held(missing, |_, _| ()), ends);
+    // no simulator
+    let events = stopped_while_held(found.clone(), |bench, options| {
+        options.simulator = bench.dir.path().join("no-such-program");
+    });
+    assert_eq!(events, ends);
+    // no folder of runs
+    let events = stopped_while_held(found, |bench, options| {
+        options.runs = bench.simulator.clone();
+    });
+    assert_eq!(events, ends);
+}
+
+#[test]
+fn a_stop_while_a_missing_simulator_is_started_is_no_failure() {
+    // (a stop at each moment up to the failure: it comes before the end or finds none)
+    let mut bench = Bench::new(json!({}));
+    let missing = bench.dir.path().join("no-such-program");
+    for i in 0..200_u64 {
+        let mut request = bench.request();
+        let TargetOptions::Local(options) = &mut request.options;
+        options.simulator = missing.clone();
+        bench.runner.start(request);
+        std::thread::sleep(Duration::from_micros(i * 10));
+        bench.runner.stop();
+        let end = bench.end();
+        let stopping = bench.states().contains(&RunState::Stopping);
+        assert_eq!(end == RunEnd::Stopped, stopping, "{:?}", bench.events);
+        bench.events.clear();
+    }
 }
 
 #[test]
@@ -567,8 +637,14 @@ fn a_root_that_never_gets_whole_is_not_told() {
     let root = bench.dir.path().join("frames/0/zarr.json");
     std::fs::write(root, r#"{"zarr_format": "#).unwrap();
     bench.start();
-    bench.end();
+    assert!(matches!(bench.end(), RunEnd::Done { .. }));
     assert_eq!(bench.stores().len(), 0);
+    // the user is told, once
+    let says = |line: &&&str| line.contains("no result");
+    let out = bench.sub("channel-001").join("out");
+    let told: Vec<_> = bench.logs().iter().filter(says).copied().collect();
+    assert_eq!(told.len(), 1, "{:?}", bench.logs());
+    assert!(told[0].contains(out.to_str().unwrap()), "{told:?}");
 }
 
 #[test]
@@ -627,6 +703,48 @@ fn a_refused_run_leads_to_the_field_the_simulator_names() {
 }
 
 #[test]
+fn a_known_path_with_a_space_leads_to_no_field() {
+    let mut bench = Bench::new(json!({}));
+    let tumor = bench.dir.path().join("tumor cells");
+    let model = bench.dir.path().join("the time of cells/cell.xml");
+    let mut request = bench.request();
+    request.study["cells"]["model"] = model.to_str().unwrap().into();
+    let TargetOptions::Local(options) = &mut request.options;
+    options.runs = tumor.join("runs");
+    let cases = [
+        // the reviewer's
+        (
+            format!(
+                "cannot write {}: No space left on device",
+                tumor.join("runs/channel-001/out/result.zarr").display()
+            ),
+            None,
+        ),
+        // as `voxstrata run` 0.3.0-rc.1 says it: its `result` is not that of the study
+        (
+            format!(
+                "result store: cannot create {}: Not a directory (os error 20)",
+                tumor.join("runs/channel-002/out").display()
+            ),
+            None,
+        ),
+        (format!("cannot read '{}': gone", model.display()), None),
+        // what else it names still leads there
+        (
+            format!("{}: field 'P': diffusion must be > 0", model.display()),
+            Some(At::new(Part::Study, "/fields/1/diffusion")),
+        ),
+    ];
+    for (said, at) in cases {
+        let script = json!({"stderr": format!("error: {said}"), "exit": 1, "pids": "pids.txt"});
+        fakes::simulator(&script, bench.dir.path());
+        bench.runner.start(request.clone());
+        assert_eq!(bench.failure(), (said, at));
+        bench.events.clear();
+    }
+}
+
+#[test]
 fn a_failure_without_an_error_line_says_how_it_ended() {
     let mut bench = Bench::new(json!({"stderr": "Segmentation of all\n\n", "exit": 7}));
     bench.start();
@@ -679,6 +797,7 @@ fn a_simulator_that_does_not_start_is_named() {
     assert!(message.contains(missing.to_str().unwrap()), "{message}");
     assert_eq!(at, None);
     assert_eq!(bench.states(), [RunState::Starting]);
+    assert_eq!(bench.folders(), [&bench.sub("channel-001")]);
 }
 
 #[test]
@@ -876,15 +995,28 @@ fn a_simulator_that_writes_without_end_does_not_fill_the_memory() {
     assert_eq!(bench.logs().last(), Some(&lines[written - 1].as_str()));
     assert_eq!(bench.states(), [RunState::Starting, RunState::Running]);
     assert_eq!(bench.stores().len(), 1);
+    assert_eq!(bench.folders(), [&bench.sub("channel-001")]);
     assert!(matches!(bench.end(), RunEnd::Done { .. }));
     let log = std::fs::read_to_string(bench.sub("channel-001/run.log")).unwrap();
     assert!(log.lines().eq(lines.iter().map(String::as_str)));
 }
 
-/// What this machine refuses of a study that is checked first.
-fn refused(study: &Value, scene: &Value, engine: Option<Engine>) -> (usize, Vec<Message>) {
+/// Options that leave all to the simulator.
+fn plain_options() -> LocalOptions {
+    LocalOptions {
+        simulator: "/voxstrata".into(),
+        runs: "/runs".into(),
+        engine: None,
+        voxel_um: None,
+        threads: None,
+        device: Device::Auto,
+    }
+}
+
+/// How many errors a study has, and what this machine refuses of it.
+fn refused(study: &Value, scene: &Value, options: &LocalOptions) -> (usize, Vec<Message>) {
     let checked = Checker::new().check(study, scene, &Facts::default());
-    let messages = refusal(&checked, study, scene, engine);
+    let messages = refusal(&checked, study, scene, options);
     for message in &messages {
         assert_eq!(
             (message.level, message.layer),
@@ -894,34 +1026,146 @@ fn refused(study: &Value, scene: &Value, engine: Option<Engine>) -> (usize, Vec<
     (checked.errors(), messages)
 }
 
+/// A study of the finite elements on lobules that the voxel engine can take too.
+fn lobules() -> (Value, Value) {
+    let mut study = parsed(PERFUSED);
+    study["fields"][0]["diffusion"] = json!(500);
+    (study, parsed(LOBULES))
+}
+
+fn engine(engine: Engine, voxel_um: Option<f64>) -> LocalOptions {
+    LocalOptions {
+        engine: Some(engine),
+        voxel_um,
+        ..plain_options()
+    }
+}
+
 #[test]
 fn an_engine_of_the_options_is_checked_with_its_own_checks() {
     let (channel, tissue) = (parsed(STUDY), parsed(SCENE));
     // the study's own engine was checked
-    assert_eq!(refused(&channel, &tissue, None), (0, vec![]));
-    assert_eq!(refused(&channel, &tissue, Some(Engine::Voxel)), (0, vec![]));
-    let (_, messages) = refused(&channel, &tissue, Some(Engine::Fem));
+    assert_eq!(refused(&channel, &tissue, &plain_options()), (0, vec![]));
+    let own = engine(Engine::Voxel, None);
+    assert_eq!(refused(&channel, &tissue, &own), (0, vec![]));
+    let (_, messages) = refused(&channel, &tissue, &engine(Engine::Fem, None));
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].at, At::new(Part::Scene, "/mesh/format"));
     assert!(messages[0].text.contains("requires the voxel engine"));
     // lobules of the finite elements, which the voxel engine maps to its grid: the table of the
     // diffusion is not for it, and a number is
-    let (mut study, scene) = (parsed(PERFUSED), parsed(LOBULES));
-    let own = refused(&study, &scene, Some(Engine::Fem));
+    let (study, scene) = (parsed(PERFUSED), parsed(LOBULES));
+    let own = refused(&study, &scene, &engine(Engine::Fem, None));
     assert_eq!(own, (0, vec![]));
-    let (_, messages) = refused(&study, &scene, Some(Engine::Voxel));
+    let mapped = engine(Engine::Voxel, Some(10.0));
+    let (_, messages) = refused(&study, &scene, &mapped);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].at, At::new(Part::Study, "/fields/0/diffusion"));
     assert!(
         messages[0].text.contains("takes a constant"),
         "{messages:?}"
     );
-    study["fields"][0]["diffusion"] = json!(500);
-    assert_eq!(refused(&study, &scene, Some(Engine::Voxel)), (0, vec![]));
+    let (study, scene) = lobules();
+    assert_eq!(refused(&study, &scene, &mapped), (0, vec![]));
+}
+
+/// The one message about `study`, which has no error itself: its place and its text.
+fn one_refusal(study: &Value, scene: &Value, options: &LocalOptions) -> (Part, String, String) {
+    let (errors, mut messages) = refused(study, scene, options);
+    assert_eq!(
+        (errors, messages.len()),
+        (0, 1),
+        "{options:?}: {messages:?}"
+    );
+    let message = messages.remove(0);
+    (message.at.part, message.at.pointer, message.text)
 }
 
 #[test]
-fn the_dynamic_exclusive_model_is_refused_here() {
+fn a_voxel_edge_is_for_a_finite_element_study_on_the_voxel_engine_alone() {
+    let (channel, tissue) = (parsed(STUDY), parsed(SCENE));
+    let (study, scene) = lobules();
+    let edge = |of: Option<Engine>| LocalOptions {
+        engine: of,
+        voxel_um: Some(10.0),
+        ..plain_options()
+    };
+    // it needs one
+    let (part, at, text) = one_refusal(&study, &scene, &engine(Engine::Voxel, None));
+    assert_eq!((part, at.as_str()), (Part::Scene, "/mesh"));
+    assert!(text.contains("Give the edge of its voxels"), "{text}");
+    // that is one
+    for um in [-1.0, 0.0, f64::NAN, f64::INFINITY] {
+        let (_, _, text) = one_refusal(&study, &scene, &engine(Engine::Voxel, Some(um)));
+        assert!(text.contains("must be finite and > 0"), "{text}");
+    }
+    // no other run takes one
+    for (study, scene, of) in [
+        (&study, &scene, None),
+        (&study, &scene, Some(Engine::Fem)),
+        (&channel, &tissue, None),
+        (&channel, &tissue, Some(Engine::Voxel)),
+    ] {
+        let (part, at, text) = one_refusal(study, scene, &edge(of));
+        assert_eq!((part, at.as_str()), (Part::Scene, "/mesh"));
+        assert!(text.contains("without the edge"), "{text}");
+    }
+}
+
+#[test]
+fn a_device_is_for_what_the_voxel_engine_runs_on_it() {
+    let (channel, tissue) = (parsed(STUDY), parsed(SCENE));
+    let (study, scene) = lobules();
+    let on = |device, options: LocalOptions| LocalOptions { device, ..options };
+    // the finite elements take none
+    for device in [Device::Cpu, Device::Cuda] {
+        for options in [plain_options(), engine(Engine::Fem, None)] {
+            let (part, at, text) = one_refusal(&study, &scene, &on(device, options));
+            assert_eq!((part, at.as_str()), (Part::Scene, "/mesh/format"));
+            assert!(text.contains("device to automatic"), "{text}");
+        }
+        let mapped = on(device, engine(Engine::Voxel, Some(10.0)));
+        assert_eq!(refused(&study, &scene, &mapped), (0, vec![]));
+    }
+    // what runs on the CPU alone
+    let cuda = on(Device::Cuda, plain_options());
+    let cpu = on(Device::Cpu, plain_options());
+    let (part, at, text) = one_refusal(&channel, &tissue, &cuda);
+    assert_eq!((part, at.as_str()), (Part::Scene, "/mesh/format"));
+    assert!(text.contains("choose the CPU"), "{text}");
+    assert_eq!(refused(&channel, &tissue, &cpu), (0, vec![]));
+    let mut cells = study;
+    cells["perfusion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("k_along");
+    cells["perfusion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("direction");
+    let field = cells["fields"][0].clone();
+    cells["fields"] = json!([field, field]);
+    for (i, id) in ["S", "P"].iter().enumerate() {
+        cells["fields"][i]["id"] = json!(id);
+        cells["fields"][i]["porosity"] = json!(0.2);
+    }
+    cells["cells"] = channel["cells"].clone();
+    cells["voxel"] = json!({"voxel_um": 10});
+    assert_eq!(refused(&cells, &scene, &cuda), (0, vec![]));
+    let start = json!([{
+        "id": "x", "center_um": [0, 0, 0], "radius_um": 50, "inside": 1, "outside": 0,
+    }]);
+    for (key, value) in [("cell_outputs", json!(["x"])), ("initial_states", start)] {
+        cells["voxel"] = json!({"voxel_um": 10, key: value});
+        let (part, at, text) = one_refusal(&cells, &scene, &cuda);
+        assert_eq!((part, at), (Part::Study, format!("/voxel/{key}")));
+        assert!(text.contains("choose the CPU"), "{text}");
+        assert_eq!(refused(&cells, &scene, &cpu), (0, vec![]));
+    }
+}
+
+/// The channel with the exclusive model, whose coupling is not given.
+fn exclusive() -> (Value, Value) {
     let (mut study, scene) = (parsed(STUDY), parsed(SCENE));
     study["time"]["dt"] = json!(0.5);
     study["voxel"] = json!({"exclusive": {
@@ -929,25 +1173,44 @@ fn the_dynamic_exclusive_model_is_refused_here() {
         "resistant_fraction": 0.5, "center_um": [400, 50, 50], "semiaxes_um": [100, 40, 40],
         "rotation_deg": [0, 0, 0],
     }});
+    (study, scene)
+}
+
+#[test]
+fn the_dynamic_exclusive_model_is_refused_here() {
+    let (mut study, scene) = exclusive();
     // (`dynamic` is what it is where nothing is said)
     for coupling in [None, Some("dynamic")] {
         if let Some(coupling) = coupling {
             study["voxel"]["exclusive"]["coupling"] = coupling.into();
         }
-        let (errors, messages) = refused(&study, &scene, None);
-        assert_eq!(errors, 0, "the contracts take it");
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].at, At::new(Part::Study, "/voxel/exclusive"));
-        assert!(messages[0].text.contains("browser"), "{messages:?}");
+        let (part, at, text) = one_refusal(&study, &scene, &plain_options());
+        assert_eq!((part, at.as_str()), (Part::Study, "/voxel/exclusive"));
+        assert!(text.contains("browser"), "{text}");
     }
-    // with fixed flows on vessel trees it runs here
+}
+
+#[test]
+fn an_exclusive_model_the_contracts_refuse_is_told_once() {
+    let options = plain_options();
+    // fixed flows off vessel trees
+    let (mut study, scene) = exclusive();
     study["voxel"]["exclusive"]["coupling"] = "fixed_vascular".into();
-    assert_eq!(refused(&study, &scene, None).1.len(), 1);
+    assert_eq!(refused(&study, &scene, &options), (1, vec![]));
+    // and flows that change on them
     let mut trees = scene;
-    trees["mesh"] = json!({"format": "voxels", "terminals": "trees"});
-    assert_eq!(refused(&study, &trees, None).1, []);
-    trees["mesh"]["terminals"] = "beads".into();
-    assert_eq!(refused(&study, &trees, None).1.len(), 1);
+    trees["mesh"] = json!({
+        "format": "voxels", "path": "set", "voxel_um": 100,
+        "bounds_um": [[0, 0, 0], [800, 800, 800]],
+        "terminals": "trees", "terminal_ball_um": 200,
+    });
+    study["perfusion"]["boundaries"] = json!([{"tag": "V_root", "pressure": 500}]);
+    for i in 0..2 {
+        study["fields"][i]["boundaries"][0]["tag"] = "P_root".into();
+    }
+    assert_eq!(refused(&study, &trees, &options), (0, vec![]));
+    study["voxel"]["exclusive"]["coupling"] = "dynamic".into();
+    assert_eq!(refused(&study, &trees, &options), (1, vec![]));
 }
 
 #[test]

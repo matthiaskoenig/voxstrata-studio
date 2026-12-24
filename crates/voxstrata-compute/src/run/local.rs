@@ -95,6 +95,8 @@ impl LocalRunner {
 }
 
 impl Runner for LocalRunner {
+    /// Nothing is checked here: the caller starts a study only if [`Checked`] has no error and
+    /// [`refusal`] nothing to say of it.
     fn start(&mut self, request: RunRequest) {
         if !self.shared.begin() {
             return;
@@ -273,10 +275,16 @@ impl Shared {
         state.said = false;
     }
 
-    /// The run ended: the next may start.
+    /// The run ended: the next may start. One that was stopped before it had a process is stopped,
+    /// whatever became of the step it was at.
     fn end(&self, end: RunEnd) {
         let mut state = self.lock();
         let going = state.going.take();
+        let unstarted = |going: &Going| going.stopping && going.process.is_none();
+        let end = match going.as_ref().is_some_and(unstarted) {
+            true => RunEnd::Stopped,
+            false => end,
+        };
         state.tell(RunEvent::Ended(end));
         drop(state);
         // (after a panic this stops its process)
@@ -307,15 +315,17 @@ fn run(shared: &Arc<Shared>, request: &RunRequest, env: &LocalEnv, kill_after: D
     if shared.stopping() {
         return RunEnd::Stopped;
     }
-    let folder = match prepare(request, options) {
+    let folder = match claim(&options.runs, &folder_name(&request.name)) {
         Ok(folder) => folder,
         Err(message) => return failed(message),
     };
+    shared.tell([RunEvent::Folder(folder.clone())]);
+    if let Err(message) = copy(request, &folder) {
+        return failed(message);
+    }
     if shared.stopping() {
         return RunEnd::Stopped;
     }
-    let line = format!("The run is in {}", folder.display());
-    shared.tell([RunEvent::Log(line)]);
     let out = folder.join("out");
     let launch = Launch {
         program: options.simulator.clone(),
@@ -335,19 +345,27 @@ fn run(shared: &Arc<Shared>, request: &RunRequest, env: &LocalEnv, kill_after: D
     };
     let started = Instant::now();
     shared.runs(&process);
-    let (ended, said) = follow(shared, &process, &out.join("result.zarr"));
+    let (ended, said, stored) = follow(shared, &process, &out.join("result.zarr"));
     match ended {
         Ended::Stopped => RunEnd::Stopped,
-        Ended::Code(0) => RunEnd::Done {
-            seconds: started.elapsed().as_secs_f64(),
-        },
-        ended => said.failure(&ended, study, scene),
+        Ended::Code(0) => {
+            let seconds = started.elapsed().as_secs_f64();
+            if !stored {
+                let line = format!(
+                    "The simulator ended without an error, but there is no result in {}.",
+                    out.display()
+                );
+                shared.tell([RunEvent::Log(line)]);
+            }
+            RunEnd::Done { seconds }
+        }
+        ended => said.failure(&ended, request, &options.runs),
     }
 }
 
 /// Pass on what `process` says until it ended, and tell of its `store` once its root is there: how
-/// it ended, and what it said of that.
-fn follow(shared: &Shared, process: &Process, store: &Path) -> (Ended, Said) {
+/// it ended, what it said of that, and whether the store was told.
+fn follow(shared: &Shared, process: &Process, store: &Path) -> (Ended, Said, bool) {
     let root = store.join("zarr.json");
     let mut said = Said::default();
     let mut told = false;
@@ -379,7 +397,7 @@ fn follow(shared: &Shared, process: &Process, store: &Path) -> (Ended, Said) {
             shared.tell(events);
         }
         if let Some(ended) = ended {
-            return (ended, said);
+            return (ended, said, told);
         }
         shared.wait((!told).then(|| look_at.saturating_duration_since(Instant::now())));
     }
@@ -412,12 +430,12 @@ impl Said {
         self.last = Some(line.to_owned());
     }
 
-    /// The failure of a simulator that `ended` so.
-    fn failure(self, ended: &Ended, study: &Value, scene: &Value) -> RunEnd {
+    /// The failure of a simulator that `ended` so, of the run `request` in a folder of `runs`.
+    fn failure(self, ended: &Ended, request: &RunRequest, runs: &Path) -> RunEnd {
         if let Some(error) = self.error {
             return RunEnd::Failed {
                 message: cut_at(&error, LONGEST_MESSAGE),
-                at: named(&error, study, scene),
+                at: named(&error, &request.study, &request.scene, runs),
             };
         }
         let how = match ended {
@@ -438,8 +456,25 @@ impl Said {
 ///
 /// The simulator puts what it was doing before the words of the contracts (`the cell model:
 /// cells.parameters[0] 'k': ...`), so what follows each colon is looked at too, for a place inside
-/// the one found so far. The paths of files are left out: a folder may be called `cells`.
-fn named(message: &str, study: &Value, scene: &Value) -> Option<At> {
+/// the one found so far. The paths of files are left out: a folder may be called `cells`. Those
+/// known, the folder `runs` and the files of the study and the scene, may have spaces in them.
+fn named(message: &str, study: &Value, scene: &Value, runs: &Path) -> Option<At> {
+    // (what the voxel engine puts before an error of its store: no `result` of the study)
+    let message = message.strip_prefix("result store: ").unwrap_or(message);
+    let runs = std::path::absolute(runs).unwrap_or_else(|_| runs.to_owned());
+    let mut known = vec![runs.display().to_string()];
+    paths(study, &mut known);
+    paths(scene, &mut known);
+    // (one may be in the folder of another)
+    known.sort_by_key(|path| std::cmp::Reverse(path.len()));
+    // the root alone, so that what follows is a path still and goes with it
+    let root = |path: &String| {
+        let root = Path::new(path).ancestors().last().unwrap_or(Path::new(""));
+        root.display().to_string()
+    };
+    let message = known.iter().fold(message.to_owned(), |message, path| {
+        message.replace(path, &root(path))
+    });
     let is_path = |word: &&str| Path::new(word.trim_start_matches(['\'', '"', '('])).is_absolute();
     let words: Vec<&str> = message.split(' ').filter(|word| !is_path(word)).collect();
     let message = words.join(" ");
@@ -457,10 +492,19 @@ fn named(message: &str, study: &Value, scene: &Value) -> Option<At> {
     found(Part::Study).or_else(|| found(Part::Scene))
 }
 
-/// Make the folder of the run and write its study and scene there; or a sentence that says what
-/// cannot be made.
-fn prepare(request: &RunRequest, options: &LocalOptions) -> Result<PathBuf, String> {
-    let folder = claim(&options.runs, &folder_name(&request.name))?;
+/// Add the texts of `value` that are absolute paths to `known`.
+fn paths(value: &Value, known: &mut Vec<String>) {
+    match value {
+        Value::String(text) if Path::new(text).is_absolute() => known.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| paths(item, known)),
+        Value::Object(keys) => keys.values().for_each(|item| paths(item, known)),
+        _ => {}
+    }
+}
+
+/// Write the study and the scene of the run into its `folder`; or a sentence that says what cannot
+/// be written.
+fn copy(request: &RunRequest, folder: &Path) -> Result<(), String> {
     for (name, value) in [
         ("study.json", &request.study),
         ("scene.json", &request.scene),
@@ -468,7 +512,7 @@ fn prepare(request: &RunRequest, options: &LocalOptions) -> Result<PathBuf, Stri
         let path = folder.join(name);
         write(&path, value).map_err(|e| format!("{} cannot be written: {e}.", path.display()))?;
     }
-    Ok(folder)
+    Ok(())
 }
 
 /// Write `value` to the new file at `path`, down to the disk.
@@ -546,32 +590,39 @@ pub fn compiler_needed(study: &Value, scene: &Value, options: &LocalOptions) -> 
         return None;
     }
     let engine = options.engine.or_else(|| check::engine(study, scene))?;
-    let given = |key: &str| {
-        study["voxel"][key]
-            .as_array()
-            .is_some_and(|v| !v.is_empty())
-    };
-    // what the voxel engine has for the CPU alone
-    let cpu_only =
-        scene["mesh"]["format"] == "avascular" || given("initial_states") || given("cell_outputs");
     let compiles = match (engine, options.device) {
         (Engine::Fem, _) | (Engine::Voxel, Device::Cpu) => true,
-        (Engine::Voxel, Device::Auto) => cpu_only,
+        (Engine::Voxel, Device::Auto) => cpu_only(study, scene).is_some(),
         (Engine::Voxel, Device::Cuda) => false,
     };
     compiles.then_some(engine)
 }
 
-/// Why this machine does not run a study that was `checked`, whatever the contracts say of it: the
-/// exclusive model with a flow that changes, which the native engine lacks, and what `engine`
-/// refuses where it is not the study's own.
+/// The place of what makes the voxel engine run a study on the CPU alone, if anything does.
+/// (`cpu_only` in the simulator, voxel/src/run.rs:423 of 0.3.0-rc.1.)
+fn cpu_only(study: &Value, scene: &Value) -> Option<At> {
+    if scene["mesh"]["format"] == "avascular" {
+        return Some(At::new(Part::Scene, "/mesh/format"));
+    }
+    let given = |key: &&str| {
+        let items = study["voxel"][*key].as_array();
+        items.is_some_and(|items| !items.is_empty())
+    };
+    let key = ["initial_states", "cell_outputs"].into_iter().find(given)?;
+    Some(At::new(Part::Study, format!("/voxel/{key}")))
+}
+
+/// Why this machine does not run a study that was `checked`, with these `options`, where the
+/// contracts say nothing of it: the exclusive model with a flow that changes, which the native
+/// engine lacks, what an engine refuses that is not the study's own, and options that are not for
+/// the study.
 ///
 /// What needs the mathematics or the sizes of the cell model is left to the run.
 pub fn refusal(
     checked: &Checked,
     study: &Value,
     scene: &Value,
-    engine: Option<Engine>,
+    options: &LocalOptions,
 ) -> Vec<Message> {
     let refused = |at, text| Message {
         level: Level::Error,
@@ -581,27 +632,108 @@ pub fn refusal(
     };
     let mut messages = Vec::new();
     let exclusive = &study["voxel"]["exclusive"];
-    let on_trees = scene["mesh"]["format"] == "voxels" && scene["mesh"]["terminals"] == "trees";
-    if !exclusive.is_null() && !(exclusive["coupling"] == "fixed_vascular" && on_trees) {
-        let text = "This machine runs voxel.exclusive only with the coupling fixed_vascular, on a \
-                    scene of voxels with vessel trees. With the coupling dynamic it runs in the \
-                    browser.";
-        let at = At::new(Part::Study, "/voxel/exclusive");
+    let coupling = &exclusive["coupling"];
+    let at = At::new(Part::Study, "/voxel/exclusive");
+    // where the contracts refuse the model itself, that is told already
+    let told = |m: &Message| m.level == Level::Error && m.at == at;
+    if !exclusive.is_null()
+        && (coupling.is_null() || coupling == "dynamic")
+        && !checked.messages.iter().any(told)
+    {
+        let text = "This machine does not run voxel.exclusive with the coupling dynamic. Run the \
+                    study in the browser.";
         messages.push(refused(at, text.to_owned()));
     }
-    let other = engine.filter(|engine| checked.engine != Some(*engine));
-    if let (Some(engine), Some(of_study), Some(of_scene)) = (other, &checked.study, &checked.scene)
+    let Some(own) = checked.engine else {
+        return messages;
+    };
+    let engine = options.engine.unwrap_or(own);
+    let mapped = (own, engine) == (Engine::Fem, Engine::Voxel);
+    if engine != own
+        && let (Some(of_study), Some(of_scene)) = (&checked.study, &checked.scene)
     {
         let result = match engine {
             Engine::Fem => check_fem(of_study, of_scene),
             // The voxel engine runs a study of the finite elements mapped to its grid, and
-            // `check_voxels` is for the mapped one. No rule depends on the edge of the voxels.
-            Engine::Voxel => lobule_voxel_study(of_study, of_scene, 10.0, None).map(drop),
+            // `check_voxels` is for the mapped one. Without an edge the other rules are checked
+            // with one of 10 um: none depends on its size.
+            Engine::Voxel => {
+                let edge = options.voxel_um.unwrap_or(10.0);
+                lobule_voxel_study(of_study, of_scene, edge, None).map(drop)
+            }
         };
         if let Err(error) = result {
             let text = error.to_string();
             messages.push(refused(place(&text, study, scene, Part::Study), text));
         }
     }
+    // Which engine takes a voxel edge is a rule of the simulator's command line alone: `engine_of`,
+    // voxstrata/src/main.rs:450 of 0.3.0-rc.1.
+    let edge = match options.voxel_um {
+        // (a scene that is not of lobules is not mapped with an edge either)
+        None if mapped && scene["mesh"]["format"] == "lobules" => Some(
+            "The voxel engine runs this study of the finite elements on a grid of voxels. Give \
+             the edge of its voxels, or choose the finite elements.",
+        ),
+        Some(_) if own == Engine::Voxel => Some(
+            "This study has its own voxels, and the edge of the voxels is for a study of the \
+             finite elements. Run it without the edge.",
+        ),
+        Some(_) if !mapped => Some(
+            "The finite elements have no voxels. Run the study without the edge of the voxels, or \
+             choose the voxel engine.",
+        ),
+        _ => None,
+    };
+    if let Some(text) = edge {
+        messages.push(refused(At::new(Part::Scene, "/mesh"), text.to_owned()));
+    }
+    match (engine, options.device) {
+        // As `run_command` has it, voxstrata/src/main.rs:799. (A study of the voxel engine that is
+        // to run on the finite elements is refused above for that.)
+        (Engine::Fem, Device::Cpu | Device::Cuda) if own == Engine::Fem => {
+            let text = "The device is for the voxel engine, and the finite elements run this \
+                        study. Set the device to automatic.";
+            let at = At::new(Part::Scene, "/mesh/format");
+            messages.push(refused(at, text.to_owned()));
+        }
+        (Engine::Voxel, Device::Cuda) => {
+            if let Some(at) = cpu_only(study, scene) {
+                let what = match at.pointer.as_str() {
+                    "/voxel/initial_states" => "a study with voxel.initial_states",
+                    "/voxel/cell_outputs" => "a study with voxel.cell_outputs",
+                    _ => "tissue without vessels",
+                };
+                let text = format!(
+                    "The voxel engine runs {what} on the CPU only, not on a CUDA device: choose \
+                     the CPU or automatic."
+                );
+                messages.push(refused(at, text));
+            }
+        }
+        _ => {}
+    }
     messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step that fails while a stop comes is not timed from outside: the start of a process.
+    #[test]
+    fn a_step_that_fails_after_the_stop_is_no_failure() {
+        let runner = LocalRunner::new(Arc::new(|| {}));
+        let mut ends = [true, false].map(|stopped| {
+            assert!(runner.shared.begin());
+            if stopped {
+                runner.shared.stop();
+            }
+            runner.shared.end(failed("no simulator".to_owned()));
+            runner.shared.lock().events.pop_back()
+        });
+        assert_eq!(ends[0].take(), Some(RunEvent::Ended(RunEnd::Stopped)));
+        let failure = failed("no simulator".to_owned());
+        assert_eq!(ends[1].take(), Some(RunEvent::Ended(failure)));
+    }
 }
