@@ -45,12 +45,19 @@ fn builder(fields: usize, times: &[f64], k: u32, written: Option<u32>) -> Result
 
 const TIMES: [f64; 4] = [0.0, 1.0, 2.0, 4.0];
 
+/// The most frames the harness draws as it opens a window, before a test sees it. Each moves the
+/// window's clock on by 0.25 s, however short it took, and a window reading its store asks for
+/// frame after frame: with more of them, a machine which reads slower than it draws takes the
+/// clock past the 6 s a message shows before the test looks for it. [`settle`] waits for the
+/// reads.
+const OPENING_STEPS: u64 = 8;
+
 /// The window of the link `link`, as `voxstrata-studio <link>` opens it.
 fn window_of(link: &str, reduced_motion: bool) -> Harness<'static, StudioApp> {
     let link = link.to_owned();
     Harness::builder()
         .with_size([1280.0, 800.0])
-        .with_max_steps(64)
+        .with_max_steps(OPENING_STEPS)
         .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             StudioApp::open_link(cc, &link)
