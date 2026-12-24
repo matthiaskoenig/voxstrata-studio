@@ -134,6 +134,11 @@ fn main() -> eframe::Result {
             });
             let app = app.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             let app = app.settle_within(wait);
+            // (a picture and a measurement are the same whatever the user set)
+            let app = match voxstrata_studio::settings::folder() {
+                Some(folder) if !strict => app.with_settings(folder),
+                _ => app,
+            };
             let app = match pulse {
                 Some(pulse) => app.watched(pulse),
                 None => app,

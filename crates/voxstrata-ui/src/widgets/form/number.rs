@@ -112,6 +112,7 @@ impl NumberBox<'_> {
                 read_only: self.read_only,
                 width: self.width,
                 mono: true,
+                elide: true,
             },
         );
         let mut typed_now = false;
@@ -149,6 +150,21 @@ pub(super) struct TextBox<'a> {
     pub(super) read_only: bool,
     pub(super) width: f32,
     pub(super) mono: bool,
+    /// Whether a text that does not fit ends in an ellipsis.
+    pub(super) elide: bool,
+}
+
+/// Gives the fields of text in `ui` the edges of the form's: one that is `wrong` is told by its
+/// colour, and one with the focus from it by its width, as its edge is of a like colour.
+pub(super) fn edges(ui: &mut Ui, wrong: bool) {
+    let error = theme_in(ui).palette.error;
+    let v = ui.visuals_mut();
+    v.selection.stroke.width = 1.5;
+    if wrong {
+        v.selection.stroke.color = error;
+        v.widgets.inactive.bg_stroke.color = error;
+        v.widgets.hovered.bg_stroke.color = error;
+    }
 }
 
 /// One line of text in the look of the form's controls, its unit after it.
@@ -156,21 +172,15 @@ pub(super) fn text_box(ui: &mut Ui, text: &mut String, look: TextBox<'_>) -> Res
     let t = theme_in(ui);
     let p = t.palette;
     ui.scope(|ui| {
-        // told from a field that is wrong, whose edge is of a like colour
-        ui.visuals_mut().selection.stroke.width = 1.5;
         if look.read_only {
             // without an edge: it stands as the text it is, not as a field to type in
             ui.visuals_mut().widgets.inactive.bg_stroke.color = egui::Color32::TRANSPARENT;
         }
-        if look.wrong {
-            let v = ui.visuals_mut();
-            v.selection.stroke.color = p.error;
-            v.widgets.inactive.bg_stroke.color = p.error;
-            v.widgets.hovered.bg_stroke.color = p.error;
-        }
-        // a number, and a text that is only read, ends in an ellipsis where it does not fit, but
-        // with the focus, when the keys move through it
-        let elide = (look.read_only || look.mono) && !ui.memory(|m| m.has_focus(look.id));
+        edges(ui, look.wrong);
+        // a number, a path, and a text that is only read, ends in an ellipsis where it does not
+        // fit, but with the focus, when the keys move through it
+        let elide =
+            (look.read_only || look.mono || look.elide) && !ui.memory(|m| m.has_focus(look.id));
         let style = if look.mono {
             egui::TextStyle::Monospace
         } else {

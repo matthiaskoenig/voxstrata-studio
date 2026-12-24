@@ -93,7 +93,7 @@ fn is_file(path: &Path) -> std::io::Result<()> {
 }
 
 /// The bytes of the file at `path`, at most `limit`, which is the most Studio reads of `what`.
-fn read(path: &Path, limit: u64, what: &str) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read(path: &Path, limit: u64, what: &str) -> std::io::Result<Vec<u8>> {
     is_file(path)?;
     let mut bytes = Vec::new();
     // (its size is not asked: it may grow while it is read)
@@ -255,10 +255,11 @@ fn target(path: &Path) -> Result<PathBuf, SaveError> {
 }
 
 /// A file written beside its place, which goes again unless it took that place.
-struct Temporary(PathBuf);
+pub(crate) struct Temporary(PathBuf);
 
 impl Temporary {
-    fn write(target: &Path, bytes: &[u8]) -> Result<Temporary, String> {
+    /// Writes `bytes` beside `target`, with the rights of the file there.
+    pub(crate) fn write(target: &Path, bytes: &[u8]) -> Result<Temporary, String> {
         let rights = fs::metadata(target).ok().map(|there| there.permissions());
         if rights.as_ref().is_some_and(fs::Permissions::readonly) {
             return Err("it is read only".into());
@@ -279,6 +280,12 @@ impl Temporary {
         });
         done.map_err(|e| e.to_string())?;
         Ok(temporary)
+    }
+
+    /// Puts it in the place of `target`, whole.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn take_place(self, target: &Path) -> std::io::Result<()> {
+        fs::rename(&self.0, target)
     }
 }
 

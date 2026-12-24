@@ -7,6 +7,8 @@ use voxstrata_ui::theme;
 use voxstrata_ui::widgets::ToastKind;
 
 use super::panes::Panes;
+#[cfg(not(target_arch = "wasm32"))]
+use super::settings;
 use super::{
     DOCK_TABBED, Dock, DrawnFlow, NARROW, Pane, STATS, Studio, StudioApp, VIEWS_TABBED, build,
     layout, link,
@@ -25,10 +27,19 @@ impl eframe::App for StudioApp {
         self.teller.is_none()
     }
 
+    /// eframe calls it now and then, and as the window closes. The settings have a file of their
+    /// own: what eframe keeps is written whole by each window that closes, over what another one
+    /// changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        self.settings.save();
+    }
+
     /// Every program Studio started ends before Studio does (this may wait). `main` sees to it as
     /// well, but on macOS Cmd+Q ends the process without going back there.
     #[cfg(not(target_arch = "wasm32"))]
     fn on_exit(&mut self) {
+        self.settings.finish();
         voxstrata_compute::process::finish();
     }
 
@@ -68,6 +79,8 @@ impl eframe::App for StudioApp {
         self.follow_link_store(&ctx);
         self.follow_folders(&ctx);
         self.follow_build(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_settings(&ctx);
         if self.building() && self.studio.is_some() {
             self.store_ui(ui, frame);
         } else if self.building() {
@@ -86,6 +99,8 @@ impl eframe::App for StudioApp {
         if let Some(view) = &mut self.server {
             view.dialogs(&ctx);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.settings_dialog(&ctx);
         self.build_dialogs(&ctx);
         self.keep_turning(&ctx);
         if std::mem::take(&mut self.copy_asked) {
@@ -138,9 +153,13 @@ impl StudioApp {
             commands.retain(|c| !c.id.starts_with("panel."));
         }
         commands.extend(build::commands(builder.as_deref(), building));
+        #[cfg(not(target_arch = "wasm32"))]
+        commands.push(settings::command());
         if let Some(id) = s.palette.show(&ctx, &commands) {
             match build::asked_by(&id) {
                 Some(ask) => asks.push(ask),
+                #[cfg(not(target_arch = "wasm32"))]
+                None if id == settings::OPEN => self.settings.ask(),
                 None => s.run(&ctx, &id),
             }
         }

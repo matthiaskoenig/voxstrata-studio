@@ -36,10 +36,11 @@ impl StudioApp {
     }
 
     /// Save a picture of the window to `path` once every brick arrived, report the time that
-    /// took, and close.
+    /// took, and close. It neither reads nor writes the settings of the user.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn screenshot_when_settled(mut self, path: std::path::PathBuf) -> StudioApp {
         self.screenshot = Some((path, std::time::Instant::now(), false));
+        self.settings.detach();
         self
     }
 
@@ -56,6 +57,7 @@ impl StudioApp {
             running: None,
             last: None,
         });
+        self.settings.detach();
         self
     }
 
@@ -252,6 +254,10 @@ impl StudioApp {
     /// Whether every brick the views asked for has arrived and nothing moves (for tests and
     /// screenshots).
     pub fn settled(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.settings.settled() {
+            return false;
+        }
         self.opening.is_none()
             && self.folders.in_flight() == 0
             && self.build.settled()

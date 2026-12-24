@@ -690,6 +690,8 @@ impl StudioApp {
             out.push(Command::new("link.copy", "View", "Copy link of this view"));
         }
         out.extend(build::commands(self.builder.as_ref(), self.building()));
+        #[cfg(not(target_arch = "wasm32"))]
+        out.push(super::settings::command());
         out.extend(ThemeKind::ALL.map(|kind| {
             Command::new(
                 &format!("theme.{kind:?}"),
@@ -714,6 +716,8 @@ impl StudioApp {
             "server.back" => self.showing_server = false,
             "server.ask" => self.ask_server(),
             "link.copy" => self.copy_asked = true,
+            #[cfg(not(target_arch = "wasm32"))]
+            super::settings::OPEN => self.settings.ask(),
             "server.run" => {
                 if let Some(server) = &mut self.server {
                     server.new_run();

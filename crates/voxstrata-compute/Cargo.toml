@@ -18,6 +18,7 @@ thiserror.workspace = true
 url.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+voxstrata-doc.workspace = true
 ureq.workspace = true
 
 [target.'cfg(unix)'.dependencies]

@@ -794,7 +794,12 @@ impl StudioApp {
             self.save_study();
         }
         self.hold_close(ctx);
-        if self.building() && !self.build.asks() {
+        // (a dialog of the window has fields of its own, with an undo of theirs)
+        #[cfg(not(target_arch = "wasm32"))]
+        let beside = self.settings.shown();
+        #[cfg(target_arch = "wasm32")]
+        let beside = false;
+        if self.building() && !self.build.asks() && !beside {
             for ask in self.build_keys(ctx) {
                 self.do_build(ask);
             }

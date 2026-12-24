@@ -162,3 +162,23 @@ fn fakes_made_at_once_each_follow_their_own_script() {
         }
     });
 }
+
+#[test]
+fn a_version_is_slow_another_programs_or_an_error_as_the_script_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let (record, pids) = ("record.txt", "pids.txt");
+    let script = json!({"name": "other", "version_ms": 30, "record": record, "pids": pids});
+    let program = fakes::simulator(&script, dir.path());
+    let started = Instant::now();
+    let ran = run(&program, &["--version"]);
+    assert!(started.elapsed() >= Duration::from_millis(30));
+    assert_eq!(text(&ran.stdout), "other 0.0.0\n");
+    assert_eq!(read(dir.path().join(record)), "[\"--version\"]\n");
+    read(dir.path().join(pids)).trim().parse::<u32>().unwrap();
+    // in its place, an error
+    fakes::simulator(&json!({"version_error": "no library\nat all"}), dir.path());
+    let ran = run(&program, &["--version"]);
+    assert_eq!(ran.status.code(), Some(127));
+    assert_eq!(text(&ran.stdout), "");
+    assert_eq!(text(&ran.stderr), "no library\nat all\n");
+}

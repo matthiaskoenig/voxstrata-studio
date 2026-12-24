@@ -10,8 +10,11 @@ use serde_json::Value;
 use voxstrata_devhost::fakes::{CHILD_LIVES, SCRIPT};
 
 /// The keys a script may have.
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 13] = [
     "version",
+    "name",
+    "version_ms",
+    "version_error",
     "lines",
     "frames",
     "step_ms",
@@ -20,6 +23,7 @@ const KEYS: [&str; 9] = [
     "ignore_sigterm",
     "child",
     "record",
+    "pids",
 ];
 
 /// Set for the fake's child: it only lives.
@@ -56,20 +60,17 @@ fn play() -> Result<u8, String> {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    if let Some(record) = script["record"].as_str() {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(record))
-            .and_then(|mut file| file.write_all(format!("{}\n", Value::from(&args[..])).as_bytes()))
-            .map_err(|e| format!("{record}: {e}"))?;
+    let pid = std::process::id().to_string();
+    for (key, line) in [
+        ("record", Value::from(&args[..]).to_string()),
+        ("pids", pid.clone()),
+    ] {
+        if let Some(file) = script[key].as_str() {
+            append(&dir.join(file), &line).map_err(|e| format!("{file}: {e}"))?;
+        }
     }
     if args.iter().any(|a| a == "--version") {
-        println!(
-            "voxstrata {}",
-            script["version"].as_str().unwrap_or("0.0.0")
-        );
-        return Ok(0);
+        return Ok(version(&script));
     }
     let child = if script["child"] == true {
         let child = Command::new(&program)
@@ -81,7 +82,6 @@ fn play() -> Result<u8, String> {
     } else {
         String::new()
     };
-    let pid = std::process::id().to_string();
     {
         let mut stdout = std::io::stdout().lock();
         for line in script["lines"].as_array().into_iter().flatten() {
@@ -114,6 +114,28 @@ fn play() -> Result<u8, String> {
     }
     let exit = script["exit"].as_u64().unwrap_or(0);
     u8::try_from(exit).map_err(|_| format!("\"exit\" is at most 255, not {exit}"))
+}
+
+/// Say the version, or what is said in its place; the code to end with.
+fn version(script: &Value) -> u8 {
+    let wait = script["version_ms"].as_u64().unwrap_or(0);
+    std::thread::sleep(Duration::from_millis(wait));
+    if let Some(error) = script["version_error"].as_str() {
+        eprintln!("{error}");
+        return 127;
+    }
+    let said = |key: &str, or: &'static str| script[key].as_str().unwrap_or(or).to_owned();
+    println!("{} {}", said("name", "voxstrata"), said("version", "0.0.0"));
+    0
+}
+
+/// Write `line` at the end of the file at `path`.
+fn append(path: &Path, line: &str) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.write_all(format!("{line}\n").as_bytes())
 }
 
 /// The script at `path`, its keys known.

@@ -498,6 +498,7 @@ impl<'a> Drawer<'a> {
                         read_only: false,
                         width: ui.available_width() - h - 4.0,
                         mono: false,
+                        elide: false,
                     },
                 );
                 self.control(ui, &response, &field.pointer, false);

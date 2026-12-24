@@ -58,6 +58,8 @@ pub use link::{
 pub use start::{FileSaver, FolderPicker};
 mod readable;
 mod run;
+#[cfg(not(target_arch = "wasm32"))]
+mod settings;
 mod start;
 
 pub use points::Marker;
@@ -484,6 +486,9 @@ pub struct StudioApp {
     builder: Option<crate::builder::Builder>,
     /// What Build mode keeps beside it.
     build: build::BuildMode,
+    /// The settings and their dialog. (A page has no programs and no folders to set.)
+    #[cfg(not(target_arch = "wasm32"))]
+    settings: settings::SettingsPart,
 }
 
 /// How long a screenshot or a benchmark waits for the window to settle, unless told
@@ -682,6 +687,8 @@ impl StudioApp {
             run: None,
             builder: None,
             build: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            settings: Default::default(),
         }
     }
 

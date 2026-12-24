@@ -52,5 +52,8 @@ voxstrata-devhost.workspace = true
 tempfile.workspace = true
 pollster.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

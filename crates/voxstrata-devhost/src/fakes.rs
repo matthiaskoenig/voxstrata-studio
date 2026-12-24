@@ -9,7 +9,10 @@
 //!
 //! | Key | Meaning |
 //! | --- | --- |
-//! | `version` | what `--version` says after `voxstrata ` (`0.0.0`) |
+//! | `version` | what `--version` says after its name (`0.0.0`) |
+//! | `name` | the name `--version` says (`voxstrata`) |
+//! | `version_ms` | how long it waits before `--version` says anything (0) |
+//! | `version_error` | a text `--version` writes to stderr in place of the version; it ends with code 127 then, as a program that lacks a library |
 //! | `lines` | the lines written to stdout first, at once |
 //! | `frames` | a folder: `run` copies its folders `0`, `1`, ... one after the other into `<out>/result.zarr`, `mesh` copies `0` into `<out>` |
 //! | `step_ms` | how long it waits after its lines and again after each frame (0) |
@@ -18,6 +21,7 @@
 //! | `ignore_sigterm` | whether SIGTERM does nothing to it (Unix) |
 //! | `child` | whether it starts a child that outlives it, with its stdout and in its process group |
 //! | `record` | a file that gets its arguments: a JSON list of texts, a line for each start |
+//! | `pids` | a file that gets the number of its process, a line for each start |
 //!
 //! In a line `{pid}` is the number of its process and `{child}` that of its child. The child ends
 //! by itself after [`CHILD_LIVES`], so a test that fails leaves nothing for long.

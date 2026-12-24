@@ -332,6 +332,7 @@ impl<'a> Drawer<'a> {
                 read_only: field.read_only || constant,
                 width: ui.available_width(),
                 mono: false,
+                elide: false,
             },
         );
         // (egui says of a fixed text too that it changed)

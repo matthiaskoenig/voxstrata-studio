@@ -3,15 +3,15 @@
 
 use std::borrow::Cow;
 
-use egui::{Align, Id, Response, RichText, Ui};
+use egui::{Align, Color32, Id, Response, RichText, Ui};
 use serde_json::Value;
 
 use super::leaf::not_yet;
-use super::number::{Draft, NumberBox, name};
+use super::number::{Draft, NumberBox, TextBox, edges, name, text_box};
 use super::schema::{Kind, plain, shape};
 use super::{
     Field, FormEdit, FormPlace, Holder, Place, child, describe, focus_ring, indented, popup_left,
-    small_line, tip,
+    small_line, small_line_to, tip,
 };
 use crate::widgets::{galley_within, off_because};
 use crate::{icons, theme_in, weight};
@@ -50,6 +50,62 @@ pub struct ChoiceBox<'a> {
     pub width: f32,
     /// The number of the value there is among those offered.
     pub chosen: Option<usize>,
+}
+
+/// A field of text that is of no schema, in the look of the form's.
+pub struct TextField<'a> {
+    /// Its own.
+    pub id: Id,
+    /// What it is called, for assistive technology.
+    pub name: &'a str,
+    /// What it shows while it is empty.
+    pub hint: &'a str,
+    /// Whether a message says that this is wrong.
+    pub wrong: bool,
+    /// How many lines it has: one, or as many as are typed and at least these.
+    pub lines: usize,
+}
+
+impl TextField<'_> {
+    /// Draws it in the width there is. A line that does not fit ends in an ellipsis while the
+    /// field has not the focus.
+    pub fn show(self, ui: &mut Ui, text: &mut String) -> Response {
+        let width = ui.available_width();
+        if self.lines <= 1 {
+            let look = TextBox {
+                id: self.id,
+                name: self.name,
+                hint: self.hint.into(),
+                unit: None,
+                wrong: self.wrong,
+                read_only: false,
+                width,
+                mono: false,
+                elide: true,
+            };
+            return text_box(ui, text, look);
+        }
+        let muted = theme_in(ui).palette.muted;
+        let drawn = ui.scope(|ui| {
+            edges(ui, self.wrong);
+            let edit = egui::TextEdit::multiline(text)
+                .id(self.id)
+                .hint_text(RichText::new(self.hint).color(muted))
+                .margin(egui::Margin::symmetric(6, 3))
+                .desired_width(width)
+                .desired_rows(self.lines);
+            ui.add(edit)
+        });
+        name(&drawn.inner, self.name);
+        drawn.inner
+    }
+}
+
+/// Says `text` in small under a control, in `color`, after an `icon` in a colour of its own, on as
+/// many lines as it takes in the width there is.
+pub fn line_under(ui: &mut Ui, icon: (&str, Color32), text: &str, color: Color32) {
+    let right = ui.max_rect().right();
+    small_line_to(ui, right, Some(icon), text, color);
 }
 
 /// What an open list keeps from pass to pass.

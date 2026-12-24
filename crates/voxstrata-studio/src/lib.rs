@@ -43,6 +43,8 @@ pub mod run_panel;
 mod samples;
 pub mod server_view;
 pub mod session;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod settings;
 pub mod settings_popover;
 pub mod slice_bar;
 pub mod slide;

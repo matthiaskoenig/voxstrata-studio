@@ -23,7 +23,7 @@ use super::{galley, galley_within, icon_button};
 use crate::{icons, theme_in, weight};
 pub use list::start;
 use number::{Draft, info};
-pub use own::{Choice, ChoiceBox, NumberEdit};
+pub use own::{Choice, ChoiceBox, NumberEdit, TextField, line_under};
 use schema::{Group, Kind, Shape, alternative, called, fits, of_value, plain, prose, shape};
 
 /// A change of the value a form shows, at a JSON pointer (RFC 6901) of the whole value.
@@ -372,10 +372,22 @@ fn note_line(ui: &mut Ui, look: Look, note: &FormNote) {
 
 /// A line of small text under a field, wrapped, after an icon.
 fn small_line(ui: &mut Ui, look: Look, icon: Option<&str>, text: &str, color: Color32) {
+    let icon = icon.map(|icon| (icon, color));
+    small_line_to(ui, look.right, icon, text, color);
+}
+
+/// [`small_line`], which ends at `right`, with a colour of its own for the icon.
+fn small_line_to(
+    ui: &mut Ui,
+    right: f32,
+    icon: Option<(&str, Color32)>,
+    text: &str,
+    color: Color32,
+) {
     let size = theme_in(ui).text.small;
     let at = ui.cursor().min;
     let lead = if icon.is_some() { 16.0 } else { 0.0 };
-    if let Some(icon) = icon {
+    if let Some((icon, color)) = icon {
         let g = galley(
             ui,
             icon,
@@ -387,7 +399,7 @@ fn small_line(ui: &mut Ui, look: Look, icon: Option<&str>, text: &str, color: Co
     }
     let room = Rect::from_min_max(
         pos2(at.x + lead, at.y),
-        pos2(look.right.max(at.x + lead + 40.0), f32::INFINITY),
+        pos2(right.max(at.x + lead + 40.0), f32::INFINITY),
     );
     ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
         ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap());
