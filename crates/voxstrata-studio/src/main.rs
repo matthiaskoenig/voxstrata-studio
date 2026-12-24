@@ -12,6 +12,10 @@ fn main() -> eframe::Result {
     let started = std::time::Instant::now();
     // no program Studio started outlives it, not after a panic either
     let _finish = voxstrata_compute::process::FinishOnDrop;
+    // nor after a signal, which unwinds nothing
+    if let Err(e) = voxstrata_studio::signals::watch() {
+        eprintln!("Studio does not watch for signals: {e}");
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut synthetic: Option<u32> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;

@@ -58,6 +58,9 @@ ureq = "3.6"
 url = "2"
 # The process groups of the programs Studio starts: signals and waiting without `unsafe` (Unix).
 rustix = { version = "1.1", features = ["process"] }
+# The signals that end Studio, handled on a thread of its own without unsafe code; Ctrl+C on Windows.
+signal-hook = "0.4"
+ctrlc = { version = "3.5", features = ["termination"] }
 zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }
 rayon = "1"
 tempfile = "3"

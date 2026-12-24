@@ -46,6 +46,8 @@ pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod settings;
 pub mod settings_popover;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod signals;
 pub mod slice_bar;
 pub mod slide;
 pub mod slide_bar;
