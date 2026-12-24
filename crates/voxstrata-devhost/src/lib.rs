@@ -14,6 +14,10 @@
 //! that, and whose `.events` is one with its server-sent events, the stream then held open: a
 //! static stand-in of a server's API (`api.json`, `api/events.events`). The requests are told
 //! as they come ([`Served::asked`]).
+//!
+//! Beside the host, for tests: stand-ins of the programs Studio starts ([`fakes`]).
+
+pub mod fakes;
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};

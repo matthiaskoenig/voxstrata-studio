@@ -144,6 +144,8 @@ fn main() -> eframe::Result {
             }))
         }),
     );
+    // no program Studio started outlives it (the window is closed: this may wait)
+    voxstrata_compute::process::finish();
     if let Some(apart) = &apart {
         // (written when the window closes; a run which wrote none left none)
         let _ = std::fs::remove_file(apart);

@@ -4469,12 +4469,15 @@ dependencies = [
  "contracts",
  "js-sys",
  "pollster 0.4.0",
+ "rustix 1.1.6",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "ureq",
  "url",
  "voxstrata-compute",
  "voxstrata-data",
+ "voxstrata-devhost",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4499,6 +4502,7 @@ name = "voxstrata-devhost"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide 0.8.9",
+ "serde_json",
  "tempfile",
 ]
 

@@ -1,0 +1,164 @@
+//! The fake `voxstrata`: it does what its script says, as the programs that start it see it.
+
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use voxstrata_devhost::fakes;
+
+/// How long a program of these tests may take (a bound: they end by themselves at once).
+const BOUND: Duration = Duration::from_secs(60);
+
+/// Run `program` with `args` to its end; one that does not end is killed and fails the test.
+fn run(program: &Path, args: &[&str]) -> Output {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > BOUND {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("{} {args:?} did not end", program.display());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// The text of `bytes`, its lines ended as on Unix.
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .replace("\r\n", "\n")
+}
+
+/// Write `files` (path, text) below `root`.
+fn write(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    std::fs::read_to_string(path.as_ref())
+        .unwrap_or_else(|e| panic!("{}: {e}", path.as_ref().display()))
+}
+
+#[test]
+fn a_run_says_its_lines_writes_its_frames_and_ends_as_the_script_says() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("frames"),
+        &[
+            ("0/zarr.json", "first"),
+            ("0/c/0/0", "chunk 0"),
+            ("1/zarr.json", "second"),
+            ("1/c/1/0", "chunk 1"),
+        ],
+    );
+    let program = fakes::simulator(
+        &json!({
+            "lines": ["mapping", "solving"],
+            "frames": dir.path().join("frames"),
+            "stderr": "the solver gave up",
+            "exit": 3,
+        }),
+        dir.path(),
+    );
+    let out = dir.path().join("out");
+    let ran = run(
+        &program,
+        &["run", "study.json", "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(ran.status.code(), Some(3));
+    assert_eq!(text(&ran.stdout), "mapping\nsolving\n");
+    assert_eq!(text(&ran.stderr), "the solver gave up\n");
+    // the second frame came over the first: what only the first has stays
+    let store = out.join("result.zarr");
+    assert_eq!(read(store.join("zarr.json")), "second");
+    assert_eq!(read(store.join("c/0/0")), "chunk 0");
+    assert_eq!(read(store.join("c/1/0")), "chunk 1");
+}
+
+#[test]
+fn a_mesh_is_the_first_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("frames"),
+        &[("0/mesh.json", "a mesh"), ("1/mesh.json", "never")],
+    );
+    let program = fakes::simulator(
+        &json!({"frames": dir.path().join("frames"), "lines": ["12 triangles"]}),
+        dir.path(),
+    );
+    let out = dir.path().join("mesh");
+    let ran = run(
+        &program,
+        &["mesh", "scene.json", "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(ran.status.code(), Some(0));
+    assert_eq!(text(&ran.stdout), "12 triangles\n");
+    assert_eq!(read(out.join("mesh.json")), "a mesh");
+}
+
+#[test]
+fn the_version_is_the_scripts_and_the_arguments_are_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("asked");
+    let program = fakes::simulator(
+        &json!({"version": "9.8.7", "lines": ["not for a version"], "record": record}),
+        dir.path(),
+    );
+    let ran = run(&program, &["--version"]);
+    assert_eq!(ran.status.code(), Some(0));
+    assert_eq!(text(&ran.stdout), "voxstrata 9.8.7\n");
+    run(&program, &["run", "a study.json", "--out", "."]);
+    let asked: Vec<Value> = read(&record)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            json!(["--version"]),
+            json!(["run", "a study.json", "--out", "."])
+        ]
+    );
+}
+
+#[test]
+fn a_script_with_a_word_the_fake_does_not_know_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = fakes::simulator(&json!({"line": ["one"]}), dir.path());
+    let ran = run(&program, &["run", "study.json", "--out", "."]);
+    assert_eq!(ran.status.code(), Some(2));
+    assert!(text(&ran.stderr).contains("\"line\""), "{ran:?}");
+}
+
+#[test]
+fn fakes_made_at_once_each_follow_their_own_script() {
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            scope.spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let line = format!("fake {i}");
+                let program = fakes::simulator(&json!({"lines": [line]}), dir.path());
+                assert!(program.starts_with(dir.path()));
+                let ran = run(&program, &["run", "study.json", "--out", "."]);
+                assert_eq!(text(&ran.stdout), format!("{line}\n"));
+                // its script given again
+                let again = fakes::simulator(&json!({"lines": ["again"]}), dir.path());
+                assert_eq!(again, program);
+                assert_eq!(text(&run(&again, &["run"]).stdout), "again\n");
+            });
+        }
+    });
+}

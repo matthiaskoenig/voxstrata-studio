@@ -1,4 +1,7 @@
 //! Compute backends of voxstrata-studio: local processes, SSH, Slurm, voxstrata serve and browser
-//! runs. So far the client of `voxstrata serve` ([`serve`]).
+//! runs. So far the client of `voxstrata serve` ([`serve`]) and, natively, the programs Studio
+//! starts ([`process`]).
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod process;
 pub mod serve;
