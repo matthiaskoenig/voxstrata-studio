@@ -99,10 +99,8 @@ impl Studio {
         };
         let name = stored.rsplit('/').next().unwrap_or(&stored).to_owned();
         let read = info.input(stored);
-        let ctx = ctx.clone();
-        self.input_reads.spawn(async move {
+        self.input_reads.spawn_waking(ctx, async move {
             let bytes = read.await;
-            ctx.request_repaint();
             InputRead { name, dir, bytes }
         });
     }

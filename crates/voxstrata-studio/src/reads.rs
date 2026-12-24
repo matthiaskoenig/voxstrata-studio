@@ -43,6 +43,33 @@ impl<T: Send + 'static> Reads<T> {
         });
     }
 
+    /// Run `read`, and draw `ctx`'s window again once its result is there to take (asked for by
+    /// the read itself, that frame could come before the result, and none after it).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn spawn_waking(
+        &mut self,
+        ctx: &egui::Context,
+        read: impl Future<Output = T> + Send + 'static,
+    ) {
+        self.in_flight += 1;
+        let (sender, ctx) = (self.sender.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(pollster::block_on(read));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Run `read`, and draw `ctx`'s window again once its result is there to take.
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn_waking(&mut self, ctx: &egui::Context, read: impl Future<Output = T> + 'static) {
+        self.in_flight += 1;
+        let (sender, ctx) = (self.sender.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(read.await);
+            ctx.request_repaint();
+        });
+    }
+
     /// The results since the last call.
     pub fn take(&mut self) -> Vec<T> {
         let out: Vec<T> = self.results.try_iter().collect();
@@ -110,5 +137,29 @@ impl<T: Send + 'static> InOrder<T> {
     /// The reads whose results were not handed back yet.
     pub fn in_flight(&self) -> usize {
         (self.asked - self.next) as usize
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_woken_once_the_result_is_there() {
+        let mut reads = Reads::default();
+        for n in 0..100 {
+            // (one tells of a repaint asked for once until it draws)
+            let ctx = egui::Context::default();
+            let (told, woken) = channel();
+            ctx.set_request_repaint_callback(move |_| {
+                let _ = told.send(());
+            });
+            reads.spawn_waking(&ctx, async move { n });
+            woken
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("a wake");
+            assert_eq!(reads.take(), [n]);
+            assert_eq!(reads.in_flight(), 0);
+        }
     }
 }

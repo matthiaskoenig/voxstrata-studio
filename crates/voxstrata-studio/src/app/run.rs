@@ -336,6 +336,11 @@ impl StudioApp {
         }
     }
 
+    /// Whether the store of the page's run is being opened.
+    pub(super) fn run_opening(&self) -> bool {
+        self.run.as_ref().is_some_and(|page| page.opening.is_some())
+    }
+
     /// Show the run's store once it opened, in the view of the page's link (its first), of the
     /// view shown (a run of the same scene) or of its scene alone.
     fn take_run_store(&mut self) {

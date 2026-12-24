@@ -57,6 +57,7 @@ pub use start::{FileSaver, FolderPicker};
 mod readable;
 mod run;
 mod start;
+mod work;
 
 pub use points::Marker;
 mod report;
@@ -135,8 +136,8 @@ struct Studio {
     opening: Vec<String>,
     /// Fields opened for the window (switching field).
     opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
-    /// Exports finished: the file written, or why none was.
-    exports: (mpsc::Sender<Exported>, mpsc::Receiver<Exported>),
+    /// The exports being made, each to end as the file written, or why none was.
+    exports: crate::reads::Reads<Exported>,
     /// An export asked for, its folder not known yet (true: the movie).
     #[cfg(not(target_arch = "wasm32"))]
     export_asked: Option<bool>,
@@ -895,55 +896,6 @@ impl StudioApp {
             .count()
     }
 
-    /// Whether every brick the views asked for has arrived and nothing moves (for tests and
-    /// screenshots).
-    pub fn settled(&self) -> bool {
-        self.opening.is_none()
-            && self.folders.in_flight() == 0
-            && self.server.as_ref().is_none_or(|v| !v.busy())
-            && self.studio.as_ref().is_none_or(Studio::settled)
-    }
-
-    /// What keeps the window from settling, for a test that waited too long.
-    pub fn unsettled(&self) -> String {
-        if self.studio.is_none() {
-            return format!(
-                "no store open; opening {}, server busy {}",
-                self.opening.is_some(),
-                self.server.as_ref().is_some_and(|v| v.busy())
-            );
-        }
-        format!(
-            "requests {}, opening {:?}, {}, atlas {}/{}, \
-             playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, samples {}, flow busy {}, \
-             totals busy {}, adapter {}",
-            self.st().requests,
-            self.st().opening,
-            self.st().stage.report(),
-            self.st().stage.atlas_used(),
-            self.st().stage.atlas_slots(),
-            self.st().playback.playing,
-            self.st().views.iter().any(ViewState::spinning),
-            self.st().iso_jobs.busy(),
-            self.st().points.report(),
-            self.st().lumen_reads.in_flight(),
-            self.st().samples.pending(),
-            self.st().flow.busy(),
-            self.st().totals.busy(),
-            self.st().adapter,
-        ) + &format!(
-            ", mesh busy {}, mesh settled {}, refresh busy {}, opening {}, server busy {}",
-            self.st()
-                .mesh_jobs
-                .as_ref()
-                .is_some_and(crate::mesh::MeshJobs::busy),
-            self.st().presenter.mesh_settled(),
-            self.st().refresh.busy(),
-            self.opening.is_some(),
-            self.server.as_ref().is_some_and(|v| v.busy())
-        )
-    }
-
     /// The variable of the first panel.
     pub fn field(&self) -> &str {
         self.st()
@@ -1561,28 +1513,6 @@ impl StudioApp {
 }
 
 impl Studio {
-    /// Whether every brick the views asked for has arrived and nothing moves.
-    fn settled(&self) -> bool {
-        self.requests == 0
-            && self.opening.is_empty()
-            && self.stage.settled()
-            && !self.playback.playing
-            && !self.views.iter().any(ViewState::spinning)
-            && !self.iso_jobs.busy()
-            && !self.points.busy()
-            && self.lumen_reads.in_flight() == 0
-            && self.samples.pending() == 0
-            && !self.flow.busy()
-            && !self.totals.busy()
-            && !self.record.busy()
-            && self.input_reads.in_flight() == 0
-            && !self.refresh.busy()
-            && self.mesh_jobs.as_ref().is_none_or(|j| !j.busy())
-            && self.presenter.mesh_settled()
-            && self.geometry_adding == 0
-            && self.slide_adding == 0
-    }
-
     /// The store `dataset` on the window's device, in `theme_kind`; `back_label`: the server it
     /// came from.
     fn new(
@@ -1620,7 +1550,7 @@ impl Studio {
             wanted: Vec::new(),
             opening: Vec::new(),
             opened: mpsc::channel(),
-            exports: mpsc::channel(),
+            exports: crate::reads::Reads::default(),
             #[cfg(not(target_arch = "wasm32"))]
             export_asked: None,
             input_asked: None,
@@ -3196,7 +3126,7 @@ impl Studio {
         if let Some(due) = self.samples.next_due() {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
         }
-        while let Ok(exported) = self.exports.1.try_recv() {
+        for exported in self.exports.take() {
             match exported {
                 Ok((path, name)) => {
                     let said = inputs::saved_at(&path, &name);
@@ -6158,22 +6088,7 @@ impl StudioApp {
         while s.stats.len() > STATS {
             s.stats.pop_front();
         }
-        let busy = s.requests > 0
-            || !s.stage.settled()
-            || s.playback.playing
-            || s.iso_jobs.busy()
-            || s.points.busy()
-            || s.lumen_reads.in_flight() > 0
-            || s.samples.pending() > 0
-            || s.flow.busy()
-            || s.totals.busy()
-            || s.record.busy()
-            || s.refresh.busy()
-            || s.mesh_jobs
-                .as_ref()
-                .is_some_and(crate::mesh::MeshJobs::needs_frame)
-            || s.presenter.mesh_needs_frame()
-            || s.views.iter().any(|v| v.moving || v.spinning());
+        let busy = s.work().iter().any(|w| w.frames);
         if busy {
             ctx.request_repaint();
         }

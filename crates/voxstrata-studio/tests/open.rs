@@ -652,6 +652,46 @@ fn the_token_field_keeps_its_place() {
 }
 
 #[test]
+fn a_server_is_connected_once_its_lists_are_there() {
+    const NONE: &str = "No stores below the served directory yet.";
+    let fake = FakeServe::start(vec![testing::store("runs/a", 3, 3)], None);
+    let listed = |h: &Harness<'static, StudioApp>| -> Vec<String> {
+        let view = h.state().server_view().unwrap();
+        view.stores().iter().map(|s| s.path.clone()).collect()
+    };
+    // the server says what it is, and is slow to list what it has
+    for part in ["/api/stores", "/api/runs", "/api/events"] {
+        fake.hold(Some(part));
+        let mut h = launched(Some(fake.base().as_str()));
+        until(&mut h, 20, "what the server is", |a| {
+            a.server_view().is_some_and(|v| v.connected())
+        });
+        for _ in 0..20 {
+            common::step(&mut h);
+            assert!(!h.state().settled(), "{part} is waited for");
+            assert!(!says(&h, NONE), "{part}: not known yet");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fake.hold(None);
+        settle(&mut h);
+        assert_eq!(listed(&h), ["runs/a"], "{part}");
+    }
+    // connected again after a drop, it shows what the server has now
+    let mut h = launched(Some(fake.base().as_str()));
+    settle(&mut h);
+    fake.set_stores(vec![testing::store("runs/b", 3, 3)]);
+    fake.drop_streams();
+    let state = |a: &StudioApp| a.server_view().unwrap().connection().clone();
+    until(&mut h, 20, "the drop", |a| {
+        matches!(state(a), voxstrata_studio::server_view::Connection::Lost(_))
+    });
+    until(&mut h, 20, "the connection again", |a| {
+        state(a) == voxstrata_studio::server_view::Connection::Open
+    });
+    assert_eq!(listed(&h), ["runs/b"]);
+}
+
+#[test]
 fn a_token_prompt_cancelled_leaves_a_neutral_note() {
     let fake = FakeServe::start(vec![testing::store("runs/a", 3, 3)], Some("s3cret"));
     let mut h = launched(Some(fake.base().as_str()));
@@ -918,6 +958,7 @@ fn two_exports_started_at_once_are_two_files() {
     // the second is asked for before the first is drawn: each has a name of its own
     h.state_mut().export_to(false, to.clone());
     h.state_mut().export_to(false, to.clone());
+    assert!(!h.state().settled(), "the exports are waited for");
     let (first, next) = (to.join("run-t0.png"), to.join("run-t0-1.png"));
     let start = Instant::now();
     let both = |h: &Harness<'static, StudioApp>| {
@@ -933,7 +974,8 @@ fn two_exports_started_at_once_are_two_files() {
             "both exports should be said, each with its own file: {:?}",
             words(&h)
         );
-        h.step();
+        // (while an export runs the clock stands nearly still: the first message stays)
+        common::step(&mut h);
         std::thread::sleep(Duration::from_millis(10));
     }
     for file in [&first, &next] {
