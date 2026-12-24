@@ -10,6 +10,8 @@
 //! every result built on them is the CPU's.
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::sync::OnceLock;
 
 use voxstrata_render::Gpu;
 use wgpu::util::DeviceExt;
@@ -74,6 +76,22 @@ pub(crate) fn upload<T: bytemuck::Pod>(
         }))
 }
 
+/// Say `stage` on the standard error where `VOXSTRATA_KERNEL_TRACE` is set: what the mesh kernels
+/// begin, before they do, with the thread (a test's has its name). A driver which takes the
+/// process down says nothing: the last line does. Written past the capture of the tests.
+fn trace(stage: impl FnOnce() -> String) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("VOXSTRATA_KERNEL_TRACE").is_some()) {
+        let thread = std::thread::current();
+        let line = format!(
+            "mesh kernels [{}]: {}\n",
+            thread.name().unwrap_or("-"),
+            stage()
+        );
+        let _ = std::io::stderr().write_all(line.as_bytes());
+    }
+}
+
 /// The shared WGSL of the mesh shaders, before each.
 const COMMON: &str = include_str!("common.wgsl");
 
@@ -95,6 +113,7 @@ impl Program {
         source: &str,
         entries: &[&'static str],
     ) -> Program {
+        trace(|| format!("shader module {label}"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(whole(source).into()),
@@ -102,6 +121,7 @@ impl Program {
         let pipelines = entries
             .iter()
             .map(|&entry| {
+                trace(|| format!("pipeline {label} {entry}"));
                 let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(&format!("{label} {entry}")),
                     layout: None,
@@ -253,6 +273,7 @@ impl<'g> Work<'g> {
         if groups == 0 {
             return;
         }
+        trace(|| format!("record {entry} in {groups} workgroups"));
         let pipeline = program.pipeline(entry);
         let entries: Vec<wgpu::BindGroupEntry> = bindings
             .iter()
@@ -296,7 +317,9 @@ impl<'g> Work<'g> {
         ranges: &[(&wgpu::Buffer, u64, usize)],
     ) -> Vec<Vec<u8>> {
         let encoder = self.encoder.take().expect("an encoder between reads");
+        trace(|| format!("submit and read {} ranges", ranges.len()));
         let out = readback::read_ranges(self.gpu, encoder, ranges).await;
+        trace(|| "read".to_owned());
         self.encoder = Some(self.gpu.device.create_command_encoder(&Default::default()));
         out
     }
@@ -304,6 +327,7 @@ impl<'g> Work<'g> {
     /// Submit the work so far without reading anything.
     pub(crate) fn submit(&mut self) {
         let encoder = self.encoder.take().expect("an encoder between reads");
+        trace(|| "submit".to_owned());
         self.gpu.queue.submit([encoder.finish()]);
         self.encoder = Some(self.gpu.device.create_command_encoder(&Default::default()));
     }
