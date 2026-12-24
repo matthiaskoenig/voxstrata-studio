@@ -941,9 +941,9 @@ fn link_geometries(out: &Path) -> Result<(), String> {
     for name in ["geometry-cube-quad.zarr", "geometry-slide-field.zarr"] {
         let link = out.join(name);
         let _ = std::fs::remove_file(&link);
-        let at = Path::new(GEOMETRY).join(name);
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&at, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+        std::os::unix::fs::symlink(Path::new(GEOMETRY).join(name), &link)
+            .map_err(|e| format!("{}: {e}", link.display()))?;
     }
     Ok(())
 }
