@@ -6,7 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::settle;
+use common::{in_a_link, settle};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -581,10 +581,10 @@ fn a_voxel_store_opens_at_the_time_its_first_variable_shows_the_most() {
         .field("glucose", "mM", move |t, _, _, x| most(t) * x as f32 / 15.0)
         .field("lactate", "mM", |t, _, _, x| (9 - t) as f32 * x as f32)
         .write(&path);
-    let store = path.display().to_string();
-    let mut h = launched(Some(&store));
+    let mut h = launched(Some(&path.display().to_string()));
     settle(&mut h);
     assert_eq!(h.state().time(), 2);
+    let store = in_a_link(&path);
     // what is shown by default is not in the link; a time chosen is, also the first
     assert_eq!(h.state().address(), format!("store={store}"));
     h.state_mut().set_time(0);

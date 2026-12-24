@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::settle;
+use common::{in_a_link, settle};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -97,7 +97,7 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn the_view_restores_from_the_url_alone() {
     let (_dir, path) = store_at(3, &TIMES, 0, None);
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     let link = format!(
         "?store={store}&p1.var=oxygen&p2.var=lactate&p2.view=3d&p2.mode=volume\
          &pins=12.5,30,40;100,60,50&slice=y:40&cam=100,60,22.5,30,20,400&time=2.4"
@@ -152,7 +152,7 @@ fn the_view_restores_from_the_url_alone() {
 #[test]
 fn url_values_not_known_are_said_and_rewritten() {
     let (_dir, path) = store_at(3, &TIMES, 0, None);
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     let link = format!(
         "store={store}&p1.var=oxygen&p1.mode=wavy&zoom=3&p2.var=nope&p1.map=magma&time=soon"
     );
@@ -178,7 +178,7 @@ fn url_values_not_known_are_said_and_rewritten() {
 #[test]
 fn a_moved_clip_keeps_the_view_in_the_address() {
     let (_dir, path) = store_at(1, &TIMES, 0, None);
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     let cam = "100,60,22.5,30,20,400";
     let mut h = window_of(&format!("store={store}&p1.view=3d&cam={cam}"), false);
     settle(&mut h);
@@ -207,7 +207,7 @@ fn a_moved_clip_keeps_the_view_in_the_address() {
 #[test]
 fn time_of_the_url_is_the_nearest_and_follows_the_view() {
     let (_dir, path) = store_at(1, &TIMES, 0, None);
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     for (asked, index, written) in [
         ("3", 2, "&time=2"),
         ("-1", 0, "&time=0"),
@@ -242,7 +242,7 @@ fn time_of_the_url_is_the_nearest_and_follows_the_view() {
 #[test]
 fn autoplay_starts_once_two_times_exist_but_not_with_reduced_motion() {
     let (_dir, path) = store_at(1, &TIMES, 0, None);
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     let mut h = window_of(&format!("store={store}&autoplay=1"), false);
     steps(&mut h, 8);
     assert!(h.state().playing(), "autoplay plays");
@@ -255,7 +255,7 @@ fn autoplay_starts_once_two_times_exist_but_not_with_reduced_motion() {
     assert_eq!(h.state().address(), format!("store={store}&autoplay=1"));
     // a run with one time written waits for the second
     let (_dir, growing) = store_at(1, &TIMES, 0, Some(1));
-    let mut h = window_of(&format!("store={}&autoplay=1", growing.display()), false);
+    let mut h = window_of(&format!("store={}&autoplay=1", in_a_link(&growing)), false);
     steps(&mut h, 8);
     settle(&mut h);
     assert!(!h.state().playing(), "one time: nothing to play");
@@ -273,7 +273,7 @@ fn the_session_keeps_its_choices_for_another_store() {
     let (_a, a) = store_at(3, &TIMES, 0, None);
     let (_b, b) = store_at(2, &[0.0, 5.0], 3, None);
     let mut h = window_of(
-        &format!("store={}&p1.var=glucose&p2.var=oxygen", a.display()),
+        &format!("store={}&p1.var=glucose&p2.var=oxygen", in_a_link(&a)),
         false,
     );
     settle(&mut h);
@@ -344,7 +344,7 @@ fn another_store_forgets_the_camera_unless_given_with_it() {
     let (_b, b) = store_at(1, &TIMES, 2, None);
     let cam = "100,60,22.5,30,20,400";
     let mut h = window_of(
-        &format!("store={}&p1.view=3d&cam={cam}", a.display()),
+        &format!("store={}&p1.view=3d&cam={cam}", in_a_link(&a)),
         false,
     );
     settle(&mut h);
@@ -360,7 +360,7 @@ fn another_store_forgets_the_camera_unless_given_with_it() {
     assert!((fitted - given).length() > 1.0, "{fitted}");
     assert_eq!(
         h.state().address(),
-        format!("store={}&p1.view=3d", b.display())
+        format!("store={}&p1.view=3d", in_a_link(&b))
     );
     // a store whose link gives a camera keeps it
     let link = PageLink::read(&format!("p1.view=3d&cam={cam}"));
@@ -377,7 +377,7 @@ fn another_store_forgets_the_camera_unless_given_with_it() {
     assert!(close(camera.distance, 400.0));
     assert_eq!(
         h.state().address(),
-        format!("store={}&p1.view=3d&cam={cam}", a.display())
+        format!("store={}&p1.view=3d&cam={cam}", in_a_link(&a))
     );
 }
 
@@ -396,7 +396,7 @@ fn copied(h: &Harness<'static, StudioApp>) -> Option<String> {
 #[test]
 fn a_3d_geometry_alone_keeps_a_2d_or_clipped_view_in_its_link() {
     let cube = voxstrata_io::testing::geometry_fixture("geometry-cube-quad.zarr");
-    let cube = cube.display();
+    let cube = in_a_link(&cube);
     // its defaults: 3D, unclipped, which the link leaves out
     let mut h = window_of(&format!("store={cube}"), false);
     settle(&mut h);
@@ -417,25 +417,25 @@ fn a_3d_geometry_alone_keeps_a_2d_or_clipped_view_in_its_link() {
     // a result's defaults are its own: 2D, clipped, which its link leaves out
     let (_dir, path) = store_at(1, &TIMES, 0, None);
     let mut h = window_of(
-        &format!("store={}&p1.view=3d&clip=0", path.display()),
+        &format!("store={}&p1.view=3d&clip=0", in_a_link(&path)),
         false,
     );
     settle(&mut h);
     assert_eq!(
         h.state().address(),
-        format!("store={}&p1.view=3d&clip=0", path.display())
+        format!("store={}&p1.view=3d&clip=0", in_a_link(&path))
     );
     h.state_mut().document_mut().panels[0].settings.view = ViewKind::TwoD;
     h.state_mut().document_mut().shared.clip = true;
     settle(&mut h);
-    assert_eq!(h.state().address(), format!("store={}", path.display()));
+    assert_eq!(h.state().address(), format!("store={}", in_a_link(&path)));
 }
 
 #[test]
 fn a_fixed_range_of_the_session_waits_for_the_values_and_never_shows_nan() {
     let (_a, a) = store_at(2, &TIMES, 0, None);
     let (_b, b) = store_at(2, &[0.0, 5.0], 3, None);
-    let mut h = window_of(&format!("store={}&p1.var=glucose", a.display()), false);
+    let mut h = window_of(&format!("store={}&p1.var=glucose", in_a_link(&a)), false);
     settle(&mut h);
     h.state_mut().document_mut().panels[0].settings.range = RangeMode::Fixed { lo: 0.1, hi: 0.2 };
     settle(&mut h);
@@ -482,7 +482,7 @@ fn a_fixed_range_of_the_session_waits_for_the_values_and_never_shows_nan() {
 fn a_fixed_range_whose_values_cannot_be_read_lets_the_address_go() {
     let (_a, a) = store_at(2, &TIMES, 0, None);
     let (_b, b) = store_at(2, &[0.0, 5.0], 3, None);
-    let mut h = window_of(&format!("store={}&p1.var=oxygen", a.display()), false);
+    let mut h = window_of(&format!("store={}&p1.var=oxygen", in_a_link(&a)), false);
     settle(&mut h);
     h.state_mut().document_mut().panels[0].settings.range = RangeMode::Fixed { lo: 0.1, hi: 0.2 };
     settle(&mut h);
@@ -498,14 +498,14 @@ fn a_fixed_range_whose_values_cannot_be_read_lets_the_address_go() {
     );
     assert_eq!(
         h.state().address(),
-        format!("store={}&p1.var=oxygen", b.display())
+        format!("store={}&p1.var=oxygen", in_a_link(&b))
     );
 }
 
 #[test]
 fn the_budget_of_a_link_sizes_the_atlas() {
     let (_dir, path) = store_at(1, &TIMES, 0, None);
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     let mut h = window_of(&format!("store={store}"), false);
     settle(&mut h);
     let own = h.state().atlas_budget().expect("the window's device");
@@ -541,7 +541,7 @@ fn the_budget_of_a_link_sizes_the_atlas() {
 fn a_variable_not_known_is_said_by_the_panel_the_link_gave_it() {
     let (_dir, path) = store_at(2, &TIMES, 0, None);
     let mut h = window_of(
-        &format!("store={}&p1.var=glucose&p3.var=nope", path.display()),
+        &format!("store={}&p1.var=glucose&p3.var=nope", in_a_link(&path)),
         false,
     );
     steps(&mut h, 2);
@@ -554,7 +554,7 @@ fn a_variable_not_known_is_said_by_the_panel_the_link_gave_it() {
 #[test]
 fn a_growing_store_reopens_at_the_time_shown() {
     let (_dir, path) = store_at(1, &TIMES, 0, Some(3));
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     // it opens at its last written time, which its link leaves out
     let mut h = window_of(&format!("store={store}"), false);
     settle(&mut h);
@@ -570,13 +570,13 @@ fn a_growing_store_reopens_at_the_time_shown() {
 #[test]
 fn copy_link_of_a_store_on_this_machine_copies_the_link_which_opens_it_here() {
     let (_dir, path) = store_at(1, &TIMES, 0, None);
-    let mut h = window_of(&format!("store={}&time=1", path.display()), false);
+    let mut h = window_of(&format!("store={}&time=1", in_a_link(&path)), false);
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Copy link").click();
     h.step();
     assert_eq!(
         copied(&h),
-        Some(format!("?store={}&time=1", path.display()))
+        Some(format!("?store={}&time=1", in_a_link(&path)))
     );
     steps(&mut h, 2);
     assert!(says(
@@ -590,7 +590,7 @@ fn copy_link_of_a_store_on_this_machine_copies_the_link_which_opens_it_here() {
 #[test]
 fn a_links_scene_and_workers_stay_in_the_address() {
     let (_dir, path) = store_at(1, &TIMES, 0, None);
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     let link = format!("store={store}&scene=lobule&workers=4");
     let mut h = window_of(&link, false);
     settle(&mut h);
@@ -605,7 +605,7 @@ fn a_links_scene_and_workers_stay_in_the_address() {
 #[test]
 fn the_geometrys_look_restores_from_the_link() {
     let cube = voxstrata_io::testing::geometry_fixture("geometry-cube-quad.zarr");
-    let link = format!("store={}&geometry.shown=0", cube.display());
+    let link = format!("store={}&geometry.shown=0", in_a_link(&cube));
     let mut h = window_of(&link, false);
     settle(&mut h);
     assert!(!h.state().geometry_shown());
@@ -630,7 +630,7 @@ fn the_lines_and_the_vessels_restore_from_the_address() {
             lumen: Vec::new(),
         })
         .write(&path);
-    let store = path.display().to_string();
+    let store = in_a_link(&path);
     // the pressure lines of one panel, the arrows of the other; one tree, faint and whole
     let link = format!(
         "store={store}&p1.var=glucose&p1.lines.pressure=1&p2.var=oxygen&p2.view=3d&p2.arrows=1\
@@ -706,7 +706,7 @@ fn the_lines_and_the_vessels_restore_from_the_address() {
 #[test]
 fn the_volumes_look_restores_from_the_address() {
     let (_dir, path) = store_at(1, &TIMES, 0, None);
-    let link = format!("store={}&p1.view=3d&p1.mode=volume", path.display());
+    let link = format!("store={}&p1.view=3d&p1.mode=volume", in_a_link(&path));
     let mut h = window_of(&link, false);
     settle(&mut h);
     let opened = h.state().volume_look();

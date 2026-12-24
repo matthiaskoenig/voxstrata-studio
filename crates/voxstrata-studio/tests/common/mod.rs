@@ -1,5 +1,6 @@
 //! What the window tests share.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui_kittest::{Harness, SnapshotResult};
@@ -8,6 +9,13 @@ use voxstrata_studio::StudioApp;
 #[allow(dead_code, reason = "not every test asks")]
 #[path = "../../../voxstrata-ui/tests/picture/mod.rs"]
 pub mod picture;
+
+/// The directory `path` as a link names it: on Windows the `\` between its parts is escaped, as
+/// all of a query's values are but for the characters which keep an address readable.
+#[allow(dead_code, reason = "not every test asks")]
+pub fn in_a_link(path: &Path) -> String {
+    path.display().to_string().replace('\\', "%5C")
+}
 
 /// Step until every brick the views asked for arrived and was drawn and the interface rests
 /// (no animation, no popup opening, no repaint asked for). A software rasterizer (WARP on
