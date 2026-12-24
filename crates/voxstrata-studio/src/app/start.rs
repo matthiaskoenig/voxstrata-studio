@@ -772,6 +772,7 @@ impl StudioApp {
             self.builder.as_ref(),
             self.building(),
             self.running.goes(),
+            self.running.meshes(),
         ));
         #[cfg(not(target_arch = "wasm32"))]
         out.push(super::settings::command());

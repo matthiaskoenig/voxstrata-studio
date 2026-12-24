@@ -32,6 +32,10 @@ impl RunPart {
         false
     }
 
+    pub(super) fn meshes(&self) -> bool {
+        false
+    }
+
     pub(super) fn settled(&self) -> bool {
         true
     }

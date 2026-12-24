@@ -15,7 +15,7 @@
 //! | `version_error` | a text `--version` writes to stderr in place of the version; it ends with code 127 then, as a program that lacks a library |
 //! | `lines` | the lines written to stdout first, at once |
 //! | `frames` | a folder: `run` copies its folders `0`, `1`, ... one after the other into `<out>/result.zarr`, `mesh` copies `0` into `<out>` |
-//! | `half_until` | a file: the first `zarr.json` of a `run` is there cut in half until this file is, and whole then |
+//! | `half_until` | a file: the first `zarr.json` of a `run`, or the `mesh.json` of a `mesh`, is there cut in half until this file is, and whole then |
 //! | `gates` | the start of the names of files: frame `i` of a `run` is copied once the file `<gates>i` is there, and what comes after the last frame waits for the file of the next number |
 //! | `step_ms` | how long it waits after its lines and again after each frame (0) |
 //! | `stderr` | a text written to stderr at the end |

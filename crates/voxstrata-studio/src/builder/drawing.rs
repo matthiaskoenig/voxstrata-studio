@@ -8,6 +8,7 @@ use voxstrata_doc::builder::check::Checked;
 use voxstrata_doc::builder::shape::{Shape, shape};
 use voxstrata_doc::command::{At, Command, Edit, Part};
 
+use super::mesh_view::MeshView;
 use super::outline::{field_index, section_name, section_of};
 use super::scene_view::{ScenePick, SceneView};
 use super::{Builder, absent};
@@ -39,6 +40,13 @@ pub(super) struct Drawing {
 impl Drawing {
     pub(super) fn settled(&self) -> bool {
         !self.waits && self.making.in_flight() == 0
+    }
+
+    /// Takes the mesh to draw, and whether it is that of the scene as it was.
+    pub(super) fn set_mesh(&mut self, mesh: Option<(std::sync::Arc<MeshView>, bool)>) {
+        if let Some(view) = &mut self.view {
+            view.set_mesh(mesh);
+        }
     }
 
     /// Takes the drawing that is made and asks for that of the scene `checked`; none while the

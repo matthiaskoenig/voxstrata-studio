@@ -37,20 +37,17 @@ use voxstrata_doc::command::{At, Part};
 use super::{
     Device, LocalOptions, RunEnd, RunEvent, RunRequest, RunState, Runner, StoreAt, TargetOptions,
 };
-use crate::find::{self, cut_at, plain};
+use crate::find::{self, plain};
 use crate::process::{
     Ended, KEPT_LINES, KILL_AFTER, Launch, Process, ProcessEvent, StartError, Stream, Wake,
 };
+use crate::said::Said;
 
 /// The most bytes of the name of a run in that of its folder.
 pub const LONGEST_NAME: usize = 100;
 
 /// How often the root of the store is looked for until it is there.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
-
-/// The most characters of a message of the simulator that are repeated. (Those of the contracts
-/// are up to some 400 long.)
-const LONGEST_MESSAGE: usize = 1000;
 
 /// Gives the value of a variable of the environment, on the thread of a run.
 pub type LocalEnv = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
@@ -359,7 +356,7 @@ fn run(shared: &Arc<Shared>, request: &RunRequest, env: &LocalEnv, kill_after: D
             }
             RunEnd::Done { seconds }
         }
-        ended => said.failure(&ended, request, &options.runs),
+        ended => failure(&said, &ended, request, &options.runs),
     }
 }
 
@@ -408,47 +405,13 @@ fn is_whole(path: &Path) -> bool {
     std::fs::read(path).is_ok_and(|bytes| serde_json::from_slice::<Value>(&bytes).is_ok())
 }
 
-/// What a simulator wrote to its standard error, as far as it tells why it failed.
-#[derive(Default)]
-struct Said {
-    /// What follows `error:` in its last line that begins with that.
-    error: Option<String>,
-    /// Its last line that is not blank.
-    last: Option<String>,
-}
-
-impl Said {
-    fn hear(&mut self, line: &str) {
-        let line = line.trim();
-        if line.is_empty() {
-            return;
-        }
-        let error = line.strip_prefix("error:").map(str::trim);
-        if let Some(error) = error.filter(|error| !error.is_empty()) {
-            self.error = Some(error.to_owned());
-        }
-        self.last = Some(line.to_owned());
-    }
-
-    /// The failure of a simulator that `ended` so, of the run `request` in a folder of `runs`.
-    fn failure(self, ended: &Ended, request: &RunRequest, runs: &Path) -> RunEnd {
-        if let Some(error) = self.error {
-            return RunEnd::Failed {
-                message: cut_at(&error, LONGEST_MESSAGE),
-                at: named(&error, &request.study, &request.scene, runs),
-            };
-        }
-        let how = match ended {
-            Ended::Signal(signal) => {
-                format!("The simulator was ended by signal {signal}, which Studio did not send.")
-            }
-            Ended::Code(code) => format!("The simulator failed with code {code}."),
-            Ended::Stopped => "The simulator was stopped.".to_owned(),
-        };
-        failed(match self.last {
-            Some(last) => format!("{how} Its last line: {}", cut_at(&last, LONGEST_MESSAGE)),
-            None => how,
-        })
+/// The failure of a simulator that `ended` so and `said` that, of the run `request` in a folder of
+/// `runs`.
+fn failure(said: &Said, ended: &Ended, request: &RunRequest, runs: &Path) -> RunEnd {
+    let error = said.error.as_ref();
+    RunEnd::Failed {
+        message: said.why(ended),
+        at: error.and_then(|error| named(error, &request.study, &request.scene, runs)),
     }
 }
 
@@ -516,7 +479,7 @@ fn copy(request: &RunRequest, folder: &Path) -> Result<(), String> {
 }
 
 /// Write `value` to the new file at `path`, down to the disk.
-fn write(path: &Path, value: &Value) -> std::io::Result<()> {
+pub(crate) fn write(path: &Path, value: &Value) -> std::io::Result<()> {
     let mut file = std::fs::File::create_new(path)?;
     file.write_all(format!("{value:#}\n").as_bytes())?;
     file.sync_all()

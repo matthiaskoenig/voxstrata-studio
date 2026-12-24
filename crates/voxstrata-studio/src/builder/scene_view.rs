@@ -21,6 +21,8 @@ use voxstrata_render::{
 };
 use voxstrata_ui::tokens::{MARK_HALO, TAG_COLOURS, VIEW_BOUNDS};
 
+use super::mesh_view::MeshView;
+
 /// The ids of the layers start here: past those of a presenter's panels, and among those it counts
 /// as a geometry's, which a pick of the data leaves out.
 const LAYERS: LayerId = (1 << 40) + 80;
@@ -58,6 +60,9 @@ const WITHIN: f32 = 6.0;
 
 /// How near the pointer is to a line it picks, points.
 const REACH: f32 = 7.0;
+
+/// The most lines of one part that a name is kept clear of.
+const MOST_AVOIDED: usize = 5000;
 
 /// The pieces of a circle.
 const CIRCLE: usize = 64;
@@ -292,6 +297,8 @@ pub struct SceneView {
     marks: Vec<Mark>,
     mark_lines: Vec<Lines>,
     all_marks: Lines,
+    /// The mesh of the scene, and whether it is that of the scene as it was.
+    mesh: Option<(Arc<MeshView>, bool)>,
 }
 
 fn vec(p: [f64; 3]) -> Vec3 {
@@ -461,7 +468,29 @@ impl SceneView {
             marks: Vec::new(),
             mark_lines: Vec::new(),
             all_marks: Arc::from([]),
+            mesh: None,
         }
+    }
+
+    /// Takes the mesh of the scene, and whether it is that of the scene as it was.
+    pub(crate) fn set_mesh(&mut self, mesh: Option<(Arc<MeshView>, bool)>) {
+        // (a box has none)
+        self.mesh = mesh.filter(|_| !matches!(self.shape, Shape::Box(_)));
+    }
+
+    /// The mesh that is drawn.
+    pub(crate) fn mesh(&self) -> Option<&MeshView> {
+        self.mesh.as_ref().map(|(mesh, _)| &**mesh)
+    }
+
+    /// The mesh where it is all there is of the scene: nothing else is known of its shape.
+    fn mesh_alone(&self) -> Option<&MeshView> {
+        self.mesh().filter(|_| matches!(self.shape, Shape::None(_)))
+    }
+
+    /// The lines of the shape, by tag; where there is only a mesh those of its walls or its edges.
+    fn own_lines(&self) -> &[(Option<String>, Lines)] {
+        self.mesh_alone().map_or(&self.lines, |mesh| &mesh.lines)
     }
 
     /// What is drawn.
@@ -472,7 +501,7 @@ impl SceneView {
     /// Why nothing is drawn, where that is so.
     pub fn nothing(&self) -> Option<&str> {
         match &self.shape {
-            Shape::None(why) => Some(why),
+            Shape::None(why) if self.mesh.is_none() => Some(why),
             _ => None,
         }
     }
@@ -500,32 +529,45 @@ impl SceneView {
         match &self.shape {
             Shape::Box(b) => Some((vec(b.bounds[0]), vec(b.bounds[1]))),
             Shape::Lobules(l) => Some((flat(l.bounds[0]), flat(l.bounds[1]))),
-            Shape::None(_) => None,
+            Shape::None(_) => self.mesh().map(|mesh| mesh.bounds),
         }
     }
 
     /// Whether it is flat: seen from above, and moved but not turned.
     pub fn is_flat(&self) -> bool {
-        matches!(self.shape, Shape::Lobules(_))
+        let flat = |mesh: &MeshView| mesh.is_flat;
+        matches!(self.shape, Shape::Lobules(_)) || self.mesh_alone().is_some_and(flat)
     }
 
     /// The tags with the colour the lines of each are drawn in as `look` says, where these have
     /// one.
     pub fn colours(&self, look: &Look<'_>) -> Vec<(&str, Color32)> {
-        let tags = self.lines.iter().zip(TAG_COLOURS.iter().cycle());
-        let coloured = tags.filter_map(|((tag, _), colour)| {
-            let tag = tag.as_ref()?;
+        let faces = self.mesh_alone().into_iter().flat_map(MeshView::wall_names);
+        let faces: Vec<_> = faces.map(Some).collect();
+        let lines = self.own_lines().iter().map(|(tag, _)| tag.as_deref());
+        let tags = if faces.is_empty() {
+            lines.collect()
+        } else {
+            faces
+        };
+        let coloured = tags.into_iter().zip(TAG_COLOURS.iter().cycle());
+        let coloured = coloured.filter_map(|(tag, colour)| {
+            let tag = tag?;
             let is_selected = matches!(look.selected, Some(ScenePick::Tag(of)) if of == tag);
             let colour = if is_selected { look.accent } else { *colour };
-            Some((tag.as_str(), colour))
+            Some((tag, colour))
         });
         coloured.collect()
     }
 
     /// The lines of the shape and of the marks on the screen in `eye`.
     pub fn lines_seen(&self, eye: &Eye) -> Vec<[Pos2; 2]> {
-        let lines = self.lines.iter().map(|(_, lines)| lines);
-        let lines = lines.chain([&self.all_marks]).flat_map(|l| l.iter());
+        let lines = self.own_lines().iter().map(|(_, lines)| lines);
+        let lines = lines.chain([&self.all_marks]);
+        // (a mesh may have so many that a name finds no place between them anyway)
+        let lines = lines
+            .filter(|l| l.len() <= MOST_AVOIDED)
+            .flat_map(|l| l.iter());
         lines
             .filter_map(|line| Some([eye.project(line.a)?, eye.project(line.b)?]))
             .collect()
@@ -638,7 +680,29 @@ impl SceneView {
     /// box's edges.
     pub fn layers(&self, look: &Look<'_>, eye: Option<&Eye>) -> (Vec<Layer>, bool) {
         let mut layers = Vec::new();
-        let opacity = if look.stale { DIMMED } else { 1.0 };
+        let old = self.mesh.as_ref().is_some_and(|(_, old)| *old);
+        let dimmed = |dims: bool| if dims { DIMMED } else { 1.0 };
+        // (the mesh of the scene as it was dims alone where the scene itself is drawn over it)
+        let opacity = dimmed(look.stale || (old && self.mesh_alone().is_some()));
+        // the edges of a 3D mesh stand for it over a result, whose faces are opaque
+        let mut own = self.own_lines();
+        if let (Some(mesh), Some(_)) = (self.mesh(), eye) {
+            let selected = match look.selected {
+                Some(ScenePick::Tag(tag)) => Some(tag.as_str()),
+                _ => None,
+            };
+            layers.push(Layer {
+                id: LAYERS,
+                visible: true,
+                kind: mesh.layer(dimmed(look.stale || old), selected, look.accent),
+            });
+            if !mesh.is_flat {
+                own = &self.lines;
+            }
+        }
+        let around = self
+            .mesh_alone()
+            .filter(|mesh| !mesh.is_flat && eye.is_some());
         let mut add = |segments: &Lines, colour: Color32, width: f32, faint: f32| {
             if segments.is_empty() {
                 return;
@@ -661,6 +725,15 @@ impl SceneView {
                 }),
             });
         };
+        if let Some(mesh) = around {
+            // (the letters of the axes stand at it)
+            add(
+                &edges(mesh.bounds.0, mesh.bounds.1).into(),
+                VIEW_BOUNDS,
+                VOXEL,
+                0.8,
+            );
+        }
         let grid = eye.and_then(|eye| Some((eye, self.voxels(eye, look.scale)?)));
         let mut sides = 0;
         if let (Some((eye, grid)), Shape::Box(shape), Some((lo, hi))) =
@@ -684,7 +757,7 @@ impl SceneView {
             }
         }
         let voxels = sides > 0;
-        for ((tag, lines), colour) in self.lines.iter().zip(TAG_COLOURS.iter().cycle()) {
+        for ((tag, lines), colour) in own.iter().zip(TAG_COLOURS.iter().cycle()) {
             // (the edges of a box are of no tag)
             let colour = tag.as_ref().map_or(TAG_COLOURS[7], |_| *colour);
             add(lines, colour, EDGE, 1.0);
@@ -724,7 +797,7 @@ impl SceneView {
                 (!lines.is_empty()).then_some(lines)
             }
             (ScenePick::Tag(tag), _) => {
-                let mut lines = self.lines.iter();
+                let mut lines = self.own_lines().iter();
                 let lines = lines.find(|(of, _)| of.as_ref() == Some(tag));
                 lines.map(|(_, lines)| lines.clone())
             }
@@ -790,8 +863,12 @@ impl SceneView {
                     }
                 }
             }
-            Shape::Lobules(_) => {
-                for (tag, lines) in &self.lines {
+            Shape::Lobules(_) | Shape::None(_) => {
+                if let Some(mesh) = self.mesh_alone().filter(|mesh| !mesh.is_flat) {
+                    let (from, to) = eye.ray(at);
+                    return mesh.pick(from, to).map(|tag| ScenePick::Tag(tag.into()));
+                }
+                for (tag, lines) in self.own_lines() {
                     let Some(tag) = tag else { continue };
                     for line in lines.iter() {
                         if let Some((distance, _)) = beside(eye, at, line)
@@ -802,7 +879,6 @@ impl SceneView {
                     }
                 }
             }
-            Shape::None(_) => {}
         }
         found.map(|(_, pick)| pick)
     }
@@ -811,7 +887,10 @@ impl SceneView {
     pub fn name(&self, of: &ScenePick) -> Option<String> {
         match of {
             ScenePick::Tag(tag) => {
-                self.outline_of(of)?;
+                let faces = self.mesh_alone().and_then(|mesh| mesh.wall_points(tag));
+                if faces.is_none() {
+                    self.outline_of(of)?;
+                }
                 Some(tag.clone())
             }
             ScenePick::Region(at) => {
@@ -848,6 +927,22 @@ impl SceneView {
             let at = seen.find_map(|(side, middle, _)| eye.seen_near(side, middle))?;
             let out = eye.project((lo + hi) * 0.5).map(|middle| at - middle);
             return Some((at, out.filter(|out| out.length() > 1.0).unwrap_or(up)));
+        }
+        if let (ScenePick::Tag(tag), Some(mesh)) = (of, self.mesh_alone())
+            && let Some(points) = mesh.wall_points(tag)
+        {
+            // what is seen of the wall, and of that the middle
+            let seen = points.iter().filter_map(|p| {
+                let at = eye.project(*p).filter(|at| eye.rect.contains(*at))?;
+                let (from, to) = eye.ray(at);
+                (mesh.pick(from, to) == Some(tag)).then_some(at)
+            });
+            let seen: Vec<Pos2> = seen.collect();
+            let sum = seen.iter().fold(Vec2::ZERO, |sum, p| sum + p.to_vec2());
+            let middle = (sum / seen.len().max(1) as f32).to_pos2();
+            let far = |p: &Pos2| p.distance_sq(middle);
+            let at = seen.into_iter().min_by(|a, b| far(a).total_cmp(&far(b)))?;
+            return Some((at, up));
         }
         let lines = self.outline_of(of)?;
         // (one vein of several is enough: the first)

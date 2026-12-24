@@ -1,0 +1,519 @@
+//! The mesh of the study's scene: which of the meshes kept it is, whether it is there, and what is
+//! known of it. What makes a mesh is in `mesh_build.rs` and `app/running/meshing.rs`, how one is
+//! drawn in `mesh_view.rs`.
+//!
+//! A mesh has a [`key`], of all it is made of: the scene and the content of the files that names. It
+//! is worked out away from the window's thread, where the scene, or the size or the time of such a
+//! file, is another one. A mesh stays in the view until another takes its place, and is out of date
+//! while its key is not that of the scene; its tags are no facts then.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use egui::Context;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use voxstrata_doc::builder::{PathNotText, Role};
+use voxstrata_doc::command::Part;
+
+use super::mesh_view::MeshView;
+use super::{Builder, Place};
+use crate::reads::Reads;
+
+/// What is said over the mesh of another scene than the one there is now.
+pub(crate) const CHANGED: &str = "The scene changed: build the mesh again";
+
+/// The key of the mesh of `scene`: 64 hexadecimal digits, a SHA-256 of all that the mesh depends
+/// on. `files` are the places in the scene that name a file, each with the SHA-256 of its content.
+///
+/// The key depends neither on the order of the scene's entries nor on how a number is written, nor
+/// on where the files are. The scene's maps are no part of a mesh, and so none of its key.
+pub fn key(scene: &Value, files: &[(String, [u8; 32])]) -> String {
+    let mut scene = without_maps(scene);
+    let mut hash = Sha256::new();
+    hash.update(b"voxstrata mesh 1");
+    for (pointer, content) in files {
+        // (the content stands for the path)
+        if let Some(path) = scene.pointer_mut(pointer) {
+            *path = Value::Null;
+        }
+        text(&mut hash, b'f', pointer);
+        hash.update(content);
+    }
+    canonical(&mut hash, &scene);
+    hex(&hash.finalize())
+}
+
+/// `bytes` in hexadecimal digits.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `scene` without its maps.
+fn without_maps(scene: &Value) -> Value {
+    let mut scene = scene.clone();
+    if let Some(entries) = scene.as_object_mut() {
+        entries.remove("maps");
+    }
+    scene
+}
+
+/// Adds a text of the kind `kind`, with its length: two in a row are never one.
+fn text(hash: &mut Sha256, kind: u8, text: &str) {
+    hash.update([kind]);
+    hash.update((text.len() as u64).to_le_bytes());
+    hash.update(text);
+}
+
+/// Adds `value` in the one form it has here.
+fn canonical(hash: &mut Sha256, value: &Value) {
+    match value {
+        Value::Null => hash.update(b"0"),
+        Value::Bool(value) => hash.update(if *value { b"t" } else { b"n" }),
+        Value::String(value) => text(hash, b's', value),
+        Value::Number(number) => {
+            // (every whole number below that is one as f64 too)
+            let whole = |x: &f64| x.fract() == 0.0 && x.abs() < 9_007_199_254_740_992.0;
+            let written = match number.as_f64().filter(|_| number.is_f64()) {
+                Some(x) if whole(&x) => (x as i64).to_string(),
+                Some(x) => format!("{:016x}", x.to_bits()),
+                None => number.to_string(),
+            };
+            let kind = if number.is_f64() && !number.as_f64().as_ref().is_some_and(whole) {
+                b'x'
+            } else {
+                b'i'
+            };
+            text(hash, kind, &written);
+        }
+        Value::Array(items) => {
+            hash.update(b"a");
+            hash.update((items.len() as u64).to_le_bytes());
+            items.iter().for_each(|item| canonical(hash, item));
+        }
+        Value::Object(entries) => {
+            hash.update(b"o");
+            hash.update((entries.len() as u64).to_le_bytes());
+            let mut entries: Vec<_> = entries.iter().collect();
+            entries.sort_unstable_by_key(|(name, _)| *name);
+            for (name, value) in entries {
+                text(hash, b'k', name);
+                canonical(hash, value);
+            }
+        }
+    }
+}
+
+/// A file, or the folder of a vessel set, that the scene makes its mesh of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    /// Where the scene names it.
+    pub(crate) pointer: String,
+    pub(crate) role: Role,
+    pub(crate) path: PathBuf,
+}
+
+/// What a key is worked out of.
+#[derive(Clone, Debug)]
+pub(crate) struct KeyOf {
+    pub(crate) scene: Arc<Value>,
+    pub(crate) files: Vec<Source>,
+}
+
+/// The files as they were read for a key: the size and the time of each, and its content's hash.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Known {
+    pub(crate) files: Vec<Source>,
+    pub(crate) stamps: Vec<Stamp>,
+    pub(crate) hashes: Vec<(String, [u8; 32])>,
+}
+
+/// The size of a file and when it was written.
+pub(crate) type Stamp = (u64, Option<std::time::SystemTime>);
+
+/// What was found of a scene.
+pub(crate) enum Looked {
+    /// A file is another one than was read for the last key: that takes a while to read.
+    Another,
+    /// Its key, the files as they were read for it, and whether its mesh is kept.
+    Key(String, Known, bool),
+    /// Why it has none, as a sentence.
+    Not(String),
+}
+
+/// The mesh in the view.
+struct Shown {
+    key: String,
+    mesh: Arc<MeshView>,
+}
+
+/// How the mesh of the scene is, for who builds it and who says so.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MeshState {
+    /// It is being found out.
+    Looking,
+    /// Its mesh is being read.
+    Reading,
+    /// It has no mesh yet, or none any more.
+    None,
+    /// Its mesh is there: what it consists of, and whether it is still in the folder of runs.
+    Built { what: String, kept: bool },
+    /// The mesh in the view is of the scene as it was.
+    Old,
+    /// It cannot have one: why.
+    Not(String),
+}
+
+/// What is known of the mesh of the scene.
+#[derive(Default)]
+pub(super) struct SceneMesh {
+    /// The folder of runs, beside which meshes are kept.
+    runs: Option<PathBuf>,
+    /// The revision that was looked at last, and what of it matters here.
+    revision: Option<u64>,
+    of: Option<KeyOf>,
+    /// Why the scene has no key, where its paths lead nowhere.
+    nowhere: Option<String>,
+    /// Whether it is to be looked at again.
+    due: bool,
+    /// Whether that may read files that are others than before.
+    thorough: bool,
+    /// The number of what was asked for last. The jobs look at it.
+    asked: Arc<AtomicU64>,
+    looking: Reads<(u64, Looked)>,
+    known: Option<Known>,
+    /// The key of the scene, or why it has none; none while a file of it is read.
+    key: Option<Result<String, String>>,
+    /// Whether its mesh is in the store.
+    kept: bool,
+    reading: Reads<(String, Result<Option<MeshView>, String>)>,
+    /// The key of the mesh being read, or that was read last.
+    read: Option<String>,
+    /// Why the mesh with this key was not read.
+    refused: Option<(String, String)>,
+    shown: Option<Shown>,
+    /// Whether a mesh is being built for this scene, for what the view says.
+    pub(super) building: bool,
+}
+
+impl Drop for SceneMesh {
+    fn drop(&mut self) {
+        // (what is still read is for nobody)
+        self.asked.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl SceneMesh {
+    pub(super) fn settled(&self) -> bool {
+        !self.due && self.looking.in_flight() == 0 && self.reading.in_flight() == 0
+    }
+
+    /// Whether the mesh in the view is that of the scene.
+    fn current(&self) -> Option<&Shown> {
+        let key = self.key.as_ref()?.as_ref().ok()?;
+        self.shown.as_ref().filter(|shown| shown.key == *key)
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+impl Builder {
+    /// Whether the scene is one that is meshed.
+    pub(crate) fn has_mesh(&self) -> bool {
+        let format = self.doc.value(Part::Scene)["mesh"]["format"].as_str();
+        let meshed = matches!(format, Some("gmsh" | "polygons" | "lobules" | "vessels"));
+        meshed && !matches!(self.place, Place::Memory { .. })
+    }
+
+    /// Takes the folder of runs in which the meshes are kept.
+    pub(crate) fn keep_meshes_in(&mut self, runs: Option<&PathBuf>) {
+        if self.mesh.runs.as_ref() != runs {
+            self.mesh.runs = runs.cloned();
+            self.mesh.due = true;
+        }
+    }
+
+    /// Looks again whether the mesh is kept: something was done to the store.
+    pub(crate) fn look_for_mesh(&mut self) {
+        self.mesh.due = true;
+        self.mesh.read = None;
+    }
+
+    /// Notes whether a mesh is being built for this study.
+    pub(crate) fn mesh_is_built(&mut self, building: bool) {
+        self.mesh.building = building;
+    }
+
+    /// How the mesh of the scene is.
+    pub(crate) fn mesh_state(&self) -> MeshState {
+        let part = &self.mesh;
+        if let Some(shown) = part.current() {
+            return MeshState::Built {
+                what: shown.mesh.says(),
+                kept: part.kept,
+            };
+        }
+        match &part.key {
+            None => MeshState::Looking,
+            _ if part.reading.in_flight() > 0 => MeshState::Reading,
+            Some(Err(why)) => MeshState::Not(why.clone()),
+            Some(Ok(_)) if part.shown.is_some() => MeshState::Old,
+            Some(Ok(_)) => MeshState::None,
+        }
+    }
+
+    /// Whether what is known of the mesh is of the scene as it is now.
+    pub(crate) fn mesh_is_looked_at(&self) -> bool {
+        self.mesh.revision == Some(self.doc.revision())
+            && !self.mesh.due
+            && self.mesh.looking.in_flight() == 0
+    }
+
+    /// Why the mesh that is kept for the scene was not read.
+    pub(crate) fn mesh_refused(&self) -> Option<&str> {
+        let (key, why) = self.mesh.refused.as_ref()?;
+        (self.mesh.key.as_ref() == Some(&Ok(key.clone()))).then_some(why)
+    }
+
+    /// The key of the scene, with what it is of; none while it has none.
+    pub(crate) fn mesh_key(&self) -> Option<(String, KeyOf, Known)> {
+        let key = self.mesh.key.as_ref()?.as_ref().ok()?;
+        let (of, known) = (self.mesh.of.clone()?, self.mesh.known.clone()?);
+        Some((key.clone(), of, known))
+    }
+
+    /// The scene as the mesher gets it: with absolute paths, and without its maps, which are no
+    /// part of a mesh.
+    pub(crate) fn scene_to_mesh(&self) -> Result<Value, PathNotText> {
+        let folder = |part| self.folder_of(part).unwrap_or_default();
+        let absolute = self
+            .doc
+            .absolute(&folder(Part::Study), &folder(Part::Scene));
+        Ok(without_maps(&absolute?.1))
+    }
+
+    /// Takes in the mesh `made` with the key `key`, which was built for this study.
+    pub(crate) fn mesh_made(&mut self, key: String, made: MeshView) {
+        let part = &mut self.mesh;
+        let is_current = part.key.as_ref() == Some(&Ok(key.clone()));
+        // (the scene went on: what there is to see of it is of an earlier one too)
+        if is_current || part.shown.is_none() {
+            part.kept |= is_current;
+            part.refused = None;
+            part.read = Some(key.clone());
+            part.shown = Some(Shown {
+                key,
+                mesh: Arc::new(made),
+            });
+        }
+        part.due = true;
+    }
+
+    /// What is said over the view of its mesh.
+    pub(crate) fn mesh_says(&self) -> Option<&'static str> {
+        let part = &self.mesh;
+        let old = part.shown.is_some() && part.key.is_some() && part.current().is_none();
+        (old && part.reading.in_flight() == 0).then_some(CHANGED)
+    }
+
+    /// Whether the mesh in the view is not that of the scene as it is now.
+    pub(crate) fn mesh_is_old(&self) -> bool {
+        self.mesh.shown.is_some() && self.mesh.current().is_none()
+    }
+
+    /// Why there is no mesh to see yet, where one is on its way.
+    pub(crate) fn mesh_comes(&self) -> Option<&'static str> {
+        if !self.has_mesh() || self.mesh.shown.is_some() {
+            None
+        } else if self.mesh.building {
+            Some("The mesh is being built.")
+        } else if self.mesh.reading.in_flight() > 0 {
+            Some("The mesh is being read.")
+        } else {
+            None
+        }
+    }
+
+    /// The files the scene makes its mesh of; or why one of them is nowhere.
+    fn mesh_sources(&self) -> Result<Vec<Source>, String> {
+        let files = self.doc.side_files().into_iter();
+        let files = files.filter(|file| {
+            let role = matches!(file.role, Role::Mesh | Role::Polygons | Role::Vessels);
+            role && file.at.part == Part::Scene
+        });
+        let files = files.map(|file| {
+            let named = self.files.iter().find(|(of, _)| *of == file);
+            let path = named.map(|(_, path)| path.clone());
+            let path = path.ok_or(
+                "Save the study first: the path of what its mesh is made of goes from its folder.",
+            )?;
+            Ok(Source {
+                pointer: file.at.pointer,
+                role: file.role,
+                path,
+            })
+        });
+        files.collect()
+    }
+
+    /// Takes what was found of the mesh and asks for what is out of date.
+    pub(super) fn follow_mesh(&mut self, ctx: &Context) {
+        self.look_at_mesh(ctx);
+        let tags = self.mesh.current().map(|shown| shown.mesh.tags.clone());
+        if tags != self.facts.mesh_tags {
+            self.facts.mesh_tags = tags;
+            self.facts_read += 1;
+        }
+        let shown = self.mesh.shown.as_ref().map(|shown| shown.mesh.clone());
+        let old = self.mesh_is_old();
+        self.drawing.set_mesh(shown.map(|mesh| (mesh, old)));
+    }
+
+    /// A page builds no meshes, and has no files to look at.
+    #[cfg(target_arch = "wasm32")]
+    fn look_at_mesh(&mut self, _ctx: &Context) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn look_at_mesh(&mut self, ctx: &Context) {
+        if !self.has_mesh() {
+            if self.mesh.of.is_some() || self.mesh.shown.is_some() || self.mesh.nowhere.is_some() {
+                let runs = self.mesh.runs.take();
+                self.mesh = SceneMesh::default();
+                self.mesh.runs = runs;
+            }
+            self.mesh.due = false;
+            self.mesh.revision = Some(self.doc.revision());
+            return;
+        }
+        // (the files named are those of this revision by now; a study that is saved elsewhere names
+        // others with no edit)
+        let files = self.mesh_sources();
+        let revision = Some(self.doc.revision());
+        let same_files = match (&self.mesh.of, &files) {
+            (Some(of), Ok(files)) => of.files == *files,
+            (None, Err(why)) => self.mesh.nowhere.as_ref() == Some(why),
+            _ => false,
+        };
+        if self.mesh.revision != revision || !same_files {
+            let scene = self.doc.value(Part::Scene);
+            let part = &mut self.mesh;
+            part.revision = revision;
+            let same_scene = part.of.as_ref().is_some_and(|of| *of.scene == *scene);
+            if !(same_files && (same_scene || files.is_err())) {
+                part.asked.fetch_add(1, Ordering::Relaxed);
+                match files {
+                    Ok(files) => {
+                        let scene = Arc::new(scene.clone());
+                        part.of = Some(KeyOf { scene, files });
+                        part.nowhere = None;
+                        part.due = true;
+                    }
+                    Err(why) => {
+                        part.of = None;
+                        part.key = Some(Err(why.clone()));
+                        part.nowhere = Some(why);
+                    }
+                }
+            }
+        }
+        // (another program may have changed a file, and another window built the mesh)
+        let returned = |e: &egui::Event| matches!(e, egui::Event::WindowFocused(true));
+        let returned = ctx.input(|i| i.events.iter().any(returned));
+        self.mesh.due |= returned;
+        self.mesh.follow(ctx);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SceneMesh {
+    fn follow(&mut self, ctx: &Context) {
+        use super::mesh_store::{look, open};
+        let now = self.asked.load(Ordering::Relaxed);
+        for (asked, looked) in self.looking.take() {
+            if asked != now {
+                continue;
+            }
+            match looked {
+                Looked::Another => {
+                    self.key = None;
+                    self.known = None;
+                    (self.due, self.thorough) = (true, true);
+                }
+                Looked::Key(key, known, kept) => {
+                    self.key = Some(Ok(key));
+                    self.known = Some(known);
+                    self.kept = kept;
+                }
+                Looked::Not(why) => {
+                    self.key = Some(Err(why));
+                    self.kept = false;
+                }
+            }
+        }
+        if let Some(why) = self.looking.panics().pop() {
+            let why = format!("Studio failed while it looked at the files of the mesh: {why}.");
+            self.key = Some(Err(why));
+        }
+        if self.due && self.looking.in_flight() == 0 {
+            self.due = false;
+            if let Some(of) = self.of.clone() {
+                let known = self.known.clone().filter(|known| known.files == of.files);
+                let thorough = std::mem::take(&mut self.thorough) || known.is_none();
+                // (files that are others now have no key until they are read)
+                if known.is_none() && self.known.take().is_some() {
+                    self.key = None;
+                }
+                let (runs, asked, ctx) = (self.runs.clone(), self.asked.clone(), ctx.clone());
+                self.looking.spawn(async move {
+                    let go_on = || asked.load(Ordering::Relaxed) == now;
+                    let looked = look(&of, known.as_ref(), runs.as_deref(), thorough, &go_on);
+                    ctx.request_repaint();
+                    (now, looked)
+                });
+            }
+        }
+        // the mesh itself
+        for (key, read) in self.reading.take() {
+            let is_current = self.key.as_ref() == Some(&Ok(key.clone()));
+            if !is_current || matches!(read, Ok(None)) {
+                // (it is read when it is asked for again)
+                self.read = None;
+            }
+            match read {
+                Ok(Some(mesh)) if is_current => {
+                    let mesh = Arc::new(mesh);
+                    self.refused = None;
+                    self.shown = Some(Shown { key, mesh });
+                }
+                // (it went meanwhile)
+                Ok(None) if is_current => self.kept = false,
+                Ok(_) => {}
+                Err(why) => {
+                    self.kept &= !is_current;
+                    self.refused = Some((key, why));
+                }
+            }
+        }
+        if let Some(why) = self.reading.panics().pop()
+            && let Some(key) = self.read.clone()
+        {
+            let why = format!("Studio failed while it read the mesh: {why}.");
+            self.refused = Some((key, why));
+        }
+        if self.kept
+            && self.current().is_none()
+            && self.reading.in_flight() == 0
+            && let (Some(Ok(key)), Some(runs)) = (&self.key, &self.runs)
+            && self.read.as_ref() != Some(key)
+        {
+            self.read = Some(key.clone());
+            let (key, ctx) = (key.clone(), ctx.clone());
+            let dir = super::mesh_store::folder(runs, &key);
+            self.reading.spawn(async move {
+                let read = open(&dir).await;
+                ctx.request_repaint();
+                (key, read)
+            });
+        }
+    }
+}

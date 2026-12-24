@@ -4,25 +4,19 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use egui::{Color32, FontId, Rect, RichText, Role, Sense, TextStyle, Ui, WidgetInfo, pos2, vec2};
+use egui::{Color32, Rect, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use voxstrata_compute::run::{RunEnd, RunEvent, RunRequest, RunState, Runner, StoreAt};
 use voxstrata_doc::command::At;
 use voxstrata_ui::widgets::form::line_under;
-use voxstrata_ui::widgets::{
-    MESSAGE_INDENT, MessageKind, message_row, readable_unit, scroll_bar_room, scroll_fades_at,
-};
+use voxstrata_ui::widgets::{MESSAGE_INDENT, MessageKind, message_row, readable_unit};
 use voxstrata_ui::{icons, theme_in};
 
 use super::Builder;
 use super::files::file_name;
+pub use super::log::LOG_LINES;
+use super::log::{keep_line, log_ui};
 use super::messages::place_name;
 use crate::dataset::Dataset;
-
-/// The most lines of the log that are kept, the newest: as many as a runner keeps itself.
-pub const LOG_LINES: usize = 10_000;
-
-/// The lines of the log that its panel has room for whatever is over them, unless the window is low.
-const LOG_SHOWN: usize = 4;
 
 /// Where a study runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +98,7 @@ impl Progress {
 }
 
 /// `value` with no more digits than are read at a glance.
-fn short(value: f64) -> String {
+pub(crate) fn short(value: f64) -> String {
     let digits = if value.abs() < 1.0 { 4 } else { 2 };
     let text = format!("{value:.digits$}");
     match text.contains('.') {
@@ -135,7 +129,7 @@ pub struct BuilderRun {
     pub(crate) number: u64,
     /// How long the longest line of the log drawn so far is, points.
     widest: f32,
-    /// Where the log needs its panel to end, on the window, for [`LOG_SHOWN`] of its lines.
+    /// Where the log needs its panel to end, on the window, for some of its lines.
     pub(crate) log_ends: Option<f32>,
 }
 
@@ -182,17 +176,7 @@ impl BuilderRun {
             match event {
                 RunEvent::State(state) => self.state = Phase::Going(state),
                 RunEvent::Folder(folder) => self.folder = Some(folder),
-                RunEvent::Log(mut line) => {
-                    // (it says its own name in most lines, where there is little room for them;
-                    // `run.log` in the run's folder has them as they are)
-                    if let Some(said) = line.strip_prefix("voxstrata: ") {
-                        line = said.to_owned();
-                    }
-                    if self.log.len() == LOG_LINES {
-                        self.log.pop_front();
-                    }
-                    self.log.push_back(line);
-                }
+                RunEvent::Log(line) => keep_line(&mut self.log, line),
                 RunEvent::Store(store) => self.store = Some(store),
                 RunEvent::Ended(end) => {
                     self.state = Phase::Ended(end);
@@ -318,66 +302,16 @@ impl BuilderRun {
         self.log_ends = None;
         if !self.log.is_empty() {
             ui.add_space(4.0);
-            self.show_log(ui);
+            let id = ("run-log", self.number);
+            let ends = log_ui(ui, &self.log, &mut self.widest, id, "Log of the run", None);
+            self.log_ends = Some(ends);
         }
         stop
-    }
-
-    /// The log: lines of one height, of which those in sight are laid out. Their text can be
-    /// selected. It shows its end as that comes, unless it was scrolled away from there.
-    fn show_log(&mut self, ui: &mut Ui) {
-        let t = theme_in(ui);
-        let p = t.palette;
-        let font = FontId::new(
-            t.text.small,
-            TextStyle::Monospace.resolve(ui.style()).family,
-        );
-        let height = ui.fonts_mut(|f| f.row_height(&font)).ceil();
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let count = self.log.len();
-        // (the bars stand over the content: the last line and the ends keep clear of them)
-        let bar = scroll_bar_room(ui);
-        let top = ui.cursor().top();
-        self.log_ends = Some(top + count.min(LOG_SHOWN) as f32 * height + bar);
-        // as many lines as fit whole
-        let lines = ((ui.available_height() - bar) / height).floor().max(1.0);
-        let area = egui::ScrollArea::both()
-            .id_salt(("run-log", self.number))
-            .max_height(lines * height + bar)
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, false])
-            .stick_to_bottom(true);
-        let shown = area.show_viewport(ui, |ui, view| {
-            let left_top = ui.max_rect().left_top();
-            let end = count as f32 * height + bar;
-            ui.set_min_size(vec2(self.widest + bar, end));
-            let first = (view.min.y / height).floor().max(0.0) as usize;
-            let last = ((view.max.y / height).ceil().max(0.0) as usize).min(count);
-            for i in first..last {
-                let line = RichText::new(&self.log[i])
-                    .font(font.clone())
-                    .color(p.muted);
-                let at = left_top + vec2(0.0, i as f32 * height);
-                let room = Rect::from_min_size(at, vec2(f32::INFINITY, height));
-                let place = egui::UiBuilder::new()
-                    .scope_id(egui::Id::unique(("run-log", self.number, i)))
-                    .max_rect(room);
-                let mut line_ui = ui.new_child(place);
-                let label = egui::Label::new(line).extend().selectable(true);
-                self.widest = self.widest.max(line_ui.add(label).rect.width());
-            }
-        });
-        let log = ui.interact(shown.inner_rect, shown.id.with("said"), Sense::hover());
-        log.widget_info(|| WidgetInfo::labeled(Role::Label, true, "Log of the run"));
-        // (at its end the top falls between two lines, and cuts none)
-        let end = shown.content_size.y - shown.inner_rect.height();
-        let cuts = shown.state.clamped_offset().y < end - 0.5;
-        scroll_fades_at(ui, &shown, p.panel, [cuts, true]);
     }
 }
 
 /// How long something took, in words.
-fn took(seconds: f64) -> String {
+pub(crate) fn took(seconds: f64) -> String {
     let whole = seconds.round() as u64;
     match whole {
         0..10 => format!("{} s", short((seconds * 10.0).round() / 10.0)),

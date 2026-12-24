@@ -11,7 +11,16 @@ pub mod editors;
 pub mod files;
 mod inspect;
 mod list;
+mod log;
 pub(crate) mod maps;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub mod mesh;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod mesh_build;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod mesh_store;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) mod mesh_view;
 mod messages;
 mod order;
 mod outline;
@@ -142,6 +151,8 @@ pub struct Builder {
     drawing: drawing::Drawing,
     /// The maps of that scene.
     maps: maps::Maps,
+    /// Its mesh.
+    mesh: mesh::SceneMesh,
     /// A file that is to be asked for.
     wanted: Option<WantedFile>,
     pub(crate) outline_shown: bool,
@@ -330,6 +341,7 @@ impl Builder {
             picked: None,
             drawing: drawing::Drawing::default(),
             maps: maps::Maps::default(),
+            mesh: mesh::SceneMesh::default(),
             wanted: None,
             outline_shown: true,
             form_shown: true,
@@ -402,6 +414,7 @@ impl Builder {
             && self.reveal.is_none()
             && self.drawing.settled()
             && self.maps.settled()
+            && self.mesh.settled()
     }
 
     /// Whether the facts are those of the files as they are named now.
@@ -545,6 +558,7 @@ impl Builder {
         });
         self.follow_drawing(ctx);
         self.follow_maps(ctx, disk);
+        self.follow_mesh(ctx);
     }
 
     fn follow_files(&mut self, ctx: &egui::Context, disk: &Arc<dyn files::Files>) {
@@ -593,7 +607,8 @@ impl Builder {
 
     /// Takes `facts` in: where they are others, what was checked is out of date.
     fn know(&mut self, mut facts: Facts) {
-        // (what the maps hold is read apart from the files)
+        // (what the maps hold, and the mesh, is read apart from the files)
+        facts.mesh_tags.clone_from(&self.facts.mesh_tags);
         facts.maps.clone_from(&self.facts.maps);
         facts.map_faults.clone_from(&self.facts.map_faults);
         if facts != self.facts {

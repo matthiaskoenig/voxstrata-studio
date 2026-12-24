@@ -6,6 +6,7 @@ use voxstrata_compute::run::{LocalOptions, RunRequest, TargetOptions};
 use voxstrata_ui::widgets::ToastKind;
 
 use super::closing::Closing;
+use super::meshing::MeshWish;
 use super::store::Opens;
 use crate::app::StudioApp;
 use crate::app::build::Question;
@@ -49,6 +50,7 @@ impl StudioApp {
 
     /// Forgets that Run was asked for: the study is left, or was not saved.
     pub(in crate::app) fn drop_wish(&mut self) -> bool {
+        self.running.mesh.wish = None;
         self.running.wish.take().is_some()
     }
 
@@ -183,20 +185,27 @@ impl StudioApp {
             self.set_settings(settings);
         }
         if let Some((document, Wish::Runs { .. })) = self.running.wish {
-            self.running.wish = folder.map(|_| (document, Wish::Asked));
+            self.running.wish = folder.as_ref().map(|_| (document, Wish::Asked));
+        }
+        if let Some((document, MeshWish::Runs { .. })) = self.running.mesh.wish {
+            self.running.mesh.wish = folder.map(|_| (document, MeshWish::Asked));
         }
     }
 
     pub(super) fn ask_runs_folder(&mut self, ctx: &egui::Context) {
-        let Some((_, Wish::Runs { picking: false })) = self.running.wish else {
+        let of_run = matches!(self.running.wish, Some((_, Wish::Runs { picking: false })));
+        let of_mesh = MeshWish::Runs { picking: false };
+        let of_mesh = matches!(self.running.mesh.wish, Some((_, wish)) if wish == of_mesh);
+        if !of_run && !of_mesh {
             return;
-        };
+        }
         let question = Question {
             id: "folder-of-runs",
             title: "Where are runs kept?".into(),
             body: vec![
                 "Each run gets a folder of its own in the one you choose, with the study as it ran \
-                 and its result. The settings keep your choice."
+                 and its result. The meshes of scenes are kept there too. The settings keep your \
+                 choice."
                     .into(),
             ],
             buttons: &["Choose the folder", "Cancel"],
@@ -205,18 +214,31 @@ impl StudioApp {
         match question.ask(ctx) {
             None => {}
             Some(0) if self.folders.in_flight() > 0 => {
-                self.no_run(
-                    ctx,
-                    "A folder is being chosen already. Finish or cancel that first.",
-                );
+                let why = "A folder is being chosen already. Finish or cancel that first.";
+                if of_run {
+                    self.no_run(ctx, why);
+                }
+                if of_mesh {
+                    self.no_mesh(ctx, why);
+                }
             }
             Some(0) => {
-                if let Some((_, wish)) = &mut self.running.wish {
+                if let Some((_, wish)) = self.running.wish.as_mut().filter(|_| of_run) {
                     *wish = Wish::Runs { picking: true };
+                }
+                if let Some((_, wish)) = self.running.mesh.wish.as_mut().filter(|_| of_mesh) {
+                    *wish = MeshWish::Runs { picking: true };
                 }
                 self.ask_folder(FolderFor::Runs);
             }
-            Some(_) => self.running.wish = None,
+            Some(_) => {
+                if of_run {
+                    self.running.wish = None;
+                }
+                if of_mesh {
+                    self.running.mesh.wish = None;
+                }
+            }
         }
     }
 }

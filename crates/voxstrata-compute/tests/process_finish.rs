@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use supervised::*;
+use voxstrata_compute::mesh::{MeshEvent, MeshRun};
 use voxstrata_compute::process::{Ended, StartError, finish};
 use voxstrata_compute::run::local::LocalRunner;
 use voxstrata_compute::run::{
@@ -80,6 +81,23 @@ fn finish_ends_every_process_of_studio() {
     });
     groups.push(pid(&told).unwrap());
 
+    // and the mesh of a scene
+    let store = dir.path().join("runs/meshes");
+    let (wake, built) = channel();
+    let mesh = MeshRun::start(
+        fakes::simulator(&script, dir.path()),
+        json!({}),
+        store.join("0".repeat(64)),
+        Arc::new(move || {
+            let _ = wake.send(());
+        }),
+    );
+    built.recv_timeout(BOUND).expect("it says its number");
+    match mesh.take().first() {
+        Some(MeshEvent::Log(line)) => groups.push(line.parse().unwrap()),
+        other => panic!("{other:?}"),
+    }
+
     // called from two threads at once, as the window's end and the watchdog may
     let finished = finishing(2);
     finished.recv_timeout(BOUND).expect("the first returns");
@@ -99,6 +117,11 @@ fn finish_ends_every_process_of_studio() {
     // a start on another thread that comes too late would leave its process behind
     let late = Watched::try_start(launch(std::env::current_exe().unwrap(), &["--list"]));
     assert!(matches!(late, Err(StartError::Closing)));
+    // the mesh was stopped, and nothing is left of it in the store
+    voxstrata_compute::mesh::finish_within(BOUND);
+    assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
+    built.recv_timeout(BOUND).expect("it tells its end");
+    assert_eq!(mesh.take(), [MeshEvent::Stopped]);
     // the run was stopped too, and the next is before it has a process
     let stopped = |events: &[RunEvent]| events.last() == Some(&RunEvent::Ended(RunEnd::Stopped));
     told_until(&mut runner, &woken, &mut told, "its end", stopped);

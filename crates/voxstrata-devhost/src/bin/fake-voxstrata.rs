@@ -100,11 +100,8 @@ fn play() -> Result<u8, String> {
         match args.first().map(String::as_str) {
             Some("run") => {
                 if let Some(whole) = script["half_until"].as_str() {
-                    half(
-                        &frames.join("0"),
-                        &out.join("result.zarr"),
-                        &dir.join(whole),
-                    )?;
+                    let (from, to) = (frames.join("0"), out.join("result.zarr"));
+                    half(&from, &to, "zarr.json", &dir.join(whole))?;
                 }
                 for i in 0.. {
                     if let Some(gates) = script["gates"].as_str() {
@@ -118,7 +115,14 @@ fn play() -> Result<u8, String> {
                     std::thread::sleep(step);
                 }
             }
-            Some("mesh") => copy(&frames.join("0"), &out)?,
+            Some("mesh") => {
+                let from = frames.join("0");
+                if let Some(whole) = script["half_until"].as_str() {
+                    half(&from, &out, "mesh.json", &dir.join(whole))?;
+                }
+                copy(&from, &out)?;
+                std::thread::sleep(step);
+            }
             _ => return Err(format!("knows run and mesh, not {args:?}")),
         }
     }
@@ -186,12 +190,12 @@ fn out(args: &[String]) -> Result<PathBuf, String> {
         .ok_or_else(|| "needs --out".to_owned())
 }
 
-/// Write the first half of the `zarr.json` of the folder `from` into `to` and wait until the file
+/// Write the first half of the file `name` of the folder `from` into `to` and wait until the file
 /// `whole` is there.
-fn half(from: &Path, to: &Path, whole: &Path) -> Result<(), String> {
-    let root = std::fs::read(from.join("zarr.json")).map_err(|e| e.to_string())?;
+fn half(from: &Path, to: &Path, name: &str, whole: &Path) -> Result<(), String> {
+    let root = std::fs::read(from.join(name)).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(to)
-        .and_then(|()| std::fs::write(to.join("zarr.json"), &root[..root.len() / 2]))
+        .and_then(|()| std::fs::write(to.join(name), &root[..root.len() / 2]))
         .map_err(|e| format!("{}: {e}", to.display()))?;
     wait_for(whole)
 }

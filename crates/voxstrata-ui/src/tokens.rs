@@ -367,6 +367,10 @@ pub const TOTAL_INKS: (Color32, Color32) = (Color32::WHITE, Color32::from_rgb(11
 /// theme).
 pub const VIEW_BOUNDS: Color32 = rgb(0x5a616a);
 
+/// The body of a mesh that has no values yet, on the views' dark background (in either theme): the
+/// walls in their colours and the edges of its triangles read on it.
+pub const MESH_BODY: Color32 = rgb(0x6f7882);
+
 /// The dark line around a mark drawn over a view (a pinned point's marker, the ring where the
 /// probe reads), which keeps it apart from bright data under it.
 pub const MARK_HALO: Color32 = Color32::from_black_alpha(160);

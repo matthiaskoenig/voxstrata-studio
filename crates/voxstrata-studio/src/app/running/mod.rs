@@ -8,6 +8,7 @@
 
 mod closing;
 mod lookup;
+mod meshing;
 mod options;
 mod store;
 mod wish;
@@ -27,11 +28,13 @@ use voxstrata_ui::widgets::section;
 
 use self::closing::Closing;
 use self::lookup::Lookup;
+use self::meshing::{Kept, Meshing};
 use self::options::{Judged, Options, judge, row, show_options};
 use self::store::Opens;
 use self::wish::Wish;
 use super::StudioApp;
 use super::build::Ask;
+use crate::builder::mesh_build::MeshAsk;
 use crate::builder::run::{BuilderRun, Phase, Target};
 use crate::builder::{Builder, named};
 use crate::settings::Environment;
@@ -69,6 +72,8 @@ pub(super) struct RunPart {
     off: Option<Off>,
     /// The document Run was asked for, and how far that is.
     wish: Option<(u64, Wish)>,
+    /// The meshes of scenes.
+    mesh: Meshing,
     opens: Opens,
     closing: Closing,
     /// The height its panel needs for some lines of the log, as it was drawn last, points.
@@ -82,11 +87,14 @@ impl RunPart {
             && self.compiler.reads.in_flight() == 0
             && self.wish.is_none()
             && self.opens.reads.in_flight() == 0
+            && self.mesh.settled()
     }
 
     /// Whether a question waits for its answer, or the window waits to close.
     pub(super) fn asks(&self) -> bool {
-        self.closing != Closing::No || matches!(self.wish, Some((_, Wish::Runs { picking: false })))
+        self.closing != Closing::No
+            || self.mesh.asks()
+            || matches!(self.wish, Some((_, Wish::Runs { picking: false })))
     }
 
     /// Whether nothing was run yet: its panel is then as small as what it says.
@@ -104,6 +112,21 @@ impl RunPart {
         self.run.as_ref().is_some_and(BuilderRun::goes)
     }
 
+    /// Whether a mesh is being built.
+    pub(super) fn meshes(&self) -> bool {
+        self.mesh.build.goes()
+    }
+
+    /// The meshes kept in the folder of runs, for the settings.
+    pub(super) fn meshes_kept(&mut self) -> &mut Kept {
+        &mut self.mesh.kept
+    }
+
+    /// Whether anything works here that a window which closes would end.
+    fn works(&self) -> bool {
+        self.goes() || self.meshes()
+    }
+
     /// Whether Run is on; else why not.
     pub(super) fn state(&self) -> Result<(), String> {
         if self.wish.is_some() {
@@ -114,6 +137,17 @@ impl RunPart {
 
     /// Draws the panel of the run; what its button asks.
     pub(super) fn panel(&mut self, ui: &mut Ui, builder: &mut Builder) -> Option<Ask> {
+        self.run.as_ref()?;
+        let top = ui.max_rect().top();
+        let mesh = self.mesh_panel(ui, builder).map(|ask| match ask {
+            MeshAsk::Build => Ask::Mesh,
+            MeshAsk::Stop => Ask::StopMesh,
+        });
+        mesh.or(self.run_panel(ui, builder, top))
+    }
+
+    /// Draws the run under what begins at `top`.
+    fn run_panel(&mut self, ui: &mut Ui, builder: &mut Builder, top: f32) -> Option<Ask> {
         let RunPart {
             run,
             options,
@@ -122,7 +156,7 @@ impl RunPart {
             ..
         } = self;
         let run = run.as_mut()?;
-        let top = ui.max_rect().top();
+        let is_under = ui.cursor().top() > top;
         section(ui, "Run");
         ui.add_space(2.0);
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -136,7 +170,9 @@ impl RunPart {
             }
         });
         let stop = run.show(ui, builder);
-        let least = run.log_ends.map_or(0.0, |ends| ends - top);
+        // (without a log the mesh over it takes no room from it either)
+        let ends = run.log_ends.or(is_under.then(|| ui.cursor().top()));
+        let least = ends.map_or(0.0, |ends| ends - top);
         if *height != least {
             *height = least;
             ui.ctx().request_repaint();
@@ -243,6 +279,7 @@ impl StudioApp {
         let ended = self.running.run.as_mut().is_some_and(BuilderRun::follow);
         self.follow_run_store(ctx, ended);
         self.look(ctx);
+        self.follow_meshing(ctx);
         self.follow_wish(ctx);
         self.follow_closing(ctx);
         if let Some(builder) = &self.builder {

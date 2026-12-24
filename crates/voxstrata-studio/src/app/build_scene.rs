@@ -7,7 +7,9 @@ use serde_json::Value;
 use voxstrata_doc::command::Part;
 use voxstrata_doc::present::{KeyEntry, KeyMark, SetKey};
 use voxstrata_doc::{Axis, Shared, View2d};
-use voxstrata_render::{Budgets, Camera, Layer, RenderScene, Renderer, View};
+use voxstrata_render::{
+    Budgets, Camera, FemError, Gpu, Layer, LayerKind, RenderScene, Renderer, View,
+};
 use voxstrata_ui::tokens::MARK_HALO;
 use voxstrata_ui::widgets::form::one_line;
 use voxstrata_ui::widgets::{
@@ -19,6 +21,7 @@ use super::build::Ask;
 use super::build_maps::{self, MapsUi};
 use super::legends::{CHROME_GAP, format_length};
 use super::{Base, empty_state, linear, nice_length, scene_label};
+use crate::builder::mesh_view::{FEM, MeshView};
 use crate::builder::scene_view::{Eye, Handle, Look, ScenePick, SceneSeen, SceneView, with_number};
 use crate::builder::{Builder, Offer};
 use crate::panel2d;
@@ -86,6 +89,8 @@ pub(super) struct SceneUi {
     offered: Option<Offered>,
     /// What was drawn last.
     seen: Option<SceneSeen>,
+    /// The mesh the renderer has, by its number, or why it does not take it.
+    mesh: Option<(u64, Result<(), String>)>,
     /// The maps that are shown, and the pictures they are drawn from.
     maps: MapsUi,
 }
@@ -166,6 +171,9 @@ impl SceneUi {
             let nothing = view.and_then(SceneView::nothing);
             let why = match (opening, nothing) {
                 (Some(address), _) => format!("Opening {address}\u{2026}"),
+                (_, Some(_)) if builder.mesh_comes().is_some() => {
+                    builder.mesh_comes().unwrap_or_default().into()
+                }
                 (_, _) if builder.scene_stale() => {
                     "The scene has errors. It is drawn once they are gone.".into()
                 }
@@ -270,7 +278,10 @@ impl SceneUi {
         let (lines, grid) = view.layers(&look, Some(&eye));
         // (the maps lie under the lines)
         let mut layers = self.maps.layers(builder);
-        layers.extend(lines);
+        // (the faces of a flat mesh would hide them: its walls stand for it where a map is shown)
+        let hides = is_flat && !layers.is_empty();
+        let is_faces = |layer: &Layer| matches!(layer.kind, LayerKind::Fem(_));
+        layers.extend(lines.into_iter().filter(|l| !(hides && is_faces(l))));
         let texture = self.draw(ui, base, builder, camera, &layers, rect);
         let t = theme_in(ui);
         let p = t.palette;
@@ -303,7 +314,7 @@ impl SceneUi {
             && let Some(at) = view.name_at(of, &eye).filter(|(at, _)| rect.contains(*at))
         {
             let handle = |at: &Pos2| Rect::from_center_size(*at, vec2(2.0, 2.0) * HANDLE);
-            let mut taken = self.overlays(ui, rect, !said(builder).is_empty());
+            let mut taken = self.overlays(ui, rect, !self.said(builder).is_empty());
             taken.extend(letters);
             taken.extend(places.iter().map(|(_, at)| handle(at)));
             let around = scene_label::Around {
@@ -351,6 +362,7 @@ impl SceneUi {
             // (what is not there any more is not offered a boundary)
             if let Some(offer) = pick.and_then(|pick| builder.pick_in_scene(pick))
                 && !stale
+                && !builder.mesh_is_old()
             {
                 self.offered = Some(Offered {
                     offer,
@@ -503,6 +515,8 @@ impl SceneUi {
             volume_bricks: None,
         };
         let size = pixels(ui, rect);
+        let mesh = builder.scene_view().and_then(SceneView::mesh);
+        give_mesh(&base.gpu, renderer, &mut self.mesh, mesh);
         self.maps
             .follow(ui.ctx(), &base.gpu, renderer, builder, |r| {
                 r.slide_requests(&scene, 1, size)
@@ -566,7 +580,7 @@ impl SceneUi {
         let head = head.into_iter().flatten().map(|r| r.bottom());
         let head = head.fold(rect.top() + OVERLAY_INSET, f32::max);
         let below = rect.with_min_y(head + CHROME_GAP - OVERLAY_INSET);
-        let said = said(builder);
+        let said = self.said(builder);
         if !said.is_empty() {
             overlay(ui, below, Corner::TopLeft, id.with(SAID), |ui| {
                 ui.set_max_width(rect.width() - 2.0 * OVERLAY_INSET - 18.0);
@@ -577,7 +591,7 @@ impl SceneUi {
                                 let warning = theme_in(ui).palette.warning;
                                 ui.label(RichText::new(icons::WARNING).color(warning));
                             }
-                            ui.add(egui::Label::new(*said).wrap());
+                            ui.add(egui::Label::new(said).wrap());
                         });
                     }
                 });
@@ -651,6 +665,26 @@ impl SceneUi {
         ask
     }
 
+    /// What is said over the scene, each a line, and whether it is a warning.
+    fn said(&self, builder: &Builder) -> Vec<(bool, String)> {
+        let stale = builder.scene_stale();
+        // (a scene with errors is not another one yet)
+        let changed = builder.mesh_says().filter(|_| !stale);
+        let warnings = stale.then_some(LAST_VALID).into_iter().chain(changed);
+        let warnings = warnings.map(|said| (true, said.to_owned()));
+        let refused = self
+            .mesh
+            .as_ref()
+            .and_then(|(_, taken)| taken.clone().err());
+        let view = builder.scene_view();
+        let of_view = view.map(|view| [view.nothing(), view.comes_later(), view.no_voxels()]);
+        let of_view = of_view.into_iter().flatten().flatten();
+        warnings
+            .chain(refused.map(|why| (true, why)))
+            .chain(of_view.map(|said| (false, said.to_owned())))
+            .collect()
+    }
+
     /// Draws what is offered at the side that was clicked, until something else is done.
     fn offer_ui(&mut self, ui: &mut Ui, builder: &mut Builder, rect: Rect) {
         let Some(Offered { offer, at, of }) = &self.offered else {
@@ -698,16 +732,39 @@ impl SceneUi {
     }
 }
 
-/// What is said over the scene, each a line, and whether it is a warning.
-fn said(builder: &Builder) -> Vec<(bool, &str)> {
-    let stale = builder.scene_stale().then_some((true, LAST_VALID));
-    let view = builder.scene_view();
-    let of_view = view.map(|view| [view.nothing(), view.comes_later(), view.no_voxels()]);
-    let of_view = of_view.into_iter().flatten().flatten();
-    stale
-        .into_iter()
-        .chain(of_view.map(|said| (false, said)))
-        .collect()
+/// Gives `renderer` the `mesh` that is drawn, once, and takes away one that is not any more. `has` is
+/// what it has.
+fn give_mesh(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    has: &mut Option<(u64, Result<(), String>)>,
+    mesh: Option<&MeshView>,
+) {
+    if has.as_ref().map(|(number, _)| *number) == mesh.map(|mesh| mesh.number) {
+        return;
+    }
+    renderer.remove_fem(gpu, FEM);
+    renderer.set_atlas_budget(gpu, Some(1));
+    *has = mesh.map(|mesh| {
+        let mut taken = renderer.add_fem(gpu, FEM, &mesh.geometry);
+        if let Err(FemError::OverBudget { bytes, .. }) = taken {
+            // (the renderer keeps a part of its budget for bricks, and at least one, of which
+            // there are none here)
+            renderer.set_atlas_budget(gpu, Some(bytes.saturating_mul(2).saturating_add(1 << 20)));
+            taken = renderer.add_fem(gpu, FEM, &mesh.geometry);
+        }
+        let taken = taken.map_err(|why| match why {
+            FemError::NoVertexStorage { .. } => {
+                "This graphics card cannot draw meshes. The mesh is built, and its tags are known."
+            }
+            FemError::TooLarge { .. } | FemError::OverBudget { .. } => {
+                "The mesh is too large for this graphics card to draw. It is built, and its tags \
+                 are known."
+            }
+            FemError::Invalid(_) => "The mesh cannot be drawn: its faces do not fit together.",
+        });
+        (mesh.number, taken.map_err(str::to_owned))
+    });
 }
 
 /// The widest what is offered is, points.

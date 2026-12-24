@@ -10,7 +10,7 @@ repository.workspace = true
 # `testing::Result5Builder`, which writes small result/5 stores (native only).
 testing = ["dep:voxstrata-devhost"]
 # The totals as serde values (sent from a mesh worker).
-serde = ["dep:serde"]
+serde = []
 
 [dependencies]
 voxstrata-data.workspace = true
@@ -18,7 +18,7 @@ voxstrata-render.workspace = true
 contracts.workspace = true
 glam.workspace = true
 serde_json.workspace = true
-serde = { workspace = true, optional = true }
+serde.workspace = true
 thiserror.workspace = true
 ruzstd.workspace = true
 crc32c.workspace = true

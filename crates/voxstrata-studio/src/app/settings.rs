@@ -71,6 +71,11 @@ impl SettingsPart {
         self.keeper.settings().simulator.clone()
     }
 
+    /// The folder of runs.
+    pub(super) fn runs(&self) -> Option<&PathBuf> {
+        self.keeper.settings().runs.as_ref()
+    }
+
     /// Where programs are looked for.
     pub(super) fn environment(&self) -> Environment {
         self.checking.env.clone()
@@ -152,6 +157,7 @@ impl StudioApp {
     /// Draws the dialog of the settings while it is open.
     pub(super) fn settings_dialog(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
+        let building = self.running.meshes();
         let part = &mut self.settings;
         // (there is nothing to show before the file is read, which takes a moment)
         if part.asked && part.keeper.is_read() {
@@ -162,11 +168,13 @@ impl StudioApp {
             }
             let drawn = false;
             part.form = Some(Form { texts, drawn });
+            self.running.meshes_kept().look();
             ctx.request_repaint();
         }
         let Some(form) = &mut part.form else {
             return;
         };
+        let kept = self.running.meshes_kept();
         let t = theme(ctx);
         let screen = ctx.content_rect().size();
         let mut closes = false;
@@ -201,6 +209,9 @@ impl StudioApp {
                         let known = part.checking.known(item, now);
                         let text = &mut form.texts[item as usize];
                         typed.push((item, row(ui, item, text, known, !form.drawn)));
+                        if item == Item::Runs && kept.is_shown() {
+                            indented(ui, |ui| kept.show(ui, building));
+                        }
                     }
                 });
             scroll_fades(ui, &scrolled, ctx.global_style().visuals.window_fill);
@@ -261,6 +272,16 @@ fn heading(ui: &mut Ui, label: &str) {
 
 /// The width of the names, points.
 const NAMES: f32 = 116.0;
+
+/// Draws `content` under the fields.
+fn indented(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 3.0);
+        ui.add_space(NAMES);
+        ui.vertical(content);
+    });
+    ui.add_space(4.0);
+}
 
 /// What was done in a field.
 #[derive(Clone, Copy, Default)]

@@ -68,6 +68,9 @@ pub fn finish() {
     // (both at once: the files are written while the programs end)
     writes().ending = true;
     voxstrata_compute::process::finish();
+    // (a mesh that was being made leaves nothing)
+    let left = ends.saturating_duration_since(std::time::Instant::now());
+    voxstrata_compute::mesh::finish_within(left);
     let mut writes = writes();
     while writes.going > 0 {
         let left = ends.saturating_duration_since(std::time::Instant::now());

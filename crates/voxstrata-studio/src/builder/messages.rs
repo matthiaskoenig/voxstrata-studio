@@ -87,6 +87,33 @@ impl Builder {
         })
     }
 
+    /// The errors of the scene alone as it is now, in the same way.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn first_scene_error(&self) -> Option<String> {
+        let checked = self.current()?;
+        let counts = checked.counts().iter();
+        let of_scene = counts.filter(|(at, _)| at.part == Part::Scene);
+        let count: usize = of_scene.map(|(_, [errors, _])| errors).sum();
+        if count == 0 && checked.scene.is_some() {
+            return None;
+        }
+        let mut errors = checked.messages.iter().filter(|m| m.level == Level::Error);
+        let first = errors.clone().find(|m| m.at.part == Part::Scene);
+        // (a check that failed has an error and no place)
+        let Some(first) = first.or_else(|| errors.next()) else {
+            return Some("The scene has errors that are not listed.".to_owned());
+        };
+        let place = place_name(&self.doc, &first.at);
+        let said = match place.is_empty() {
+            true => first.text.clone(),
+            false => format!("{place}: {}", first.text),
+        };
+        Some(match count {
+            0 | 1 => format!("The scene has an error. {said}"),
+            n => format!("The scene has {n} errors. The first: {said}"),
+        })
+    }
+
     /// How many messages are listed.
     pub(crate) fn listed(&self) -> usize {
         self.shown.messages.len()

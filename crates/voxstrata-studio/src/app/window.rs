@@ -112,7 +112,10 @@ impl eframe::App for StudioApp {
             view.dialogs(&ctx);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.settings_dialog(&ctx);
+        {
+            self.settings_dialog(&ctx);
+            self.ask_remove_meshes(&ctx);
+        }
         self.build_dialogs(&ctx);
         self.keep_turning(&ctx);
         if std::mem::take(&mut self.copy_asked) {
@@ -169,6 +172,7 @@ impl StudioApp {
             builder.as_deref(),
             building,
             self.running.goes(),
+            self.running.meshes(),
         ));
         #[cfg(not(target_arch = "wasm32"))]
         commands.push(settings::command());

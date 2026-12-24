@@ -61,6 +61,9 @@ pub(super) enum Ask {
     /// Run the study, or stop its run.
     Run,
     Stop,
+    /// Build the mesh of the scene, or stop that.
+    Mesh,
+    StopMesh,
 }
 
 /// What follows once the study is left.
@@ -244,8 +247,13 @@ pub(super) fn is_study(path: &Path) -> bool {
 }
 
 /// The commands of Build mode where `builder` is open, and whether that is `shown`; there is one to
-/// stop the run while one `goes`.
-pub(super) fn commands(builder: Option<&Builder>, shown: bool, goes: bool) -> Vec<Command> {
+/// stop the run while one `goes`, and one to stop the mesh while one is `meshing`.
+pub(super) fn commands(
+    builder: Option<&Builder>,
+    shown: bool,
+    goes: bool,
+    meshing: bool,
+) -> Vec<Command> {
     if !OFFERED {
         return Vec::new();
     }
@@ -258,6 +266,9 @@ pub(super) fn commands(builder: Option<&Builder>, shown: bool, goes: bool) -> Ve
     if goes {
         out.push(new("build.stop", "Stop the run"));
     }
+    if meshing {
+        out.push(new("build.stop_mesh", "Stop the mesh"));
+    }
     let Some(builder) = builder else {
         return out;
     };
@@ -267,6 +278,9 @@ pub(super) fn commands(builder: Option<&Builder>, shown: bool, goes: bool) -> Ve
     }
     if !goes {
         out.push(new("build.run", "Run"));
+    }
+    if !meshing && builder.has_mesh() {
+        out.push(new("build.mesh", "Build the mesh"));
     }
     if !builder.doc.read_only() {
         out.push(new("build.save", "Save").shortcut("Ctrl S"));
@@ -300,6 +314,8 @@ pub(super) fn asked_by(id: &str) -> Option<Ask> {
         "build.take_in" => Ask::TakeIn,
         "build.run" => Ask::Run,
         "build.stop" => Ask::Stop,
+        "build.mesh" => Ask::Mesh,
+        "build.stop_mesh" => Ask::StopMesh,
         _ => return None,
     })
 }
@@ -454,7 +470,7 @@ fn name_label(ui: &mut Ui, builder: &Builder) {
     }
 }
 
-/// Draws what belongs to the outline under it: the panel of the run.
+/// Draws what belongs to the outline under it: the panel of the mesh and of the run.
 pub(super) struct Under<'a> {
     /// Whether nothing was run yet: it is as small as what it says then.
     pub(super) idle: bool,
@@ -1039,6 +1055,8 @@ impl StudioApp {
             .build
             .checks
             .get_or_insert_with(|| Box::new(ThreadChecks::new(ctx.clone())));
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.keep_meshes_in(self.settings.runs());
         builder.follow(ctx, checks.as_mut(), &self.build.disk);
         let word = builder.take_saved_word();
         let refused = builder.take_refused();
@@ -1188,8 +1206,12 @@ impl StudioApp {
             (Ask::Run, _) => self.ask_run(),
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::Stop, _) => self.stop_run(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::Mesh, _) => self.build_mesh(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::StopMesh, _) => self.stop_mesh(),
             #[cfg(target_arch = "wasm32")]
-            (Ask::TakeIn | Ask::Run | Ask::Stop, _) => {}
+            (Ask::TakeIn | Ask::Run | Ask::Stop | Ask::Mesh | Ask::StopMesh, _) => {}
             (Ask::Result, _) => self.ask_folder(FolderFor::Open),
             (Ask::Search, _) => match &mut self.studio {
                 Some(s) => s.palette.open = true,
