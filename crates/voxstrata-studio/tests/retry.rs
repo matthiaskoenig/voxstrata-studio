@@ -3,6 +3,8 @@
 //! when the user asks the window to read what failed again; not before (its pieces are asked
 //! for a few times only).
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -92,7 +94,7 @@ fn until(
             "{what}: {}",
             h.state().report()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -113,11 +115,9 @@ fn reading_again_what_failed_reads_a_mesh_panel_s_values_again() {
     until(&mut h, "the oxygen's panel says why", |h| {
         !h.state().notes().is_empty()
     });
-    // the worker answers again, but what failed is not asked for again by itself
-    for _ in 0..60 {
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // the worker answers again (every read asked for meanwhile failed), but what failed is not
+    // asked for again by itself
+    common::arrive(&mut h);
     FAILING.store(false, Ordering::SeqCst);
     for _ in 0..60 {
         h.step();

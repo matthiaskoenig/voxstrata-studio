@@ -635,7 +635,7 @@ fn until(
     let start = Instant::now();
     while !done(h) {
         assert!(start.elapsed() < Duration::from_secs(60), "{what}");
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -723,11 +723,13 @@ fn a_run_which_stopped_without_an_end_is_read_less_and_less_often() {
         has_text(h, "no end recorded")
     });
     let first = h.state().record_reads();
-    // a minute of the window's clock (a step is 0.25 s): read again after 1, 2, 4, ... s
-    // while nothing changes, not each second
-    for _ in 0..240 {
-        h.step();
-        std::thread::sleep(Duration::from_millis(1));
+    // a minute of the window's clock: read again after 1, 2, 4, ... s while nothing changes, not
+    // each second
+    let clock = |h: &Harness<'static, StudioApp>| h.ctx.input(|i| i.time);
+    let minute = clock(&h) + 60.0;
+    while clock(&h) < minute {
+        common::step(&mut h);
+        std::thread::sleep(Duration::from_millis(5));
     }
     let reads = h.state().record_reads() - first;
     assert!(

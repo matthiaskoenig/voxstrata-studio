@@ -2,10 +2,13 @@
 //! slider as a reader of the screen and the keyboard use it, the run's `result/5` store as the
 //! panel writes it of the frames the worker posts, and its archive.
 
+mod common;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::arrive;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -333,7 +336,7 @@ fn until(
             "waited {seconds} s for {what}: {}",
             h.state().unsettled()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -683,6 +686,7 @@ fn an_hcc_run_offers_vectors_and_draws_its_states_in_their_colours() {
     until(&mut h, 20, "the first output time", |a| {
         a.times_written() == Some(1)
     });
+    arrive(&mut h);
     let report = h.state().report();
     assert_eq!(
         report["panel_views"][0], "3d",
@@ -727,7 +731,7 @@ fn an_hcc_run_offers_vectors_and_draws_its_states_in_their_colours() {
 fn drawn(h: &mut Harness<'static, StudioApp>) {
     until(h, 60, "the views drawn", |a| a.settled());
     for _ in 0..3 {
-        h.step();
+        common::step(h);
     }
     until(h, 60, "the views drawn", |a| a.settled());
 }
@@ -1436,7 +1440,7 @@ fn the_categorical_map_is_offered_for_states_alone() {
     // a measure (the drug): its maps are of measures, no categories among them
     h.get_by_role_and_label(Role::ComboBox, "Colour map")
         .click();
-    h.run();
+    arrive(&mut h);
     for map in ["viridis", "magma", "grey"] {
         assert!(h.query_by_label(map).is_some(), "{map} is offered");
     }
@@ -1445,13 +1449,13 @@ fn the_categorical_map_is_offered_for_states_alone() {
         "a measure is not binned into categories"
     );
     h.key_press(egui::Key::Escape);
-    h.run();
+    arrive(&mut h);
     // the states: drawn in their categories, their key in place of the list of maps
     h.state_mut().document_mut().panels[0].variable = "cells.state".to_owned();
     until(&mut h, 20, "the states shown", |a| {
         a.report()["panel_maps"][0] == "categorical"
     });
-    h.run();
+    arrive(&mut h);
     assert!(
         h.query_by_role_and_label(Role::ComboBox, "Colour map")
             .is_none()

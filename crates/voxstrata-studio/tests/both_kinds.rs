@@ -80,7 +80,7 @@ fn until(h: &mut Harness<'static, StudioApp>, what: &str, done: impl Fn(&StudioA
             "waited for {what}: {}",
             h.state().unsettled()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -99,7 +99,7 @@ fn a_growing_mesh_is_followed_at_its_last_time_and_not_before_it() {
     let (_dir, path) = written(&cubes().written(2));
     let mut h = window_every(
         &format!("store={}&time=1", path.display()),
-        Duration::from_secs(1),
+        voxstrata_studio::refresh::EVERY,
     );
     settle(&mut h);
     assert_eq!(h.state().time(), 1);

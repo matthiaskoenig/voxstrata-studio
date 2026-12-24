@@ -187,7 +187,7 @@ fn until(
             "waited {seconds} s for {what}: {}",
             h.state().unsettled()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -911,7 +911,7 @@ fn playback_holds_while_the_window_is_hidden() {
                     voxstrata_studio::Dataset::open(&path, Some("glucose")).expect("the store");
                 StudioApp::new(cc, dataset)
                     .expect("the window")
-                    .with_refresh_every(Duration::from_secs(1))
+                    .with_refresh_every(voxstrata_studio::refresh::EVERY)
             }
         });
     settle(&mut h);
@@ -965,7 +965,7 @@ fn a_hidden_window_follows_its_run_in_logic_alone_and_playback_waits() {
                     voxstrata_studio::Dataset::open(&path, Some("glucose")).expect("the store");
                 StudioApp::new(cc, dataset)
                     .expect("the window")
-                    .with_refresh_every(Duration::from_secs(1))
+                    .with_refresh_every(voxstrata_studio::refresh::EVERY)
             }
         });
     settle(&mut h);

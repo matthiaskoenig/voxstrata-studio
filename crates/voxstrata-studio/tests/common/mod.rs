@@ -21,16 +21,20 @@ pub fn in_a_link(path: &Path) -> String {
 const WORKING: f64 = 0.005;
 
 /// Step the window once. A frame of the harness moves the window's clock on by 0.25 s, however
-/// short it took; while something is read or drawn it is moved on by [`WORKING`] instead, no more
-/// than the frame takes with the wait after it. So the clock never outruns the work: a store read
-/// again every second of it rests between two reads, however long one takes.
+/// short it took; while something is read or drawn (and no time plays) it is moved on by
+/// [`WORKING`] instead, no more than the frame takes with the wait after it. So the clock never
+/// outruns the work: a store read again every second of it rests between two reads, and a message
+/// shows its seconds, however long a read takes.
 #[allow(dead_code, reason = "not every test asks")]
 pub fn step(h: &mut Harness<'static, StudioApp>) {
-    if !h.state().settled() {
+    let playing = h.state().store_name().is_some() && h.state().playing();
+    if !h.state().settled() && !playing {
         let now = h.ctx.input(|i| i.time);
         h.input_mut().time = Some(now + WORKING);
     }
     h.step();
+    // (the time given would stand still else)
+    h.input_mut().time = None;
 }
 
 /// Step until what the window reads and draws arrived. Unlike [`settle`] it ends also where the
@@ -94,6 +98,17 @@ pub fn settle(h: &mut Harness<'static, StudioApp>) {
 #[allow(dead_code, reason = "not every test asks")]
 pub fn window_snapshot(h: &mut Harness<'_, StudioApp>, name: &str) -> SnapshotResult {
     if h.state().store_name().is_some() {
+        // the plot's axis is as wide as the labels of the frame before it: where frames were timed
+        // since the picture before, those of a frame of the harness (0.25 s), not of what `step`
+        // made of as many frames as the machine happened to draw
+        let timed = h.state().report()["frame_ms"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty());
+        if timed {
+            h.state_mut().clear_frame_times();
+            h.state_mut().note_frame_time(250.0);
+            h.step();
+        }
         h.state_mut().clear_frame_times();
     }
     h.step();

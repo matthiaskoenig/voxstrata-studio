@@ -63,7 +63,7 @@ fn until(
             "waited {seconds} s for {what}: {}",
             h.state().unsettled()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -77,7 +77,7 @@ fn until_said(h: &mut Harness<'static, StudioApp>, text: &str) {
             "nothing said {text:?}: {:?}",
             words(h)
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
