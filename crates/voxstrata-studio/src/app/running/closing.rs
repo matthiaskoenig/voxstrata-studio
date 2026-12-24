@@ -1,11 +1,8 @@
 //! A window that closes over a run: it asks, stops the run, and waits for its end.
 
-use egui::RichText;
-use voxstrata_ui::widgets::dialog;
-use voxstrata_ui::{text, theme, weight};
-
 use crate::app::StudioApp;
 use crate::app::build::Question;
+use crate::app::closing::waiting;
 
 /// How far the window is with closing over a run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,7 +46,11 @@ impl StudioApp {
         match self.running.closing {
             Closing::No => self.ask_runs_folder(ctx),
             Closing::Asked => self.ask_stop(ctx),
-            Closing::Stopping => stopping(ctx),
+            Closing::Stopping => {
+                let title = "Stopping the run\u{2026}";
+                let body = "Studio closes as soon as the simulator has ended.";
+                waiting(ctx, "stopping-the-run", title, body, None);
+            }
         }
     }
 
@@ -80,22 +81,4 @@ impl StudioApp {
             }
         }
     }
-}
-
-/// Says over the window that it closes once the run ended.
-fn stopping(ctx: &egui::Context) {
-    let t = theme(ctx);
-    let id = egui::Id::unique("stopping-the-run");
-    dialog(ctx, id).show(ctx, |ui| {
-        ui.set_width(400.0f32.min(ctx.content_rect().width() - 64.0));
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.add(egui::Spinner::new().size(16.0));
-            let title = text("Stopping the run\u{2026}", weight::SEMIBOLD);
-            ui.label(title.size(t.text.title));
-        });
-        ui.add_space(6.0);
-        let what = "Studio closes as soon as the simulator has ended.";
-        ui.add(egui::Label::new(RichText::new(what).color(t.palette.muted)).wrap());
-    });
 }

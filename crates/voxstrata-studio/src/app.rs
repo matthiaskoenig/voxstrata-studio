@@ -34,6 +34,8 @@ use voxstrata_data::{Credential, Keyring};
 mod access;
 mod bars;
 mod build;
+#[cfg(not(target_arch = "wasm32"))]
+mod closing;
 mod data;
 mod data_panel;
 #[cfg(not(target_arch = "wasm32"))]

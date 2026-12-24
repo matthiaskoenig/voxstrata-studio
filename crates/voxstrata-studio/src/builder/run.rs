@@ -8,15 +8,21 @@ use egui::{Color32, FontId, Rect, RichText, Role, Sense, TextStyle, Ui, WidgetIn
 use voxstrata_compute::run::{RunEnd, RunEvent, RunRequest, RunState, Runner, StoreAt};
 use voxstrata_doc::command::At;
 use voxstrata_ui::widgets::form::line_under;
-use voxstrata_ui::widgets::{MessageKind, message_row, scroll_bar_room, scroll_fades};
+use voxstrata_ui::widgets::{
+    MESSAGE_INDENT, MessageKind, message_row, readable_unit, scroll_bar_room, scroll_fades_at,
+};
 use voxstrata_ui::{icons, theme_in};
 
 use super::Builder;
 use super::files::file_name;
 use super::messages::place_name;
+use crate::dataset::Dataset;
 
 /// The most lines of the log that are kept, the newest: as many as a runner keeps itself.
 pub const LOG_LINES: usize = 10_000;
+
+/// The lines of the log that its panel has room for whatever is over them, unless the window is low.
+const LOG_SHOWN: usize = 4;
 
 /// Where a study runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,9 +78,23 @@ pub struct Progress {
     pub times: Vec<f64>,
     /// Their unit, one they read well in.
     pub unit: String,
+    /// Whether it was so when the store was last shown, and may be more by now.
+    pub last_shown: bool,
 }
 
 impl Progress {
+    /// That of the store `dataset`, as it is now.
+    pub(crate) fn of(dataset: &Dataset) -> Progress {
+        let times = dataset.times();
+        let (scale, unit) = readable_unit(&times, &dataset.time_unit());
+        Progress {
+            written: dataset.info().map_or(0, |info| info.written() as usize),
+            times: times.iter().map(|time| time * scale).collect(),
+            unit,
+            last_shown: false,
+        }
+    }
+
     /// The last time written of the last one there is, in words; none before the first.
     fn at(&self) -> Option<String> {
         let at = self.times.get(self.written.checked_sub(1)?)?;
@@ -115,6 +135,8 @@ pub struct BuilderRun {
     pub(crate) number: u64,
     /// How long the longest line of the log drawn so far is, points.
     widest: f32,
+    /// Where the log needs its panel to end, on the window, for [`LOG_SHOWN`] of its lines.
+    pub(crate) log_ends: Option<f32>,
 }
 
 impl BuilderRun {
@@ -131,6 +153,7 @@ impl BuilderRun {
             progress: None,
             number: 0,
             widest: 0.0,
+            log_ends: None,
         }
     }
 
@@ -216,10 +239,12 @@ impl BuilderRun {
                 format!("Done in {}", took(*seconds)),
             ),
             Phase::Ended(RunEnd::Stopped) => {
-                let at = self.progress.as_ref().and_then(Progress::at);
-                let word = match at {
-                    Some(at) => format!("Stopped at {at}"),
-                    None => "Stopped before its first time".to_owned(),
+                let known = self.progress.as_ref().filter(|known| !known.last_shown);
+                let word = match (known.map(Progress::at), &self.store) {
+                    (Some(Some(at)), _) => format!("Stopped at {at}"),
+                    (Some(None), _) | (None, None) => "Stopped before its first time".to_owned(),
+                    // (its store is being read, or cannot be)
+                    (None, Some(_)) => "Stopped".to_owned(),
                 };
                 (icons::STOP_CIRCLE, p.muted, word)
             }
@@ -256,6 +281,10 @@ impl BuilderRun {
         });
         if let Some(progress) = &self.progress {
             show_progress(ui, progress, goes);
+            if progress.last_shown {
+                let word = "as its result was last shown";
+                line_under(ui, (icons::INFO, p.muted), word, p.muted);
+            }
         }
         if let Phase::Ended(RunEnd::Failed { message, at }) = &self.state {
             let of = self.of.as_ref().map(|of| of.document);
@@ -286,6 +315,7 @@ impl BuilderRun {
             };
             line_under(ui, (icons::INFO, p.muted), &word, p.muted);
         }
+        self.log_ends = None;
         if !self.log.is_empty() {
             ui.add_space(4.0);
             self.show_log(ui);
@@ -303,16 +333,22 @@ impl BuilderRun {
             TextStyle::Monospace.resolve(ui.style()).family,
         );
         let height = ui.fonts_mut(|f| f.row_height(&font)).ceil();
-        let area = egui::ScrollArea::both()
-            .id_salt(("run-log", self.number))
-            .auto_shrink([false, false])
-            .stick_to_bottom(true);
         ui.spacing_mut().item_spacing.y = 0.0;
         let count = self.log.len();
+        // (the bars stand over the content: the last line and the ends keep clear of them)
+        let bar = scroll_bar_room(ui);
+        let top = ui.cursor().top();
+        self.log_ends = Some(top + count.min(LOG_SHOWN) as f32 * height + bar);
+        // as many lines as fit whole
+        let lines = ((ui.available_height() - bar) / height).floor().max(1.0);
+        let area = egui::ScrollArea::both()
+            .id_salt(("run-log", self.number))
+            .max_height(lines * height + bar)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, false])
+            .stick_to_bottom(true);
         let shown = area.show_viewport(ui, |ui, view| {
             let left_top = ui.max_rect().left_top();
-            // (the bars stand over the content: the last line and the ends keep clear of them)
-            let bar = scroll_bar_room(ui);
             let end = count as f32 * height + bar;
             ui.set_min_size(vec2(self.widest + bar, end));
             let first = (view.min.y / height).floor().max(0.0) as usize;
@@ -333,7 +369,10 @@ impl BuilderRun {
         });
         let log = ui.interact(shown.inner_rect, shown.id.with("said"), Sense::hover());
         log.widget_info(|| WidgetInfo::labeled(Role::Label, true, "Log of the run"));
-        scroll_fades(ui, &shown, p.panel);
+        // (at its end the top falls between two lines, and cuts none)
+        let end = shown.content_size.y - shown.inner_rect.height();
+        let cuts = shown.state.clamped_offset().y < end - 0.5;
+        scroll_fades_at(ui, &shown, p.panel, [cuts, true]);
     }
 }
 
@@ -386,7 +425,13 @@ fn show_failure(ui: &mut Ui, builder: &Builder, message: &str, at: Option<&At>) 
         return None;
     };
     let place = place_name(&builder.doc, at);
-    let row = message_row(ui, MessageKind::Error, &place, message);
+    // (its icon and its words stand under those of the state: what marks it reaches out of the row)
+    let room = ui.available_rect_before_wrap();
+    let room = room.with_min_x(room.left() - MESSAGE_INDENT);
+    let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+    let row = message_row(&mut row_ui, MessageKind::Error, &place, message);
+    let taken = row.rect.with_min_x(room.left() + MESSAGE_INDENT);
+    ui.advance_cursor_after_rect(taken);
     row.clicked().then(|| at.clone())
 }
 
@@ -400,6 +445,7 @@ mod tests {
             written,
             times: vec![0.0, 0.0625, 2.5, 20.0],
             unit: "s".into(),
+            last_shown: false,
         };
         let said = [0, 1, 2, 3, 4].map(|written| progress(written).at());
         let expected = [None, Some("0"), Some("0.0625"), Some("2.5"), Some("20")];

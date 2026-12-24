@@ -1,6 +1,6 @@
 //! A study archive of the model editor taken in by the window: the archive and then the folder are
 //! asked for, files that are there already are asked about before anything is written, and the
-//! study is opened. The work on the files is [`take_in`]'s.
+//! study is opened. The work on the files is that of [`crate::builder::take_in`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use super::StudioApp;
 use super::build::{FilePicker, Question};
 use super::start::FolderFor;
 use crate::builder::Builder;
-use crate::builder::take_in::{TakeInError, take_in};
+use crate::builder::take_in::{Left, TakeInError, left_in};
 use crate::reads::Reads;
 use crate::unzip::Limits;
 
@@ -31,6 +31,17 @@ struct Archive {
     bytes: Arc<[u8]>,
 }
 
+/// What came of an archive and a folder, and what was left there before.
+type Taken = (Archive, PathBuf, Vec<Left>, Result<PathBuf, TakeInError>);
+
+/// Files that are there in the folder of an archive.
+struct Exists {
+    archive: Archive,
+    folder: PathBuf,
+    names: Vec<String>,
+    left: Vec<Left>,
+}
+
 /// An archive on its way into a folder.
 #[derive(Default)]
 pub(super) struct TakingIn {
@@ -38,9 +49,11 @@ pub(super) struct TakingIn {
     picked: Reads<Option<Result<Archive, String>>>,
     /// The one a folder is asked for.
     archive: Option<Archive>,
-    taken: Reads<(Archive, PathBuf, Result<PathBuf, TakeInError>)>,
+    taken: Reads<Taken>,
     /// Asked: whether these files of the folder are replaced.
-    exists: Option<(Archive, PathBuf, Vec<String>)>,
+    exists: Option<Exists>,
+    /// Told: what a Studio that was killed left in the folder of the study.
+    left: Vec<Left>,
     /// The study that was taken in, until it is open.
     opens: Option<PathBuf>,
     /// Asked: where the vessels of this document are.
@@ -52,9 +65,14 @@ impl TakingIn {
         self.picked.in_flight() == 0 && self.taken.in_flight() == 0
     }
 
+    /// Whether files of an archive are being written.
+    pub(super) fn writes(&self) -> bool {
+        self.taken.in_flight() > 0
+    }
+
     /// Whether a question waits for its answer.
     pub(super) fn asks(&self) -> bool {
-        self.exists.is_some() || self.vessels.is_some()
+        self.exists.is_some() || self.vessels.is_some() || !self.left.is_empty()
     }
 
     /// Whether an archive is being chosen, read or taken in.
@@ -91,6 +109,28 @@ fn read(path: PathBuf) -> Result<Archive, String> {
     Ok(Archive { path, bytes })
 }
 
+/// Says what is `left` of a taking in that nobody ended, and what to do with it.
+fn told(left: &[Left]) -> Option<String> {
+    let paths: Vec<_> = left.iter().map(|l| l.path.display().to_string()).collect();
+    let mut said = match paths.as_slice() {
+        [] => return None,
+        [path] => format!(
+            "{path} is left of an archive that Studio was taking in when it was ended. Delete it \
+             if you do not need it."
+        ),
+        paths => format!(
+            "{} are left of archives that Studio was taking in when it was ended. Delete them if \
+             you do not need them.",
+            paths.join(" and ")
+        ),
+    };
+    for old in left.iter().filter_map(|left| left.replaced.as_ref()) {
+        let old = old.display();
+        said.push_str(&format!(" The files that it was replacing are in {old}."));
+    }
+    Some(said)
+}
+
 impl StudioApp {
     /// The window, which asks for a study archive with `pick` in place of the system's dialog.
     pub fn with_archive_picker(mut self, pick: FilePicker) -> StudioApp {
@@ -121,7 +161,7 @@ impl StudioApp {
         archive.path.parent().map(Path::to_owned)
     }
 
-    /// Takes what came of the archive, before the window is drawn.
+    /// Takes what came of the archive, whether the window is drawn or not.
     pub(super) fn follow_taking_in(&mut self, ctx: &egui::Context) {
         for archive in self.taking_in.picked.take().into_iter().flatten() {
             match archive {
@@ -136,14 +176,22 @@ impl StudioApp {
                 }
             }
         }
-        for (archive, folder, taken) in self.taking_in.taken.take() {
+        for (archive, folder, left, taken) in self.taking_in.taken.take() {
             match taken {
+                // (it is there, or nothing of it: the window closes)
+                Ok(_) | Err(TakeInError::Exists(_)) if self.awaits_writes() => {}
                 Ok(study) => {
                     self.taking_in.opens = Some(study.clone());
+                    self.taking_in.left = left;
                     self.open_study(study);
                 }
                 Err(TakeInError::Exists(names)) => {
-                    self.taking_in.exists = Some((archive, folder, names));
+                    self.taking_in.exists = Some(Exists {
+                        archive,
+                        folder,
+                        names,
+                        left,
+                    });
                 }
                 Err(TakeInError::Refused(why)) => self.not_taken_in(ctx, why),
                 Err(TakeInError::Io { path, why }) => {
@@ -161,6 +209,7 @@ impl StudioApp {
     }
 
     fn not_taken_in(&mut self, ctx: &egui::Context, why: String) {
+        self.stay_open();
         self.study_failed(ctx, "The archive could not be taken in", why);
     }
 
@@ -174,11 +223,17 @@ impl StudioApp {
     fn take_archive_in(&mut self, archive: Archive, folder: PathBuf, overwrite: bool) {
         let ctx = self.base.ctx.clone();
         // (what is known of where it came from is told by a model editor that runs, not by a file)
-        let taken = take_in(archive.bytes.clone(), folder.clone(), overwrite, None);
+        let disk = &self.build.disk;
+        let taken = disk.take_in(archive.bytes.clone(), folder.clone(), overwrite, None);
         self.taking_in.taken.spawn(async move {
+            // (it was told with the question whether files are replaced)
+            let left = match overwrite {
+                true => Vec::new(),
+                false => left_in(&folder),
+            };
             let taken = taken.await;
             ctx.request_repaint();
-            (archive, folder, taken)
+            (archive, folder, left, taken)
         });
     }
 
@@ -242,7 +297,13 @@ impl StudioApp {
 
     /// Asks what is to be asked about an archive, over whatever the window shows.
     pub(super) fn take_in_dialogs(&mut self, ctx: &egui::Context) {
-        if let Some((_, folder, names)) = &self.taking_in.exists {
+        if let Some(Exists {
+            folder,
+            names,
+            left,
+            ..
+        }) = &self.taking_in.exists
+        {
             let one = names.len() == 1;
             let mut list = names.iter().take(NAMED).cloned().collect::<Vec<_>>();
             if names.len() > NAMED {
@@ -265,18 +326,36 @@ impl StudioApp {
                         true => "What it holds is lost.".into(),
                         false => "What they hold is lost.".into(),
                     },
-                ],
+                ]
+                .into_iter()
+                .chain(told(left))
+                .collect(),
                 buttons: &["Replace", "Cancel"],
                 focus: 1,
             };
             match question.ask(ctx) {
                 None => {}
                 Some(0) => {
-                    if let Some((archive, folder, _)) = self.taking_in.exists.take() {
-                        self.take_archive_in(archive, folder, true);
+                    if let Some(exists) = self.taking_in.exists.take() {
+                        self.take_archive_in(exists.archive, exists.folder, true);
                     }
                 }
                 Some(_) => self.taking_in.exists = None,
+            }
+            return;
+        }
+        if !self.taking_in.left.is_empty() {
+            let question = Question {
+                id: "left-behind",
+                title: "An earlier archive was cut off".into(),
+                body: std::iter::once("The study is taken in.".to_owned())
+                    .chain(told(&self.taking_in.left))
+                    .collect(),
+                buttons: &["OK"],
+                focus: 0,
+            };
+            if question.ask(ctx).is_some() {
+                self.taking_in.left.clear();
             }
             return;
         }

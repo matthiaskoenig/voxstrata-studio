@@ -7,15 +7,17 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Error, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use voxstrata_data::BoxFuture;
 
 use super::STUDY_FILE;
+use super::files::{MAX_MODEL, MAX_SCENE, MAX_STUDY, larger};
+use crate::ending::{self, Writing};
 use crate::unzip::{Limits, unzip};
 
 /// The name of the scene's file in an archive of the model editor.
@@ -82,7 +84,7 @@ pub enum TakeInError {
 /// Takes the study `archive` into `folder`, its files as they are, and gives its study.json. Files
 /// that are there are replaced only with `overwrite`. The `origin` is written beside them where
 /// there is one; an [`ORIGIN_FILE`] in the archive says nothing of where this one came from, and is
-/// left out. A folder that is not there is made.
+/// left out, and one in the folder that is of another study goes. A folder that is not there is made.
 pub fn take_in(
     archive: Arc<[u8]>,
     folder: PathBuf,
@@ -91,21 +93,41 @@ pub fn take_in(
 ) -> BoxFuture<'static, Result<PathBuf, TakeInError>> {
     Box::pin(async move {
         let files = files(&archive, origin.as_ref())?;
+        // (Studio does not end before this is done, or taken back)
+        let _writing = Writing::begin().map_err(|why| io(&folder, why))?;
         write(&files, &folder, overwrite, |from, to| fs::rename(from, to))?;
         Ok(folder.join(STUDY_FILE))
     })
 }
 
+/// What the names of the folders begin with in which files are on their way.
+const ON_THE_WAY: &str = ".take-in.";
+
 /// Whether the names of files are the same in small and capital letters here, as the systems of
 /// these computers have it unless they were set up otherwise.
 const NO_CASE: bool = cfg!(any(windows, target_os = "macos"));
 
-type Files = Vec<(String, Vec<u8>)>;
+/// Files by their paths in the folder, and what each is to hold; none: it is to go.
+type Files = Vec<(String, Option<Vec<u8>>)>;
 
 /// The files to write: those of the archive, checked, and the origin's.
 fn files(archive: &[u8], origin: Option<&Origin>) -> Result<Files, TakeInError> {
     let mut files = unzip(archive, Limits::default()).map_err(TakeInError::Refused)?;
     files.retain(|(name, _)| !same_name(name, ORIGIN_FILE, NO_CASE));
+    let refused = |why: String| {
+        let why = format!("The archive is no study of the model editor: {why}");
+        TakeInError::Refused(why)
+    };
+    let within = |name: &str, limit: u64, what: &str| {
+        let file = files.iter().find(|(of, _)| of == name);
+        match file.is_some_and(|(_, bytes)| bytes.len() as u64 > limit) {
+            true => Err(refused(format!("{name} is {}.", larger(limit, what)))),
+            false => Ok(()),
+        }
+    };
+    // (first of all: what is past these would not open, and takes many times its size to parse)
+    within(STUDY_FILE, MAX_STUDY, "a study")?;
+    within(SCENE_FILE, MAX_SCENE, "a scene")?;
     for name in [STUDY_FILE, SCENE_FILE] {
         let file = files.iter().find(|(of, _)| of == name);
         let (_, bytes) = file.ok_or_else(|| {
@@ -114,27 +136,84 @@ fn files(archive: &[u8], origin: Option<&Origin>) -> Result<Files, TakeInError> 
                  the model editor."
             ))
         })?;
-        let why = match serde_json::from_slice::<Value>(bytes) {
-            Ok(Value::Object(_)) => continue,
-            Ok(_) => format!("{name} is no JSON object."),
-            Err(e) => format!("{name} is no JSON: {e}."),
-        };
-        let why = format!("The archive is no study of the model editor: {why}");
-        return Err(TakeInError::Refused(why));
+        is_object(bytes).map_err(|why| refused(format!("{name} is no JSON{why}.")))?;
+        if name == STUDY_FILE {
+            if let Some(scene) =
+                named::<NamesScene>(bytes).and_then(|study| in_archive(study.scene))
+            {
+                within(&scene, MAX_SCENE, "a scene")?;
+            }
+            if let Some(study) = named::<NamesModel>(bytes)
+                && let Some(model) = in_archive(study.cells.model)
+            {
+                within(&model, MAX_MODEL, "a cell model")?;
+            }
+        }
     }
     one_each(&files, NO_CASE)?;
-    if let Some(origin) = origin {
+    let mut files: Files = files
+        .into_iter()
+        .map(|(name, bytes)| (name, Some(bytes)))
+        .collect();
+    let origin = origin.map(|origin| {
         let version = ORIGIN_VERSION;
         let file = serde_json::to_vec_pretty(&OriginFile { version, origin });
-        let file = file.map_err(|e| TakeInError::Io {
-            path: ORIGIN_FILE.into(),
-            why: e.to_string(),
-        })?;
-        files.push((ORIGIN_FILE.into(), file));
-    }
+        file.map_err(|e| io(Path::new(ORIGIN_FILE), e))
+    });
+    // (one of another study that is there says nothing of this one: it goes)
+    files.push((ORIGIN_FILE.into(), origin.transpose()?));
     // the study comes last: a folder that holds it holds the rest
     files.sort_by_key(|(name, _)| name == STUDY_FILE);
     Ok(files)
+}
+
+/// That `bytes` are a JSON object; or why not, in words that follow "no JSON". Its values are not
+/// kept: they take many times their size.
+fn is_object(bytes: &[u8]) -> Result<(), String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!(": {e}"))?;
+    serde_json::from_str::<IgnoredAny>(text).map_err(|e| format!(": {e}"))?;
+    match text.trim_start().starts_with('{') {
+        true => Ok(()),
+        false => Err(" object".to_owned()),
+    }
+}
+
+/// What a study says of its scene.
+#[derive(Deserialize)]
+struct NamesScene {
+    scene: String,
+}
+
+/// What a study says of its cell model.
+#[derive(Deserialize)]
+struct NamesModel {
+    cells: NamesFile,
+}
+
+#[derive(Deserialize)]
+struct NamesFile {
+    model: String,
+}
+
+/// What the study `bytes` names, where it does as it should. Nothing else of it is kept.
+fn named<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Option<T> {
+    serde_json::from_slice(bytes).ok()
+}
+
+/// The name in the archive of the file that its study calls `path`; none for one that is not in it.
+fn in_archive(path: String) -> Option<String> {
+    let mut name: Vec<String> = Vec::new();
+    for part in Path::new(&path).components() {
+        match part {
+            Component::Normal(part) => name.push(part.to_str()?.to_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                name.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(name.join("/"))
 }
 
 fn folded(name: &str, no_case: bool) -> String {
@@ -150,7 +229,7 @@ fn same_name(a: &str, b: &str, no_case: bool) -> bool {
 
 /// That no two of the `files` have one place here, nor one the place of another's folder. (What a
 /// disk holds for the same beyond its case is met as the files are written beside each other.)
-fn one_each(files: &Files, no_case: bool) -> Result<(), TakeInError> {
+fn one_each(files: &[(String, Vec<u8>)], no_case: bool) -> Result<(), TakeInError> {
     let mut there: HashMap<String, &str> = HashMap::new();
     let refuse = |a: &str, b: &str| {
         let why = format!(
@@ -267,9 +346,15 @@ fn write(
     moves.beside = Some(beside.clone());
     let [ours, theirs] = ["new", "old"].map(|name| beside.join(name));
     for (name, bytes) in files {
-        write_new(&ours, name, bytes)?;
+        // (the moves that follow take no time: they are not left in the middle)
+        if ending::begun() {
+            return Err(io(folder, "Studio is closing"));
+        }
+        if let Some(bytes) = bytes {
+            write_new(&ours, name, bytes)?;
+        }
     }
-    for (name, _) in files {
+    for (name, bytes) in files {
         for outer in folders_of(name) {
             let path = folder.join(outer);
             if !is_folder(&path)? {
@@ -292,7 +377,9 @@ fn write(
             folder_for(&old)?;
             moves.go(&path, &old, &path)?;
         }
-        moves.go(&ours.join(name), &path, &path)?;
+        if bytes.is_some() {
+            moves.go(&ours.join(name), &path, &path)?;
+        }
     }
     moves.done.clear();
     moves.folder = None;
@@ -305,13 +392,48 @@ fn beside(folder: &Path) -> Result<PathBuf, TakeInError> {
     // (one of a Studio that was killed may be there, whose number this one has now)
     loop {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = folder.join(format!(".take-in.{}.{number}.tmp", std::process::id()));
+        let id = std::process::id();
+        let path = folder.join(format!("{ON_THE_WAY}{id}.{number}.tmp"));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(io(folder, e)),
         }
     }
+}
+
+/// What a Studio that was killed as it took in an archive left in a folder: nothing can take it back
+/// then, and it is no file of the user's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    /// The folder of the files that were on their way.
+    pub path: PathBuf,
+    /// The folder in it with the files of the user's that they were to replace, where there are any.
+    pub replaced: Option<PathBuf>,
+}
+
+/// What is [`Left`] in `folder`. Nothing is taken into it meanwhile.
+pub fn left_in(folder: &Path) -> Vec<Left> {
+    let there = fs::read_dir(folder).into_iter().flatten().flatten();
+    let left = there.filter(|there| {
+        let name = there.file_name();
+        let name = name.to_string_lossy();
+        let is_folder = there.file_type().is_ok_and(|kind| kind.is_dir());
+        is_folder && name.starts_with(ON_THE_WAY) && name.ends_with(".tmp")
+    });
+    let mut left: Vec<Left> = left
+        .map(|there| {
+            let path = there.path();
+            let old = path.join("old");
+            let some = fs::read_dir(&old).is_ok_and(|mut held| held.next().is_some());
+            Left {
+                replaced: some.then_some(old),
+                path,
+            }
+        })
+        .collect();
+    left.sort_by(|a, b| a.path.cmp(&b.path));
+    left
 }
 
 fn folder_for(path: &Path) -> Result<(), TakeInError> {
@@ -447,7 +569,7 @@ mod tests {
 
     fn some() -> Files {
         ["a.json", "maps/deep/b.bin", "study.json"]
-            .map(|name| (name.to_owned(), b"new".to_vec()))
+            .map(|name| (name.to_owned(), Some(b"new".to_vec())))
             .into()
     }
 
@@ -505,7 +627,7 @@ mod tests {
 
     #[test]
     fn names_are_one_where_the_disk_knows_no_case() {
-        let files = |names: [&str; 2]| names.map(|name| (name.to_owned(), Vec::new())).into();
+        let files = |names: [&str; 2]| names.map(|name| (name.to_owned(), Vec::new()));
         for names in [["a.json", "A.JSON"], ["\u{c4}", "\u{e4}"], ["a", "A/b"]] {
             assert_eq!(one_each(&files(names), false), Ok(()));
             let refused = one_each(&files(names), true);

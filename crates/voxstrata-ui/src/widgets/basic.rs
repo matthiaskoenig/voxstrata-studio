@@ -347,6 +347,9 @@ pub fn count_messages(errors: usize, warnings: usize) -> String {
 /// Narrower than this, the text of a message stands under its place, points.
 const MESSAGE_STACKED: f32 = 480.0;
 
+/// How far the icon of a message stands in from the left of its row, points.
+pub const MESSAGE_INDENT: f32 = 6.0;
+
 /// A message about `place`, across the available width and on as many lines as it takes; it is
 /// pressed to go there.
 pub fn message_row(ui: &mut Ui, kind: MessageKind, place: &str, text: &str) -> Response {
@@ -355,7 +358,7 @@ pub fn message_row(ui: &mut Ui, kind: MessageKind, place: &str, text: &str) -> R
     let (icon, color, name) = kind.look(&p);
     let font = FontId::proportional(t.text.body);
     let width = ui.available_width();
-    let (pad, lead) = (vec2(6.0, 4.0), 20.0);
+    let (pad, lead) = (vec2(MESSAGE_INDENT, 4.0), 20.0);
     let room = width - 2.0 * pad.x - lead;
     // the places stand in a column of their own where there is room
     let column = (width >= MESSAGE_STACKED).then(|| (width * 0.26).clamp(120.0, 200.0));
@@ -523,6 +526,41 @@ pub(super) fn focus_ring(ui: &Ui, response: &Response, radius: u8) {
     }
 }
 
+/// Draws a button of a title bar or a dialog that is off: a plain control with a muted label,
+/// unfaded, since a faded one is hard to read on a light panel (and a faded accent on any).
+fn draw_off(ui: &Ui, rect: Rect, label: &str) {
+    let t = theme_in(ui);
+    let p = t.palette;
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(1.0);
+    painter.rect(
+        rect,
+        t.radii.control,
+        p.control,
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    let font = FontId::proportional(t.text.body);
+    let g = galley(ui, label, font, p.muted, weight::REGULAR);
+    painter.galley(rect.center() - g.size() / 2.0, g, p.muted);
+}
+
+/// A plain button at least `width` wide beside a [`primary_button`]: as high, and off as that is.
+pub fn secondary_button(ui: &mut Ui, label: &str, width: f32) -> Response {
+    let size = vec2(width, theme_in(ui).sizes.control_large);
+    if ui.is_enabled() {
+        return ui.add(egui::Button::new(label).min_size(size));
+    }
+    let room = ui.spacing().button_padding.x * 2.0;
+    let font = FontId::proportional(theme_in(ui).text.body);
+    let color = theme_in(ui).palette.muted;
+    let text = galley(ui, label, font, color, weight::REGULAR).size().x;
+    let (rect, response) = ui.allocate_exact_size(size.max(vec2(text + room, 0.0)), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, false, label));
+    draw_off(ui, rect, label);
+    response
+}
+
 /// The one primary action of a surface (accent fill).
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     let t = theme_in(ui);
@@ -538,25 +576,7 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     if !ui.is_enabled() {
-        // disabled: a plain control, its label muted, unfaded (a faded accent reads on
-        // neither theme's panel)
-        let mut painter = ui.painter().clone();
-        painter.set_opacity(1.0);
-        painter.rect(
-            rect,
-            t.radii.control,
-            p.control,
-            Stroke::new(1.0, p.line),
-            StrokeKind::Inside,
-        );
-        let g = galley(
-            ui,
-            label,
-            FontId::proportional(t.text.body),
-            p.muted,
-            weight::SEMIBOLD,
-        );
-        painter.galley(rect.center() - g.size() / 2.0, g, p.muted);
+        draw_off(ui, rect, label);
         return response;
     }
     let hover = ui

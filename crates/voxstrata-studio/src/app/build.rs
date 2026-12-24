@@ -11,10 +11,12 @@ use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::command::Command as Edit;
 use voxstrata_ui::widgets::{
     Command, ToastKind, dialog, icon_button, off_because, pill, primary_button, scroll_bar_room,
-    segmented,
+    secondary_button, segmented,
 };
 use voxstrata_ui::{icons, text, theme, theme_in, weight};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::closing::Writes;
 use super::start::FolderFor;
 use super::{NARROW, StudioApp, empty_state};
 use crate::builder::checks::{Checks, ThreadChecks};
@@ -96,7 +98,7 @@ enum There {
 /// The mode's state beside the study.
 pub(super) struct BuildMode {
     /// Where studies are read and saved.
-    disk: Arc<dyn Files>,
+    pub(super) disk: Arc<dyn Files>,
     /// Whether the window shows the study.
     shown: bool,
     /// How many studies were opened: the number of the last.
@@ -123,6 +125,9 @@ pub(super) struct BuildMode {
     discarded: Option<(u64, u64)>,
     /// Whether the window closes over what is not saved.
     given_up: bool,
+    /// How far it is with closing over files that are being written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) writes: Writes,
 }
 
 impl Default for BuildMode {
@@ -145,6 +150,8 @@ impl Default for BuildMode {
             replace: None,
             discarded: None,
             given_up: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            writes: Writes::No,
         }
     }
 }
@@ -165,6 +172,12 @@ impl BuildMode {
         failed.map(|(what, why)| (*what, why.as_str()))
     }
 
+    /// Whether a study is being written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn saving(&self) -> bool {
+        self.saves.in_flight() > 0
+    }
+
     /// Whether a save is under way, or waits for an answer.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn saves_go(&self) -> bool {
@@ -175,10 +188,11 @@ impl BuildMode {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn keep_open(&mut self) {
         self.discarded = None;
+        self.writes = Writes::No;
     }
 
     /// Whether a question waits for its answer.
-    fn asks(&self) -> bool {
+    pub(super) fn asks(&self) -> bool {
         self.leaving.is_some() || self.warned.is_some() || self.replace.is_some()
     }
 }
@@ -208,8 +222,8 @@ pub(super) fn is_study(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "json") && !path.is_dir()
 }
 
-/// The commands of Build mode where `builder` is open, `shown` or not.
-/// while a run `goes` or not.
+/// The commands of Build mode where `builder` is open, and whether that is `shown`; there is one to
+/// stop the run while one `goes`.
 pub(super) fn commands(builder: Option<&Builder>, shown: bool, goes: bool) -> Vec<Command> {
     if !OFFERED {
         return Vec::new();
@@ -356,10 +370,7 @@ pub(super) fn title_bar(
 fn edit_buttons(ui: &mut Ui, builder: &Builder, saving: bool, asks: &mut Vec<Ask>) {
     let can_save = builder.unsaved() && !saving;
     // (a surface has one primary action, and that is Run)
-    let height = theme_in(ui).sizes.control_large;
-    let save = ui.add_enabled_ui(can_save, |ui| {
-        ui.add(egui::Button::new("Save").min_size(vec2(56.0, height)))
-    });
+    let save = ui.add_enabled_ui(can_save, |ui| secondary_button(ui, "Save", 56.0));
     let save = if saving {
         off_because(save.inner, "The study is being saved")
     } else {
@@ -426,6 +437,8 @@ fn name_label(ui: &mut Ui, builder: &Builder) {
 pub(super) struct Under<'a> {
     /// Whether nothing was run yet: it is as small as what it says then.
     pub(super) idle: bool,
+    /// The height it needs, points.
+    pub(super) height: f32,
     pub(super) show: &'a mut dyn FnMut(&mut Ui, &mut Builder),
 }
 
@@ -433,17 +446,22 @@ pub(super) struct Under<'a> {
 fn outline(ui: &mut Ui, builder: &mut Builder, under: Under) {
     let p = theme_in(ui).palette;
     let height = ui.available_height();
+    let margin = Margin {
+        right: scroll_bar_room(ui) as i8,
+        top: 8,
+        ..Margin::ZERO
+    };
+    let most = (height * 0.7).max(1.0);
+    // (the line between the outline and the panel is of the panel's height)
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
+    let needs = under.height + margin.sum().y + line;
+    let least = RUN.min(height * 0.5).max(needs).min(most);
     let panel = match under.idle {
         true => Panel::bottom("run-panel-idle").resizable(false),
         false => Panel::bottom("run-panel")
             .resizable(true)
             .default_size(RUN)
-            .size_range(RUN.min(height * 0.5)..=(height * 0.7).max(1.0)),
-    };
-    let margin = Margin {
-        right: scroll_bar_room(ui) as i8,
-        top: 8,
-        ..Margin::ZERO
+            .size_range(least..=most),
     };
     panel
         .frame(Frame::new().fill(p.panel).inner_margin(margin))
@@ -656,7 +674,7 @@ impl StudioApp {
         match next {
             Next::New => self.show_study(StudyDoc::blank(), Place::New),
             Next::Close => {
-                if !self.run_holds() {
+                if !self.writes_hold() && !self.run_holds() {
                     self.build.given_up = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -675,8 +693,8 @@ impl StudioApp {
         }
     }
 
-    /// Closes the window now that its run ended. What was edited since it was given up is asked
-    /// about.
+    /// Closes the window now that its run ended, or its files are written. What was edited since it
+    /// was given up is asked about.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn close_now(&mut self) {
         let open = self.builder.as_ref();
@@ -815,11 +833,20 @@ impl StudioApp {
     /// Says why the study is not saved. What was to follow does not: it is not left, and not run.
     fn not_saved(&mut self, ctx: &egui::Context, why: &str) {
         self.build.then = None;
+        self.stay_open();
         let what = match self.drop_wish() {
             true => "The study is not saved, and nothing runs.",
             false => "The study is not saved.",
         };
         self.note(ctx, ToastKind::Error, format!("{what} {why}"));
+    }
+
+    /// The window does not close by itself any more: there is something to say, or to ask.
+    pub(super) fn stay_open(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.build.writes = Writes::No;
+        }
     }
 
     fn start_save(&mut self, mut job: SaveJob) {
@@ -871,6 +898,7 @@ impl StudioApp {
                     files.push((path.clone(), what));
                     read.clone_from(there);
                 }
+                self.stay_open();
                 job.share_agreed |= files.iter().any(|(_, what)| *what == There::Shared);
                 self.build.replace = Some(Replace { job, files });
             }
@@ -1009,24 +1037,26 @@ impl StudioApp {
         if self.taking_in.asks() {
             return true;
         }
-        self.build.asks() || self.running.asks()
+        self.build.asks() || self.running.asks() || self.awaits_writes()
     }
 
-    /// Keeps the window open over what is not saved, and over a run, and asks. It is asked for in
-    /// every pass, also in those of a window that is not drawn: such a one is shown for it.
+    /// Keeps the window open over what is being written, and over what is not saved and a run, and
+    /// asks about these. It is asked for in every pass, also in those of a window that is not drawn:
+    /// such a one is shown for it.
     pub(super) fn hold_close(&mut self, ctx: &egui::Context) {
         let closes = ctx.input(|i| i.viewport().close_requested());
         if !closes || self.build.given_up {
             return;
         }
         self.drop_wish();
-        // (while the run is stopped the window waits for that, however often it is asked)
-        let waits = self.closes_soon();
+        // (what is being written is written first; the window waits for that and for a run that is
+        // being stopped however often it is asked)
+        let waits = self.writes_hold() || self.closes_soon();
         let loses = self.builder.as_ref().is_some_and(Builder::loses_work);
         if !waits && loses {
             self.sort_points_left();
             self.build.leaving = Some(Next::Close);
-        } else if !self.run_holds() {
+        } else if !waits && !self.run_holds() {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1127,10 +1157,10 @@ impl StudioApp {
         let opening = self.opening.as_ref().map(|opening| &opening.address);
         let mut asked = None;
         let running = &mut self.running;
-        let idle = running.idle();
+        let (idle, height) = (running.idle(), running.height());
         let mut show = |ui: &mut Ui, builder: &mut Builder| asked = running.panel(ui, builder);
         let show = &mut show;
-        let views = panels(ui, builder, Under { idle, show });
+        let views = panels(ui, builder, Under { idle, height, show });
         asks.extend(asked);
         if views {
             egui::CentralPanel::default()
@@ -1170,6 +1200,10 @@ impl StudioApp {
 
     /// Asks what is to be asked, over whatever the window shows.
     pub(super) fn build_dialogs(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.writes_dialog(ctx) {
+            return;
+        }
         self.ask_replace(ctx);
         self.ask_leave(ctx);
         self.ask_warned(ctx);
@@ -1243,7 +1277,10 @@ impl StudioApp {
                     self.go(next);
                 }
             }
-            Some(_) => self.build.leaving = None,
+            Some(_) => {
+                self.build.leaving = None;
+                self.stay_open();
+            }
         }
     }
 

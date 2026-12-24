@@ -36,12 +36,13 @@ impl eframe::App for StudioApp {
         self.settings.save();
     }
 
-    /// Every program Studio started ends before Studio does (this may wait). `main` sees to it as
-    /// well, but on macOS Cmd+Q ends the process without going back there.
+    /// Every program Studio started ends before Studio does, and every file is written or taken back
+    /// (this may wait). `main` sees to it as well, but on macOS Cmd+Q ends the process without going
+    /// back there.
     #[cfg(not(target_arch = "wasm32"))]
     fn on_exit(&mut self) {
         self.settings.finish();
-        voxstrata_compute::process::finish();
+        crate::ending::finish();
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -65,6 +66,11 @@ impl eframe::App for StudioApp {
         self.follow_opening(ctx);
         self.follow_saves(ctx);
         self.follow_runs(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.follow_taking_in(ctx);
+            self.follow_writes(ctx);
+        }
         self.hold_close(ctx);
     }
 
@@ -82,8 +88,6 @@ impl eframe::App for StudioApp {
         self.follow_server(&ctx);
         self.follow_link_store(&ctx);
         self.follow_folders(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.follow_taking_in(&ctx);
         self.follow_build(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_settings(&ctx);
@@ -200,10 +204,10 @@ impl StudioApp {
             });
         let mut asked = None;
         let running = &mut self.running;
-        let idle = running.idle();
+        let (idle, height) = (running.idle(), running.height());
         let mut show = |ui: &mut Ui, b: &mut Builder| asked = running.panel(ui, b);
         let show = &mut show;
-        let views = study.is_none_or(|b| build::panels(ui, b, build::Under { idle, show }));
+        let views = study.is_none_or(|b| build::panels(ui, b, build::Under { idle, height, show }));
         asks.extend(asked);
         // a store of no times and no slice to move (a slide's geometry) has no timeline
         if views && (!s.times.is_empty() || s.presenter.slice_bar(&s.doc).is_some()) {

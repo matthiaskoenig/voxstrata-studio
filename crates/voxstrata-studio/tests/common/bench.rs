@@ -230,10 +230,13 @@ impl Bench {
         subs
     }
 
-    /// Checks that nothing is left of what was started.
+    /// Checks that nothing is left of what was started: of each run, and of who was asked for its
+    /// version before.
     pub fn nothing_is_left(&self) {
+        let (pids, runs) = (self.pids(), self.subs().len());
+        assert!(runs > 0 && pids.len() > runs, "{pids:?} of {runs} runs");
         #[cfg(unix)]
-        for pid in self.pids() {
+        for pid in pids {
             nothing_is_left_of(pid);
         }
     }

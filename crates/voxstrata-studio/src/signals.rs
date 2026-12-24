@@ -1,17 +1,19 @@
 //! What Studio does where it is told to end from outside: by a signal (`kill`, Ctrl+C in the
 //! terminal it was started from, the end of that terminal), or by Ctrl+C and its like on Windows.
-//! No question is asked then: the programs it started are stopped, and it ends.
+//! No question is asked then: the programs it started are stopped, the files it writes are
+//! finished or taken back, and it ends.
 //!
 //! Nothing is done in the handler of a signal itself, where hardly anything is allowed. It wakes a
 //! thread, which does the rest.
 
 use std::io;
 
-use voxstrata_compute::process::finish;
+use crate::ending::finish;
 
 /// Watches for the signals that end a program, from now on.
 ///
-/// SIGTERM, SIGINT and SIGHUP stop the processes of Studio and wait for them; Studio then ends by
+/// SIGTERM, SIGINT and SIGHUP stop the processes of Studio and wait for them and for the files
+/// being written ([`finish`]); Studio then ends by
 /// that same signal, as it would without this, so who started it sees the usual status (128 and
 /// the number of the signal, in a shell). A window that is open is not asked.
 #[cfg(unix)]
@@ -20,11 +22,10 @@ pub fn watch() -> io::Result<()> {
     use signal_hook::iterator::Signals;
     use signal_hook::low_level::emulate_default_handler;
 
-    let mut watched = vec![SIGTERM, SIGINT];
-    // (`nohup` starts a program that is to outlive its terminal so)
-    if !is_ignored(SIGHUP) {
-        watched.push(SIGHUP);
-    }
+    let mut watched = vec![SIGTERM, SIGINT, SIGHUP];
+    // (a script starts a program in its background with SIGINT ignored, and `nohup` one that is to
+    // outlive its terminal with SIGHUP: they are not ended by them then)
+    watched.retain(|signal| *signal == SIGTERM || !is_ignored(*signal));
     let mut signals = Signals::new(watched)?;
     let thread = std::thread::Builder::new().name("signals".to_owned());
     thread.spawn(move || {

@@ -40,8 +40,6 @@ pub(super) struct Judged {
     pub(super) options: LocalOptions,
     /// Why this machine does not run it.
     pub(super) refused: Option<String>,
-    /// Whether that is about the options and not about the study.
-    pub(super) of_options: bool,
     /// The engine whose compiler it needs.
     pub(super) compiler: Option<Engine>,
 }
@@ -125,7 +123,6 @@ pub(super) fn judge(
         false => Device::Auto,
     };
     let first = of_study.into_iter().next();
-    let of_options = first.is_none();
     let first = first.or_else(|| refused(&options).into_iter().next());
     let offer = Offer {
         own,
@@ -137,7 +134,6 @@ pub(super) fn judge(
         offer,
         compiler: compiler_needed(study, scene, &options),
         options,
-        of_options: of_options && first.is_some(),
         refused: first.map(|message| message.text),
     }
 }
@@ -162,7 +158,7 @@ pub(super) fn row(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
 /// The width of the names of the options, points.
 const NAMES: f32 = 76.0;
 
-/// Draws the options that the study takes, and what is wrong with them.
+/// Draws the options that the study takes, and why this machine does not run it so.
 pub(super) fn show_options(ui: &mut Ui, options: &mut Options, judged: &Judged) {
     let p = theme_in(ui).palette;
     let offer = &judged.offer;
@@ -218,9 +214,7 @@ pub(super) fn show_options(ui: &mut Ui, options: &mut Options, judged: &Judged) 
             options.device = devices[picked];
         }
     }
-    if judged.of_options
-        && let Some(why) = &judged.refused
-    {
+    if let Some(why) = &judged.refused {
         line_under(ui, (icons::WARNING_CIRCLE, p.error), why, p.text);
     }
 }

@@ -24,6 +24,10 @@ impl RunPart {
         true
     }
 
+    pub(super) fn height(&self) -> f32 {
+        0.0
+    }
+
     pub(super) fn goes(&self) -> bool {
         false
     }
@@ -47,6 +51,14 @@ impl StudioApp {
     }
 
     pub(super) fn run_holds(&mut self) -> bool {
+        false
+    }
+
+    pub(super) fn writes_hold(&mut self) -> bool {
+        false
+    }
+
+    pub(super) fn awaits_writes(&self) -> bool {
         false
     }
 

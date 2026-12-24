@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use voxstrata_compute::run::{RunEnd, StoreAt};
-use voxstrata_ui::widgets::{ToastKind, readable_unit};
+use voxstrata_ui::widgets::ToastKind;
 
 use super::LOOK_AGAIN;
 use crate::app::StudioApp;
@@ -55,8 +55,15 @@ impl StudioApp {
             if number != self.running.opens.number {
                 continue;
             }
-            // (it is opened a second time once: whatever comes of that)
-            self.running.opens.done |= self.running.opens.shown.is_some();
+            // (one that was shown is opened once more as the run ended, tried again where it fails)
+            let opens = &mut self.running.opens;
+            opens.done |= opens.shown.is_some() && (opened.is_ok() || opens.tried >= TRIES_AFTER);
+            // (what was read before the end is not where it stopped)
+            if opens.tried > 0
+                && let (Ok(dataset), Some(run)) = (&opened, &mut self.running.run)
+            {
+                run.progress = Some(Progress::of(dataset));
+            }
             let opened = opened.and_then(|dataset| {
                 let written = dataset.info().map_or(1, |info| info.written());
                 match written {
@@ -96,11 +103,9 @@ impl StudioApp {
                 // its last times, now and not at the next look
                 s.refresh.ask();
             }
-            let (scale, unit) = readable_unit(&s.times, &s.dataset.time_unit());
             let progress = Progress {
                 written: s.times_written(),
-                times: s.times.iter().map(|time| time * scale).collect(),
-                unit,
+                ..Progress::of(&s.dataset)
             };
             let quiet = !s.refresh.busy() && !ended;
             if let Some(run) = &mut self.running.run {
@@ -113,9 +118,15 @@ impl StudioApp {
             return;
         }
         if self.running.opens.shown.is_some() {
-            // another one is looked at: how far this one is, nobody reads any more
-            if goes && let Some(run) = &mut self.running.run {
-                run.progress = None;
+            // another one is looked at: how far this one is, nobody reads until it ended
+            if goes {
+                let run = self.running.run.as_mut();
+                if let Some(progress) = run.and_then(|run| run.progress.as_mut()) {
+                    progress.last_shown = true;
+                }
+            } else if !self.running.opens.done {
+                self.open_run_store(ctx, path);
+                ctx.request_repaint_after(LOOK_AGAIN);
             }
             return;
         }

@@ -10,6 +10,9 @@ use voxstrata_data::BoxFuture;
 use voxstrata_doc::builder::facts::{Facts, FileFact};
 use voxstrata_doc::builder::{ReadError, Role, SideFile, Source, StudyDoc, scene_path};
 
+use super::take_in::{Origin, TakeInError, take_in};
+use crate::ending::Writing;
+
 /// The most bytes read of a study. One of 100000 fields, written over several lines, is about 20 MiB:
 /// what is larger was not written as a study, and its values would take ten times its size in memory.
 pub const MAX_STUDY: u64 = 32 << 20;
@@ -34,6 +37,16 @@ pub trait Files: Send + Sync {
     ) -> BoxFuture<'static, Result<(), SaveError>>;
     /// What is known of the files a study names ([`facts`]).
     fn facts(&self, files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts>;
+    /// Takes a study archive into a folder ([`take_in`]).
+    fn take_in(
+        &self,
+        archive: Arc<[u8]>,
+        folder: PathBuf,
+        overwrite: bool,
+        origin: Option<Origin>,
+    ) -> BoxFuture<'static, Result<PathBuf, TakeInError>> {
+        take_in(archive, folder, overwrite, origin)
+    }
 }
 
 /// The files of this machine.
@@ -101,11 +114,15 @@ pub(crate) fn read(path: &Path, limit: u64, what: &str) -> std::io::Result<Vec<u
     let mut read = std::io::BufReader::with_capacity(1 << 16, read);
     read.read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        let most = limit >> 20;
-        let why = format!("it is larger than {most} MiB, the most Studio reads of {what}");
-        return Err(Error::other(why));
+        return Err(Error::other(format!("it is {}", larger(limit, what))));
     }
     Ok(bytes)
+}
+
+/// Says of a file that it is past `limit`, the most Studio reads of `what`.
+pub(super) fn larger(limit: u64, what: &str) -> String {
+    let most = limit >> 20;
+    format!("larger than {most} MiB, the most Studio reads of {what}")
 }
 
 fn read_study(path: &Path) -> Result<StudyDoc, String> {
@@ -201,6 +218,11 @@ fn save_all(files: Vec<(PathBuf, Vec<u8>)>, read: &[Vec<u8>]) -> Result<(), Save
     if !changed.is_empty() {
         return Err(SaveError::Changed(changed));
     }
+    let Some((first, ..)) = due.first() else {
+        return Ok(());
+    };
+    // (the study and its scene belong together: Studio does not end between them)
+    let _writing = Writing::begin().map_err(|why| failed(first, why))?;
     let mut written = Vec::new();
     for (path, target, bytes) in due {
         let temporary = Temporary::write(target, bytes).map_err(|why| failed(path, why))?;

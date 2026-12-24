@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use archive::{Entry, entry, stored, zip};
 use pollster::block_on;
 use serde_json::{Value, json};
+use voxstrata_studio::builder::files::{MAX_MODEL, MAX_SCENE, MAX_STUDY};
 use voxstrata_studio::builder::take_in::{Origin, OriginService, TakeInError, take_in};
 use voxstrata_studio::unzip::{Limits, unzip};
 
@@ -190,6 +191,49 @@ fn an_archive_without_its_study_or_its_scene_is_refused() {
         entries.push(entry(name, b"[1]"));
         refused(&entries, &format!("{name} is no JSON object"));
     }
+}
+
+#[test]
+fn a_file_that_studio_would_not_open_is_refused_before_it_is_parsed() {
+    // (none of them is JSON or SBML: that is not looked at any more)
+    let blank = |size: u64| vec![b' '; size as usize + 1];
+    for (name, most) in [("study.json", MAX_STUDY), ("scene.json", MAX_SCENE)] {
+        let mut entries = without(name);
+        entries.push(stored(name, &blank(most)));
+        let why = format!("{name} is larger than {} MiB", most >> 20);
+        refused(&entries, &why);
+    }
+    // the cell model that the study names, and no other file
+    let model = stored("cell.xml", &blank(MAX_MODEL));
+    let mut entries = without("cell.xml");
+    entries.push(model.clone());
+    refused(&entries, "cell.xml is larger than 64 MiB");
+    entries.retain(|e| e.name != b"study.json");
+    let mut study: Value = serde_json::from_str(&study::study()).unwrap();
+    study["cells"]["model"] = json!("other.xml");
+    entries.push(entry("study.json", study.to_string().as_bytes()));
+    let folder = tempfile::tempdir().unwrap();
+    take(&zip(&entries), folder.path(), false).unwrap();
+    // another scene than the usual one
+    study["scene"] = json!("./other.json");
+    let mut entries = without("study.json");
+    entries.push(entry("study.json", study.to_string().as_bytes()));
+    entries.push(stored("other.json", &blank(MAX_SCENE)));
+    refused(&entries, "other.json is larger than 32 MiB");
+}
+
+#[test]
+fn an_older_origin_goes_with_the_study_it_was_of() {
+    let folder = tempfile::tempdir().unwrap();
+    let older = folder.path().join("voxstrata-studio.json");
+    std::fs::write(&older, "older").unwrap();
+    // it is asked about as any other file, though the archive holds none
+    let exists = Err(TakeInError::Exists(vec!["voxstrata-studio.json".into()]));
+    assert_eq!(take(&zip(&editor()), folder.path(), false), exists);
+    assert_eq!(std::fs::read(&older).unwrap(), b"older");
+    take(&zip(&editor()), folder.path(), true).unwrap();
+    assert!(!older.exists(), "it says where another study came from");
+    assert_eq!(names(folder.path()).len(), editor().len());
 }
 
 #[test]

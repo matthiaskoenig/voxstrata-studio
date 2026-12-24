@@ -10,8 +10,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
-    // no program Studio started outlives it, not after a panic either
-    let _finish = voxstrata_compute::process::FinishOnDrop;
+    // no program Studio started outlives it, and no file stays half written, not after a panic either
+    let _finish = voxstrata_studio::ending::FinishOnDrop;
     // nor after a signal, which unwinds nothing
     if let Err(e) = voxstrata_studio::signals::watch() {
         eprintln!("Studio does not watch for signals: {e}");
@@ -97,7 +97,7 @@ fn main() -> eframe::Result {
             if voxstrata_studio::gave_up_waiting().is_none() {
                 eprintln!("{why}");
                 // (an exit drops nothing)
-                voxstrata_compute::process::finish();
+                voxstrata_studio::ending::finish();
                 std::process::exit(1);
             }
         });
@@ -158,7 +158,7 @@ fn main() -> eframe::Result {
         }),
     );
     // (here too, since the exit below drops nothing; the window is closed: this may wait)
-    voxstrata_compute::process::finish();
+    voxstrata_studio::ending::finish();
     if let Some(apart) = &apart {
         // (written when the window closes; a run which wrote none left none)
         let _ = std::fs::remove_file(apart);

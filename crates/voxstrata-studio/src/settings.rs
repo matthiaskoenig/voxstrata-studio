@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 use voxstrata_compute::find::{self, Env, FindError, FoundBy, Stop, VERSION_WITHIN};
 
 use crate::builder::files::{self, Temporary};
+use crate::ending::Writing;
 use crate::reads::Reads;
 
 /// The name of the file.
@@ -235,6 +236,7 @@ fn typed(value: &Value) -> Result<Settings, String> {
 /// words that follow a colon.
 fn write(folder: &Path, settings: &Settings, known: &Settings) -> Result<Option<PathBuf>, String> {
     let said = |path: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let _writing = Writing::begin().map_err(|why| said(folder, &why))?;
     fs::create_dir_all(folder).map_err(|e| said(folder, &e))?;
     let path = folder.join(FILE);
     let (mut value, known, readable) = match read(folder) {

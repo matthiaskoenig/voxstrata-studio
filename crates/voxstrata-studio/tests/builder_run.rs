@@ -29,11 +29,15 @@ use serde_json::{Value, json};
 use voxstrata_compute::run::{
     RunEnd, RunEvent, RunRequest, RunState, Runner, StoreAt, TargetOptions,
 };
+use voxstrata_doc::builder::check::{Checked, MAX_MESSAGES};
+use voxstrata_doc::builder::facts::Facts;
 use voxstrata_doc::command::{At, Command, Edit, Part};
 use voxstrata_studio::StudioApp;
 use voxstrata_studio::builder::Place;
+use voxstrata_studio::builder::checks::{CheckId, Checks};
 use voxstrata_studio::builder::files::{self, Disk, Files, SaveError};
 use voxstrata_studio::builder::run::Phase;
+use voxstrata_studio::builder::take_in::{Origin, TakeInError, take_in};
 
 /// Longer than a test waits.
 const LIVES: u64 = 90_000;
@@ -149,6 +153,13 @@ fn step(h: &mut Window) -> Vec<ViewportCommand> {
         .clone()
 }
 
+/// Draws the window often enough for a new dialog to be there.
+fn settle_drawn(h: &mut Window) {
+    for _ in 0..4 {
+        h.step();
+    }
+}
+
 /// Steps until the window closes itself.
 fn until_closed(h: &mut Window) {
     let started = Instant::now();
@@ -204,6 +215,45 @@ fn new_folder(bench: &Bench, name: &str) -> PathBuf {
     let folder = bench.dir.path().join(name);
     std::fs::create_dir(&folder).unwrap();
     folder
+}
+
+/// Makes the study of the bench one of two lobules, for the finite elements unless the voxel engine
+/// is chosen; with `cells` it has those of the channel.
+fn lobules(bench: &Bench, cells: bool) {
+    let dir = bench.study.parent().unwrap();
+    let contracts =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../voxstrata-doc/tests/studies/contracts");
+    std::fs::copy(contracts.join("scene-lobules.json"), dir.join("scene.json")).unwrap();
+    let mut study = json!({
+        "version": "study/1",
+        "scene": "scene.json",
+        "fields": [{
+            "id": "oxygen",
+            "diffusion": 2000,
+            "boundaries": [{"tag": "portal_wall", "dirichlet": 0.1}],
+        }],
+        "perfusion": {
+            "viscosity": 0.0035,
+            "k_across": 0.0175,
+            "boundaries": [
+                {"tag": "portal_wall", "pressure": 200},
+                {"tag": "central_wall", "pressure": 100},
+            ],
+        },
+        "time": {"end": 10, "dt": 0.5, "outputs": [0, 10]},
+    });
+    if cells {
+        study["cells"] = json_of(&bench.study)["cells"].clone();
+        // (that is for the voxel engine alone)
+        let volumes = study["cells"]["volumes"].as_object_mut().unwrap();
+        volumes.remove("voxel");
+        study["fields"][0]["id"] = json!("S");
+        study["fields"][0]["porosity"] = json!(0.2);
+        let mut other = study["fields"][0].clone();
+        other["id"] = json!("P");
+        study["fields"].as_array_mut().unwrap().push(other);
+    }
+    std::fs::write(&bench.study, study.to_string()).unwrap();
 }
 
 // --- taking in ----------------------------------------------------------------------------------
@@ -304,6 +354,46 @@ fn a_folder_that_holds_a_study_is_asked_about_and_untouched_until_then() {
         is_at(h, &folder.join("study.json"))
     });
     assert_eq!(names(&folder), 4);
+}
+
+#[test]
+fn what_a_studio_that_was_killed_left_in_the_folder_is_told() {
+    let bench = Bench::new(json!({}));
+    let folder = new_folder(&bench, "there");
+    // (as one leaves it between two moves over the user's files, and one in the writing)
+    let [moving, writing] = [".take-in.1.0.tmp", ".take-in.1.7.tmp"].map(|n| folder.join(n));
+    std::fs::create_dir_all(moving.join("old")).unwrap();
+    std::fs::write(moving.join("old/mine.json"), "mine").unwrap();
+    std::fs::create_dir_all(writing.join("new")).unwrap();
+    let mut h = takes_in(&bench, None, &[&folder, &folder]);
+    click(&mut h, "Take in an archive");
+    // it is no file of the user's that is asked about: the study is taken in
+    until_said(&mut h, "An earlier archive was cut off");
+    assert!(folder.join("study.json").exists());
+    let said = |h: &Window| {
+        assert_says(h, ".take-in.1.0.tmp");
+        assert_says(h, ".take-in.1.7.tmp");
+        let old = moving.join("old").display().to_string();
+        assert_says(h, &format!("The files that it was replacing are in {old}."));
+    };
+    settle_drawn(&mut h);
+    said(&h);
+    click(&mut h, "OK");
+    until(&mut h, "the study", |h| {
+        is_at(h, &folder.join("study.json"))
+    });
+    settle(&mut h);
+    assert!(!says(&h, ".take-in"));
+    // it is not touched, and told again where a question about the folder is asked
+    assert_eq!(
+        std::fs::read(moving.join("old/mine.json")).unwrap(),
+        b"mine"
+    );
+    palette(&mut h, "Take in a study archive");
+    until_said(&mut h, "Replace the files?");
+    settle_drawn(&mut h);
+    said(&h);
+    click(&mut h, "Cancel");
 }
 
 #[test]
@@ -432,16 +522,125 @@ fn what_this_machine_refuses_is_said_beside_the_options() {
     let (_bench, kept, mut h) = kept();
     let exclusive = Command {
         label: "exclusive".into(),
-        edits: vec![Edit::Set {
-            at: At::new(Part::Study, "/voxel"),
-            value: json!({"curve_dt": 1, "exclusive": {"coupling": "dynamic"}}),
-        }],
+        edits: vec![
+            Edit::Set {
+                at: At::new(Part::Study, "/time/dt"),
+                value: json!(0.5),
+            },
+            Edit::Set {
+                at: At::new(Part::Study, "/voxel"),
+                value: json!({"exclusive": {
+                    "version": "exclusive/1", "seed": 1, "step_s": 1, "tumor_fraction": 0.5,
+                    "resistant_fraction": 0.5, "center_um": [400, 50, 50],
+                    "semiaxes_um": [100, 40, 40], "rotation_deg": [0, 0, 0],
+                    "coupling": "dynamic",
+                }}),
+            },
+        ],
         merge: None,
     };
     h.state_mut().edit_study(exclusive);
     settle(&mut h);
     let why = run_is_on(&h).unwrap_err();
-    assert!(!why.is_empty());
+    let refused = "This machine does not run voxel.exclusive with the coupling dynamic.";
+    assert!(why.starts_with(refused), "{why}");
+    assert!(kept.started().is_empty());
+    // seen as well, not only by who points at Run: under the options, over the state of the run
+    let said = h.get_all_by_label_contains(refused);
+    let said = said.map(|n| n.rect()).find(|r| r.left() < 220.0);
+    let said = said.expect("it is in the panel of the run");
+    let options = h.get_by_role_and_label(Role::ComboBox, "Device").rect();
+    let state = h.get_by_label("Nothing was run yet").rect();
+    assert!(options.bottom() <= said.top() && said.bottom() <= state.top());
+}
+
+#[test]
+fn a_study_with_errors_that_are_not_listed_does_not_run() {
+    /// Checks as ever, and lists nothing.
+    struct Silent(Held);
+    impl Checks for Silent {
+        fn ask(&mut self, id: CheckId, study: Value, scene: Value, facts: Facts) {
+            self.0.ask(id, study, scene, facts);
+            self.0.let_go(id);
+        }
+        fn take(&mut self) -> Option<(CheckId, Checked)> {
+            let (id, mut checked) = self.0.take()?;
+            checked.messages.clear();
+            Some((id, checked))
+        }
+    }
+    let (bench, kept) = (Bench::new(json!({})), Kept::default());
+    let with = kept.app(&bench);
+    let mut h = bench.window(Some(&bench.study.clone()), |app| {
+        with(app).with_checks(Box::new(Silent(Held::default())))
+    });
+    until(&mut h, "Run to be on", |h| run_is_on(h).is_ok());
+    // more errors than are listed
+    let field = json!({"id": "S", "diffusion": -1});
+    set_run(&mut h, "/fields", vec![field; 2 * MAX_MESSAGES].into());
+    let why = "The study has errors that are not listed.";
+    until(&mut h, "Run to be off", |h| run_is_on(h).is_err());
+    assert_eq!(run_is_on(&h), Err(why.into()));
+    palette(&mut h, "Build run");
+    wait(&mut h);
+    assert!(kept.started().is_empty());
+}
+
+#[test]
+fn a_click_waits_while_the_settings_are_open() {
+    let (bench, kept) = (Bench::new(json!({})), Kept::default());
+    let disk = Arc::new(Slow::default());
+    let (with, given) = (kept.app(&bench), disk.clone());
+    let mut h = bench.window(Some(&bench.study.clone()), move |app| {
+        with(app).with_files(given)
+    });
+    // (a save holds the click back until the settings are open)
+    set_run(&mut h, "/time/dt", json!(0.5));
+    let go = disk.hold();
+    save_keys(&mut h);
+    until(&mut h, "Run to be on", |h| run_is_on(h).is_ok());
+    palette(&mut h, "Build run");
+    palette(&mut h, "Settings");
+    until_said(&mut h, "Simulator");
+    go.send(()).unwrap();
+    wait(&mut h);
+    assert!(!unsaved(&h) && kept.started().is_empty());
+    h.key_press(Key::Escape);
+    until(&mut h, "the run", |_| kept.started().len() == 1);
+}
+
+#[test]
+fn a_compiler_of_another_engine_does_not_count() {
+    // the voxel engine needs C++, which is there; the finite elements need C, which is not
+    let bench = Bench::new(json!({}));
+    lobules(&bench, true);
+    let (kept, folder) = (Kept::default(), bench.settings());
+    let runner = kept.clone();
+    let mut h = bench.window(Some(&bench.study.clone()), move |app| {
+        let here = std::env::current_exe().unwrap();
+        app.with_settings(folder)
+            .with_environment(Arc::new(move |name| {
+                (name == "CXX").then(|| here.clone().into())
+            }))
+            .with_runner(Box::new(|_| Box::new(runner)))
+    });
+    let no_c = |h: &Window| run_is_on(h).is_err_and(|why| why.contains("No C compiler"));
+    until(&mut h, "no C compiler", no_c);
+    let choose = |h: &mut Window, name: &str, option: &str| {
+        h.get_by_role_and_label(Role::ComboBox, name).click();
+        settle(h);
+        h.get_by_label(option).click();
+        settle(h);
+    };
+    choose(&mut h, "Engine", "Voxels");
+    type_into(&mut h, "Voxel edge", "20");
+    settle(&mut h);
+    choose(&mut h, "Device", "CPU");
+    until(&mut h, "Run to be on", |h| run_is_on(h).is_ok());
+    choose(&mut h, "Engine", "Finite elements");
+    until(&mut h, "no C compiler", no_c);
+    palette(&mut h, "Build run");
+    wait(&mut h);
     assert!(kept.started().is_empty());
 }
 
@@ -514,8 +713,11 @@ struct Slow {
     fails: std::sync::atomic::AtomicBool,
 }
 
+/// Lets a disk go on that is held.
+type Go = std::sync::mpsc::Sender<()>;
+
 impl Slow {
-    fn hold(&self) -> std::sync::mpsc::Sender<()> {
+    fn hold(&self) -> Go {
         let (go, held) = std::sync::mpsc::channel();
         *self.held.lock().unwrap() = Some(held);
         go
@@ -555,6 +757,27 @@ impl Files for Slow {
         files: Vec<(voxstrata_doc::builder::SideFile, PathBuf)>,
     ) -> voxstrata_data::BoxFuture<'static, voxstrata_doc::builder::facts::Facts> {
         Disk.facts(files)
+    }
+
+    fn take_in(
+        &self,
+        archive: Arc<[u8]>,
+        folder: PathBuf,
+        overwrite: bool,
+        origin: Option<Origin>,
+    ) -> voxstrata_data::BoxFuture<'static, Result<PathBuf, TakeInError>> {
+        let held = self.held.lock().unwrap().take();
+        let fails = self.fails.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv_timeout(Duration::from_secs(60));
+            }
+            if fails {
+                let (path, why) = (folder, "the disk is full".into());
+                return Err(TakeInError::Io { path, why });
+            }
+            take_in(archive, folder, overwrite, origin).await
+        })
     }
 }
 
@@ -750,6 +973,99 @@ fn a_run_that_is_stopped_says_where_and_keeps_its_store() {
     bench.nothing_is_left();
 }
 
+/// The channel whose run wrote two of its four times, and then another store shown in the views.
+fn beside_another_result() -> (Bench, Window) {
+    let bench = Bench::gated(json!({"exit": 3}));
+    let mut h = bench.channel();
+    run(&mut h);
+    for gate in 0..=2 {
+        bench.open(gate);
+    }
+    until_said(&mut h, "2 of 4 times");
+    let other = bench.dir.path().join("other.zarr");
+    bench.write_store(&other, 1);
+    let other = pollster::block_on(voxstrata_studio::Dataset::open_at(
+        &other.display().to_string(),
+        None,
+    ));
+    h.state_mut().open_store(other.unwrap(), None);
+    until(&mut h, "the other", |h| {
+        h.state().store_name() == Some("other.zarr")
+    });
+    settle(&mut h);
+    (bench, h)
+}
+
+#[test]
+fn a_run_beside_another_result_is_told_as_it_is() {
+    // stopped: its own store says where, whichever is shown
+    let (bench, mut h) = beside_another_result();
+    let last = "as its result was last shown";
+    assert_says(&h, "2 of 4 times");
+    assert_says(&h, last);
+    // (it goes on meanwhile)
+    bench.open(3);
+    let zarr = bench.sub("channel-001").join("out/result.zarr");
+    until(&mut h, "the next time", |_| written(&zarr) == 3);
+    click(&mut h, "Stop");
+    assert_eq!(ended(&mut h), RunEnd::Stopped);
+    until_said(&mut h, "Stopped at 10 of 20 s");
+    assert_says(&h, "3 of 4 times");
+    assert!(!says(&h, last));
+    assert_eq!(h.state().store_name(), Some("other.zarr"));
+    drop(h);
+    bench.nothing_is_left();
+    // failed, once it had written all it had
+    let (bench, mut h) = beside_another_result();
+    for gate in 3..=6 {
+        bench.open(gate);
+    }
+    assert!(matches!(ended(&mut h), RunEnd::Failed { .. }));
+    until_said(&mut h, "4 of 4 times");
+    assert_says(&h, "20 of 20 s");
+    assert!(!says(&h, last));
+    assert_eq!(h.state().store_name(), Some("other.zarr"));
+    drop(h);
+    bench.nothing_is_left();
+}
+
+#[test]
+fn a_run_whose_store_cannot_be_read_does_not_say_where_it_stopped() {
+    let (bench, mut h) = beside_another_result();
+    let zarr = bench.sub("channel-001").join("out/result.zarr");
+    std::fs::rename(&zarr, zarr.with_extension("away")).unwrap();
+    click(&mut h, "Stop");
+    assert_eq!(ended(&mut h), RunEnd::Stopped);
+    settle(&mut h);
+    wait(&mut h);
+    assert_says(&h, "Stopped");
+    assert!(!says(&h, "Stopped at") && !says(&h, "before its first time"));
+    drop(h);
+    bench.nothing_is_left();
+}
+
+#[test]
+fn a_run_stopped_before_its_first_time_says_so() {
+    let (bench, kept, mut h) = kept();
+    run(&mut h);
+    until(&mut h, "the run", |_| kept.started().len() == 1);
+    let store = bench.sub("channel-001").join("out/result.zarr");
+    bench.write_store(&store, 0);
+    kept.tell(RunEvent::Store(StoreAt::Path(store)));
+    wait(&mut h);
+    kept.tell(RunEvent::Ended(RunEnd::Stopped));
+    until_said(&mut h, "Stopped before its first time");
+    assert_says(&h, "0 of 4 times");
+    assert_eq!(h.state().store_name(), None);
+}
+
+/// The times written of the store at `path`.
+fn written(path: &Path) -> u32 {
+    let path = path.display().to_string();
+    let store = pollster::block_on(voxstrata_studio::Dataset::open_at(&path, None));
+    store.map_or(0, |store| store.info().map_or(0, |info| info.written()))
+}
+
 #[test]
 fn a_run_that_ends_without_a_result_says_so() {
     let bench = Bench::new(json!({"lines": ["nothing to do"]}));
@@ -832,6 +1148,30 @@ fn the_log_follows_its_end_until_it_is_scrolled_and_lays_out_what_is_in_sight() 
     until_said(&mut h, "line 5002 of");
 }
 
+#[test]
+fn four_lines_of_the_log_stand_whole_under_a_failure() {
+    let (bench, kept, mut h) = kept();
+    run(&mut h);
+    until(&mut h, "the run", |_| kept.started().len() == 1);
+    kept.tell(RunEvent::Folder(bench.sub("channel-001")));
+    for i in 1..=4 {
+        kept.tell(RunEvent::Log(format!("line {i} of the log")));
+    }
+    let message = "diffusion must be > 0, got -1".to_owned();
+    let at = Some(At::new(Part::Study, "/fields/1/diffusion"));
+    kept.tell(RunEvent::Ended(RunEnd::Failed { message, at }));
+    until_said(&mut h, "got -1");
+    settle(&mut h);
+    let log = h.get_by_label("Log of the run").rect();
+    for i in 1..=4 {
+        let line = h.get_by_label(&format!("line {i} of the log")).rect();
+        assert!(
+            log.top() <= line.top() && line.bottom() <= log.bottom(),
+            "line {i} at {line:?} is cut by the log at {log:?}"
+        );
+    }
+}
+
 // --- the options --------------------------------------------------------------------------------
 
 #[test]
@@ -860,29 +1200,7 @@ fn only_options_the_study_takes_are_offered() {
     drop((h, bench));
 
     let bench = Bench::new(json!({}));
-    let dir = bench.study.parent().unwrap();
-    let contracts =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../voxstrata-doc/tests/studies/contracts");
-    std::fs::copy(contracts.join("scene-lobules.json"), dir.join("scene.json")).unwrap();
-    let study = json!({
-        "version": "study/1",
-        "scene": "scene.json",
-        "fields": [{
-            "id": "oxygen",
-            "diffusion": 2000,
-            "boundaries": [{"tag": "portal_wall", "dirichlet": 0.1}],
-        }],
-        "perfusion": {
-            "viscosity": 0.0035,
-            "k_across": 0.0175,
-            "boundaries": [
-                {"tag": "portal_wall", "pressure": 200},
-                {"tag": "central_wall", "pressure": 100},
-            ],
-        },
-        "time": {"end": 10, "dt": 0.5, "outputs": [0, 10]},
-    });
-    std::fs::write(&bench.study, study.to_string()).unwrap();
+    lobules(&bench, false);
     let kept = Kept::default();
     let mut h = bench.window(Some(&bench.study.clone()), kept.app(&bench));
     until(&mut h, "Run to be on", |h| run_is_on(h).is_ok());
@@ -1029,6 +1347,102 @@ fn a_run_that_was_asked_for_does_not_start_in_a_window_that_closes() {
     go.send(()).unwrap();
     wait(&mut h);
     assert!(kept.started().is_empty());
+}
+
+/// The window with the archive of the channel on its way into a folder, on a disk that is held.
+fn being_taken_in(bench: &Bench, disk: &Arc<Slow>) -> (Window, PathBuf, Go) {
+    let folder = new_folder(bench, "taken");
+    let zip = bench.dir.path().join("channel.zip");
+    std::fs::write(&zip, archive_of(&bench.study, None)).unwrap();
+    let (with, given) = (bench.app(), disk.clone());
+    let (zips, folders) = (picks(&[&zip, &zip]), picks(&[&folder, &folder]));
+    let mut h = bench.window(None, |app| {
+        with(app)
+            .with_files(given)
+            .with_archive_picker(Box::new(zips))
+            .with_folder_picker(Box::new(folders))
+    });
+    let go = disk.hold();
+    click(&mut h, "Take in an archive");
+    until(&mut h, "the disk", |_| disk.held.lock().unwrap().is_none());
+    (h, folder, go)
+}
+
+#[test]
+fn closing_waits_until_an_archive_is_taken_in() {
+    let (bench, disk) = (Bench::new(json!({})), Arc::new(Slow::default()));
+    let (mut h, folder, go) = being_taken_in(&bench, &disk);
+    // however often it is asked
+    for _ in 0..3 {
+        assert_eq!(close(&mut h), [ViewportCommand::CancelClose]);
+        wait(&mut h);
+        assert_says(&h, "Taking in the archive");
+    }
+    go.send(()).unwrap();
+    until_closed(&mut h);
+    assert!(folder.join("study.json").exists());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 4);
+    assert!(close(&mut h).is_empty(), "it is held again");
+    drop(h);
+    // one that cannot be taken in is not lost with the window: it stays, and says why
+    let disk = Arc::new(Slow::default());
+    disk.fails.store(true, std::sync::atomic::Ordering::SeqCst);
+    let bench = Bench::new(json!({}));
+    let (mut h, _, go) = being_taken_in(&bench, &disk);
+    assert_eq!(close(&mut h), [ViewportCommand::CancelClose]);
+    go.send(()).unwrap();
+    until_said(&mut h, "the disk is full");
+    assert!(!says(&h, "Taking in the archive"));
+    assert!(step(&mut h).is_empty());
+    assert!(close(&mut h).is_empty(), "nothing holds it");
+}
+
+#[test]
+fn a_disk_that_does_not_answer_does_not_keep_the_window_open() {
+    let (bench, disk) = (Bench::new(json!({})), Arc::new(Slow::default()));
+    let (mut h, _, _go) = being_taken_in(&bench, &disk);
+    assert_eq!(close(&mut h), [ViewportCommand::CancelClose]);
+    settle_drawn(&mut h);
+    click(&mut h, "Close now");
+    until_closed(&mut h);
+}
+
+#[test]
+fn closing_waits_for_a_save_that_is_being_written() {
+    let (bench, disk) = (Bench::new(json!({})), Arc::new(Slow::default()));
+    let (with, given) = (bench.app(), disk.clone());
+    let mut h = bench.window(Some(&bench.study.clone()), move |app| {
+        with(app).with_files(given)
+    });
+    set_run(&mut h, "/time/dt", json!(0.5));
+    let go = disk.hold();
+    save_keys(&mut h);
+    for _ in 0..3 {
+        assert_eq!(close(&mut h), [ViewportCommand::CancelClose]);
+        wait(&mut h);
+        assert_says(&h, "Saving channel");
+        assert!(!says(&h, "Save the changes"), "it is being saved");
+    }
+    go.send(()).unwrap();
+    until_closed(&mut h);
+    assert_eq!(json_of(&bench.study)["time"]["dt"], 0.5);
+    drop(h);
+
+    // one that fails leaves the window open, with what is not saved
+    let given = disk.clone();
+    let with = bench.app();
+    let mut h = bench.window(Some(&bench.study.clone()), move |app| {
+        with(app).with_files(given)
+    });
+    set_run(&mut h, "/time/dt", json!(0.125));
+    disk.fails.store(true, std::sync::atomic::Ordering::SeqCst);
+    let go = disk.hold();
+    save_keys(&mut h);
+    assert_eq!(close(&mut h), [ViewportCommand::CancelClose]);
+    go.send(()).unwrap();
+    until_said(&mut h, "the disk is full");
+    assert!(step(&mut h).is_empty());
+    assert!(unsaved(&h));
 }
 
 // --- the real simulator -------------------------------------------------------------------------

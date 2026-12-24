@@ -1,9 +1,10 @@
 //! A study of Build mode run on this machine: when Run is on, what happens from the click to the
 //! start, the store of the run in the views, and a window that closes over a run.
 //!
-//! What runs is what was checked. A click takes the study as it is at that moment: its check, what
-//! this machine says of it and the bytes that are saved are of one revision, and so is what the
-//! simulator is given. An edit after the click changes none of it.
+//! What runs is what was checked. A click waits until the study is checked and the user said where it
+//! goes; an edit until then is part of it, and is checked first. The study is then taken as it is at
+//! that moment: its check, what this machine says of it, the bytes that are saved and what the
+//! simulator is given are of one revision. An edit after that, while it is saved, changes none of it.
 
 mod closing;
 mod lookup;
@@ -70,6 +71,8 @@ pub(super) struct RunPart {
     wish: Option<(u64, Wish)>,
     opens: Opens,
     closing: Closing,
+    /// The height its panel needs for some lines of the log, as it was drawn last, points.
+    height: f32,
 }
 
 impl RunPart {
@@ -91,6 +94,11 @@ impl RunPart {
         self.run.as_ref().is_none_or(|run| run.state == Phase::Idle)
     }
 
+    /// The height its panel needs, points.
+    pub(super) fn height(&self) -> f32 {
+        self.height
+    }
+
     /// Whether a run goes.
     pub(super) fn goes(&self) -> bool {
         self.run.as_ref().is_some_and(BuilderRun::goes)
@@ -110,9 +118,11 @@ impl RunPart {
             run,
             options,
             judged,
+            height,
             ..
         } = self;
         let run = run.as_mut()?;
+        let top = ui.max_rect().top();
         section(ui, "Run");
         ui.add_space(2.0);
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -125,7 +135,13 @@ impl RunPart {
                 show_options(ui, options, judged);
             }
         });
-        run.show(ui, builder).then_some(Ask::Stop)
+        let stop = run.show(ui, builder);
+        let least = run.log_ends.map_or(0.0, |ends| ends - top);
+        if *height != least {
+            *height = least;
+            ui.ctx().request_repaint();
+        }
+        stop.then_some(Ask::Stop)
     }
 
     /// Looks at the study as it is now, where that is not done yet.
@@ -188,8 +204,7 @@ impl RunPart {
         }
         if judged.compiler.is_some() {
             // (one of another engine says nothing of this)
-            let found = self.compiler.found.as_ref();
-            match found.filter(|_| self.compiler.asked == judged.compiler) {
+            match self.compiler.of(judged.compiler.as_ref()) {
                 None => return waits("Studio looks for the compiler."),
                 Some(Err(why)) => return off(why.clone()),
                 Some(Ok(_)) => {}
