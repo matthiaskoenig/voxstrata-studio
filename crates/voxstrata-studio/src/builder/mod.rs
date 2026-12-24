@@ -13,6 +13,9 @@ mod list;
 mod messages;
 mod order;
 mod outline;
+// (a page runs no study yet)
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub mod run;
 pub mod take_in;
 
 use std::collections::HashMap;
@@ -157,6 +160,11 @@ pub(crate) struct SaveJob {
 }
 
 impl SaveJob {
+    /// The study it saves: its document and the revision of that.
+    pub(crate) fn of(&self) -> (u64, u64) {
+        (self.document, self.revision)
+    }
+
     /// Finds out whether the scene is saved into the file it was read from, by whichever path:
     /// that is no other file, but one that another study may use as well. It asks the disk.
     pub(crate) fn meet(&mut self) {
@@ -302,7 +310,7 @@ impl Builder {
     }
 
     /// What a check of the study as it is now is of.
-    fn check_id(&self) -> CheckId {
+    pub(crate) fn check_id(&self) -> CheckId {
         CheckId {
             document: self.document,
             revision: self.doc.revision(),
@@ -320,6 +328,12 @@ impl Builder {
     /// check is done.
     pub fn errors(&self) -> Option<usize> {
         self.current().map(Checked::errors)
+    }
+
+    /// Whether the window says that it checks: not in the moment a check usually takes.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn checking(&self) -> bool {
+        self.checking
     }
 
     /// Whether nothing of the study is being worked out.
@@ -564,7 +578,7 @@ impl Builder {
     }
 
     /// The scene's file for a study in the file `study`; none where the study names none.
-    fn scene_beside(&self, study: &Path) -> Option<PathBuf> {
+    pub(crate) fn scene_beside(&self, study: &Path) -> Option<PathBuf> {
         let scene = self.doc.value(Part::Study).get("scene")?.as_str()?;
         (!scene.is_empty()).then(|| study.with_file_name(scene))
     }

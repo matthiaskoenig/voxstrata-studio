@@ -67,12 +67,12 @@ pub mod watchdog;
 mod web;
 pub mod zip;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use app::native_options;
 pub use app::{
     FilePicker, FileSaver, FolderPicker, Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome,
     STUDIO_PAGE, StudioApp, Told, element_attributes, is_link,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use app::{MakeRunner, native_options};
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
 pub use app::{

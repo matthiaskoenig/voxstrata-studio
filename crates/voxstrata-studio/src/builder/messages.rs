@@ -64,6 +64,29 @@ pub(crate) fn named(doc: &StudyDoc, places: &[At]) -> String {
 }
 
 impl Builder {
+    /// The errors of the study as it is now in a sentence, with the first of them; none where it has
+    /// none, or its check is not done.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn first_error(&self) -> Option<String> {
+        let checked = self.current()?;
+        let count = checked.errors();
+        if count == 0 {
+            return None;
+        }
+        let Some(first) = checked.messages.iter().find(|m| m.level == Level::Error) else {
+            return Some("The study has errors that are not listed.".to_owned());
+        };
+        let place = place_name(&self.doc, &first.at);
+        let said = match place.is_empty() {
+            true => first.text.clone(),
+            false => format!("{place}: {}", first.text),
+        };
+        Some(match count {
+            1 => format!("The study has an error. {said}"),
+            n => format!("The study has {n} errors. The first: {said}"),
+        })
+    }
+
     /// How many messages are listed.
     pub(crate) fn listed(&self) -> usize {
         self.shown.messages.len()

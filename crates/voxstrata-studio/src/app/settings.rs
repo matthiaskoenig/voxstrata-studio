@@ -61,6 +61,21 @@ impl SettingsPart {
         self.keeper.detach();
     }
 
+    /// Whether the settings are read, or there are none to read.
+    pub(super) fn is_read(&self) -> bool {
+        self.keeper.is_read()
+    }
+
+    /// The simulator that is set.
+    pub(super) fn simulator(&self) -> Option<PathBuf> {
+        self.keeper.settings().simulator.clone()
+    }
+
+    /// Where programs are looked for.
+    pub(super) fn environment(&self) -> Environment {
+        self.checking.env.clone()
+    }
+
     pub(super) fn settled(&self) -> bool {
         self.keeper.settled() && self.checking.settled()
     }

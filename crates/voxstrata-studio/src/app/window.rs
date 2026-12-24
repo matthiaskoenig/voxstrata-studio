@@ -13,6 +13,7 @@ use super::{
     DOCK_TABBED, Dock, DrawnFlow, NARROW, Pane, STATS, Studio, StudioApp, VIEWS_TABBED, build,
     layout, link,
 };
+use crate::builder::Builder;
 use crate::dataset::Dataset;
 
 impl eframe::App for StudioApp {
@@ -62,6 +63,9 @@ impl eframe::App for StudioApp {
             }
         }
         self.follow_opening(ctx);
+        self.follow_saves(ctx);
+        self.follow_runs(ctx);
+        self.hold_close(ctx);
     }
 
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
@@ -78,9 +82,13 @@ impl eframe::App for StudioApp {
         self.follow_server(&ctx);
         self.follow_link_store(&ctx);
         self.follow_folders(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_taking_in(&ctx);
         self.follow_build(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_settings(&ctx);
+        // (a check that is done just now turns Run on in this pass)
+        self.follow_runs(&ctx);
         if self.building() && self.studio.is_some() {
             self.store_ui(ui, frame);
         } else if self.building() {
@@ -125,6 +133,7 @@ impl StudioApp {
     fn store_ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let (building, saving) = (self.building(), self.saving());
+        let run = self.running.state();
         let mut asks = Vec::new();
         let Some(s) = self.studio.as_mut() else {
             return;
@@ -152,7 +161,11 @@ impl StudioApp {
             // (the store's side panels are not in sight)
             commands.retain(|c| !c.id.starts_with("panel."));
         }
-        commands.extend(build::commands(builder.as_deref(), building));
+        commands.extend(build::commands(
+            builder.as_deref(),
+            building,
+            self.running.goes(),
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         commands.push(settings::command());
         if let Some(id) = s.palette.show(&ctx, &commands) {
@@ -172,7 +185,7 @@ impl StudioApp {
         // (the study's, while it is shown)
         let study = builder.filter(|_| building);
         if let Some(builder) = &study {
-            asks.extend(build::title_bar(ui, builder, saving));
+            asks.extend(build::title_bar(ui, builder, saving, &run));
         } else {
             Panel::top("title-bar")
                 .exact_size(40.0)
@@ -185,7 +198,13 @@ impl StudioApp {
             .show(ui, |ui| {
                 s.status_bar(ui, frame.info().cpu_usage.map(|c| c * 1000.0))
             });
-        let views = study.is_none_or(|b| build::panels(ui, b));
+        let mut asked = None;
+        let running = &mut self.running;
+        let idle = running.idle();
+        let mut show = |ui: &mut Ui, b: &mut Builder| asked = running.panel(ui, b);
+        let show = &mut show;
+        let views = study.is_none_or(|b| build::panels(ui, b, build::Under { idle, show }));
+        asks.extend(asked);
         // a store of no times and no slice to move (a slide's geometry) has no timeline
         if views && (!s.times.is_empty() || s.presenter.slice_bar(&s.doc).is_some()) {
             let shown = Panel::bottom("timeline")

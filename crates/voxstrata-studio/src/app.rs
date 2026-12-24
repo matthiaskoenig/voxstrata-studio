@@ -59,10 +59,19 @@ pub use start::{FileSaver, FolderPicker};
 mod readable;
 mod run;
 #[cfg(not(target_arch = "wasm32"))]
+mod running;
+#[cfg(target_arch = "wasm32")]
+#[path = "app/no_runs.rs"]
+mod running;
+#[cfg(not(target_arch = "wasm32"))]
 mod settings;
 mod start;
+#[cfg(not(target_arch = "wasm32"))]
+mod taking_in;
 
 pub use points::Marker;
+#[cfg(not(target_arch = "wasm32"))]
+pub use running::MakeRunner;
 mod report;
 mod views;
 mod window;
@@ -417,6 +426,9 @@ pub struct StudioApp {
     palette: CommandPalette,
     /// Asks the reader for a folder (none: a browser which cannot).
     pick_folder: Option<start::FolderPicker>,
+    /// Whether that is the system's own dialog, which says what the folder is for.
+    #[cfg(not(target_arch = "wasm32"))]
+    system_folders: bool,
     /// Saves a file as the page's download (none: into a folder).
     save_file: Option<start::FileSaver>,
     /// The folders asked for.
@@ -486,6 +498,11 @@ pub struct StudioApp {
     builder: Option<crate::builder::Builder>,
     /// What Build mode keeps beside it.
     build: build::BuildMode,
+    /// The runs of studies from Build mode.
+    running: running::RunPart,
+    /// The study archive on its way into a folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    taking_in: taking_in::TakingIn,
     /// The settings and their dialog. (A page has no programs and no folders to set.)
     #[cfg(not(target_arch = "wasm32"))]
     settings: settings::SettingsPart,
@@ -652,6 +669,8 @@ impl StudioApp {
             palette: CommandPalette::default(),
             save_file: None,
             pick_folder: start::system_picker(),
+            #[cfg(not(target_arch = "wasm32"))]
+            system_folders: true,
             folders: Default::default(),
             export_last: None,
             open_path: None,
@@ -687,6 +706,9 @@ impl StudioApp {
             run: None,
             builder: None,
             build: Default::default(),
+            running: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            taking_in: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             settings: Default::default(),
         }

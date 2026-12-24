@@ -42,6 +42,18 @@ pub(super) enum FolderFor {
         /// The number.
         document: u64,
     },
+    /// To keep the runs in it.
+    #[cfg(not(target_arch = "wasm32"))]
+    Runs,
+    /// To take a study archive in.
+    #[cfg(not(target_arch = "wasm32"))]
+    TakeIn,
+    /// It is that of the vessels of the study `document`.
+    #[cfg(not(target_arch = "wasm32"))]
+    Vessels {
+        /// The number.
+        document: u64,
+    },
 }
 
 /// A store on its way.
@@ -56,17 +68,35 @@ pub(super) struct Opening {
     pub(super) answer: mpsc::Receiver<Result<Dataset, OpenError>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl FolderFor {
+    /// What the system's dialog says of it.
+    fn title(&self) -> &'static str {
+        match self {
+            FolderFor::Open => "Choose the folder of a store",
+            FolderFor::Export { .. } | FolderFor::Input(_) => "Choose a folder to save in",
+            FolderFor::Study { .. } | FolderFor::TakeIn => "Choose a folder for the study",
+            FolderFor::Runs => "Choose the folder of runs",
+            FolderFor::Vessels { .. } => "Choose the folder of the vessels",
+        }
+    }
+}
+
 /// The system's own dialog.
 #[cfg(not(target_arch = "wasm32"))]
+fn system_folder(title: &str, start: Option<PathBuf>) -> BoxFuture<'static, Option<PathBuf>> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+    if let Some(start) = start {
+        dialog = dialog.set_directory(start);
+    }
+    let asked = dialog.pick_folder();
+    Box::pin(async move { asked.await.map(|folder| folder.path().to_owned()) })
+}
+
+/// The system's own dialog, for whatever the folder is.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn system_picker() -> Option<FolderPicker> {
-    Some(Box::new(|start| {
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Choose a folder");
-        if let Some(start) = start {
-            dialog = dialog.set_directory(start);
-        }
-        let asked = dialog.pick_folder();
-        Box::pin(async move { asked.await.map(|folder| folder.path().to_owned()) })
-    }))
+    Some(Box::new(|start| system_folder("Choose a folder", start)))
 }
 
 /// None until the page gives one ([`StudioApp::with_folder_picker`]).
@@ -182,6 +212,10 @@ impl StudioApp {
     /// `pick`: a browser's, or a test's in place of the system's dialog.
     pub fn with_folder_picker(mut self, pick: FolderPicker) -> StudioApp {
         self.pick_folder = Some(pick);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.system_folders = false;
+        }
         self
     }
 
@@ -211,11 +245,21 @@ impl StudioApp {
         let start = match purpose {
             FolderFor::Open => None,
             FolderFor::Study { .. } => self.study_folder(),
+            #[cfg(not(target_arch = "wasm32"))]
+            FolderFor::Runs | FolderFor::Vessels { .. } => self.study_folder(),
+            #[cfg(not(target_arch = "wasm32"))]
+            FolderFor::TakeIn => self.archive_folder(),
             FolderFor::Export { .. } | FolderFor::Input(_) => self
                 .export_last
                 .clone()
                 .or_else(|| std::env::current_dir().ok()),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let asked = match self.system_folders {
+            true => system_folder(purpose.title(), start),
+            false => pick(start),
+        };
+        #[cfg(target_arch = "wasm32")]
         let asked = pick(start);
         let ctx = self.base.ctx.clone();
         self.folders.spawn(async move {
@@ -228,9 +272,28 @@ impl StudioApp {
     /// Do what the folders chosen were asked for.
     pub(super) fn follow_folders(&mut self, ctx: &egui::Context) {
         for (purpose, folder) in self.folders.take() {
-            if let FolderFor::Study { document } = purpose {
-                self.save_study_in(document, folder.as_deref());
-                continue;
+            // (these go on, or end, where none was chosen as well)
+            match purpose {
+                FolderFor::Study { document } => {
+                    self.save_study_in(document, folder.as_deref());
+                    continue;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                FolderFor::Runs => {
+                    self.runs_chosen(folder);
+                    continue;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                FolderFor::TakeIn => {
+                    self.take_in_to(folder);
+                    continue;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                FolderFor::Vessels { document } => {
+                    self.vessels_chosen(document, folder);
+                    continue;
+                }
+                _ => {}
             }
             let Some(folder) = folder else {
                 continue;
@@ -250,13 +313,14 @@ impl StudioApp {
                 }
                 #[cfg(target_arch = "wasm32")]
                 FolderFor::Export { .. } => {}
-                FolderFor::Study { .. } => {}
                 FolderFor::Input(stored) => {
                     self.export_last = Some(folder.clone());
                     if let Some(s) = &mut self.studio {
                         s.read_input(ctx, stored, Some(folder));
                     }
                 }
+                // (done above)
+                _ => {}
             }
         }
         if let Some(stored) = self.studio.as_mut().and_then(|s| s.input_asked.take()) {
@@ -429,7 +493,7 @@ impl StudioApp {
 
     /// The view of the store shown, for the store made again in its place: a view at the last
     /// time written follows the new run from its own.
-    fn link_again(&self) -> PageLink {
+    pub(super) fn link_again(&self) -> PageLink {
         let Some(s) = &self.studio else {
             return PageLink::read("");
         };
@@ -552,27 +616,29 @@ impl StudioApp {
         ui.label(
             RichText::new(
                 "What is simulated, and the tissue it is simulated on. A study is edited and \
-                 checked here, and saved in a folder of this machine.",
+                 checked here, saved in a folder of this machine, and run. One of the model \
+                 editor is taken in from its archive.",
             )
             .color(p.muted),
         );
         ui.add_space(12.0);
-        if let Some(why) = self.build.failed() {
+        if let Some((failed, why)) = self.build.failure() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(RichText::new(icons::WARNING).color(p.error).size(16.0));
-                let title = text("The study could not be opened", weight::SEMIBOLD);
+                let title = text(failed, weight::SEMIBOLD);
                 ui.label(title.color(p.error));
             });
             ui.add(egui::Label::new(why).wrap());
             ui.add_space(10.0);
         }
         ui.add_enabled_ui(self.study_opening().is_none(), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 for (icon, label, asked) in [
                     (icons::FOLDER_OPEN, "Open study", build::Ask::Open),
                     (icons::FILE_PLUS, "New study", build::Ask::New),
+                    (icons::FILE_ZIP, "Take in an archive", build::Ask::TakeIn),
                 ] {
                     let button = egui::Button::new(format!("{icon}  {label}"))
                         .min_size(egui::vec2(0.0, t.sizes.control_large));
@@ -689,7 +755,11 @@ impl StudioApp {
         if !self.link_query().is_empty() {
             out.push(Command::new("link.copy", "View", "Copy link of this view"));
         }
-        out.extend(build::commands(self.builder.as_ref(), self.building()));
+        out.extend(build::commands(
+            self.builder.as_ref(),
+            self.building(),
+            self.running.goes(),
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         out.push(super::settings::command());
         out.extend(ThemeKind::ALL.map(|kind| {

@@ -161,11 +161,18 @@ impl Studio {
                 });
                 // a run in this page has its own Run, in its panel
                 if !self.dataset.live {
+                    let why = match super::build::OFFERED {
+                        true => {
+                            "A study is run where it is built: open one, or begin one, from the \
+                             commands (Ctrl K)"
+                        }
+                        false => {
+                            "A page shows results. Studies are run with Studio on your machine"
+                        }
+                    };
                     ui.add_enabled_ui(false, |ui| {
                         primary_button(ui, &format!("{}  Run study", icons::PLAY))
-                            .on_disabled_hover_text(
-                                "Studies run with remote compute, which comes in M4",
-                            );
+                            .on_disabled_hover_text(why);
                     });
                 }
             });

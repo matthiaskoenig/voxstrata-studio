@@ -971,7 +971,9 @@ fn the_views_stay_where_they_are_as_an_error_comes_and_goes() {
     h.state_mut().edit_study(set("/time/dt", json!(0)));
     settle(&mut h);
     assert_eq!((views(&h), edge(&h)), before);
-    assert!(!says(&h, "It must be more than 0"));
+    // (Run says it as well, which it turns off)
+    let listed = h.query_by_label_contains("It must be more than 0");
+    assert!(listed.is_none());
     // opened by a click on the count, and again closed by the key
     click(&mut h, "1 error");
     settle(&mut h);

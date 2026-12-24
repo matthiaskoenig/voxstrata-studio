@@ -52,6 +52,11 @@ pub(super) enum Ask {
     Messages,
     /// Choose a result to see beside the study.
     Result,
+    /// Take in a study archive of the model editor.
+    TakeIn,
+    /// Run the study, or stop its run.
+    Run,
+    Stop,
 }
 
 /// What follows once the study is left.
@@ -102,8 +107,8 @@ pub(super) struct BuildMode {
     /// The study on its way.
     opening: Option<PathBuf>,
     opened: Reads<(PathBuf, Result<StudyDoc, String>)>,
-    /// Why the last one did not open.
-    failed: Option<String>,
+    /// What went wrong with the last one, and why.
+    failed: Option<(&'static str, String)>,
     saves: Reads<(SaveJob, Result<(), SaveError>)>,
     /// Whether Save was asked for while a save was under way.
     save_again: bool,
@@ -151,7 +156,25 @@ impl BuildMode {
 
     /// Why the study asked for last did not open.
     pub(super) fn failed(&self) -> Option<&str> {
-        self.failed.as_deref()
+        self.failed.as_ref().map(|(_, why)| why.as_str())
+    }
+
+    /// What went wrong with that one, and why.
+    pub(super) fn failure(&self) -> Option<(&'static str, &str)> {
+        let failed = self.failed.as_ref();
+        failed.map(|(what, why)| (*what, why.as_str()))
+    }
+
+    /// Whether a save is under way, or waits for an answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn saves_go(&self) -> bool {
+        self.saves.in_flight() > 0 || self.replace.is_some()
+    }
+
+    /// The window stays open: what was given up as it was to close is not given up.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn keep_open(&mut self) {
+        self.discarded = None;
     }
 
     /// Whether a question waits for its answer.
@@ -186,7 +209,8 @@ pub(super) fn is_study(path: &Path) -> bool {
 }
 
 /// The commands of Build mode where `builder` is open, `shown` or not.
-pub(super) fn commands(builder: Option<&Builder>, shown: bool) -> Vec<Command> {
+/// while a run `goes` or not.
+pub(super) fn commands(builder: Option<&Builder>, shown: bool, goes: bool) -> Vec<Command> {
     if !OFFERED {
         return Vec::new();
     }
@@ -194,13 +218,20 @@ pub(super) fn commands(builder: Option<&Builder>, shown: bool) -> Vec<Command> {
     let mut out = vec![
         new("build.open", "Open a study"),
         new("build.new", "New study"),
+        new("build.take_in", "Take in a study archive"),
     ];
+    if goes {
+        out.push(new("build.stop", "Stop the run"));
+    }
     let Some(builder) = builder else {
         return out;
     };
     if !shown {
         out.push(new("build.show", "Show the study"));
         return out;
+    }
+    if !goes {
+        out.push(new("build.run", "Run"));
     }
     if !builder.doc.read_only() {
         out.push(new("build.save", "Save").shortcut("Ctrl S"));
@@ -231,6 +262,9 @@ pub(super) fn asked_by(id: &str) -> Option<Ask> {
         "build.outline" => Ask::Outline,
         "build.form" => Ask::Form,
         "build.messages" => Ask::Messages,
+        "build.take_in" => Ask::TakeIn,
+        "build.run" => Ask::Run,
+        "build.stop" => Ask::Stop,
         _ => return None,
     })
 }
@@ -249,8 +283,13 @@ pub(super) fn mode_switch(ui: &mut Ui, building: bool) -> Option<Ask> {
     other.then_some(if chosen == 1 { Ask::Build } else { Ask::View })
 }
 
-/// Draws the title bar of Build mode; what its buttons ask.
-pub(super) fn title_bar(ui: &mut Ui, builder: &Builder, saving: bool) -> Vec<Ask> {
+/// Draws the title bar of Build mode; what its buttons ask. `run`: whether Run is on, else why not.
+pub(super) fn title_bar(
+    ui: &mut Ui,
+    builder: &Builder,
+    saving: bool,
+    run: &Result<(), String>,
+) -> Vec<Ask> {
     let t = theme_in(ui);
     let p = t.palette;
     let narrow = ui.ctx().content_rect().width() < NARROW;
@@ -282,6 +321,25 @@ pub(super) fn title_bar(ui: &mut Ui, builder: &Builder, saving: bool) -> Vec<Ask
                     if search.clicked() {
                         asks.push(Ask::Search);
                     }
+                    let button = ui.add_enabled_ui(run.is_ok(), |ui| {
+                        let button = match narrow {
+                            // (the study's name needs the room)
+                            true => primary_button(ui, icons::PLAY),
+                            false => primary_button(ui, &format!("{}  Run", icons::PLAY)),
+                        };
+                        let on = ui.is_enabled();
+                        button.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, on, "Run")
+                        });
+                        button
+                    });
+                    let button = match run {
+                        Ok(()) => button.inner.on_hover_text("Save the study and run it"),
+                        Err(why) => off_because(button.inner, why),
+                    };
+                    if button.clicked() {
+                        asks.push(Ask::Run);
+                    }
                     if !builder.doc.read_only() {
                         edit_buttons(ui, builder, saving, &mut asks);
                     }
@@ -297,7 +355,11 @@ pub(super) fn title_bar(ui: &mut Ui, builder: &Builder, saving: bool) -> Vec<Ask
 /// Save, Redo and Undo, from the right.
 fn edit_buttons(ui: &mut Ui, builder: &Builder, saving: bool, asks: &mut Vec<Ask>) {
     let can_save = builder.unsaved() && !saving;
-    let save = ui.add_enabled_ui(can_save, |ui| primary_button(ui, "Save"));
+    // (a surface has one primary action, and that is Run)
+    let height = theme_in(ui).sizes.control_large;
+    let save = ui.add_enabled_ui(can_save, |ui| {
+        ui.add(egui::Button::new("Save").min_size(vec2(56.0, height)))
+    });
     let save = if saving {
         off_because(save.inner, "The study is being saved")
     } else {
@@ -360,8 +422,40 @@ fn name_label(ui: &mut Ui, builder: &Builder) {
     }
 }
 
+/// Draws what belongs to the outline under it: the panel of the run.
+pub(super) struct Under<'a> {
+    /// Whether nothing was run yet: it is as small as what it says then.
+    pub(super) idle: bool,
+    pub(super) show: &'a mut dyn FnMut(&mut Ui, &mut Builder),
+}
+
+/// The outline, and `under` it the panel of the run in the height it needs, or was given.
+fn outline(ui: &mut Ui, builder: &mut Builder, under: Under) {
+    let p = theme_in(ui).palette;
+    let height = ui.available_height();
+    let panel = match under.idle {
+        true => Panel::bottom("run-panel-idle").resizable(false),
+        false => Panel::bottom("run-panel")
+            .resizable(true)
+            .default_size(RUN)
+            .size_range(RUN.min(height * 0.5)..=(height * 0.7).max(1.0)),
+    };
+    let margin = Margin {
+        right: scroll_bar_room(ui) as i8,
+        top: 8,
+        ..Margin::ZERO
+    };
+    panel
+        .frame(Frame::new().fill(p.panel).inner_margin(margin))
+        .show(ui, |ui| (under.show)(ui, builder));
+    builder.outline(ui);
+}
+
+/// The height of the panel of the run at first, points.
+const RUN: f32 = 250.0;
+
 /// Draws the panels of Build mode around the views; whether the views are in sight.
-pub(super) fn panels(ui: &mut Ui, builder: &mut Builder) -> bool {
+pub(super) fn panels(ui: &mut Ui, builder: &mut Builder, under: Under) -> bool {
     let p = theme_in(ui).palette;
     let size = ui.ctx().content_rect().size();
     let panel = |x: i8, y: i8| {
@@ -400,7 +494,7 @@ pub(super) fn panels(ui: &mut Ui, builder: &mut Builder) -> bool {
         egui::CentralPanel::default()
             .frame(scrolled(12, 8))
             .show(ui, |ui| match builder.tab {
-                Tab::Outline => builder.outline(ui),
+                Tab::Outline => outline(ui, builder, under),
                 Tab::Form => builder.inspector(ui),
                 Tab::Messages => {
                     builder.messages_bar(ui, BAR, false);
@@ -441,7 +535,7 @@ pub(super) fn panels(ui: &mut Ui, builder: &mut Builder) -> bool {
             .default_size(220.0)
             .size_range(180.0..=340.0)
             .frame(scrolled(8, 10))
-            .show(ui, |ui| builder.outline(ui));
+            .show(ui, |ui| outline(ui, builder, under));
     }
     if builder.form_shown {
         Panel::right("form")
@@ -538,6 +632,8 @@ impl StudioApp {
 
     /// Goes on to `next`, at once where the study open loses nothing by it.
     fn leave(&mut self, next: Next) {
+        // (what is left is not run any more)
+        self.drop_wish();
         self.sort_points_left();
         if self.builder.as_ref().is_some_and(Builder::loses_work) {
             self.build.leaving = Some(next);
@@ -560,8 +656,10 @@ impl StudioApp {
         match next {
             Next::New => self.show_study(StudyDoc::blank(), Place::New),
             Next::Close => {
-                self.build.given_up = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                if !self.run_holds() {
+                    self.build.given_up = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
             Next::Show(path, doc) => self.show_study(*doc, Place::Disk(path)),
             Next::Open(path) => {
@@ -577,7 +675,24 @@ impl StudioApp {
         }
     }
 
+    /// Closes the window now that its run ended. What was edited since it was given up is asked
+    /// about.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn close_now(&mut self) {
+        let open = self.builder.as_ref();
+        let present = open.map(|b| (b.document(), b.doc.revision()));
+        match self.build.discarded.is_some() && self.build.discarded == present {
+            true => self.go(Next::Close),
+            false => self.leave(Next::Close),
+        }
+    }
+
     fn show_study(&mut self, doc: StudyDoc, place: Place) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let path = match &place {
+            Place::Disk(path) => Some(path.clone()),
+            _ => None,
+        };
         self.build.documents += 1;
         self.build.failed = None;
         self.build.replace = None;
@@ -588,6 +703,8 @@ impl StudioApp {
         self.build.save_again = false;
         self.build.discarded = None;
         self.builder = Some(Builder::new(doc, place, self.build.documents));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.vessels_for(path.as_deref());
     }
 
     /// Where a dialog for a file or a folder of a study starts.
@@ -643,12 +760,13 @@ impl StudioApp {
 
     /// Asks for the folder to save the study in. One dialog is open at a time: where there is one
     /// already the study is not saved, and not left.
-    fn ask_study_folder(&mut self) {
+    pub(super) fn ask_study_folder(&mut self) {
         let Some(document) = self.builder.as_ref().map(Builder::document) else {
             return;
         };
         if self.folders.in_flight() > 0 {
             self.build.then = None;
+            self.drop_wish();
             let ctx = self.base.ctx.clone();
             let why = "The study is not saved: a folder is being chosen already. Finish or cancel \
                        that first.";
@@ -667,7 +785,10 @@ impl StudioApp {
                 let path = builder.file_in(folder);
                 self.save_study_to(path);
             }
-            (Some(_), None) => self.build.then = None,
+            (Some(_), None) => {
+                self.build.then = None;
+                self.drop_wish();
+            }
             (None, Some(_)) => {
                 let ctx = self.base.ctx.clone();
                 let why = "Nothing is saved: the study the folder was chosen for is not open any \
@@ -678,22 +799,27 @@ impl StudioApp {
         }
     }
 
-    fn save_study_to(&mut self, path: PathBuf) {
+    pub(super) fn save_study_to(&mut self, path: PathBuf) {
         let Some(builder) = &mut self.builder else {
             return;
         };
         match builder.save_job(path) {
             Ok(job) => self.start_save(job),
             Err(why) => {
-                self.build.then = None;
                 let ctx = self.base.ctx.clone();
-                self.note(
-                    &ctx,
-                    ToastKind::Error,
-                    format!("The study is not saved. {why}"),
-                );
+                self.not_saved(&ctx, &why);
             }
         }
+    }
+
+    /// Says why the study is not saved. What was to follow does not: it is not left, and not run.
+    fn not_saved(&mut self, ctx: &egui::Context, why: &str) {
+        self.build.then = None;
+        let what = match self.drop_wish() {
+            true => "The study is not saved, and nothing runs.",
+            false => "The study is not saved.",
+        };
+        self.note(ctx, ToastKind::Error, format!("{what} {why}"));
     }
 
     fn start_save(&mut self, mut job: SaveJob) {
@@ -712,6 +838,7 @@ impl StudioApp {
         let of = of.filter(|builder| builder.document() == job.document);
         match done {
             Ok(()) => {
+                let saved = job.of();
                 if let Some(builder) = of {
                     builder.saved(job);
                     // (a save asked for since takes along what was edited since)
@@ -725,6 +852,7 @@ impl StudioApp {
                         }
                     }
                 }
+                self.saved_for_run(saved);
             }
             Err(SaveError::Changed(theirs)) if of.is_some() => {
                 let mut files = Vec::new();
@@ -747,7 +875,6 @@ impl StudioApp {
                 self.build.replace = Some(Replace { job, files });
             }
             Err(error) => {
-                self.build.then = None;
                 let why = match error {
                     SaveError::Failed { path, why, written } => {
                         if let Some(builder) = of {
@@ -761,12 +888,22 @@ impl StudioApp {
                     }
                     SaveError::Changed(_) => "Another program changed its file.".to_owned(),
                 };
-                self.note(
-                    ctx,
-                    ToastKind::Error,
-                    format!("The study is not saved. {why}"),
-                );
+                self.not_saved(ctx, &why);
             }
+        }
+    }
+
+    /// Takes what came of the saves, whether the window is drawn or not.
+    pub(super) fn follow_saves(&mut self, ctx: &egui::Context) {
+        for (job, done) in self.build.saves.take() {
+            self.take_save(ctx, job, done);
+        }
+        for why in self.build.saves.panics() {
+            self.build.save_again = false;
+            self.not_saved(ctx, &format!("Studio failed while it wrote it: {why}."));
+        }
+        if self.build.saves.in_flight() == 0 && std::mem::take(&mut self.build.save_again) {
+            self.save_study();
         }
     }
 
@@ -778,28 +915,16 @@ impl StudioApp {
             self.open_study(path);
         }
         // (a study that was read waits while something is asked)
-        if !self.build.asks() {
+        if !self.asks_of_build() {
             self.take_opened(ctx);
         }
-        for (job, done) in self.build.saves.take() {
-            self.take_save(ctx, job, done);
-        }
-        for why in self.build.saves.panics() {
-            self.build.then = None;
-            self.build.save_again = false;
-            let why = format!("The study is not saved. Studio failed while it wrote it: {why}.");
-            self.note(ctx, ToastKind::Error, why);
-        }
-        if self.build.saves.in_flight() == 0 && std::mem::take(&mut self.build.save_again) {
-            self.save_study();
-        }
-        self.hold_close(ctx);
+        self.follow_saves(ctx);
         // (a dialog of the window has fields of its own, with an undo of theirs)
         #[cfg(not(target_arch = "wasm32"))]
         let beside = self.settings.shown();
         #[cfg(target_arch = "wasm32")]
         let beside = false;
-        if self.building() && !self.build.asks() && !beside {
+        if self.building() && !self.asks_of_build() && !beside {
             for ask in self.build_keys(ctx) {
                 self.do_build(ask);
             }
@@ -866,24 +991,50 @@ impl StudioApp {
     }
 
     fn open_study_failed(&mut self, ctx: &egui::Context, why: String) {
-        // the start says it beside the way to another one, a window with something in it in a
-        // message
-        if self.studio.is_some() || self.server.is_some() || self.building() {
-            let why = format!("The study could not be opened. {why}");
-            self.note(ctx, ToastKind::Error, why);
-        }
-        self.build.failed = Some(why);
+        self.study_failed(ctx, "The study could not be opened", why);
     }
 
-    /// Keeps the window open over what is not saved, and asks.
-    fn hold_close(&mut self, ctx: &egui::Context) {
-        let closes = ctx.input(|i| i.viewport().close_requested());
-        let loses = self.builder.as_ref().is_some_and(Builder::loses_work);
-        if closes && loses && !self.build.given_up {
-            self.sort_points_left();
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.build.leaving = Some(Next::Close);
+    /// Says `what` went wrong with a study that was to open, and why: the start says it beside the
+    /// way to another one, a window with something in it in a message.
+    pub(super) fn study_failed(&mut self, ctx: &egui::Context, what: &'static str, why: String) {
+        if self.studio.is_some() || self.server.is_some() || self.building() {
+            self.note(ctx, ToastKind::Error, format!("{what}. {why}"));
         }
+        self.build.failed = Some((what, why));
+    }
+
+    /// Whether a question about studies and their runs waits for its answer.
+    fn asks_of_build(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.taking_in.asks() {
+            return true;
+        }
+        self.build.asks() || self.running.asks()
+    }
+
+    /// Keeps the window open over what is not saved, and over a run, and asks. It is asked for in
+    /// every pass, also in those of a window that is not drawn: such a one is shown for it.
+    pub(super) fn hold_close(&mut self, ctx: &egui::Context) {
+        let closes = ctx.input(|i| i.viewport().close_requested());
+        if !closes || self.build.given_up {
+            return;
+        }
+        self.drop_wish();
+        // (while the run is stopped the window waits for that, however often it is asked)
+        let waits = self.closes_soon();
+        let loses = self.builder.as_ref().is_some_and(Builder::loses_work);
+        if !waits && loses {
+            self.sort_points_left();
+            self.build.leaving = Some(Next::Close);
+        } else if !self.run_holds() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if ctx.input(|i| i.viewport().minimized) == Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        ctx.request_repaint();
     }
 
     /// The keys of Build mode, taken before a field that has the focus sees them: its own undo
@@ -931,6 +1082,14 @@ impl StudioApp {
                 self.build.shown = false;
             }
             (Ask::Build, _) => self.build.shown = true,
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::TakeIn, _) => self.pick_study_archive(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::Run, _) => self.ask_run(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::Stop, _) => self.stop_run(),
+            #[cfg(target_arch = "wasm32")]
+            (Ask::TakeIn | Ask::Run | Ask::Stop, _) => {}
             (Ask::Result, _) => self.ask_folder(FolderFor::Open),
             (Ask::Search, _) => match &mut self.studio {
                 Some(s) => s.palette.open = true,
@@ -959,20 +1118,27 @@ impl StudioApp {
     pub(super) fn build_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.bare_palette(&ctx);
-        let saving = self.saving();
+        let (saving, run) = (self.saving(), self.running.state());
         let Some(builder) = &mut self.builder else {
             return;
         };
         let p = theme(&ctx).palette;
-        let mut asks = title_bar(ui, builder, saving);
+        let mut asks = title_bar(ui, builder, saving, &run);
         let opening = self.opening.as_ref().map(|opening| &opening.address);
-        if panels(ui, builder) {
+        let mut asked = None;
+        let running = &mut self.running;
+        let idle = running.idle();
+        let mut show = |ui: &mut Ui, builder: &mut Builder| asked = running.panel(ui, builder);
+        let show = &mut show;
+        let views = panels(ui, builder, Under { idle, show });
+        asks.extend(asked);
+        if views {
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(p.bg).inner_margin(24))
                 .show(ui, |ui| {
                     let body = match opening {
                         Some(address) => format!("Opening {address}\u{2026}"),
-                        None => "Open a result to see it here beside the study.".into(),
+                        None => "Run the study or open a result to see it here.".into(),
                     };
                     empty_state(ui, icons::CUBE, "Nothing is drawn yet", &body);
                     ui.add_space(10.0);
@@ -1007,6 +1173,14 @@ impl StudioApp {
         self.ask_replace(ctx);
         self.ask_leave(ctx);
         self.ask_warned(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // (one question at a time: what is not saved first)
+            if !self.build.asks() {
+                self.run_dialogs(ctx);
+            }
+            self.take_in_dialogs(ctx);
+        }
     }
 
     /// Tells what is wrong with the study that was saved, while it is still open to be changed.
@@ -1126,25 +1300,26 @@ impl StudioApp {
             Some(_) => {
                 self.build.replace = None;
                 self.build.then = None;
+                self.drop_wish();
             }
         }
     }
 }
 
 /// A question over the window. The last button is the one that changes nothing; Escape is it.
-struct Question {
-    id: &'static str,
-    title: String,
-    body: Vec<String>,
+pub(super) struct Question {
+    pub(super) id: &'static str,
+    pub(super) title: String,
+    pub(super) body: Vec<String>,
     /// The first is the primary one.
-    buttons: &'static [&'static str],
+    pub(super) buttons: &'static [&'static str],
     /// The button that has the focus at first.
-    focus: usize,
+    pub(super) focus: usize,
 }
 
 impl Question {
     /// Draws it; the number of the button pressed.
-    fn ask(self, ctx: &egui::Context) -> Option<usize> {
+    pub(super) fn ask(self, ctx: &egui::Context) -> Option<usize> {
         let t = theme(ctx);
         let mut pressed = None;
         let id = egui::Id::unique(self.id);
