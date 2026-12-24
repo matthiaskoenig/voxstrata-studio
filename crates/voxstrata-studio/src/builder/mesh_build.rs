@@ -12,7 +12,7 @@ use voxstrata_ui::{icons, theme_in};
 
 use super::Builder;
 use super::log::{LOG_SHOWN, keep_line, log_ui};
-use super::mesh::{KeyOf, Known, MeshState};
+use super::mesh::{KeyOf, MeshState};
 use super::run::took;
 
 /// How far a build is.
@@ -44,7 +44,6 @@ pub(crate) struct BuiltOf {
     /// The key of the mesh, and what that was worked out of.
     pub(crate) key: String,
     pub(crate) of: KeyOf,
-    pub(crate) known: Known,
 }
 
 /// The build of a mesh, one at a time. The last one stays to be read until the next is started.
@@ -102,22 +101,36 @@ impl MeshBuild {
         }
     }
 
-    /// Takes what it told; whether its mesh is made just now and is to be read.
-    pub(crate) fn follow(&mut self) -> bool {
+    /// Whether it is of the study in `builder`: of that document, or of the scene it has, as where
+    /// the study was opened again meanwhile.
+    pub(crate) fn is_of(&self, builder: &Builder) -> bool {
+        self.of
+            .as_ref()
+            .is_some_and(|of| of.document == builder.document() || builder.mesh_has_key(&of.key))
+    }
+
+    /// Takes what it told; its end, where that came just now: whether there is a mesh to be read.
+    pub(crate) fn follow(&mut self) -> Option<bool> {
         let events = self.run.as_ref().map(MeshRun::take).unwrap_or_default();
-        let mut made = false;
+        let mut ended = None;
         for event in events {
             match event {
                 MeshEvent::Log(line) => keep_line(&mut self.log, line),
                 MeshEvent::Made(_) => {
                     self.state = Built::Reading;
-                    made = true;
+                    ended = Some(true);
                 }
-                MeshEvent::Stopped => self.state = Built::Stopped,
-                MeshEvent::Failed(why) => self.state = Built::Failed(why),
+                MeshEvent::Stopped => {
+                    self.state = Built::Stopped;
+                    ended = Some(false);
+                }
+                MeshEvent::Failed(why) => {
+                    self.state = Built::Failed(why);
+                    ended = Some(false);
+                }
             }
         }
-        made
+        ended
     }
 
     /// Notes that the mesh is read, or why it is not.
@@ -155,7 +168,11 @@ impl MeshBuild {
             _ => {}
         }
         let state = builder.mesh_state();
-        if let MeshState::Built { .. } = state {
+        // (one that is drawn still, and no longer kept, does not hide that a new one failed)
+        let ended = matches!(self.state, Built::Failed(_) | Built::Stopped);
+        let hides = matches!(state, MeshState::Built { kept: true, .. });
+        if matches!(state, MeshState::Built { .. }) && (hides || !(ended && self.is_told(builder)))
+        {
             return (icons::CHECK_CIRCLE, p.success, "Built".to_owned());
         }
         if self.is_told(builder) {
@@ -220,9 +237,9 @@ impl MeshBuild {
         let state = builder.mesh_state();
         let note = |ui: &mut Ui, word: &str| line_under(ui, (icons::INFO, p.muted), word, p.muted);
         let built = matches!(state, MeshState::Built { .. });
+        let kept = matches!(state, MeshState::Built { kept: true, .. });
         let of = self.of.as_ref().filter(|_| self.is_told(builder));
-        let now = builder.mesh_key().map(|(key, ..)| key);
-        let is_of_now = of.is_some_and(|of| Some(&of.key) == now.as_ref());
+        let is_of_now = of.is_some_and(|of| builder.mesh_has_key(&of.key));
         if let (MeshState::Built { what, .. }, false) = (&state, goes) {
             match &self.state {
                 // (what is done at once needs no word on that)
@@ -237,7 +254,7 @@ impl MeshBuild {
         }
         let told = self.is_told(builder);
         match &self.state {
-            Built::Failed(why) if told && !built => {
+            Built::Failed(why) if told && !kept => {
                 line_under(ui, (icons::WARNING_CIRCLE, p.error), why, p.text);
             }
             _ if !goes && !built => {
@@ -249,7 +266,7 @@ impl MeshBuild {
             _ => {}
         }
         if let (Some(of), true) = (of, goes) {
-            if of.document != builder.document() {
+            if !self.is_of(builder) {
                 note(ui, &format!("of {}, which is not open now", of.name));
             } else if !is_of_now {
                 note(ui, "of the scene as it was when the build began");

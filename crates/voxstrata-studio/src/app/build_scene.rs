@@ -30,6 +30,9 @@ use crate::views::{ViewState, full_uv, pixels};
 /// What is said over the last valid state of a scene that has errors.
 const LAST_VALID: &str = "The scene has errors: this is its last valid state";
 
+/// Tags, each with its colour.
+type Coloured = Vec<(String, egui::Color32)>;
+
 /// The key of the overlay that says this and the like, and of that with the maps.
 const SAID: &str = "said";
 const MAPS: &str = "maps";
@@ -322,6 +325,7 @@ impl SceneUi {
                 named: view.sides(of, &eye),
                 sides: view.sides_in_front(&eye),
                 taken,
+                on_faces: view.is_named_on_faces(of),
             };
             label = Some(scene_label::beside(ui, rect, at, name, &around));
         }
@@ -350,13 +354,24 @@ impl SceneUi {
             .flatten();
         let clicked = clicked.map(|at| (at, view.pick(&eye, at)));
         let key = view.colours(&look).into_iter();
-        let key: Vec<_> = key.map(|(tag, colour)| (tag.to_owned(), colour)).collect();
+        let mut key: Vec<_> = key.map(|(tag, colour)| (tag.to_owned(), colour)).collect();
+        // (the faces of the areas are not drawn over a map)
+        let mesh = view.mesh().filter(|_| !hides);
+        let areas = mesh.map(|mesh| {
+            let areas = mesh.area_colours();
+            let areas = areas
+                .map(|(tag, colour)| (tag.to_owned(), colour))
+                .collect();
+            (mesh.areas_are(), areas)
+        });
+        let areas: (_, Vec<_>) = areas.unwrap_or_default();
         for (_, at) in &places {
             painter.circle_filled(*at, HANDLE + 1.5, MARK_HALO);
             painter.circle(*at, HANDLE, p.overlay_text, Stroke::new(2.0, p.accent));
         }
 
-        let asked = self.over_the_view(ui, builder, (&eye, is_flat), &key, opening);
+        let asked = self.over_the_view(ui, builder, (&eye, is_flat), (&key, &areas), opening);
+        key.extend(areas.1);
         if let Some((at, pick)) = clicked {
             self.offered = None;
             // (what is not there any more is not offered a boundary)
@@ -551,7 +566,7 @@ impl SceneUi {
         ui: &mut Ui,
         builder: &Builder,
         (eye, is_flat): (&Eye, bool),
-        key: &[(String, egui::Color32)],
+        (walls, (areas_are, areas)): (&Coloured, &(&str, Coloured)),
         opening: Option<&str>,
     ) -> Option<Ask> {
         let (rect, id) = (eye.rect, ui.scope_id().with("scene"));
@@ -623,20 +638,32 @@ impl SceneUi {
                 ui.ctx().request_repaint();
             }
         });
-        // the walls' colours
-        let entries = key.iter().map(|(tag, colour)| KeyEntry {
-            name: one_line(tag).into_owned(),
-            colour: [colour.r(), colour.g(), colour.b()],
-            mark: KeyMark::Line,
-        });
-        let key = SetKey {
-            name: "Boundaries".into(),
-            entries: entries.collect(),
+        // the colours of the walls and of the areas
+        let key = |name: &str, of: &Coloured, mark: KeyMark| {
+            let entries = of.iter().map(|(tag, colour)| KeyEntry {
+                name: one_line(tag).into_owned(),
+                colour: [colour.r(), colour.g(), colour.b()],
+                mark,
+            });
+            SetKey {
+                name: name.into(),
+                entries: entries.collect(),
+            }
         };
-        if !key.entries.is_empty() {
+        let keys = [
+            key("Boundaries", walls, KeyMark::Line),
+            key(areas_are, areas, KeyMark::Area),
+        ];
+        let keys: Vec<SetKey> = keys.into_iter().filter(|k| !k.entries.is_empty()).collect();
+        if !keys.is_empty() {
             let width = (rect.width() - 160.0).clamp(80.0, crate::geometry::KEY_WIDTH);
             overlay(ui, rect, Corner::BottomLeft, id.with("bl"), |ui| {
-                crate::geometry::key_ui(ui, &key, None, width);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for key in &keys {
+                        crate::geometry::key_ui(ui, key, Some(1.0), width);
+                    }
+                });
             });
         }
         let um = match (&self.orbit, is_flat) {
@@ -659,7 +686,7 @@ impl SceneUi {
             said,
             at(ui.ctx(), Corner::TopRight, "tr"),
             at(ui.ctx(), Corner::BottomRight, "br"),
-            at(ui.ctx(), Corner::BottomLeft, "bl").filter(|_| !key.entries.is_empty()),
+            at(ui.ctx(), Corner::BottomLeft, "bl").filter(|_| !keys.is_empty()),
         ];
         self.maps.list(ui, builder, rect, id.with(MAPS), others);
         ask
@@ -679,9 +706,11 @@ impl SceneUi {
         let view = builder.scene_view();
         let of_view = view.map(|view| [view.nothing(), view.comes_later(), view.no_voxels()]);
         let of_view = of_view.into_iter().flatten().flatten();
+        let colours = view.map(SceneView::colours_say).unwrap_or_default();
         warnings
             .chain(refused.map(|why| (true, why)))
             .chain(of_view.map(|said| (false, said.to_owned())))
+            .chain(colours.into_iter().map(|said| (false, said)))
             .collect()
     }
 

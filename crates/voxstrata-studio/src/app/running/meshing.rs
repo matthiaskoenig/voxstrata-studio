@@ -1,9 +1,9 @@
 //! The mesh of the scene built on this machine: when "Build the mesh" is on, what happens from the
 //! click to the mesh in the view, and the meshes kept in the folder of runs.
 //!
-//! What is meshed is what has the key: the scene and its files as they were hashed. A click waits
-//! until the scene is checked and hashed; once the mesh is there, its files are looked at again
-//! before it is taken for theirs.
+//! What is meshed is what has the key: the scene, its files as they were hashed, and the simulator
+//! that is found. A click waits until the scene is checked and hashed. Before what is made gets the
+//! name of the key, the thread of the build looks at all that again (`mesh_store::check`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,9 +19,9 @@ use super::{Off, RunPart};
 use crate::about::format_bytes;
 use crate::app::StudioApp;
 use crate::app::build::Question;
-use crate::builder::mesh::MeshState;
+use crate::builder::mesh::{MESHER, MeshState, Mesher};
 use crate::builder::mesh_build::{BuiltOf, MeshBuild};
-use crate::builder::mesh_store::{folder, open_built};
+use crate::builder::mesh_store::{check, folder, open};
 use crate::builder::mesh_view::MeshView;
 use crate::builder::{Builder, named};
 use crate::reads::Reads;
@@ -101,22 +101,23 @@ impl RunPart {
         if self.mesh.kept.removing.in_flight() > 0 {
             return waits("The meshes kept are being removed.");
         }
+        // (without its version the scene has no key)
+        match &self.simulator.found {
+            None => return waits("Studio looks for the simulator."),
+            Some(Err(why)) => {
+                return off(format!("{why} Name the simulator in the Settings."));
+            }
+            Some(Ok(_)) => {}
+        }
         if !builder.mesh_is_looked_at() {
             return waits("Studio looks at the files of the scene.");
         }
         match builder.mesh_state() {
-            MeshState::Looking => return waits("Studio looks at the files of the scene."),
-            MeshState::Reading => return waits("The mesh of the scene is being read."),
-            MeshState::Not(why) => return off(why),
-            MeshState::Built { kept: true, .. } => {
-                return off("The mesh of this scene is built.".into());
-            }
-            MeshState::Built { .. } | MeshState::None | MeshState::Old => {}
-        }
-        match &self.simulator.found {
-            None => waits("Studio looks for the simulator."),
-            Some(Err(why)) => off(format!("{why} Name the simulator in the Settings.")),
-            Some(Ok(_)) => None,
+            MeshState::Looking => waits("Studio looks at the files of the scene."),
+            MeshState::Reading => waits("The mesh of the scene is being read."),
+            MeshState::Not(why) => off(why),
+            MeshState::Built { kept: true, .. } => off("The mesh of this scene is built.".into()),
+            MeshState::Built { .. } | MeshState::None | MeshState::Old => None,
         }
     }
 
@@ -171,11 +172,26 @@ impl StudioApp {
 
     /// Follows the build and a click for one, whether the window is drawn or not.
     pub(super) fn follow_meshing(&mut self, ctx: &egui::Context) {
-        let part = &mut self.running.mesh;
-        if part.build.follow() {
-            self.read_built(ctx);
+        let env = self.settings.environment();
+        let by = self.running.simulator.found.as_ref().map(|found| {
+            let named = env(MESHER).map(|named| named.to_string_lossy().into_owned());
+            found.as_ref().map_err(Clone::clone).map(|found| Mesher {
+                version: found.version.clone(),
+                named,
+            })
+        });
+        if let Some(builder) = &mut self.builder {
+            builder.mesh_with(by);
+            if !builder.mesh_is_looked_at() {
+                ctx.request_repaint();
+            }
         }
-        let (runs, shown) = (self.settings().runs.clone(), self.settings.shown());
+        match self.running.mesh.build.follow() {
+            Some(true) => self.read_built(ctx),
+            // (the simulator may be another one by now, which made it fail)
+            Some(false) => self.running.simulator.anew = true,
+            None => {}
+        }
         let part = &mut self.running.mesh;
         let mut read = part.reading.take();
         let panics = part.reading.panics().into_iter();
@@ -183,14 +199,15 @@ impl StudioApp {
         for read in read {
             let of = part.build.of.clone();
             let open = self.builder.as_mut();
-            let open = open.filter(|b| of.as_ref().is_some_and(|of| of.document == b.document()));
+            let is_of = open.as_ref().is_some_and(|b| part.build.is_of(b));
             part.build.read(match (read, of, open) {
-                (Ok(mesh), Some(of), Some(builder)) => {
-                    builder.mesh_made(of.key, mesh);
+                (Ok(mesh), Some(of), Some(builder)) if is_of => {
+                    builder.mesh_made(of.key, of.of.by, mesh);
                     Ok(())
                 }
                 (read, _, builder) => {
-                    if let (Err(_), Some(builder)) = (&read, builder) {
+                    // (whatever study is open may have use for it: it may not have its key yet)
+                    if let Some(builder) = builder {
                         builder.look_for_mesh();
                     }
                     read.map(|_| ())
@@ -198,10 +215,10 @@ impl StudioApp {
             });
             part.kept.due = true;
         }
-        part.kept.follow(ctx, (runs, shown), self.builder.as_mut());
+        self.follow_meshes_kept(ctx);
+        let part = &mut self.running.mesh;
         if let Some(builder) = &mut self.builder {
-            let of = part.build.of.as_ref().map(|of| of.document);
-            builder.mesh_is_built(part.build.goes() && of == Some(builder.document()));
+            builder.mesh_is_built(part.build.goes() && part.build.is_of(builder));
         }
         self.follow_mesh_wish(ctx);
         if let Some(builder) = &self.builder {
@@ -210,21 +227,31 @@ impl StudioApp {
             if !off.as_ref().is_some_and(|off| off.waits)
                 || builder.checking()
                 || !builder.mesh_is_looked_at()
+                || self.running.simulator.found.is_none()
             {
                 self.running.mesh.off = off;
             }
         }
     }
 
+    /// Follows what the settings say of the meshes kept, which they do without a study too.
+    pub(super) fn follow_meshes_kept(&mut self, ctx: &egui::Context) {
+        let of = (self.settings().runs.clone(), self.settings.shown());
+        let kept = &mut self.running.mesh.kept;
+        kept.follow(ctx, of, self.builder.as_mut());
+    }
+
     /// Reads the mesh that was made just now.
     fn read_built(&mut self, ctx: &egui::Context) {
         let part = &mut self.running.mesh;
-        let Some((of, dir)) = part.build.of.clone().zip(part.build.dir.clone()) else {
+        let Some(dir) = part.build.dir.clone() else {
             return;
         };
         let ctx = ctx.clone();
         part.reading.spawn(async move {
-            let read = open_built(&dir, &of.key, &of.of, &of.known).await;
+            let gone =
+                || "The mesh was removed as soon as it was built. Build it again.".to_owned();
+            let read = open(&dir).await.and_then(|mesh| mesh.ok_or_else(gone));
             ctx.request_repaint();
             read
         });
@@ -242,6 +269,11 @@ impl StudioApp {
         if wish != MeshWish::Asked || self.settings.shown() {
             return;
         }
+        // (it may be another one than it was, with another version)
+        let simulator = &self.running.simulator;
+        if simulator.anew || simulator.reads.in_flight() > 0 {
+            return;
+        }
         match self.running.mesh_off_now(builder) {
             Some(off) if off.waits => return,
             Some(off) => return self.no_mesh(ctx, &off.why),
@@ -252,8 +284,7 @@ impl StudioApp {
             return;
         };
         let (key, scene) = (builder.mesh_key(), builder.scene_to_mesh());
-        let (Some((key, of, known)), Some(Ok(simulator))) = (key, &self.running.simulator.found)
-        else {
+        let (Some((key, of)), Some(Ok(simulator))) = (key, &self.running.simulator.found) else {
             return;
         };
         let scene = match scene {
@@ -269,10 +300,15 @@ impl StudioApp {
             name: builder.name(),
             key,
             of,
-            known,
         };
         let dir = folder(&runs, &of.key);
-        let run = MeshRun::start(simulator.path.clone(), scene, dir.clone(), wake);
+        let check = check(
+            of.key.clone(),
+            of.of.clone(),
+            simulator.path.clone(),
+            self.settings.environment(),
+        );
+        let run = MeshRun::start(simulator.path.clone(), scene, dir.clone(), check, wake);
         let part = &mut self.running.mesh;
         part.wish = None;
         part.build.start(run, of, dir);

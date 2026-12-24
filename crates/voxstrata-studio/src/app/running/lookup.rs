@@ -7,6 +7,9 @@ pub(super) struct Lookup<K, T> {
     pub(super) asked: Option<K>,
     pub(super) found: Option<Result<T, String>>,
     pub(super) reads: Reads<(K, Result<T, String>)>,
+    /// Whether it is looked for again though it was found, as it may be another one by now. The
+    /// answer so far holds until the new one is there.
+    pub(super) anew: bool,
 }
 
 impl<K, T: Send + 'static> Default for Lookup<K, T>
@@ -18,6 +21,7 @@ where
             asked: None,
             found: None,
             reads: Reads::default(),
+            anew: false,
         }
     }
 }
@@ -50,11 +54,15 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Lookup<K, T> {
         look: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) {
         let failed = matches!(self.found, Some(Err(_)));
-        if self.asked.as_ref() == Some(&of) && !(again && failed) {
+        let is_same = self.asked.as_ref() == Some(&of);
+        if is_same && !(again && failed) && !self.anew {
             return;
         }
+        if !(is_same && self.anew) {
+            self.found = None;
+        }
+        self.anew = false;
         self.asked = Some(of.clone());
-        self.found = None;
         let ctx = ctx.clone();
         self.reads.spawn(async move {
             let found = look();
@@ -79,5 +87,13 @@ mod tests {
         }
         assert_eq!(lookup.of(Some(&1)), Some(&Ok(7)));
         assert_eq!((lookup.of(Some(&2)), lookup.of(None)), (None, None));
+        // looked for anew, the answer so far holds until there is another
+        lookup.anew = true;
+        lookup.ask(&ctx, 1, false, || Ok(8));
+        assert_eq!(lookup.of(Some(&1)), Some(&Ok(7)));
+        while lookup.reads.in_flight() > 0 {
+            lookup.follow();
+        }
+        assert_eq!(lookup.of(Some(&1)), Some(&Ok(8)));
     }
 }

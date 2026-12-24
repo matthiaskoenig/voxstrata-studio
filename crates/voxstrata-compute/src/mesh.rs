@@ -9,12 +9,13 @@
 //! `mesh.log`, what it said.
 //!
 //! A mesh is made in a folder beside those, whose name begins with `.studio-mesh-`, and gets its
-//! own name once the simulator ended well: a folder of a key holds a whole mesh. A file beside the
-//! first, with the same name and `.lock` after it, is locked as long as the build goes. The system
-//! takes the lock from a Studio that was killed, so the next build knows what was left behind and
-//! removes it, and leaves alone what another window builds. Two windows that build the same mesh
-//! each do so in a folder of their own: the first to end gives the mesh its place, and the second
-//! takes that one.
+//! own name once the simulator ended well and the [`Check`] of who started the build found it to be
+//! the mesh of that key: a folder of a key holds a whole mesh of it, whenever Studio ends. A file
+//! beside the first, with the same name and `.lock` after it, is locked as long as the build goes.
+//! The system takes the lock from a Studio that was killed, so the next build knows what was left
+//! behind and removes it, and leaves alone what another window builds. Two windows that build the
+//! same mesh each do so in a folder of their own: the first to end gives the mesh its place, and
+//! the second takes that one.
 //!
 //! # The thread
 //!
@@ -26,16 +27,14 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fs::{File, TryLockError};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
 use crate::find::plain;
-use crate::process::{
-    Ended, KEPT_LINES, KILL_AFTER, Launch, Process, ProcessEvent, StartError, Stream, Wake,
-};
+use crate::process::{Ended, KEPT_LINES, Launch, Process, ProcessEvent, StartError, Stream, Wake};
 use crate::run::local::write;
 use crate::said::Said;
 
@@ -44,6 +43,14 @@ pub const MESHES: &str = "meshes";
 
 /// The file of a mesh in its folder.
 pub const MESH: &str = "mesh.json";
+
+/// How long a mesher has to end once it is stopped. What it made is thrown away then, so it has
+/// nothing to do that is worth the wait for a run ([`crate::process::KILL_AFTER`]); and as Studio
+/// ends, there is time left to clear its folder.
+pub const KILL_AFTER: Duration = Duration::from_secs(3);
+
+/// How often a store that another window takes away is made again.
+const TRIES: usize = 100;
 
 /// What the name of a folder begins with in which a mesh is made.
 const MAKING: &str = ".studio-mesh-";
@@ -63,6 +70,12 @@ pub enum MeshEvent {
     /// There is no mesh: why, in a sentence. The last it tells.
     Failed(String),
 }
+
+/// Looks whether what a simulator made is the mesh of its key: it gets the folder in which that was
+/// made, and is asked on the thread of the build once the simulator ended well. A sentence says why
+/// it is not. What takes long asks the second argument, and gives up once that says no: the build is
+/// stopped then, whatever it returns.
+pub type Check = Box<dyn FnOnce(&Path, &dyn Fn() -> bool) -> Result<(), String> + Send>;
 
 /// The build of one mesh. Dropping it stops it and returns at once.
 pub struct MeshRun(Arc<Shared>);
@@ -90,10 +103,17 @@ struct State {
 
 impl MeshRun {
     /// Make the mesh of `scene`, whose paths are absolute, with `simulator`, in the folder `dir`:
-    /// that of its key in the store. Nothing is started where `dir` holds a mesh. `wake` is
-    /// called, from any thread, when there is something to take; it must return soon.
-    pub fn start(simulator: PathBuf, scene: Value, dir: PathBuf, wake: Wake) -> MeshRun {
-        MeshRun::start_killing(simulator, scene, dir, wake, KILL_AFTER)
+    /// that of its key in the store. It gets there only when `check` finds it to be the mesh of that
+    /// key. Nothing is started where `dir` holds a mesh. `wake` is called, from any thread, when
+    /// there is something to take; it must return soon.
+    pub fn start(
+        simulator: PathBuf,
+        scene: Value,
+        dir: PathBuf,
+        check: Check,
+        wake: Wake,
+    ) -> MeshRun {
+        MeshRun::start_killing(simulator, scene, dir, check, wake, KILL_AFTER)
     }
 
     /// [`MeshRun::start`] with a simulator that is killed `kill_after` a stop it does not obey,
@@ -102,6 +122,7 @@ impl MeshRun {
         simulator: PathBuf,
         scene: Value,
         dir: PathBuf,
+        check: Check,
         wake: Wake,
         kill_after: Duration,
     ) -> MeshRun {
@@ -115,7 +136,8 @@ impl MeshRun {
         let thread = std::thread::Builder::new().name("mesh".to_owned());
         let started = thread.spawn(move || {
             // whatever happens, the build ends
-            let made = AssertUnwindSafe(|| make(&build, simulator, &scene, &dir, kill_after));
+            let made =
+                AssertUnwindSafe(|| make(&build, simulator, &scene, &dir, check, kill_after));
             let end = catch_unwind(made).unwrap_or_else(|_| {
                 MeshEvent::Failed("The mesh was given up, by a fault of Studio.".to_owned())
             });
@@ -172,7 +194,7 @@ impl Shared {
     }
 
     fn stopping(&self) -> bool {
-        self.lock().stopping
+        self.lock().stopping || ENDING.load(Ordering::Relaxed)
     }
 
     /// The simulator is there: it runs, or it is stopped where a stop came meanwhile.
@@ -230,6 +252,9 @@ impl Shared {
 /// How many builds have files under way.
 static GOING: Mutex<usize> = Mutex::new(0);
 
+/// Whether Studio ends: no build goes on then.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
 /// Told of each that has none any more.
 static GONE: Condvar = Condvar::new();
 
@@ -255,8 +280,10 @@ impl Drop for Going {
 }
 
 /// Wait until every build has cleared away its files, for the time `within` at most. It is for the
-/// end of Studio, after [`crate::process::finish`] stopped what makes them.
+/// end of Studio, after [`crate::process::finish`] stopped what makes them; no build goes on from
+/// then on.
 pub fn finish_within(within: Duration) {
+    ENDING.store(true, Ordering::Relaxed);
     let waited = GONE.wait_timeout_while(going(), within, |going| *going > 0);
     drop(waited);
 }
@@ -267,6 +294,7 @@ fn make(
     simulator: PathBuf,
     scene: &Value,
     dir: &Path,
+    check: Check,
     kill_after: Duration,
 ) -> MeshEvent {
     let said = |path: &Path, e| {
@@ -285,9 +313,6 @@ fn make(
         return MeshEvent::Made(made);
     }
     let store = dir.parent().unwrap_or(&dir);
-    if let Err(e) = std::fs::create_dir_all(store) {
-        return said(store, e);
-    }
     clear_left(store);
     if shared.stopping() {
         return MeshEvent::Stopped;
@@ -297,13 +322,15 @@ fn make(
         Err(e) => return said(store, e),
     };
     let ended = run(shared, simulator, scene, &making.folder, kill_after);
+    let ended =
+        ended.map(|ended| ended.and_then(|()| check(&making.folder, &|| !shared.stopping())));
     let ended = match ended {
+        _ if shared.stopping() => MeshEvent::Stopped,
         Some(Err(why)) => {
             // (the folder is gone when this is read)
             let folder = format!("{}{}", making.folder.display(), std::path::MAIN_SEPARATOR);
             MeshEvent::Failed(why.replace(&folder, ""))
         }
-        Some(Ok(())) if shared.stopping() => MeshEvent::Stopped,
         Some(Ok(())) => match put(&making.folder, &dir) {
             Ok(()) => MeshEvent::Made(made),
             Err(e) => said(&dir, e),
@@ -413,9 +440,13 @@ struct Making {
 }
 
 impl Making {
+    /// Makes both in the `store`, and that where it is not there. Another window that removes the
+    /// meshes takes an empty store away, up to the moment a lock is in it: it is made again then.
     fn begin(store: &Path) -> std::io::Result<Making> {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let mut tries = TRIES;
         loop {
+            std::fs::create_dir_all(store)?;
             // (a name nobody had before: a process may have the number of one that is gone)
             let time = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
             let name = format!(
@@ -425,7 +456,13 @@ impl Making {
                 NUMBER.fetch_add(1, Ordering::Relaxed)
             );
             let (folder, lock) = (store.join(&name), store.join(name + LOCK));
-            let file = File::create_new(&lock)?;
+            let file = match File::create_new(&lock) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && tries > 0 => {
+                    tries -= 1;
+                    continue;
+                }
+                file => file?,
+            };
             match file.try_lock() {
                 // Another build took it for one left behind, before it was locked.
                 Err(TryLockError::WouldBlock) => continue,
@@ -617,5 +654,25 @@ pub fn remove_kept(runs: &Path) -> Result<usize, String> {
 pub fn discard(dir: &Path) {
     if is_folder(dir) {
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Another window that removes the meshes takes an empty store away, at any moment before the
+    /// lock is in it.
+    #[test]
+    fn a_store_that_goes_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("runs").join(MESHES);
+        std::fs::create_dir_all(&store).unwrap();
+        assert_eq!(remove_kept(store.parent().unwrap()), Ok(0));
+        assert!(!store.exists());
+        let making = Making::begin(&store).unwrap();
+        assert!(making.folder.is_dir() && making.lock.is_file());
+        drop(making);
+        assert!(entries(&store).unwrap().left.is_empty());
     }
 }

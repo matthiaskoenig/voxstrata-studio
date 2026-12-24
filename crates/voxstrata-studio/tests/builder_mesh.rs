@@ -28,7 +28,8 @@ use voxstrata_doc::builder::check::Level;
 use voxstrata_doc::command::{At, Command, Edit, Part};
 use voxstrata_io::testing::MapBuilder;
 use voxstrata_render::{FemLayer, LayerKind};
-use voxstrata_studio::builder::mesh::key;
+use voxstrata_studio::StudioApp;
+use voxstrata_studio::builder::mesh::{Mesher, key as key_by};
 use voxstrata_studio::builder::run::Phase;
 use voxstrata_studio::builder::scene_view::SceneSeen;
 
@@ -229,6 +230,33 @@ fn close(h: &mut Window) -> Vec<ViewportCommand> {
 }
 
 // --- the key ------------------------------------------------------------------------------------
+
+fn by(version: &str, named: Option<&str>) -> Mesher {
+    Mesher {
+        version: version.into(),
+        named: named.map(Into::into),
+    }
+}
+
+fn key(scene: &Value, files: &[(String, [u8; 32])]) -> String {
+    key_by(scene, files, &by("0.3.0", None))
+}
+
+#[test]
+fn a_key_is_of_the_mesher_too() {
+    let scene = json!({"dimension": 2});
+    let all = [
+        by("0.3.0", None),
+        by("0.3.1", None),
+        by("0.3.0", Some("own")),
+        by("0.3.0", Some("mmg")),
+        by("0.3.0", Some("")),
+        by("0.3.0m", None),
+    ];
+    let keys = all.iter().map(|by| key_by(&scene, &[], by));
+    let keys: std::collections::HashSet<String> = keys.collect();
+    assert_eq!(keys.len(), all.len());
+}
 
 #[test]
 fn a_key_is_of_what_the_mesh_depends_on_and_not_of_how_it_is_written() {
@@ -523,6 +551,261 @@ fn a_file_that_changes_while_it_is_meshed_gives_no_mesh() {
     nothing_is_left(&bench);
 }
 
+/// Waits, without a frame of any window, until the folder in which a mesh is made is gone.
+fn until_made(bench: &Bench) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while stored(bench).iter().any(|name| name.starts_with('.')) {
+        assert!(Instant::now() < end, "{:?}", stored(bench));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_mesh_of_a_file_that_changed_never_gets_the_name_of_the_key() {
+    let (bench, h) = at_half();
+    let file = bench.study.with_file_name("tissue.msh");
+    std::fs::write(&file, "another").unwrap();
+    std::fs::write(bench.simulator.with_file_name("go"), "").unwrap();
+    // the window draws no frame any more, as if it was killed
+    until_made(&bench);
+    assert_eq!(stored(&bench), [""; 0]);
+    drop(h);
+    std::fs::write(&file, "a mesh of gmsh").unwrap();
+    let mut h = window(&bench);
+    until(&mut h, "the button to be on", |h| is_on(h).is_ok());
+    assert!(fem(&h).is_none());
+    assert_eq!(meshers(&bench), 1);
+    drop(h);
+    nothing_is_left(&bench);
+}
+
+#[test]
+fn a_good_mesh_of_another_window_stays() {
+    let script = json!({"half_until": "go", "record": "asked.txt"});
+    let bench = gmsh(script, "vein");
+    let go = bench.simulator.with_file_name("go");
+    std::fs::write(&go, "").unwrap();
+    let mut h = window(&bench);
+    built(&mut h);
+    let name = stored(&bench).remove(0);
+    let (place, aside) = (
+        bench.runs().join("meshes").join(&name),
+        bench.dir.path().join("aside"),
+    );
+    std::fs::rename(&place, &aside).unwrap();
+    std::fs::remove_file(&go).unwrap();
+    come_back(&mut h);
+    build(&mut h);
+    until(&mut h, "the mesher", |_| meshers(&bench) == 2);
+    // another window has made it meanwhile, and then a file changes
+    std::fs::rename(&aside, &place).unwrap();
+    std::fs::write(bench.study.with_file_name("tissue.msh"), "another").unwrap();
+    std::fs::write(&go, "").unwrap();
+    until_said(&mut h, "changed while the mesh was built");
+    assert_eq!(stored(&bench), [name]);
+    drop(h);
+    nothing_is_left(&bench);
+}
+
+// --- the simulator is a part of the key ---------------------------------------------------------
+
+/// Changes the script of the simulator of `bench`.
+fn script(bench: &Bench, change: impl FnOnce(&mut Value)) {
+    let at = bench.simulator.with_file_name("fake.json");
+    let mut script = json_of(&at);
+    change(&mut script);
+    std::fs::write(at, script.to_string()).unwrap();
+}
+
+#[test]
+fn a_mesh_of_another_simulator_is_not_found() {
+    let bench = gmsh(json!({"record": "asked.txt"}), "vein");
+    let mut h = window(&bench);
+    built(&mut h);
+    drop(h);
+    script(&bench, |script| script["version"] = "0.3.1".into());
+    let mut h = window(&bench);
+    until(&mut h, "the button to be on", |h| is_on(h).is_ok());
+    assert!(fem(&h).is_none());
+    assert_says(&h, "Not built yet");
+    built(&mut h);
+    assert_eq!((meshers(&bench), stored(&bench).len()), (2, 2));
+    drop(h);
+
+    // and so for the mesher that the environment names
+    let with = |mesher: &'static str| {
+        let app = bench.app();
+        bench.window(Some(&bench.study.clone()), move |of| {
+            app(of).with_environment(std::sync::Arc::new(move |name| {
+                (name == "VOXSTRATA_MESHER").then(|| mesher.into())
+            }))
+        })
+    };
+    let mut h = with("own");
+    until(&mut h, "the button to be on", |h| is_on(h).is_ok());
+    assert!(fem(&h).is_none());
+    built(&mut h);
+    assert_eq!((meshers(&bench), stored(&bench).len()), (3, 3));
+    drop(h);
+    let mut h = with("mmg");
+    until(&mut h, "the button to be on", |h| is_on(h).is_ok());
+    assert!(fem(&h).is_none());
+    drop(h);
+    // each is found again
+    let mut h = window(&bench);
+    until(&mut h, "the mesh", |h| fem(h).is_some());
+    drop(h);
+    let mut h = with("own");
+    until(&mut h, "the mesh", |h| fem(h).is_some());
+    assert_eq!(meshers(&bench), 3);
+    drop(h);
+    nothing_is_left(&bench);
+}
+
+#[test]
+fn a_simulator_that_changes_while_it_meshes_gives_no_mesh() {
+    let (bench, mut h) = at_half();
+    script(&bench, |script| script["version"] = "0.3.1".into());
+    std::fs::write(bench.simulator.with_file_name("go"), "").unwrap();
+    until_said(&mut h, "The simulator changed while the mesh was built");
+    assert_eq!(stored(&bench), [""; 0]);
+    // the new one is asked for its version, and builds it
+    settle(&mut h);
+    built(&mut h);
+    assert_eq!(stored(&bench).len(), 1);
+    drop(h);
+    nothing_is_left(&bench);
+}
+
+#[test]
+fn there_is_no_mesh_to_find_before_the_simulator_said_its_version() {
+    let bench = gmsh(json!({}), "vein");
+    let mut h = window(&bench);
+    built(&mut h);
+    drop(h);
+    script(&bench, |script| script["version_ms"] = 1500.into());
+    // (one that is settled has asked it)
+    let (with, study) = (bench.app(), bench.study.display().to_string());
+    let mut h = harness([1440.0, 900.0], move |cc| {
+        with(StudioApp::launch(cc, Some(&study), None).expect("the window opens"))
+    });
+    until(&mut h, "it is looked for", |h| {
+        is_on(h).is_err_and(|why| why.contains("looks for the simulator"))
+    });
+    assert!(fem(&h).is_none());
+    until(&mut h, "the mesh", |h| fem(h).is_some());
+    drop(h);
+    // without one there is none, and it is not said that the scene changed
+    bench.set(|settings| settings["simulator"] = "/nowhere/voxstrata".into());
+    let mut h = window(&bench);
+    until(&mut h, "it is off", |h| {
+        is_on(h).is_err_and(|why| why.contains("Settings"))
+    });
+    settle(&mut h);
+    assert!(fem(&h).is_none() && !says(&h, CHANGED));
+    drop(h);
+    nothing_is_left(&bench);
+}
+
+// --- areas --------------------------------------------------------------------------------------
+
+/// `made` with its cells in `areas` tags in turn, called `area 1` and so on, each a part of the way
+/// around.
+fn in_areas(mut made: Value, areas: usize) -> Value {
+    let (cells, dim) = match made["triangles"].as_array() {
+        Some(cells) => (cells.len(), 2),
+        None => (made["tetrahedra"].as_array().unwrap().len(), 3),
+    };
+    let tags = made["tags"].as_array_mut().unwrap();
+    tags.truncate(2);
+    tags.extend((1..=areas).map(|k| json!({"name": format!("area {k}"), "value": k, "dim": dim})));
+    let of = (0..cells).map(|cell| 2 + cell * areas / cells);
+    let key = if dim == 2 {
+        "triangle_tags"
+    } else {
+        "tetrahedron_tags"
+    };
+    made[key] = of.collect();
+    made
+}
+
+#[test]
+fn areas_have_colours_and_names_where_there_are_several() {
+    let names =
+        |h: &Window| -> Vec<String> { seen(h).key.iter().map(|(tag, _)| tag.clone()).collect() };
+    let bench = gmsh(json!({}), "vein");
+    let one = meshes::lobule(4, 4, None, "vein", "edge");
+    makes(&bench, &in_areas(one.clone(), 3).to_string());
+    let mut h = window(&bench);
+    built(&mut h);
+    assert_eq!(names(&h), ["vein", "edge", "area 1", "area 2", "area 3"]);
+    assert_says(&h, "Areas");
+    let drawn = fem(&h).unwrap();
+    assert!(drawn.tag_tint);
+    let colours = drawn.tag_colours.clone();
+    assert!(colours.len() == 3 && colours[0] != colours[1] && colours[1] != colours[2]);
+    let all: std::collections::HashSet<_> = seen(&h).key.iter().map(|(_, c)| *c).collect();
+    assert_eq!(all.len(), 5, "none is that of another");
+    // in the picture too: three parts of the ring
+    let picture = |h: &mut Window, at: [f32; 3]| {
+        let at = on_screen(h, at);
+        let picture = h.render().expect("the window is drawn");
+        picture.get_pixel(at.x as u32, at.y as u32).0
+    };
+    let at = [[40.0, 11.0, 0.0], [80.0, 21.0, 0.0], [210.0, 57.0, 0.0]];
+    let [a, b, c] = at.map(|at| picture(&mut h, at));
+    assert!(a != b && b != c && a != c, "{a:?} {b:?} {c:?}");
+    drop(h);
+    nothing_is_left(&bench);
+
+    // more than there are colours: it is said, and none is used twice
+    let bench = gmsh(json!({}), "vein");
+    makes(&bench, &in_areas(one.clone(), 11).to_string());
+    let mut h = window(&bench);
+    built(&mut h);
+    assert_says(
+        &h,
+        "Only 8 of the 11 areas have a colour. The others are grey.",
+    );
+    let colours: Vec<_> = seen(&h).key[2..].iter().map(|(_, c)| *c).collect();
+    let of_eight: std::collections::HashSet<_> = colours[..8].iter().collect();
+    assert_eq!((colours.len(), of_eight.len()), (11, 8));
+    assert!(
+        colours[8..]
+            .iter()
+            .all(|c| *c == colours[8] && !of_eight.contains(c))
+    );
+    drop(h);
+    nothing_is_left(&bench);
+
+    // and of one area nothing is said
+    let bench = gmsh(json!({}), "vein");
+    let mut h = window(&bench);
+    built(&mut h);
+    assert!(!fem(&h).unwrap().tag_tint && !says(&h, "Areas"));
+    drop(h);
+    nothing_is_left(&bench);
+}
+
+#[test]
+fn volumes_have_colours_where_no_wall_has_their_faces() {
+    let made = meshes::lobule(4, 4, Some(120.0), "vein", "edge");
+    let mesh = json!({"format": "gmsh", "path": "tissue.msh"});
+    let bench = bench_of(json!({}), 3, mesh, "vein", &in_areas(made, 2));
+    let mut h = window(&bench);
+    built(&mut h);
+    let key: Vec<&str> = seen(&h).key.iter().map(|(tag, _)| tag.as_str()).collect();
+    assert_eq!(key, ["vein", "edge", "area 1", "area 2"]);
+    assert_says(&h, "Volumes");
+    assert_eq!(fem(&h).unwrap().tag_colours.len(), 4);
+    // the top is of no wall: it is picked as nothing still
+    let top = on_screen(&h, [0.0, 170.0, 120.0]);
+    click_at(&mut h, top);
+    assert!(!says(&h, "has no boundary at"));
+    drop(h);
+    nothing_is_left(&bench);
+}
+
 // --- what goes wrong ----------------------------------------------------------------------------
 
 #[test]
@@ -678,6 +961,43 @@ fn a_mesh_of_a_study_that_was_left_is_kept() {
     until(&mut h, "the mesh", |h| fem(h).is_some());
     drop(h);
     nothing_is_left(&bench);
+}
+
+/// One that is opened again meanwhile hears of the end.
+#[test]
+fn a_study_opened_again_while_its_mesh_is_built_shows_it() {
+    let (bench, mut h) = at_half();
+    palette(&mut h, "New study");
+    settle(&mut h);
+    h.state_mut().open_study(bench.study.clone());
+    until(&mut h, "the study", |h| {
+        button(h, "Stop") && !says(h, "which is not open now")
+    });
+    std::fs::write(bench.simulator.with_file_name("go"), "").unwrap();
+    until(&mut h, "the mesh", |h| {
+        fem(h).is_some_and(|fem| fem.opacity == 1.0)
+    });
+    assert_eq!(meshers(&bench), 1);
+    drop(h);
+    nothing_is_left(&bench);
+}
+
+/// How far the part below begins from the last line of that of the mesh, points.
+#[test]
+fn a_log_makes_no_room_for_a_bar_it_does_not_have() {
+    let below = |script: Value, last: &str| {
+        let bench = gmsh(script, "vein");
+        let mut h = window(&bench);
+        built(&mut h);
+        let last = h.get_by_label_contains(last).rect().bottom();
+        let next = h.get_by_label("Target").rect().top();
+        drop(h);
+        nothing_is_left(&bench);
+        next - last
+    };
+    let without = below(json!({}), "192 triangles");
+    let with = below(json!({"lines": ["mesh: short"]}), "mesh: short");
+    assert!((with - without).abs() <= 3.0, "{with} and {without}");
 }
 
 // --- where meshes are kept ----------------------------------------------------------------------
@@ -874,14 +1194,58 @@ fn the_meshes_in_pictures() {
     drop(h);
     nothing_is_left(&bench);
 
-    let bench = gmsh(json!({}), "vein");
-    std::fs::create_dir_all(bench.runs().join("meshes").join("0".repeat(64))).unwrap();
-    let mut h = window(&bench);
-    settings(&mut h);
-    until_said(&mut h, "1 mesh, ");
-    // (the folder of runs is another one each time, and so is what is said of it)
-    assert_says(&h, REMOVE);
+    // two areas, and more tags than there are colours
+    let made = meshes::lobule(8, 8, None, "vein", "edge");
+    for (areas, name) in [(2, "_areas"), (11, "_many_areas")] {
+        let bench = gmsh(json!({}), "vein");
+        makes(&bench, &in_areas(made.clone(), areas).to_string());
+        let mut h = window(&bench);
+        built(&mut h);
+        pictures(&mut h, &mut results, name);
+        drop(h);
+        nothing_is_left(&bench);
+    }
+
+    // the meshes kept, in the settings. What is said there names the folder of runs, so that is the
+    // same on every machine: one mesh without a file, which is made again where it is not there, and
+    // stays, as another test run may look at it now
+    let runs = "/tmp/voxstrata-studio-pictures";
+    let one = std::path::Path::new(runs)
+        .join("meshes")
+        .join("0".repeat(64));
+    std::fs::create_dir_all(one).unwrap();
+    let bench = Bench::new(json!({}));
+    bench.set(|settings| {
+        settings["simulator"] = "/home/ada/voxstrata/bin/voxstrata".into();
+        settings["runs"] = runs.into();
+    });
+    let with = bench.app();
+    let mut h = bench.window(None, move |app| {
+        with(app).with_setting_check(std::sync::Arc::new(|_, _| Vec::new()))
+    });
+    for theme in ["dark", "light"] {
+        if theme == "light" {
+            h.state_mut().set_light();
+            h.step();
+            let still = |s: &mut egui::Style| s.visuals.text_cursor.blink = false;
+            h.ctx.all_styles_mut(still);
+        }
+        settings(&mut h);
+        until_said(&mut h, "1 mesh, ");
+        snapshot(&mut h, &mut results, &format!("settings_meshes_{theme}"));
+        click(&mut h, REMOVE);
+        until_said(&mut h, "Remove the meshes kept?");
+        settle(&mut h);
+        snapshot(
+            &mut h,
+            &mut results,
+            &format!("settings_meshes_ask_{theme}"),
+        );
+        click(&mut h, "Cancel");
+        settle(&mut h);
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+    }
     drop(h);
-    nothing_is_left(&bench);
     compare(results);
 }

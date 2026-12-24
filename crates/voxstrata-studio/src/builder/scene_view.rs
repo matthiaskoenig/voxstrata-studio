@@ -21,7 +21,7 @@ use voxstrata_render::{
 };
 use voxstrata_ui::tokens::{MARK_HALO, TAG_COLOURS, VIEW_BOUNDS};
 
-use super::mesh_view::MeshView;
+use super::mesh_view::{MeshView, too_many, wall_colour};
 
 /// The ids of the layers start here: past those of a presenter's panels, and among those it counts
 /// as a geometry's, which a pick of the data leaves out.
@@ -550,14 +550,42 @@ impl SceneView {
         } else {
             faces
         };
-        let coloured = tags.into_iter().zip(TAG_COLOURS.iter().cycle());
-        let coloured = coloured.filter_map(|(tag, colour)| {
+        let coloured = tags.into_iter().enumerate();
+        let coloured = coloured.filter_map(|(k, tag)| {
             let tag = tag?;
             let is_selected = matches!(look.selected, Some(ScenePick::Tag(of)) if of == tag);
-            let colour = if is_selected { look.accent } else { *colour };
+            let colour = if is_selected {
+                look.accent
+            } else {
+                wall_colour(k)
+            };
             Some((tag, colour))
         });
         coloured.collect()
+    }
+
+    /// What is to be said of the colours, where there are more tags than those: sentences.
+    pub(crate) fn colours_say(&self) -> Vec<String> {
+        let walls = match self.mesh_alone().map(|mesh| mesh.wall_names().count()) {
+            Some(faces) if faces > 0 => faces,
+            _ => self
+                .own_lines()
+                .iter()
+                .filter(|(tag, _)| tag.is_some())
+                .count(),
+        };
+        let walls = too_many(walls, TAG_COLOURS.len(), "boundaries");
+        let areas = self.mesh().map(MeshView::areas_say).unwrap_or_default();
+        walls.into_iter().chain(areas).collect()
+    }
+
+    /// Whether the name of `of` stands at a face of its own colour.
+    pub(crate) fn is_named_on_faces(&self, of: &ScenePick) -> bool {
+        let ScenePick::Tag(tag) = of else {
+            return false;
+        };
+        let mesh = self.mesh_alone();
+        mesh.is_some_and(|mesh| mesh.wall_points(tag).is_some())
     }
 
     /// The lines of the shape and of the marks on the screen in `eye`.
@@ -757,9 +785,9 @@ impl SceneView {
             }
         }
         let voxels = sides > 0;
-        for ((tag, lines), colour) in own.iter().zip(TAG_COLOURS.iter().cycle()) {
+        for (k, (tag, lines)) in own.iter().enumerate() {
             // (the edges of a box are of no tag)
-            let colour = tag.as_ref().map_or(TAG_COLOURS[7], |_| *colour);
+            let colour = tag.as_ref().map_or(TAG_COLOURS[7], |_| wall_colour(k));
             add(lines, colour, EDGE, 1.0);
         }
         add(&self.all_marks, TAG_COLOURS[2], MARK, 1.0);

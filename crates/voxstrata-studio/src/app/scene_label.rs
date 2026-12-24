@@ -9,6 +9,10 @@ use voxstrata_ui::{font_in, theme_in};
 /// The room between a name and what it does not cover, points.
 const GAP: f32 = 5.0;
 
+/// The room between a name and its point on a face it names, which has the colour of the line to it:
+/// enough for that line to be seen as one, points.
+const LEAD: f32 = 18.0;
+
 /// How far a name stands from what it names at most, and the steps in which a place is looked
 /// for, points.
 const FAR: f32 = 220.0;
@@ -31,6 +35,8 @@ pub(super) struct Around {
     pub(super) sides: Vec<[Pos2; 4]>,
     /// What else stands there: the overlays, the handles, the letters of the axes.
     pub(super) taken: Vec<Rect>,
+    /// Whether the point named lies on a face in the colour of what is selected.
+    pub(super) on_faces: bool,
 }
 
 /// Whether the line from `a` to `b` is within `rect` somewhere.
@@ -85,10 +91,11 @@ fn place(size: Vec2, anchor: Pos2, away: Vec2, room: Rect, around: &Around) -> O
             Rect::from_center_size(anchor + off, size)
         })
     });
+    let lead = if around.on_faces { LEAD } else { GAP };
     let is_free = |place: &Rect, beside_all: bool| {
         let wide = place.expand(GAP);
         room.contains_rect(*place)
-            && !wide.contains(anchor)
+            && !place.expand(lead).contains(anchor)
             && !around.taken.iter().any(|taken| wide.intersects(*taken))
             && !around.named.iter().any(|side| covers(wide, side))
             && !(beside_all && around.sides.iter().any(|side| covers(wide, side)))
@@ -122,6 +129,9 @@ pub(super) fn beside(
             let painter = ui.painter();
             painter.line_segment(line, Stroke::new(3.0, MARK_HALO));
             painter.line_segment(line, Stroke::new(1.0, accent));
+            if around.on_faces {
+                painter.circle_filled(anchor, 4.0, MARK_HALO);
+            }
             painter.circle_filled(anchor, 2.5, accent);
             place
         }
@@ -214,6 +224,13 @@ mod tests {
         assert!((above.center().x - 200.0).abs() < 1.0);
         let left = to(vec2(-1.0, 0.0), &around).unwrap();
         assert!(left.right() < 150.0 && left.right() > 130.0, "{left:?}");
+        // on a face of its own colour there is room to see the line to it
+        let faces = Around {
+            on_faces: true,
+            ..Around::default()
+        };
+        let there = to(vec2(0.0, -1.0), &faces).unwrap();
+        assert!(there.distance_to_pos(middle) >= LEAD, "{there:?}");
         // where something else stands it goes around it
         around.taken.push(above);
         let other = to(vec2(0.0, -1.0), &around).unwrap();

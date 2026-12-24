@@ -392,6 +392,20 @@ pub const TAG_COLOURS: [Color32; 8] = [
     Color32::from_rgb(190, 190, 190),
 ];
 
+/// The colours of a scene's mesh by area (in 3D by volume), of which the faces take a half and
+/// [`MESH_BODY`] the other: told apart as they are then, from each other, from that and from the
+/// accent colour, on the views' background (dark in either theme).
+pub const AREA_COLOURS: [Color32; 8] = [
+    rgb(0x0000ff),
+    rgb(0xffcc00),
+    rgb(0x00cc00),
+    rgb(0x00ffff),
+    rgb(0xff00ff),
+    rgb(0x9999ff),
+    rgb(0xffccff),
+    rgb(0x99ff00),
+];
+
 /// The totals' colours by letter (a categorical set apart from the points'), (light, dark).
 pub const TOTAL_COLOURS: [(Color32, Color32); 8] = [
     (

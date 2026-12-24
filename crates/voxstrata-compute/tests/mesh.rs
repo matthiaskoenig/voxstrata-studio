@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use supervised::{BOUND, appears};
 use tempfile::TempDir;
-use voxstrata_compute::mesh::{self, MESHES, MeshEvent, MeshRun};
+use voxstrata_compute::mesh::{self, Check, MESHES, MeshEvent, MeshRun};
 use voxstrata_devhost::fakes;
 
 const MESH: &str = r#"{"tags": [], "vertices": []}"#;
@@ -61,13 +61,18 @@ impl Bench {
     }
 
     fn start_killing(&self, key: &str, kill_after: Duration) -> Build {
+        self.start_checked(key, kill_after, Box::new(|_, _| Ok(())))
+    }
+
+    fn start_checked(&self, key: &str, kill_after: Duration, check: Check) -> Build {
         let (wake, woken) = channel();
         let wake = Arc::new(move || {
             let _ = wake.send(());
         });
         let dir = self.meshes().join(key);
         let scene = json!({"dimension": 2});
-        let run = MeshRun::start_killing(self.simulator.clone(), scene, dir, wake, kill_after);
+        let run =
+            MeshRun::start_killing(self.simulator.clone(), scene, dir, check, wake, kill_after);
         Build {
             run,
             woken,
@@ -266,6 +271,80 @@ fn an_error_names_no_folder_that_is_gone() {
 }
 
 #[test]
+fn a_mesh_gets_its_place_only_when_it_is_that_of_its_key() {
+    let bench = Bench::new(json!({"frames": "frames"}));
+    let long = Duration::from_secs(100);
+    let folder = bench.meshes().join(KEY);
+    let place = folder.clone();
+    let check: Check = Box::new(move |made, goes_on| {
+        assert!(goes_on() && made.join("mesh.json").is_file());
+        assert!(!place.exists(), "it has no name of a key yet");
+        Err("A file changed.".to_owned())
+    });
+    let mut build = bench.start_checked(KEY, long, check);
+    assert_eq!(build.end(), MeshEvent::Failed("A file changed.".into()));
+    assert_eq!(bench.stored(), [""; 0]);
+
+    // one that another window made meanwhile stays as it is
+    let place = folder.clone();
+    let check: Check = Box::new(move |_, _| {
+        std::fs::create_dir(&place).unwrap();
+        std::fs::write(place.join("mesh.json"), "that of another window").unwrap();
+        Err("A file changed.".to_owned())
+    });
+    let mut build = bench.start_checked(KEY, long, check);
+    assert!(matches!(build.end(), MeshEvent::Failed(_)));
+    assert_eq!(bench.stored(), [KEY]);
+    let made = std::fs::read_to_string(folder.join("mesh.json")).unwrap();
+    assert_eq!(made, "that of another window");
+    bench.nothing_is_left();
+}
+
+#[test]
+fn a_build_is_stopped_while_its_mesh_is_looked_at() {
+    let bench = Bench::new(json!({"frames": "frames"}));
+    let (looks, looked) = channel();
+    let check: Check = Box::new(move |_, goes_on| {
+        looks.send(()).unwrap();
+        let end = Instant::now() + BOUND;
+        while goes_on() {
+            assert!(Instant::now() < end, "it is not stopped");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    });
+    let mut build = bench.start_checked(KEY, Duration::from_secs(100), check);
+    looked.recv_timeout(BOUND).expect("it looks");
+    build.run.stop();
+    assert_eq!(build.end(), MeshEvent::Stopped);
+    assert_eq!(bench.stored(), [""; 0]);
+    bench.nothing_is_left();
+}
+
+#[test]
+fn meshes_that_are_removed_again_and_again_disturb_no_build() {
+    let bench = Bench::new(json!({"frames": "frames"}));
+    let (runs, done) = (
+        bench.runs(),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let over = done.clone();
+    let removes = std::thread::spawn(move || {
+        while !over.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = mesh::remove_kept(&runs);
+            // (many times as often as anybody clicks, but not without a pause)
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    });
+    let ends: Vec<MeshEvent> = (0..40).map(|_| bench.start(KEY).end()).collect();
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    removes.join().unwrap();
+    let made = |end: &MeshEvent| matches!(end, MeshEvent::Made(_));
+    assert!(ends.iter().all(made), "{ends:?}");
+    bench.nothing_is_left();
+}
+
+#[test]
 fn two_builds_of_one_mesh_do_not_disturb_each_other() {
     let bench = Bench::new(json!({"frames": "frames", "half_until": "go", "lines": ["here"]}));
     let mut builds = [bench.start(KEY), bench.start(KEY)];
@@ -423,6 +502,7 @@ fn the_real_mesher_makes_a_mesh() {
             simulator.into(),
             serde_json::from_str(scene).unwrap(),
             folder.clone(),
+            Box::new(|_, _| Ok(())),
             Arc::new(move || {
                 let _ = wake.send(());
             }),

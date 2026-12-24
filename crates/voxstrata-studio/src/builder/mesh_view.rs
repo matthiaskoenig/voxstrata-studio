@@ -10,9 +10,11 @@ use voxstrata_doc::builder::facts::MeshTag;
 use voxstrata_doc::format::format_count;
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::{
-    Colormap, EdgeStyle, FemGeometry, FemId, FemLayer, LayerKind, Scale, Segment,
+    Colormap, EdgeStyle, FEM_TAGS, FemGeometry, FemId, FemLayer, LayerKind, Scale, Segment,
 };
-use voxstrata_ui::tokens::{MESH_BODY, TAG_COLOURS};
+use voxstrata_ui::tokens::{AREA_COLOURS, MESH_BODY, TAG_COLOURS};
+
+use crate::geometry::area_swatch;
 
 /// The mesh, in the renderer of the scene.
 pub(crate) const FEM: FemId = 1;
@@ -26,6 +28,71 @@ const NAMED: usize = 48;
 
 /// The most lines drawn of the edges of a 3D mesh.
 const MAX_EDGES: usize = 200_000;
+
+/// The share of a tag's colour in a face that is tinted (`TINT` of the renderer's `fem.wgsl`).
+const TINT: f32 = 0.5;
+
+/// The colour of the wall number `k`: grey past those there are colours for.
+pub(crate) fn wall_colour(k: usize) -> Color32 {
+    TAG_COLOURS.get(k).copied().unwrap_or(MESH_BODY)
+}
+
+/// What is said where `count` tags, called `what`, are more than the `colours` there are; none
+/// where they are not.
+pub(crate) fn too_many(count: usize, colours: usize, what: &str) -> Option<String> {
+    (count > colours).then(|| {
+        format!("Only {colours} of the {count} {what} have a colour. The others are grey.")
+    })
+}
+
+/// The areas of a mesh, in 3D its volumes, where it has more than one.
+struct Areas {
+    names: Vec<String>,
+    /// How many of them have a colour, the first ones.
+    coloured: usize,
+    /// The bit of the first in the tags of the faces, after those of the walls.
+    first: usize,
+    /// Whether one that has a colour has no face with it: it lies inside, or walls have its faces.
+    hidden: bool,
+}
+
+/// Finds the areas of `mesh` and notes them in the tags of the faces of `geometry`, whose walls
+/// come first there: a face of both is drawn as that of the wall.
+fn areas(mesh: &FemMesh, geometry: &mut FemGeometry) -> Option<Areas> {
+    if mesh.cell_tags.len() < 2 {
+        return None;
+    }
+    let bits = FEM_TAGS as usize;
+    // (in 2D the walls are lines)
+    let first = if mesh.dim == 2 {
+        0
+    } else {
+        mesh.facet_tags.len().min(bits)
+    };
+    let coloured = mesh.cell_tags.len();
+    let coloured = coloured.min(AREA_COLOURS.len()).min(bits - first);
+    let mut of = vec![0u32; mesh.cells.len()];
+    for (k, (_, cells)) in mesh.cell_tags.iter().take(coloured).enumerate() {
+        for cell in cells {
+            of[*cell as usize] |= 1 << (first + k);
+        }
+    }
+    for (tags, cell) in geometry.tags.iter_mut().zip(&geometry.cell_of) {
+        *tags |= of[*cell as usize];
+    }
+    let outside = geometry.tags.iter().take(geometry.boundary as usize);
+    let seen = outside.fold(0, |seen, tags| seen | (tags & tags.wrapping_neg()));
+    Some(Areas {
+        names: mesh
+            .cell_tags
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect(),
+        coloured,
+        first,
+        hidden: (0..coloured).any(|k| seen & (1 << (first + k)) == 0),
+    })
+}
 
 /// Triangles that lie close to each other: the box around them.
 struct Pile {
@@ -48,6 +115,7 @@ pub(crate) struct MeshView {
     pub(crate) bounds: (Vec3, Vec3),
     /// The tags of the walls in 3D, each with points of it.
     walls: Vec<(String, Vec<Vec3>)>,
+    areas: Option<Areas>,
     piles: Vec<Pile>,
     cells: usize,
 }
@@ -60,7 +128,8 @@ impl MeshView {
         let maker = MeshMaker::new(Arc::new(MeshInput::new(mesh)));
         let shape = maker.surface().await;
         let shape = shape.map_err(|e| format!("The mesh cannot be drawn: {e}."))?;
-        let geometry = shape.geometry;
+        let mut geometry = shape.geometry;
+        let areas = areas(mesh, &mut geometry);
         let at = |i: u32| Vec3::from(geometry.positions[i as usize]);
         let line = |[a, b]: [Vec3; 2], normal: Vec3| Segment {
             a,
@@ -109,6 +178,7 @@ impl MeshView {
             lines,
             bounds: (low, high),
             walls: walls.collect(),
+            areas,
             piles: if is_flat {
                 Vec::new()
             } else {
@@ -139,6 +209,35 @@ impl MeshView {
         self.walls.iter().map(|(name, _)| name.as_str())
     }
 
+    /// The areas, in 3D the volumes, where there are several, each with the colour its faces have.
+    pub(crate) fn area_colours(&self) -> impl Iterator<Item = (&str, Color32)> {
+        self.areas.iter().flat_map(|areas| {
+            areas.names.iter().enumerate().map(|(k, name)| {
+                let colour = AREA_COLOURS.get(k).filter(|_| k < areas.coloured);
+                let colour = colour.map(|colour| area_swatch(*colour, TINT, MESH_BODY));
+                (name.as_str(), colour.unwrap_or(MESH_BODY))
+            })
+        })
+    }
+
+    /// What the parts of [`MeshView::area_colours`] are called.
+    pub(crate) fn areas_are(&self) -> &'static str {
+        if self.is_flat { "Areas" } else { "Volumes" }
+    }
+
+    /// What is to be said of the colours of the areas, sentences.
+    pub(crate) fn areas_say(&self) -> Vec<String> {
+        let Some(areas) = &self.areas else {
+            return Vec::new();
+        };
+        let what = if self.is_flat { "areas" } else { "volumes" };
+        let many = too_many(areas.names.len(), areas.coloured, what);
+        let hidden = areas.hidden.then(|| {
+            format!("Some {what} show no face: they lie inside, or a boundary has their faces.")
+        });
+        many.into_iter().chain(hidden).collect()
+    }
+
     /// The points of the wall `tag` among which that for its name is: middles of its faces.
     pub(crate) fn wall_points(&self, tag: &str) -> Option<&[Vec3]> {
         let mut walls = self.walls.iter();
@@ -150,18 +249,23 @@ impl MeshView {
     /// The layer that draws it at `opacity`, the wall `selected` in the colour `accent`.
     pub(crate) fn layer(&self, opacity: f32, selected: Option<&str>, accent: Color32) -> LayerKind {
         let rgba = |colour: Color32| egui::Rgba::from(colour).to_array();
-        let colours = self.wall_names().zip(TAG_COLOURS.iter().cycle());
-        let colours = colours.map(|(name, colour)| match selected == Some(name) {
-            true => rgba(accent),
-            false => rgba(*colour),
+        let walls = self.wall_names().enumerate().map(|(k, name)| {
+            rgba(match selected == Some(name) {
+                true => accent,
+                false => wall_colour(k),
+            })
         });
+        let first = self.areas.as_ref().map_or(usize::MAX, |areas| areas.first);
+        let coloured = self.areas.as_ref().map_or(0, |areas| areas.coloured);
+        let areas = AREA_COLOURS[..coloured].iter().map(|colour| rgba(*colour));
+        let colours = walls.take(first).chain(areas);
         LayerKind::Fem(FemLayer {
             fem: FEM,
             scale: Scale::Linear { lo: 0.0, hi: 1.0 },
             colormap: Colormap::default(),
             edges: EdgeStyle::All,
             tags_shown: u32::MAX,
-            tag_tint: !self.is_flat,
+            tag_tint: !self.is_flat || self.areas.is_some(),
             tag_colours: colours.collect(),
             lit: !self.is_flat,
             opacity,
@@ -253,6 +357,39 @@ fn piles(geometry: &FemGeometry) -> Vec<Pile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far apart two colours look (the distance in OKLab).
+    fn apart(a: Color32, b: Color32) -> f32 {
+        let lab = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            let cone = |r: f32, g: f32, b: f32| (r * c.r() + g * c.g() + b * c.b()).cbrt();
+            let l = cone(0.412_221_47, 0.536_332_54, 0.051_445_993_f32);
+            let m = cone(0.211_903_5, 0.680_699_5, 0.107_396_96);
+            let s = cone(0.088_302_46, 0.281_718_84, 0.629_978_7);
+            glam::vec3(
+                0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+                1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+                0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+            )
+        };
+        lab(a).distance(lab(b))
+    }
+
+    #[test]
+    fn the_colours_of_areas_are_told_apart_as_they_are_drawn() {
+        let drawn = |colour| area_swatch(colour, TINT, MESH_BODY);
+        let accent = voxstrata_ui::Theme::new(voxstrata_ui::ThemeKind::GraphiteDark)
+            .palette
+            .accent;
+        let mut all: Vec<Color32> = AREA_COLOURS.map(drawn).to_vec();
+        all.extend([MESH_BODY, drawn(accent)]);
+        for (i, a) in all.iter().enumerate() {
+            for (k, b) in all.iter().enumerate().skip(i + 1) {
+                let apart = apart(*a, *b);
+                assert!(apart > 0.1, "{i} and {k}: {apart}");
+            }
+        }
+    }
 
     /// A cube of six tetrahedra, `n` of them along x, its side at x 0 called `left`.
     fn cubes(n: u32) -> FemMesh {

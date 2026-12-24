@@ -6,13 +6,15 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use voxstrata_compute::mesh::{MESH, MESHES, discard};
+use voxstrata_compute::find::{Stop, VERSION_WITHIN, simulator_within};
+use voxstrata_compute::mesh::{Check, MESH, MESHES, discard};
 use voxstrata_doc::builder::Role;
 use voxstrata_io::mesh_json;
 
 use super::files::{file_name, read, with_stop};
 use super::mesh::{KeyOf, Known, Looked, Source, Stamp, key};
 use super::mesh_view::MeshView;
+use crate::settings::Environment;
 
 /// The most bytes read of the files a scene makes its mesh of, together.
 const MAX_SOURCES: u64 = 4 << 30;
@@ -97,7 +99,7 @@ pub(crate) fn look(
             }
         }
     }
-    let key = key(&of.scene, &found.hashes);
+    let key = key(&of.scene, &found.hashes, &of.by);
     let kept = runs.is_some_and(|runs| folder(runs, &key).join(MESH).is_file());
     Looked::Key(key, found, kept)
 }
@@ -171,28 +173,42 @@ pub(crate) async fn open(dir: &Path) -> Result<Option<MeshView>, String> {
     MeshView::new(&mesh).await.map(Some)
 }
 
-/// The mesh in the folder `dir`, which was just built of what `of` was `known` to be; or why there
-/// is none. One whose files are others by now is of neither, and is not kept.
-pub(crate) async fn open_built(
-    dir: &Path,
-    built: &str,
-    of: &KeyOf,
-    known: &Known,
-) -> Result<MeshView, String> {
-    let is_same = match look(of, Some(known), None, true, &|| true) {
-        Looked::Key(key, ..) => key == built,
-        Looked::Another | Looked::Not(_) => false,
-    };
-    if !is_same {
-        discard(dir);
-        return Err(
-            "A file of the scene changed while the mesh was built, so the mesh is not kept. Build \
-             it again."
-                .to_owned(),
-        );
-    }
-    let gone = || "The mesh was removed as soon as it was built. Build it again.".to_owned();
-    open(dir).await?.ok_or_else(gone)
+/// Finds out whether what `simulator` made is the mesh with the key `key` of `of`, before it gets
+/// its place in the store: that the files of the scene and the simulator are still those the key is
+/// of, and that it is a mesh. All is read again, whatever its size and its time say.
+pub(crate) fn check(key: String, of: KeyOf, simulator: PathBuf, env: Environment) -> Check {
+    Box::new(move |made, go_on| {
+        let is_same = match look(&of, None, None, true, go_on) {
+            Looked::Key(now, ..) => now == key,
+            Looked::Another | Looked::Not(_) => false,
+        };
+        if !is_same {
+            return Err(
+                "A file of the scene changed while the mesh was built, so the mesh is not kept. \
+                 Build it again."
+                    .to_owned(),
+            );
+        }
+        let path = made.join(MESH);
+        let bytes = read(&path, mesh_json::MAX_BYTES as u64, "a mesh").map_err(|e| {
+            let why = with_stop(&e.to_string());
+            format!("{} cannot be read: {why}", path.display())
+        })?;
+        mesh_json::read(&bytes).map_err(|why| why.to_string())?;
+        drop(bytes);
+        let now = simulator_within(Some(&simulator), &*env, VERSION_WITHIN, &Stop::default());
+        match now {
+            Ok(now) if now.version == of.by.version => Ok(()),
+            Ok(_) => Err(
+                "The simulator changed while the mesh was built, so the mesh is not kept. Build it \
+                 again."
+                    .to_owned(),
+            ),
+            Err(why) => Err(format!(
+                "The simulator does not say its version again, so the mesh is not kept. {why}"
+            )),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -202,11 +218,16 @@ mod tests {
 
     use serde_json::json;
 
+    use super::super::mesh::Mesher;
     use super::*;
 
     fn a_scene(path: &Path, role: Role) -> KeyOf {
         KeyOf {
             scene: Arc::new(json!({"mesh": {"path": path.display().to_string()}})),
+            by: Mesher {
+                version: "1.0.0".into(),
+                named: None,
+            },
             files: vec![Source {
                 pointer: "/mesh/path".into(),
                 role,

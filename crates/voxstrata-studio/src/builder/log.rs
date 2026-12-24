@@ -28,7 +28,8 @@ pub(crate) fn keep_line(log: &mut VecDeque<String>, mut line: String) {
 /// Draws the `log` called `name`: lines of one height, of which those in sight are laid out. Their
 /// text can be selected. It shows its end as that comes, unless it was scrolled away from there. It
 /// takes the height of at most `most` lines, or all there is. `widest` is how long the longest line
-/// drawn so far is, points. Returns where [`LOG_SHOWN`] of the lines end.
+/// drawn so far is, points: where all fit, there is no room left for a bar under them. Returns
+/// where [`LOG_SHOWN`] of the lines end.
 pub(crate) fn log_ui(
     ui: &mut Ui,
     log: &VecDeque<String>,
@@ -47,7 +48,10 @@ pub(crate) fn log_ui(
     ui.spacing_mut().item_spacing.y = 0.0;
     let count = log.len();
     // (the bars stand over the content: the last line and the ends keep clear of them)
-    let bar = scroll_bar_room(ui);
+    let beside = scroll_bar_room(ui);
+    let width = ui.available_width();
+    let bar_under = |widest: f32| if widest + beside > width { beside } else { 0.0 };
+    let bar = bar_under(*widest);
     let top = ui.cursor().top();
     // as many lines as fit whole
     let lines = match most {
@@ -63,7 +67,7 @@ pub(crate) fn log_ui(
     let shown = area.show_viewport(ui, |ui, view| {
         let left_top = ui.max_rect().left_top();
         let end = count as f32 * height + bar;
-        ui.set_min_size(vec2(*widest + bar, end));
+        ui.set_min_size(vec2(*widest + beside, end));
         let first = (view.min.y / height).floor().max(0.0) as usize;
         let last = ((view.max.y / height).ceil().max(0.0) as usize).min(count);
         for (i, line) in log.iter().enumerate().take(last).skip(first) {
@@ -78,6 +82,9 @@ pub(crate) fn log_ui(
             *widest = widest.max(line_ui.add(label).rect.width());
         }
     });
+    if bar_under(*widest) != bar {
+        ui.ctx().request_repaint();
+    }
     let said = ui.interact(shown.inner_rect, shown.id.with("said"), Sense::hover());
     said.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
     // (at its end the top falls between two lines, and cuts none)

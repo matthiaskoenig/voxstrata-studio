@@ -273,7 +273,7 @@ impl StudioApp {
     /// Follows the run and a click on Run, whether the window is drawn or not.
     pub(super) fn follow_runs(&mut self, ctx: &egui::Context) {
         if self.builder.is_none() {
-            return;
+            return self.follow_meshes_kept(ctx);
         }
         self.make_runner(ctx);
         let ended = self.running.run.as_mut().is_some_and(BuilderRun::follow);

@@ -140,6 +140,21 @@ impl Points {
         )
     }
 
+    /// Takes what the probe's pick on `panel` found, and the vessel there.
+    fn probed(
+        &mut self,
+        panel: usize,
+        aim: Aim,
+        hit: Option<Hit>,
+        vessel: Option<Option<VesselAt>>,
+    ) {
+        // (the pointer may have left the panel since)
+        if self.last_hover.is_some_and(|(on, _)| on == panel) {
+            self.vessel = vessel;
+            self.probe_hit = Some((panel, aim, hit));
+        }
+    }
+
     /// Whether picks or reads are running.
     pub(super) fn busy(&self) -> bool {
         self.link.in_flight() > 0
@@ -201,11 +216,11 @@ impl Studio {
         {
             let (panel, aim) = (pending.panel, pending.aim);
             self.points.hover = None;
-            self.points.vessel = self
+            let vessel = self
                 .points
                 .vessels_probed
                 .then(|| self.vessel_of(hit.as_ref()));
-            self.points.probe_hit = Some((panel, aim, hit));
+            self.points.probed(panel, aim, hit, vessel);
         }
         let points = &mut self.points;
         // with the pointer away, the perfusion at the point highlighted in the legend
@@ -921,4 +936,23 @@ pub(crate) fn axis_label(v: f64) -> String {
         number
     };
     format!("{number}{exponent}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pick_found_after_the_pointer_left_is_not_read() {
+        let hit = |points: &mut Points| {
+            points.probed(1, Aim::Solid, None, None);
+            points.probe_hit.is_some()
+        };
+        let mut points = Points::default();
+        assert!(!hit(&mut points), "the pointer is on no panel");
+        points.last_hover = Some((0, [3, 4]));
+        assert!(!hit(&mut points), "it is on another");
+        points.last_hover = Some((1, [3, 4]));
+        assert!(hit(&mut points));
+    }
 }

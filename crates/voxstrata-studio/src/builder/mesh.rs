@@ -2,10 +2,11 @@
 //! known of it. What makes a mesh is in `mesh_build.rs` and `app/running/meshing.rs`, how one is
 //! drawn in `mesh_view.rs`.
 //!
-//! A mesh has a [`key`], of all it is made of: the scene and the content of the files that names. It
-//! is worked out away from the window's thread, where the scene, or the size or the time of such a
-//! file, is another one. A mesh stays in the view until another takes its place, and is out of date
-//! while its key is not that of the scene; its tags are no facts then.
+//! A mesh has a [`key`], of all it is made of and by: the scene, the content of the files that names,
+//! and the [`Mesher`]. There is none before the simulator said its version. It is worked out away
+//! from the window's thread, where the scene, or the size or the time of such a file, is another
+//! one. A mesh stays in the view until another takes its place, and is out of date while its key is
+//! not that of the scene; its tags are no facts then.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,15 +25,43 @@ use crate::reads::Reads;
 /// What is said over the mesh of another scene than the one there is now.
 pub(crate) const CHANGED: &str = "The scene changed: build the mesh again";
 
+/// What is said over a mesh that another simulator made than there is now.
+pub(crate) const OTHER_MESHER: &str = "The simulator is another one: build the mesh again";
+
+/// What is said over a mesh while no simulator is found.
+pub(crate) const NO_MESHER: &str = "No simulator is found: this mesh may be out of date";
+
+/// The variable of the environment that names what meshes a volume, over what the scene names.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) const MESHER: &str = "VOXSTRATA_MESHER";
+
+/// What makes a mesh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mesher {
+    /// The version the simulator says.
+    pub version: String,
+    /// What `VOXSTRATA_MESHER` names in it, where that is set.
+    pub named: Option<String>,
+}
+
 /// The key of the mesh of `scene`: 64 hexadecimal digits, a SHA-256 of all that the mesh depends
 /// on. `files` are the places in the scene that name a file, each with the SHA-256 of its content.
 ///
+/// The mesher `by` is a part of it, on purpose more than the plan of this store asked for (the scene
+/// and its files): another version, or another mesher, makes another mesh of the same scene, and
+/// that must not be found in place of the one asked for without a word.
+///
 /// The key depends neither on the order of the scene's entries nor on how a number is written, nor
 /// on where the files are. The scene's maps are no part of a mesh, and so none of its key.
-pub fn key(scene: &Value, files: &[(String, [u8; 32])]) -> String {
+pub fn key(scene: &Value, files: &[(String, [u8; 32])], by: &Mesher) -> String {
     let mut scene = without_maps(scene);
     let mut hash = Sha256::new();
-    hash.update(b"voxstrata mesh 1");
+    hash.update(b"voxstrata mesh 2");
+    text(&mut hash, b'v', &by.version);
+    match &by.named {
+        Some(named) => text(&mut hash, b'm', named),
+        None => hash.update(b"-"),
+    }
     for (pointer, content) in files {
         // (the content stands for the path)
         if let Some(path) = scene.pointer_mut(pointer) {
@@ -119,6 +148,7 @@ pub(crate) struct Source {
 pub(crate) struct KeyOf {
     pub(crate) scene: Arc<Value>,
     pub(crate) files: Vec<Source>,
+    pub(crate) by: Mesher,
 }
 
 /// The files as they were read for a key: the size and the time of each, and its content's hash.
@@ -145,6 +175,8 @@ pub(crate) enum Looked {
 /// The mesh in the view.
 struct Shown {
     key: String,
+    /// What made it.
+    by: Mesher,
     mesh: Arc<MeshView>,
 }
 
@@ -170,6 +202,8 @@ pub(crate) enum MeshState {
 pub(super) struct SceneMesh {
     /// The folder of runs, beside which meshes are kept.
     runs: Option<PathBuf>,
+    /// What makes meshes now, or why nothing does; none: that is not known yet.
+    by: Option<Result<Mesher, String>>,
     /// The revision that was looked at last, and what of it matters here.
     revision: Option<u64>,
     of: Option<KeyOf>,
@@ -233,6 +267,15 @@ impl Builder {
         }
     }
 
+    /// Takes what makes meshes now, or why nothing does; none while that is looked for. Without it
+    /// no mesh has a key.
+    pub(crate) fn mesh_with(&mut self, by: Option<Result<Mesher, String>>) {
+        if self.mesh.by != by {
+            self.mesh.by = by;
+            self.mesh.due = true;
+        }
+    }
+
     /// Looks again whether the mesh is kept: something was done to the store.
     pub(crate) fn look_for_mesh(&mut self) {
         self.mesh.due = true;
@@ -276,10 +319,14 @@ impl Builder {
     }
 
     /// The key of the scene, with what it is of; none while it has none.
-    pub(crate) fn mesh_key(&self) -> Option<(String, KeyOf, Known)> {
+    pub(crate) fn mesh_key(&self) -> Option<(String, KeyOf)> {
         let key = self.mesh.key.as_ref()?.as_ref().ok()?;
-        let (of, known) = (self.mesh.of.clone()?, self.mesh.known.clone()?);
-        Some((key.clone(), of, known))
+        Some((key.clone(), self.mesh.of.clone()?))
+    }
+
+    /// Whether the scene has the key `key` now.
+    pub(crate) fn mesh_has_key(&self, key: &str) -> bool {
+        matches!(&self.mesh.key, Some(Ok(now)) if now == key)
     }
 
     /// The scene as the mesher gets it: with absolute paths, and without its maps, which are no
@@ -292,8 +339,8 @@ impl Builder {
         Ok(without_maps(&absolute?.1))
     }
 
-    /// Takes in the mesh `made` with the key `key`, which was built for this study.
-    pub(crate) fn mesh_made(&mut self, key: String, made: MeshView) {
+    /// Takes in the mesh `made` with the key `key`, which was built for this study `by` that mesher.
+    pub(crate) fn mesh_made(&mut self, key: String, by: Mesher, made: MeshView) {
         let part = &mut self.mesh;
         let is_current = part.key.as_ref() == Some(&Ok(key.clone()));
         // (the scene went on: what there is to see of it is of an earlier one too)
@@ -303,6 +350,7 @@ impl Builder {
             part.read = Some(key.clone());
             part.shown = Some(Shown {
                 key,
+                by,
                 mesh: Arc::new(made),
             });
         }
@@ -312,8 +360,13 @@ impl Builder {
     /// What is said over the view of its mesh.
     pub(crate) fn mesh_says(&self) -> Option<&'static str> {
         let part = &self.mesh;
-        let old = part.shown.is_some() && part.key.is_some() && part.current().is_none();
-        (old && part.reading.in_flight() == 0).then_some(CHANGED)
+        let shown = part.shown.as_ref()?;
+        let old = part.key.is_some() && part.current().is_none();
+        (old && part.reading.in_flight() == 0).then_some(match &part.by {
+            Some(Err(_)) => NO_MESHER,
+            Some(Ok(by)) if *by != shown.by => OTHER_MESHER,
+            _ => CHANGED,
+        })
     }
 
     /// Whether the mesh in the view is not that of the scene as it is now.
@@ -377,14 +430,28 @@ impl Builder {
     fn look_at_mesh(&mut self, ctx: &Context) {
         if !self.has_mesh() {
             if self.mesh.of.is_some() || self.mesh.shown.is_some() || self.mesh.nowhere.is_some() {
-                let runs = self.mesh.runs.take();
+                let (runs, by) = (self.mesh.runs.take(), self.mesh.by.take());
                 self.mesh = SceneMesh::default();
-                self.mesh.runs = runs;
+                (self.mesh.runs, self.mesh.by) = (runs, by);
             }
             self.mesh.due = false;
             self.mesh.revision = Some(self.doc.revision());
             return;
         }
+        let by = match self.mesh.by.clone() {
+            Some(Ok(by)) => by,
+            unknown => {
+                // (what was read of the files stays known)
+                let part = &mut self.mesh;
+                if part.of.take().is_some() {
+                    part.asked.fetch_add(1, Ordering::Relaxed);
+                }
+                part.key = unknown.map(|by| Err(by.err().unwrap_or_default()));
+                (part.nowhere, part.kept, part.due) = (None, false, false);
+                part.revision = Some(self.doc.revision());
+                return self.mesh.follow(ctx);
+            }
+        };
         // (the files named are those of this revision by now; a study that is saved elsewhere names
         // others with no edit)
         let files = self.mesh_sources();
@@ -394,17 +461,18 @@ impl Builder {
             (None, Err(why)) => self.mesh.nowhere.as_ref() == Some(why),
             _ => false,
         };
-        if self.mesh.revision != revision || !same_files {
+        let same_mesher = self.mesh.of.as_ref().is_none_or(|of| of.by == by);
+        if self.mesh.revision != revision || !same_files || !same_mesher {
             let scene = self.doc.value(Part::Scene);
             let part = &mut self.mesh;
             part.revision = revision;
             let same_scene = part.of.as_ref().is_some_and(|of| *of.scene == *scene);
-            if !(same_files && (same_scene || files.is_err())) {
+            if !(same_files && same_mesher && (same_scene || files.is_err())) {
                 part.asked.fetch_add(1, Ordering::Relaxed);
                 match files {
                     Ok(files) => {
                         let scene = Arc::new(scene.clone());
-                        part.of = Some(KeyOf { scene, files });
+                        part.of = Some(KeyOf { scene, files, by });
                         part.nowhere = None;
                         part.due = true;
                     }
@@ -483,7 +551,9 @@ impl SceneMesh {
                 Ok(Some(mesh)) if is_current => {
                     let mesh = Arc::new(mesh);
                     self.refused = None;
-                    self.shown = Some(Shown { key, mesh });
+                    if let Some(by) = self.of.as_ref().map(|of| of.by.clone()) {
+                        self.shown = Some(Shown { key, by, mesh });
+                    }
                 }
                 // (it went meanwhile)
                 Ok(None) if is_current => self.kept = false,
