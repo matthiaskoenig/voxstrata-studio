@@ -787,8 +787,12 @@ fn a_map_of_whole_numbers_is_drawn_and_said() {
 fn a_map_without_a_value_says_so() {
     let (_root, path) = mapped(&MapBuilder::new([3, 4], |_, _| f64::NAN));
     let h = opened(&path);
-    // (the simulator reads it: a warning)
-    assert_at_the_path(&h, Level::Warning, &["No pixel of", "has a value"]);
+    // (nothing uses it: a warning)
+    assert_at_the_path(
+        &h,
+        Level::Warning,
+        &["No pixel of", "has a value", NOT_USED],
+    );
     assert_says(&h, "No pixel of it has a value.");
     assert_eq!(maps_drawn(&h), 0);
 }
@@ -1274,13 +1278,74 @@ fn a_map_with_a_broken_chunk_is_said_at_its_path() {
     drop(h);
     over_the_map(&path, json!(ONE));
     let mut h = opened(&path);
-    assert_at_the_path(&h, Level::Error, &["c/0/0"]);
+    let said = "maps/fat.zarr cannot be read: its chunk c/0/0 is damaged. Write the map again.";
+    assert_eq!(levels_at_the_path(&h), [(Level::Error, said.to_owned())]);
+    assert_says(&h, "Its chunk c/0/0 is damaged. Write the map again.");
     write_map(&path, "fat", &small());
     h.event(Event::WindowFocused(true));
     settle(&mut h);
     assert_eq!(levels_at_the_path(&h), []);
     switch(&mut h, "fat");
     assert_eq!(maps_drawn(&h), 1);
+}
+
+/// The simulator fails at the first point where a map has no value: one without any stops every run
+/// that uses it, until it was written anew.
+#[test]
+fn a_map_without_a_value_is_an_error_where_it_is_used() {
+    let (_root, path) = with_maps(&[("fat", json!({"no_value": -9}))]);
+    let empty = MapBuilder::new([3, 4], |r, _| if r == 0 { -9.0 } else { f64::NAN });
+    write_map(&path, "fat", &empty);
+    let h = opened(&path);
+    assert_at_the_path(
+        &h,
+        Level::Warning,
+        &["No pixel of maps/fat.zarr has a value", NOT_USED],
+    );
+    drop(h);
+    over_the_map(&path, json!(ONE));
+    let mut h = opened(&path);
+    let parts = [
+        "No pixel of maps/fat.zarr has a value",
+        "a run that uses it fails",
+    ];
+    assert_at_the_path(&h, Level::Error, &parts);
+    assert_says(&h, "No pixel of it has a value.");
+    write_map(&path, "fat", &small());
+    h.event(Event::WindowFocused(true));
+    settle(&mut h);
+    assert_eq!(levels_at_the_path(&h), []);
+}
+
+/// The simulator samples an infinite value as any other: it is beyond the ends of a table.
+#[test]
+fn a_map_of_infinite_values_is_no_error() {
+    let map = MapBuilder::new([3, 4], |_, _| f64::INFINITY);
+    let (_root, path) = mapped(&map);
+    over_the_map(&path, json!(ONE));
+    let mut h = opened(&path);
+    let parts = ["Studio cannot draw", "infinite", "The simulator reads it."];
+    assert_at_the_path(&h, Level::Warning, &parts);
+    assert_says(&h, "infinite");
+    select(&mut h, "S");
+    assert_says(&h, "The map fat goes from infinity to infinity.");
+    drop(h);
+    // some of them: a point beyond the finite ones is not outside the map on that side
+    let some = MapBuilder::new([3, 4], |r, c| {
+        if r + c == 0 {
+            f64::INFINITY
+        } else {
+            (10 * r + c) as f64
+        }
+    });
+    let (_root, path) = mapped(&some);
+    over_the_map(&path, json!([[-1, 1], [1, 2], [30, 3]]));
+    let mut h = opened(&path);
+    assert_eq!(levels_at_the_path(&h), []);
+    select(&mut h, "S");
+    assert_says(&h, "The map fat goes from 1 to infinity.");
+    let outside = "Outside the map, which goes from 1 to infinity.";
+    assert_eq!(h.query_all_by_label(outside).count(), 1);
 }
 
 /// What only Studio does not do is no error of the study.

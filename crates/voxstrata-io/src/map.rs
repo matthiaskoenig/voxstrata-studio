@@ -57,9 +57,9 @@ struct SimulatorReads {
     /// The names of its data types, each with those it has in Zarr v2.
     data_types: [(&'static str, [&'static str; 2]); 2],
     /// Its codecs, each with what it makes.
-    codecs: [(&'static str, Makes); 9],
-    /// Its compressors in Zarr v2.
-    compressors: [&'static str; 1],
+    codecs: [(&'static str, Makes); 10],
+    /// Its codecs in Zarr v2, each as a filter or as the compressor.
+    codecs_v2: [&'static str; 3],
 }
 
 /// What a codec makes of what it is given when an array is written.
@@ -78,13 +78,15 @@ const SIMULATOR_READS: SimulatorReads = SimulatorReads {
         ("reshape", Makes::Array),
         ("zarrs.squeeze", Makes::Array),
         ("bytes", Makes::Bytes),
+        // (another name of the same)
+        ("endian", Makes::Bytes),
         ("packbits", Makes::Bytes),
         (SHARDING, Makes::Bytes),
         ("crc32c", Makes::OtherBytes),
         ("numcodecs.shuffle", Makes::OtherBytes),
         ("zstd", Makes::OtherBytes),
     ],
-    compressors: ["zstd"],
+    codecs_v2: ["fixedscaleoffset", "shuffle", "zstd"],
 };
 
 const SHARDING: &str = "sharding_indexed";
@@ -101,7 +103,11 @@ pub enum Fault {
 /// What reading all that is drawn of a map tells.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Survey {
-    /// The least and the greatest value; none where no pixel has one.
+    /// The least and the greatest value, which may be infinite, as the simulator samples them;
+    /// none where no pixel has one.
+    pub values: Option<[f64; 2]>,
+    /// The least and the greatest of the finite ones, which have a place on a scale; none where
+    /// there is none.
     pub range: Option<[f64; 2]>,
     /// A number of all the values, another one where a value is another.
     pub fingerprint: u64,
@@ -150,6 +156,27 @@ impl std::fmt::Debug for MapImage {
             .field("size", &self.size)
             .field("bounds_um", &self.bounds_um())
             .finish_non_exhaustive()
+    }
+}
+
+/// What is said of the file `name` of a map that does not hold what it should.
+fn damaged(name: &str) -> String {
+    format!("its {name} is damaged. Write the map again")
+}
+
+/// Why the file `name` of a map could not be read, for who made the map: without the words of the
+/// decoder, which are of no use there.
+fn unread(name: &str, why: DataError) -> DataError {
+    match why {
+        DataError::Metadata(_) => DataError::Failed(damaged(name)),
+        DataError::Store { message, .. } => {
+            // (without the number of an error of the system: "Permission denied (os error 13)")
+            let message = message.split(" (os error").next().unwrap_or_default();
+            DataError::Failed(format!(
+                "its {name} cannot be read: {message}. Check that file, or write the map again"
+            ))
+        }
+        why => why,
     }
 }
 
@@ -326,13 +353,16 @@ fn refused_v2(old: &Value) -> Option<String> {
     if !data_types.any(|(_, names)| names.contains(&name)) {
         return Some(other_data_type(name));
     }
+    let is_read = |codec: &Value| {
+        let id = codec["id"].as_str().unwrap_or("without a name");
+        SIMULATOR_READS.codecs_v2.contains(&id)
+    };
     let compressor = &old["compressor"];
-    let id = compressor["id"].as_str().unwrap_or("without a name");
-    let is_read = compressor.is_null() || SIMULATOR_READS.compressors.contains(&id);
-    let filters = old["filters"]
-        .as_array()
-        .is_some_and(|filters| !filters.is_empty());
-    if !is_read || filters || old["order"] != "C" {
+    let mut filters = old["filters"].as_array().into_iter().flatten();
+    if !(compressor.is_null() || is_read(compressor))
+        || !filters.all(is_read)
+        || old["order"] != "C"
+    {
         return Some("it is Zarr v2, and a map is Zarr v3".into());
     }
     None
@@ -353,16 +383,16 @@ enum Metadata {
 
 /// The metadata of the array at the root of `store`.
 async fn metadata(store: &dyn Store) -> Result<Metadata, IoError> {
-    let Some(meta) = zarr3::metadata_if_any(store, "").await? else {
-        let Some(old) = store.get(".zarray", ByteRange::All).await? else {
+    let meta = zarr3::metadata_if_any(store, "").await;
+    let Some(meta) = meta.map_err(|why| unread("zarr.json", why))? else {
+        let old = store.get(".zarray", ByteRange::All).await;
+        let Some(old) = old.map_err(|why| unread(".zarray", why))? else {
             return Err(no_map(
                 "it is no Zarr v3 array: there is no zarr.json in it",
             ));
         };
-        // (what is no JSON is refused by what it lacks)
-        return Ok(Metadata::V2(
-            serde_json::from_slice(&old).unwrap_or_default(),
-        ));
+        let old = serde_json::from_slice(&old);
+        return Ok(Metadata::V2(old.map_err(|_| no_map(damaged(".zarray")))?));
     };
     if meta["zarr_format"].as_u64() != Some(3) {
         return Err(no_map("it is not Zarr v3"));
@@ -533,7 +563,7 @@ impl MapImage {
         self.kept.lock().expect("what is kept of the map")
     }
 
-    /// The least and the greatest of its values; none where no pixel has one.
+    /// The least and the greatest of its finite values; none where there is none.
     pub async fn range(&self) -> Result<Option<[f64; 2]>, IoError> {
         let survey = self.survey(&|| true).await?;
         Ok(survey.and_then(|survey| survey.range))
@@ -559,11 +589,15 @@ impl MapImage {
         let [high, wide] = [shape[0], shape[1]];
         let [rows, cols] = self.size;
         let every = self.every;
-        let mut ends = [f64::INFINITY, f64::NEG_INFINITY];
+        const NONE: [f64; 2] = [f64::INFINITY, f64::NEG_INFINITY];
+        let [mut all, mut finite] = [NONE; 2];
+        // (NaN, which is no value, is never the least or the greatest)
+        let with = |ends: [f64; 2], v: f64| [ends[0].min(v), ends[1].max(v)];
         let mut take = |v: f64| {
+            all = with(all, v);
             // (an infinite value has a colour, but no place on a scale)
             if v.is_finite() {
-                ends = [ends[0].min(v), ends[1].max(v)];
+                finite = with(finite, v);
             }
         };
         let mut fingerprint = 0xcbf2_9ce4_8422_2325u64;
@@ -597,8 +631,10 @@ impl MapImage {
                 }
             }
         }
+        let known = |ends: [f64; 2]| (ends[0] <= ends[1]).then_some(ends);
         Ok(Some(Survey {
-            range: (ends[0] <= ends[1]).then_some(ends),
+            values: known(all),
+            range: known(finite),
             fingerprint,
         }))
     }
@@ -706,9 +742,15 @@ impl MapImage {
         }
     }
 
+    /// What the file of a chunk is called where it is said: `chunk c/0/0`.
+    fn name_of(&self, at: [u64; 2]) -> String {
+        format!("chunk {}", self.array.file_of(&at))
+    }
+
     /// The values of a chunk; none for one that is not there.
     async fn read(&self, at: [u64; 2]) -> Result<Option<Vec<f64>>, DataError> {
-        let mut chunk = self.array.read_chunk_f64(self.store.as_ref(), &at).await?;
+        let chunk = self.array.read_chunk_f64(self.store.as_ref(), &at).await;
+        let mut chunk = chunk.map_err(|why| unread(&self.name_of(at), why))?;
         for v in chunk.iter_mut().flatten() {
             *v = self.valid(*v);
         }

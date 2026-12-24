@@ -856,6 +856,22 @@ impl Array {
         self.sharding.as_ref().map_or(&self.chunk, |s| &s.inner)
     }
 
+    /// The file which the read chunk at `coords` is in: its own, or that of its shard.
+    pub(crate) fn file_of(&self, coords: &[u64]) -> String {
+        match &self.sharding {
+            None => self.key(coords),
+            Some(s) => {
+                let per = self
+                    .chunk
+                    .iter()
+                    .zip(&s.inner)
+                    .map(|(chunk, inner)| chunk / inner);
+                let shard: Vec<u64> = coords.iter().zip(per).map(|(c, per)| c / per).collect();
+                self.key(&shard)
+            }
+        }
+    }
+
     fn key(&self, chunk: &[u64]) -> String {
         let sep = self.separator.to_string();
         let coords: Vec<String> = chunk.iter().map(u64::to_string).collect();

@@ -58,7 +58,12 @@ impl BuilderEditors<'_> {
                     let table = same_everywhere(
                         field,
                         map,
-                        self.facts.maps.get(*map).and_then(MapFact::values),
+                        // (a table begins with two finite numbers)
+                        self.facts
+                            .maps
+                            .get(*map)
+                            .and_then(MapFact::values)
+                            .filter(|ends| ends.iter().all(|end| end.is_finite())),
                     );
                     edits.push(field.give(table));
                 }
@@ -314,6 +319,9 @@ impl Ends {
 
     fn words(self) -> [String; 2] {
         self.range.map(|v| {
+            if v.is_infinite() {
+                return if v > 0.0 { "infinity" } else { "-infinity" }.into();
+            }
             if self.rounded(v) == 0.0 {
                 return "0".into();
             }
@@ -395,10 +403,14 @@ mod tests {
         assert_eq!(said(5.0, 5.0), "5 to 5");
         assert_eq!(said(0.0, 0.0), "0 to 0");
         assert_eq!(said(0.0, 4998.0), "0 to 4998");
+        assert_eq!(said(f64::NEG_INFINITY, 2.5), "-infinity to 2.5");
+        assert_eq!(said(1.0, f64::INFINITY), "1 to infinity");
         let _ = said(-f64::MAX, f64::MAX);
         let is_outside = |v: f64, range| Ends::of(range).is_outside(v);
         assert!(!is_outside(0.7, [0.1, 0.699_98]));
         assert!(is_outside(1000.1, [1000.2, 1000.9]));
+        // (a run samples infinite values, which are beyond every point)
+        assert!(!is_outside(1e300, [1.0, f64::INFINITY]) && is_outside(0.9, [1.0, f64::INFINITY]));
         assert!(!is_outside(5.0, [5.0; 2]) && is_outside(5.1, [5.0; 2]));
     }
 

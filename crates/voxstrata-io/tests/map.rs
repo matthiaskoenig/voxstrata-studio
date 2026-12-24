@@ -428,6 +428,12 @@ fn a_codec_is_an_error_of_a_run_where_the_simulator_lacks_it() {
     // the codecs, whether the simulator reads them and whether Studio draws them as well
     let cases = [
         (json!([float]), true, true),
+        // (another name of `bytes`)
+        (
+            json!([{"name": "endian", "configuration": {"endian": "little"}}]),
+            true,
+            false,
+        ),
         (after(zstd.clone()), true, true),
         (after(crc.clone()), true, true),
         (shard(after(zstd.clone()), after(crc.clone())), true, true),
@@ -545,12 +551,47 @@ fn a_map_of_zarr_v2_is_judged_as_the_simulator_reads_it() {
         meta[key] = value;
         meta
     };
+    let scaled = json!({
+        "id": "fixedscaleoffset", "offset": 0, "scale": 1, "dtype": "<f4", "astype": "<f4",
+    });
     let cases = [
         (plain.clone(), true),
         (with("dtype", json!(">f8")), true),
         (with("compressor", json!({"id": "zstd", "level": 1})), true),
         (with("compressor", json!({"id": "gzip", "level": 1})), false),
         (with("order", json!("F")), false),
+        (with("filters", json!([])), true),
+        (
+            with("filters", json!([{"id": "shuffle", "elementsize": 4}])),
+            true,
+        ),
+        (with("filters", json!([scaled])), true),
+        (
+            with("filters", json!([scaled, {"id": "zstd", "level": 1}])),
+            true,
+        ),
+        (
+            with("filters", json!([{"id": "delta", "dtype": "<f4"}])),
+            false,
+        ),
+        (with("filters", json!([{"id": "crc32c"}])), false),
+        (
+            with("filters", json!([{"id": "bitround", "keepbits": 3}])),
+            false,
+        ),
+        (
+            with("compressor", json!({"id": "shuffle", "elementsize": 4})),
+            true,
+        ),
+        (with("compressor", scaled.clone()), true),
+        (with("compressor", json!({"id": "crc32c"})), false),
+        (
+            with(
+                "compressor",
+                json!({"id": "blosc", "cname": "lz4", "clevel": 5, "shuffle": 1}),
+            ),
+            false,
+        ),
     ];
     for (meta, runs) in cases {
         let dir = tempfile::tempdir().unwrap();
@@ -646,4 +687,66 @@ fn a_chunk_past_the_bound_is_refused() {
     std::fs::write(dir.path().join("zarr.json"), meta.to_string()).unwrap();
     let image = open(dir.path(), &plain()).unwrap();
     assert_eq!(range(&image), Some([3.0, 3.0]));
+}
+
+// --- what is said of a broken one ----------------------------------------------------------------
+
+/// What is wrong with a map is said in words: which file it is and what to do, and no error of the
+/// program that reads it.
+#[test]
+fn a_broken_map_is_said_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = MapBuilder::new([10, 10], |_, _| 1.0);
+    map.write(dir.path());
+    let gzip = |meta: &mut Value| {
+        meta["codecs"][1] = json!({"name": "gzip", "configuration": {"level": 5}});
+    };
+    let blosc = |meta: &mut Value| {
+        meta["codecs"][1] = json!({"name": "blosc", "configuration": {"cname": "lz4"}});
+    };
+    let bare = |meta: &mut Value| meta["codecs"] = json!([meta["codecs"][0]]);
+    let crc = |meta: &mut Value| meta["codecs"][1] = json!({"name": "crc32c"});
+    let zstd = |_: &mut Value| {};
+    for change in [&zstd as &dyn Fn(&mut Value), &gzip, &blosc, &bare, &crc] {
+        let mut meta = map.metadata();
+        change(&mut meta);
+        std::fs::write(dir.path().join("zarr.json"), meta.to_string()).unwrap();
+        for bytes in [
+            &b""[..],
+            b"no chunk",
+            &[
+                0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+            ],
+        ] {
+            std::fs::write(dir.path().join("c/0/0"), bytes).unwrap();
+            let image = open(dir.path(), &plain()).unwrap();
+            let survey = block_on(image.range()).unwrap_err().to_string();
+            let tile = block_on(image.values(key(0, 0, 0)))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(survey, "its chunk c/0/0 is damaged. Write the map again");
+            assert_eq!(tile, survey);
+        }
+    }
+    // a chunk that is there and is no file
+    std::fs::remove_file(dir.path().join("c/0/0")).unwrap();
+    std::fs::create_dir(dir.path().join("c/0/0")).unwrap();
+    let said = block_on(open(dir.path(), &plain()).unwrap().range())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        said.starts_with("its chunk c/0/0 cannot be read: it is no file."),
+        "{said}"
+    );
+    // and its metadata
+    for name in ["zarr.json", ".zarray"] {
+        let dir = tempfile::tempdir().unwrap();
+        for text in ["{\"zarr_format\": 3,", "", "no JSON"] {
+            std::fs::write(dir.path().join(name), text).unwrap();
+            let Some(Fault::Run(said)) = block_on(check(&FsStore::new(dir.path()))) else {
+                panic!("{name} {text}");
+            };
+            assert_eq!(said, format!("its {name} is damaged. Write the map again"));
+        }
+    }
 }

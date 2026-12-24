@@ -31,7 +31,7 @@ pub enum MapFault {
     Broken(String),
     /// Studio does not draw them, though the simulator reads them: why.
     NotDrawn(String),
-    /// No pixel has a value.
+    /// No pixel has a value, so the simulator fails at the first point it samples there.
     Empty,
 }
 
@@ -40,7 +40,7 @@ pub enum MapFault {
 pub enum MapFact {
     /// They are being read.
     Reading,
-    /// The least and the greatest of them all.
+    /// The least and the greatest of them all, which may be infinite.
     Range([f64; 2]),
     /// No pixel has one.
     Empty,

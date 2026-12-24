@@ -1518,6 +1518,8 @@ fn a_map_is_an_error_where_a_run_would_fail_of_it() {
         &(|i| file(i, FileFact::Missing)) as &dyn Fn(usize) -> Option<(Level, String)>,
         &|i| file(i, FileFact::Unreadable(why())),
         &|i| values(i, MapFault::Broken(why())),
+        // (the simulator fails at the first point it samples there)
+        &|i| values(i, MapFault::Empty),
     ] {
         let (first, other) = (of(0), of(last));
         assert_eq!(level(&first), Some(Level::Error));
@@ -1534,7 +1536,6 @@ fn a_map_is_an_error_where_a_run_would_fail_of_it() {
             assert!(said.as_ref().unwrap().1.starts_with("Studio cannot draw "));
             assert!(ends(&said, "it is so. The simulator reads it."), "{said:?}");
         }
-        assert_eq!(level(&values(i, MapFault::Empty)), Some(Level::Warning));
         assert_eq!(file(i, FileFact::Found), None);
     }
     // what is wrong with the file is said once

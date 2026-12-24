@@ -43,7 +43,7 @@ pub(crate) struct ReadMap {
     /// The number of its picture: another one where anything of it is another.
     pub(crate) id: SlideId,
     pub(crate) image: MapImage,
-    /// The least and the greatest value.
+    /// The least and the greatest value that is finite.
     pub(crate) range: [f64; 2],
     survey: Survey,
     spec: MapSpec,
@@ -86,7 +86,7 @@ impl SceneMap {
         match (&self.state, &self.drawn) {
             (State::Not(_, fact), _) => *fact,
             // (what it was, while it is read anew)
-            (_, Some(map)) => MapFact::Range(map.range),
+            (_, Some(map)) => map.survey.values.map_or(MapFact::Empty, MapFact::Range),
             (_, None) => MapFact::Reading,
         }
     }
@@ -149,7 +149,8 @@ impl Maps {
     /// Reads those anew whose values could not be read: they may have been written since.
     pub(super) fn read_the_broken(&mut self) {
         for (i, map) in self.all.iter_mut().enumerate() {
-            if matches!(map.fault, Some(MapFault::Broken(_))) && map.state != State::Reading {
+            let stops_a_run = matches!(map.fault, Some(MapFault::Broken(_) | MapFault::Empty));
+            if stops_a_run && map.state != State::Reading {
                 map.state = State::Reading;
                 self.due.push_back(i);
                 self.changed = true;
@@ -208,14 +209,17 @@ impl Maps {
         for (_, i, answer) in answers {
             self.answered(i, answer);
         }
-        if let Some(why) = self.reads.panics().pop() {
+        // (why is on the standard error: words for who writes Studio)
+        if !self.reads.panics().is_empty() {
             // (which of them it was is not known: the answer of another one is still taken)
             self.changed = true;
             let due = &self.due;
             let begun = self.all.iter_mut().enumerate();
             for (_, map) in begun.filter(|(i, map)| map.state == State::Reading && !due.contains(i))
             {
-                let why = format!("Studio failed while it read the map: {why}.");
+                let why = "Studio failed while it read the map. Write the map again, or open the \
+                           study again."
+                    .to_owned();
                 map.fault = Some(MapFault::NotDrawn(why.clone()));
                 map.state = State::Not(why, MapFact::Failed);
                 map.drawn = None;
@@ -263,22 +267,26 @@ impl Maps {
             }
             Err(Failed::Opening(why)) => (not_drawn(with_stop(&why.to_string())), MapFact::Failed),
             Err(Failed::Reading(why)) => {
-                let why = format!("a chunk of it cannot be read ({why}).");
+                let why = with_stop(&why.to_string());
                 ((why.clone(), Some(MapFault::Broken(why))), MapFact::Failed)
             }
-            Ok(Some((image, survey))) => match survey.range {
-                None => {
+            Ok(Some((image, survey))) => match (survey.values, survey.range) {
+                (None, _) => {
                     let why = "No pixel of it has a value.".to_owned();
                     ((why, Some(MapFault::Empty)), MapFact::Empty)
                 }
-                Some(range) => {
+                (Some(values), None) => {
+                    let why = "all its values are infinite, so there is no scale to draw it on.";
+                    (not_drawn(why.to_owned()), MapFact::Range(values))
+                }
+                (Some(values), Some(range)) => {
                     let large = range.iter().any(|v| !(*v as f32).is_finite());
                     let large = large.then(|| {
                         "its values are too large to be drawn: a picture is of 32 bit numbers."
                             .to_owned()
                     });
                     match map_not_drawn(image.bounds_um()).or(large) {
-                        Some(why) => (not_drawn(why), MapFact::Range(range)),
+                        Some(why) => (not_drawn(why), MapFact::Range(values)),
                         None => {
                             // (its picture stays, with the tiles that are read)
                             let same = before.filter(|drawn| {

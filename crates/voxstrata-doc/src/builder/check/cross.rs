@@ -145,9 +145,13 @@ fn files(study: &Value, scene: &Value, facts: &Facts, say: Say) {
                 }
                 Some(MapFault::NotDrawn(why)) => say(Level::Warning, file.at, not_drawn(why)),
                 Some(MapFault::Empty) => {
-                    let text =
-                        format!("No pixel of {path} has a value, so nothing of it is drawn.");
-                    say(Level::Warning, file.at, text);
+                    // (`coefficient_values` in its `crates/pde/src/coefficients.rs`: a point
+                    // without a value is an error of the run)
+                    let text = format!(
+                        "No pixel of {path} has a value, and a run that uses it fails: write the \
+                         map again, or choose another.{rest}"
+                    );
+                    say(level, file.at, text);
                 }
                 None => {}
             },
