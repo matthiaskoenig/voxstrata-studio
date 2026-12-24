@@ -391,7 +391,7 @@ fn version(program: &Path, within: Duration, stop: &Stop) -> Result<Option<Strin
 
 /// `line` as text alone: without what a terminal takes for a command (colours, titles, links), and
 /// without control characters. A tab is a space.
-fn plain(line: &str) -> String {
+pub(crate) fn plain(line: &str) -> String {
     const ESCAPE: char = '\u{1b}';
     let mut plain = String::with_capacity(line.len());
     let mut chars = line.chars().peekable();
@@ -441,8 +441,13 @@ fn plain(line: &str) -> String {
 
 /// `line` without the space around it, cut where it is longer than anyone reads.
 fn cut(line: &str) -> String {
+    cut_at(line, MOST_SAID)
+}
+
+/// `line` without the space around it, cut after `most` characters.
+pub(crate) fn cut_at(line: &str, most: usize) -> String {
     let line = line.trim();
-    match line.char_indices().nth(MOST_SAID) {
+    match line.char_indices().nth(most) {
         Some((end, _)) => format!("{}\u{2026}", &line[..end]),
         None => line.to_owned(),
     }

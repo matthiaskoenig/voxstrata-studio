@@ -84,6 +84,7 @@ pub use loader::IN_FLIGHT;
 pub use loader::{ReadFn, set_reader, unset_reader};
 pub use server_view::credential_of;
 pub use tiles::{TileReadFn, set_tile_reader, unset_tile_reader};
+pub use voxstrata_compute as compute;
 pub use voxstrata_compute::serve::Url;
 pub use voxstrata_data::{Credential, Keyring};
 pub use voxstrata_doc::said;

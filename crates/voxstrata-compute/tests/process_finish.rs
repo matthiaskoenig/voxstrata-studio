@@ -11,6 +11,11 @@ use std::time::Duration;
 use serde_json::json;
 use supervised::*;
 use voxstrata_compute::process::{Ended, StartError, finish};
+use voxstrata_compute::run::local::LocalRunner;
+use voxstrata_compute::run::{
+    Device, LocalOptions, RunEnd, RunEvent, RunRequest, RunState, Runner, TargetOptions,
+};
+use voxstrata_devhost::fakes;
 
 #[test]
 fn finish_ends_every_process_of_studio() {
@@ -41,6 +46,38 @@ fn finish_ends_every_process_of_studio() {
     groups.push(dropped.numbers()[0]);
     drop(dropped);
 
+    // and a run of a study
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({"lines": ["{pid}"], "step_ms": lives});
+    let request = RunRequest {
+        name: "study".into(),
+        study: json!({"scene": "scene.json"}),
+        scene: json!({}),
+        files: Vec::new(),
+        options: TargetOptions::Local(LocalOptions {
+            simulator: fakes::simulator(&script, dir.path()),
+            runs: dir.path().join("runs"),
+            engine: None,
+            voxel_um: None,
+            threads: None,
+            device: Device::Auto,
+        }),
+    };
+    let (wake, woken) = channel();
+    let mut runner = LocalRunner::new(Arc::new(move || {
+        let _ = wake.send(());
+    }));
+    runner.start(request.clone());
+    let told = told_until(
+        &mut runner,
+        &woken,
+        |e| matches!(e, RunEvent::Log(line) if line.parse::<i32>().is_ok()),
+    );
+    let Some(RunEvent::Log(pid)) = told.last() else {
+        unreachable!()
+    };
+    groups.push(pid.parse().unwrap());
+
     // called from two threads at once, as the window's end and the watchdog may
     let finished = finishing(2);
     finished.recv_timeout(BOUND).expect("the first returns");
@@ -60,9 +97,33 @@ fn finish_ends_every_process_of_studio() {
     // a start on another thread that comes too late would leave its process behind
     let late = Watched::try_start(launch(std::env::current_exe().unwrap(), &["--list"]));
     assert!(matches!(late, Err(StartError::Closing)));
+    // the run was stopped too, and the next is before it has a process
+    let stopped = RunEvent::Ended(RunEnd::Stopped);
+    told_until(&mut runner, &woken, |e| *e == stopped);
+    runner.start(request);
+    let told = told_until(&mut runner, &woken, |e| *e == stopped);
+    assert!(!told.contains(&RunEvent::State(RunState::Running)));
     // and with nothing left it returns, however often it is called
     let again = finishing(1);
     again.recv_timeout(BOUND).expect("a later one returns");
+}
+
+/// What `runner` tells up to the event that is `last`, waited for by its wakes.
+fn told_until(
+    runner: &mut LocalRunner,
+    woken: &Receiver<()>,
+    last: impl Fn(&RunEvent) -> bool,
+) -> Vec<RunEvent> {
+    let mut told = Vec::new();
+    loop {
+        told.extend(runner.take());
+        if let Some(at) = told.iter().position(&last) {
+            told.truncate(at + 1);
+            return told;
+        }
+        let woken = woken.recv_timeout(BOUND);
+        assert!(woken.is_ok(), "it did not come: {told:?}");
+    }
 }
 
 /// Call `finish` on `threads` threads at once: a message as each returns. (On threads of their

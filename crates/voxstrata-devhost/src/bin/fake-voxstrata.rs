@@ -10,13 +10,14 @@ use serde_json::Value;
 use voxstrata_devhost::fakes::{CHILD_LIVES, SCRIPT};
 
 /// The keys a script may have.
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
     "version",
     "name",
     "version_ms",
     "version_error",
     "lines",
     "frames",
+    "half_until",
     "step_ms",
     "exit",
     "stderr",
@@ -97,6 +98,13 @@ fn play() -> Result<u8, String> {
         let out = out(&args)?;
         match args.first().map(String::as_str) {
             Some("run") => {
+                if let Some(whole) = script["half_until"].as_str() {
+                    half(
+                        &frames.join("0"),
+                        &out.join("result.zarr"),
+                        &dir.join(whole),
+                    )?;
+                }
                 for frame in (0..).map(|i| frames.join(i.to_string())) {
                     if !frame.is_dir() {
                         break;
@@ -171,6 +179,23 @@ fn out(args: &[String]) -> Result<PathBuf, String> {
         .and_then(|at| args.get(at + 1))
         .map(PathBuf::from)
         .ok_or_else(|| "needs --out".to_owned())
+}
+
+/// Write the first half of the `zarr.json` of the folder `from` into `to` and wait until the file
+/// `whole` is there.
+fn half(from: &Path, to: &Path, whole: &Path) -> Result<(), String> {
+    let root = std::fs::read(from.join("zarr.json")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(to)
+        .and_then(|()| std::fs::write(to.join("zarr.json"), &root[..root.len() / 2]))
+        .map_err(|e| format!("{}: {e}", to.display()))?;
+    let started = std::time::Instant::now();
+    while !whole.exists() {
+        if started.elapsed() > CHILD_LIVES {
+            return Err(format!("{} did not come", whole.display()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(())
 }
 
 /// Copy the content of the folder `from` into `to`, over what is there. The folders in it come

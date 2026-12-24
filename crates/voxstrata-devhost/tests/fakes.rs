@@ -89,6 +89,27 @@ fn a_run_says_its_lines_writes_its_frames_and_ends_as_the_script_says() {
 }
 
 #[test]
+fn the_first_root_is_half_until_it_may_be_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("frames"), &[("0/zarr.json", "whole")]);
+    let program = fakes::simulator(&json!({"frames": "frames", "half_until": "go"}), dir.path());
+    let root = dir.path().join("out/result.zarr/zarr.json");
+    std::thread::scope(|scope| {
+        let out = dir.path().join("out");
+        let ran = scope.spawn(move || run(&program, &["run", "s", "--out", out.to_str().unwrap()]));
+        let started = Instant::now();
+        while std::fs::read(&root).unwrap_or_default().is_empty() {
+            assert!(started.elapsed() < BOUND);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(read(&root), "wh");
+        write(dir.path(), &[("go", "")]);
+        assert_eq!(ran.join().unwrap().status.code(), Some(0));
+    });
+    assert_eq!(read(&root), "whole");
+}
+
+#[test]
 fn a_mesh_is_the_first_frame() {
     let dir = tempfile::tempdir().unwrap();
     write(

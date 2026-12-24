@@ -26,8 +26,8 @@ const MESH_FORMATS: [&str; 4] = ["gmsh", "polygons", "lobules", "vessels"];
 const FACES: [&str; 6] = ["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"];
 
 /// The engine that runs the study, by the rule of [`contracts::runs_on_voxels`], which takes files
-/// and not values.
-pub(super) fn engine(study: &Value, scene: &Value) -> Option<Engine> {
+/// and not values; none while neither the study nor the scene says it.
+pub fn engine(study: &Value, scene: &Value) -> Option<Engine> {
     let format = scene["mesh"]["format"].as_str();
     let is = |formats: &[&str]| format.is_some_and(|format| formats.contains(&format));
     if !study["voxel"].is_null() || is(&VOXEL_FORMATS) {
