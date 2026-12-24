@@ -61,7 +61,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      # Each test opens a device of its own. WARP, the software rasterizer of the Windows runners,
+      # is known to die with an access violation where several devices of a process draw at a time
+      # (gfx-rs/wgpu#11159), as voxstrata-kernels' tests did there: one test at a time.
+      - name: One test at a time on WARP
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo RUST_TEST_THREADS=1 >> "$GITHUB_ENV"
+      # every failure of a system in one run
+      - run: cargo test --workspace --locked --no-fail-fast
         env:
           VOXSTRATA_GOLDEN: skip
 
