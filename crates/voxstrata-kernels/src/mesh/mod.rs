@@ -433,52 +433,6 @@ mod tests {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     }
 
-    /// The pipelines of the program `name` alone, on a device of its own.
-    fn make(name: &str) {
-        let gpu = pollster::block_on(Gpu::headless()).expect("a GPU (llvmpipe in CI)");
-        if name == "plumbing" {
-            gpu::Plumbing::new(&gpu.device);
-            return;
-        }
-        let (label, source, entries) = programs()
-            .into_iter()
-            .find(|p| p.0 == name)
-            .expect("a program of the name");
-        gpu::Program::new(&gpu.device, label, &source, entries);
-    }
-
-    // a test for each: where a driver dies making one, a run of each alone tells which
-    // (ci/windows/crash.ps1)
-    #[test]
-    fn the_program_boundary_is_made() {
-        make("boundary");
-    }
-
-    #[test]
-    fn the_program_cut_is_made() {
-        make("cut");
-    }
-
-    #[test]
-    fn the_program_contours_is_made() {
-        make("contours");
-    }
-
-    #[test]
-    fn the_program_average_is_made() {
-        make("average");
-    }
-
-    #[test]
-    fn the_program_resample_is_made() {
-        make("resample");
-    }
-
-    #[test]
-    fn the_program_plumbing_is_made() {
-        make("plumbing");
-    }
-
     #[test]
     fn faces_wound_outward_look_away_from_the_opposite_vertex() {
         for t in tetrahedra() {

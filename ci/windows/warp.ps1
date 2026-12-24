@@ -1,8 +1,10 @@
 # WARP as Microsoft releases it, for the tests on Windows (the CI runners have no GPU): put beside
 # each test executable, where Direct3D 12 takes it before the one of Windows (as wgpu's own CI
-# does). The mesh kernels take the process down on the WARP of Windows Server 2025; the changelog
-# of the package has fixed since "a crash while compiling compute shaders with non-uniform control
-# flow" (1.0.15). `target/test-executables.txt` lists the executables.
+# does). The WARP of Windows Server 2025 (10.0.26100.33648) takes the process down in the mesh
+# kernels: an access violation as it compiles a compute shader at the first submit, in
+# d3d10warp!ComputeShaderTransformer::ConstructLoadStoreSets (from Task_CompileShader), its shader
+# optimised or not. The package has fixed since "a crash while compiling compute shaders with
+# non-uniform control flow" (1.0.15). `target/test-executables.txt` lists the executables.
 $ErrorActionPreference = 'Stop'
 $version = '1.0.20'
 $sha256 = 'E5FE5DE661CE98B58EF9CFB736E73C0A7A2623D3BBF5F14839B2D55566D87E40'

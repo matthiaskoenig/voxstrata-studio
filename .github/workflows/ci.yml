@@ -61,8 +61,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      # The tests on Windows draw on WARP, the software rasterizer: the one of Windows dies in the
-      # mesh kernels, which is looked into first, then the tests run on Microsoft's newer release.
+      # The tests on Windows draw on WARP, the software rasterizer: Microsoft's newer release of
+      # it, as the one of Windows dies in the mesh kernels (ci/windows/warp.ps1).
       - name: The test executables
         if: runner.os == 'Windows'
         run: |
@@ -70,9 +70,6 @@ jobs:
             ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ } |
             Set-Content target/test-executables.txt
           exit $LASTEXITCODE
-      - name: The mesh kernels on the WARP of Windows (said, not decided on)
-        if: runner.os == 'Windows'
-        run: ci/windows/crash.ps1 -Title 'the WARP of Windows'
       - name: WARP as Microsoft releases it
         if: runner.os == 'Windows'
         run: ci/windows/warp.ps1
@@ -80,9 +77,6 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast
         env:
           VOXSTRATA_GOLDEN: skip
-      - name: Where the mesh kernels died
-        if: failure() && runner.os == 'Windows'
-        run: ci/windows/crash.ps1 -Title 'the WARP the tests ran on'
 
   wasm:
     runs-on: ubuntu-24.04
