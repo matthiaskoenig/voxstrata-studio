@@ -1,5 +1,5 @@
 //! The run of a study from Build mode: what is known of it, and its panel. What starts and stops it,
-//! and what the window does with its store, is in `app/running.rs`.
+//! and what the window does with its store, is in `app/running`.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

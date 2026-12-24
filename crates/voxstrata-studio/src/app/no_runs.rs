@@ -1,4 +1,4 @@
-//! What stands in a page for `running.rs`: a page opens no study yet, and so runs none and takes
+//! What stands in a page for `running`: a page opens no study yet, and so runs none and takes
 //! none in.
 
 use egui::{Context, Ui};
