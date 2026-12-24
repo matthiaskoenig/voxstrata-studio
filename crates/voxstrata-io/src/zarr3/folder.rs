@@ -11,10 +11,11 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     BroadcastChannel, DomException, File, FileSystemDirectoryHandle, FileSystemFileHandle,
-    MessageEvent,
+    FileSystemHandle, FileSystemHandleKind, MessageEvent,
 };
 
 use super::{BoxFuture, ByteRange, Store};
+use crate::plain::{Room, Unread};
 use voxstrata_data::DataError;
 
 /// What the address of a folder starts with.
@@ -179,27 +180,33 @@ impl FolderStore {
         }
     }
 
+    /// The folder `path`, on the way to `key`; `None` where there is none.
+    async fn directory(
+        &self,
+        path: &str,
+        key: &str,
+    ) -> Result<Option<FileSystemDirectoryHandle>, DataError> {
+        let at = (self.id.clone(), path.to_owned());
+        if let Some(known) = BELOW.with(|b| b.borrow().get(&at).cloned()) {
+            return Ok(Some(known));
+        }
+        let mut directory = folder(&self.id).await?;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            let below = JsFuture::from(directory.get_directory_handle(part)).await;
+            match answered(key, below)? {
+                Some(below) => directory = below.unchecked_into(),
+                None => return Ok(None),
+            }
+        }
+        BELOW.with(|b| b.borrow_mut().insert(at, directory.clone()));
+        Ok(Some(directory))
+    }
+
     /// The file `key`; `None` where there is none.
     async fn file(&self, key: &str) -> Result<Option<File>, DataError> {
         let (path, name) = key.rsplit_once('/').unwrap_or(("", key));
-        let known = BELOW.with(|b| b.borrow().get(&(self.id.clone(), path.to_owned())).cloned());
-        let directory = match known {
-            Some(directory) => directory,
-            None => {
-                let mut at = folder(&self.id).await?;
-                for part in path.split('/').filter(|p| !p.is_empty()) {
-                    let below = JsFuture::from(at.get_directory_handle(part)).await;
-                    match answered(key, below)? {
-                        Some(below) => at = below.unchecked_into(),
-                        None => return Ok(None),
-                    }
-                }
-                BELOW.with(|b| {
-                    b.borrow_mut()
-                        .insert((self.id.clone(), path.to_owned()), at.clone())
-                });
-                at
-            }
+        let Some(directory) = self.directory(path, key).await? else {
+            return Ok(None);
         };
         let handle = JsFuture::from(directory.get_file_handle(name)).await;
         let Some(handle) = answered(key, handle)? else {
@@ -208,6 +215,63 @@ impl FolderStore {
         let handle: FileSystemFileHandle = handle.unchecked_into();
         let file = answered(key, JsFuture::from(handle.get_file()).await)?;
         Ok(file.map(JsCast::unchecked_into))
+    }
+}
+
+/// The most files and folders told of one folder.
+const MOST_ENTRIES: usize = 10_000;
+
+/// Why a file or a folder is not read, by what the browser said.
+fn unread(why: DataError) -> Unread {
+    Unread::Failed(match why {
+        DataError::Failed(why) => why,
+        why => format!("The browser could not read it: {why}."),
+    })
+}
+
+impl FolderStore {
+    /// The file `key`, its bytes taken from `room` before they are read.
+    pub async fn read_within(&self, key: &str, room: Room<'_>) -> Result<Vec<u8>, Unread> {
+        let file = self.file(key).await.map_err(unread)?;
+        let file = file.ok_or(Unread::Missing)?;
+        if !room(file.size() as u64) {
+            return Err(Unread::NoRoom);
+        }
+        // (one that changed since its size was told is refused by the browser)
+        let bytes = answered(key, JsFuture::from(file.array_buffer()).await).map_err(unread)?;
+        let bytes = bytes.ok_or(Unread::Missing)?;
+        Ok(Uint8Array::new(&bytes).to_vec())
+    }
+
+    /// What is in the folder `path` below this one (empty: this one), each with whether it is a
+    /// folder.
+    pub async fn list(&self, path: &str) -> Result<Vec<(String, bool)>, Unread> {
+        let directory = self.directory(path, path).await.map_err(unread)?;
+        let entries = directory.ok_or(Unread::Missing)?.values();
+        let mut out = Vec::new();
+        loop {
+            let next = entries.next().map(JsFuture::from);
+            let next = match next {
+                Ok(next) => answered(path, next.await),
+                Err(why) => answered(path, Err(why)),
+            };
+            let Some(next) = next.map_err(unread)? else {
+                return Err(Unread::Missing);
+            };
+            if field(&next, "done").is_none_or(|done| done.is_truthy()) {
+                return Ok(out);
+            }
+            let entry = field(&next, "value").and_then(|v| v.dyn_into::<FileSystemHandle>().ok());
+            if let Some(entry) = entry {
+                let folder = entry.kind() == FileSystemHandleKind::Directory;
+                out.push((entry.name(), folder));
+            }
+            if out.len() > MOST_ENTRIES {
+                return Err(Unread::Failed(format!(
+                    "A folder of more than {MOST_ENTRIES} files is not looked through."
+                )));
+            }
+        }
     }
 }
 

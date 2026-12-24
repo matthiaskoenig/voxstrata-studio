@@ -14,6 +14,8 @@ mod flow;
 pub mod format;
 pub mod hcc;
 pub mod lobule;
+#[cfg(feature = "serde")]
+mod pairs;
 pub mod present;
 pub mod query;
 pub mod said;

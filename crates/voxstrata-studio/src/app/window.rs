@@ -91,8 +91,12 @@ impl eframe::App for StudioApp {
         self.follow_build(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_settings(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_recent(&ctx);
         // (a check that is done just now turns Run on in this pass)
         self.follow_runs(&ctx);
+        self.follow_draft(&ctx);
+        self.draft_bar(ui);
         if self.building() && self.studio.is_some() {
             self.store_ui(ui, frame);
         } else if self.building() {
@@ -139,6 +143,7 @@ impl StudioApp {
     /// them in place of its own.
     fn store_ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let page = self.page_folders();
         let (building, saving) = (self.building(), self.saving());
         let run = self.running.state();
         let mut asks = Vec::new();
@@ -173,6 +178,7 @@ impl StudioApp {
             building,
             self.running.goes(),
             self.running.meshes(),
+            page,
         ));
         #[cfg(not(target_arch = "wasm32"))]
         commands.push(settings::command());

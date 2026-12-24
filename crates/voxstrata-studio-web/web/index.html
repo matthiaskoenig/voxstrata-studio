@@ -22,14 +22,21 @@
   <script type="module">
     import init, { start, bench_bricks } from "./voxstrata_studio_web.js";
     const status = document.getElementById("status");
-    // A run in the browser (`scene` in the query) is made cross-origin isolated by the page's
-    // service worker, coi.js, which its kernel workers need: what was found, which Studio says
-    // where the run is on one core ("isolated", "off" with coi=0, "unsupported" without service
-    // workers, "failed" where the worker did not isolate the page; "none": no run).
+    // A run in the browser (`scene` in the query) and a study (`builder`) are made cross-origin
+    // isolated by the page's service worker, coi.js, which a run's kernel workers need: what was
+    // found, which Studio says where the run is on one core ("isolated", "off" with coi=0,
+    // "unsupported" without service workers, "failed" where the worker did not isolate the page;
+    // "none": neither).
     async function isolation() {
       const query = new URLSearchParams(location.search);
       const guard = "voxstrata-studio-isolating";
-      if (!query.has("scene")) return "none";
+      if (!query.has("scene") && !query.has("builder")) return "none";
+      // (a browser that keeps nothing of the page throws: without the guard it is not loaded again)
+      try {
+        sessionStorage.getItem(guard);
+      } catch {
+        return self.crossOriginIsolated ? "isolated" : "failed";
+      }
       if (self.crossOriginIsolated) {
         sessionStorage.removeItem(guard);
         return "isolated";
@@ -42,7 +49,7 @@
         return "failed";
       }
       try {
-        status.textContent = "Isolating the page for the run...";
+        status.textContent = query.has("scene") ? "Isolating the page for the run..." : "Isolating the page...";
         await navigator.serviceWorker.register("./coi.js");
         const active = await Promise.race([
           navigator.serviceWorker.ready.then(() => true),
@@ -50,6 +57,8 @@
         ]);
         if (active) {
           sessionStorage.setItem(guard, "1");
+          // (a browser may keep this page as it waits, and show it again: Back)
+          addEventListener("pageshow", (event) => event.persisted && location.reload());
           location.reload();
           await new Promise(() => {});
         }

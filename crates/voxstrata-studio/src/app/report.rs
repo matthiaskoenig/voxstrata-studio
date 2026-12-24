@@ -43,6 +43,7 @@ impl StudioApp {
                 .map_or(egui::Rect::NOTHING, |r| r.timeline);
             return serde_json::json!({
                 "store": null,
+                "study": self.study_report(),
                 "run": run,
                 "places": { "timeline": page(timeline) },
                 "written": 0,
@@ -273,6 +274,7 @@ impl StudioApp {
             "cameras": s.views.iter().map(|v| v.state()).collect::<Vec<_>>(),
         });
         // what the layers show, and whether somebody moved the first panel's camera
+        report["study"] = self.study_report();
         report["shown"] = serde_json::json!({
             "data": s.doc.shared.data_shown,
             "bounds": s.doc.shared.bounds_shown,

@@ -49,6 +49,7 @@ mod legends;
 mod link;
 mod link_pins;
 mod occlusion;
+mod page_studies;
 mod panes;
 mod points;
 mod scene_label;
@@ -60,8 +61,11 @@ pub use link::{
     credential_of_link, element_attributes, is_link, token_server_first_named,
     token_server_of_element,
 };
+pub use page_studies::{ArchivePicker, ArchiveSaver, PageStudies, PickedArchive};
 pub use start::{FileSaver, FolderPicker};
 mod readable;
+#[cfg(not(target_arch = "wasm32"))]
+mod recent;
 mod run;
 #[cfg(not(target_arch = "wasm32"))]
 mod running;
@@ -505,6 +509,10 @@ pub struct StudioApp {
     builder: Option<crate::builder::Builder>,
     /// What Build mode keeps beside it.
     build: build::BuildMode,
+    /// What a page gives it to work with studies; none: a window of a machine.
+    page: Option<page_studies::PagePart>,
+    #[cfg(not(target_arch = "wasm32"))]
+    recent: recent::RecentPart,
     /// The runs of studies from Build mode.
     running: running::RunPart,
     /// The study archive on its way into a folder.
@@ -713,6 +721,9 @@ impl StudioApp {
             run: None,
             builder: None,
             build: Default::default(),
+            page: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            recent: Default::default(),
             running: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             taking_in: Default::default(),

@@ -269,6 +269,9 @@ pub enum ToMesh {
         /// The page's run.
         run: u32,
     },
+    /// Check a study of the builder's: the JSON text of a
+    /// [`CheckAsk`](crate::builder::checks::CheckAsk) (postcard cannot read a JSON value back).
+    Check(Vec<u8>),
 }
 
 impl ToMesh {
@@ -609,6 +612,9 @@ pub enum FromMesh {
     /// When the store wrote its last output, s since 1970-01-01 UTC (none: it does not tell),
     /// or why it could not be read.
     WrittenAt(Result<Option<f64>, String>),
+    /// What a check found: the JSON text of a
+    /// [`CheckSaid`](crate::builder::checks::CheckSaid).
+    Checked(Vec<u8>),
 }
 
 impl FromMesh {
@@ -625,6 +631,7 @@ impl FromMesh {
             FromMesh::Totals(_) => "the totals",
             FromMesh::Run(_) => "the record of the run",
             FromMesh::WrittenAt(_) => "the time of the last output",
+            FromMesh::Checked(_) => "a check",
         }
     }
 }
@@ -1263,6 +1270,7 @@ impl MeshServer {
                 crate::live_voxels::close(run);
                 FromMesh::Done
             }
+            ToMesh::Check(ask) => FromMesh::Checked(crate::builder::checks::answer(&ask)),
             // read on the CPU: no device to lose
             ToMesh::Points(want) => FromMesh::Points(self.volumes.read_points(&want).await),
             ToMesh::Vessels => FromMesh::Vessels(self.store.vessels().map(VesselPieces::of)),

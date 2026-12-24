@@ -56,7 +56,8 @@ pub fn element_attributes() -> Vec<String> {
         .collect()
 }
 
-/// What of the link `d` names a directory of this machine: `store`, `geometry`, `slide`.
+/// What of the link `d` names a directory of this machine (`store`, `geometry`, `slide`), or a file
+/// of it (`study`).
 fn local_parts(d: &Document) -> Vec<&'static str> {
     let store = match &d.source {
         Some(Source::Store { url, .. }) => Some(url),
@@ -66,6 +67,7 @@ fn local_parts(d: &Document) -> Vec<&'static str> {
         ("store", store),
         ("geometry", d.geometry.as_ref()),
         ("slide", d.slide.as_ref()),
+        ("study", d.builder.as_ref()),
     ]
     .into_iter()
     .filter(|(_, a)| a.is_some_and(|a| !is_http(a)))
@@ -73,14 +75,20 @@ fn local_parts(d: &Document) -> Vec<&'static str> {
     .collect()
 }
 
-/// What Copy link says of a link of which `parts` ([`local_parts`]) are directories of this
-/// machine.
+/// What Copy link says of a link of which `parts` ([`local_parts`]) are on this machine.
 fn copied_said(parts: &[&str]) -> String {
     let its: Vec<String> = parts.iter().map(|p| format!("its {p}")).collect();
     let (named, is) = match its.as_slice() {
         [] => return "The link of this view is copied.".to_owned(),
+        [_] if parts == ["study"] => ("its study".to_owned(), "is a file"),
         [one] => (one.clone(), "is a directory"),
-        [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "are directories"),
+        [rest @ .., last] => {
+            let are = match parts.contains(&"study") {
+                true => "are",
+                false => "are directories",
+            };
+            (format!("{} and {last}", rest.join(", ")), are)
+        }
     };
     let mut named = named;
     named.replace_range(..1, "I");
@@ -523,6 +531,9 @@ impl StudioApp {
             self.keep_credential(token);
         }
         self.theme_choice = link.view.shared.theme;
+        if let Some(builder) = &link.view.builder {
+            self.take_builder(builder, link.given.of());
+        }
         let reduced = self.reduced_motion;
         let ctx = self.base.ctx.clone();
         for note in &link.notes {
@@ -656,6 +667,13 @@ impl StudioApp {
     /// The document of the window's link: the store's; the link's whose store waits for its
     /// server; or the server's whose stores it lists.
     pub(super) fn link_document(&self) -> Document {
+        let mut d = self.view_document();
+        d.builder = self.builder_link();
+        d
+    }
+
+    /// The same without the study.
+    fn view_document(&self) -> Document {
         match &self.studio {
             Some(s) if !self.showing_server => s.link_document(),
             None if let Some(waiting) = &self.link_store => {
@@ -792,13 +810,16 @@ impl StudioApp {
             .as_ref()
             .and_then(|s| s.dataset.address.as_deref())
             .is_some_and(is_folder);
-        let said = if folder && !self.showing_server {
+        let mut said = if folder && !self.showing_server {
             "The link of this view is copied. It cannot name the store, a folder of this \
              machine: open the link, then open the folder there."
                 .to_owned()
         } else {
             copied_said(&local_parts(&self.link_document()))
         };
+        if let Some(more) = self.study_said() {
+            said = format!("{said} {more}");
+        }
         self.note(ctx, ToastKind::Success, said);
     }
 }

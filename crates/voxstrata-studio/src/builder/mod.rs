@@ -5,14 +5,18 @@
 //! answer is kept only where it is of the document as it is now. The window's side of it (the
 //! commands, the title bar, the questions) is in `app/build.rs`.
 
+mod archive;
 pub mod checks;
+pub mod draft;
 mod drawing;
 pub mod editors;
 pub mod files;
+pub mod gather;
 mod inspect;
 mod list;
 mod log;
 pub(crate) mod maps;
+mod memory;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub mod mesh;
 #[cfg(not(target_arch = "wasm32"))]
@@ -45,8 +49,11 @@ use web_time::Instant;
 
 use crate::open_form::sentence;
 use crate::reads::Reads;
+pub(crate) use archive::ArchiveJob;
 use checks::{CheckId, Checks};
 pub(crate) use drawing::Offer;
+pub use memory::Files;
+pub(crate) use memory::below;
 pub(crate) use messages::named;
 
 /// The name of a new study's file.
@@ -63,15 +70,19 @@ pub enum Place {
     New,
     /// In this file.
     Disk(PathBuf),
-    /// In memory, under a name.
+    /// In memory, as in a page, which has no disk: it is saved as a ZIP archive.
     Memory {
-        /// The name.
+        /// What it is called.
         name: String,
+        /// The files it names, as far as they came with it.
+        files: Files,
+        /// The address it was opened from, where it was.
+        address: Option<String>,
     },
 }
 
 /// The files of a study, each with its path.
-type Files = Vec<(SideFile, PathBuf)>;
+type Named = Vec<(SideFile, PathBuf)>;
 
 /// What a narrow window shows of Build mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,13 +130,14 @@ pub struct Builder {
     /// Whether the window says that it checks.
     checking: bool,
     /// The files named, and the revision they were read from.
-    files: Files,
+    files: Named,
     files_of: Option<u64>,
     /// Whether they are to be looked at again.
     look_due: bool,
-    looking: Reads<(Files, Facts)>,
-    /// The revision that was saved, while the word on it waits for its check.
-    word_due: Option<u64>,
+    looking: Reads<(Named, Facts)>,
+    /// The revision that was saved, while the word on it waits for its check: how that begins, and
+    /// what else there is to say.
+    word_due: Option<(u64, String, Vec<String>)>,
     /// What of it is past what Studio reads, in words.
     too_large: Option<&'static str>,
     /// Why edits were refused, to be told.
@@ -149,6 +161,8 @@ pub struct Builder {
     picked: Option<At>,
     /// The scene as it is drawn.
     drawing: drawing::Drawing,
+    /// What the study and its scene were as they were opened ([`hash_of`]).
+    came: u64,
     /// The maps of that scene.
     maps: maps::Maps,
     /// Its mesh.
@@ -306,6 +320,7 @@ impl Shown {
 impl Builder {
     /// The study `doc` of `place`, the document of number `document`.
     pub(crate) fn new(doc: StudyDoc, place: Place, document: u64) -> Builder {
+        let came = hash_of(&[Part::Study, Part::Scene].map(|part| doc.on_disk(part)));
         let mut builder = Builder {
             doc,
             place,
@@ -340,6 +355,7 @@ impl Builder {
             time_edited: false,
             picked: None,
             drawing: drawing::Drawing::default(),
+            came,
             maps: maps::Maps::default(),
             mesh: mesh::SceneMesh::default(),
             wanted: None,
@@ -358,7 +374,7 @@ impl Builder {
     pub fn name(&self) -> String {
         match &self.place {
             Place::New => "New study".into(),
-            Place::Memory { name } => name.clone(),
+            Place::Memory { name, .. } => name.clone(),
             Place::Disk(path) => study_name(path),
         }
     }
@@ -368,10 +384,17 @@ impl Builder {
         self.doc.changed(Part::Study) || self.doc.changed(Part::Scene)
     }
 
+    /// Whether the study or its scene is another than as it was opened, saved since or not.
+    pub(crate) fn differs(&self) -> bool {
+        let now = [Part::Study, Part::Scene].map(|part| Some(self.doc.bytes(part)));
+        self.came != hash_of(&now.each_ref().map(|bytes| bytes.as_deref()))
+    }
+
     /// Whether something the user did is lost where the study is left: not so for a new one that
     /// was not touched.
     pub(crate) fn loses_work(&self) -> bool {
-        self.unsaved() && !(self.place == Place::New && self.doc.revision() == 0)
+        let new = self.doc.on_disk(Part::Study).is_none();
+        self.unsaved() && !(new && self.doc.revision() == 0)
     }
 
     pub(crate) fn document(&self) -> u64 {
@@ -531,6 +554,11 @@ impl Builder {
         disk: &Arc<dyn files::Files>,
     ) {
         self.sort_points_once_left(ctx);
+        let held: Option<Arc<dyn files::Files>> = match &self.place {
+            Place::Memory { files, .. } => Some(Arc::new(files.clone())),
+            _ => None,
+        };
+        let disk = held.as_ref().unwrap_or(disk);
         // (it is noted anew where the form is drawn)
         self.focused = None;
         self.follow_files(ctx, disk);
@@ -618,7 +646,7 @@ impl Builder {
     }
 
     /// What is still known once `files` are named: a file named anew is being read.
-    fn facts_kept(&self, files: &Files) -> Facts {
+    fn facts_kept(&self, files: &Named) -> Facts {
         let mut facts = Facts::default();
         for file in files {
             let known = self.files.contains(file);
@@ -635,9 +663,9 @@ impl Builder {
     /// The files the study and its scene name, but the scene: the document holds that one, and
     /// saving writes it. Those of a study without a folder have no place yet, but for an absolute
     /// path.
-    fn named_files(&self) -> Files {
-        if let Place::Memory { .. } = &self.place {
-            return Vec::new();
+    fn named_files(&self) -> Named {
+        if let Place::Memory { files, .. } = &self.place {
+            return files.named(&self.doc);
         }
         let [study, scene] = [Part::Study, Part::Scene].map(|part| self.folder_of(part));
         let files = self.doc.side_files().into_iter();
@@ -821,7 +849,7 @@ impl Builder {
         self.place = Place::Disk(job.study);
         // what a relative path names may be another file now
         self.files_of = None;
-        self.word_due = Some(job.revision);
+        self.word_due = Some((job.revision, "Saved".into(), Vec::new()));
     }
 
     /// Takes in that of `job`, which failed, the files `written` are on disk: they are Studio's
@@ -832,26 +860,36 @@ impl Builder {
     }
 
     /// The word on what was saved, once: how many errors it has, as soon as that is known.
-    pub(crate) fn take_saved_word(&mut self) -> Option<String> {
-        let revision = self.word_due?;
-        let mut word: String = if self.doc.revision() != revision {
+    /// Whether there is nothing to do about it goes with it.
+    pub(crate) fn take_saved_word(&mut self) -> Option<(bool, String)> {
+        let (revision, saved, _) = self.word_due.as_ref()?;
+        let (mut good, mut word) = if self.doc.revision() != *revision {
             // it goes on: what was saved is not checked any more
-            "Saved.".into()
+            (true, format!("{saved}."))
         } else if !self.looked() {
             return None;
         } else {
             match self.errors()? {
-                0 => "Saved.".into(),
-                1 => "Saved with 1 error: it cannot run until it is gone.".into(),
-                n => format!("Saved with {n} errors: it cannot run until they are gone."),
+                0 => (true, format!("{saved}.")),
+                1 => {
+                    let word = format!("{saved} with 1 error: it cannot run until it is gone.");
+                    (false, word)
+                }
+                n => {
+                    let word =
+                        format!("{saved} with {n} errors: it cannot run until they are gone.");
+                    (false, word)
+                }
             }
         };
-        self.word_due = None;
-        if let Some(large) = self.take_too_large() {
+        let mut more = self.word_due.take().map(|due| due.2).unwrap_or_default();
+        more.extend(self.take_too_large());
+        for more in more {
+            good = false;
             word.push(' ');
-            word.push_str(&large);
+            word.push_str(&more);
         }
-        Some(word)
+        Some((good, word))
     }
 
     /// The word on a study saved past what Studio reads, once. It waits for no check: it is told
@@ -877,6 +915,14 @@ pub(crate) fn study_name(path: &Path) -> String {
             name.strip_suffix(".study").unwrap_or(name).to_owned()
         }
     }
+}
+
+/// A number that tells the bytes of a study and its scene from others.
+fn hash_of(bytes: &[Option<&[u8]>; 2]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Draws `content` clear of the scroll bar at its right.

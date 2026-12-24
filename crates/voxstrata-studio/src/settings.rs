@@ -56,7 +56,13 @@ pub struct Settings {
     /// The model editor.
     #[serde(skip_serializing_if = "is_default")]
     pub compose: ComposeSettings,
+    /// The studies opened last, the newest first, by their absolute paths.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<PathBuf>,
 }
+
+/// The most studies kept in [`Settings::recent`].
+pub const MOST_RECENT: usize = 5;
 
 /// How the model editor's service is started, or where it runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +233,8 @@ fn typed(value: &Value) -> Result<Settings, String> {
             item.set(&mut settings, "");
         }
     }
+    settings.recent.retain(|path| path.is_absolute());
+    settings.recent.truncate(MOST_RECENT);
     Ok(settings)
 }
 
@@ -239,13 +247,24 @@ fn write(folder: &Path, settings: &Settings, known: &Settings) -> Result<Option<
     let _writing = Writing::begin().map_err(|why| said(folder, &why))?;
     fs::create_dir_all(folder).map_err(|e| said(folder, &e))?;
     let path = folder.join(FILE);
+    let mut settings = settings.clone();
     let (mut value, known, readable) = match read(folder) {
-        Ok(Some((value, _))) => (value, known.clone(), true),
+        Ok(Some((value, there))) => {
+            // (what another window opened since stays in the list)
+            let new =
+                |path: &PathBuf| !settings.recent.contains(path) && !known.recent.contains(path);
+            let theirs: Vec<_> = there.recent.into_iter().filter(new).collect();
+            if settings.recent != known.recent {
+                settings.recent.extend(theirs);
+                settings.recent.truncate(MOST_RECENT);
+            }
+            (value, known.clone(), true)
+        }
         Ok(None) => (Value::Object(Map::new()), Settings::default(), true),
         Err(_) => (Value::Object(Map::new()), Settings::default(), false),
     };
     let json = |settings: &Settings| serde_json::to_value(settings).map_err(|e| e.to_string());
-    change(&mut value, &json(&known)?, &json(settings)?);
+    change(&mut value, &json(&known)?, &json(&settings)?);
     let mut text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
     text.push('\n');
     if readable {

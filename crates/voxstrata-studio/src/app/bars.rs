@@ -161,13 +161,14 @@ impl Studio {
                 });
                 // a run in this page has its own Run, in its panel
                 if !self.dataset.live {
-                    let why = match super::build::OFFERED {
+                    let why = match cfg!(not(target_arch = "wasm32")) {
                         true => {
                             "A study is run where it is built: open one, or begin one, from the \
                              commands (Ctrl K)"
                         }
                         false => {
-                            "A page shows results. Studies are run with Studio on your machine"
+                            "A page builds studies and shows results. It does not run studies yet: run \
+                             them with Studio on your machine"
                         }
                     };
                     ui.add_enabled_ui(false, |ui| {

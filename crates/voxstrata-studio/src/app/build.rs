@@ -18,19 +18,20 @@ use voxstrata_ui::{icons, text, theme, theme_in, weight};
 use super::build_scene::SceneUi;
 #[cfg(not(target_arch = "wasm32"))]
 use super::closing::Writes;
+use super::page_studies::{self, Several};
 use super::start::FolderFor;
 use super::{NARROW, StudioApp};
 use crate::builder::checks::{Checks, ThreadChecks};
+use crate::builder::draft::Draft;
 use crate::builder::editors::written;
 use crate::builder::files::{Disk, Files, SaveError, file_name};
-use crate::builder::{Builder, Place, SaveJob, Tab, WantedFile, named, study_name};
+use crate::builder::gather::Shelf;
+use crate::builder::{ArchiveJob, Builder, Place, SaveJob, Tab, WantedFile, named, study_name};
 use crate::reads::Reads;
+use crate::zip::Part;
 
 /// Asks the reader for a file, starting in the folder given; none: they chose none.
 pub type FilePicker = Box<dyn Fn(Option<PathBuf>) -> BoxFuture<'static, Option<PathBuf>>>;
-
-/// Whether this window builds studies: a page has no files to open or to save.
-pub(super) const OFFERED: bool = cfg!(not(target_arch = "wasm32"));
 
 /// What is asked of Build mode, by a button, a key or the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +57,7 @@ pub(super) enum Ask {
     Messages,
     /// Choose a result to see beside the study.
     Result,
-    /// Take in a study archive of the model editor.
+    /// Take in a study archive of the model editor; in a page open the archive of a study.
     TakeIn,
     /// Run the study, or stop its run.
     Run,
@@ -66,13 +67,77 @@ pub(super) enum Ask {
     StopMesh,
 }
 
+/// Where a study is read from.
+#[derive(Clone)]
+pub(super) enum Where {
+    /// A file of this machine.
+    File(PathBuf),
+    /// An http address.
+    Address(String),
+    /// A ZIP archive called so.
+    Archive { name: String, bytes: Part },
+    /// A folder or an archive called so, and the study in it; none: the one there is.
+    Shelf {
+        name: String,
+        shelf: Arc<dyn Shelf>,
+        study: Option<String>,
+    },
+}
+
+impl Where {
+    /// What is opened, as the window names it.
+    pub(super) fn name(&self) -> String {
+        match self {
+            Where::File(path) => study_name(path),
+            Where::Address(address) => page_studies::name_at(address),
+            Where::Archive { name, .. } | Where::Shelf { name, .. } => name.clone(),
+        }
+    }
+
+    /// Where it is, as the window says it while it is read.
+    fn words(&self) -> String {
+        match self {
+            Where::File(path) => path.display().to_string(),
+            Where::Address(address) => address.clone(),
+            Where::Archive { name, .. } | Where::Shelf { name, .. } => name.clone(),
+        }
+    }
+
+    /// The same as a link names it.
+    pub(super) fn link(&self) -> Option<String> {
+        match self {
+            Where::File(_) | Where::Address(_) => Some(self.words()),
+            Where::Archive { .. } | Where::Shelf { .. } => None,
+        }
+    }
+
+    /// Whether the study at `place` was read from there.
+    fn is(&self, place: &Place) -> bool {
+        match (self, place) {
+            (Where::File(path), Place::Disk(open)) => path == open,
+            (Where::Address(from), Place::Memory { address, .. }) => address.as_ref() == Some(from),
+            _ => false,
+        }
+    }
+}
+
+/// What was read.
+pub(super) enum Got {
+    /// A study, and where it is kept.
+    Study(Box<StudyDoc>, Place),
+    /// Several, of which one is to be chosen.
+    Several(Several),
+}
+
 /// What follows once the study is left.
-#[derive(Clone, Debug)]
-enum Next {
-    /// The study of this file is read, to be opened.
-    Open(PathBuf),
-    /// This one, which was read from the file, is opened.
-    Show(PathBuf, Box<StudyDoc>),
+#[derive(Clone)]
+pub(super) enum Next {
+    /// The study there is read, to be opened.
+    Open(Where),
+    /// This one, which was read from there, is opened.
+    Show(Where, Box<StudyDoc>, Place),
+    /// This draft is opened.
+    Restore(Box<Draft>),
     /// A new one is begun.
     New,
     /// The window closes.
@@ -114,8 +179,17 @@ pub(super) struct BuildMode {
     /// The file a study is to name, and its path as it is written there; none: none was chosen.
     named: Reads<(WantedFile, Option<Result<String, String>>)>,
     /// The study on its way.
-    opening: Option<PathBuf>,
-    opened: Reads<(PathBuf, Result<StudyDoc, String>)>,
+    opening: Option<Where>,
+    /// How many were asked for: the number of the last.
+    openings: u64,
+    opened: Reads<(u64, Result<Got, String>)>,
+    /// The studies of which one is to be chosen.
+    pub(super) several: Option<Several>,
+    /// Where the study is that was asked for last, as a link names it, while it is not open.
+    pub(super) asked: Option<String>,
+    /// The archive chosen in a page, and those on their way to its downloads.
+    pub(super) archives_picked: Reads<Option<page_studies::PickedArchive>>,
+    pub(super) archives: Reads<(ArchiveJob, Result<(), String>)>,
     /// What went wrong with the last one, and why.
     failed: Option<(&'static str, String)>,
     saves: Reads<(SaveJob, Result<(), SaveError>)>,
@@ -150,7 +224,12 @@ impl Default for BuildMode {
             picked: Reads::default(),
             named: Reads::default(),
             opening: None,
+            openings: 0,
             opened: Reads::default(),
+            several: None,
+            asked: None,
+            archives_picked: Reads::default(),
+            archives: Reads::default(),
             failed: None,
             saves: Reads::default(),
             save_again: false,
@@ -172,6 +251,8 @@ impl BuildMode {
         self.picked.in_flight() == 0
             && self.named.in_flight() == 0
             && self.opening.is_none()
+            && self.archives_picked.in_flight() == 0
+            && self.archives.in_flight() == 0
             && self.saves.in_flight() == 0
             && self.scene.settled()
     }
@@ -188,15 +269,14 @@ impl BuildMode {
     }
 
     /// Whether a study is being written.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn saving(&self) -> bool {
-        self.saves.in_flight() > 0
+        self.saves.in_flight() > 0 || self.archives.in_flight() > 0
     }
 
     /// Whether a save is under way, or waits for an answer.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn saves_go(&self) -> bool {
-        self.saves.in_flight() > 0 || self.replace.is_some()
+        self.saving() || self.replace.is_some()
     }
 
     /// The window stays open: what was given up as it was to close is not given up.
@@ -206,10 +286,30 @@ impl BuildMode {
         self.writes = Writes::No;
     }
 
+    /// How many checks the page's worker did; none where none is asked.
+    pub(super) fn checked_by_worker(&self) -> Option<u64> {
+        self.checks.as_ref().and_then(|checks| checks.by_worker())
+    }
+
     /// Whether a question waits for its answer.
     pub(super) fn asks(&self) -> bool {
-        self.leaving.is_some() || self.warned.is_some() || self.replace.is_some()
+        self.leaving.is_some()
+            || self.warned.is_some()
+            || self.replace.is_some()
+            || self.several.is_some()
     }
+}
+
+/// What checks the studies of a window: a thread, and in a page its worker.
+fn checks_of(ctx: &egui::Context) -> Box<dyn Checks> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(worker) = crate::mesh_worker::mesh_link() {
+        return Box::new(crate::builder::checks::WorkerChecks::new(
+            ctx.clone(),
+            worker,
+        ));
+    }
+    Box::new(ThreadChecks::new(ctx.clone()))
 }
 
 /// The system's own dialog.
@@ -247,22 +347,31 @@ pub(super) fn is_study(path: &Path) -> bool {
 }
 
 /// The commands of Build mode where `builder` is open, and whether that is `shown`; there is one to
-/// stop the run while one `goes`, and one to stop the mesh while one is `meshing`.
+/// stop the run while one `goes`, and one to stop the mesh while one is `meshing`. A `page` has
+/// others: which, and whether it can ask for a folder.
 pub(super) fn commands(
     builder: Option<&Builder>,
     shown: bool,
     goes: bool,
     meshing: bool,
+    page: Option<bool>,
 ) -> Vec<Command> {
-    if !OFFERED {
-        return Vec::new();
-    }
     let new = |id: &str, title: &str| Command::new(id, "Build", title);
-    let mut out = vec![
-        new("build.open", "Open a study"),
-        new("build.new", "New study"),
-        new("build.take_in", "Take in a study archive"),
-    ];
+    let mut out = match page {
+        None => vec![
+            new("build.open", "Open a study"),
+            new("build.new", "New study"),
+            new("build.take_in", "Take in a study archive"),
+        ],
+        Some(folders) => {
+            let folder = folders.then(|| new("build.open", "Open a study folder"));
+            let more = [
+                new("build.take_in", "Open a study ZIP"),
+                new("build.new", "New study"),
+            ];
+            folder.into_iter().chain(more).collect()
+        }
+    };
     if goes {
         out.push(new("build.stop", "Stop the run"));
     }
@@ -276,15 +385,18 @@ pub(super) fn commands(
         out.push(new("build.show", "Show the study"));
         return out;
     }
-    if !goes {
+    if !goes && page.is_none() {
         out.push(new("build.run", "Run"));
     }
-    if !meshing && builder.has_mesh() {
+    if !meshing && page.is_none() && builder.has_mesh() {
         out.push(new("build.mesh", "Build the mesh"));
     }
     if !builder.doc.read_only() {
         out.push(new("build.save", "Save").shortcut("Ctrl S"));
-        out.push(new("build.save_as", "Save as"));
+        out.push(match page {
+            None => new("build.save_as", "Save as"),
+            Some(_) => new("build.save_as", "Download as ZIP"),
+        });
         out.push(new("build.undo", "Undo").shortcut("Ctrl Z"));
         out.push(new("build.redo", "Redo").shortcut("Ctrl Shift Z"));
     }
@@ -411,8 +523,11 @@ fn edit_buttons(ui: &mut Ui, builder: &Builder, saving: bool, asks: &mut Vec<Ask
     let save = if saving {
         off_because(save.inner, "The study is being saved")
     } else {
-        off_because(save.inner, "Nothing is changed since the study was saved")
-            .on_hover_text("Save the study  (Ctrl S)")
+        let what = match builder.place {
+            Place::Memory { .. } => "Download the study as a ZIP archive  (Ctrl S)",
+            _ => "Save the study  (Ctrl S)",
+        };
+        off_because(save.inner, "Nothing is changed since the study was saved").on_hover_text(what)
     };
     if save.clicked() {
         asks.push(Ask::Save);
@@ -474,13 +589,16 @@ fn name_label(ui: &mut Ui, builder: &Builder) {
 pub(super) struct Under<'a> {
     /// Whether nothing was run yet: it is as small as what it says then.
     pub(super) idle: bool,
-    /// The height it needs, points.
-    pub(super) height: f32,
+    /// The height it needs, points; none where nothing is run (in a page).
+    pub(super) height: Option<f32>,
     pub(super) show: &'a mut dyn FnMut(&mut Ui, &mut Builder),
 }
 
 /// The outline, and `under` it the panel of the run in the height it needs, or was given.
 fn outline(ui: &mut Ui, builder: &mut Builder, under: Under) {
+    let Some(needed) = under.height else {
+        return builder.outline(ui);
+    };
     let p = theme_in(ui).palette;
     let height = ui.available_height();
     let margin = Margin {
@@ -491,7 +609,7 @@ fn outline(ui: &mut Ui, builder: &mut Builder, under: Under) {
     let most = (height * 0.7).max(1.0);
     // (the line between the outline and the panel is of the panel's height)
     let line = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
-    let needs = under.height + margin.sum().y + line;
+    let needs = needed + margin.sum().y + line;
     let least = RUN.min(height * 0.5).max(needs).min(most);
     let panel = match under.idle {
         true => Panel::bottom("run-panel-idle").resizable(false),
@@ -678,6 +796,12 @@ impl StudioApp {
         }
     }
 
+    /// The same by its pointer in the study's file.
+    pub fn show_in_study_at(&mut self, pointer: &str) {
+        let part = voxstrata_doc::command::Part::Study;
+        self.show_in_study(voxstrata_doc::command::At::new(part, pointer));
+    }
+
     /// Does `command` on the study open, as a form's edit is done.
     pub fn edit_study(&mut self, command: Edit) {
         if let Some(builder) = &mut self.builder {
@@ -688,18 +812,23 @@ impl StudioApp {
 
     /// Opens the study at `path` in Build mode, once the one open is saved or given up.
     pub fn open_study(&mut self, path: PathBuf) {
-        self.leave(Next::Open(path));
+        self.leave(Next::Open(Where::File(path)));
     }
 
     /// The study on its way.
-    pub(super) fn study_opening(&self) -> Option<&Path> {
-        self.build.opening.as_deref()
+    pub(super) fn study_opening(&self) -> Option<&Where> {
+        self.build.opening.as_ref()
+    }
+
+    /// The same, as the window says it.
+    pub(super) fn study_opening_words(&self) -> Option<String> {
+        self.build.opening.as_ref().map(Where::words)
     }
 
     // --- opening and leaving --------------------------------------------------------------------
 
     /// Goes on to `next`, at once where the study open loses nothing by it.
-    fn leave(&mut self, next: Next) {
+    pub(super) fn leave(&mut self, next: Next) {
         // (what is left is not run any more)
         self.drop_wish();
         self.sort_points_left();
@@ -722,22 +851,34 @@ impl StudioApp {
         let ctx = self.base.ctx.clone();
         ctx.request_repaint();
         match next {
-            Next::New => self.show_study(StudyDoc::blank(), Place::New),
+            Next::New => {
+                let (doc, place) = self.new_study();
+                self.show_study(doc, place);
+            }
+            Next::Restore(draft) => self.restore(*draft),
             Next::Close => {
                 if !self.writes_hold() && !self.run_holds() {
                     self.build.given_up = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
-            Next::Show(path, doc) => self.show_study(*doc, Place::Disk(path)),
-            Next::Open(path) => {
+            Next::Show(_, doc, place) => self.show_study(*doc, place),
+            Next::Open(from) => {
                 self.build.failed = None;
-                self.build.opening = Some(path.clone());
+                self.build.opening = Some(from.clone());
+                self.build.openings += 1;
+                let number = self.build.openings;
                 let disk = self.build.disk.clone();
                 self.build.opened.spawn(async move {
-                    let opened = disk.open(path.clone()).await;
+                    let opened = match from {
+                        Where::File(path) => {
+                            let opened = disk.open(path.clone()).await;
+                            opened.map(|doc| Got::Study(Box::new(doc), Place::Disk(path)))
+                        }
+                        from => page_studies::read(from).await,
+                    };
                     ctx.request_repaint();
-                    (path, opened)
+                    (number, opened)
                 });
             }
         }
@@ -755,7 +896,7 @@ impl StudioApp {
         }
     }
 
-    fn show_study(&mut self, doc: StudyDoc, place: Place) {
+    pub(super) fn show_study(&mut self, doc: StudyDoc, place: Place) {
         #[cfg(not(target_arch = "wasm32"))]
         let path = match &place {
             Place::Disk(path) => Some(path.clone()),
@@ -763,6 +904,7 @@ impl StudioApp {
         };
         self.build.documents += 1;
         self.build.failed = None;
+        self.build.asked = None;
         self.build.replace = None;
         self.build.warned = None;
         self.build.shown = true;
@@ -772,7 +914,12 @@ impl StudioApp {
         self.build.discarded = None;
         self.builder = Some(Builder::new(doc, place, self.build.documents));
         #[cfg(not(target_arch = "wasm32"))]
-        self.vessels_for(path.as_deref());
+        {
+            self.vessels_for(path.as_deref());
+            if let Some(path) = path {
+                self.remember(&path);
+            }
+        }
     }
 
     /// Where a dialog for a file or a folder of a study starts.
@@ -836,20 +983,24 @@ impl StudioApp {
         if builder.doc.read_only() || !builder.unsaved() {
             return;
         }
-        if self.build.saves.in_flight() > 0 {
+        if self.saving() {
             self.build.save_again = true;
             return;
         }
         match builder.place.clone() {
             Place::Disk(path) => self.save_study_to(path),
-            Place::New | Place::Memory { .. } => self.ask_study_folder(),
+            Place::New => self.ask_study_folder(),
+            Place::Memory { .. } => self.save_archive(),
         }
     }
 
     fn save_study_as(&mut self) {
         let writable = |b: &Builder| !b.doc.read_only();
-        if self.builder.as_ref().is_some_and(writable) && self.build.saves.in_flight() == 0 {
-            self.ask_study_folder();
+        if self.builder.as_ref().is_some_and(writable) && !self.saving() {
+            match self.in_page() {
+                true => self.save_archive(),
+                false => self.ask_study_folder(),
+            }
         }
     }
 
@@ -908,7 +1059,7 @@ impl StudioApp {
     }
 
     /// Says why the study is not saved. What was to follow does not: it is not left, and not run.
-    fn not_saved(&mut self, ctx: &egui::Context, why: &str) {
+    pub(super) fn not_saved(&mut self, ctx: &egui::Context, why: &str) {
         self.build.then = None;
         self.stay_open();
         let what = match self.drop_wish() {
@@ -945,16 +1096,12 @@ impl StudioApp {
                 let saved = job.of();
                 if let Some(builder) = of {
                     builder.saved(job);
-                    // (a save asked for since takes along what was edited since)
-                    let again = self.build.save_again && builder.unsaved();
-                    if !again && let Some(next) = self.build.then.take() {
-                        // (a message would go with the window, or stay behind a study it is not of)
-                        match builder.take_too_large() {
-                            Some(large) => self.build.warned = Some((next, large)),
-                            // asks again where something was edited while it was saved
-                            None => self.leave(next),
-                        }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(Place::Disk(path)) = self.builder.as_ref().map(|b| b.place.clone())
+                    {
+                        self.remember(&path);
                     }
+                    self.after_save();
                 }
                 self.saved_for_run(saved);
             }
@@ -998,16 +1145,38 @@ impl StudioApp {
         }
     }
 
+    /// Goes on to what was to follow the save.
+    pub(super) fn after_save(&mut self) {
+        let Some(builder) = &mut self.builder else {
+            return;
+        };
+        // (a save asked for since takes along what was edited since)
+        let again = self.build.save_again && builder.unsaved();
+        if !again && let Some(next) = self.build.then.take() {
+            // (a message would go with the window, or stay behind a study it is not of)
+            match builder.take_too_large() {
+                Some(large) => self.build.warned = Some((next, large)),
+                // asks again where something was edited while it was saved
+                None => self.leave(next),
+            }
+        }
+    }
+
     /// Takes what came of the saves, whether the window is drawn or not.
     pub(super) fn follow_saves(&mut self, ctx: &egui::Context) {
+        for (job, done) in self.build.archives.take() {
+            self.take_archive(ctx, job, done);
+        }
         for (job, done) in self.build.saves.take() {
             self.take_save(ctx, job, done);
         }
-        for why in self.build.saves.panics() {
+        let mut panics = self.build.saves.panics();
+        panics.extend(self.build.archives.panics());
+        for why in panics {
             self.build.save_again = false;
             self.not_saved(ctx, &format!("Studio failed while it wrote it: {why}."));
         }
-        if self.build.saves.in_flight() == 0 && std::mem::take(&mut self.build.save_again) {
+        if !self.saving() && std::mem::take(&mut self.build.save_again) {
             self.save_study();
         }
     }
@@ -1019,6 +1188,7 @@ impl StudioApp {
         for path in self.build.picked.take().into_iter().flatten() {
             self.open_study(path);
         }
+        self.follow_archives(ctx);
         for (wanted, path) in self.build.named.take() {
             if let (Some(builder), Some(path)) = (&mut self.builder, path) {
                 builder.file_chosen(wanted, path);
@@ -1051,24 +1221,25 @@ impl StudioApp {
         let Some(builder) = &mut self.builder else {
             return;
         };
-        let checks = self
-            .build
-            .checks
-            .get_or_insert_with(|| Box::new(ThreadChecks::new(ctx.clone())));
+        let checks = self.build.checks.get_or_insert_with(|| checks_of(ctx));
         #[cfg(not(target_arch = "wasm32"))]
         builder.keep_meshes_in(self.settings.runs());
         builder.follow(ctx, checks.as_mut(), &self.build.disk);
+        let worker = checks.word();
         let word = builder.take_saved_word();
         let refused = builder.take_refused();
         if !builder.settled() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        if let Some(word) = word {
-            let kind = match word.as_str() {
-                "Saved." => ToastKind::Success,
-                _ => ToastKind::Warning,
+        if let Some((good, word)) = word {
+            let kind = match good {
+                true => ToastKind::Success,
+                false => ToastKind::Warning,
             };
             self.note(ctx, kind, word);
+        }
+        if let Some(word) = worker {
+            self.note(ctx, ToastKind::Warning, word);
         }
         for why in refused {
             self.note(ctx, ToastKind::Error, why);
@@ -1078,25 +1249,31 @@ impl StudioApp {
     /// Shows the study that was read, or why it was not. What was edited while it was read is asked
     /// about first.
     fn take_opened(&mut self, ctx: &egui::Context) {
-        for (path, opened) in self.build.opened.take() {
+        for (number, opened) in self.build.opened.take() {
             // (another was asked for since)
-            if self.build.opening.as_ref() != Some(&path) {
+            if self.build.openings != number {
                 continue;
             }
-            self.build.opening = None;
+            let Some(from) = self.build.opening.take() else {
+                continue;
+            };
             let present = self.builder.as_ref();
             let present = present.map(|b| (b.document(), b.doc.revision()));
             let discarded = self.build.discarded.take();
             match opened {
-                Ok(doc) => {
-                    let next = Next::Show(path, Box::new(doc));
+                Ok(Got::Several(several)) => self.build.several = Some(several),
+                Ok(Got::Study(doc, place)) => {
+                    let next = Next::Show(from, doc, place);
                     if discarded.is_some() && discarded == present {
                         self.go(next);
                     } else {
                         self.leave(next);
                     }
                 }
-                Err(why) => self.open_study_failed(ctx, why),
+                Err(why) => {
+                    self.build.asked = from.link();
+                    self.open_study_failed(ctx, why);
+                }
             }
         }
         for why in self.build.opened.panics() {
@@ -1190,8 +1367,11 @@ impl StudioApp {
     /// Does what is asked of Build mode.
     pub(super) fn do_build(&mut self, ask: Ask) {
         let narrow = self.base.ctx.content_rect().width() < NARROW;
+        let page = self.in_page();
         match (ask, &mut self.builder) {
+            (Ask::Open, _) if page => self.ask_folder(FolderFor::Shelf),
             (Ask::Open, _) => self.pick_study(),
+            (Ask::TakeIn, _) if page => self.pick_archive(),
             (Ask::New, _) => self.leave(Next::New),
             (Ask::Save, _) => self.save_study(),
             (Ask::SaveAs, _) => self.save_study_as(),
@@ -1233,7 +1413,12 @@ impl StudioApp {
 
     /// Whether the study is being saved.
     pub(super) fn saving(&self) -> bool {
-        self.build.saves.in_flight() > 0
+        self.build.saving()
+    }
+
+    /// Whether the window is one of a page, and then whether that can ask for a folder.
+    pub(super) fn page_folders(&self) -> Option<bool> {
+        self.in_page().then_some(self.pick_folder.is_some())
     }
 
     /// The window of a study with no store open.
@@ -1279,6 +1464,7 @@ impl StudioApp {
         self.ask_replace(ctx);
         self.ask_leave(ctx);
         self.ask_warned(ctx);
+        self.ask_which(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             // (one question at a time: what is not saved first)
@@ -1320,12 +1506,17 @@ impl StudioApp {
             return;
         }
         let what = match next {
-            Next::Open(path) | Next::Show(path, _) if matches!(&builder.place, Place::Disk(open) if open == path) => {
-                "The study is read again from its file.".to_owned()
+            Next::Open(from) | Next::Show(from, ..) if from.is(&builder.place) => {
+                let from = match from {
+                    Where::File(_) => "its file",
+                    _ => "its address",
+                };
+                format!("The study is read again from {from}.")
             }
-            Next::Open(path) | Next::Show(path, _) => {
-                format!("{} is opened in its place.", study_name(path))
+            Next::Open(from) | Next::Show(from, ..) => {
+                format!("{} is opened in its place.", from.name())
             }
+            Next::Restore(draft) => format!("The draft of {} is opened in its place.", draft.name),
             Next::New => "A new study is begun in its place.".to_owned(),
             Next::Close => "Studio closes.".to_owned(),
         };

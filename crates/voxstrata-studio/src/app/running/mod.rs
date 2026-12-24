@@ -103,8 +103,8 @@ impl RunPart {
     }
 
     /// The height its panel needs, points.
-    pub(super) fn height(&self) -> f32 {
-        self.height
+    pub(super) fn height(&self) -> Option<f32> {
+        Some(self.height)
     }
 
     /// Whether a run goes.

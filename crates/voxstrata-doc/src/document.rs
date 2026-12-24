@@ -30,6 +30,9 @@ pub struct Document {
     /// An OME-Zarr slide drawn under the store, by its address.
     #[serde(default)]
     pub slide: Option<String>,
+    /// The study open in Build mode, by the path of its study.json, on the web by its address.
+    #[serde(default)]
+    pub builder: Option<String>,
     /// A run in the browser: its scene and its workers.
     #[serde(default)]
     pub run: BrowserRun,
@@ -510,6 +513,7 @@ impl Document {
             source,
             geometry: None,
             slide: None,
+            builder: None,
             run: BrowserRun::default(),
             panels: vec![Panel {
                 variable: String::new(),

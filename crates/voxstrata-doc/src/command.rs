@@ -20,6 +20,7 @@ const MERGE_WITHIN: Duration = Duration::from_secs(1);
 
 /// One of the two files of a study.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Part {
     /// The `study/1` file.
     Study,
@@ -38,6 +39,7 @@ impl fmt::Display for Part {
 
 /// A place in one of the two files.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct At {
     /// The file.
     pub part: Part,

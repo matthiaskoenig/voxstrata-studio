@@ -2,6 +2,8 @@
 //! pyramids, time axes, units and coordinate frames.
 
 pub mod credential;
+#[cfg(feature = "serde")]
+pub mod exact;
 pub mod mesh;
 pub mod sbml;
 pub mod schedule;

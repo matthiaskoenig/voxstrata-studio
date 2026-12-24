@@ -15,6 +15,7 @@
 //!
 //! Chrome gets WebGPU flags unless `CHROME_DEVTOOLS_AXI_CHROME_ARGS` says otherwise.
 
+mod builder;
 mod element;
 mod hcc;
 mod opening;
@@ -358,7 +359,7 @@ fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
     }
 }
 
-/// `cargo xtask web-e2e [element [<name>] | run | hcc [<name>]]`: every check, or the element's,
+/// `cargo xtask web-e2e [element [<name>] | run | builder [<name>] | hcc [<name>]]`: every check, or the element's,
 /// the runs' or the HCC demo's alone (those whose name holds `<name>`, where it is given).
 pub fn web_e2e(args: &[String]) -> ExitCode {
     let only_element = args.iter().any(|a| a == "element");
@@ -409,6 +410,17 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         }
         return verdict(&failed);
     }
+    if args.iter().any(|a| a == "builder") {
+        // `builder <part of a check's name>`: those checks alone
+        let only = args.iter().skip_while(|a| *a != "builder").nth(1);
+        let result = builder::checks(&base, &out, &mut failed, only.map(String::as_str));
+        let _ = axi(&["stop"]);
+        if let Err(why) = result {
+            println!("FAIL the checks stopped: {why}");
+            failed.push("builder".to_owned());
+        }
+        return verdict(&failed);
+    }
     if only_runs {
         // `run <part of a check's name>`: those checks alone
         let only = args
@@ -443,6 +455,7 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     } else {
         drive(&base, &out, &mut m, &mut failed)
             .and_then(|()| opening::checks(&base, &out, &mut failed, None))
+            .and_then(|()| builder::checks(&base, &out, &mut failed, None))
             .and_then(|()| run::checks(&base, &out, &mut failed, None))
     };
     let result = result.and_then(|()| element::checks(&base, &out, &mut failed, only));

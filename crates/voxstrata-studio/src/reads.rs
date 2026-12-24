@@ -4,6 +4,30 @@
 use std::future::Future;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+/// The most bytes gone through in one go where there is no other thread: a few milliseconds, so
+/// that the page is drawn between them.
+pub const PIECE: usize = 4 << 20;
+
+/// Lets the page go on between two [`PIECE`]s of a longer work.
+#[cfg(target_arch = "wasm32")]
+pub async fn pause() {
+    use wasm_bindgen::JsCast;
+    let next = js_sys::Promise::new(&mut |done, _| {
+        let global = js_sys::global();
+        let wait = js_sys::Reflect::get(&global, &"setTimeout".into()).ok();
+        let wait = wait.and_then(|wait| wait.dyn_into::<js_sys::Function>().ok());
+        // (0 ms: once what waits is done)
+        if wait.is_none_or(|wait| wait.call2(&global, &done, &0.into()).is_err()) {
+            let _ = done.call0(&global);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(next).await;
+}
+
+/// The same on a thread of its own, which holds up nothing.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn pause() {}
+
 /// Runs reads and hands back their results.
 ///
 /// A read that panics has no result, and is not in flight any more: [`Reads::panics`] says why.

@@ -69,8 +69,9 @@ mod web;
 pub mod zip;
 
 pub use app::{
-    FilePicker, FileSaver, FolderPicker, Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome,
-    STUDIO_PAGE, StudioApp, Told, element_attributes, is_link,
+    ArchivePicker, ArchiveSaver, FilePicker, FileSaver, FolderPicker, Marker, Opens, PAGE_OPTIONS,
+    PageLink, PageStudies, PanelChrome, PickedArchive, STUDIO_PAGE, StudioApp, Told,
+    element_attributes, is_link,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{MakeRunner, native_options};
@@ -90,7 +91,7 @@ pub use server_view::credential_of;
 pub use tiles::{TileReadFn, set_tile_reader, unset_tile_reader};
 pub use voxstrata_compute as compute;
 pub use voxstrata_compute::serve::Url;
-pub use voxstrata_data::{Credential, Keyring};
+pub use voxstrata_data::{BoxFuture, Credential, Keyring};
 pub use voxstrata_doc::said;
 /// The folders of the reader's machine a page holds.
 #[cfg(target_arch = "wasm32")]

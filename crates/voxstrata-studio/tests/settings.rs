@@ -155,6 +155,7 @@ fn settings_are_kept_over_a_restart() {
             address: Some("http://127.0.0.1:9000".into()),
             ..ComposeSettings::default()
         },
+        recent: Vec::new(),
     };
     assert_eq!(*h.state().settings(), changed);
     drop(h);
@@ -859,6 +860,7 @@ fn settings_dialog() {
             root: Some("/home/ada/voxstrata-models/src/voxstrata_models/compose/library".into()),
             ..ComposeSettings::default()
         },
+        recent: Vec::new(),
     };
     for (name, settings) in [
         ("settings_dialog", filled),

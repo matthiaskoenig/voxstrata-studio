@@ -151,6 +151,24 @@ fn load_again_from_the_cache(window: &web_sys::Window) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Keep the draft of a study as the page is hidden: it may not be shown again.
+fn keep_the_draft_on_leaving(window: &web_sys::Window, handle: &WebHandle) -> Result<(), JsValue> {
+    let runner = handle.runner.clone();
+    let hide = Closure::<dyn FnMut()>::new(move || {
+        let document = web_sys::window().and_then(|w| w.document());
+        if document.is_some_and(|d| d.hidden())
+            && let Some(mut app) = runner.app_mut::<voxstrata_studio::StudioApp>()
+        {
+            app.keep_draft();
+        }
+    });
+    let document = window.document().ok_or("no document")?;
+    // (a reload hides the page as well)
+    document.add_event_listener_with_callback("visibilitychange", hide.as_ref().unchecked_ref())?;
+    hide.forget();
+    Ok(())
+}
+
 /// Start Studio on the canvas `canvas_id`; the wasm `module` (compiled once by the page)
 /// starts the workers. The page owns its address: the view is written to it as it changes
 /// (its token kept in the tab's history), and the workers stop as it goes into the
@@ -177,7 +195,7 @@ pub async fn start(
     // a link of the view opens this page
     let link_base = format!("{}{}", location.origin()?, location.pathname()?);
     let options = page.clone();
-    run(Embedding {
+    let handle = run(Embedding {
         canvas,
         module,
         base: base_url(&window),
@@ -191,6 +209,10 @@ pub async fn start(
             isolation.as_deref().unwrap_or("failed"),
         ),
         form: true,
+        // (another page of the origin keeps its own)
+        drafts: Some(std::rc::Rc::new(crate::drafts::Browser::new(
+            &location.pathname()?,
+        ))),
         hooks: Box::new(move |app| {
             let app = match crate::folder::picker() {
                 Some(pick) => app.with_folder_picker(pick),
@@ -203,5 +225,7 @@ pub async fn start(
                 }))
         }),
     })
-    .await
+    .await?;
+    keep_the_draft_on_leaving(&window, &handle)?;
+    Ok(handle)
 }

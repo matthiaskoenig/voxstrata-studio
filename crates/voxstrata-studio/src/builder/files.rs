@@ -412,7 +412,7 @@ fn look_at_file(path: &Path) -> std::io::Result<FileFact> {
 
 /// `why` with the full stop of a sentence. (What starts it may be the name of a file, which keeps
 /// its spelling.)
-pub(super) fn with_stop(why: &str) -> String {
+pub(crate) fn with_stop(why: &str) -> String {
     format!("{}.", why.trim_end_matches('.'))
 }
 

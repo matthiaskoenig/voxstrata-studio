@@ -255,12 +255,13 @@ impl StudioApp {
     /// screenshots).
     pub fn settled(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.settings.settled() || !self.taking_in.settled() {
+        if !self.settings.settled() || !self.recent.settled() || !self.taking_in.settled() {
             return false;
         }
         self.opening.is_none()
             && self.folders.in_flight() == 0
             && self.build.settled()
+            && self.page.as_ref().is_none_or(|page| page.settled())
             && self.running.settled()
             && self
                 .builder

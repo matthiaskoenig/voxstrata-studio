@@ -10,7 +10,9 @@ use contracts::MapSpec;
 use pollster::block_on;
 use serde_json::{Value, json};
 use voxstrata_data::{BoxFuture, DataError};
-use voxstrata_io::map::{Fault, MAX_CHUNK_PIXELS, MAX_DRAWN, MapImage, OVERVIEW, TILE, check};
+use voxstrata_io::map::{
+    Fault, MAX_CHUNK_PIXELS, MAX_DRAWN, MapImage, OVERVIEW, TILE, check, files_of,
+};
 use voxstrata_io::testing::MapBuilder;
 use voxstrata_io::zarr3::{ByteRange, FsStore, Store};
 use voxstrata_io::{IoError, Opened};
@@ -749,4 +751,74 @@ fn a_broken_map_is_said_in_words() {
             assert_eq!(said, format!("its {name} is damaged. Write the map again"));
         }
     }
+}
+
+// --- its files ----------------------------------------------------------------------------------
+
+/// The files below `dir`, sorted.
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let below = path.strip_prefix(dir).unwrap();
+                out.push(below.to_str().unwrap().replace('\\', "/"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn the_files_of_a_map_are_told_by_its_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = MapBuilder::new([700, 1100], |r, c| (r + c + 1) as f64);
+    map.write(dir.path());
+    let meta = std::fs::read(dir.path().join("zarr.json")).unwrap();
+    let mut files = files_of("zarr.json", &meta, 1000).unwrap();
+    files.push("zarr.json".into());
+    files.sort();
+    assert_eq!(files, files_in(dir.path()));
+
+    // the other ways to name a chunk
+    let mut meta: Value = serde_json::from_slice(&meta).unwrap();
+    meta["shape"] = json!([3, 2]);
+    meta["chunk_grid"]["configuration"]["chunk_shape"] = json!([2, 2]);
+    meta["chunk_key_encoding"] = json!({"name": "v2"});
+    let of = |name: &str, meta: &Value| files_of(name, meta.to_string().as_bytes(), 1000);
+    assert_eq!(of("zarr.json", &meta).unwrap(), ["0.0", "1.0"]);
+    meta["chunk_key_encoding"] = json!({"name": "default", "configuration": {"separator": "."}});
+    assert_eq!(of("zarr.json", &meta).unwrap(), ["c.0.0", "c.1.0"]);
+    let old = json!({"zarr_format": 2, "shape": [2, 3], "chunks": [2, 2]});
+    assert_eq!(of(".zarray", &old).unwrap(), ["0.0", "0.1"]);
+}
+
+#[test]
+fn the_files_of_a_hostile_map_are_not_counted_out() {
+    let of = |shape: Value, chunk: Value| {
+        let meta = json!({
+            "zarr_format": 3, "node_type": "array", "shape": shape,
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": chunk}},
+        });
+        files_of("zarr.json", meta.to_string().as_bytes(), 1000)
+    };
+    let why = of(json!([u64::MAX, u64::MAX]), json!([1, 1])).unwrap_err();
+    assert!(why.contains("more than"), "{why}");
+    assert!(of(json!([1001, 1]), json!([1, 1])).is_err());
+    assert_eq!(of(json!([1000, 1]), json!([1, 1])).unwrap().len(), 1000);
+    for (shape, chunk) in [
+        (json!([2, 2]), json!([0, 1])),
+        (json!([2, 2]), json!([1])),
+        (json!([1, 1, 1]), json!([1, 1, 1])),
+        (json!([-1, 2]), json!([1, 1])),
+        (json!("a"), json!(null)),
+    ] {
+        assert!(of(shape.clone(), chunk).is_err(), "{shape}");
+    }
+    assert!(files_of("zarr.json", b"{", 10).is_err());
 }

@@ -381,6 +381,55 @@ enum Metadata {
     V2(Value),
 }
 
+/// The files of a map beside its metadata, `meta`, which are in its file `name` (`zarr.json`, or
+/// `.zarray` of Zarr v2): each of its chunks, of which a host that lists no files may have any or
+/// none. An error where they are more than `most`, or cannot be told: why, in words.
+pub fn files_of(name: &str, meta: &[u8], most: usize) -> Result<Vec<String>, String> {
+    let meta: Value = serde_json::from_slice(meta).map_err(|_| damaged(name))?;
+    let (chunk, encoding, old) = match name {
+        ".zarray" => (&meta["chunks"], &meta["dimension_separator"], true),
+        _ => {
+            let encoding = &meta["chunk_key_encoding"];
+            let separator = &encoding["configuration"]["separator"];
+            let old = encoding["name"].as_str() == Some("v2");
+            let grid = &meta["chunk_grid"]["configuration"];
+            (&grid["chunk_shape"], separator, old)
+        }
+    };
+    let two = |of: &Value| {
+        let [rows, cols] = of.as_array()?.as_slice() else {
+            return None;
+        };
+        Some([rows.as_u64()?, cols.as_u64()?])
+    };
+    let (Some(size), Some(chunk)) = (two(&meta["shape"]), two(chunk)) else {
+        return Err("it has not two dimensions".into());
+    };
+    if chunk.contains(&0) {
+        return Err(damaged(name));
+    }
+    let [rows, cols] = [0, 1].map(|i| size[i].div_ceil(chunk[i]));
+    if rows.checked_mul(cols).is_none_or(|all| all > most as u64) {
+        return Err(format!(
+            "it is of {rows} x {cols} files, more than the {most} there is room for"
+        ));
+    }
+    let separator = match encoding.as_str() {
+        Some("/") => "/",
+        Some(".") => ".",
+        _ if old => ".",
+        _ => "/",
+    };
+    let start = if old {
+        String::new()
+    } else {
+        format!("c{separator}")
+    };
+    let all = (0..rows).flat_map(|row| (0..cols).map(move |col| (row, col)));
+    let named = all.map(|(row, col)| format!("{start}{row}{separator}{col}"));
+    Ok(named.collect())
+}
+
 /// The metadata of the array at the root of `store`.
 async fn metadata(store: &dyn Store) -> Result<Metadata, IoError> {
     let meta = zarr3::metadata_if_any(store, "").await;

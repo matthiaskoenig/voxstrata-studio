@@ -7,8 +7,13 @@
 //! size and the checksum are compared afterwards.
 
 use std::collections::HashSet;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
-use miniz_oxide::inflate::{TINFLStatus, decompress_to_vec_with_limit};
+use miniz_oxide::inflate::stream::{InflateState, inflate};
+use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+
+use crate::reads::PIECE;
 
 /// How much an archive may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,13 +48,27 @@ const ENCRYPTED: u16 = 1 | 1 << 6 | 1 << 13;
 /// The number of the ZIP64 field among the extra fields of an entry.
 const ZIP64_FIELD: u16 = 1;
 
+/// [`unzip_in_pieces`] in one go.
+pub fn unzip(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let all = pin!(unzip_in_pieces(bytes, limits, async || {}));
+    match all.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(files) => files,
+        // (it waits for nothing but its pauses, which are none)
+        Poll::Pending => Err("The archive was not read to its end.".into()),
+    }
+}
+
 /// The files of the archive `bytes`: each one's path in it, with `/` between its folders, and what
 /// it holds; or why it is refused, in a sentence.
 ///
 /// Every name is one that is written inside of a folder, on any system, and none is there twice.
 /// Entries that are no regular files (links, folders, devices), encrypted ones and ZIP64 are
-/// refused.
-pub fn unzip(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// refused. It waits for `pause` after each [`PIECE`] of what they hold.
+pub async fn unzip_in_pieces(
+    bytes: &[u8],
+    limits: Limits,
+    pause: impl AsyncFn(),
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let (entries, directory) = entries(bytes, limits.files)?;
     let mut taken: Vec<(usize, usize)> = Vec::new();
     let mut packed = Vec::new();
@@ -67,7 +86,8 @@ pub fn unzip(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Vec<u8>)>, Str
     let mut left = limits.bytes;
     let mut files = Vec::with_capacity(entries.len());
     for (entry, packed) in entries.into_iter().zip(packed) {
-        let holds = unpack(&entry, packed, left).map_err(|refused| match refused {
+        let holds = unpack(&entry, packed, left, &pause).await;
+        let holds = holds.map_err(|refused| match refused {
             Refused::TooMuch => {
                 let most = limits.bytes >> 20;
                 format!("The archive holds more than {most} MiB, the most Studio takes in.")
@@ -238,7 +258,7 @@ fn name_of(bytes: &[u8]) -> Result<String, String> {
 }
 
 /// Whether `part` is a name that every system takes for a file or a folder, and as it is written.
-fn is_name(part: &str) -> bool {
+pub(crate) fn is_name(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end();
     // (what Windows takes for a device, with any ending: CON, NUL, COM1 and so on)
     let stem = stem.to_ascii_lowercase();
@@ -320,19 +340,52 @@ enum Refused {
     Damaged,
 }
 
+/// The bytes inflated at a time.
+const WINDOW: usize = 1 << 16;
+
 /// What the `packed` bytes of `entry` hold, at most `left` bytes.
-fn unpack(entry: &Entry, packed: &[u8], left: usize) -> Result<Vec<u8>, Refused> {
-    let holds = if entry.deflated {
-        decompress_to_vec_with_limit(packed, left).map_err(|e| match e.status {
-            TINFLStatus::HasMoreOutput => Refused::TooMuch,
-            _ => Refused::Damaged,
-        })?
-    } else if packed.len() > left {
-        return Err(Refused::TooMuch);
-    } else {
-        packed.to_vec()
-    };
-    if holds.len() != entry.size || crc32fast::hash(&holds) != entry.crc {
+async fn unpack(
+    entry: &Entry,
+    mut packed: &[u8],
+    left: usize,
+    pause: &impl AsyncFn(),
+) -> Result<Vec<u8>, Refused> {
+    let mut holds = Vec::new();
+    let mut crc = crc32fast::Hasher::new();
+    let mut since = 0;
+    let mut state = InflateState::new_boxed(DataFormat::Raw);
+    let mut window = vec![0; WINDOW];
+    loop {
+        let (more, ended) = if entry.deflated {
+            let step = inflate(&mut state, packed, &mut window, MZFlush::None);
+            packed = &packed[step.bytes_consumed..];
+            let ended = match step.status {
+                Ok(MZStatus::StreamEnd) => true,
+                // (cut short: it wants more than there is)
+                Ok(_) if step.bytes_written > 0 || step.bytes_consumed > 0 => false,
+                _ => return Err(Refused::Damaged),
+            };
+            (&window[..step.bytes_written], ended)
+        } else {
+            let (more, rest) = packed.split_at(packed.len().min(WINDOW));
+            packed = rest;
+            (more, rest.is_empty())
+        };
+        if holds.len() + more.len() > left {
+            return Err(Refused::TooMuch);
+        }
+        crc.update(more);
+        holds.extend_from_slice(more);
+        since += more.len();
+        if ended {
+            break;
+        }
+        if since >= PIECE {
+            since = 0;
+            pause().await;
+        }
+    }
+    if holds.len() != entry.size || crc.finalize() != entry.crc {
         return Err(Refused::Damaged);
     }
     Ok(holds)

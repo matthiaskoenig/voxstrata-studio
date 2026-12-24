@@ -383,7 +383,7 @@ mod tests {
             "id": "fat", "path": "fat.zarr", "units": "1", "um_per_px": 1, "origin_um": [0, 0]
         }]);
         let scene = Scene::from_value(scene, "scene.json".as_ref()).unwrap();
-        let place = Place::Memory { name: "a".into() };
+        let place = Place::new_in_memory();
         let builder = Builder::new(StudyDoc::blank(), place, 1);
         let mut maps = Maps::default();
         maps.ask(&scene, vec![(Err(builder.nowhere().into()), None)]);

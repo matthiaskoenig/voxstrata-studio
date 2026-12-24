@@ -296,6 +296,8 @@ pub async fn start_element(
         // the page itself (that is the page's, coi.js)
         isolation: crate::run::isolation(crate::run::isolated(), "element"),
         form: false,
+        // (the page is another's: nothing of a study is left in it)
+        drafts: None,
         hooks: Box::new(hooks),
     })
     .await?;

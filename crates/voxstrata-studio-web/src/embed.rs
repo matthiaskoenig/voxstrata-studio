@@ -73,6 +73,14 @@ impl WebHandle {
         Some(app.hint_over([x, y]).into_iter().flatten().collect())
     }
 
+    /// Show the place `pointer` of the study open in its form, its field to type in (for the
+    /// page's tests).
+    pub fn show_in_study(&self, pointer: &str) {
+        if let Some(mut app) = self.runner.app_mut::<StudioApp>() {
+            app.show_in_study_at(pointer);
+        }
+    }
+
     /// Lose the render worker's device, as the browser does where a tab is put away or the
     /// driver resets (for the page's tests): the worker comes back on a new one.
     pub fn lose_device(&self) {
@@ -197,7 +205,8 @@ async fn opening(
             Err(why) => Err(why.to_string()),
         },
         Opens::Run(_) => Ok(Opening::Run(Box::new(run_panel()))),
-        Opens::Nothing if form => Ok(Opening::Start(None)),
+        // (a study alone: the window opens it with the view)
+        Opens::Nothing if form || link.view.builder.is_some() => Ok(Opening::Start(None)),
         Opens::Synthetic | Opens::Nothing => {
             let edge = link
                 .option("synthetic")
@@ -243,6 +252,8 @@ pub struct Embedding {
     /// Whether a store which does not open leaves the form to open another, with the reason (a
     /// page of its own; an element says the reason in its place in its page).
     pub form: bool,
+    /// Where the draft of a study is kept (none: nowhere, as in the page of another).
+    pub drafts: Option<Rc<dyn voxstrata_studio::builder::draft::Drafts>>,
     /// What the page or the element gives the window as it starts: where its address,
     /// its view or a token typed goes.
     pub hooks: Box<dyn FnOnce(StudioApp) -> StudioApp>,
@@ -263,6 +274,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
         pool_cap,
         isolation,
         form,
+        drafts,
         hooks,
     } = embedding;
     crate::errors::on_the_page();
@@ -359,7 +371,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                         let part = bytes.to_vec().into();
                         crate::download::save(name, "application/octet-stream", &[part])
                     }));
-                let app = hooks(app);
+                let app = hooks(app.with_page_studies(crate::studies::studies(drafts)));
                 // the view of the link; its geometry and slide are read with the token only where
                 // they are on the token's own server
                 Ok(Box::new(app.with_view(page, view_token)))

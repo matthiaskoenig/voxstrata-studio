@@ -11,8 +11,10 @@ use crate::command::At;
 /// What is known of the side files of a study and its scene. What is not known yet is absent,
 /// which is not an error of the study.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Facts {
     /// Each file, by the place that names it ([`super::SideFile::at`]).
+    #[cfg_attr(feature = "serde", serde(with = "crate::pairs"))]
     pub files: BTreeMap<At, FileFact>,
     /// The names in the SBML model of the cells, once it is read.
     pub model: Option<Arc<CellModel>>,
@@ -26,6 +28,7 @@ pub struct Facts {
 
 /// What reading the values of a map finds against it, its metadata being in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MapFault {
     /// They cannot be read: why.
     Broken(String),
@@ -37,11 +40,12 @@ pub enum MapFault {
 
 /// What is known of the values of a map.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MapFact {
     /// They are being read.
     Reading,
     /// The least and the greatest of them all, which may be infinite.
-    Range([f64; 2]),
+    Range(#[cfg_attr(feature = "serde", serde(with = "voxstrata_data::exact"))] [f64; 2]),
     /// No pixel has one.
     Empty,
     /// They cannot be read: the map itself says why.
@@ -60,6 +64,7 @@ impl MapFact {
 
 /// What is known of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FileFact {
     /// It is being read.
     Reading,
@@ -75,6 +80,7 @@ pub enum FileFact {
 
 /// A tag of a mesh.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MeshTag {
     /// Its name, as a boundary of the study gives it.
     pub name: String,

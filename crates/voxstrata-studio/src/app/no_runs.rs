@@ -1,5 +1,4 @@
-//! What stands in a page for `running`: a page opens no study yet, and so runs none and takes
-//! none in.
+//! What stands in a page for `running`: a page runs no study yet, and takes no run in.
 
 use egui::{Context, Ui};
 
@@ -24,8 +23,8 @@ impl RunPart {
         true
     }
 
-    pub(super) fn height(&self) -> f32 {
-        0.0
+    pub(super) fn height(&self) -> Option<f32> {
+        None
     }
 
     pub(super) fn goes(&self) -> bool {

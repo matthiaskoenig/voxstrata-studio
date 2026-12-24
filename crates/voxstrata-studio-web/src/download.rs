@@ -37,22 +37,70 @@ fn blob_of(
     web_sys::Blob::new_with_blob_sequence_and_options(&pieces, options)
 }
 
-/// Save `parts`, joined, as the file `name` of type `mime`; why not, where the browser refused.
-pub fn save(name: &str, mime: &str, parts: &[voxstrata_studio::zip::Part]) -> Result<(), String> {
-    let refused = |what: &str, e: wasm_bindgen::JsValue| {
-        web_sys::console::error_1(&e);
-        format!("the browser refused {what}")
-    };
-    let window = web_sys::window().ok_or("this page has no window")?;
-    let document = window.document().ok_or("this page has no document")?;
+/// The same as [`blob_of`], the browser drawing between two pieces.
+pub async fn blob_slowly(
+    parts: &[voxstrata_studio::zip::Part],
+    mime: &str,
+) -> Result<web_sys::Blob, wasm_bindgen::JsValue> {
     let options = web_sys::BlobPropertyBag::new();
     options.set_type(mime);
-    let blob = blob_of(parts, &options).map_err(|e| refused("the file", e))?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob)
-        .map_err(|e| refused("the file's address", e))?;
+    let pieces = Array::new();
+    // (many small parts are one piece, and a large one is several)
+    let mut rest: Vec<&[u8]> = parts.iter().map(|part| &part[..]).collect();
+    rest.reverse();
+    while !rest.is_empty() {
+        let piece = Array::new();
+        let mut room = PIECE_BYTES;
+        while let Some(part) = rest.pop() {
+            let (now, later) = part.split_at(part.len().min(room));
+            piece.push(&Uint8Array::from(now).into());
+            room -= now.len();
+            if !later.is_empty() {
+                rest.push(later);
+            }
+            if room == 0 {
+                break;
+            }
+        }
+        pieces.push(&web_sys::Blob::new_with_u8_array_sequence(&piece)?.into());
+        voxstrata_studio::reads::pause().await;
+    }
+    web_sys::Blob::new_with_blob_sequence_and_options(&pieces, &options)
+}
+
+/// What to say where the browser refused `what`.
+fn refused(what: &str, e: &wasm_bindgen::JsValue) -> String {
+    web_sys::console::error_1(e);
+    format!("the browser refused {what}")
+}
+
+/// Save `parts`, joined, as the file `name` of type `mime`; why not, where the browser refused.
+pub fn save(name: &str, mime: &str, parts: &[voxstrata_studio::zip::Part]) -> Result<(), String> {
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type(mime);
+    let blob = blob_of(parts, &options).map_err(|e| refused("the file", &e))?;
+    offer(name, &blob)
+}
+
+/// The same, the browser drawing meanwhile: for a file that may be large.
+pub async fn save_slowly(
+    name: &str,
+    mime: &str,
+    parts: &[voxstrata_studio::zip::Part],
+) -> Result<(), String> {
+    let blob = blob_slowly(parts, mime).await;
+    offer(name, &blob.map_err(|e| refused("the file", &e))?)
+}
+
+/// Gives the browser `blob` to download as the file `name`.
+fn offer(name: &str, blob: &web_sys::Blob) -> Result<(), String> {
+    let window = web_sys::window().ok_or("this page has no window")?;
+    let document = window.document().ok_or("this page has no document")?;
+    let url = web_sys::Url::create_object_url_with_blob(blob)
+        .map_err(|e| refused("the file's address", &e))?;
     let anchor: web_sys::HtmlAnchorElement = document
         .create_element("a")
-        .map_err(|e| refused("the file's link", e))?
+        .map_err(|e| refused("the file's link", &e))?
         .dyn_into()
         .map_err(|_| "the browser made no link".to_owned())?;
     anchor.set_href(&url);

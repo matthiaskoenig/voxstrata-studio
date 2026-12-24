@@ -19,6 +19,7 @@ use contracts::GEOMETRY_VERSION;
 pub mod geometry;
 pub mod map;
 pub mod mesh_json;
+pub mod plain;
 pub mod result4;
 pub mod result5;
 pub mod sbml;

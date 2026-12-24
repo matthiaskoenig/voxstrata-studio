@@ -32,6 +32,7 @@ const MAX_QUOTED: usize = 60;
 
 /// How grave a message is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Level {
     /// The study cannot run.
     Error,
@@ -43,6 +44,7 @@ pub enum Level {
 
 /// Which check a message is of, the earliest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Layer {
     /// The JSON schema of a contract.
     Schema,
@@ -56,6 +58,7 @@ pub enum Layer {
 
 /// Something to say of a study.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Message {
     /// How grave it is.
     pub level: Level,
@@ -70,6 +73,7 @@ pub struct Message {
 
 /// The program of the simulator that runs a study.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Engine {
     /// The voxel engine.
     Voxel,
@@ -78,7 +82,8 @@ pub enum Engine {
 }
 
 /// What a check found.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Checked {
     /// The messages, the earlier layer's first. Of more than [`MAX_MESSAGES`] the gravest are
     /// kept, and the last one, at the root of the study, says how many others there are.
@@ -92,6 +97,7 @@ pub struct Checked {
     /// The errors that are not listed.
     unlisted_errors: usize,
     /// The errors and the warnings at each place, listed or not.
+    #[cfg_attr(feature = "serde", serde(with = "crate::pairs"))]
     counts: HashMap<At, [usize; 2]>,
 }
 

@@ -6,6 +6,7 @@
 
 /// The names in an SBML model.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CellModel {
     /// The model's id, where it has one.
     pub id: Option<String>,
@@ -22,6 +23,7 @@ pub struct CellModel {
 
 /// A species of the model.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Species {
     /// Its id.
     pub id: String,
@@ -63,6 +65,7 @@ impl Species {
 
 /// A compartment of the model.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Compartment {
     /// Its id.
     pub id: String,
@@ -71,6 +74,7 @@ pub struct Compartment {
     /// The units of its size, where the file gives them.
     pub units: Option<String>,
     /// Its size, where the file gives one.
+    #[cfg_attr(feature = "serde", serde(with = "crate::exact"))]
     pub size: Option<f64>,
     /// Whether it keeps its size over a run.
     pub constant: bool,
@@ -83,6 +87,7 @@ pub struct Compartment {
 
 /// A parameter of the model.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Parameter {
     /// Its id.
     pub id: String,
@@ -91,6 +96,7 @@ pub struct Parameter {
     /// Its units, where the file gives them.
     pub units: Option<String>,
     /// Its value, where the file gives one.
+    #[cfg_attr(feature = "serde", serde(with = "crate::exact"))]
     pub value: Option<f64>,
     /// Whether it keeps its value over a run.
     pub constant: bool,
@@ -103,6 +109,7 @@ pub struct Parameter {
 
 /// A stoichiometry with an id: how many of a species a reaction takes or makes.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Stoichiometry {
     /// Its id.
     pub id: String,
@@ -112,6 +119,7 @@ pub struct Stoichiometry {
 
 /// How a rule sets a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Rule {
     /// It is worked out from the others at every time (an assignment rule).
     Assignment,

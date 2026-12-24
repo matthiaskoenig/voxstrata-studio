@@ -264,7 +264,14 @@ impl Builder {
                 line(ui, "Folder", folder);
             }
             Place::New => line(ui, "Study", "Not saved yet: it asks for its folder.".into()),
-            Place::Memory { name } => line(ui, "Study", name.clone()),
+            Place::Memory { name, address, .. } => {
+                line(ui, "Study", name.clone());
+                if let Some(address) = address {
+                    line(ui, "From", address.clone());
+                }
+                let saved = "In this page alone: Save downloads it as a ZIP archive.";
+                line(ui, "Kept", saved.into());
+            }
         }
         for message in &self.shown.messages {
             let section = super::outline::section_of(&message.at);

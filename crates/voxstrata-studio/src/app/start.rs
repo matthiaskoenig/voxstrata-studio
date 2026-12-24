@@ -11,7 +11,7 @@ use voxstrata_ui::widgets::{Command, ToastKind};
 use voxstrata_ui::{ThemeKind, icons, text, theme, weight};
 
 use super::link::{self, PageLink};
-use super::{Base, StudioApp, build};
+use super::{Base, StudioApp, build, page_studies};
 use crate::dataset::{Dataset, OpenError};
 use crate::open_form::OpenAction;
 use crate::server_view::{ServerView, server_to_ask};
@@ -42,6 +42,8 @@ pub(super) enum FolderFor {
         /// The number.
         document: u64,
     },
+    /// To open the study in it, in a page.
+    Shelf,
     /// To keep the runs in it.
     #[cfg(not(target_arch = "wasm32"))]
     Runs,
@@ -74,6 +76,7 @@ impl FolderFor {
     fn title(&self) -> &'static str {
         match self {
             FolderFor::Open => "Choose the folder of a store",
+            FolderFor::Shelf => "Choose the folder of a study",
             FolderFor::Export { .. } | FolderFor::Input(_) => "Choose a folder to save in",
             FolderFor::Study { .. } | FolderFor::TakeIn => "Choose a folder for the study",
             FolderFor::Runs => "Choose the folder of runs",
@@ -256,7 +259,7 @@ impl StudioApp {
             return;
         }
         let start = match purpose {
-            FolderFor::Open => None,
+            FolderFor::Open | FolderFor::Shelf => None,
             FolderFor::Study { .. } => self.study_folder(),
             #[cfg(not(target_arch = "wasm32"))]
             FolderFor::Runs | FolderFor::Vessels { .. } => self.study_folder(),
@@ -317,6 +320,7 @@ impl StudioApp {
                     self.start_open(ctx, folder.display().to_string(), None);
                     self.give_view(kept);
                 }
+                FolderFor::Shelf => self.open_study_folder(folder),
                 #[cfg(not(target_arch = "wasm32"))]
                 FolderFor::Export { movie } => {
                     self.export_last = Some(folder.clone());
@@ -530,6 +534,10 @@ impl StudioApp {
             }
             return self.start_open(ctx, address.to_owned(), None);
         }
+        if self.in_page() && page_studies::is_study_address(address) {
+            self.form.clear();
+            return self.open_study_at(address);
+        }
         let url = match crate::Url::parse(address) {
             Ok(url) if matches!(url.scheme(), "http" | "https") => url,
             _ => {
@@ -606,10 +614,10 @@ impl StudioApp {
                                 );
                             });
                         }
-                        if build::OFFERED {
-                            ui.add_space(32.0);
-                            ask = self.start_study(ui);
-                        }
+                        ui.add_space(32.0);
+                        ask = self.start_study(ui);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        self.recent_studies(ui);
                     });
             });
         self.take_open_action(&ctx, action);
@@ -626,14 +634,20 @@ impl StudioApp {
         let mut ask = None;
         ui.label(text("Build a study", weight::SEMIBOLD).size(t.text.title));
         ui.add_space(4.0);
-        ui.label(
-            RichText::new(
+        let page = self.page_folders();
+        let about = match page {
+            None => {
                 "What is simulated, and the tissue it is simulated on. A study is edited and \
                  checked here, saved in a folder of this machine, and run. One of the model \
-                 editor is taken in from its archive.",
-            )
-            .color(p.muted),
-        );
+                 editor is taken in from its archive."
+            }
+            Some(_) => {
+                "What is simulated, and the tissue it is simulated on. A study is edited and \
+                 checked here, and saved as a ZIP archive to download, which opens here again. One \
+                 on a server is opened by the address of its study.json, in the field above."
+            }
+        };
+        ui.label(RichText::new(about).color(p.muted));
         ui.add_space(12.0);
         if let Some((failed, why)) = self.build.failure() {
             ui.horizontal(|ui| {
@@ -648,11 +662,24 @@ impl StudioApp {
         ui.add_enabled_ui(self.study_opening().is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                for (icon, label, asked) in [
-                    (icons::FOLDER_OPEN, "Open study", build::Ask::Open),
-                    (icons::FILE_PLUS, "New study", build::Ask::New),
-                    (icons::FILE_ZIP, "Take in an archive", build::Ask::TakeIn),
-                ] {
+                let new = (icons::FILE_PLUS, "New study", build::Ask::New);
+                let buttons = match page {
+                    None => vec![
+                        (icons::FOLDER_OPEN, "Open study", build::Ask::Open),
+                        new,
+                        (icons::FILE_ZIP, "Take in an archive", build::Ask::TakeIn),
+                    ],
+                    Some(folders) => {
+                        let folder = (icons::FOLDER_OPEN, "Open study folder", build::Ask::Open);
+                        let zip = (icons::FILE_ZIP, "Open study ZIP", build::Ask::TakeIn);
+                        folders
+                            .then_some(folder)
+                            .into_iter()
+                            .chain([zip, new])
+                            .collect()
+                    }
+                };
+                for (icon, label, asked) in buttons {
                     let button = egui::Button::new(format!("{icon}  {label}"))
                         .min_size(egui::vec2(0.0, t.sizes.control_large));
                     let button = ui.add(button);
@@ -665,11 +692,11 @@ impl StudioApp {
                 }
             });
         });
-        if let Some(path) = self.study_opening() {
+        if let Some(from) = self.study_opening_words() {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(14.0));
-                let opening = format!("Opening {}\u{2026}", path.display());
+                let opening = format!("Opening {from}\u{2026}");
                 ui.add(egui::Label::new(RichText::new(opening).color(p.muted)).truncate());
             });
         }
@@ -765,7 +792,7 @@ impl StudioApp {
                 ));
             }
         }
-        if !self.link_query().is_empty() {
+        if !self.link_query().is_empty() || self.builder.is_some() {
             out.push(Command::new("link.copy", "View", "Copy link of this view"));
         }
         out.extend(build::commands(
@@ -773,6 +800,7 @@ impl StudioApp {
             self.building(),
             self.running.goes(),
             self.running.meshes(),
+            self.page_folders(),
         ));
         #[cfg(not(target_arch = "wasm32"))]
         out.push(super::settings::command());

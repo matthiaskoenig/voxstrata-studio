@@ -44,6 +44,7 @@ attributes.
 | `server` | A server (`voxstrata serve`) whose stores and runs the window lists. With `store`: the server whose list the store was opened from (an address which answered as no server is not named). The window shows its list (asking for its token where the tab has none), then the store, and Back goes to the list. | none |
 | `geometry` | A geometry store (geometry/1) drawn over the store, in its um frame. Without a store, the geometry alone is the store. | none |
 | `slide` | An OME-Zarr slide drawn under the store, in its slide frame. | none |
+| `builder` | A study to edit (see [A study](#a-study)), by its `study.json`: on the web an `http` or `https` address, natively a path. It may stand with `store`: the study is shown, and the store beside it. Opening a link starts no run. | none |
 | `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. A store still being written opens at its last written time, so its link holds `time=0` where the first is shown. | of voxels, the time at which their first variable is the largest; else the first time (of a store still being written: its last written) |
 | `pins` | The pinned points, `x,y` or `x,y,z` in um, separated by `;`. At most 8 are kept. | none |
 | `slice` | The slice: the axis shown, `x`, `y` or `z`, with `:position` (um) after it or not, then the other axes' positions, `axis:position`, separated by `,`: `slice=y:40,x:12.5,z:-3`. Each axis keeps its own position. | `z`, each axis at its middle |
@@ -217,8 +218,45 @@ These names belong to the page, not to the view. They are kept in its address be
 - `render=main` draws the panels on the page's thread, not in a render worker.
 - `synthetic=<edge>` shows a synthetic field of that edge, where the link opens no store. (An
   element without a store shows one of 256.)
-- `coi=0` leaves the page of a run in the browser as the server sends it, not cross-origin
-  isolated: the run is on one core. It is Studio's page's alone: an element does not take it.
+- `coi=0` leaves the page of a run in the browser, or of a study, as the server sends it, not
+  cross-origin isolated: a run is on one core. It is Studio's page's alone: an element does not take it.
+
+## A study
+
+`?builder=https://…/study.json` opens a study to edit it. The page reads the study, the scene it
+names, and the files they name (a cell model, a mesh, maps), by their paths from the study:
+
+- **Nothing goes along.** The study's server gets no token and no cookies of the reader. One that
+  answers 401 is not asked again: "The study needs a sign-in: download it and open it as a ZIP."
+- **One server, one folder.** A path that leads to another server or out of the study's folder, an
+  absolute path, and one with a backslash are not read; the study's check names each of them. A
+  server that sends the page on to another one is not followed there.
+- **Limits.** A study and a scene hold at most 32 MiB each, a cell model 16 MiB, the files together
+  512 MiB and 1000 files. The files of a map are found by its metadata; a folder of vessels is not
+  read from a server, which does not list it.
+- **CORS.** A server on another origin has to allow the page to read, as for a store (see
+  [What a server of a store needs](#what-a-server-of-a-store-needs)).
+
+Without a link the page opens a study from a ZIP archive, and in Chrome and Edge from a folder. Of
+several studies in it (`study.json` at its root is taken alone) the reader chooses one.
+
+A page has no disk: Save downloads `<name>.zip` with the study, its scene and its files, by their
+paths from the study. An absolute path is written there as the name of its file, which the message
+says. The same study is the same archive, byte for byte, and it opens again as the same.
+
+What is not saved is kept as a draft in the browser (its IndexedDB), 2 s after the last edit and as
+the page is hidden. After a reload the page offers "Restore the study <name> of <time>" and
+"Discard". It keeps one draft for each address the page is served at, so the newest edit in any of
+its tabs is the one kept. A study of more than 64 MiB with its files has no draft, and saving it
+lets the draft go. An element keeps none.
+
+A link names a study only where others can open it. The link of a study from an address holds that
+address, without the changes made since; one from an archive, a folder or a new one is in no link.
+"Copy link" says both. The page of a link with `builder` is made cross-origin isolated, as that of a
+run is.
+
+In Build mode Ctrl+S, Ctrl+Z, Ctrl+Shift+Z, Ctrl+B, Ctrl+I, Ctrl+J and Ctrl+K (Cmd on a Mac) are
+Studio's in a browser as well: the browser does not do what it does with them elsewhere.
 
 ## A run in the browser
 
@@ -262,8 +300,8 @@ amount in mol and what flows in of the first (the substrate) through the portal 
 before the first output time.
 
 The run's kernel workers need a cross-origin isolated page. Studio's page is made one by its
-service worker (`coi.js`), which it registers for a run and then loads once more. The service
-worker answers only the navigation to a run and the scripts of its workers; every other request
+service worker (`coi.js`), which it registers for a run (and for a study) and then loads once more.
+The service worker answers only the navigation to such a page and the scripts of its workers; every other request
 (a store's or a slide's reads of ranges) passes it by as if it were not there. Where the page
 cannot be isolated (`coi=0`, a browser without service workers, a service worker which did not
 start, or a pool which did not start), the run is on one core and the panel says why; a pool
@@ -405,10 +443,10 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   bound by them together, `server`, else `store`, else `geometry`, whatever their order in the
   markup.
 
-  Between setting an early token and `customElements.whenDefined("voxstrata-studio")`, do not
-  change `store`, `server` or `geometry` to another host, or set `token` after that change: the
-  element sees only the attributes it has as it is defined, so the token would be bound to the
-  other host and sent there.
+  After a token set early, wait for `customElements.whenDefined("voxstrata-studio")` before
+  changing `store`, `server` or `geometry` to another host. The element sees only the attributes
+  it has as it is defined, so a token set before such a change would be bound to the other host
+  and sent there.
 - **Its size:** the element is a block as wide as its container; where the page fits it to its
   content (a float, an inline block, a centred flex row), it is 640 px wide, at most the
   window's width less 64 px (so it fits a phone's column), and a flex row narrower than that
@@ -440,12 +478,17 @@ and a store URL with a query of its own (a presigned URL, its path that of a sto
 not a link, whatever the names of its query. An address whose query holds other names is a
 server's.
 
-A store, a geometry or a slide in a directory of this machine has no web link: no page can
+A store, a geometry or a slide in a directory of this machine, or a study in a file of it, has no
+web link: no page can
 read it. "Copy link" of such a view copies the query alone (`?store=/abs/path/run.zarr&…`), and
 says which of them is local and how to open it: "The link of this view is copied. Its geometry
 is a directory on this machine, so no web page can open it: paste it in quotes after
 voxstrata-studio in a terminal on this machine." A view of URLs alone copies the web page's
 link, as on the web.
+
+`builder` is a path natively. An address there is said and left out: download the study, and open its
+file. The start window offers the last five studies that were opened or saved, the newest as
+"Continue with <name>"; opening one starts nothing.
 
 ## The session
 

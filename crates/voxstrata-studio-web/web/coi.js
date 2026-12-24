@@ -1,9 +1,9 @@
 // The service worker of Studio's page, scoped to its folder: it makes the page of a run in the
-// browser (a query with `scene`) cross-origin isolated, which a static host (GitHub Pages)
-// cannot do by itself. An isolated page has SharedArrayBuffer, which the run's kernel workers
+// browser (a query with `scene`) and that of a study (`builder`) cross-origin isolated, which a
+// static host (GitHub Pages) cannot do by itself. An isolated page has SharedArrayBuffer, which the run's kernel workers
 // need to share the cells' work over the cores.
 //
-// The page registers it for a run (index.html) and loads once more when it takes control
+// The page registers it for these (index.html) and loads once more when it takes control
 // (guarded in sessionStorage, so a page it cannot isolate stays on one core and never loads in a
 // loop). `coi=0` in the page's query leaves the page as the server sends it, not isolated. Other
 // pages of the folder (a store, a server) are left as they are too, and their requests pass by.
@@ -32,13 +32,14 @@ function isolated(response) {
   });
 }
 
-/** Whether the page of `url` is a run to isolate: `scene` in its query, and not `coi=0`. */
-function isARun(url) {
-  return url.searchParams.has("scene") && url.searchParams.get("coi") !== "0";
+/** Whether the page of `url` is to be isolated: `scene` or `builder` in its query, not `coi=0`. */
+function isIsolated(url) {
+  const query = url.searchParams;
+  return (query.has("scene") || query.has("builder")) && query.get("coi") !== "0";
 }
 
 /**
- * Whether the worker script `request` is to be isolated: asked by a run's page, or by a worker
+ * Whether the worker script `request` is to be isolated: asked by a page that is, or by a worker
  * (a run's run worker its kernel workers, a render worker its decode workers): a worker of an
  * isolated worker may only start where its response says it is isolated too, and a worker
  * cannot tell whose page it serves, so every worker's own workers are isolated (which only
@@ -48,10 +49,10 @@ function isARun(url) {
 function toIsolate(request) {
   if (!request.referrer || request.referrer === "about:client") return false;
   const by = new URL(request.referrer);
-  return by.origin === origin && (isARun(by) || by.pathname.endsWith(".js"));
+  return by.origin === origin && (isIsolated(by) || by.pathname.endsWith(".js"));
 }
 
-// Only two kinds of request are answered here: the navigation to a run, whose page is to be
+// Only two kinds of request are answered here: the navigation to a page that is to be
 // isolated, and the script of a worker, which a page isolated may start only where its response
 // says it is isolated too. Every other request (a store's chunks and a slide's tiles read in
 // ranges, the page's scripts and modules) goes to the network as if no service worker were
@@ -65,8 +66,8 @@ self.addEventListener("fetch", (event) => {
   // `only-if-cached` but in the mode `same-origin`): the browser answers it
   if (request.cache === "only-if-cached" && request.mode !== "same-origin") return;
   if (request.mode === "navigate") {
-    // a page which is no run, or one which asks not to be isolated
-    if (isARun(url)) event.respondWith(fetch(request).then(isolated));
+    // a page which is of neither, or one which asks not to be isolated
+    if (isIsolated(url)) event.respondWith(fetch(request).then(isolated));
     return;
   }
   if (
