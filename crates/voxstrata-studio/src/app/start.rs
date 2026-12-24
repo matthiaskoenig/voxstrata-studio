@@ -234,14 +234,27 @@ impl StudioApp {
         }
     }
 
+    /// The dialog for a folder, which says `title`; none where the window has none.
+    pub(super) fn folder_dialog(
+        &self,
+        title: &str,
+        start: Option<PathBuf>,
+    ) -> Option<BoxFuture<'static, Option<PathBuf>>> {
+        let pick = self.pick_folder.as_ref()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.system_folders {
+            return Some(system_folder(title, start));
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = title;
+        Some(pick(start))
+    }
+
     /// Ask for a folder for `purpose`.
     pub(super) fn ask_folder(&mut self, purpose: FolderFor) {
         if self.folders.in_flight() > 0 {
             return;
         }
-        let Some(pick) = &self.pick_folder else {
-            return;
-        };
         let start = match purpose {
             FolderFor::Open => None,
             FolderFor::Study { .. } => self.study_folder(),
@@ -255,12 +268,12 @@ impl StudioApp {
                 .or_else(|| std::env::current_dir().ok()),
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let asked = match self.system_folders {
-            true => system_folder(purpose.title(), start),
-            false => pick(start),
-        };
+        let title = purpose.title();
         #[cfg(target_arch = "wasm32")]
-        let asked = pick(start);
+        let title = "";
+        let Some(asked) = self.folder_dialog(title, start) else {
+            return;
+        };
         let ctx = self.base.ctx.clone();
         self.folders.spawn(async move {
             let folder = asked.await;

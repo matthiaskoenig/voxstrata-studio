@@ -2,6 +2,7 @@
 //! [`Field::row`], and forms of the field or of a part of it.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use egui::{Align, Color32, Id, Response, RichText, Ui};
 use serde_json::Value;
@@ -30,13 +31,16 @@ pub struct NumberEdit {
 pub struct Choice {
     /// What it is called.
     pub name: String,
+    /// What is said after its name in the list, muted.
+    pub beside: Option<String>,
     /// What it means, on hover.
     pub description: Option<String>,
     /// Why it cannot be chosen now.
     pub off: Option<String>,
 }
 
-/// A box that opens a list of values to choose from.
+/// A box that opens a list of values to choose from. Over a list of many values there is a field
+/// that filters it, which takes what is typed as the list opens.
 pub struct ChoiceBox<'a> {
     /// Tells it from others in the same `Ui`.
     pub salt: Id,
@@ -126,6 +130,28 @@ const MAX_NAME: f32 = 360.0;
 const MAX_LAID: usize = 200;
 const MAX_SAID: usize = 1000;
 
+/// The most characters laid out of what is said after a name.
+const MAX_BESIDE: usize = 80;
+
+/// The fewest values that are filtered by typing: a list of fewer is in sight, nearly all of it.
+const FILTERED_FROM: usize = 13;
+
+/// The room between a name and what is said after it, points.
+const BESIDE_GAP: f32 = 12.0;
+
+/// What the filter of an open list keeps from pass to pass.
+#[derive(Clone, Default)]
+struct Filter {
+    text: String,
+    /// The numbers of the values that have the text in their name or in what they mean, and how
+    /// many values these are of; none where there is no text.
+    found: Option<(Arc<[usize]>, usize)>,
+    /// The pass it was drawn in last.
+    pass: u64,
+    /// The width of the widest list so far, points.
+    width: f32,
+}
+
 /// The rows drawn on each side of those in sight, which the keyboard goes on to.
 const ROWS_AROUND: usize = 2;
 
@@ -197,11 +223,22 @@ impl ChoiceBox<'_> {
                 v.inactive.bg_stroke.color = error;
                 v.hovered.bg_stroke.color = error;
             }
-            egui::ComboBox::from_id_salt(self.salt)
+            let list = egui::ComboBox::from_id_salt(self.salt)
                 .selected_text(self.shown)
                 .width(self.width)
-                .truncate()
-                .show_ui(ui, |ui| picked = rows(ui, self.chosen, count, option))
+                .truncate();
+            if count < FILTERED_FROM {
+                return list.show_ui(ui, |ui| {
+                    picked = rows(ui, self.chosen, count, &option, false)
+                });
+            }
+            // (its rows scroll under the filter, which stays: the list itself does not scroll)
+            let height = ui.spacing().combo_height;
+            list.height(f32::INFINITY)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| {
+                    picked = filtered(ui, self.name, self.chosen, count, &option, height);
+                })
         });
         let open = drawn.inner.inner.is_some();
         let left = popup_left(ui, open);
@@ -218,12 +255,96 @@ impl ChoiceBox<'_> {
     }
 }
 
-/// Draws the rows in sight of an open list; the number of the one chosen just now.
+/// Draws the filter of an open list and the rows in sight of the values it leaves; the number of
+/// the one chosen just now. Enter in the filter chooses the first.
+fn filtered(
+    ui: &mut Ui,
+    of: &str,
+    chosen: Option<usize>,
+    count: usize,
+    option: &dyn Fn(usize) -> Choice,
+    height: f32,
+) -> Option<usize> {
+    let id = ui.scope_id().with("filter");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut filter: Filter = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let opens = filter.pass + 1 < pass;
+    if opens {
+        filter = Filter::default();
+    }
+    filter.pass = pass;
+    let width = ui.available_width().max(filter.width);
+    ui.set_min_width(width);
+    let field = TextField {
+        id: id.with("text"),
+        name: &format!("Filter {of}"),
+        hint: "Type to filter",
+        wrong: false,
+        lines: 1,
+    };
+    let response = ui
+        .scope(|ui| {
+            ui.set_max_width(width);
+            field.show(ui, &mut filter.text)
+        })
+        .inner;
+    if opens {
+        response.request_focus();
+    }
+    let text = filter.text.trim().to_lowercase();
+    if text.is_empty() {
+        filter.found = None;
+    } else if response.changed() || filter.found.as_ref().is_none_or(|(_, of)| *of != count) {
+        let has = |i: &usize| {
+            let option = option(*i);
+            let has = |said: &str| said.to_lowercase().contains(&text);
+            has(&option.name) || option.description.as_deref().is_some_and(has)
+        };
+        filter.found = Some(((0..count).filter(has).collect(), count));
+    }
+    let found = filter.found.as_ref().map(|(found, _)| found.clone());
+    let of_row = |row: usize| found.as_ref().map_or(row, |found| found[row]);
+    let left = found.as_ref().map_or(count, |found| found.len());
+    let (enter, down) = ui.input(|i| {
+        let pressed = |key| i.key_pressed(key);
+        (pressed(egui::Key::Enter), pressed(egui::Key::ArrowDown))
+    });
+    let mut picked = None;
+    let into_rows = response.has_focus() && down;
+    if response.has_focus() && enter && !text.is_empty() {
+        picked = (0..left).find(|row| option(of_row(*row)).off.is_none());
+        if picked.is_some() {
+            ui.close();
+        }
+    }
+    let chosen = match &found {
+        Some(found) => chosen.and_then(|chosen| found.binary_search(&chosen).ok()),
+        None => chosen,
+    };
+    // (another text is another list, which begins at its top)
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt(("rows", &text))
+        .max_height(height);
+    let drawn = scroll.show(ui, |ui| {
+        if left == 0 {
+            let muted = theme_in(ui).palette.muted;
+            ui.label(RichText::new("No name has this in it.").color(muted));
+        }
+        rows(ui, chosen, left, &|row| option(of_row(row)), into_rows)
+    });
+    filter.width = width.max(drawn.content_size.x);
+    ui.data_mut(|d| d.insert_temp(id, filter));
+    picked.or(drawn.inner).map(of_row)
+}
+
+/// Draws the rows in sight of an open list; the number of the one chosen just now. `focus`: the
+/// one there is takes the focus, or the first in sight.
 fn rows(
     ui: &mut Ui,
     chosen: Option<usize>,
     count: usize,
-    option: impl Fn(usize) -> Choice,
+    option: &dyn Fn(usize) -> Choice,
+    focus: bool,
 ) -> Option<usize> {
     let id = ui.scope_id().with("opened");
     let pass = ui.ctx().cumulative_pass_nr();
@@ -253,7 +374,7 @@ fn rows(
     let begin = row_at(sight.top()).saturating_sub(ROWS_AROUND).min(count);
     let end = (row_at(sight.bottom()) + 1 + ROWS_AROUND).min(count);
 
-    let options: Vec<Choice> = (begin..end).map(&option).collect();
+    let options: Vec<Choice> = (begin..end).map(option).collect();
     let font = egui::TextStyle::Button.resolve(ui.style());
     let padding = 2.0 * ui.spacing().button_padding.x;
     let names: Vec<_> = options
@@ -263,9 +384,23 @@ fn rows(
             let (name, more) = first(&line, MAX_LAID);
             let color = ui.visuals().text_color();
             let laid = galley_within(ui, name, font.clone(), color, weight::REGULAR, MAX_NAME);
-            opened.width = opened.width.max(laid.size().x + padding + 1.0);
+            let mut width = laid.size().x;
+            let mut row = egui::text::LayoutJob::default();
+            let format = |color| egui::TextFormat::simple(font.clone(), color);
+            // (the row gives the name its colour, which is another where it is chosen)
+            row.append(name, 0.0, format(Color32::PLACEHOLDER));
+            if let Some(beside) = &option.beside {
+                let line = one_line(beside);
+                let beside = first(&line, MAX_BESIDE).0;
+                let muted = theme_in(ui).palette.muted;
+                let laid =
+                    galley_within(ui, beside, font.clone(), muted, weight::REGULAR, MAX_NAME);
+                width += laid.size().x + BESIDE_GAP;
+                row.append(beside, BESIDE_GAP, format(muted));
+            }
+            opened.width = opened.width.max(width + padding + 1.0);
             let cut = more || laid.elided;
-            (name.to_owned(), cut.then(|| said_in_full(&line)))
+            (row, cut.then(|| said_in_full(&line)))
         })
         .collect();
     ui.data_mut(|d| d.insert_temp(id, opened));
@@ -280,8 +415,16 @@ fn rows(
     for (i, (option, (name, full))) in (begin..end).zip(options.iter().zip(names)) {
         let row = egui::Button::selectable(chosen == Some(i), name).truncate();
         let row = ui.add_enabled(option.off.is_none(), row);
-        if full.is_some() {
+        if full.is_some() || option.beside.is_some() {
             super::number::name(&row, &one_line(&option.name));
+        }
+        if let Some(beside) = &option.beside {
+            row.ctx
+                .accesskit_node_builder(row.id, |node| node.set_description(&**beside));
+        }
+        let first = chosen.filter(|i| (begin..end).contains(i)).unwrap_or(begin);
+        if focus && i == first {
+            row.request_focus();
         }
         if row.gained_focus() {
             row.scroll_to_me(None);
@@ -339,6 +482,7 @@ impl<'a> Field<'a> {
             },
             look: Some(self.look),
             columns: None,
+            removable: false,
         }
     }
 
@@ -386,8 +530,9 @@ impl<'a> Field<'a> {
         (id, ui.data(|d| d.get_temp(id)).unwrap_or(0))
     }
 
-    /// Lets go what is half typed in [`Field::number`], and in what is [`Field::indented`]: the
-    /// value is given in another way now, and it is not to come back with this one.
+    /// Lets go what is half typed in [`Field::number`], and in what is [`Field::fresh`] or
+    /// [`Field::indented`]: the value is given in another way now, and it is not to come back with
+    /// this one.
     pub fn forget(&self, ui: &Ui) {
         let (id, times) = self.drafts(ui);
         ui.data_mut(|d| d.insert_temp(id, times.wrapping_add(1)));
@@ -429,6 +574,33 @@ impl<'a> Field<'a> {
     /// the one chosen just now. A text there is that is none of them is shown and marked as wrong.
     /// Where there are no names the list says `none`.
     pub fn pick(&self, ui: &mut Ui, names: &[impl AsRef<str>], none: &str) -> Option<String> {
+        let of_them = |text: &str| names.iter().any(|name| name.as_ref() == text);
+        let text = self.value.and_then(Value::as_str);
+        let wrong = self.value.is_some() && !text.is_some_and(of_them);
+        self.choose_in(ui, names, wrong, none, |_| Choice::default())
+    }
+
+    /// [`Field::pick`] where more is said of each name: `more` gives the rest of its [`Choice`]. A
+    /// text that is none of the names is shown, and marked only where a message says that it is
+    /// wrong.
+    pub fn choose(
+        &self,
+        ui: &mut Ui,
+        names: &[impl AsRef<str>],
+        none: &str,
+        more: impl Fn(usize) -> Choice,
+    ) -> Option<String> {
+        self.choose_in(ui, names, false, none, more)
+    }
+
+    fn choose_in(
+        &self,
+        ui: &mut Ui,
+        names: &[impl AsRef<str>],
+        wrong: bool,
+        none: &str,
+        more: impl Fn(usize) -> Choice,
+    ) -> Option<String> {
         let shape = shape(self.root, self.schema);
         let text = self.value.and_then(Value::as_str);
         let there = names.iter().position(|name| text == Some(name.as_ref()));
@@ -436,14 +608,14 @@ impl<'a> Field<'a> {
             salt: ui.make_persistent_id(("form-pick", &self.pointer)),
             name: &self.title,
             shown: self.shown(ui, shape.default),
-            wrong: self.wrong() || (self.value.is_some() && there.is_none()),
+            wrong: wrong || self.wrong(),
             width: ui.available_width(),
             chosen: there,
         }
         .show(ui, names.len().max(1), |i| match names.get(i) {
             Some(name) => Choice {
                 name: name.as_ref().into(),
-                ..Choice::default()
+                ..more(i)
             },
             None => Choice {
                 name: none.into(),
@@ -455,6 +627,35 @@ impl<'a> Field<'a> {
         self.shown_at(ui, &response);
         let name = names.get(chosen.filter(|chosen| there != Some(*chosen))?)?;
         Some(name.as_ref().into())
+    }
+
+    /// Draws the text of the field in the width there is, for content of [`Field::row`]; what was
+    /// typed just now.
+    pub fn text(&self, ui: &mut Ui) -> Option<String> {
+        let shape = shape(self.root, self.schema);
+        let mut text = self
+            .value
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into();
+        let look = TextBox {
+            id: self.form.with(("form-text", &self.pointer)),
+            name: &self.title,
+            hint: match self.value.filter(|value| !value.is_null()) {
+                Some(_) => "empty".into(),
+                None => self.absent(shape.default),
+            },
+            unit: None,
+            wrong: self.wrong(),
+            read_only: self.read_only,
+            width: ui.available_width(),
+            mono: false,
+            elide: true,
+        };
+        let response = text_box(ui, &mut text, look);
+        let response = describe(response, self.said(&shape), None);
+        self.shown_at(ui, &response);
+        (response.changed() && !self.read_only).then_some(text)
     }
 
     /// Gives the control `response` of the field the focus where it is to be shown.
@@ -479,11 +680,23 @@ impl<'a> Field<'a> {
         small_line(ui, self.look, Some(icons::WARNING_CIRCLE), text, error);
     }
 
+    /// Says `text` under the row of the field, small and muted.
+    pub fn tell(&self, ui: &mut Ui, text: &str) {
+        let muted = theme_in(ui).palette.muted;
+        small_line(ui, self.look, None, text, muted);
+    }
+
     /// Draws `content` moved to the right, beside a line that says that it belongs to what is
     /// over it.
     pub fn indented<R>(&self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+        indented(ui, |ui| self.fresh(ui, content))
+    }
+
+    /// Draws `content`, forms of parts of the field, of which nothing half typed is left once it
+    /// is forgotten ([`Field::forget`]).
+    pub fn fresh<R>(&self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
         let (_, times) = self.drafts(ui);
-        indented(ui, |ui| ui.push_id(times, content).inner)
+        ui.push_id(times, content).inner
     }
 
     /// The value on one line, or what stands where there is none.

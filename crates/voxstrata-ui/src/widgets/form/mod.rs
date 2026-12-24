@@ -75,6 +75,19 @@ pub trait Editors {
     fn inside(&mut self, _ui: &mut Ui, _field: &Field<'_>) -> Option<Vec<FormEdit>> {
         None
     }
+
+    /// Whether an editor switches the value at `pointer` between the shapes it may have, so that
+    /// the form does not say of it that it cannot.
+    fn switches(&self, _pointer: &str) -> bool {
+        false
+    }
+
+    /// What is said beside the number of `field`, as its value in another unit; the empty text
+    /// where there is none to say and the numbers around it have one: they keep one column. `None`:
+    /// the number has the room.
+    fn also(&self, _field: &Field<'_>) -> Option<String> {
+        None
+    }
 }
 
 /// No hand-made editors.
@@ -527,6 +540,15 @@ impl Memory {
         self.rename(|key| (!is_in(&key, pointer)).then_some(key));
     }
 
+    /// Forgets what is half typed inside `pointer`, whose value is given anew.
+    fn forget_typed(&mut self, pointer: &str) {
+        let kept = |key: &str| !is_in(key, pointer);
+        self.drafts.retain(|key, _| kept(key));
+        self.typed_key.retain(|key, _| kept(key));
+        self.adding.retain(|key| kept(key));
+        self.adding_key.retain(|key, _| kept(key));
+    }
+
     /// Forgets item `index` of `list`; what is kept of the items after it moves with them.
     fn forget_item(&mut self, list: &str, index: usize) {
         self.rename(|key| {
@@ -570,6 +592,8 @@ pub struct FormPlace<'a> {
     look: Option<Look>,
     /// What the numbers of a row are, where its list is a table.
     columns: Option<[String; 2]>,
+    /// Whether a value that is there may be removed by the form of it.
+    removable: bool,
 }
 
 impl<'a> FormPlace<'a> {
@@ -613,6 +637,7 @@ impl<'a> FormPlace<'a> {
             nowhere,
             look: None,
             columns: None,
+            removable: false,
         }
     }
 
@@ -620,6 +645,12 @@ impl<'a> FormPlace<'a> {
     /// what each is, with its unit, and the numbers have the room.
     pub fn table(mut self, columns: [String; 2]) -> FormPlace<'a> {
         self.columns = Some(columns);
+        self
+    }
+
+    /// Lets the form remove the value there, as one that its parent does not require.
+    pub fn optional(mut self) -> FormPlace<'a> {
+        self.removable = true;
         self
     }
 }
@@ -649,8 +680,17 @@ pub struct Form<'a> {
     pub reveal: Option<&'a str>,
 }
 
+/// The width of the column of the buttons beside the rows of a form that is edited, points.
+pub const FORM_SIDE: f32 = 26.0;
+
 /// Narrower than this, the controls of a form stand under their labels, points.
 const STACKED_BELOW: f32 = 250.0;
+
+/// The width of the controls of a form that is `width` wide, for a row beside it; none where they
+/// stand under their labels. They end [`FORM_SIDE`] before its right edge where it is edited.
+pub fn control_width(width: f32) -> Option<f32> {
+    (width >= STACKED_BELOW).then(|| (width * 0.48).clamp(116.0, 260.0))
+}
 
 /// How deep groups are open at first.
 const OPEN_DEPTH: usize = 2;
@@ -673,14 +713,15 @@ impl Form<'_> {
             nowhere,
             look: around,
             columns,
+            removable,
         } = self.at;
         let id = ui.make_persistent_id(("voxstrata-form", &pointer));
         let memory: Memory = ui.ctx().data_mut(|d| d.remove_temp(id)).unwrap_or_default();
         let width = ui.available_width();
-        let side = if self.read_only { 0.0 } else { 26.0 };
+        let side = if self.read_only { 0.0 } else { FORM_SIDE };
         let mut look = Look {
             right: ui.cursor().left() + width,
-            column: (width >= STACKED_BELOW).then(|| (width * 0.48).clamp(116.0, 260.0)),
+            column: control_width(width),
             side,
         };
         if columns.is_some() {
@@ -723,7 +764,7 @@ impl Form<'_> {
         }
         let mut field = drawer.make(self.schema, value, pointer.clone(), &name, place);
         field.title = title;
-        field.required = value.is_some();
+        field.required = value.is_some() && !removable;
         field.bare = true;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -873,6 +914,9 @@ impl<'a> Drawer<'a> {
                     self.remove(field);
                 }
             } else {
+                if let FormEdit::Set(at, Value::Object(_) | Value::Array(_)) = &edit {
+                    self.memory.forget_typed(at);
+                }
                 self.out.edits.push(edit);
             }
         }
@@ -934,9 +978,14 @@ impl<'a> Drawer<'a> {
                     )
                 }),
             };
+            let switched = self.editors.switches(&field.pointer);
             let Some(chosen) = chosen else {
                 let names: Vec<_> = schemas.iter().map(|s| alternative(self.root, s)).collect();
-                let why = format!("This form cannot choose between {}.", names.join(", "));
+                let names = names.join(", ");
+                let why = match switched {
+                    true => format!("This is none of {names}."),
+                    false => format!("This form cannot choose between {names}."),
+                };
                 return self.json(ui, &field, &shape, &why);
             };
             let others: Vec<_> = schemas
@@ -944,10 +993,10 @@ impl<'a> Drawer<'a> {
                 .filter(|schema| !std::ptr::eq(**schema, chosen))
                 .map(|schema| alternative(self.root, schema))
                 .collect();
-            field.caption = Some(format!(
-                "Can also be {}. This form does not switch between them.",
-                others.join(", or ")
-            ));
+            field.caption = (!switched).then(|| {
+                let others = others.join(", or ");
+                format!("Can also be {others}. This form does not switch between them.")
+            });
             let inner = schema::shape(self.root, chosen);
             let shape = Shape {
                 description: shape.description.or(inner.description),
@@ -1432,6 +1481,13 @@ mod tests {
         assert_eq!(keys, ["/a/0", "/a/1/b", "/a/9", "/ab/1"]);
         memory.forget("/a");
         assert_eq!(memory.open.len(), 1);
+        for key in ["/a", "/a/b", "/ab"] {
+            memory.open.insert(key.into(), true);
+            memory.drafts.insert(key.into(), Draft::default());
+        }
+        memory.forget_typed("/a");
+        let left: Vec<_> = memory.drafts.keys().map(String::as_str).collect();
+        assert_eq!((left, memory.open.len()), (vec!["/ab"], 4));
     }
 
     #[test]

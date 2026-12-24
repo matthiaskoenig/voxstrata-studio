@@ -113,19 +113,34 @@ impl<'a> Drawer<'a> {
         whole: bool,
     ) -> (Response, Option<String>) {
         let mut draft = self.memory.drafts.remove(&field.pointer);
+        let also = self.editors.also(field);
+        // (the names of a table's columns stand over its halves, and say its units)
+        let table = self.columns.is_some() && also.is_some();
+        let width = ui.available_width();
+        let width = match (&also, table) {
+            (None, _) => width,
+            (Some(_), true) => (width - ui.spacing().item_spacing.x) / 2.0,
+            // (eight digits with their unit, beside as many)
+            (Some(_), false) => (width * 0.56).round(),
+        };
         let out = NumberBox {
             id: self.control_id(&field.pointer),
             name: &field.title,
             value: field.value,
             hint: field.absent(shape.default),
-            unit: field.unit,
+            unit: field.unit.filter(|_| !table),
             whole,
             wrong: field.wrong(),
             read_only: field.read_only,
-            width: ui.available_width(),
+            width,
         }
         .show(ui, &mut draft);
         self.keep(&field.pointer, draft);
+        if let Some(also) = also.filter(|also| !also.is_empty()) {
+            let muted = theme_in(ui).palette.muted;
+            ui.add_space(if table { 6.0 } else { 2.0 });
+            ui.add(egui::Label::new(RichText::new(also).color(muted)).truncate());
+        }
         if out.edited
             && let Some(number) = out.number
         {
@@ -299,7 +314,7 @@ impl<'a> Drawer<'a> {
         .show(ui, choices.len(), |i| Choice {
             name: plain(choices[i].value),
             description: choices[i].description.map(prose),
-            off: None,
+            ..Choice::default()
         });
         let chosen = chosen.map(|i| choices[i].value);
         if let Some(value) = chosen.filter(|value| field.value != Some(value)) {

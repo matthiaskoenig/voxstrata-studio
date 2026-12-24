@@ -1,4 +1,5 @@
-//! The order of the points of a map's table. A table is sorted by its first values, but not while
+//! The order of the points of a map's table, by their first values, and of the outputs of a study,
+//! which are points of one value. They are sorted, but not while
 //! one is being typed: what was typed is noted ([`Typed`]) and the table is sorted once the point
 //! is left, or before anything that would let the study go as it is: a save, another section or
 //! mode, or another edit. The order is of the typing that asked for it: all that was typed in the
@@ -11,13 +12,13 @@ use serde_json::Value;
 use voxstrata_doc::command::{At, Command, Edit, Mark};
 
 use super::Builder;
-use super::editors::is_points;
+use super::editors::{is_outputs, is_points};
 use super::inspect::command;
 
 /// A point whose first value was typed, in a table that is not sorted for it yet.
 #[derive(Clone, Debug)]
 pub(super) struct Typed {
-    /// The table.
+    /// The table, or the outputs.
     list: At,
     /// The number of the point.
     index: usize,
@@ -31,13 +32,20 @@ pub(super) struct Typed {
 fn typed_by(edit: &Edit) -> Option<(At, usize, bool)> {
     let (list, index, new) = match edit {
         Edit::Set { at, .. } => {
-            let (list, index) = at.pointer.strip_suffix("/0")?.rsplit_once('/')?;
-            (At::new(at.part, list), index.parse().ok()?, false)
+            let item = |pointer: &str| {
+                let (list, index) = pointer.rsplit_once('/')?;
+                Some((At::new(at.part, list), index.parse().ok()?, false))
+            };
+            let output = item(&at.pointer).filter(|(list, ..)| is_outputs(list));
+            match output {
+                Some(output) => output,
+                None => item(at.pointer.strip_suffix("/0")?)?,
+            }
         }
         Edit::Insert { at, index, .. } => (at.clone(), *index, true),
         Edit::Remove { .. } => return None,
     };
-    is_points(&list).then_some((list, index, new))
+    (is_points(&list) || is_outputs(&list)).then_some((list, index, new))
 }
 
 impl Typed {
@@ -48,7 +56,8 @@ impl Typed {
     /// Whether the focus at `focused` is where the value is still typed.
     fn is_typed_at(&self, focused: &At) -> bool {
         let point = self.point();
-        let place = if self.new { point } else { point.child(0) };
+        let whole = self.new || is_outputs(&self.list);
+        let place = if whole { point } else { point.child(0) };
         focused.is_in(&place)
     }
 }
@@ -83,7 +92,8 @@ impl Sorted {
 /// The order of the points by their first value: the number of each. None where they are in order,
 /// or where one has no first value yet.
 fn order(points: &[Value]) -> Option<Vec<usize>> {
-    let firsts: Option<Vec<f64>> = points.iter().map(|point| point[0].as_f64()).collect();
+    let first = |point: &Value| point.as_f64().or_else(|| point[0].as_f64());
+    let firsts: Option<Vec<f64>> = points.iter().map(first).collect();
     let firsts = firsts?;
     if firsts.is_sorted() {
         return None;
@@ -136,7 +146,11 @@ impl Builder {
     fn goes_on(&self, edits: &[Edit]) -> bool {
         self.typed.as_ref().is_some_and(|typed| {
             let point = typed.point();
-            let inside = |edit: &Edit| place(edit).is_in(&point) && *place(edit) != point;
+            let inside = |edit: &Edit| match edit {
+                // (an output is its own value)
+                Edit::Set { at, .. } if *at == point => is_outputs(&typed.list),
+                edit => place(edit).is_in(&point) && *place(edit) != point,
+            };
             edits.iter().all(inside)
         })
     }
@@ -262,6 +276,8 @@ mod tests {
         assert_eq!(order(&points(&[0.0, 1.0, 1.0])), None);
         assert_eq!(order(&points(&[1.0, 0.0, 1.0])), Some(vec![1, 0, 2]));
         assert_eq!(order(&[json!([1, 0]), json!([]), json!([0, 0])]), None);
+        assert_eq!(order(&[json!(5), json!(0.5)]), Some(vec![1, 0]));
+        assert_eq!(order(&[json!(5), json!(null)]), None);
     }
 
     #[test]
@@ -290,7 +306,9 @@ mod tests {
         };
         assert_eq!(typed("/fields/0/decay/points/12/0"), Some(12));
         assert_eq!(typed("/fields/0/decay/points/12/1"), None);
-        assert_eq!(typed("/time/outputs/0"), None);
+        assert_eq!(typed("/time/outputs/0"), Some(0));
+        assert_eq!(typed("/time/outputs/12"), Some(12));
+        assert_eq!(typed("/time/end"), None);
         let new = |part| {
             typed_by(&Edit::Insert {
                 at: At::new(part, "/perfusion/k_along/points"),

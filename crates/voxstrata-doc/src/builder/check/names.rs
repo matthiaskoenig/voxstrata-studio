@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use contracts::Phase;
 use serde::Deserialize;
 use serde_json::Value;
-use voxstrata_data::sbml::{CellModel, Parameter, Rule, Species};
+use voxstrata_data::sbml::{CellModel, Compartment, Parameter, Rule, Species};
 
 use super::cross::{Say, items, listed};
 use super::{Engine, Level, cut};
@@ -21,6 +21,125 @@ const VOLUMES: [&str; 4] = ["blood", "cells", "bile", "voxel"];
 
 /// The compartment the voxel engine takes for the whole voxel where the study names none.
 const WHOLE_VOXEL: &str = "Vvoxel";
+
+/// What a study names of its cell model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// A species exchanged with a field (`cells.species`).
+    Species,
+    /// A compartment that follows the tissue (`cells.volumes`).
+    Volume,
+    /// A parameter whose value the study gives (`cells.parameters`).
+    Parameter,
+    /// A value written per cell (`cells.outputs`).
+    Output,
+    /// A parameter written as an image (`voxel.cell_outputs`).
+    Image,
+    /// A parameter that starts in space (`voxel.initial_states`).
+    Start,
+}
+
+/// One of the names in a cell model that a study may give.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Offered<'a> {
+    /// The id, which the study gives.
+    pub id: &'a str,
+    /// The name for people.
+    pub name: Option<&'a str>,
+    /// The compartment of a species.
+    pub compartment: Option<&'a str>,
+    /// The value of a parameter or the size of a compartment, as the model gives it.
+    pub value: Option<f64>,
+    /// The unit, as the model names it.
+    pub units: Option<&'a str>,
+    /// Whether an initial assignment sets the value as a run starts, whatever `value` is.
+    pub assigned: bool,
+}
+
+impl AsRef<str> for Offered<'_> {
+    fn as_ref(&self) -> &str {
+        self.id
+    }
+}
+
+impl<'a> From<&'a Species> for Offered<'a> {
+    fn from(species: &'a Species) -> Offered<'a> {
+        Offered {
+            id: &species.id,
+            name: species.name.as_deref(),
+            compartment: Some(&species.compartment),
+            value: None,
+            units: species.units.as_deref(),
+            assigned: false,
+        }
+    }
+}
+
+impl<'a> From<&'a Compartment> for Offered<'a> {
+    fn from(compartment: &'a Compartment) -> Offered<'a> {
+        Offered {
+            id: &compartment.id,
+            name: compartment.name.as_deref(),
+            compartment: None,
+            value: compartment.size,
+            units: compartment.units.as_deref(),
+            assigned: compartment.assigned,
+        }
+    }
+}
+
+impl<'a> From<&'a Parameter> for Offered<'a> {
+    fn from(parameter: &'a Parameter) -> Offered<'a> {
+        Offered {
+            id: &parameter.id,
+            name: parameter.name.as_deref(),
+            compartment: None,
+            value: parameter.value,
+            units: parameter.units.as_deref(),
+            assigned: parameter.assigned,
+        }
+    }
+}
+
+/// What `model` has to choose from where a study names a `named`: those a check takes there in
+/// one engine at least. One that is refused for what else the study says is among them.
+pub fn offered(model: &CellModel, named: Named) -> Vec<Offered<'_>> {
+    let free = model.compartments.iter().filter(|c| c.rule.is_none());
+    match named {
+        Named::Species => {
+            let states = model.species.iter().filter(|s| s.is_state());
+            states.map(Offered::from).collect()
+        }
+        Named::Volume => free.map(Offered::from).collect(),
+        Named::Parameter => {
+            let parameters = model.parameters.iter();
+            let set = parameters.filter(|p| p.rule != Some(Rule::Assignment));
+            // (a compartment is a parameter to the engine)
+            let set = set.map(Offered::from);
+            set.chain(free.map(Offered::from)).collect()
+        }
+        Named::Output => written(model).collect(),
+        Named::Image => ruled(model, Rule::Assignment).map(Offered::from).collect(),
+        Named::Start => ruled(model, Rule::Rate).map(Offered::from).collect(),
+    }
+}
+
+/// The states of `model` and what its rules set.
+fn written(model: &CellModel) -> impl Iterator<Item = Offered<'_>> {
+    let species = model.species.iter();
+    let species = species.filter(|s| s.is_state() || s.rule.is_some());
+    let parameters = model.parameters.iter().filter(|p| p.rule.is_some());
+    let compartments = model.compartments.iter().filter(|c| c.rule.is_some());
+    let named = species.map(Offered::from);
+    let named = named.chain(parameters.map(Offered::from));
+    named.chain(compartments.map(Offered::from))
+}
+
+/// The dimensionless parameters of `model` that a rule of the kind `rule` sets.
+fn ruled(model: &CellModel, rule: Rule) -> impl Iterator<Item = &Parameter> {
+    let parameters = model.parameters.iter();
+    parameters.filter(move |p| is_dimensionless(p) && p.rule == Some(rule))
+}
 
 /// The names of a study and those of its cell model.
 pub(super) struct Names<'a> {
@@ -313,7 +432,7 @@ impl<'a> Names<'a> {
     fn outputs(&self, say: Say) {
         let at = At::new(Part::Study, "/cells/outputs");
         let voxel = self.engine == Some(Engine::Voxel);
-        let all = listed(self.written());
+        let all = listed(written(self.model));
         for (i, id) in items(&self.cells["outputs"]) {
             let Some(id) = id.as_str() else {
                 continue;
@@ -353,15 +472,6 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// The states and the targets of assignment rules.
-    fn written(&self) -> impl Iterator<Item = &String> {
-        let model = self.model;
-        let species = model.species.iter();
-        let species = species.filter(|s| s.is_state() || s.rule.is_some());
-        let parameters = model.parameters.iter().filter(|p| p.rule.is_some());
-        species.map(|s| &s.id).chain(parameters.map(|p| &p.id))
-    }
-
     /// The dimensionless parameter `id` of the model.
     fn dimensionless(&self, id: &str) -> Option<&'a Parameter> {
         match self.entities.get(id)?.of {
@@ -388,8 +498,8 @@ impl<'a> Names<'a> {
             let at = at.child("initial_states").child(i).child("id");
             (at, &start["id"], Rule::Rate)
         });
-        let assigned = self.parameters_with(|p| p.rule == Some(Rule::Assignment));
-        let rated = self.parameters_with(|p| p.rule == Some(Rule::Rate));
+        let [assigned, rated] = [Rule::Assignment, Rule::Rate]
+            .map(|rule| listed(ruled(self.model, rule).map(|p| &p.id)));
         for (at, id, rule) in outputs.chain(starts) {
             let Some(id) = id.as_str() else {
                 continue;

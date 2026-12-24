@@ -20,8 +20,9 @@ use super::closing::Writes;
 use super::start::FolderFor;
 use super::{NARROW, StudioApp, empty_state};
 use crate::builder::checks::{Checks, ThreadChecks};
+use crate::builder::editors::written;
 use crate::builder::files::{Disk, Files, SaveError, file_name};
-use crate::builder::{Builder, Place, SaveJob, Tab, named, study_name};
+use crate::builder::{Builder, Place, SaveJob, Tab, WantedFile, named, study_name};
 use crate::reads::Reads;
 
 /// Asks the reader for a file, starting in the folder given; none: they chose none.
@@ -106,6 +107,8 @@ pub(super) struct BuildMode {
     checks: Option<Box<dyn Checks>>,
     pick: Option<FilePicker>,
     picked: Reads<Option<PathBuf>>,
+    /// The file a study is to name, and its path as it is written there; none: none was chosen.
+    named: Reads<(WantedFile, Option<Result<String, String>>)>,
     /// The study on its way.
     opening: Option<PathBuf>,
     opened: Reads<(PathBuf, Result<StudyDoc, String>)>,
@@ -139,6 +142,7 @@ impl Default for BuildMode {
             checks: None,
             pick: None,
             picked: Reads::default(),
+            named: Reads::default(),
             opening: None,
             opened: Reads::default(),
             failed: None,
@@ -158,7 +162,10 @@ impl Default for BuildMode {
 
 impl BuildMode {
     pub(super) fn settled(&self) -> bool {
-        self.picked.in_flight() == 0 && self.opening.is_none() && self.saves.in_flight() == 0
+        self.picked.in_flight() == 0
+            && self.named.in_flight() == 0
+            && self.opening.is_none()
+            && self.saves.in_flight() == 0
     }
 
     /// Why the study asked for last did not open.
@@ -199,10 +206,15 @@ impl BuildMode {
 
 /// The system's own dialog.
 #[cfg(not(target_arch = "wasm32"))]
-fn pick_file(start: Option<PathBuf>) -> BoxFuture<'static, Option<PathBuf>> {
+fn pick_file(
+    title: &str,
+    kind: (&str, &[&str]),
+    start: Option<PathBuf>,
+) -> BoxFuture<'static, Option<PathBuf>> {
     let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("Choose a study")
-        .add_filter("Study", &["json"]);
+        .set_title(title)
+        .add_filter(kind.0, kind.1)
+        .add_filter("All files", &["*"]);
     if let Some(start) = start {
         dialog = dialog.set_directory(start);
     }
@@ -212,7 +224,11 @@ fn pick_file(start: Option<PathBuf>) -> BoxFuture<'static, Option<PathBuf>> {
 
 /// A page's picker comes with its studies.
 #[cfg(target_arch = "wasm32")]
-fn pick_file(_start: Option<PathBuf>) -> BoxFuture<'static, Option<PathBuf>> {
+fn pick_file(
+    _title: &str,
+    _kind: (&str, &[&str]),
+    _start: Option<PathBuf>,
+) -> BoxFuture<'static, Option<PathBuf>> {
     Box::pin(std::future::ready(None))
 }
 
@@ -740,13 +756,40 @@ impl StudioApp {
         let start = self.study_folder();
         let asked = match &self.build.pick {
             Some(pick) => pick(start),
-            None => pick_file(start),
+            None => pick_file("Choose a study", ("Study", &["json"]), start),
         };
         let ctx = self.base.ctx.clone();
         self.build.picked.spawn(async move {
             let path = asked.await;
             ctx.request_repaint();
             path
+        });
+    }
+
+    /// Asks for `wanted`, a file or a folder the study is to name. How its path is written is found
+    /// out beside the dialog: that asks the disk. One is asked for at a time.
+    fn pick_named(&mut self, wanted: WantedFile) {
+        if self.build.named.in_flight() > 0 {
+            return;
+        }
+        let start = wanted.from.clone();
+        let asked = match (wanted.kind(), &self.build.pick) {
+            (Some(_), Some(pick)) => pick(start),
+            (Some(kind), None) => pick_file(&wanted.title(), kind, start),
+            (None, _) => match self.folder_dialog(&wanted.title(), start) {
+                Some(asked) => asked,
+                None => return,
+            },
+        };
+        let ctx = self.base.ctx.clone();
+        self.build.named.spawn(async move {
+            let path = asked.await;
+            let path = path.map(|path| {
+                let path = written(wanted.from.as_deref(), &path);
+                path.map_err(|why| why.to_string())
+            });
+            ctx.request_repaint();
+            (wanted, path)
         });
     }
 
@@ -941,6 +984,14 @@ impl StudioApp {
     pub(super) fn follow_build(&mut self, ctx: &egui::Context) {
         for path in self.build.picked.take().into_iter().flatten() {
             self.open_study(path);
+        }
+        for (wanted, path) in self.build.named.take() {
+            if let (Some(builder), Some(path)) = (&mut self.builder, path) {
+                builder.file_chosen(wanted, path);
+            }
+        }
+        if let Some(wanted) = self.builder.as_mut().and_then(Builder::take_wanted) {
+            self.pick_named(wanted);
         }
         // (a study that was read waits while something is asked)
         if !self.asks_of_build() {

@@ -1596,6 +1596,119 @@ fn a_list_makes_only_the_names_in_sight_and_none_while_it_is_closed() {
 }
 
 #[test]
+fn a_long_list_is_filtered_by_what_is_typed() {
+    let (mut h, made) = a_box(5000, Some(7), |i| format!("Tag {i}"));
+    open_the_box(&mut h);
+    let filter = |h: &Harness<'static, Option<usize>>| {
+        let filter = h.get_by_role_and_label(Role::TextInput, "Filter box");
+        (filter.value().unwrap_or_default(), filter.is_focused())
+    };
+    assert_eq!(filter(&h), (String::new(), true));
+    h.event(egui::Event::Text("tag 499".into()));
+    h.run();
+    let found = ["Tag 499", "Tag 4990", "Tag 4991", "Tag 4992"];
+    assert_eq!(rows(&h)[..4], found);
+    assert_eq!(rows(&h).len(), 11);
+    // (the names are gone through once for a text)
+    made.set(0);
+    h.step();
+    assert!(made.get() < 60, "{}", made.get());
+    // the keyboard goes from the filter into the rows, and a click chooses one of these
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert!(h.get_by_label("Tag 499").is_focused());
+    h.get_by_label("Tag 4991").click();
+    h.run();
+    assert_eq!(*h.state(), Some(4991));
+    assert_eq!(rows(&h), Vec::<String>::new());
+    // it opens with no filter again; Enter chooses the first, and nothing where there is none
+    open_the_box(&mut h);
+    assert_eq!(filter(&h), (String::new(), true));
+    h.event(egui::Event::Text("nothing".into()));
+    h.run();
+    assert_eq!(rows(&h), Vec::<String>::new());
+    h.get_by_label("No name has this in it.");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(*h.state(), Some(4991));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("tag 12".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(*h.state(), Some(12));
+    // Escape leaves it with the choice there is, and its box has the focus again
+    open_the_box(&mut h);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(rows(&h), Vec::<String>::new());
+    assert!(h.get_by_role(Role::ComboBox).is_focused());
+    // a short list has none
+    let (mut h, _) = a_box(12, None, |i| format!("tag {i}"));
+    open_the_box(&mut h);
+    assert!(h.query_by_role(Role::TextInput).is_none());
+}
+
+/// Says each number in thousandths, and switches between the shapes of `/kind`.
+struct Thousandths;
+
+impl Editors for Thousandths {
+    fn edit(&mut self, _ui: &mut Ui, _field: &Field<'_>) -> Option<Vec<FormEdit>> {
+        None
+    }
+
+    fn switches(&self, pointer: &str) -> bool {
+        pointer == "/kind"
+    }
+
+    fn also(&self, field: &Field<'_>) -> Option<String> {
+        let number = field.value.and_then(Value::as_f64);
+        Some(number.map_or_else(String::new, |n| format!("{} k", n / 1000.0)))
+    }
+}
+
+#[test]
+fn an_editor_says_a_number_in_another_unit_and_that_it_switches_shapes() {
+    let object = |key: &str| {
+        json!({"type": "object", "properties": {
+            "is": {"const": key, "type": "string"}, key: {"type": "number"}}, "required": ["is"]})
+    };
+    let schema = json!({"type": "object", "properties": {
+        "end": {"type": "number"},
+        "kind": {"oneOf": [object("a"), object("b")]},
+        "other": {"oneOf": [object("a"), object("b")]},
+    }});
+    let value = json!({"end": 5400, "kind": {"is": "a", "a": 2000}, "other": {"is": "b"}});
+    let mut h = Harness::builder()
+        .with_size([400.0, 500.0])
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+        .build_ui(move |ui| {
+            Form {
+                root: &schema,
+                schema: &schema,
+                at: FormPlace::of(&value, ""),
+                notes: &[],
+                units: &|_| None,
+                editors: &mut Thousandths,
+                read_only: false,
+                reveal: None,
+            }
+            .show(ui);
+        });
+    h.run();
+    h.get_by_label("5.4 k");
+    h.get_by_label("2 k");
+    let number = h.get_by_role_and_label(Role::TextInput, "end").rect();
+    assert!(number.right() < h.get_by_label("5.4 k").rect().left());
+    let said = |name: &str| {
+        let heading = h.get_by_role_and_label(Role::Button, name);
+        heading.accesskit_node().description().unwrap_or_default()
+    };
+    assert!(!said("kind").contains("does not switch"));
+    assert!(said("other").contains("does not switch"));
+}
+
+#[test]
 fn a_list_closes_when_its_box_is_scrolled_out_of_sight() {
     let (mut h, _) = a_box(3, None, |i| format!("tag {i}"));
     open_the_box(&mut h);

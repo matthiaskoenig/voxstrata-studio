@@ -7,15 +7,26 @@
 
 mod boundary;
 mod coefficient;
+mod file;
+mod initial_state;
+mod mesh_source;
+mod model;
 mod tag;
+mod time;
+
+use std::rc::Rc;
 
 use egui::Ui;
-use voxstrata_doc::builder::StudyDoc;
-use voxstrata_doc::builder::check::Tags;
+use serde_json::{Value, json};
+use voxstrata_doc::builder::check::{Named, Offered, Tags};
 use voxstrata_doc::builder::facts::Facts;
 use voxstrata_doc::builder::units::{matches, unit};
+use voxstrata_doc::builder::{Role, StudyDoc};
 use voxstrata_doc::command::{At, Part};
 use voxstrata_ui::widgets::form::{Editors, Field, Form, FormEdit, FormNote, FormOut, FormPlace};
+
+pub(crate) use file::{asks_for, role_of, written};
+pub(super) use time::{TimeUnit, unit_switch};
 
 /// The coefficients of a study: a number, or a table over a map.
 const COEFFICIENTS: [&str; 8] = [
@@ -41,6 +52,9 @@ const MAPS: [&str; 2] = [
     "/cells/parameters/*/replace/map",
 ];
 
+/// The states of the cells that start in a shape.
+const STARTS: &str = "/voxel/initial_states/*";
+
 /// The editors there are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Editor {
@@ -50,16 +64,42 @@ enum Editor {
     Points,
     Tag,
     Map,
+    /// The mesh of a scene, where its format is not known.
+    Mesh,
+    MeshFormat,
+    InitialState,
+    /// A name of the cell model.
+    Named(Named),
+    /// The table of the exchanged species, and one row of it.
+    SpeciesList,
+    Species,
+    File,
+    Outputs,
 }
 
 /// The editor of the field at `pointer` of `part`.
 fn editor(part: Part, pointer: &str) -> Option<Editor> {
-    if part != Part::Study {
-        return None;
+    if file::is_file(part, pointer) {
+        return Some(Editor::File);
+    }
+    if part == Part::Scene {
+        return match pointer {
+            "/mesh" => Some(Editor::Mesh),
+            "/mesh/format" => Some(Editor::MeshFormat),
+            _ => None,
+        };
+    }
+    let mut names = model::NAMES.iter();
+    if let Some((_, named)) = names.find(|(place, _)| matches(place, pointer)) {
+        return Some(Editor::Named(*named));
     }
     let is = |places: &[&str], pointer: &str| places.iter().any(|place| matches(place, pointer));
     let (outer, key) = pointer.rsplit_once('/')?;
     match key {
+        _ if pointer == model::SPECIES => Some(Editor::SpeciesList),
+        _ if outer == model::SPECIES => Some(Editor::Species),
+        _ if pointer == time::OUTPUTS => Some(Editor::Outputs),
+        _ if is(&[STARTS], pointer) => Some(Editor::InitialState),
         "map" if is(&COEFFICIENTS, outer) || is(&MAPS, pointer) => Some(Editor::Map),
         "points" if is(&COEFFICIENTS, outer) => Some(Editor::Points),
         "tag" if is(&TAGS, pointer) => Some(Editor::Tag),
@@ -72,6 +112,11 @@ fn editor(part: Part, pointer: &str) -> Option<Editor> {
 /// Whether `at` is the points of a coefficient's table.
 pub(super) fn is_points(at: &At) -> bool {
     editor(at.part, &at.pointer) == Some(Editor::Points)
+}
+
+/// Whether `at` is the outputs of the study.
+pub(super) fn is_outputs(at: &At) -> bool {
+    editor(at.part, &at.pointer) == Some(Editor::Outputs)
 }
 
 /// What Studio calls the value at `at`: its key, but for the one whose editor has another word for
@@ -96,8 +141,30 @@ pub struct BuilderEditors<'a> {
     pub tags: &'a Tags,
     /// The file the form is of.
     pub part: Part,
-    /// The place in a table of points that has the focus, once the form is drawn.
+    /// The unit the times are read in beside s.
+    pub(super) time_unit: TimeUnit,
+    /// The place in a list that is kept in order that has the focus, once the form is drawn.
     pub focused: Option<String>,
+    /// The file that is asked for, once the form is drawn.
+    pub(super) wanted: Option<(Role, At)>,
+    /// What the cell model offers, of what was asked for so far.
+    offered: Vec<(Named, Rc<[Offered<'a>]>)>,
+}
+
+impl<'a> BuilderEditors<'a> {
+    /// The editors of the forms of `part` of `doc`, of which `facts` and `tags` are known.
+    pub fn new(doc: &'a StudyDoc, facts: &'a Facts, tags: &'a Tags, part: Part) -> Self {
+        BuilderEditors {
+            doc,
+            facts,
+            tags,
+            part,
+            time_unit: TimeUnit::default(),
+            focused: None,
+            wanted: None,
+            offered: Vec::new(),
+        }
+    }
 }
 
 impl Editors for BuilderEditors<'_> {
@@ -106,7 +173,16 @@ impl Editors for BuilderEditors<'_> {
             Editor::Coefficient => Some(self.coefficient(ui, field)),
             Editor::Tag => self.tag(ui, field),
             Editor::Map => self.map(ui, field),
-            Editor::Boundary | Editor::Points => None,
+            Editor::Mesh => self.mesh(ui, field),
+            Editor::MeshFormat => self.mesh_format(ui, field),
+            Editor::Named(named) => self.named(ui, field, named),
+            Editor::Species => self.species(ui, field),
+            Editor::File => self.file(ui, field),
+            Editor::Boundary
+            | Editor::Points
+            | Editor::InitialState
+            | Editor::SpeciesList
+            | Editor::Outputs => None,
         }
     }
 
@@ -114,8 +190,22 @@ impl Editors for BuilderEditors<'_> {
         match editor(self.part, &field.pointer)? {
             Editor::Boundary => self.boundary(ui, field),
             Editor::Points => Some(self.points(ui, field)),
+            Editor::InitialState => self.initial_state(ui, field),
+            Editor::SpeciesList => Some(self.species_list(ui, field)),
+            Editor::Outputs => Some(self.outputs(ui, field)),
             _ => None,
         }
+    }
+
+    fn switches(&self, pointer: &str) -> bool {
+        editor(self.part, pointer) == Some(Editor::Mesh)
+    }
+
+    fn also(&self, field: &Field<'_>) -> Option<String> {
+        if self.part != Part::Study {
+            return None;
+        }
+        self.time_read(field)
     }
 }
 
@@ -143,6 +233,26 @@ impl BuilderEditors<'_> {
     }
 }
 
+/// The row of `field`, a text that `content` chooses or types.
+fn row_of(
+    ui: &mut Ui,
+    field: &Field<'_>,
+    content: impl FnOnce(&mut Ui) -> Option<String>,
+) -> Vec<FormEdit> {
+    let (text, remove) = field.row(ui, content);
+    let give = text.map(|text| field.give(text.into()));
+    give.into_iter().chain(remove).collect()
+}
+
+/// `number` as it is written by hand: a whole one without a fraction.
+fn plain_number(number: f64) -> Value {
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        json!(number as i64)
+    } else {
+        json!(number)
+    }
+}
+
 /// The messages of `field`, for a form of it.
 fn notes_of(field: &Field<'_>) -> Vec<FormNote> {
     field.notes.iter().map(|note| (*note).clone()).collect()
@@ -157,8 +267,6 @@ fn notes_inside(field: &Field<'_>) -> Vec<FormNote> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
-
     use super::*;
 
     /// The places in `schema` that `is` true of, `*` for any item or key.
@@ -231,5 +339,52 @@ mod tests {
             }
         }
         assert_eq!(editor(Part::Scene, "/fields/0/decay"), None);
+    }
+
+    #[test]
+    fn every_shape_and_file_of_the_contracts_has_its_editor() {
+        let [study, scene] = [contracts::schema_study(), contracts::schema_scene()];
+        // what can be one of several objects is switched by an editor
+        let is_object = |root: &Value, schema: &Value| {
+            let target = schema["$ref"]
+                .as_str()
+                .and_then(|at| root.pointer(&at[1..]));
+            target.unwrap_or(schema)["properties"].is_object()
+        };
+        let unions = |root: &Value| {
+            places(root, root, "", &|schema, _| {
+                let keys = ["oneOf", "anyOf"].into_iter();
+                let mut alternatives = keys.filter_map(|key| schema[key].as_array());
+                let objects = |all: &Vec<Value>| {
+                    let objects = all.iter().filter(|schema| is_object(root, schema));
+                    objects.count() > 1
+                };
+                alternatives.any(objects)
+            })
+        };
+        assert_eq!(unions(&scene), ["/mesh"]);
+        assert_eq!(unions(&study), [STARTS]);
+        let mut files = Vec::new();
+        for (part, root) in [(Part::Study, &study), (Part::Scene, &scene)] {
+            for at in places(root, root, "", &|_, at: &str| {
+                at.ends_with("/path") || at == "/cells/model"
+            }) {
+                let there = editor(part, &at.replace('*', "0"));
+                assert_eq!(there, Some(Editor::File), "{at}");
+                files.push(at);
+            }
+        }
+        assert_eq!(files.len(), file::FILES.len());
+    }
+
+    #[test]
+    fn every_place_with_an_editor_is_one_of_the_contract() {
+        let study = contracts::schema_study();
+        let names = model::NAMES.iter().map(|(place, _)| *place);
+        for place in names.chain([model::SPECIES, time::OUTPUTS, STARTS]) {
+            let of_volumes = place.replace("/volumes/*", "/volumes/cells");
+            let found = places(&study, &study, "", &|_, at: &str| at == of_volumes);
+            assert_eq!(found, [of_volumes], "{place}");
+        }
     }
 }

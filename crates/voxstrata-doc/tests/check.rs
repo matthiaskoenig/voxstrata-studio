@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use voxstrata_data::sbml::{CellModel, Compartment, Parameter, Rule, Species, Stoichiometry};
 use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::builder::check::place::place;
-use voxstrata_doc::builder::check::{Checked, Checker, Engine, Layer, Level, MAX_MESSAGES, tags};
+use voxstrata_doc::builder::check::{
+    Checked, Checker, Engine, Layer, Level, MAX_MESSAGES, Named, offered, tags,
+};
 use voxstrata_doc::builder::facts::{Facts, FileFact, MeshTag};
 use voxstrata_doc::command::{At, Part};
 
@@ -942,6 +944,66 @@ fn a_name_the_model_lacks_is_an_error_wherever_it_is_given() {
         "'rate' is no dimensionless parameter of the cell model with an assignment rule. It has \
          stress."
     );
+}
+
+#[test]
+fn what_is_offered_of_a_model_is_what_the_check_takes() {
+    let mut given = model();
+    given.species.push(Species {
+        rule: Some(Rule::Assignment),
+        ..species("enzyme", "Vli")
+    });
+    given.compartments.push(Compartment {
+        rule: Some(Rule::Assignment),
+        ..compartment("total")
+    });
+    let offered = |named| -> Vec<&str> {
+        let offered = offered(&given, named).into_iter();
+        offered.map(|offered| offered.id).collect()
+    };
+    assert_eq!(offered(Named::Species), ["S_ext", "P_ext", "S", "G"]);
+    let compartments = ["Vext", "Vli", "Vvoxel", "store", "spare"];
+    assert_eq!(offered(Named::Volume), compartments);
+    let parameters = offered(Named::Parameter);
+    assert_eq!(parameters[..2], ["Vmax", "dead"]);
+    assert_eq!(parameters[2..], compartments);
+    let written = [
+        "S_ext", "P_ext", "S", "G", "enzyme", "dead", "stress", "rate", "total",
+    ];
+    assert_eq!(offered(Named::Output), written);
+    assert_eq!(offered(Named::Image), ["stress"]);
+    assert_eq!(offered(Named::Start), ["dead"]);
+    // each other name is an error at its place, and none of these is
+    let start =
+        |id| json!({"id": id, "center_um": [0, 0, 0], "radius_um": 1, "inside": 1, "outside": 0});
+    let species = given.species.iter().map(|s| &s.id);
+    let all = species.chain(given.parameters.iter().map(|p| &p.id));
+    let all: Vec<&String> = all
+        .chain(given.compartments.iter().map(|c| &c.id))
+        .collect();
+    for id in all {
+        for (named, pointer, value) in [
+            (Named::Image, "/voxel/cell_outputs", json!([id])),
+            (Named::Start, "/voxel/initial_states", json!([start(id)])),
+            (Named::Output, "/cells/outputs", json!([id])),
+            (Named::Volume, "/cells/volumes/cells", json!(id)),
+        ] {
+            let (mut study, scene) = match named {
+                Named::Image | Named::Start => channel(),
+                _ => fem_cells(),
+            };
+            edit(&mut study, pointer, value);
+            let checked = check(&(study, scene), &facts(given.clone()));
+            let place = At::new(Part::Study, pointer);
+            let mut errors = checked.messages.iter().filter(|m| m.level == Level::Error);
+            let refused = errors.any(|m| m.at.is_in(&place));
+            assert_eq!(
+                !refused,
+                offered(named).contains(&id.as_str()),
+                "{id} at {pointer}"
+            );
+        }
+    }
 }
 
 #[test]

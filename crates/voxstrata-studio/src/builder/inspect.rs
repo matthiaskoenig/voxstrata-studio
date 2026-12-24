@@ -6,13 +6,16 @@ use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::builder::check::Level;
 use voxstrata_doc::builder::units::unit;
 use voxstrata_doc::command::{At, Command, Edit, Part};
-use voxstrata_ui::widgets::form::{Form, FormEdit, FormNote, FormOut, FormPlace};
+use voxstrata_ui::widgets::form::{FORM_SIDE, Form, FormEdit, FormNote, FormOut, FormPlace};
 use voxstrata_ui::widgets::{MessageKind, icon_button, message_row};
 use voxstrata_ui::{icons, text, theme_in, weight};
 
-use super::editors::{BuilderEditors, word};
+use super::editors::{BuilderEditors, TimeUnit, unit_switch, word};
 use super::outline::{SCENE, STUDY, field_index, removable, section_name};
 use super::{Builder, Place, absent, clear_of_bar, files, scrolled};
+
+/// The section of the time.
+const TIME: &str = "/time";
 
 /// The schema of the value at `pointer` of a study: a section, or a field.
 fn schema_at(pointer: &str) -> &'static Value {
@@ -55,6 +58,8 @@ pub(super) fn command(doc: &StudyDoc, edits: Vec<Edit>) -> Option<Command> {
     };
     // a switch takes one key and gives another: it changes what holds them
     let (verb, at) = match at.pointer.rsplit_once('/') {
+        // (of one that changes a key of the whole file too, the first is what it is called by)
+        Some(("", _)) if edits.len() > 1 => ("Change", at),
         Some((outer, _)) if edits.len() > 1 => ("Change", At::new(at.part, outer)),
         _ => (verb, at),
     };
@@ -165,6 +170,9 @@ impl Builder {
                     ui.add_space(4.0);
                     self.form(ui, &at, reveal.as_ref());
                 } else {
+                    if at.pointer == TIME && self.doc.get(&at).is_some_and(Value::is_object) {
+                        self.time_unit_row(ui);
+                    }
                     self.form(ui, &at, reveal.as_ref());
                 }
             });
@@ -189,13 +197,8 @@ impl Builder {
             .collect();
         let tags = self.tags();
         let whole = self.doc.value(part);
-        let mut editors = BuilderEditors {
-            doc: &self.doc,
-            facts: &self.facts,
-            tags: &tags,
-            part,
-            focused: None,
-        };
+        let mut editors = BuilderEditors::new(&self.doc, &self.facts, &tags, part);
+        editors.time_unit = self.time_unit;
         let out = ui.push_id(part, |ui| {
             Form {
                 root,
@@ -214,9 +217,31 @@ impl Builder {
         if let Some(focused) = editors.focused {
             self.focused = Some(At::new(part, focused));
         }
-        let FormOut { edits, .. } = out.inner;
+        let wanted = editors.wanted.take();
+        let FormOut { edits, focused } = out.inner;
+        if at.part == Part::Study && at.pointer == TIME {
+            self.time_edited = focused.is_some();
+        }
+        if let Some((role, at)) = wanted {
+            self.wanted = Some(self.wants(role, at));
+        }
         if !edits.is_empty() {
             self.edit_by_form(edits_of(part, edits));
+        }
+    }
+
+    /// Draws the choice of the unit the times are read in. Until the user chose one it is the one
+    /// that suits the end, but for the while in which a time is edited.
+    fn time_unit_row(&mut self, ui: &mut Ui) {
+        if !self.time_unit_chosen && !self.time_edited {
+            let end = self.doc.get(&At::new(Part::Study, "/time/end"));
+            self.time_unit = TimeUnit::of(end.and_then(Value::as_f64));
+        }
+        // (the buttons beside the rows of the form)
+        let side = if self.doc.read_only() { 0.0 } else { FORM_SIDE };
+        if let Some(unit) = unit_switch(ui, self.time_unit, side) {
+            self.time_unit = unit;
+            self.time_unit_chosen = true;
         }
     }
 

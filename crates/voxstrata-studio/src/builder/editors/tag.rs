@@ -6,7 +6,7 @@ use voxstrata_doc::builder::check::Tags;
 use voxstrata_doc::command::Part;
 use voxstrata_ui::widgets::form::{Field, FormEdit};
 
-use super::BuilderEditors;
+use super::{BuilderEditors, row_of};
 
 /// Draws a box to choose one of `tags` in for `field`; the one chosen just now. All are offered,
 /// also those that are named already: that a tag is there twice is the contract's to say.
@@ -34,7 +34,7 @@ impl BuilderEditors<'_> {
         if field.read_only || !tags.known {
             return None;
         }
-        Some(named(ui, field, |ui| tag_picker(ui, tags, field)))
+        Some(row_of(ui, field, |ui| tag_picker(ui, tags, field)))
     }
 
     /// The row of the id of a map.
@@ -44,17 +44,6 @@ impl BuilderEditors<'_> {
         }
         let maps = maps(self.doc.value(Part::Scene));
         let pick = |ui: &mut Ui| field.pick(ui, &maps, "The scene has no map.");
-        Some(named(ui, field, pick))
+        Some(row_of(ui, field, pick))
     }
-}
-
-/// The row of `field` with the picker `pick`.
-fn named(
-    ui: &mut Ui,
-    field: &Field<'_>,
-    pick: impl FnOnce(&mut Ui) -> Option<String>,
-) -> Vec<FormEdit> {
-    let (name, remove) = field.row(ui, pick);
-    let give = name.map(|name| field.give(name.into()));
-    give.into_iter().chain(remove).collect()
 }

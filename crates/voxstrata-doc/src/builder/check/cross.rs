@@ -216,9 +216,10 @@ pub(super) fn items(value: &Value) -> impl Iterator<Item = (usize, &Value)> {
 }
 
 /// Names in a sentence: the first of them, where there are many.
-pub(super) fn listed<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
+pub(super) fn listed(names: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     let mut names = names.into_iter();
-    let first: Vec<_> = names.by_ref().take(MAX_LISTED).map(|n| cut(n)).collect();
+    let first = names.by_ref().take(MAX_LISTED);
+    let first: Vec<_> = first.map(|name| cut(name.as_ref())).collect();
     let first = first.join(", ");
     match (first.is_empty(), names.count()) {
         (true, _) => "none".into(),

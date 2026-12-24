@@ -645,7 +645,7 @@ fn trimmed(v: f64) -> String {
 }
 
 /// `n` with a comma between its thousands.
-fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {

@@ -1,5 +1,5 @@
-//! The hand-made editors in the forms of Build mode: a boundary, a coefficient, and the tags and
-//! the maps they name.
+//! The hand-made editors in the forms of Build mode: a boundary, a coefficient, the tags and the maps
+//! they name, a mesh, a start in space, what is named of the cell model, the files and the time.
 
 #[path = "common/build.rs"]
 mod build;
@@ -13,6 +13,8 @@ use egui::{Key, Modifiers};
 use egui_kittest::SnapshotResults;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
+use voxstrata_doc::command::{At, Part};
+use voxstrata_studio::StudioApp;
 
 const FIXED: &str = "Fixed concentration";
 
@@ -1020,7 +1022,666 @@ fn a_long_table_is_drawn_in_pages_and_edited_by_the_keyboard() {
     );
 }
 
+// --- a mesh -------------------------------------------------------------------------------------
+
+/// The names of the formats, as they are offered.
+const FORMATS: [&str; 6] = [
+    "gmsh",
+    "polygons",
+    "lobules",
+    "vessels",
+    "voxels",
+    "avascular",
+];
+
+fn scene(h: &Window, pointer: &str) -> Value {
+    let builder = h.state().builder().expect("a study is open");
+    let at = At::new(Part::Scene, pointer);
+    builder.doc.get(&at).cloned().unwrap_or_default()
+}
+
+#[test]
+fn a_mesh_keeps_what_both_formats_have_and_undo_brings_back_the_rest() {
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "Scene");
+    let before = scene(&h, "").to_string();
+    assert_eq!(combo(&h, "format"), "avascular");
+    choose(&mut h, "format", "voxels");
+    assert_eq!(
+        scene(&h, "/mesh"),
+        json!({
+            "format": "voxels",
+            "voxel_um": 100,
+            "bounds_um": [[0, 0, 0], [800, 100, 100]],
+            "path": "",
+            "terminals": "trees",
+            "terminal_ball_um": 4000,
+        })
+    );
+    assert_says(&h, "No file is given for the vessels: choose one.");
+    assert_eq!(step(&h).as_deref(), Some("Change mesh"));
+    undo(&mut h);
+    assert_eq!(scene(&h, "").to_string(), before, "one step");
+    assert!(!unsaved(&h));
+    // a format of the plane makes the scene one, in the same step
+    choose(&mut h, "format", "polygons");
+    assert_eq!(scene(&h, "/dimension"), json!(2));
+    assert!(scene(&h, "/mesh/bounds_um").is_null());
+    assert_eq!(step(&h).as_deref(), Some("Change mesh"));
+    undo(&mut h);
+    assert_eq!(scene(&h, "").to_string(), before, "one step");
+    redo(&mut h);
+    assert_eq!(scene(&h, "/mesh/format"), json!("polygons"));
+}
+
+#[test]
+fn every_format_starts_as_a_scene_the_contract_takes() {
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "Scene");
+    let schema = contracts::schema_scene();
+    let formats = schema["$defs"]["MeshSource"]["oneOf"].as_array().unwrap();
+    let formats: Vec<_> = formats
+        .iter()
+        .map(|format| format["properties"]["format"]["const"].as_str().unwrap())
+        .collect();
+    assert_eq!(formats, FORMATS);
+    for format in FORMATS {
+        let before = scene(&h, "").to_string();
+        if format != "avascular" {
+            assert!(open_box(&mut h, "format").iter().any(|name| name == format));
+            click(&mut h, format);
+            settle(&mut h);
+        }
+        assert_eq!(scene(&h, "/mesh/format"), json!(format));
+        let taken = contracts::Scene::from_value(scene(&h, ""), &path);
+        assert!(taken.is_ok(), "{format}: {taken:?}");
+        if format != "avascular" {
+            undo(&mut h);
+        }
+        assert_eq!(scene(&h, "").to_string(), before, "{format}");
+    }
+}
+
+#[test]
+fn a_mesh_of_no_format_is_shown_and_one_can_be_chosen() {
+    for mesh in [
+        json!({"format": "tetgen", "path": "a.node"}),
+        json!({"path": "a.node"}),
+        json!("a.node"),
+        Value::Null,
+    ] {
+        let mut given = meshed();
+        given["mesh"] = mesh.clone();
+        let (_root, path) = tissue(given, |_| {});
+        let mut h = show(&path, "Scene");
+        assert_eq!(scene(&h, "/mesh"), mesh);
+        if !mesh.is_null() {
+            assert_says(&h, "a.node");
+        }
+        choose(&mut h, "mesh format", "gmsh");
+        let kept = mesh["path"].as_str().unwrap_or_default();
+        assert_eq!(scene(&h, "/mesh/path"), json!(kept));
+        assert_eq!(combo(&h, "format"), "gmsh");
+        undo(&mut h);
+        assert_eq!(scene(&h, "/mesh"), mesh);
+    }
+}
+
+#[test]
+fn a_number_half_typed_in_a_mesh_is_dropped_by_a_switch() {
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "Scene");
+    type_into(&mut h, "voxel_um", "1e");
+    choose(&mut h, "format", "voxels");
+    assert_eq!(field(&h, "voxel_um"), "100");
+    assert!(!says(&h, "This is not a number yet"));
+}
+
+#[test]
+fn the_map_of_new_lobules_is_none_the_scene_has() {
+    let mut given = meshed();
+    given["maps"][0]["id"] = json!("zonation");
+    let (_root, path) = tissue(given, |_| {});
+    let mut h = show(&path, "Scene");
+    choose(&mut h, "format", "lobules");
+    assert_eq!(scene(&h, "/mesh/zonation/map"), json!("zonation_2"));
+    assert!(contracts::Scene::from_value(scene(&h, ""), &path).is_ok());
+}
+
+// --- a start in space ---------------------------------------------------------------------------
+
+const START: &str = "/voxel/initial_states/0";
+
+/// The channel whose dead fraction starts in a sphere.
+fn started(change: impl FnOnce(&mut Value)) -> (tempfile::TempDir, PathBuf) {
+    changed_channel(|study| {
+        study["voxel"]["initial_states"] = json!([{
+            "id": "dead", "center_um": [400, 50, 50], "radius_um": 40, "inside": 0.2, "outside": 0
+        }]);
+        change(&mut study["voxel"]["initial_states"][0]);
+    })
+}
+
+#[test]
+fn a_sphere_becomes_an_ellipsoid_and_back() {
+    let (_root, path) = started(|_| {});
+    let mut h = show(&path, "Voxel");
+    let sphere = value(&h, START).to_string();
+    assert!(chosen(&h, "Sphere") && !chosen(&h, "Ellipsoid"));
+    assert_eq!(field(&h, "initial_states 1 radius_um"), "40");
+    tab(&mut h, "Ellipsoid");
+    let ellipsoid = value(&h, START);
+    assert_eq!(ellipsoid["semiaxes_um"], json!([40, 40, 40]));
+    assert!(ellipsoid["radius_um"].is_null());
+    assert_eq!(step(&h).as_deref(), Some("Change initial_states 1"));
+    tab(&mut h, "Sphere");
+    assert_eq!(value(&h, START).to_string(), sphere);
+    // axes that differ, and a rotation, are lost for the first one, and undo has them again
+    tab(&mut h, "Ellipsoid");
+    type_into(&mut h, "initial_states 1 semiaxes_um 2", "80");
+    for (axis, angle) in ["10", "20", "30"].into_iter().enumerate() {
+        let name = format!("initial_states 1 rotation_deg {}", axis + 1);
+        type_into(&mut h, &name, angle);
+    }
+    settle(&mut h);
+    let turned = value(&h, START);
+    assert_eq!(turned["semiaxes_um"], json!([40, 80, 40]));
+    assert_eq!(turned["rotation_deg"], json!([10, 20, 30]));
+    tab(&mut h, "Sphere");
+    assert_eq!(value(&h, START).to_string(), sphere);
+    undo(&mut h);
+    assert_eq!(value(&h, START).to_string(), turned.to_string(), "one step");
+}
+
+#[test]
+fn a_radius_half_typed_is_dropped_by_a_switch() {
+    let (_root, path) = started(|_| {});
+    let mut h = show(&path, "Voxel");
+    type_into(&mut h, "initial_states 1 radius_um", "4e");
+    tab(&mut h, "Ellipsoid");
+    type_into(&mut h, "initial_states 1 semiaxes_um 2", "4e");
+    tab(&mut h, "Sphere");
+    assert_eq!(field(&h, "initial_states 1 radius_um"), "40");
+    tab(&mut h, "Ellipsoid");
+    assert_eq!(field(&h, "initial_states 1 semiaxes_um 2"), "40");
+    assert!(!says(&h, "This is not a number yet"));
+}
+
+#[test]
+fn a_new_start_is_given_from_nothing_and_one_of_both_shapes_keeps_the_one_chosen() {
+    let (_root, path) = changed_channel(|study| study["voxel"]["initial_states"] = json!([]));
+    let mut h = show(&path, "Voxel");
+    click(&mut h, "Add to initial_states");
+    settle(&mut h);
+    let revision = h.state().builder().unwrap().doc.revision();
+    assert!(chosen(&h, "Sphere"));
+    tab(&mut h, "Ellipsoid");
+    assert!(chosen(&h, "Ellipsoid"));
+    assert_eq!(h.state().builder().unwrap().doc.revision(), revision);
+    for axis in 1..=3 {
+        let name = format!("initial_states 1 semiaxes_um {axis}");
+        type_into(&mut h, &name, "5");
+    }
+    assert_eq!(value(&h, START)["semiaxes_um"], json!([5, 5, 5]));
+    let (_root, path) = started(|start| start["semiaxes_um"] = json!([1, 2, 3]));
+    let mut h = show(&path, "Voxel");
+    assert!(!chosen(&h, "Sphere") && !chosen(&h, "Ellipsoid"));
+    tab(&mut h, "Ellipsoid");
+    let left = value(&h, START);
+    assert_eq!(left["semiaxes_um"], json!([1, 2, 3]));
+    assert!(left["radius_um"].is_null());
+}
+
+// --- what is named of the cell model ------------------------------------------------------------
+
+/// A model with rules: the parameter `state` has a rate rule, `output` an assignment rule.
+const RULES: &str = include_str!("../../voxstrata-io/tests/sbml/rules.xml");
+
+#[test]
+fn a_species_is_picked_from_the_model() {
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "Cells");
+    let [species, field_of] = ["species 1 species", "species 1 field"];
+    assert_eq!(combo(&h, species), "D_blood");
+    assert_eq!(combo(&h, field_of), "S");
+    // side by side
+    let at = |name| h.get_by_role_and_label(Role::ComboBox, name).rect();
+    assert_eq!(at(species).center().y, at(field_of).center().y);
+    assert!(at(species).right() < at(field_of).left());
+    // those reactions change, and no enzyme that a rule sets
+    let offered = open_box(&mut h, species);
+    assert_eq!(offered, ["D_blood", "M_blood", "D", "M"]);
+    click(&mut h, "M_blood");
+    settle(&mut h);
+    assert_eq!(
+        value(&h, "/cells/species/0"),
+        json!({"field": "S", "species": "M_blood"})
+    );
+    undo(&mut h);
+    assert_eq!(value(&h, "/cells/species/0/species"), json!("D_blood"));
+    let offered = open_box(&mut h, field_of);
+    assert_eq!(offered, ["S", "P"]);
+}
+
+#[test]
+fn a_name_the_model_lacks_is_shown_and_marked_until_another_is_chosen() {
+    let (_root, path) = changed_channel(|study| {
+        study["cells"]["species"][0]["species"] = json!("glucose");
+        study["cells"]["volumes"]["cells"] = json!("V_liver");
+    });
+    let mut h = show(&path, "Cells");
+    assert_eq!(combo(&h, "species 1 species"), "glucose");
+    assert_says(&h, "The cell model has no species 'glucose'.");
+    assert_eq!(combo(&h, "cells"), "V_liver");
+    assert_says(&h, "The cell model has no compartment 'V_liver'.");
+    let before = value(&h, "").to_string();
+    choose(&mut h, "cells", "V_cells");
+    assert!(!says(&h, "V_liver"));
+    undo(&mut h);
+    assert_eq!(value(&h, "").to_string(), before, "one step");
+}
+
+#[test]
+fn a_parameter_is_shown_with_the_models_value_and_unit() {
+    let (_root, path) = changed_channel(|study| {
+        study["cells"]["parameters"] = json!([{"id": "k_uptake", "value": 1}]);
+    });
+    let mut h = show(&path, "Cells");
+    assert_says(&h, "0.25 per_min in the model");
+    let offered = open_box(&mut h, "id");
+    // (V_max is set by an assignment rule, which would override it)
+    let parameters = ["k_uptake", "Km_D", "position", "dead", "inflow"];
+    assert_eq!(offered[..5], parameters);
+    assert_eq!(offered[5..], ["V_blood", "V_cells", "V_voxel"]);
+    assert_says(&h, "0.5 mM");
+    click(&mut h, "Km_D");
+    settle(&mut h);
+    assert_says(&h, "0.5 mM in the model");
+    assert!(!says(&h, "0.25 per_min in the model"));
+}
+
+#[test]
+fn only_parameters_with_a_rate_rule_start_in_space() {
+    let (_root, path) = started(|start| start["id"] = json!("position"));
+    let mut h = show(&path, "Voxel");
+    assert_eq!(combo(&h, "initial_states 1 id"), "position");
+    assert_says(&h, "'position' is no dimensionless parameter");
+    assert_eq!(open_box(&mut h, "initial_states 1 id"), ["dead"]);
+    click(&mut h, "dead");
+    settle(&mut h);
+    assert_eq!(value(&h, START)["id"], json!("dead"));
+}
+
+#[test]
+fn only_parameters_with_an_assignment_rule_are_written_as_images() {
+    let (_root, path) = changed_channel(|study| {
+        study["voxel"]["cell_outputs"] = json!(["state"]);
+        study["cells"]["outputs"] = json!(["output"]);
+    });
+    std::fs::write(path.with_file_name("cell.xml"), RULES).unwrap();
+    let mut h = show(&path, "Voxel");
+    assert_eq!(open_box(&mut h, "cell_outputs 1"), ["output"]);
+    click(&mut h, "output");
+    settle(&mut h);
+    assert_eq!(value(&h, "/voxel/cell_outputs"), json!(["output"]));
+    // one more is added by its box
+    click(&mut h, "Add to cell_outputs");
+    settle(&mut h);
+    choose(&mut h, "cell_outputs 2", "output");
+    assert_eq!(
+        value(&h, "/voxel/cell_outputs"),
+        json!(["output", "output"])
+    );
+    select(&mut h, "Cells");
+    let offered = open_box(&mut h, "outputs 1");
+    assert!(offered.contains(&"state".into()) && offered.contains(&"output".into()));
+    assert!(!offered.contains(&"given".into()), "{offered:?}");
+}
+
+#[test]
+fn without_a_model_the_names_are_text_and_it_is_said_once() {
+    for (cell, why) in [
+        (Some("no model"), "cell.xml cannot be read"),
+        (None, "cell.xml is not there"),
+    ] {
+        let (_root, path) = changed_channel(|study| {
+            study["cells"]["parameters"] = json!([{"id": "k_uptake", "value": 1}]);
+        });
+        let file = path.with_file_name("cell.xml");
+        match cell {
+            Some(text) => std::fs::write(file, text).unwrap(),
+            None => std::fs::remove_file(file).unwrap(),
+        }
+        let mut h = show(&path, "Cells");
+        for name in ["species 1 species", "blood", "id"] {
+            assert!(!field(&h, name).is_empty(), "{name}");
+        }
+        let said = h.query_all_by_role(Role::Label);
+        let said = said.filter_map(|n| n.accesskit_node().value());
+        assert_eq!(said.filter(|text| text.contains(why)).count(), 1);
+        type_into(&mut h, "species 1 species", "glucose");
+        assert_eq!(value(&h, "/cells/species/0/species"), json!("glucose"));
+    }
+}
+
+#[test]
+fn a_long_list_of_names_is_filtered_by_typing() {
+    let (_root, path) = changed_channel(|study| {
+        study["cells"]["parameters"] = json!([{"id": "k_uptake", "value": 1}]);
+    });
+    let file = path.with_file_name("cell.xml");
+    let model = std::fs::read_to_string(&file).unwrap();
+    let many: String = (0..5000)
+        .map(|i| format!(r#"<parameter id="k_{i}" value="{i}" constant="true"/>"#))
+        .collect();
+    let model = model.replace("</listOfParameters>", &format!("{many}</listOfParameters>"));
+    std::fs::write(file, model).unwrap();
+    let mut h = show(&path, "Cells");
+    assert!(open_box(&mut h, "id").len() < 30);
+    h.event(egui::Event::Text("K_499".into()));
+    settle(&mut h);
+    let rows = h.query_all_by_role(Role::Button);
+    let rows = rows.filter_map(|n| n.accesskit_node().label());
+    let rows: Vec<_> = rows.filter(|name| name.starts_with("k_")).collect();
+    assert_eq!(rows.len(), 11, "{rows:?}");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!(value(&h, "/cells/parameters/0/id"), json!("k_499"));
+}
+
+// --- files --------------------------------------------------------------------------------------
+
+/// The window of the study at `path`, whose dialogs choose `file`.
+fn picking(path: &Path, file: &Path, section: &str) -> Window {
+    let (study, file) = (path.display().to_string(), file.to_path_buf());
+    let mut h = harness([1440.0, 900.0], move |cc| {
+        let app = StudioApp::launch(cc, Some(&study), None).expect("the window opens");
+        app.with_file_picker(Box::new(picks(&[file.as_path(); 3])))
+            .with_folder_picker(Box::new(picks(&[file.as_path(); 3])))
+    });
+    settle(&mut h);
+    select(&mut h, section);
+    h
+}
+
+#[test]
+fn a_file_beside_the_study_is_written_relative() {
+    let (root, path) = a_channel();
+    let folder = path.parent().unwrap();
+    std::fs::create_dir(folder.join("models")).unwrap();
+    std::fs::create_dir(root.path().join("shared")).unwrap();
+    let below = folder.join("models").join("liver.xml");
+    let elsewhere = root.path().join("shared").join("liver.xml");
+    std::fs::copy(folder.join("cell.xml"), &below).unwrap();
+    std::fs::copy(folder.join("cell.xml"), &elsewhere).unwrap();
+    let around = folder.join("models").join("..").join("cell.xml");
+    for (chosen, written) in [
+        (&below, "models/liver.xml".to_owned()),
+        (&elsewhere, elsewhere.display().to_string()),
+        (&around, "cell.xml".to_owned()),
+    ] {
+        let mut h = picking(&path, chosen, "Cells");
+        if written == "cell.xml" {
+            type_into(&mut h, "model", "other.xml");
+        }
+        click(&mut h, "Choose the cell model");
+        until(&mut h, "the file", |h| {
+            value(h, "/cells/model") == json!(written)
+        });
+        settle(&mut h);
+        assert!(!says(&h, "is not there"));
+        undo(&mut h);
+        assert_ne!(value(&h, "/cells/model"), json!(written), "one step");
+    }
+}
+
+#[test]
+fn a_path_of_the_scene_is_written_from_the_scenes_folder() {
+    let (root, path) = tissue(meshed(), |study| {
+        study["scene"] = json!("geometry/scene.json")
+    });
+    let folder = path.with_file_name("geometry");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::rename(path.with_file_name("scene.json"), folder.join("scene.json")).unwrap();
+    std::fs::create_dir(folder.join("maps")).unwrap();
+    for (button, file, at, written) in [
+        (
+            "Choose the mesh",
+            folder.join("a.msh"),
+            "/mesh/path",
+            "a.msh".to_owned(),
+        ),
+        (
+            "Choose the folder of map 2",
+            folder.join("maps"),
+            "/maps/1/path",
+            "maps".to_owned(),
+        ),
+        (
+            "Choose the mesh",
+            path.with_file_name("b.msh"),
+            "/mesh/path",
+            path.with_file_name("b.msh").display().to_string(),
+        ),
+    ] {
+        let mut h = picking(&path, &file, "Scene");
+        click(&mut h, button);
+        until(&mut h, "the file", |h| scene(h, at) == json!(written));
+    }
+    drop(root);
+}
+
+#[test]
+fn a_file_of_a_new_study_is_written_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("cell.xml");
+    std::fs::write(&file, "x").unwrap();
+    let chosen = file.clone();
+    let mut h = harness([1440.0, 900.0], move |cc| {
+        let app = StudioApp::launch(cc, None, None).expect("the window opens");
+        app.with_file_picker(Box::new(picks(&[&chosen])))
+    });
+    palette(&mut h, "New study");
+    settle(&mut h);
+    click(&mut h, "Add cells");
+    settle(&mut h);
+    click(&mut h, "Choose the cell model");
+    let written = json!(file.display().to_string());
+    until(&mut h, "the file", |h| value(h, "/cells/model") == written);
+}
+
+#[test]
+fn a_file_chosen_for_a_path_that_changed_since_is_not_taken() {
+    let (_root, path) = a_channel();
+    let (send, answer) = std::sync::mpsc::channel::<PathBuf>();
+    let answer = std::sync::Arc::new(std::sync::Mutex::new(answer));
+    let study = path.display().to_string();
+    let mut h = harness([1440.0, 900.0], move |cc| {
+        let app = StudioApp::launch(cc, Some(&study), None).expect("the window opens");
+        app.with_file_picker(Box::new(move |_| {
+            let answer = answer.clone();
+            Box::pin(async move { answer.lock().unwrap().recv().ok() })
+        }))
+    });
+    settle(&mut h);
+    select(&mut h, "Cells");
+    click(&mut h, "Choose the cell model");
+    type_into(&mut h, "model", "other.xml");
+    send.send(path.with_file_name("late.xml")).unwrap();
+    until_said(&mut h, "The study changed while the file was chosen");
+    assert_eq!(value(&h, "/cells/model"), json!("other.xml"));
+}
+
+// --- the time -----------------------------------------------------------------------------------
+
+/// The channel with the time `end`.
+fn ending(end: f64) -> (tempfile::TempDir, PathBuf) {
+    changed_channel(|study| {
+        study["time"] = json!({"end": end, "dt": 0.25, "outputs": [0, end]});
+    })
+}
+
+fn fill(h: &mut Window, every: &str) {
+    type_into(h, "outputs every", every);
+    settle(h);
+    click(h, "Fill the outputs");
+    settle(h);
+}
+
+fn outputs(h: &Window) -> Vec<f64> {
+    let outputs = value(h, "/time/outputs");
+    outputs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_f64().unwrap())
+        .collect()
+}
+
+#[test]
+fn outputs_every_five_seconds_end_at_the_end() {
+    let (_root, path) = ending(22.0);
+    let mut h = show(&path, "Time");
+    let before = value(&h, "").to_string();
+    type_into(&mut h, "outputs every", "5");
+    settle(&mut h);
+    // it is said before it is done
+    assert_says(
+        &h,
+        "6 outputs from 0 s, the last at 22 s, 2 s after the one before.",
+    );
+    assert_eq!(value(&h, "").to_string(), before);
+    click(&mut h, "Fill the outputs");
+    settle(&mut h);
+    assert_eq!(outputs(&h), [0.0, 5.0, 10.0, 15.0, 20.0, 22.0]);
+    assert_eq!(h.state().builder().unwrap().errors(), Some(0));
+    assert_eq!(step(&h).as_deref(), Some("Change outputs"));
+    undo(&mut h);
+    assert_eq!(value(&h, "").to_string(), before, "one step");
+    type_into(&mut h, "end", "20");
+    fill(&mut h, "5");
+    assert_eq!(outputs(&h), [0.0, 5.0, 10.0, 15.0, 20.0]);
+    assert_says(&h, "5 outputs from 0 s, the last at 20 s.");
+}
+
+#[test]
+fn small_steps_do_not_drift() {
+    let (_root, path) = ending(100.0);
+    let mut h = show(&path, "Time");
+    fill(&mut h, "0.1");
+    let filled = value(&h, "/time/outputs");
+    let filled = filled.as_array().unwrap();
+    assert_eq!(filled.len(), 1001);
+    assert_eq!(filled[3].to_string(), "0.3");
+    assert_eq!(filled[999].to_string(), "99.9");
+    assert_eq!(filled[1000], value(&h, "/time/end"));
+}
+
+#[test]
+fn more_than_ten_thousand_outputs_are_refused_with_their_count() {
+    let (_root, path) = ending(10_000.0);
+    let mut h = show(&path, "Time");
+    let before = value(&h, "").to_string();
+    type_into(&mut h, "outputs every", "1");
+    settle(&mut h);
+    assert_says(
+        &h,
+        "These would be 10,001 outputs, and at most 10,000 are filled in.",
+    );
+    click(&mut h, "Fill the outputs");
+    settle(&mut h);
+    assert_eq!(value(&h, "").to_string(), before);
+    // (no list is made of these)
+    type_into(&mut h, "outputs every", "1e-300");
+    settle(&mut h);
+    assert_says(&h, "at most 10,000 are filled in.");
+    for no_step in ["0", "-1"] {
+        type_into(&mut h, "outputs every", no_step);
+        settle(&mut h);
+        assert_says(&h, "The step has to be more than 0.");
+    }
+}
+
+#[test]
+fn times_are_shown_in_another_unit_too_and_written_in_seconds() {
+    let (_root, path) = ending(5400.0);
+    let mut h = show(&path, "Time");
+    let before = value(&h, "").to_string();
+    // by the size of the end at first
+    assert!(chosen(&h, "h"));
+    assert_says(&h, "1.5 h");
+    assert_eq!(field(&h, "end"), "5400");
+    tab(&mut h, "min");
+    assert_says(&h, "90 min");
+    tab(&mut h, "s");
+    assert!(!says(&h, "90 min") && !says(&h, "1.5 h"));
+    assert_eq!(value(&h, "").to_string(), before);
+    assert!(!unsaved(&h));
+    // a short one is read with a power of ten, and the outputs say the unit once
+    type_into(&mut h, "dt", "0.25");
+    tab(&mut h, "h");
+    assert_says(&h, "6.94e-5 h");
+    assert_says(&h, "time, h");
+    // and it does not change under a number that is typed
+    let mut h = show(&path, "Time");
+    type_into(&mut h, "end", "30");
+    assert!(chosen(&h, "h"));
+    assert_says(&h, "0.008333 h");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(chosen(&h, "s"));
+}
+
+#[test]
+fn an_output_typed_out_of_order_goes_to_its_place_once_it_is_left() {
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "Time");
+    let before = value(&h, "").to_string();
+    click(&mut h, "Add to outputs");
+    settle(&mut h);
+    type_into(&mut h, "outputs 5", "1");
+    assert_eq!(
+        outputs(&h),
+        [0.0, 5.0, 10.0, 20.0, 1.0],
+        "not while it is typed"
+    );
+    type_into(&mut h, "outputs 5", "15");
+    h.get_by_role_and_label(Role::TextInput, "dt").focus();
+    settle(&mut h);
+    assert_eq!(outputs(&h), [0.0, 5.0, 10.0, 15.0, 20.0]);
+    undo(&mut h);
+    assert_eq!(value(&h, "").to_string(), before, "one step");
+    // a save while it is typed has them in order too
+    type_into(&mut h, "outputs 2", "12");
+    save(&mut h);
+    until(&mut h, "the save", |h| !unsaved(h));
+    assert_eq!(json_of(&path)["time"]["outputs"], json!([0, 10, 12, 20]));
+}
+
 // --- read only ----------------------------------------------------------------------------------
+
+#[test]
+fn a_read_only_study_shows_its_mesh_cells_and_time() {
+    let (_root, path) = started(|_| {});
+    let mut study = json_of(&path);
+    study["time"]["pace"] = json!(1);
+    std::fs::write(&path, study.to_string()).unwrap();
+    let mut h = show(&path, "Scene");
+    assert!(h.state().builder().unwrap().doc.read_only());
+    assert_eq!(field(&h, "format"), "avascular");
+    select(&mut h, "Cells");
+    assert_eq!(field(&h, "species 1 species"), "D_blood");
+    assert_eq!(field(&h, "model"), "cell.xml");
+    assert!(!button(&h, "Choose the cell model"));
+    select(&mut h, "Voxel");
+    assert_eq!(field(&h, "initial_states 1 radius_um"), "40");
+    tab(&mut h, "Ellipsoid");
+    select(&mut h, "Time");
+    assert_eq!(field(&h, "outputs 2"), "5");
+    assert!(!button(&h, "Fill the outputs"));
+    assert_eq!(h.state().builder().unwrap().doc.revision(), 0);
+    assert!(!says(&h, "The edit was not made"));
+}
 
 #[test]
 fn a_study_that_is_read_only_shows_its_editors_and_takes_no_edit() {
@@ -1068,6 +1729,78 @@ fn pictures(h: &mut Window, results: &mut SnapshotResults, name: &str) {
     snapshot(h, results, &format!("{name}_light"));
     narrow(h);
     snapshot(h, results, &format!("{name}_narrow"));
+}
+
+#[test]
+fn a_mesh_and_a_start_in_space_in_pictures() {
+    let mut results = SnapshotResults::new();
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "Scene");
+    pictures(&mut h, &mut results, "builder_mesh_source");
+    let mut h = show(&path, "Scene");
+    open_box(&mut h, "format");
+    snapshot(&mut h, &mut results, "builder_mesh_formats_dark");
+    h.state_mut().set_light();
+    snapshot(&mut h, &mut results, "builder_mesh_formats_light");
+    let (_root, path) = tissue(lobules(), |_| {});
+    let mut h = show(&path, "Scene");
+    snapshot(&mut h, &mut results, "builder_mesh_lobules");
+    let mut unknown = meshed();
+    unknown["mesh"] = json!({"format": "tetgen", "path": "tissue.node"});
+    let (_root, path) = tissue(unknown, |_| {});
+    let mut h = show(&path, "Scene");
+    snapshot(&mut h, &mut results, "builder_mesh_unknown");
+    choose(&mut h, "mesh format", "gmsh");
+    snapshot(&mut h, &mut results, "builder_mesh_gmsh");
+    let (_root, path) = started(|_| {});
+    let mut h = show(&path, "Voxel");
+    tab(&mut h, "Ellipsoid");
+    snapshot(&mut h, &mut results, "builder_start_dark");
+    h.state_mut().set_light();
+    snapshot(&mut h, &mut results, "builder_start_light");
+    compare(results);
+}
+
+/// The channel whose cells name one thing the model lacks, and a parameter.
+fn named_cells(study: &mut Value) {
+    study["cells"]["species"][1]["species"] = json!("glucose");
+    study["cells"]["parameters"] = json!([{"id": "k_uptake", "value": 1}]);
+}
+
+#[test]
+fn the_cells_in_pictures() {
+    let mut results = SnapshotResults::new();
+    let (_root, path) = changed_channel(named_cells);
+    let mut h = show(&path, "Cells");
+    pictures(&mut h, &mut results, "builder_cells");
+    let mut h = show(&path, "Cells");
+    open_box(&mut h, "id");
+    snapshot(&mut h, &mut results, "builder_parameters_dark");
+    h.state_mut().set_light();
+    snapshot(&mut h, &mut results, "builder_parameters_light");
+    std::fs::write(path.with_file_name("cell.xml"), "no model").unwrap();
+    let mut h = show(&path, "Cells");
+    snapshot(&mut h, &mut results, "builder_cells_no_model");
+    compare(results);
+}
+
+#[test]
+fn the_time_in_pictures() {
+    let mut results = SnapshotResults::new();
+    let (_root, path) = ending(5400.0);
+    let mut h = show(&path, "Time");
+    fill(&mut h, "600");
+    pictures(&mut h, &mut results, "builder_time");
+    let mut h = show(&path, "Time");
+    fill(&mut h, "7");
+    snapshot(&mut h, &mut results, "builder_time_pages");
+    type_into(&mut h, "outputs every", "0.5");
+    snapshot(&mut h, &mut results, "builder_time_too_many");
+    let (_root, path) = ending(22.0);
+    let mut h = show(&path, "Time");
+    fill(&mut h, "5");
+    snapshot(&mut h, &mut results, "builder_time_seconds");
+    compare(results);
 }
 
 /// A field with a constant, a table whose two first values are equal, and both conditions.

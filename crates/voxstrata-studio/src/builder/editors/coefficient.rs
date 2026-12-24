@@ -11,7 +11,7 @@ use voxstrata_ui::widgets::form::{
 };
 
 use super::tag::maps;
-use super::{BuilderEditors, notes_inside};
+use super::{BuilderEditors, notes_inside, plain_number};
 
 const CONSTANT: &str = "Constant";
 const FROM_MAP: &str = "From a map";
@@ -144,12 +144,13 @@ fn own_row(ui: &mut Ui, field: &Field<'_>, table: bool, maps: &[&str]) -> Said {
         Choice {
             name: CONSTANT.into(),
             description: Some("One number everywhere.".into()),
-            off: None,
+            ..Choice::default()
         },
         Choice {
             name: FROM_MAP.into(),
             description: Some("A table of the values of a map, and the number at each.".into()),
             off: (!table && maps.is_empty()).then(|| no_map.into()),
+            ..Choice::default()
         },
     ];
     let (response, chosen) = ChoiceBox {
@@ -193,15 +194,6 @@ fn same_everywhere(field: &Field<'_>, map: &str, range: Option<&[f64; 2]>) -> Va
     let [least, most] = range.filter(|[a, b]| a < b).copied().unwrap_or([0.0, 1.0]);
     let point = |at| json!([plain_number(at), constant]);
     json!({"map": map, "points": [point(least), point(most)]})
-}
-
-/// `number` as it is written by hand: a whole one without a fraction.
-fn plain_number(number: f64) -> Value {
-    if number.fract() == 0.0 && number.abs() < 1e15 {
-        json!(number as i64)
-    } else {
-        json!(number)
-    }
 }
 
 /// What the first point of `table` gives.

@@ -26,7 +26,7 @@ use serde_json::Value;
 use voxstrata_doc::builder::check::{Checked, Message, Tags, tags};
 use voxstrata_doc::builder::facts::{Facts, FileFact};
 use voxstrata_doc::builder::{Role, SideFile, StudyDoc};
-use voxstrata_doc::command::{At, Command, Part, Patch};
+use voxstrata_doc::command::{At, Command, Edit, Part, Patch};
 use voxstrata_ui::theme_in;
 use voxstrata_ui::widgets::{scroll_bar_room, scroll_fades};
 use web_time::Instant;
@@ -127,11 +127,51 @@ pub struct Builder {
     focus_lost: bool,
     /// The tags of the scene, and what they were worked out of: the revision and the facts.
     tags: Option<([u64; 2], Arc<Tags>)>,
+    /// The unit the times are read in beside s, and whether the user chose it.
+    time_unit: editors::TimeUnit,
+    time_unit_chosen: bool,
+    /// Whether something in the form of the time had the focus as it was drawn last.
+    time_edited: bool,
+    /// A file that is to be asked for.
+    wanted: Option<WantedFile>,
     pub(crate) outline_shown: bool,
     pub(crate) form_shown: bool,
     /// Whether the list of messages is open under the views.
     pub(crate) messages_shown: bool,
     pub(crate) tab: Tab,
+}
+
+/// A file or a folder to ask the user for, for a place of the study or of its scene.
+#[derive(Clone, Debug)]
+pub(crate) struct WantedFile {
+    /// The document it is for.
+    document: u64,
+    at: At,
+    role: Role,
+    /// The path there as it is asked for.
+    was: Option<Value>,
+    /// The folder of the file that names it, from which a relative path goes.
+    pub(crate) from: Option<PathBuf>,
+}
+
+impl WantedFile {
+    /// What the dialog says.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn title(&self) -> String {
+        editors::asks_for(self.role, &self.at)
+    }
+
+    /// What a file of its kind is called and ends with; none where it is a folder.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn kind(&self) -> Option<(&'static str, &'static [&'static str])> {
+        match self.role {
+            Role::Scene => Some(("Scene", &["json"])),
+            Role::CellModel => Some(("SBML model", &["xml", "sbml"])),
+            Role::Mesh => Some(("gmsh mesh", &["msh"])),
+            Role::Polygons => Some(("Outlines", &["geojson", "json"])),
+            Role::Vessels | Role::Map => None,
+        }
+    }
 }
 
 /// What to save, and where.
@@ -274,6 +314,10 @@ impl Builder {
             focused: None,
             focus_lost: false,
             tags: None,
+            time_unit: editors::TimeUnit::default(),
+            time_unit_chosen: false,
+            time_edited: false,
+            wanted: None,
             outline_shown: true,
             form_shown: true,
             messages_shown: false,
@@ -550,16 +594,10 @@ impl Builder {
     /// saving writes it. Those of a study without a folder have no place yet, but for an absolute
     /// path.
     fn named_files(&self) -> Files {
-        let study = match &self.place {
-            Place::Disk(path) => path.parent().map(Path::to_owned),
-            Place::New => None,
-            Place::Memory { .. } => return Vec::new(),
-        };
-        let scene = match &self.place {
-            Place::Disk(path) => self.scene_beside(path),
-            _ => None,
-        };
-        let scene = scene.and_then(|path| path.parent().map(Path::to_owned));
+        if let Place::Memory { .. } = &self.place {
+            return Vec::new();
+        }
+        let [study, scene] = [Part::Study, Part::Scene].map(|part| self.folder_of(part));
         let files = self.doc.side_files().into_iter();
         files
             .filter(|file| file.role != Role::Scene)
@@ -575,6 +613,91 @@ impl Builder {
                 path.is_absolute().then_some((file, path))
             })
             .collect()
+    }
+
+    /// The folder of the file of `part`, from which its relative paths go; none for a study without
+    /// one.
+    fn folder_of(&self, part: Part) -> Option<PathBuf> {
+        let Place::Disk(study) = &self.place else {
+            return None;
+        };
+        let file = match part {
+            Part::Study => study.clone(),
+            Part::Scene => self.scene_beside(study)?,
+        };
+        file.parent().map(Path::to_owned)
+    }
+
+    // --- files that are asked for ---------------------------------------------------------------
+
+    /// The file at `at`, a `role`, as one to ask for.
+    fn wants(&self, role: Role, at: At) -> WantedFile {
+        WantedFile {
+            document: self.document,
+            was: self.doc.get(&at).cloned(),
+            from: self.folder_of(at.part),
+            role,
+            at,
+        }
+    }
+
+    /// The file to ask the user for, once.
+    pub(crate) fn take_wanted(&mut self) -> Option<WantedFile> {
+        self.wanted.take()
+    }
+
+    /// Writes `path`, chosen for `wanted`, at its place, or tells why it is not: the study went on
+    /// while the dialog was open.
+    pub(crate) fn file_chosen(&mut self, wanted: WantedFile, path: Result<String, String>) {
+        if wanted.document != self.document {
+            return;
+        }
+        let path = match path {
+            Ok(path) => path,
+            Err(why) => {
+                self.refused.push(why);
+                return;
+            }
+        };
+        let WantedFile { at, role, was, .. } = wanted;
+        let scene = self.doc.value(Part::Scene);
+        let there = self.doc.get(&at);
+        let same = there == was.as_ref()
+            && editors::role_of(at.part, &at.pointer, scene) == Some(role)
+            && self.folder_of(at.part) == wanted.from;
+        if !same {
+            let why = "The study changed while the file was chosen, so the path is left as it is. \
+                       Choose the file again.";
+            self.refused.push(why.into());
+            return;
+        }
+        let value = Value::from(path);
+        if there == Some(&value) {
+            // (what is there may be another file now)
+            self.look_due = true;
+            return;
+        }
+        let edit = match there {
+            Some(_) => Edit::Set {
+                at: at.clone(),
+                value,
+            },
+            None => {
+                let outer = at.pointer.rsplit_once('/').unwrap_or_default().0;
+                let holder = self.doc.get(&At::new(at.part, outer));
+                let index = holder.and_then(Value::as_object).map_or(0, |o| o.len());
+                Edit::Insert {
+                    at: at.clone(),
+                    index,
+                    value,
+                }
+            }
+        };
+        if let Some(mut command) = inspect::command(&self.doc, vec![edit]) {
+            // (it is no part of what was typed)
+            command.merge = None;
+            self.edit(command);
+        }
     }
 
     /// The scene's file for a study in the file `study`; none where the study names none.
@@ -741,7 +864,6 @@ fn absent(doc: &StudyDoc, at: &At) -> bool {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use voxstrata_doc::command::Edit;
 
     use super::*;
 

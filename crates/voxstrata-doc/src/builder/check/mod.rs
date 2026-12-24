@@ -22,6 +22,7 @@ use serde_json::Value;
 use super::facts::Facts;
 use crate::command::{At, Part};
 pub use cross::{Tags, engine, tags};
+pub use names::{Named, Offered, offered};
 
 /// The most messages a check lists. Past it, one more says how many others there are.
 pub const MAX_MESSAGES: usize = 200;
