@@ -25,6 +25,13 @@ impl eframe::App for StudioApp {
         self.teller.is_none()
     }
 
+    /// Every program Studio started ends before Studio does (this may wait). `main` sees to it as
+    /// well, but on macOS Cmd+Q ends the process without going back there.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_exit(&mut self) {
+        voxstrata_compute::process::finish();
+    }
+
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.clock = raw_input.time;
     }

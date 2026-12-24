@@ -4,7 +4,7 @@
 
 mod supervised;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::json;
 use supervised::*;
@@ -59,10 +59,12 @@ fn stopping_twice_or_after_the_end_does_nothing() {
     fake.process.wait();
     assert_eq!(fake.process.take(), []);
     // one that ended by itself keeps how it did
-    let mut fake = Watched::fake(&json!({"exit": 4}), NEVER);
+    let mut fake = Watched::fake(&json!({"lines": ["{pid}"], "exit": 4}), NEVER);
     fake.process.wait();
     fake.process.stop();
     assert_eq!(fake.end(), Ended::Code(4));
+    #[cfg(unix)]
+    nothing_is_left_of(fake.numbers()[0]);
 }
 
 #[test]
@@ -70,9 +72,11 @@ fn a_child_that_writes_without_end_does_not_fill_the_memory() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.txt");
     let written = 3 * KEPT_LINES;
-    let said: Vec<String> = (0..written).map(|i| format!("line {i}")).collect();
+    let said: Vec<String> = (1..written).map(|i| format!("line {i}")).collect();
+    // (its number last: the first lines are let go)
+    let script = [&said[..], &["{pid}".to_owned()]].concat();
     let program =
-        voxstrata_devhost::fakes::simulator(&json!({"lines": said, "exit": 1}), dir.path());
+        voxstrata_devhost::fakes::simulator(&json!({"lines": script, "exit": 1}), dir.path());
     let mut fake = Watched::start(Launch {
         log: Some(log.clone()),
         ..launch(program, &["run"])
@@ -80,10 +84,15 @@ fn a_child_that_writes_without_end_does_not_fill_the_memory() {
     // nobody takes them while it writes: the newest are kept, and the end
     fake.process.wait();
     assert_eq!(fake.end(), Ended::Code(1));
-    assert_eq!(lines(&fake.events), said[written - KEPT_LINES..]);
+    let kept = lines(&fake.events);
+    let (pid, kept) = kept.split_last().unwrap();
+    assert_eq!(*kept, said[written - KEPT_LINES..]);
     // the log has all
     let logged = std::fs::read_to_string(&log).unwrap();
-    assert!(logged.lines().eq(said.iter().map(String::as_str)));
+    let all = said.iter().map(String::as_str).chain([*pid]);
+    assert!(logged.lines().eq(all));
+    #[cfg(unix)]
+    nothing_is_left_of(pid.parse().unwrap());
 }
 
 #[test]
@@ -123,7 +132,10 @@ fn a_process_runs_in_its_folder_with_its_arguments() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("frames/0")).unwrap();
     std::fs::write(dir.path().join("frames/0/zarr.json"), "a store").unwrap();
-    let program = voxstrata_devhost::fakes::simulator(&json!({"frames": "frames"}), dir.path());
+    let program = voxstrata_devhost::fakes::simulator(
+        &json!({"lines": ["{pid}"], "frames": "frames"}),
+        dir.path(),
+    );
     let work = dir.path().join("work");
     std::fs::create_dir(&work).unwrap();
     let mut fake = Watched::start(Launch {
@@ -132,6 +144,8 @@ fn a_process_runs_in_its_folder_with_its_arguments() {
     });
     assert_eq!(fake.end(), Ended::Code(0));
     assert!(work.join("an out/result.zarr/zarr.json").is_file());
+    #[cfg(unix)]
+    nothing_is_left_of(fake.numbers()[0]);
 }
 
 /// Windows has no signals and no groups here: the process is killed.
@@ -146,6 +160,8 @@ fn a_stopped_child_is_killed() {
 
 #[cfg(unix)]
 mod unix {
+    use std::time::Instant;
+
     use super::*;
     use voxstrata_compute::process::LINE_LIMIT;
 
@@ -393,6 +409,73 @@ mod unix {
     #[cfg(target_os = "linux")]
     const LEAVES_ONE: &str = "echo $$; setsid sh -c \"$1\" & \
                               while [ ! -e \"$2\" ]; do sleep 0.01; done; exit 7";
+
+    /// The system may take long to start a program (a slow disk). Here it is held at the log: a
+    /// pipe opens for writing only once somebody reads it. (Linux: how a thread is seen to wait.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_end_is_told_while_another_program_is_slow_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = Watched::fake(&json!({"lines": ["{pid}"], "step_ms": LIVES_MS}), NEVER);
+        let group = child.numbers()[0];
+        let pipe = dir.path().join("log");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let slow = Launch {
+            log: Some(pipe.clone()),
+            ..shell("echo $$")
+        };
+        // whatever happens below, the start is let go on: the other tests wait for it too
+        let lets_go = LetsGo(pipe);
+        let (sent, started) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let me = std::fs::read_link("/proc/thread-self").unwrap();
+            sent.send(me).unwrap();
+            Watched::start(slow)
+        });
+        let status = std::path::Path::new("/proc")
+            .join(started.recv_timeout(BOUND).unwrap())
+            .join("status");
+        let end = Instant::now() + BOUND;
+        while !std::fs::read_to_string(&status)
+            .unwrap()
+            .contains("State:\tS")
+        {
+            assert!(Instant::now() < end, "the start does not wait");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        child.process.stop();
+        assert_eq!(child.end(), Ended::Stopped);
+        nothing_is_left_of(group);
+        let reader = lets_go.reader();
+        let mut slow = thread.join().unwrap();
+        assert_eq!(slow.end(), Ended::Code(0));
+        nothing_is_left_of(slow.numbers()[0]);
+        drop(reader);
+    }
+
+    /// Opens a pipe to read when it is dropped, so that who waits to write goes on.
+    #[cfg(target_os = "linux")]
+    struct LetsGo(std::path::PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl LetsGo {
+        /// (opened to write too, it does not wait itself)
+        fn reader(&self) -> std::io::Result<std::fs::File> {
+            std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&self.0)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for LetsGo {
+        fn drop(&mut self) {
+            // (kept open to the end of the test binary: the start may come to it later)
+            std::mem::forget(self.reader());
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

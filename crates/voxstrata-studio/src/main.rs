@@ -10,6 +10,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
+    // no program Studio started outlives it, not after a panic either
+    let _finish = voxstrata_compute::process::FinishOnDrop;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut synthetic: Option<u32> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;
@@ -90,6 +92,8 @@ fn main() -> eframe::Result {
             // the window said so itself when it gave up, and is closing
             if voxstrata_studio::gave_up_waiting().is_none() {
                 eprintln!("{why}");
+                // (an exit drops nothing)
+                voxstrata_compute::process::finish();
                 std::process::exit(1);
             }
         });
@@ -144,7 +148,7 @@ fn main() -> eframe::Result {
             }))
         }),
     );
-    // no program Studio started outlives it (the window is closed: this may wait)
+    // (here too, since the exit below drops nothing; the window is closed: this may wait)
     voxstrata_compute::process::finish();
     if let Some(apart) = &apart {
         // (written when the window closes; a run which wrote none left none)

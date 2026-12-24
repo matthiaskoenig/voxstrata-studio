@@ -4,6 +4,8 @@
 
 mod supervised;
 
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use serde_json::json;
@@ -39,18 +41,15 @@ fn finish_ends_every_process_of_studio() {
     groups.push(dropped.numbers()[0]);
     drop(dropped);
 
-    // (on a thread, so that a finish which never returns fails the test)
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        finish();
-        let _ = done.send(());
-    });
-    finished.recv_timeout(BOUND).expect("finish returns");
+    // called from two threads at once, as the window's end and the watchdog may
+    let finished = finishing(2);
+    finished.recv_timeout(BOUND).expect("the first returns");
 
-    // all have ended when it returns, not only been asked to
+    // all have ended when the first of the two returns, not only been asked to
     for process in &running {
         assert!(!process.process.running());
     }
+    finished.recv_timeout(BOUND).expect("the second returns");
     for process in &mut running {
         assert_eq!(process.end(), Ended::Stopped);
     }
@@ -61,6 +60,23 @@ fn finish_ends_every_process_of_studio() {
     // a start on another thread that comes too late would leave its process behind
     let late = Watched::try_start(launch(std::env::current_exe().unwrap(), &["--list"]));
     assert!(matches!(late, Err(StartError::Closing)));
-    // and with nothing left it returns
-    finish();
+    // and with nothing left it returns, however often it is called
+    let again = finishing(1);
+    again.recv_timeout(BOUND).expect("a later one returns");
+}
+
+/// Call `finish` on `threads` threads at once: a message as each returns. (On threads of their
+/// own, so that one which never returns fails the test instead of holding it.)
+fn finishing(threads: usize) -> Receiver<()> {
+    let (done, finished) = channel();
+    let together = Arc::new(Barrier::new(threads));
+    for _ in 0..threads {
+        let (done, together) = (done.clone(), together.clone());
+        std::thread::spawn(move || {
+            together.wait();
+            finish();
+            let _ = done.send(());
+        });
+    }
+    finished
 }

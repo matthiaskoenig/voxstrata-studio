@@ -41,7 +41,9 @@ pub const KEPT_LINES: usize = 10_000;
 pub const LINE_LIMIT: usize = 4096;
 
 /// How long the end waits for the outputs to close once the process and its group are gone. They
-/// close at once, unless a process that left the group (a daemon) holds them.
+/// close at once, unless a process that left the group (a daemon) holds them. The thread that reads
+/// such an output, and its pipe, stay until the daemon writes to it or ends: at most two threads
+/// for each process.
 const OUTPUTS_CLOSE: Duration = Duration::from_secs(3);
 
 /// Called when there is something to [`take`](Process::take), from a thread of the process: it
@@ -58,7 +60,7 @@ pub struct Launch {
     /// The folder it runs in; none: Studio's own.
     pub dir: Option<PathBuf>,
     /// The file that gets all it writes, to both outputs, as it wrote it. An earlier file there is
-    /// replaced.
+    /// emptied before the program is started, so also when it then does not start.
     pub log: Option<PathBuf>,
     /// How long after a stop it is killed if it has not ended ([`KILL_AFTER`]).
     pub kill_after: Duration,
@@ -238,8 +240,9 @@ impl Drop for Process {
 }
 
 /// Stop every process that still runs, those let go of too, and wait for the last. From then on
-/// none starts ([`StartError::Closing`]). `main` calls it once the window is closed, and nothing
-/// else does.
+/// none starts ([`StartError::Closing`]). It is called on each way out of Studio: as the window
+/// exits, as `main` ends (a panic too, [`FinishOnDrop`]) and before the watchdog ends it. With
+/// nothing left it returns at once; called on two threads, both wait for the last.
 pub fn finish() {
     let running = {
         let mut started = lock(&STARTED);
@@ -251,6 +254,16 @@ pub fn finish() {
     }
     for process in &running {
         process.wait();
+    }
+}
+
+/// Calls [`finish`] when it is dropped. `main` holds one, so a panic that unwinds it leaves no
+/// process behind either.
+pub struct FinishOnDrop;
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        finish();
     }
 }
 
@@ -467,10 +480,11 @@ impl Supervised {
         output.ended = true;
         self.output_changed.notify_all();
         drop(output);
+        // (before the list, which a start holds for as long as the system takes for it)
+        (self.wake)();
         lock(&STARTED)
             .running
             .retain(|process| !Arc::ptr_eq(process, self));
-        (self.wake)();
     }
 
     /// Read the output `stream` from `pipe` on a thread of its own, to its end.
