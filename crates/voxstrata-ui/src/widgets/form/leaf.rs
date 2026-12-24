@@ -418,7 +418,9 @@ impl<'a> Drawer<'a> {
         });
         let response = describe(response, description, field.unit);
         self.control(ui, &response, &field.pointer, reveal);
-        small_line(ui, self.look, None, why, t.palette.muted);
+        if !why.is_empty() {
+            small_line(ui, self.look, None, why, t.palette.muted);
+        }
         field.show_notes(ui);
         self.side(ui, field, side, button.as_ref());
     }

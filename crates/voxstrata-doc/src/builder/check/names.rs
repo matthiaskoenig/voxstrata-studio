@@ -102,12 +102,16 @@ impl<'a> From<&'a Parameter> for Offered<'a> {
 }
 
 /// What `model` has to choose from where a study names a `named`: those a check takes there in
-/// one engine at least. One that is refused for what else the study says is among them.
+/// one engine at least. One that is refused for what else the study says is among them. (The finite
+/// elements let `cells.parameters` give the start of a species and a stoichiometry too: these are
+/// no parameters of the model, and are typed.)
 pub fn offered(model: &CellModel, named: Named) -> Vec<Offered<'_>> {
     let free = model.compartments.iter().filter(|c| c.rule.is_none());
     match named {
         Named::Species => {
-            let states = model.species.iter().filter(|s| s.is_state());
+            // (one that a rate rule sets is exchanged as an amount alone)
+            let exchanged = |s: &&Species| s.is_state() && (s.rule.is_none() || s.amount);
+            let states = model.species.iter().filter(exchanged);
             states.map(Offered::from).collect()
         }
         Named::Volume => free.map(Offered::from).collect(),

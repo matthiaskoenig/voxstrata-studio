@@ -7,7 +7,7 @@ use egui::Ui;
 use serde_json::Value;
 use voxstrata_doc::builder::check::{Named, Offered, offered};
 use voxstrata_doc::command::Part;
-use voxstrata_ui::widgets::form::{Choice, Field, FormEdit};
+use voxstrata_ui::widgets::form::{Choice, Field, FormEdit, control_width};
 
 use super::{BuilderEditors, plain_number, row_of};
 
@@ -23,6 +23,12 @@ pub(super) const NAMES: [(&str, Named); 6] = [
 
 /// The species exchanged with the fields.
 pub(super) const SPECIES: &str = "/cells/species";
+
+/// Whether the two names of an exchange stand one over the other: beside each other they have no room
+/// in a form this narrow.
+fn stacked(ui: &Ui) -> bool {
+    control_width(ui.available_width()).is_none()
+}
 
 /// What the list says where the model has none of `named`.
 fn none_of(named: Named) -> &'static str {
@@ -109,8 +115,10 @@ impl<'a> BuilderEditors<'a> {
     /// Draws the list of the exchanged species as a table: a species of the model and the field it
     /// is exchanged with, side by side.
     pub(super) fn species_list(&mut self, ui: &mut Ui, field: &Field<'_>) -> Vec<FormEdit> {
-        let place = field.at();
-        let place = place.table(["cell species".into(), "field".into()]);
+        let mut place = field.at();
+        if !stacked(ui) {
+            place = place.table(["cell species".into(), "field".into()]);
+        }
         let notes = super::notes_inside(field);
         self.form(ui, field, place, &notes).edits
     }
@@ -130,9 +138,41 @@ impl<'a> BuilderEditors<'a> {
         let study = self.doc.value(Part::Study);
         let fields = study["fields"].as_array().into_iter().flatten();
         let fields: Vec<&str> = fields.filter_map(|field| field["id"].as_str()).collect();
+        let mut choose_species = |ui: &mut Ui| {
+            let name = match &names {
+                Some(names) if !field.read_only => {
+                    let more = |i: usize| choice(Named::Species, &names[i]);
+                    species.choose(ui, names, none_of(Named::Species), more)
+                }
+                _ => species.text(ui),
+            };
+            name.map(|name| species.give(name.into()))
+        };
+        let mut choose_field = |ui: &mut Ui| {
+            let name = match field.read_only {
+                false => {
+                    let none = "The study has no field.";
+                    exchanged.choose(ui, &fields, none, |_| Choice::default())
+                }
+                true => exchanged.text(ui),
+            };
+            name.map(|name| exchanged.give(name.into()))
+        };
+        if stacked(ui) {
+            // one over the other, each with all the width: the number and the button that removes
+            // the row are at the first
+            let mut first = field.clone();
+            first.name = format!("{}  cell species", field.name);
+            first.notes.retain(|note| !exchanged.notes.contains(note));
+            let (name, remove) = first.row(ui, choose_species);
+            let mut second = exchanged.clone();
+            second.required = true;
+            let (of_field, _) = second.row(ui, choose_field);
+            return Some(name.into_iter().chain(of_field).chain(remove).collect());
+        }
         let (mut edits, remove) = field.row(ui, |ui| {
             let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-            let half = |ui: &mut Ui, content: &mut dyn FnMut(&mut Ui) -> Option<String>| {
+            let half = |ui: &mut Ui, content: &mut dyn FnMut(&mut Ui) -> Option<FormEdit>| {
                 let size = egui::vec2(width, ui.available_height());
                 let layout = egui::Layout::left_to_right(egui::Align::Center);
                 ui.allocate_ui_with_layout(size, layout, |ui| {
@@ -141,22 +181,8 @@ impl<'a> BuilderEditors<'a> {
                 })
                 .inner
             };
-            let name = half(ui, &mut |ui| match &names {
-                Some(names) if !field.read_only => {
-                    let more = |i: usize| choice(Named::Species, &names[i]);
-                    species.choose(ui, names, none_of(Named::Species), more)
-                }
-                _ => species.text(ui),
-            });
-            let of_field = half(ui, &mut |ui| match field.read_only {
-                false => {
-                    let none = "The study has no field.";
-                    exchanged.choose(ui, &fields, none, |_| Choice::default())
-                }
-                true => exchanged.text(ui),
-            });
-            let name = name.map(|name| species.give(name.into()));
-            let of_field = of_field.map(|name| exchanged.give(name.into()));
+            let name = half(ui, &mut choose_species);
+            let of_field = half(ui, &mut choose_field);
             name.into_iter().chain(of_field).collect::<Vec<_>>()
         });
         edits.extend(remove);

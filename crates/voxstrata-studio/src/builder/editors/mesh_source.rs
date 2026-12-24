@@ -5,8 +5,8 @@ use serde_json::{Map, Value, json};
 use voxstrata_doc::command::Part;
 use voxstrata_ui::widgets::form::{Choice, Field, FormEdit};
 
+use super::BuilderEditors;
 use super::tag::maps;
-use super::{BuilderEditors, notes_of};
 use crate::builder::outline::SCENE;
 
 /// A format of a mesh.
@@ -128,13 +128,12 @@ impl BuilderEditors<'_> {
         row.required = true;
         let mut edits = Vec::new();
         if field.value.is_some_and(|mesh| !mesh.is_null()) {
-            row.notes.clear();
-            row.reveal = None;
-            // (its text is not a format to show in the box)
             row.value = format;
             edits = self.formats(ui, &row);
-            let notes = notes_of(field);
-            edits.extend(self.form(ui, field, field.at(), &notes).edits);
+            // (what is wrong is said at the box, which mends it)
+            let mut there = field.clone();
+            there.reveal = None;
+            edits.extend(self.form(ui, &there, there.at(), &[]).edits);
         } else {
             edits.extend(self.formats(ui, &row));
         }

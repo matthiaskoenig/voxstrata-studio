@@ -981,10 +981,10 @@ impl<'a> Drawer<'a> {
             let switched = self.editors.switches(&field.pointer);
             let Some(chosen) = chosen else {
                 let names: Vec<_> = schemas.iter().map(|s| alternative(self.root, s)).collect();
-                let names = names.join(", ");
+                // (an editor that switches says itself what is wrong)
                 let why = match switched {
-                    true => format!("This is none of {names}."),
-                    false => format!("This form cannot choose between {names}."),
+                    true => String::new(),
+                    false => format!("This form cannot choose between {}.", names.join(", ")),
                 };
                 return self.json(ui, &field, &shape, &why);
             };

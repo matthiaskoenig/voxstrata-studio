@@ -164,27 +164,38 @@ fn fill(end: Option<f64>, every: f64) -> Result<Fill, String> {
     Ok(Fill {
         every,
         before_end,
-        rest: (!whole).then_some(end - last),
+        rest: (!whole).then(|| {
+            let decimals = decimals(end).max(decimals(every));
+            rounded(end - last, decimals)
+        }),
     })
 }
 
 /// `value`, a multiple of `step`, with the decimals of `step`.
 fn rounded_like(step: f64, value: f64) -> f64 {
-    let text = step.to_string();
-    let decimals = text
-        .split_once('.')
-        .map_or(0, |(_, decimals)| decimals.len());
+    rounded(value, decimals(step))
+}
+
+/// The decimals of `number` as it is written.
+fn decimals(number: f64) -> usize {
+    let text = number.to_string();
+    let decimals = text.split_once('.');
+    decimals.map_or(0, |(_, decimals)| decimals.len())
+}
+
+/// `value` with `decimals` decimals.
+fn rounded(value: f64, decimals: usize) -> f64 {
     format!("{value:.decimals$}").parse().unwrap_or(value)
 }
 
 impl Fill {
     fn words(&self, end: f64) -> String {
         let count = grouped(self.before_end + 1);
-        let end = four_digits(end);
+        let end = plain_number(end);
         match self.rest {
             None => format!("{count} outputs from 0 s, the last at {end} s."),
             Some(rest) => {
-                let rest = four_digits(rest);
+                let rest = plain_number(rest);
                 format!(
                     "{count} outputs from 0 s, the last at {end} s, {rest} s after the one before."
                 )
@@ -240,6 +251,31 @@ impl BuilderEditors<'_> {
         edits
     }
 
+    /// The outputs where the study has none: the list is begun, or filled at once. `None` where they
+    /// are there, and where nothing is edited.
+    pub(super) fn no_outputs(&self, ui: &mut Ui, field: &Field<'_>) -> Option<Vec<FormEdit>> {
+        if field.read_only || field.value.is_some_and(|value| !value.is_null()) {
+            return None;
+        }
+        let muted = theme_in(ui).palette.muted;
+        // (a null is not removed but replaced)
+        let mut row = field.clone();
+        row.required = true;
+        let (add, _) = row.row(ui, |ui| {
+            let add = ui.button("Add");
+            add.ctx.accesskit_node_builder(add.id, |node| {
+                node.set_label(format!("Add {}", field.title));
+            });
+            field.shown_at(ui, &add);
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("missing").color(muted));
+            add.clicked()
+        });
+        let begun = add.then(|| field.give(json!([])));
+        let filled = field.indented(ui, |ui| self.fill_row(ui, field));
+        Some(begun.or(filled).into_iter().collect())
+    }
+
     /// The row that fills the outputs, with what it would do said under it.
     fn fill_row(&self, ui: &mut Ui, field: &Field<'_>) -> Option<FormEdit> {
         let id = ui.make_persistent_id(("every", &field.pointer));
@@ -257,9 +293,7 @@ impl BuilderEditors<'_> {
         row.notes.clear();
         row.reveal = None;
         let end_s = end.and_then(Value::as_f64);
-        let step = every.as_ref().and_then(Value::as_f64);
-        let plan = step.map(|every| fill(end_s, every));
-        let ((number, pressed), _) = row.row(ui, |ui| {
+        let ((number, plan, pressed), _) = row.row(ui, |ui| {
             let button = 52.0;
             let room = ui.available_width() - button - ui.spacing().item_spacing.x;
             let height = ui.available_height();
@@ -269,6 +303,9 @@ impl BuilderEditors<'_> {
                     row.number(ui)
                 })
                 .inner;
+            // (of the text in the box as it is, and not of the last number it was)
+            let step = number.now.as_ref().and_then(serde_json::Number::as_f64);
+            let plan = step.map(|every| fill(end_s, every));
             let on = matches!(plan, Some(Ok(_)));
             let fill = Button::new("Fill").min_size(egui::vec2(button, height));
             let response = ui.add_enabled(on, fill);
@@ -279,7 +316,7 @@ impl BuilderEditors<'_> {
                 true => response.on_hover_text("Put these outputs in place of those there are"),
                 false => off_because(response, "Give a step that fills them first."),
             };
-            (number, response.clicked())
+            (number, plan, response.clicked())
         });
         if let Some(half) = &number.half {
             row.say(ui, half);
@@ -297,6 +334,7 @@ impl BuilderEditors<'_> {
                 }
             }
             (Some(Err(why)), _) => row.say(ui, &why),
+            _ if number.half.is_some() => {}
             _ => row.tell(ui, "Fills the list at equal steps, from 0 to the end."),
         }
         None

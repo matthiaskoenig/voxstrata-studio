@@ -24,6 +24,9 @@ pub struct NumberEdit {
     pub edit: Option<FormEdit>,
     /// What to say under the row ([`Field::say`]) of a text that is no number and was left.
     pub half: Option<String>,
+    /// The number the text in the control is as it is now; none where it is none, also while it is
+    /// typed.
+    pub now: Option<serde_json::Number>,
 }
 
 /// One of the values a [`ChoiceBox`] offers.
@@ -244,6 +247,11 @@ impl ChoiceBox<'_> {
         let left = popup_left(ui, open);
         let response = drawn.inner.response;
         name(&response, self.name);
+        if self.wrong {
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_invalid(egui::accesskit::Invalid::True);
+            });
+        }
         focus_ring(ui, &response);
         if picked.is_some() || left {
             response.request_focus();
@@ -563,10 +571,12 @@ impl<'a> Field<'a> {
         }
         let response = describe(out.response, self.said(&shape), self.unit);
         self.shown_at(ui, &response);
+        let now = out.number.clone();
         let edit = out.number.filter(|_| out.edited);
         NumberEdit {
             edit: edit.map(|number| self.give(Value::Number(number))),
             half: (out.half && !response.has_focus()).then(|| not_yet(whole)),
+            now,
         }
     }
 

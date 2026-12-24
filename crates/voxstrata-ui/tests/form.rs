@@ -1377,7 +1377,7 @@ impl Editors for Parts {
     fn edit(&mut self, ui: &mut Ui, field: &Field<'_>) -> Option<Vec<FormEdit>> {
         match field.pointer.as_str() {
             "/x" => {
-                let ((mut edits, half), remove) = field.row(ui, |ui| {
+                let ((mut edits, half, now), remove) = field.row(ui, |ui| {
                     let room = ui.available_width() - 60.0;
                     let typed = ui
                         .scope(|ui| {
@@ -1390,8 +1390,12 @@ impl Editors for Parts {
                     (
                         typed.edit.into_iter().chain(nine).collect::<Vec<_>>(),
                         typed.half,
+                        typed.now,
                     )
                 });
+                if let Some(now) = now {
+                    field.tell(ui, &format!("The box holds {now}."));
+                }
                 if let Some(half) = half {
                     field.say(ui, &half);
                 }
@@ -1460,9 +1464,11 @@ fn a_number_stands_in_a_row_beside_what_its_editor_adds() {
     type_into(&mut h, "x", "1");
     assert_eq!(h.state().value(), &json!({"z": 1, "x": 1}));
     assert_eq!(h.state().focused.as_deref(), Some("/x"));
+    h.get_by_label("The box holds 1.");
     // half typed it is no edit, and says so once it is left
     type_into(&mut h, "x", "e");
     assert_eq!(h.state().value()["x"], 1);
+    assert!(h.query_by_label_contains("The box holds").is_none());
     h.get_by_role_and_label(Role::TextInput, "z").focus();
     h.run();
     assert_eq!(text_field(&h, "x"), "1e");

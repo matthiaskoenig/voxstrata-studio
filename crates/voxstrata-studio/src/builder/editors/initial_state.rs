@@ -49,9 +49,14 @@ impl BuilderEditors<'_> {
             let other = field.read_only && shown != Some(i);
             other.then_some("This study is read only.")
         });
-        let both = "A radius and semi-axes are given, and a start has only one shape. Choose the \
-                    one to keep.";
-        let mixed = shown.is_none().then_some(both);
+        let what = match SHAPES[1].iter().map(there).collect::<Vec<_>>()[..] {
+            [true, false] => "A radius and semi-axes",
+            [false, _] => "A radius and a rotation",
+            _ => "A radius, semi-axes and a rotation",
+        };
+        let both =
+            format!("{what} are given, and a start has only one shape. Choose the one to keep.");
+        let mixed = shown.is_none().then_some(&*both);
         let width = field.room(ui);
         let switch = segmented_mixed(ui, &mut chosen, &NAMES, Some(width), &off, mixed);
         for (i, keys) in SHAPES.iter().enumerate() {

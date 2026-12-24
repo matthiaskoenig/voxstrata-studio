@@ -42,6 +42,8 @@ fn typed_by(edit: &Edit) -> Option<(At, usize, bool)> {
                 None => item(at.pointer.strip_suffix("/0")?)?,
             }
         }
+        // (the outputs of a study that has none yet)
+        Edit::Insert { value, at, .. } if is_outputs(at) && value.is_array() => return None,
         Edit::Insert { at, index, .. } => (at.clone(), *index, true),
         Edit::Remove { .. } => return None,
     };

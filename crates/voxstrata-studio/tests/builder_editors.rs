@@ -1128,6 +1128,25 @@ fn a_mesh_of_no_format_is_shown_and_one_can_be_chosen() {
 }
 
 #[test]
+fn the_box_that_mends_an_unknown_format_is_marked_and_the_reason_said_once() {
+    let mut given = meshed();
+    given["mesh"] = json!({"format": "tetgen", "path": "a.node"});
+    let (_root, path) = tissue(given, |_| {});
+    let h = show(&path, "Scene");
+    let format = h.get_by_role_and_label(Role::ComboBox, "mesh format");
+    let format = format.accesskit_node();
+    assert_eq!(
+        format.data().invalid(),
+        Some(egui::accesskit::Invalid::True)
+    );
+    assert_says(&h, "a.node");
+    let labels = h.query_all_by_role(Role::Label);
+    let said = labels.filter_map(|n| n.accesskit_node().value());
+    let said: Vec<_> = said.filter(|text| text.contains("lobules")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+#[test]
 fn a_number_half_typed_in_a_mesh_is_dropped_by_a_switch() {
     let (_root, path) = a_channel();
     let mut h = show(&path, "Scene");
@@ -1191,6 +1210,26 @@ fn a_sphere_becomes_an_ellipsoid_and_back() {
     assert_eq!(value(&h, START).to_string(), sphere);
     undo(&mut h);
     assert_eq!(value(&h, START).to_string(), turned.to_string(), "one step");
+}
+
+#[test]
+fn a_start_of_two_shapes_says_what_is_there() {
+    for (axes, rotation, said) in [
+        (true, false, "A radius and semi-axes are given"),
+        (false, true, "A radius and a rotation are given"),
+        (true, true, "A radius, semi-axes and a rotation are given"),
+    ] {
+        let (_root, path) = started(|start| {
+            if axes {
+                start["semiaxes_um"] = json!([1, 2, 3]);
+            }
+            if rotation {
+                start["rotation_deg"] = json!([0, 0, 30]);
+            }
+        });
+        let h = show(&path, "Voxel");
+        assert_says(&h, said);
+    }
 }
 
 #[test]
@@ -1261,6 +1300,22 @@ fn a_species_is_picked_from_the_model() {
     assert_eq!(value(&h, "/cells/species/0/species"), json!("D_blood"));
     let offered = open_box(&mut h, field_of);
     assert_eq!(offered, ["S", "P"]);
+}
+
+#[test]
+fn the_names_of_a_species_row_have_the_room_in_a_narrow_form() {
+    let (_root, path) = a_channel();
+    let mut h = show(&path, "Cells");
+    narrow(&mut h);
+    let at = |h: &Window, name: &str| h.get_by_role_and_label(Role::ComboBox, name).rect();
+    let [species, field_of] = ["species 1 species", "species 1 field"].map(|name| at(&h, name));
+    assert!(species.bottom() <= field_of.top(), "one over the other");
+    assert!(species.width() > 150.0 && field_of.width() > 150.0);
+    choose(&mut h, "species 1 species", "M_blood");
+    assert_eq!(value(&h, "/cells/species/0/species"), json!("M_blood"));
+    click(&mut h, "Remove species 1");
+    settle(&mut h);
+    assert_eq!(value(&h, "/cells/species").as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -1565,6 +1620,93 @@ fn outputs_every_five_seconds_end_at_the_end() {
 }
 
 #[test]
+fn nothing_is_filled_while_the_step_is_no_number() {
+    let (_root, path) = ending(20.0);
+    let mut h = show(&path, "Time");
+    let before = value(&h, "").to_string();
+    for no_number in ["1e", "-", "1e999", ""] {
+        type_into(&mut h, "outputs every", "5");
+        settle(&mut h);
+        assert_says(&h, "5 outputs from 0 s");
+        match no_number {
+            // (typed nothing takes nothing away)
+            "" => h.key_press(Key::Backspace),
+            text => type_into(&mut h, "outputs every", text),
+        }
+        h.step();
+        let off = |h: &Window| {
+            let fill = h.get_by_role_and_label(Role::Button, "Fill the outputs");
+            assert!(fill.accesskit_node().is_disabled(), "{no_number:?}");
+            assert!(!says(h, "outputs from 0 s"), "{no_number:?}");
+        };
+        // in the pass it is typed in, later, and once the field is left
+        off(&h);
+        settle(&mut h);
+        off(&h);
+        click(&mut h, "Fill the outputs");
+        settle(&mut h);
+        assert_eq!(value(&h, "").to_string(), before, "{no_number:?}");
+        if !no_number.is_empty() {
+            h.get_by_role_and_label(Role::TextInput, "dt").focus();
+            settle(&mut h);
+            assert_says(&h, "This is not a number yet");
+            off(&h);
+        }
+    }
+}
+
+#[test]
+fn the_end_of_filled_outputs_is_said_as_it_is() {
+    for (end, every, said) in [
+        (
+            5400.5,
+            "600",
+            "the last at 5400.5 s, 0.5 s after the one before.",
+        ),
+        (
+            123456.75,
+            "1000",
+            "the last at 123456.75 s, 456.75 s after the one before.",
+        ),
+        (0.3, "0.2", "the last at 0.3 s, 0.1 s after the one before."),
+    ] {
+        let (_root, path) = ending(end);
+        let mut h = show(&path, "Time");
+        type_into(&mut h, "outputs every", every);
+        settle(&mut h);
+        assert_says(&h, said);
+    }
+}
+
+#[test]
+fn outputs_that_are_missing_are_filled_in_one_step() {
+    for missing in [None, Some(Value::Null)] {
+        let (_root, path) = changed_channel(|study| {
+            study["time"] = json!({"end": 10, "dt": 1});
+            if let Some(null) = &missing {
+                study["time"]["outputs"] = null.clone();
+            }
+        });
+        let mut h = show(&path, "Time");
+        let before = value(&h, "").to_string();
+        fill(&mut h, "5");
+        assert_eq!(outputs(&h), [0.0, 5.0, 10.0]);
+        assert_eq!(field(&h, "outputs 3"), "10");
+        undo(&mut h);
+        assert_eq!(value(&h, "").to_string(), before, "one step");
+        // the list may be begun by hand as well
+        click(&mut h, "Add outputs");
+        settle(&mut h);
+        assert_eq!(value(&h, "/time/outputs"), json!([]));
+        click(&mut h, "Add to outputs");
+        settle(&mut h);
+        type_into(&mut h, "outputs 1", "10");
+        settle(&mut h);
+        assert_eq!(outputs(&h), [10.0]);
+    }
+}
+
+#[test]
 fn small_steps_do_not_drift() {
     let (_root, path) = ending(100.0);
     let mut h = show(&path, "Time");
@@ -1800,6 +1942,15 @@ fn the_time_in_pictures() {
     let mut h = show(&path, "Time");
     fill(&mut h, "5");
     snapshot(&mut h, &mut results, "builder_time_seconds");
+    type_into(&mut h, "outputs every", "1e");
+    h.get_by_role_and_label(Role::TextInput, "dt").focus();
+    settle(&mut h);
+    snapshot(&mut h, &mut results, "builder_time_no_step");
+    let (_root, path) = changed_channel(|study| study["time"] = json!({"end": 10, "dt": 1}));
+    let mut h = show(&path, "Time");
+    type_into(&mut h, "outputs every", "5");
+    settle(&mut h);
+    snapshot(&mut h, &mut results, "builder_time_no_outputs");
     compare(results);
 }
 

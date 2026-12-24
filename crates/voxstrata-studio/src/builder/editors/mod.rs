@@ -178,11 +178,8 @@ impl Editors for BuilderEditors<'_> {
             Editor::Named(named) => self.named(ui, field, named),
             Editor::Species => self.species(ui, field),
             Editor::File => self.file(ui, field),
-            Editor::Boundary
-            | Editor::Points
-            | Editor::InitialState
-            | Editor::SpeciesList
-            | Editor::Outputs => None,
+            Editor::Boundary | Editor::Points | Editor::InitialState | Editor::SpeciesList => None,
+            Editor::Outputs => self.no_outputs(ui, field),
         }
     }
 

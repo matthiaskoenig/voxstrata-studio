@@ -1007,6 +1007,67 @@ fn what_is_offered_of_a_model_is_what_the_check_takes() {
 }
 
 #[test]
+fn a_species_or_a_parameter_is_offered_where_an_engine_takes_it() {
+    let mut given = model();
+    let with = |id: &str, change: fn(&mut Species)| {
+        let mut species = species(id, "Vext");
+        change(&mut species);
+        species
+    };
+    given.species.extend([
+        with("assigned", |s| s.rule = Some(Rule::Assignment)),
+        with("rated", |s| s.rule = Some(Rule::Rate)),
+        with("rated_amount", |s| {
+            s.rule = Some(Rule::Rate);
+            s.amount = true;
+        }),
+        with("boundary", |s| s.boundary = true),
+        with("constant", |s| s.constant = true),
+        with("still", |s| s.reacts = false),
+    ]);
+    given.compartments.push(Compartment {
+        rule: Some(Rule::Assignment),
+        ..compartment("total")
+    });
+    let taken =
+        |(mut study, scene): Pair, pointer: &str, value: &Value, change: &[(&str, &str)]| {
+            for (pointer, id) in change {
+                edit(&mut study, pointer, json!(id));
+            }
+            edit(&mut study, pointer, value.clone());
+            let checked = check(&(study, scene), &facts(given.clone()));
+            let place = At::new(Part::Study, pointer);
+            let mut errors = checked.messages.iter().filter(|m| m.level == Level::Error);
+            !errors.any(|m| m.at.is_in(&place))
+        };
+    let offers = |named, id: &str| offered(&given, named).iter().any(|of| of.id == id);
+    for species in &given.species {
+        // (its field is in the blood: that is then where the species is)
+        let place = [("/cells/volumes/blood", species.compartment.as_str())];
+        let engines = [(channel(), "S"), (fem_cells(), "tracer")].map(|(pair, field)| {
+            let link = json!([{"field": field, "species": species.id}]);
+            taken(pair, "/cells/species", &link, &place)
+        });
+        let offered = offers(Named::Species, &species.id);
+        assert_eq!(
+            offered,
+            engines.contains(&true),
+            "{}: {engines:?}",
+            species.id
+        );
+    }
+    let parameters = given.parameters.iter().map(|p| &p.id);
+    let compartments = given.compartments.iter().map(|c| &c.id);
+    for id in parameters.chain(compartments) {
+        let set = json!([{"id": id, "value": 1}]);
+        let engines =
+            [channel(), fem_cells()].map(|pair| taken(pair, "/cells/parameters", &set, &[]));
+        let offered = offers(Named::Parameter, id);
+        assert_eq!(offered, engines.contains(&true), "{id}: {engines:?}");
+    }
+}
+
+#[test]
 fn a_parameter_of_the_study_is_one_the_engine_can_set() {
     let of = |(mut study, scene): Pair, id: &str, change: fn(&mut CellModel)| {
         let set = json!([{"id": id, "value": 1}]);
