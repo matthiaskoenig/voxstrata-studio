@@ -7,10 +7,10 @@
 //! front, only chooses among them. The renderer picks no lines, so what is under the pointer is
 //! worked out here ([`SceneView::pick`]).
 
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::sync::Arc;
 
-use egui::{Color32, Pos2, Rect};
+use egui::{Color32, Pos2, Rect, Vec2};
 use glam::{Mat4, Vec3};
 use serde_json::{Value, json};
 use voxstrata_doc::builder::shape::{BoxShape, Face, Mark, Outline, Shape, marks};
@@ -27,8 +27,19 @@ const LAYERS: LayerId = (1 << 40) + 80;
 /// The least width of a voxel to be drawn, physical pixels.
 const VOXEL_PX: f32 = 4.0;
 
-/// The most segments of the lines between voxels: a box of more has none.
-const MAX_GRID: u64 = 200_000;
+/// The most lines between the voxels of a box, along its three axes together, that are made at
+/// once: of a box with more those near what is seen are.
+const MAX_GRID: u64 = 50_000;
+
+/// How many voxels on each side of the middle of the view the lines of such a box go, and the
+/// steps in which they are made anew as the view moves. (Where a voxel is [`VOXEL_PX`] wide in the
+/// middle one so far away is much narrower than a pixel.)
+const GRID_REACH: f32 = 8192.0;
+const GRID_STEP: u32 = 1024;
+
+/// The most voxels between the origin and the far end of a box whose voxels are drawn: with more
+/// the 32 bit numbers of a picture do not tell one from the next.
+const MAX_VOXELS_AWAY: f64 = 524_288.0;
 
 /// How near the pointer is to a line it picks, points.
 const REACH: f32 = 7.0;
@@ -46,11 +57,6 @@ const SELECTED_MARK: f32 = 2.5;
 
 /// How much of itself the last valid state of a scene with errors is drawn at.
 const DIMMED: f32 = 0.35;
-
-/// How far around itself a box is drawn over a result, as a part of its diagonal: on the faces of
-/// the result its lines would be at one depth with them, and break up. The side selected is drawn
-/// twice as far, over the other edges.
-const AROUND: f32 = 0.003;
 
 /// How a view looks at the scene: its camera, and where it is on the screen.
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +92,41 @@ impl Eye {
         ))
     }
 
+    /// Where four points are on the screen; none where one is behind the camera.
+    fn corners(&self, points: [Vec3; 4]) -> Option<[Pos2; 4]> {
+        let [a, b, c, d] = points.map(|p| self.project(p));
+        Some([a?, b?, c?, d?])
+    }
+
+    /// The corners of the part of `side`, which is flat and convex, that is in the view.
+    fn seen_of(&self, side: [Vec3; 4]) -> Vec<Vec3> {
+        let mut points = side.to_vec();
+        // (how far within each edge of the view, and in front of the near plane, a point is)
+        let within: [fn(glam::Vec4) -> f32; 5] = [
+            |p| p.z,
+            |p| p.w + p.x,
+            |p| p.w - p.x,
+            |p| p.w + p.y,
+            |p| p.w - p.y,
+        ];
+        for within in within {
+            let far = |p: Vec3| within(self.seen * p.extend(1.0));
+            let next = points.iter().cycle().skip(1);
+            let mut kept = Vec::new();
+            for (a, b) in points.iter().zip(next) {
+                let (from, to) = (far(*a), far(*b));
+                if from >= 0.0 {
+                    kept.push(*a);
+                }
+                if (from >= 0.0) != (to >= 0.0) {
+                    kept.push(a.lerp(*b, from / (from - to)));
+                }
+            }
+            points = kept;
+        }
+        points
+    }
+
     /// How far in front of the camera `p` is.
     fn depth(&self, p: Vec3) -> f32 {
         (p - self.camera.eye).dot(self.forward())
@@ -117,10 +158,13 @@ impl Eye {
 
     /// The um a point of the screen covers at `p`.
     fn um_per_point(&self, p: Vec3) -> f32 {
+        self.um_per_point_at(self.depth(p))
+    }
+
+    /// The same `depth` um in front of the camera.
+    fn um_per_point_at(&self, depth: f32) -> f32 {
         let tall = match self.camera.projection {
-            Projection::Perspective { fov_y, .. } => {
-                2.0 * self.depth(p).max(0.0) * (0.5 * fov_y).tan()
-            }
+            Projection::Perspective { fov_y, .. } => 2.0 * depth.max(0.0) * (0.5 * fov_y).tan(),
             Projection::Orthographic { height, .. } => height.abs(),
         };
         tall / self.rect.height().max(1.0)
@@ -164,21 +208,26 @@ pub struct SceneSeen {
     pub marked: Option<String>,
     /// The handles: the name of each and where it is.
     pub handles: Vec<(String, Pos2)>,
+    /// Where the name of the part selected stands.
+    pub label: Option<Rect>,
+    /// The key: the tags and their colours.
+    pub key: Vec<(String, Color32)>,
 }
 
 /// Lines ready to be drawn.
 type Lines = Arc<[Segment]>;
+
+/// The voxels of a box from one to another, along each axis.
+type Voxels = [[u32; 2]; 3];
 
 /// A scene, ready to be drawn.
 pub struct SceneView {
     shape: Shape,
     /// The lines of the shape, by tag: the box's edges are one piece without a tag.
     lines: Vec<(Option<String>, Lines)>,
-    /// The lines between the voxels of each face, in the order of the box's faces; none where there
-    /// are too many. They are made when they are drawn first.
-    grid: OnceCell<Option<[Lines; 6]>>,
-    /// The edges of the box as they are drawn over a result, made when they are drawn first.
-    around: OnceCell<Lines>,
+    /// The lines between the voxels of each face, in the order of the box's faces, and which voxels
+    /// along each axis they are of. They are made when they are drawn first.
+    grid: RefCell<Option<(Voxels, [Lines; 6])>>,
     marks: Vec<Mark>,
     mark_lines: Vec<Lines>,
     all_marks: Lines,
@@ -218,12 +267,6 @@ fn corners(lo: Vec3, hi: Vec3, face: Face) -> [Vec3; 4] {
         corner[v] = if at_v { hi } else { lo }[v];
         corner
     })
-}
-
-/// The box `lo..hi`, larger by `by` times its diagonal on every side.
-fn grown((lo, hi): (Vec3, Vec3), by: f32) -> (Vec3, Vec3) {
-    let more = Vec3::splat((hi - lo).length() * by);
-    (lo - more, hi + more)
 }
 
 /// The line around `points`, back to the first.
@@ -272,29 +315,32 @@ fn lines_of(outline: &Outline) -> Vec<Segment> {
     }
 }
 
-/// The lines between the voxels on each face of `shape`; none where they are too many.
-fn grid_of(shape: &BoxShape) -> Option<[Lines; 6]> {
-    let lines: u64 = shape.dims.iter().map(|n| u64::from(*n) - 1).sum();
-    if 4 * lines > MAX_GRID {
-        return None;
-    }
+/// The lines between the `voxels` on each face of `shape`, as long as those are.
+fn grid_of(shape: &BoxShape, voxels: &Voxels) -> [Lines; 6] {
     let [lo, hi] = shape.bounds.map(vec);
-    Some(std::array::from_fn(|i| {
+    let at = |axis: usize, k: u32| match k {
+        0 => lo[axis],
+        k if k == shape.dims[axis] => hi[axis],
+        k => (shape.bounds[0][axis] + f64::from(k) * shape.voxel_um) as f32,
+    };
+    std::array::from_fn(|i| {
         let face = shape.faces[i].1;
         let mut out = Vec::new();
         for along in [(face.axis + 1) % 3, (face.axis + 2) % 3] {
             let across = 3 - face.axis - along;
-            for k in 1..shape.dims[along] {
+            let [from, to] = voxels[along];
+            for k in from.max(1)..=to.min(shape.dims[along] - 1) {
                 let mut a = corners(lo, hi, face)[0];
-                let at = shape.bounds[0][along] + f64::from(k) * shape.voxel_um;
-                a[along] = at as f32;
+                a[along] = at(along, k);
                 let mut b = a;
-                b[across] = hi[across];
-                out.push(segment(a, b, outwards(face)));
+                [a[across], b[across]] = voxels[across].map(|k| at(across, k));
+                if a != b {
+                    out.push(segment(a, b, outwards(face)));
+                }
             }
         }
         out.into()
-    }))
+    })
 }
 
 /// How far the point `p` is from the line between `a` and `b`, and how far along it, 0 to 1, that
@@ -331,8 +377,7 @@ impl SceneView {
         SceneView {
             shape,
             lines,
-            grid: OnceCell::new(),
-            around: OnceCell::new(),
+            grid: RefCell::default(),
             marks: Vec::new(),
             mark_lines: Vec::new(),
             all_marks: Arc::from([]),
@@ -384,23 +429,101 @@ impl SceneView {
         matches!(self.shape, Shape::Lobules(_))
     }
 
-    /// The tags with the colour of the lines of each, where these have one.
-    pub fn colours(&self) -> Vec<(&str, Color32)> {
+    /// The tags with the colour the lines of each are drawn in as `look` says, where these have
+    /// one.
+    pub fn colours(&self, look: &Look<'_>) -> Vec<(&str, Color32)> {
         let tags = self.lines.iter().zip(TAG_COLOURS.iter().cycle());
-        tags.filter_map(|((tag, _), colour)| Some((tag.as_deref()?, *colour)))
+        let coloured = tags.filter_map(|((tag, _), colour)| {
+            let tag = tag.as_ref()?;
+            let is_selected = matches!(look.selected, Some(ScenePick::Tag(of)) if of == tag);
+            let colour = if is_selected { look.accent } else { *colour };
+            Some((tag.as_str(), colour))
+        });
+        coloured.collect()
+    }
+
+    /// The lines of the shape and of the marks on the screen in `eye`.
+    pub fn lines_seen(&self, eye: &Eye) -> Vec<[Pos2; 2]> {
+        let lines = self.lines.iter().map(|(_, lines)| lines);
+        let lines = lines.chain([&self.all_marks]).flat_map(|l| l.iter());
+        lines
+            .filter_map(|line| Some([eye.project(line.a)?, eye.project(line.b)?]))
             .collect()
     }
 
-    /// Whether a voxel is wide enough to be drawn in `eye`, `scale` physical pixels to a point.
-    fn shows_voxels(&self, eye: &Eye, scale: f32) -> Option<&[Lines; 6]> {
+    /// The sides of the box in front, each as its corners on the screen in `eye`.
+    pub fn sides_in_front(&self, eye: &Eye) -> Vec<[Pos2; 4]> {
+        let (Shape::Box(shape), Some((lo, hi))) = (&self.shape, self.bounds()) else {
+            return Vec::new();
+        };
+        let faces = shape.faces.iter().map(|(_, face)| *face);
+        faces
+            .filter(|face| self.is_front(eye, lo, hi, *face))
+            .filter_map(|face| eye.corners(corners(lo, hi, face)))
+            .collect()
+    }
+
+    /// Whether the voxels are too small beside the box, or its distance from the origin, to be drawn
+    /// however near they are seen.
+    pub fn voxels_too_small(&self) -> bool {
+        let Shape::Box(shape) = &self.shape else {
+            return false;
+        };
+        let away = shape.bounds.iter().flatten();
+        away.fold(0.0, |far, v| v.abs().max(far)) > MAX_VOXELS_AWAY * shape.voxel_um
+    }
+
+    /// The lines between the voxels, where one is wide enough to be drawn in `eye`, `scale` physical
+    /// pixels to a point.
+    fn voxels(&self, eye: &Eye, scale: f32) -> Option<[Lines; 6]> {
         let Shape::Box(shape) = &self.shape else {
             return None;
         };
         let width = shape.voxel_um as f32 / eye.um_per_point(eye.camera.target) * scale;
-        if width.is_nan() || width < VOXEL_PX {
+        if width.is_nan() || width < VOXEL_PX || self.voxels_too_small() {
             return None;
         }
-        self.grid.get_or_init(|| grid_of(shape)).as_ref()
+        let voxels = self.voxels_near(shape, eye);
+        let mut grid = self.grid.borrow_mut();
+        match &*grid {
+            Some((of, lines)) if *of == voxels => Some(lines.clone()),
+            _ => {
+                let lines = grid_of(shape, &voxels);
+                *grid = Some((voxels, lines.clone()));
+                Some(lines)
+            }
+        }
+    }
+
+    /// The voxels whose lines are drawn in `eye`: all of them, or of too many those around what is
+    /// seen.
+    fn voxels_near(&self, shape: &BoxShape, eye: &Eye) -> Voxels {
+        let all = shape.dims.map(|n| [0, n]);
+        if shape.dims.iter().map(|n| u64::from(*n)).sum::<u64>() <= MAX_GRID {
+            return all;
+        }
+        let [lo, hi] = shape.bounds.map(vec);
+        let mut seen = [[f32::INFINITY, f32::NEG_INFINITY]; 3];
+        for (_, face) in &shape.faces {
+            for p in eye.seen_of(corners(lo, hi, *face)) {
+                for (axis, [from, to]) in seen.iter_mut().enumerate() {
+                    let k = (p[axis] - lo[axis]) / shape.voxel_um as f32;
+                    (*from, *to) = (from.min(k), to.max(k));
+                }
+            }
+        }
+        let middle = (eye.camera.target - lo) / shape.voxel_um as f32;
+        std::array::from_fn(|axis| {
+            let ([from, to], count) = (seen[axis], shape.dims[axis]);
+            if from > to {
+                return [0, 0];
+            }
+            let middle = middle[axis].clamp(from, to);
+            let step = GRID_STEP as f32;
+            let from = (from.max(middle - GRID_REACH) / step).floor().max(0.0);
+            let to = (to.min(middle + GRID_REACH) / step).ceil().max(0.0);
+            [from, to].map(|k| (k as u32).saturating_mul(GRID_STEP).min(count))
+        })
     }
 
     /// Whether `face` is seen from outside in `eye`.
@@ -414,7 +537,10 @@ impl SceneView {
     }
 
     /// The layers that draw it as `look` says, and whether the voxels are among them. They are
-    /// drawn on the faces in front of `eye`; without an eye, as over a result, they are not.
+    /// drawn on the faces in front of `eye`, or from within the box on the walls that are near
+    /// enough. Without an eye, as over a result, they are not, and the
+    /// lines are on top of all else: the faces of a result are opaque, and at one depth with the
+    /// box's edges.
     pub fn layers(&self, look: &Look<'_>, eye: Option<&Eye>) -> (Vec<Layer>, bool) {
         let mut layers = Vec::new();
         let opacity = if look.stale { DIMMED } else { 1.0 };
@@ -436,29 +562,41 @@ impl SceneView {
                     width_px: width * look.scale,
                     halo,
                     opacity: opacity * faint,
+                    on_top: eye.is_none(),
                 }),
             });
         };
-        let grid = eye.and_then(|eye| Some((eye, self.shows_voxels(eye, look.scale)?)));
+        let grid = eye.and_then(|eye| Some((eye, self.voxels(eye, look.scale)?)));
+        let mut sides = 0;
         if let (Some((eye, grid)), Shape::Box(shape), Some((lo, hi))) =
-            (grid, &self.shape, self.bounds())
+            (&grid, &self.shape, self.bounds())
         {
+            // (from within the box its walls are seen, each at a distance of its own)
+            let at = eye.camera.eye;
+            let within = lo.cmple(at).all() && at.cmple(hi).all();
             for ((_, face), lines) in shape.faces.iter().zip(grid) {
-                if self.is_front(eye, lo, hi, *face) {
+                let shown = if within {
+                    let wall = if face.high { hi } else { lo }[face.axis];
+                    let away = (wall - eye.camera.eye[face.axis]).abs();
+                    shape.voxel_um as f32 / eye.um_per_point_at(away) * look.scale >= VOXEL_PX
+                } else {
+                    self.is_front(eye, lo, hi, *face)
+                };
+                if shown {
                     add(lines, VIEW_BOUNDS, VOXEL, 0.8);
+                    sides += 1;
                 }
             }
         }
+        let voxels = sides > 0;
         for ((tag, lines), colour) in self.lines.iter().zip(TAG_COLOURS.iter().cycle()) {
             // (the edges of a box are of no tag)
             let colour = tag.as_ref().map_or(TAG_COLOURS[7], |_| *colour);
-            let around = eye.is_none().then(|| self.edges_around()).flatten();
-            add(around.unwrap_or(lines), colour, EDGE, 1.0);
+            add(lines, colour, EDGE, 1.0);
         }
         add(&self.all_marks, TAG_COLOURS[2], MARK, 1.0);
-        let by = if eye.is_none() { 2.0 * AROUND } else { 0.0 };
         if let Some(of) = look.selected
-            && let Some(lines) = self.outline_of(of, by)
+            && let Some(lines) = self.outline_of(of)
         {
             // (its circles lie close together)
             let width = match of {
@@ -467,32 +605,22 @@ impl SceneView {
             };
             add(&lines, look.accent, width, 1.0);
         }
-        (layers, grid.is_some())
+        (layers, voxels)
     }
 
     fn mark(&self, at: &At) -> Option<(usize, &Mark)> {
         self.marks.iter().enumerate().find(|(_, m)| m.at == *at)
     }
 
-    /// The edges of a box as they are drawn over a result; none for another shape.
-    fn edges_around(&self) -> Option<&Lines> {
-        let Shape::Box(_) = self.shape else {
-            return None;
-        };
-        let (lo, hi) = grown(self.bounds()?, AROUND);
-        Some(self.around.get_or_init(|| edges(lo, hi).into()))
-    }
-
-    /// The lines around the part `of`, a side of the box as on one [`grown`] by `by`; none where
-    /// it is not drawn.
-    fn outline_of(&self, of: &ScenePick, by: f32) -> Option<Lines> {
+    /// The lines around the part `of`; none where it is not drawn.
+    fn outline_of(&self, of: &ScenePick) -> Option<Lines> {
         match (of, &self.shape) {
             (ScenePick::Region(at), _) => self.mark(at).map(|(i, _)| self.mark_lines[i].clone()),
             (ScenePick::Tag(tag), Shape::Box(shape)) => {
-                let (lo, hi) = grown(self.bounds()?, by);
+                let (lo, hi) = self.bounds()?;
                 let faces: Vec<Face> = faces_of(shape, tag).collect();
                 if faces.len() == 6 {
-                    return Some(edges(lo, hi).into());
+                    return Some(self.lines[0].1.clone());
                 }
                 let lines = faces
                     .iter()
@@ -519,10 +647,7 @@ impl SceneView {
         let all = faces_of(shape, tag).count() > 1;
         faces_of(shape, tag)
             .filter(|face| !all || self.is_front(eye, lo, hi, *face))
-            .filter_map(|face| {
-                let [a, b, c, d] = corners(lo, hi, face).map(|p| eye.project(p));
-                Some([a?, b?, c?, d?])
-            })
+            .filter_map(|face| eye.corners(corners(lo, hi, face)))
             .collect()
     }
 
@@ -589,7 +714,7 @@ impl SceneView {
     pub fn name(&self, of: &ScenePick) -> Option<String> {
         match of {
             ScenePick::Tag(tag) => {
-                self.outline_of(of, 0.0)?;
+                self.outline_of(of)?;
                 Some(tag.clone())
             }
             ScenePick::Region(at) => {
@@ -603,9 +728,11 @@ impl SceneView {
         }
     }
 
-    /// Where the name of the part `of` stands in `eye`: in the middle of a side of the box (true),
-    /// or over the highest point of its lines (false).
-    pub fn name_at(&self, of: &ScenePick, eye: &Eye) -> Option<(Pos2, bool)> {
+    /// The point of the part `of` in `eye` that its name stands beside, and the direction it is best
+    /// to be in: the middle of a side of the box, out of the box; or the highest point of its lines,
+    /// up.
+    pub fn name_at(&self, of: &ScenePick, eye: &Eye) -> Option<(Pos2, Vec2)> {
+        let up = egui::vec2(0.0, -1.0);
         if let (ScenePick::Tag(tag), Shape::Box(shape)) = (of, &self.shape) {
             let (lo, hi) = self.bounds()?;
             let faces = faces_of(shape, tag).map(|face| {
@@ -618,9 +745,11 @@ impl SceneView {
                 let (a, b) = (near(*p, *f), near(*q, *g));
                 a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
             });
-            return Some((eye.project(best?.0)?, true));
+            let at = eye.project(best?.0)?;
+            let out = eye.project((lo + hi) * 0.5).map(|middle| at - middle);
+            return Some((at, out.filter(|out| out.length() > 1.0).unwrap_or(up)));
         }
-        let lines = self.outline_of(of, 0.0)?;
+        let lines = self.outline_of(of)?;
         // (one vein of several is enough: the first)
         let one = match &self.shape {
             Shape::Lobules(lobules) => {
@@ -635,7 +764,7 @@ impl SceneView {
         let ends = lines.iter().take(one).flat_map(|line| [line.a, line.b]);
         let ends = ends.filter_map(|p| eye.project(p));
         let highest = ends.min_by(|a, b| a.y.total_cmp(&b.y))?;
-        Some((highest, false))
+        Some((highest, up))
     }
 
     /// The handles of the mark at `at` in `eye`; one whose axis points at the eye has none, since it
@@ -745,12 +874,16 @@ impl Handle {
     }
 
     /// The number once the handle is moved by `by` um, to the digit that is seen in `eye` and
-    /// within its bounds; none where there is no such number.
+    /// within its bounds; the one it had, with all its digits, where the way is less than such a
+    /// digit. None where there is no such number.
     pub fn moved(&self, eye: &Eye, by: f64) -> Option<f64> {
         let step = f64::from(eye.um_per_point(self.at));
         let step = 10f64.powf(step.log10().floor());
         if !(step.is_finite() && step > 0.0 && by.is_finite()) {
             return None;
+        }
+        if (by / step).round() == 0.0 {
+            return Some(self.value);
         }
         let steps = ((self.value + by) / step).round();
         // (not on the bound: a side of nothing is no shape)
@@ -855,34 +988,59 @@ mod tests {
     fn a_bath_is_marked_all_around() {
         let scene = a_box(10.0, [10, 10, 10], ["bath"; 6]);
         let bath = ScenePick::Tag("bath".into());
-        assert_eq!(scene.outline_of(&bath, 0.0).unwrap().len(), 12);
-        assert_eq!(scene.outline_of(&ScenePick::Tag("x_min".into()), 0.0), None);
+        assert_eq!(scene.outline_of(&bath).unwrap().len(), 12);
+        assert_eq!(scene.outline_of(&ScenePick::Tag("x_min".into())), None);
         assert_eq!(scene.name(&ScenePick::Tag("x_min".into())), None);
     }
 
-    /// Lines on the faces of a result would break up where the two are at one depth.
+    /// Over a result all of it is on top and in its place: at the depth of the result's faces the
+    /// lines would break up.
     #[test]
-    fn a_box_over_a_result_is_drawn_around_it() {
+    fn over_a_result_the_lines_are_on_top_and_in_their_place() {
         let scene = a_box(10.0, [80, 10, 10], NAMES);
         let side = ScenePick::Tag("y_max".into());
         let look = Look {
             selected: Some(&side),
             ..look()
         };
-        let y_of = |eye: Option<&Eye>| -> Vec<f32> {
+        let drawn = |eye: Option<&Eye>| -> Vec<(bool, f32)> {
             let (layers, _) = scene.layers(&look, eye);
-            let highest = layers.iter().filter_map(|layer| match &layer.kind {
-                LayerKind::Lines(lines) => lines.segments.iter().map(|s| s.a.y).reduce(f32::max),
+            let lines = layers.iter().filter_map(|layer| match &layer.kind {
+                LayerKind::Lines(lines) => Some(lines),
                 _ => None,
             });
-            highest.collect()
+            let highest = |lines: &LinesLayer| {
+                let y = lines.segments.iter().map(|s| s.a.y).reduce(f32::max);
+                (lines.on_top, y.unwrap())
+            };
+            lines.map(highest).collect()
         };
-        let [edges, selected] = y_of(None)[..] else {
-            panic!("the edges and the side selected");
-        };
-        assert!(100.0 < edges && edges < selected && selected < 110.0);
+        assert_eq!(drawn(None), [(true, 100.0); 2]);
         let far = eye(Vec3::new(400.0, 50.0, 50.0), 1e5);
-        assert_eq!(y_of(Some(&far)), [100.0, 100.0]);
+        assert_eq!(drawn(Some(&far)), [(false, 100.0); 2]);
+    }
+
+    /// Of a box of many voxels the lines in view are drawn, and no more than a bound.
+    #[test]
+    fn a_long_box_has_the_lines_between_the_voxels_in_view() {
+        let scene = a_box(1.0, [400_000, 3, 3], NAMES);
+        for middle in [100.0, 200_000.0, 399_900.0f32] {
+            let view = eye(Vec3::new(middle, 1.5, 3.0), 60.0);
+            let (layers, drawn) = scene.layers(&look(), Some(&view));
+            assert!(drawn, "at {middle}");
+            let lines = layers.iter().filter_map(|layer| match &layer.kind {
+                LayerKind::Lines(lines) if lines.width_px == VOXEL => Some(&lines.segments),
+                _ => None,
+            });
+            let lines: Vec<Segment> = lines.flat_map(|s| s.iter().copied()).collect();
+            assert!(lines.len() < 200_000, "{}", lines.len());
+            // every line across x that is seen on the top of the box
+            for k in -10..=10 {
+                let x = middle + k as f32;
+                let at = |s: &Segment| s.a.x == x && s.b.x == x && s.a.z == 3.0 && s.b.z == 3.0;
+                assert!(lines.iter().any(at), "no line at {x}");
+            }
+        }
     }
 
     #[test]
@@ -893,16 +1051,24 @@ mod tests {
         // seen from afar they are not even asked for
         let scene = a_box(1.0, [1000, 1000, 1000], NAMES);
         let far = eye(Vec3::splat(500.0), 3000.0);
-        assert!(!scene.layers(&look(), Some(&far)).1 && scene.grid.get().is_none());
+        assert!(!scene.layers(&look(), Some(&far)).1 && scene.grid.borrow().is_none());
         // half as wide on a screen of twice the pixels is as wide
-        let view = eye(Vec3::splat(500.0), 200.0);
-        let width = 1.0 / view.um_per_point(Vec3::splat(500.0));
+        let top = Vec3::new(500.0, 500.0, 1000.0);
+        let view = eye(top, 200.0);
+        let width = 1.0 / view.um_per_point(top);
         let scale = |px: f32| Look {
             scale: px / width,
             ..look()
         };
         assert!(!scene.layers(&scale(3.9), Some(&view)).1);
         assert!(scene.layers(&scale(4.1), Some(&view)).1);
+        // from within the box the walls are seen, here too far away for their voxels
+        let within = eye(Vec3::splat(500.0), 200.0);
+        assert!(!scene.layers(&scale(4.1), Some(&within)).1);
+        let near = eye(Vec3::new(500.0, 500.0, 950.0), 20.0);
+        let (layers, drawn) = scene.layers(&look(), Some(&near));
+        // (the edges, and the one wall that is near)
+        assert_eq!((layers.len(), drawn), (2, true));
     }
 
     #[test]
@@ -921,6 +1087,10 @@ mod tests {
         let axis = handle(30.0, 0.0, f64::INFINITY);
         assert_eq!(axis.moved(&view, 12.3456), Some(42.3));
         assert_eq!(axis.moved(&view, -500.0), Some(0.1));
+        // (what is not moved as far as can be seen keeps its digits)
+        let fine = handle(30.123, 0.0, f64::INFINITY);
+        assert_eq!(fine.moved(&view, 0.04), Some(30.123));
+        assert_eq!(fine.moved(&view, -0.06), Some(30.1));
         let side = handle(30.0, f64::NEG_INFINITY, 40.0);
         assert_eq!(side.moved(&view, 500.0), Some(39.9));
         assert_eq!(side.moved(&view, -50.0), Some(-20.0));

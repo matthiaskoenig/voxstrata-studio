@@ -1428,7 +1428,7 @@ fn draw(
     // faces, meshes and FEM surfaces, with depth; the flat slices; the volumes, writing the
     // depth of their first opacity; the lines, under the depth test; what is see-through last,
     // over all of it: a boundary's far side, then its near side, then see-through meshes and
-    // FEM surfaces
+    // FEM surfaces; and at the very last the lines that are on top
     let camera = &drawn.view.camera;
     let mut plans = Vec::new();
     if let Some((slides, view, frame)) = slides {
@@ -1515,7 +1515,9 @@ fn draw(
     // the lines and arrows over what is opaque, under the depth of its faces
     for layer in drawn.layers.iter().filter(|l| l.visible) {
         match &layer.kind {
-            LayerKind::Lines(l) => glyphs.draw_lines(gpu, &mut pass, l, camera, drawn.size),
+            LayerKind::Lines(l) if !l.on_top => {
+                glyphs.draw_lines(gpu, &mut pass, l, camera, drawn.size)
+            }
             LayerKind::Glyphs(g) => glyphs.draw_arrows(gpu, &mut pass, g, camera, drawn.size),
             _ => {}
         }
@@ -1542,6 +1544,13 @@ fn draw(
                 points.draw(gpu, &mut pass, p, Part::Whole, camera, drawn.size)
             }
             _ => {}
+        }
+    }
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Lines(l) = &layer.kind
+            && l.on_top
+        {
+            glyphs.draw_lines(gpu, &mut pass, l, camera, drawn.size);
         }
     }
     plans

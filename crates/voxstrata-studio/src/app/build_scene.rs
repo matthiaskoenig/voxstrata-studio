@@ -17,7 +17,7 @@ use voxstrata_ui::{icons, text_in, theme_in, weight};
 
 use super::build::Ask;
 use super::legends::{CHROME_GAP, format_length};
-use super::{Base, empty_state, linear, nice_length};
+use super::{Base, empty_state, linear, nice_length, scene_label};
 use crate::builder::scene_view::{Eye, Handle, Look, ScenePick, SceneSeen, SceneView, with_number};
 use crate::builder::{Builder, Offer};
 use crate::panel2d;
@@ -25,6 +25,12 @@ use crate::views::{ViewState, full_uv, pixels};
 
 /// What is said over the last valid state of a scene that has errors.
 const LAST_VALID: &str = "The scene has errors: this is its last valid state";
+
+/// What is said where the lines between the voxels are never drawn.
+const NO_VOXELS: &str = "The voxels of this box are too small beside it to be drawn";
+
+/// The key of the overlay that says one of these.
+const SAID: &str = "said";
 
 /// The part of a flat view that its content fills.
 const FIT: f32 = 0.8;
@@ -48,6 +54,12 @@ struct Drag {
     number: Option<f64>,
     /// The revision of the study it was taken in: an edit gives the drag up.
     revision: u64,
+    /// The shape in the scene it is of: another one selected gives it up.
+    of: ScenePick,
+    /// Where the pointer took it.
+    pressed: Pos2,
+    /// The pass it was seen in last: one that passes without it gives it up.
+    pass: u64,
 }
 
 /// What is offered at a side without a boundary, and where.
@@ -94,7 +106,7 @@ impl SceneUi {
 
     /// Draws the switch of the scene over a result.
     pub(super) fn switch(&mut self, ui: &mut Ui, builder: &Builder) {
-        self.seen = None;
+        (self.seen, self.drag) = (None, None);
         let t = theme_in(ui);
         let view = builder.scene_view();
         let drawn = view.is_some_and(|view| view.bounds().is_some());
@@ -154,6 +166,7 @@ impl SceneUi {
         let is_flat = view.is_some_and(SceneView::is_flat);
         let (rect, response) = panel2d::allocate(ui, "Scene");
         if !rect.is_positive() {
+            self.drag = None;
             return None;
         }
 
@@ -191,8 +204,12 @@ impl SceneUi {
             self.offered = None;
         }
 
-        // the handles, over the faces under them
-        let selected = builder.picked_part();
+        // what is selected (a side that is offered a boundary is lit as a selected one is), and its
+        // handles, over the faces under them
+        let offered = self.offered.as_ref();
+        let selected = offered
+            .map(|offered| ScenePick::Tag(offered.offer.tag.clone()))
+            .or_else(|| builder.picked_part());
         let handles = |builder: &Builder, of: Option<&ScenePick>| match (of, builder.scene_view()) {
             (Some(ScenePick::Region(at)), Some(view)) if !stale && !builder.doc.read_only() => {
                 view.handles(at, &eye)
@@ -213,24 +230,23 @@ impl SceneUi {
             over_handle |= held.hovered() || held.dragged();
             if held.drag_started() {
                 let pressed = ui.input(|i| i.pointer.press_origin());
-                let from = pressed.and_then(|at| handle.along(&eye, at));
-                self.offered = None;
-                self.drag = from.map(|from| Drag {
+                let from = pressed.and_then(|at| Some((at, handle.along(&eye, at)?)));
+                let from = from.zip(selected.clone());
+                self.drag = from.map(|((pressed, from), of)| Drag {
                     handle,
                     from,
                     number: None,
                     revision: builder.doc.revision(),
+                    of,
+                    pressed,
+                    pass: ui.ctx().cumulative_pass_nr(),
                 });
             }
         }
-        self.follow_drag(ui, builder, &eye);
+        self.follow_drag(ui, builder, &eye, selected.as_ref());
         let dragging = self.drag.is_some();
 
-        // the picture (a side that is offered a boundary is lit as a selected one is)
-        let offered = self.offered.as_ref();
-        let selected = offered
-            .map(|offered| ScenePick::Tag(offered.offer.tag.clone()))
-            .or(selected);
+        // the picture
         let look = look(ui, builder, selected.as_ref());
         let view = builder.scene_view()?;
         let (layers, grid) = view.layers(&look, Some(&eye));
@@ -248,17 +264,34 @@ impl SceneUi {
                 painter.add(Shape::convex_polygon(side.to_vec(), tint, Stroke::NONE));
             }
         }
-        if !is_flat {
-            axes(ui, &eye, lo, hi);
-        }
+        let letters = if is_flat {
+            Vec::new()
+        } else {
+            axes(ui, &eye, lo, hi)
+        };
 
         // what is under the pointer, and a click on it
-        let mut tags = Vec::new();
         let marked = selected.as_ref().and_then(|of| view.name(of));
+        let handles = handles(builder, selected.as_ref());
+        let places = handles
+            .into_iter()
+            .filter_map(|handle| Some((handle.name, eye.project(handle.at)?)));
+        let places: Vec<(String, Pos2)> = places.collect();
+        let mut label = None;
         if let (Some(of), Some(name)) = (&selected, &marked)
-            && let Some((at, inside)) = view.name_at(of, &eye)
+            && let Some(at) = view.name_at(of, &eye).filter(|(at, _)| rect.contains(*at))
         {
-            tags.push((at, inside, name.clone(), true));
+            let handle = |at: &Pos2| Rect::from_center_size(*at, vec2(2.0, 2.0) * HANDLE);
+            let mut taken = self.overlays(ui, rect, stale || view.voxels_too_small());
+            taken.extend(letters);
+            taken.extend(places.iter().map(|(_, at)| handle(at)));
+            let around = scene_label::Around {
+                lines: view.lines_seen(&eye),
+                named: view.sides(of, &eye),
+                sides: view.sides_in_front(&eye),
+                taken,
+            };
+            label = Some(scene_label::beside(ui, rect, at, name, &around));
         }
         let free = !dragging && !over_handle && !response.dragged();
         let hover = response.hover_pos().filter(|_| free && response.hovered());
@@ -269,7 +302,7 @@ impl SceneUi {
                 && !crate::input::pointer_is_touch(ui.ctx())
                 && let Some(name) = view.name(of)
             {
-                tags.push((*at - vec2(0.0, 6.0), false, name, false));
+                scene_label::over(ui, rect, *at - vec2(0.0, 6.0), &name);
             }
         } else if over_handle || dragging {
             let icon = if dragging {
@@ -284,19 +317,14 @@ impl SceneUi {
             .then(|| response.interact_pointer_pos())
             .flatten();
         let clicked = clicked.map(|at| (at, view.pick(&eye, at)));
-        for (i, (at, inside, name, is_selected)) in tags.into_iter().enumerate() {
-            tag_label(ui, rect, (at, inside), &name, is_selected, i);
-        }
-        let mut places = Vec::new();
-        for handle in handles(builder, selected.as_ref()) {
-            if let Some(at) = eye.project(handle.at) {
-                painter.circle_filled(at, HANDLE + 1.5, MARK_HALO);
-                painter.circle(at, HANDLE, p.overlay_text, Stroke::new(2.0, p.accent));
-                places.push((handle.name, at));
-            }
+        let key = view.colours(&look).into_iter();
+        let key: Vec<_> = key.map(|(tag, colour)| (tag.to_owned(), colour)).collect();
+        for (_, at) in &places {
+            painter.circle_filled(*at, HANDLE + 1.5, MARK_HALO);
+            painter.circle(*at, HANDLE, p.overlay_text, Stroke::new(2.0, p.accent));
         }
 
-        let asked = self.over_the_view(ui, builder, (&eye, is_flat), opening);
+        let asked = self.over_the_view(ui, builder, (&eye, is_flat), &key, opening);
         if let Some((at, pick)) = clicked {
             self.offered = None;
             // (what is not there any more is not offered a boundary)
@@ -332,43 +360,92 @@ impl SceneUi {
             stale,
             marked,
             handles: places,
+            label,
+            key,
         });
         asked
     }
 
     /// Goes on with the handle that is held: what is drawn follows it, and the study takes its
-    /// number once it is let go. Escape gives it up.
-    fn follow_drag(&mut self, ui: &Ui, builder: &mut Builder, eye: &Eye) {
+    /// number once it is let go. Escape gives it up, and so does whatever takes away what is held:
+    /// another shape `selected`, an edit, a scene with errors, a pass in which this view was not
+    /// drawn. A handle where it was pressed changes nothing.
+    fn follow_drag(
+        &mut self,
+        ui: &Ui,
+        builder: &mut Builder,
+        eye: &Eye,
+        selected: Option<&ScenePick>,
+    ) {
         let Some(drag) = &mut self.drag else {
             return;
         };
+        let pass = ui.ctx().cumulative_pass_nr();
+        let (at, down, released) = ui.input(|i| {
+            let p = &i.pointer;
+            (p.latest_pos(), p.primary_down(), p.primary_released())
+        });
         let escaped = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if escaped || drag.revision != builder.doc.revision() || builder.scene_stale() {
+        let goes_on = !escaped
+            && pass <= drag.pass + 1
+            && (down || released)
+            && selected == Some(&drag.of)
+            && drag.revision == builder.doc.revision()
+            && !builder.doc.read_only()
+            && !builder.scene_stale();
+        if !goes_on {
             self.drag = None;
             let study = builder.doc.value(Part::Study).clone();
             builder.show_marks(&study);
             return;
         }
-        let (at, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
-        if let Some(along) = at.and_then(|at| drag.handle.along(eye, at))
-            && let Some(number) = drag.handle.moved(eye, along - drag.from)
-        {
-            drag.number = Some(number);
+        drag.pass = pass;
+        if let Some(at) = at {
+            let along = drag.handle.along(eye, at).filter(|_| at != drag.pressed);
+            match along.and_then(|along| drag.handle.moved(eye, along - drag.from)) {
+                Some(number) => drag.number = Some(number),
+                None if at == drag.pressed => drag.number = None,
+                None => {}
+            }
         }
         let number = drag.number;
         let place = drag.handle.number.clone();
+        let mut study = None;
         if !down {
             self.drag = None;
             if let Some(number) = number {
                 builder.drag_done(place, number);
             }
-            let study = builder.doc.value(Part::Study).clone();
-            builder.show_marks(&study);
         } else if let Some(number) = number {
-            let study: Value = with_number(builder.doc.value(Part::Study), &place, number);
-            builder.show_marks(&study);
+            study = Some(with_number(builder.doc.value(Part::Study), &place, number));
         }
+        let study: Value = study.unwrap_or_else(|| builder.doc.value(Part::Study).clone());
+        builder.show_marks(&study);
         ui.ctx().request_repaint();
+    }
+
+    /// Where the overlays of the view `rect`, with one below that at the top left where something is
+    /// `said`, and what is offered in it, stand.
+    fn overlays(&self, ui: &Ui, rect: Rect, said: bool) -> Vec<Rect> {
+        let id = ui.scope_id().with("scene");
+        let corners = [
+            (Corner::TopLeft, "tl"),
+            (Corner::TopRight, "tr"),
+            (Corner::BottomLeft, "bl"),
+            (Corner::BottomRight, "br"),
+        ];
+        let places =
+            corners.map(|(corner, key)| overlay_rect(ui.ctx(), rect, corner, id.with(key)));
+        let head = places[0].map_or(rect.top(), |head| head.bottom());
+        let below = rect.with_min_y(head + CHROME_GAP - OVERLAY_INSET);
+        let said = overlay_rect(ui.ctx(), below, Corner::TopLeft, id.with(SAID)).filter(|_| said);
+        let offered = self.offered.as_ref();
+        let offered = offered.map(|offered| offer_place(ui, rect, offered.at).1);
+        places
+            .into_iter()
+            .chain([said, offered])
+            .flatten()
+            .collect()
     }
 
     /// Draws `layers` through `camera` for a view of `rect`; the picture.
@@ -431,6 +508,7 @@ impl SceneUi {
         ui: &mut Ui,
         builder: &Builder,
         (eye, is_flat): (&Eye, bool),
+        key: &[(String, egui::Color32)],
         opening: Option<&str>,
     ) -> Option<Ask> {
         let (rect, id) = (eye.rect, ui.scope_id().with("scene"));
@@ -455,6 +533,25 @@ impl SceneUi {
                 ui.add(egui::Label::new(RichText::new(voxels).weak()).truncate());
             }
         });
+        let head = [at(ui.ctx(), Corner::TopLeft, "tl"), tools];
+        let head = head.into_iter().flatten().map(|r| r.bottom());
+        let head = head.fold(rect.top() + OVERLAY_INSET, f32::max);
+        let below = rect.with_min_y(head + CHROME_GAP - OVERLAY_INSET);
+        let said = if builder.scene_stale() {
+            Some((Some(icons::WARNING), LAST_VALID))
+        } else {
+            view.voxels_too_small().then_some((None, NO_VOXELS))
+        };
+        if let Some((icon, said)) = said {
+            overlay(ui, below, Corner::TopLeft, id.with(SAID), |ui| {
+                ui.set_max_width(rect.width() - 2.0 * OVERLAY_INSET - 18.0);
+                let warning = theme_in(ui).palette.warning;
+                if let Some(icon) = icon {
+                    ui.label(RichText::new(icon).color(warning));
+                }
+                ui.add(egui::Label::new(said).wrap());
+            });
+        }
         let mut ask = None;
         overlay(ui, rect, Corner::TopRight, id.with("tr"), |ui| {
             match opening {
@@ -482,7 +579,7 @@ impl SceneUi {
             }
         });
         // the walls' colours
-        let entries = view.colours().into_iter().map(|(tag, colour)| KeyEntry {
+        let entries = key.iter().map(|(tag, colour)| KeyEntry {
             name: one_line(tag).into_owned(),
             colour: [colour.r(), colour.g(), colour.b()],
             mark: KeyMark::Line,
@@ -510,18 +607,6 @@ impl SceneUi {
                 scale_bar(ui, length / um, &format_length(length));
             });
         }
-        if builder.scene_stale() {
-            let head = [at(ui.ctx(), Corner::TopLeft, "tl"), tools];
-            let head = head.into_iter().flatten().map(|r| r.bottom());
-            let head = head.fold(rect.top() + OVERLAY_INSET, f32::max);
-            let below = rect.with_min_y(head + CHROME_GAP - OVERLAY_INSET);
-            overlay(ui, below, Corner::TopLeft, id.with("stale"), |ui| {
-                ui.set_max_width(rect.width() - 2.0 * OVERLAY_INSET - 18.0);
-                let warning = theme_in(ui).palette.warning;
-                ui.label(RichText::new(icons::WARNING).color(warning));
-                ui.add(egui::Label::new(LAST_VALID).wrap());
-            });
-        }
         ask
     }
 
@@ -536,15 +621,12 @@ impl SceneUi {
             return;
         }
         let t = theme_in(ui);
-        let id = ui.scope_id().with("offer");
-        // (its size from the last frame places it, as an overlay's)
-        let size: egui::Vec2 = ui.data(|d| d.get_temp(id)).unwrap_or(vec2(260.0, 72.0));
-        let inside = rect.shrink(OVERLAY_INSET);
-        let min = *at + vec2(10.0, 10.0);
-        let min = min.min(inside.max - size).max(inside.min);
-        let place = Rect::from_min_size(min, vec2(260.0f32.min(inside.width()), size.y));
+        let (id, there) = offer_place(ui, rect, *at);
+        let size = there.size();
+        let width = OFFER.min(rect.width() - 2.0 * OVERLAY_INSET);
+        let place = Rect::from_min_size(there.min, vec2(width, size.y));
         // (the view under it is not clicked through it)
-        ui.interact(Rect::from_min_size(min, size), id, Sense::click_and_drag());
+        ui.interact(there, id, Sense::click_and_drag());
         let can_add = offer.can_add() && !builder.doc.read_only();
         let builder_of = egui::UiBuilder::new().max_rect(place);
         let (pressed, drawn) = over_view(ui, builder_of, |ui| {
@@ -573,6 +655,20 @@ impl SceneUi {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// The widest what is offered is, points.
+const OFFER: f32 = 260.0;
+
+/// The id of what is offered at `at` in the view `rect`, and where it stands: by the size it had
+/// in the last frame, as an overlay does.
+fn offer_place(ui: &Ui, rect: Rect, at: Pos2) -> (egui::Id, Rect) {
+    let id = ui.scope_id().with("offer");
+    let size: egui::Vec2 = ui.data(|d| d.get_temp(id)).unwrap_or(vec2(OFFER, 72.0));
+    let inside = rect.shrink(OVERLAY_INSET);
+    let min = at + vec2(10.0, 10.0);
+    let min = min.min(inside.max - size).max(inside.min);
+    (id, Rect::from_min_size(min, size))
 }
 
 /// The camera about the box `bounds`: one that was moved stays where it is as the box changes.
@@ -617,10 +713,11 @@ fn result_button(ui: &mut Ui, on: bool, large: bool) -> bool {
 }
 
 /// Draws the letters of the axes at the ends of the three edges of the box `lo..hi` from its lower
-/// corner, away from the box.
-fn axes(ui: &Ui, eye: &Eye, lo: glam::Vec3, hi: glam::Vec3) {
+/// corner, away from the box; where they stand.
+fn axes(ui: &Ui, eye: &Eye, lo: glam::Vec3, hi: glam::Vec3) -> Vec<Rect> {
+    let mut places = Vec::new();
     let Some(middle) = eye.project((lo + hi) * 0.5) else {
-        return;
+        return places;
     };
     let font = voxstrata_ui::font_in(ui, egui::FontId::proportional(theme_in(ui).text.small));
     let colour = theme_in(ui).palette.overlay_muted;
@@ -629,47 +726,9 @@ fn axes(ui: &Ui, eye: &Eye, lo: glam::Vec3, hi: glam::Vec3) {
         at[axis] = hi[axis];
         if let Some(at) = eye.project(at) {
             let at = at + (at - middle).normalized() * 11.0;
-            ui.painter()
-                .text(at, Align2::CENTER_CENTER, name, font.clone(), colour);
+            let painter = ui.painter();
+            places.push(painter.text(at, Align2::CENTER_CENTER, name, font.clone(), colour));
         }
     }
-}
-
-/// Draws the `name` of a part of the scene at `at`, in its middle or over it, within `rect`.
-fn tag_label(
-    ui: &mut Ui,
-    rect: Rect,
-    (at, inside): (Pos2, bool),
-    name: &str,
-    selected: bool,
-    index: usize,
-) {
-    let t = theme_in(ui);
-    let p = t.palette;
-    let name = &*one_line(name);
-    let font = voxstrata_ui::font_in(ui, egui::FontId::proportional(t.text.body));
-    // (a tag may be of any length)
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, p.overlay_text);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 40.0).max(20.0));
-    let galley = ui.painter().layout_job(job);
-    let size = galley.size() + vec2(12.0, 6.0);
-    let min = if inside {
-        at - size * 0.5
-    } else {
-        at - vec2(size.x * 0.5, size.y + 8.0)
-    };
-    let room = rect.shrink(4.0);
-    let min = min.min(room.max - size).max(room.min);
-    let place = Rect::from_min_size(min, size);
-    ui.painter().rect_filled(place, 4.0, p.overlay.to_opaque());
-    if selected {
-        let line = Stroke::new(1.0, p.accent);
-        let kind = egui::StrokeKind::Inside;
-        ui.painter().rect_stroke(place, 4.0, line, kind);
-    }
-    ui.painter()
-        .galley(min + vec2(6.0, 3.0), galley, p.overlay_text);
-    let id = ui.scope_id().with(("scene-tag", index));
-    let label = ui.interact(place, id, Sense::empty());
-    label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+    places
 }

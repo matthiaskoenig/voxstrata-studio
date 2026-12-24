@@ -139,6 +139,25 @@ fn a_box_of_too_many_voxels_is_told_and_not_counted() {
     assert_eq!(of_box(shape(&most, &json!({}))).dims, [u32::MAX, 1, 1]);
 }
 
+/// A picture is of 32 bit numbers: far from the origin these no longer tell a small box's corners
+/// apart, nor the camera from what it looks at.
+#[test]
+fn a_box_too_far_away_for_its_size_is_told() {
+    let at = |from: f64, size: f64| {
+        let bounds = json!([[from, 0, 0], [from + size, size, size]]);
+        shape(&avascular(bounds, size / 10.0), &json!({}))
+    };
+    for (from, size) in [(1e9, 10.0), (-1e9, 10.0), (1e7, 100.0)] {
+        let why = why_none(at(from, size));
+        assert!(
+            why.contains("too far from the origin for its size"),
+            "{why}"
+        );
+    }
+    // a tissue block of 0.8 mm is 10 cm away without harm
+    assert_eq!(of_box(at(1e5, 800.0)).dims, [10, 10, 10]);
+}
+
 #[test]
 fn a_scene_that_was_not_checked_gives_a_reason() {
     let mut bad = avascular(json!([[0, 0, 0], [800, 100, 100]]), 100.0);

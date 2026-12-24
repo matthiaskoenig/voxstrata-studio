@@ -50,6 +50,7 @@ mod link_pins;
 mod occlusion;
 mod panes;
 mod points;
+mod scene_label;
 pub use build::FilePicker;
 pub use host::Told;
 pub use legends::PanelChrome;

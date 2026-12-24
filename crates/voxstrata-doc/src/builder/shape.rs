@@ -20,6 +20,11 @@ pub const MAX_LOBULE_POINTS: usize = 200_000;
 /// How far from the origin something may be to be drawn, um (10 km): a picture holds no more.
 const MAX_UM: f64 = 1e10;
 
+/// How far from the origin a box may be to be drawn, in its diagonals. A picture is of 32 bit
+/// numbers: at this distance they are still a quarter of a pixel apart where the box fills a view
+/// of a thousand.
+const MAX_AWAY: f64 = 1000.0;
+
 /// The most shapes a study names that are drawn.
 const MAX_MARKS: usize = 500;
 
@@ -120,6 +125,11 @@ fn a_box(bounds: [[f64; 3]; 2], voxel_um: f64, study: &Value) -> Result<BoxShape
     }
     if bounds.iter().flatten().any(|v| v.abs() > MAX_UM) {
         return Err("The box is too far from the origin, or too large, to be drawn.".into());
+    }
+    let size: f64 = (0..3).map(|k| (bounds[1][k] - bounds[0][k]).powi(2)).sum();
+    let furthest = bounds.iter().flatten().fold(0.0, |far, v| v.abs().max(far));
+    if furthest > MAX_AWAY * size.sqrt() {
+        return Err("The box is too far from the origin for its size to be drawn.".into());
     }
     let mesh = json!({"mesh": {"format": "avascular"}});
     let names = tags(&mesh, study, &Facts::default()).names;

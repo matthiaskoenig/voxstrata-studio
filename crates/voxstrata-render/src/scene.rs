@@ -233,7 +233,7 @@ pub enum LineColour {
 
 /// Segments `width_px` pixels wide (antialiased), over a halo (a colour, a width in pixels)
 /// beneath them; depth tested against what is opaque, drawn just in front of a surface they lie
-/// on (a slice's plane, a cut face).
+/// on (a slice's plane, a cut face). Those `on_top` are drawn over everything else instead.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinesLayer {
@@ -247,6 +247,9 @@ pub struct LinesLayer {
     pub halo: Option<([f32; 4], f32)>,
     /// Their opacity, 0 to 1.
     pub opacity: f32,
+    /// Whether they are drawn last and whole, also where something is in front of them.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub on_top: bool,
 }
 
 /// The id of a set of tubes the host added to the renderer.

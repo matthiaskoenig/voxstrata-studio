@@ -111,6 +111,7 @@ fn lines_are_drawn_at_their_width_over_their_halo() {
             width_px: 1.25,
             halo,
             opacity: 1.0,
+            on_top: false,
         })
     };
     // on grey: the white core on row 31, the dark halo beside it
@@ -185,6 +186,7 @@ fn a_ring_of_segments_is_whole_and_even_at_its_bends() {
                     width_px: 6.0,
                     halo: None,
                     opacity: 1.0,
+                    on_top: false,
                 }),
                 1.0,
             );
@@ -310,6 +312,7 @@ fn a_line_on_a_face_seen_at_an_angle_is_drawn_over_its_whole_width() {
             width_px: 2.0,
             halo: Some(([0.0, 0.0, 0.0, 1.0], 6.0)),
             opacity: 1.0,
+            on_top: false,
         })));
         // the pixels whose middle is within the halo, well inside its edge
         let view_proj = camera.view_proj(1.0);
@@ -370,5 +373,147 @@ fn a_line_on_a_face_seen_at_an_angle_is_drawn_over_its_whole_width() {
         };
         let over_nothing = changed(&alone(vec![arrow]), &alone(Vec::new()));
         assert_eq!(over_face, over_nothing, "the arrow from {height} um");
+    }
+}
+
+/// Lines within an opaque body: hidden by it, but for those drawn on top of everything.
+#[test]
+fn lines_on_top_are_drawn_over_what_is_in_front_of_them() {
+    use voxstrata_render::{EdgeStyle, FemGeometry, FemLayer, FemValues};
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    // a square across the view, nearer the camera than the line
+    let corner = |x: f32, y: f32| [x, y, 10.0];
+    r.add_fem(
+        &gpu,
+        9,
+        &FemGeometry {
+            positions: vec![
+                corner(-20.0, -20.0),
+                corner(20.0, -20.0),
+                corner(20.0, 20.0),
+                corner(-20.0, 20.0),
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            cell_of: vec![0; 2],
+            tags: vec![0; 2],
+            boundary: 2,
+            edges: Vec::new(),
+        },
+    )
+    .expect("the square");
+    r.set_fem_values(&gpu, 9, FemValues::Nodal(&[1.0; 4]))
+        .expect("its values");
+    for opacity in [1.0, 0.5] {
+        let square = LayerKind::Fem(FemLayer {
+            fem: 9,
+            scale: Scale::Linear { lo: 0.0, hi: 1.0 },
+            colormap: Colormap::Grey,
+            edges: EdgeStyle::Off,
+            tags_shown: 0,
+            tag_tint: false,
+            tag_colours: Vec::new(),
+            lit: false,
+            opacity,
+            clip: None,
+            missing: [0.0; 4],
+            on_surface: false,
+        });
+        let mut row = |on_top: bool| {
+            let line = LayerKind::Lines(LinesLayer {
+                segments: Arc::from(vec![Segment {
+                    a: Vec3::new(-30.0, 0.5, 0.0),
+                    b: Vec3::new(30.0, 0.5, 0.0),
+                    value: 0.0,
+                    normal: Vec3::ZERO,
+                }]),
+                colour: LineColour::Fixed([1.0, 0.0, 0.0, 1.0]),
+                width_px: 3.0,
+                halo: None,
+                opacity: 1.0,
+                on_top,
+            });
+            let layers = [square.clone(), line].into_iter().zip(1..);
+            let layers = layers.map(|(kind, id)| Layer {
+                id,
+                visible: true,
+                kind,
+            });
+            let scene = RenderScene {
+                volume_bricks: None,
+                views: vec![View {
+                    id: 1,
+                    camera: from_above(),
+                    background: [0.0, 0.0, 0.0, 1.0],
+                    layers: vec![1, 2],
+                    volume_scale: 1.0,
+                }],
+                layers: layers.collect(),
+            };
+            let img = pollster::block_on(r.capture(&gpu, &scene, 1, (64, 64)));
+            // beside the square, and on it
+            [5, 32].map(|x| img.get_pixel(x, 31).0)
+        };
+        let [beside, on] = row(true);
+        assert_eq!((beside, on), ([255, 0, 0, 255], [255, 0, 0, 255]));
+        let [beside, on] = row(false);
+        assert_eq!(beside, [255, 0, 0, 255]);
+        assert!(on[1] > 100, "under the square: {on:?}");
+    }
+}
+
+/// A line that runs from in front of the eye to behind it is drawn as far as it is in front.
+#[test]
+fn a_line_which_goes_on_behind_the_eye_is_drawn_up_to_it() {
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    let mut shot = |a: Vec3, b: Vec3| {
+        let scene = RenderScene {
+            volume_bricks: None,
+            views: vec![View {
+                id: 1,
+                camera: Camera {
+                    eye: Vec3::ZERO,
+                    target: Vec3::Y,
+                    up: Vec3::Z,
+                    projection: Projection::Perspective {
+                        fov_y: 1.0,
+                        near: 0.1,
+                        far: 1000.0,
+                    },
+                },
+                background: [0.0, 0.0, 0.0, 1.0],
+                layers: vec![1],
+                volume_scale: 1.0,
+            }],
+            layers: vec![Layer {
+                id: 1,
+                visible: true,
+                kind: LayerKind::Lines(LinesLayer {
+                    segments: Arc::from(vec![Segment {
+                        a,
+                        b,
+                        value: 0.0,
+                        normal: Vec3::Z,
+                    }]),
+                    colour: LineColour::Fixed([1.0, 1.0, 1.0, 1.0]),
+                    width_px: 2.0,
+                    halo: None,
+                    opacity: 1.0,
+                    on_top: false,
+                }),
+            }],
+        };
+        pollster::block_on(r.capture(&gpu, &scene, 1, (64, 64)))
+    };
+    // a unit under the eye and a little aside, away into the distance
+    let at = |y: f32| Vec3::new(0.5, y, -1.0);
+    let whole = shot(at(1.0), at(100.0));
+    let lit = whole.pixels().filter(|p| p.0[0] > 100).count();
+    assert!(lit > 40, "{lit}");
+    for behind in [shot(at(-50.0), at(100.0)), shot(at(100.0), at(-50.0))] {
+        let other = whole.pixels().zip(behind.pixels());
+        let other = other.filter(|(a, b)| a.0[0].abs_diff(b.0[0]) > 60).count();
+        assert!(other < 4, "{other} pixels are not as of the line in front");
     }
 }
