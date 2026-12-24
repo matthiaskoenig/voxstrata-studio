@@ -259,6 +259,13 @@ fn a_store_of_a_server_which_does_not_open_says_why_beside_the_address() {
     let base = fake.base().to_string();
     let mut h = launched(Some(&base));
     settle(&mut h);
+    // (the events that list the stores come one by one after the server is connected)
+    let start = std::time::Instant::now();
+    while h.query_by_role_and_label(Role::Link, "runs/b").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", words(&h));
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     h.get_by_role_and_label(Role::Link, "runs/a").click();
     settle(&mut h);
     until(&mut h, 10, "the answer", StudioApp::settled);
