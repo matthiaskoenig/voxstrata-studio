@@ -56,6 +56,7 @@ pub mod ticker;
 pub mod tiles;
 pub mod token;
 pub mod totals;
+pub mod unzip;
 pub mod vessels;
 mod views;
 #[cfg(not(target_arch = "wasm32"))]
