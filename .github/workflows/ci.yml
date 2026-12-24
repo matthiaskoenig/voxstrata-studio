@@ -61,17 +61,28 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      # Each test opens a device of its own. WARP, the software rasterizer of the Windows runners,
-      # is known to die with an access violation where several devices of a process draw at a time
-      # (gfx-rs/wgpu#11159), as voxstrata-kernels' tests did there: one test at a time.
-      - name: One test at a time on WARP
+      # The tests on Windows draw on WARP, the software rasterizer: the one of Windows dies in the
+      # mesh kernels, which is looked into first, then the tests run on Microsoft's newer release.
+      - name: The test executables
         if: runner.os == 'Windows'
-        shell: bash
-        run: echo RUST_TEST_THREADS=1 >> "$GITHUB_ENV"
+        run: |
+          cargo test --workspace --locked --no-run --message-format=json-render-diagnostics |
+            ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ } |
+            Set-Content target/test-executables.txt
+          exit $LASTEXITCODE
+      - name: The mesh kernels on the WARP of Windows (said, not decided on)
+        if: runner.os == 'Windows'
+        run: ci/windows/crash.ps1 -Title 'the WARP of Windows'
+      - name: WARP as Microsoft releases it
+        if: runner.os == 'Windows'
+        run: ci/windows/warp.ps1
       # every failure of a system in one run
       - run: cargo test --workspace --locked --no-fail-fast
         env:
           VOXSTRATA_GOLDEN: skip
+      - name: Where the mesh kernels died
+        if: failure() && runner.os == 'Windows'
+        run: ci/windows/crash.ps1 -Title 'the WARP the tests ran on'
 
   wasm:
     runs-on: ubuntu-24.04
