@@ -176,6 +176,9 @@ impl SceneUi {
             empty_state(ui, icons::CUBE, "Nothing is drawn yet", &why);
             ui.add_space(10.0);
             let asked = ui.vertical_centered(|ui| result_button(ui, opening.is_none(), true));
+            // (the maps of such a scene are what would be drawn: each says why it is not)
+            ui.add_space(18.0);
+            self.maps.list_alone(ui, builder);
             return asked.inner.then_some(Ask::Result);
         };
         let is_flat = of_scene.is_none() || view.is_some_and(SceneView::is_flat);
@@ -381,6 +384,7 @@ impl SceneUi {
             label,
             key,
             maps: self.maps.place,
+            map_pixels: self.maps.pixels_kept(builder),
         });
         asked
     }

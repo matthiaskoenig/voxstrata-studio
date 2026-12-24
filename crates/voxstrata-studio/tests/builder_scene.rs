@@ -15,6 +15,7 @@ use egui_kittest::SnapshotResults;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 use voxstrata_data::{BoxFuture, DataError};
+use voxstrata_doc::builder::check::Level;
 use voxstrata_doc::builder::facts::Facts;
 use voxstrata_doc::builder::{SideFile, StudyDoc};
 use voxstrata_doc::command::{At, Command, Edit, Part};
@@ -603,8 +604,8 @@ fn a_voxel_scene_draws_its_box_and_says_when_its_trees_come() {
 
 // --- the maps -----------------------------------------------------------------------------------
 
-/// The lobule with the maps `maps` in its scene, each its id and what else it says of itself, and
-/// the porosity from the first.
+/// The lobule with the maps `maps` in its scene, each its id and what else it says of itself. The
+/// study uses none.
 fn with_maps(maps: &[(&str, Value)]) -> (tempfile::TempDir, std::path::PathBuf) {
     let (root, path) = a_lobule(2);
     let at = path.with_file_name("scene.json");
@@ -786,20 +787,28 @@ fn a_map_of_whole_numbers_is_drawn_and_said() {
 fn a_map_without_a_value_says_so() {
     let (_root, path) = mapped(&MapBuilder::new([3, 4], |_, _| f64::NAN));
     let h = opened(&path);
-    assert!(at_the_path(&h).is_empty());
+    // (the simulator reads it: a warning)
+    assert_at_the_path(&h, Level::Warning, &["No pixel of", "has a value"]);
     assert_says(&h, "No pixel of it has a value.");
     assert_eq!(maps_drawn(&h), 0);
 }
 
 #[test]
 fn a_large_map_is_drawn_from_every_nth_pixel_and_says_so() {
-    let map = MapBuilder::new([5000, 40], |r, _| r as f64).chunk([512, 40]);
+    let value = |r, c| if (r, c) == (1, 1) { 9000.0 } else { r as f64 };
+    let map = MapBuilder::new([5000, 40], value).chunk([512, 40]);
     let (_root, path) = with_maps(&[("fat", json!({"um_per_px": 0.1, "origin_um": [0, -250]}))]);
     write_map(&path, "fat", &map);
+    over_the_map(&path, json!([[8000, 1], [9001, 2]]));
     let mut h = opened(&path);
     switch(&mut h, "fat");
-    assert_says(&h, "Every 2nd pixel is drawn, and the range is of those.");
-    assert_says(&h, "fat [1]: 0 to 4998");
+    assert_says(&h, "Every 2nd pixel is drawn. The range is of all.");
+    assert_says(&h, "fat [1]: 0 to 9000");
+    // what a pixel has that is passed over is not outside the map
+    select(&mut h, "S");
+    assert_says(&h, "The map fat goes from 0 to 9000.");
+    let outside = "Outside the map, which goes from 0 to 9000.";
+    assert_eq!(h.query_all_by_label(outside).count(), 1);
 }
 
 /// What would take too much to read is said, and nothing of it is.
@@ -809,7 +818,7 @@ fn a_map_of_too_much_is_said_in_the_view() {
     let meta = path.with_file_name("maps/fat.zarr/zarr.json");
     let mut array = json_of(&meta);
     array["shape"] = json!([1u64 << 31, 1u64 << 31]);
-    array["chunk_grid"]["configuration"]["chunk_shape"] = json!([1 << 14, 1 << 14]);
+    array["chunk_grid"]["configuration"]["chunk_shape"] = json!([1 << 12, 1 << 12]);
     std::fs::write(&meta, array.to_string()).unwrap();
     let h = opened(&path);
     assert_says(&h, "more than Studio reads");
@@ -968,6 +977,41 @@ impl Files for Gated {
     }
 }
 
+/// The study `path` in a window whose maps are read once `gate` is open.
+fn gated(path: &std::path::Path, gate: &Arc<AtomicBool>) -> Window {
+    let files = Gated(gate.clone());
+    let shown = path.display().to_string();
+    harness([1440.0, 900.0], move |cc| {
+        let app = StudioApp::launch(cc, Some(&shown), None).expect("the window opens");
+        app.with_files(Arc::new(files))
+    })
+}
+
+/// The files of this machine without its maps, as a page has none.
+struct NoMaps;
+
+impl Files for NoMaps {
+    fn open(&self, path: std::path::PathBuf) -> BoxFuture<'static, Result<StudyDoc, String>> {
+        Disk.open(path)
+    }
+
+    fn save(
+        &self,
+        files: Vec<(std::path::PathBuf, Vec<u8>)>,
+        read: Vec<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), SaveError>> {
+        Disk.save(files, read)
+    }
+
+    fn facts(&self, files: Vec<(SideFile, std::path::PathBuf)>) -> BoxFuture<'static, Facts> {
+        Disk.facts(files)
+    }
+
+    fn map(&self, _: std::path::PathBuf) -> Option<Arc<dyn Store>> {
+        None
+    }
+}
+
 /// The table of the field's decay over the map.
 fn over_the_map(path: &std::path::Path, points: Value) {
     let mut study = json_of(path);
@@ -1000,12 +1044,7 @@ fn while_a_map_is_read_its_table_has_no_marks() {
     let (_root, path) = mapped(&small());
     over_the_map(&path, json!([[-1, 1], [0, 2]]));
     let gate = Arc::new(AtomicBool::new(false));
-    let files = Gated(gate.clone());
-    let shown = path.display().to_string();
-    let mut h = harness([1440.0, 900.0], move |cc| {
-        let app = StudioApp::launch(cc, Some(&shown), None).expect("the window opens");
-        app.with_files(Arc::new(files))
-    });
+    let mut h = gated(&path, &gate);
     until(&mut h, "the check", |h| {
         let builder = h.state().builder();
         builder.is_some_and(|b| b.current().is_some_and(|c| c.scene.is_some()))
@@ -1060,6 +1099,278 @@ fn a_study_without_a_folder_says_why_its_map_is_not_drawn() {
     settle(&mut h);
     switch(&mut h, "fat");
     assert_eq!(maps_drawn(&h), 1);
+}
+
+// --- a map that is not drawn, and one that no run reads -----------------------------------------
+
+/// The study `path` with a scene of which nothing is drawn before its mesh is built.
+fn before_its_mesh(path: &std::path::Path) {
+    let at = path.with_file_name("scene.json");
+    let mut scene = json_of(&at);
+    scene["mesh"] = json!({"format": "gmsh", "path": "tissue.msh"});
+    std::fs::write(&at, scene.to_string()).unwrap();
+    std::fs::write(path.with_file_name("tissue.msh"), "").unwrap();
+}
+
+/// Breaks the one chunk of the map `fat`.
+fn break_chunk(path: &std::path::Path) {
+    let chunk = path.with_file_name("maps/fat.zarr/c/0/0");
+    assert!(chunk.exists());
+    std::fs::write(chunk, "no zstd").unwrap();
+}
+
+/// The levels and the texts at the path of the first map.
+fn levels_at_the_path(h: &Window) -> Vec<(Level, String)> {
+    let builder = h.state().builder().unwrap();
+    let messages = &builder.current().expect("it is checked").messages;
+    let at = At::new(Part::Scene, "/maps/0/path");
+    let of = messages.iter().filter(|m| m.at == at);
+    of.map(|m| (m.level, m.text.clone())).collect()
+}
+
+/// That one thing is said at the path of the first map: an error or a warning with `parts` in it.
+fn assert_at_the_path(h: &Window, level: Level, parts: &[&str]) {
+    let said = levels_at_the_path(h);
+    let is_so =
+        |(is, text): &(Level, String)| *is == level && parts.iter().all(|p| text.contains(p));
+    assert!(
+        said.len() == 1 && is_so(&said[0]),
+        "{level:?} {parts:?}: {said:?}"
+    );
+    let errors = usize::from(level == Level::Error);
+    assert_eq!(h.state().builder().unwrap().errors(), Some(errors));
+}
+
+/// Of a scene without a drawing the maps are listed, each with why it is not drawn.
+#[test]
+fn where_nothing_is_drawn_each_map_says_why() {
+    let empty = MapBuilder::new([3, 4], |_, _| f64::NAN);
+    let (_root, path) = with_maps(&[
+        ("fat", json!({})),
+        ("empty", json!({})),
+        ("gone", json!({})),
+    ]);
+    write_map(&path, "fat", &small());
+    write_map(&path, "empty", &empty);
+    break_chunk(&path);
+    before_its_mesh(&path);
+    let h = opened(&path);
+    assert!(h.state().scene_seen().is_none());
+    assert_says(&h, "Build the mesh to see it.");
+    for name in ["fat", "empty", "gone"] {
+        let name = format!("Show the map {name}");
+        let switch = h.get_by_role_and_label(Role::Switch, &name);
+        assert!(switch.accesskit_node().is_disabled());
+    }
+    assert_says(&h, "No pixel of it has a value.");
+    assert_says(&h, "c/0/0");
+    assert_says(&h, "Nothing is at its path.");
+    assert_at_the_path(&h, Level::Warning, &["fat.zarr", "c/0/0", NOT_USED]);
+}
+
+/// The same for a study without a folder, and where there are no files, as in a page.
+#[test]
+fn where_nothing_is_drawn_a_map_without_a_file_says_why() {
+    let (_root, path) = mapped(&small());
+    before_its_mesh(&path);
+    let scene = json_of(&path.with_file_name("scene.json"));
+    let at = path.with_file_name("maps/fat.zarr").display().to_string();
+    for files in [None, Some(Arc::new(NoMaps) as Arc<dyn Files>)] {
+        let has_files = files.is_none();
+        let mut h = harness([1440.0, 900.0], move |cc| {
+            let app = StudioApp::launch(cc, None, None).expect("the window opens");
+            match files {
+                Some(files) => app.with_files(files),
+                None => app,
+            }
+        });
+        settle(&mut h);
+        click(&mut h, "New study");
+        settle(&mut h);
+        h.state_mut().edit_study(set_scene("", scene.clone()));
+        settle(&mut h);
+        assert_says(&h, "Save the study first");
+        if !has_files {
+            h.state_mut()
+                .edit_study(set_scene("/maps/0/path", json!(at)));
+            settle(&mut h);
+            assert_says(&h, "A page reads no files of this machine");
+        }
+    }
+}
+
+/// While the maps are read the list says so, also where nothing is drawn of the scene.
+#[test]
+fn where_nothing_is_drawn_a_map_that_is_read_says_so() {
+    let (_root, path) = mapped(&small());
+    before_its_mesh(&path);
+    let gate = Arc::new(AtomicBool::new(false));
+    let mut h = gated(&path, &gate);
+    until(&mut h, "the list", |h| says(h, "It is being read."));
+    gate.store(true, Ordering::Relaxed);
+    settle(&mut h);
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
+}
+
+const NOT_USED: &str = "Nothing in the study uses it, so a run does not read it.";
+
+const ONE: [[i32; 2]; 2] = [[0, 1], [23, 1]];
+
+/// The simulator is built without gzip and blosc: Studio draws such a map, and a run that uses it
+/// would fail of it.
+#[test]
+fn a_map_of_a_codec_the_simulator_lacks_is_an_error_where_it_is_used() {
+    for (codec, is_used) in [("gzip", true), ("gzip", false), ("blosc", true)] {
+        // (none of its chunks is there: it is 7 everywhere)
+        let map = MapBuilder::new([3, 4], |_, _| 7.0).fill(json!(7));
+        let (_root, path) = mapped(&map);
+        let meta = path.with_file_name("maps/fat.zarr/zarr.json");
+        let mut array = json_of(&meta);
+        array["codecs"][1] = json!({"name": codec, "configuration": {"level": 5}});
+        std::fs::write(&meta, array.to_string()).unwrap();
+        if is_used {
+            over_the_map(&path, json!(ONE));
+        }
+        let mut h = opened(&path);
+        match is_used {
+            true => assert_at_the_path(&h, Level::Error, &[codec]),
+            false => assert_at_the_path(&h, Level::Warning, &[codec, NOT_USED]),
+        }
+        switch(&mut h, "fat");
+        assert_eq!(maps_drawn(&h), 1);
+    }
+}
+
+/// The simulator reads the maps that a study names and no other.
+#[test]
+fn a_map_the_study_does_not_use_blocks_no_run() {
+    let bytes = || {
+        let map = MapBuilder::new([3, 4], |r, c| (r * 4 + c) as f64);
+        map.data_type("uint8").fill(json!(0))
+    };
+    let (_root, path) = mapped(&bytes());
+    let h = opened(&path);
+    assert_at_the_path(&h, Level::Warning, &["uint8", NOT_USED]);
+    drop(h);
+    over_the_map(&path, json!(ONE));
+    assert_at_the_path(&opened(&path), Level::Error, &["uint8"]);
+
+    let (_root, path) = with_maps(&[("fat", json!({}))]);
+    let h = opened(&path);
+    assert_at_the_path(&h, Level::Warning, &["is not there", NOT_USED]);
+    drop(h);
+    over_the_map(&path, json!(ONE));
+    assert_at_the_path(&opened(&path), Level::Error, &["is not there"]);
+}
+
+/// A map whose values cannot be read is said at its path, until it was written anew.
+#[test]
+fn a_map_with_a_broken_chunk_is_said_at_its_path() {
+    let (_root, path) = mapped(&small());
+    break_chunk(&path);
+    let h = opened(&path);
+    assert_at_the_path(&h, Level::Warning, &["c/0/0", NOT_USED]);
+    drop(h);
+    over_the_map(&path, json!(ONE));
+    let mut h = opened(&path);
+    assert_at_the_path(&h, Level::Error, &["c/0/0"]);
+    write_map(&path, "fat", &small());
+    h.event(Event::WindowFocused(true));
+    settle(&mut h);
+    assert_eq!(levels_at_the_path(&h), []);
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
+}
+
+/// What only Studio does not do is no error of the study.
+#[test]
+fn a_map_that_only_studio_does_not_draw_is_a_warning() {
+    // (in one chunk of 8000 x 8000 pixels)
+    let (_root, path) = mapped(&small());
+    over_the_map(&path, json!(ONE));
+    let meta = path.with_file_name("maps/fat.zarr/zarr.json");
+    let mut array = json_of(&meta);
+    array["shape"] = json!([8000, 8000]);
+    array["chunk_grid"]["configuration"]["chunk_shape"] = json!([8000, 8000]);
+    std::fs::write(&meta, array.to_string()).unwrap();
+    let h = opened(&path);
+    let parts = [
+        "Studio cannot draw",
+        "8000 x 8000 pixels",
+        "The simulator reads it.",
+    ];
+    assert_at_the_path(&h, Level::Warning, &parts);
+    assert_says(&h, "8000 x 8000 pixels");
+}
+
+/// An answer to what was asked before the scene changed is not taken.
+#[test]
+fn a_map_read_for_the_scene_as_it_was_is_let_go() {
+    let (_root, path) = with_maps(&[("fat", json!({})), ("other", json!({}))]);
+    write_map(&path, "fat", &small());
+    write_map(
+        &path,
+        "other",
+        &MapBuilder::new([3, 4], |r, c| (500 + r + c) as f64),
+    );
+    let gate = Arc::new(AtomicBool::new(false));
+    let mut h = gated(&path, &gate);
+    until(&mut h, "the maps being read", |h| {
+        says(h, "It is being read.")
+    });
+    // the first map is gone: what is read of both was asked for by their places among two
+    h.state_mut().edit_study(Command {
+        label: "remove".into(),
+        edits: vec![Edit::Remove {
+            at: At::new(Part::Scene, "/maps/0"),
+        }],
+        merge: None,
+    });
+    until(&mut h, "the check", |h| {
+        let builder = h.state().builder().unwrap();
+        builder.current().is_some() && !says(h, "fat")
+    });
+    gate.store(true, Ordering::Relaxed);
+    settle(&mut h);
+    switch(&mut h, "other");
+    assert_says(&h, "other [1]: 500 to 505");
+}
+
+/// Of a map that is not shown nothing is kept in memory.
+#[test]
+fn a_map_that_is_switched_off_is_let_go() {
+    let (_root, path) = mapped(&small());
+    let mut h = opened(&path);
+    assert_eq!(seen(&h).map_pixels, 0);
+    switch(&mut h, "fat");
+    assert!(seen(&h).map_pixels >= 12);
+    switch(&mut h, "fat");
+    assert_eq!((maps_drawn(&h), seen(&h).map_pixels), (0, 0));
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
+}
+
+/// The list covers what is under it: no line of the scene runs through its words.
+#[test]
+fn the_list_of_the_maps_is_opaque() {
+    let (_root, path) = with_maps(&[(
+        "fat",
+        json!({"um_per_px": 1000, "origin_um": [-1500, -1000]}),
+    )]);
+    write_map(&path, "fat", &MapBuilder::new([3, 4], |_, _| 5.0));
+    let mut h = opened(&path);
+    let in_the_list = |h: &mut Window| {
+        let at = seen(h).maps.expect("the list").right_top() + vec2(-4.0, 12.0);
+        h.render()
+            .expect("the window")
+            .get_pixel(at.x as u32, at.y as u32)
+            .0
+    };
+    let before = in_the_list(&mut h);
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
+    assert_eq!(in_the_list(&mut h), before);
 }
 
 // --- handles ------------------------------------------------------------------------------------
@@ -1510,6 +1821,21 @@ fn the_scenes_in_pictures() {
     h.get_by_role_and_label(Role::Tab, "Views").click();
     settle(&mut h);
     snapshot(&mut h, &mut results, "scene_map_phone");
+    drop(h);
+
+    // nothing is drawn: a map without a value, a broken one and one that is not there
+    let (_root, path) = with_maps(&[
+        ("empty", json!({})),
+        ("fat", json!({})),
+        ("gone", json!({})),
+    ]);
+    write_map(&path, "empty", &MapBuilder::new([3, 4], |_, _| f64::NAN));
+    write_map(&path, "fat", &small());
+    break_chunk(&path);
+    // (where it is, is of the machine: what is said of it is not)
+    before_its_mesh(&path);
+    let mut h = opened_sized(&path, size);
+    pictures(&mut h, &mut results, "maps_undrawn");
     drop(h);
 
     let (_root, path) = trees();

@@ -271,6 +271,8 @@ pub struct SceneSeen {
     pub key: Vec<(String, Color32)>,
     /// Where the maps are listed.
     pub maps: Option<Rect>,
+    /// The pixels of the maps that are kept in memory for the tiles to come.
+    pub map_pixels: usize,
 }
 
 /// Lines ready to be drawn.

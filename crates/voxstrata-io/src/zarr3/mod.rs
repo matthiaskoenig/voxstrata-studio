@@ -498,6 +498,11 @@ impl<T> ChunkCache<T> {
         })
     }
 
+    /// The elements of the chunks kept.
+    pub(crate) fn elements(&self) -> usize {
+        self.elements
+    }
+
     /// Forget the chunks read as missing.
     fn forget_missing(&mut self) {
         self.chunks.retain(|_, (v, _)| v.is_some());
@@ -702,6 +707,12 @@ fn fill_value(v: &Value, dtype: DataType) -> Option<f64> {
         DataType::F32 => f64::from(fill as f32),
         _ => fill,
     })
+}
+
+/// Whether `v` is a number that an array of the data type `name` can hold; not for a type that is not
+/// read.
+pub(crate) fn is_fill_value(name: &str, v: &Value) -> bool {
+    DataType::parse(name).is_some_and(|dtype| fill_value(v, dtype).is_some())
 }
 
 impl Array {

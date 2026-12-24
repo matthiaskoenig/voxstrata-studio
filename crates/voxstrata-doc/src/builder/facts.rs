@@ -20,6 +20,19 @@ pub struct Facts {
     pub mesh_tags: Option<Vec<MeshTag>>,
     /// What is known of the values of each map of the scene, by the map's id.
     pub maps: BTreeMap<String, MapFact>,
+    /// What reading the values of a map found against it, by the map's id.
+    pub map_faults: BTreeMap<String, MapFault>,
+}
+
+/// What reading the values of a map finds against it, its metadata being in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MapFault {
+    /// They cannot be read: why.
+    Broken(String),
+    /// Studio does not draw them, though the simulator reads them: why.
+    NotDrawn(String),
+    /// No pixel has a value.
+    Empty,
 }
 
 /// What is known of the values of a map.
@@ -27,13 +40,8 @@ pub struct Facts {
 pub enum MapFact {
     /// They are being read.
     Reading,
-    /// The least and the greatest of them.
-    Range {
-        /// The two values.
-        values: [f64; 2],
-        /// Of how many pixels along each side one was looked at: 1 is each.
-        every: u64,
-    },
+    /// The least and the greatest of them all.
+    Range([f64; 2]),
     /// No pixel has one.
     Empty,
     /// They cannot be read: the map itself says why.
@@ -44,7 +52,7 @@ impl MapFact {
     /// The least and the greatest value, where they are known.
     pub fn values(&self) -> Option<[f64; 2]> {
         match self {
-            MapFact::Range { values, .. } => Some(*values),
+            MapFact::Range(values) => Some(*values),
             _ => None,
         }
     }
@@ -59,8 +67,10 @@ pub enum FileFact {
     Found,
     /// Nothing is at its path.
     Missing,
-    /// It is there but cannot be read: why.
+    /// It is there but cannot be read, by Studio or, of a map, by the simulator: why.
     Unreadable(String),
+    /// A map that the simulator reads and Studio does not draw: why.
+    NotDrawn(String),
 }
 
 /// A tag of a mesh.

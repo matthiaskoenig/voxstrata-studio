@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use voxstrata_data::BoxFuture;
+use voxstrata_data::sbml::CellModel;
 use voxstrata_doc::builder::facts::{Facts, FileFact};
 use voxstrata_doc::builder::{ReadError, Role, SideFile, Source, StudyDoc, scene_path};
-use voxstrata_io::map;
+use voxstrata_io::map::{self, Fault};
 use voxstrata_io::zarr3::Store;
 
 use super::take_in::{Origin, TakeInError, take_in};
@@ -359,10 +360,15 @@ pub fn facts(files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts> {
         for (file, path) in files {
             let looked = match file.role {
                 Role::Map => look_at_map(&path).await,
-                role => look(role, &path, &mut facts),
+                Role::CellModel => look_at_model(&path).map(|model| {
+                    facts.model = Some(Arc::new(model));
+                    FileFact::Found
+                }),
+                Role::Vessels => look_at_folder(&path),
+                Role::Scene | Role::Mesh | Role::Polygons => look_at_file(&path),
             };
             let fact = match looked {
-                Ok(()) => FileFact::Found,
+                Ok(fact) => fact,
                 Err(e) if e.kind() == ErrorKind::NotFound => FileFact::Missing,
                 Err(e) => FileFact::Unreadable(with_stop(&e.to_string())),
             };
@@ -372,42 +378,41 @@ pub fn facts(files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts> {
     })
 }
 
-/// That a run takes the map at `path`, by its metadata.
-async fn look_at_map(path: &Path) -> std::io::Result<()> {
+/// What a map says of itself: whether a run reads it, and whether Studio draws it.
+async fn look_at_map(path: &Path) -> std::io::Result<FileFact> {
     if !fs::metadata(path)?.is_dir() {
         let why = "it is a file, and a map is the folder of a Zarr array";
         return Err(Error::other(why));
     }
     let store = store_in(path.to_owned()).ok_or(ErrorKind::Unsupported)?;
-    let data_type = map::check(&*store).await.map_err(Error::other)?;
-    if !map::runs(&data_type) {
-        let why = format!("its values are {data_type}, and a run takes maps of float32 or float64");
-        return Err(Error::other(why));
+    match map::check(&*store).await {
+        None => Ok(FileFact::Found),
+        Some(Fault::Run(why)) => Err(Error::other(why)),
+        Some(Fault::Drawing(why)) => Ok(FileFact::NotDrawn(with_stop(&why))),
     }
-    Ok(())
 }
 
-fn look(role: Role, path: &Path, facts: &mut Facts) -> std::io::Result<()> {
-    let folder = fs::metadata(path)?.is_dir();
-    match role {
-        Role::Vessels if folder => Ok(()),
-        Role::Vessels => Err(Error::other("it is a file, not a folder")),
-        Role::CellModel => {
-            let model = voxstrata_io::sbml::read(&read(path, MAX_MODEL, "a cell model")?);
-            facts.model = Some(Arc::new(model.map_err(Error::other)?));
-            Ok(())
-        }
-        // (a map is looked at by what it says of itself: `look_at_map`)
-        Role::Scene | Role::Mesh | Role::Polygons | Role::Map => {
-            is_file(path)?;
-            fs::File::open(path).map(drop)
-        }
+/// The names in the cell model at `path`.
+fn look_at_model(path: &Path) -> std::io::Result<CellModel> {
+    let model = voxstrata_io::sbml::read(&read(path, MAX_MODEL, "a cell model")?);
+    model.map_err(Error::other)
+}
+
+fn look_at_folder(path: &Path) -> std::io::Result<FileFact> {
+    match fs::metadata(path)?.is_dir() {
+        true => Ok(FileFact::Found),
+        false => Err(Error::other("it is a file, not a folder")),
     }
+}
+
+fn look_at_file(path: &Path) -> std::io::Result<FileFact> {
+    is_file(path)?;
+    fs::File::open(path).map(|_| FileFact::Found)
 }
 
 /// `why` with the full stop of a sentence. (What starts it may be the name of a file, which keeps
 /// its spelling.)
-fn with_stop(why: &str) -> String {
+pub(super) fn with_stop(why: &str) -> String {
     format!("{}.", why.trim_end_matches('.'))
 }
 

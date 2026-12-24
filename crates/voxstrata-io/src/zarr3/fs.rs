@@ -20,6 +20,11 @@ pub struct FsStore {
     root: PathBuf,
 }
 
+/// The name of the file of `key`, without its folders.
+fn name_of(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
+}
+
 impl FsStore {
     /// The store in `root`.
     pub fn new(root: impl Into<PathBuf>) -> FsStore {
@@ -70,23 +75,25 @@ impl FsStore {
             message: e.to_string(),
         };
         // (looked at before it is opened: that waits for ever at a pipe)
-        let there = match std::fs::metadata(&path) {
-            Ok(there) => there,
+        match std::fs::metadata(&path) {
+            Ok(there) if there.is_file() => {}
+            Ok(_) => return Err(error(Error::other("it is no file"))),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(error(e)),
-        };
-        if !there.is_file() {
-            return Err(error(Error::other("it is no file")));
         }
         let mut file = match File::open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(error(e)),
         };
+        // (of the file that is open: another one may be in its place since)
+        let there = file.metadata().map_err(error)?.len();
         let (start, len) = match range {
             ByteRange::All => {
                 let mut out = Vec::new();
-                let most = match key.ends_with(".json") {
+                // (those of Zarr v2 are named .zarray, .zattrs and .zgroup)
+                let is_metadata = key.ends_with(".json") || name_of(key).starts_with(".z");
+                let most = match is_metadata {
                     true => MAX_METADATA_BYTES,
                     false => MAX_FILE_BYTES,
                 };
@@ -98,12 +105,12 @@ impl FsStore {
             }
             ByteRange::At { start, len } => {
                 // (no room is made for what a store only says is there)
-                if start.checked_add(len).is_none_or(|end| end > there.len()) {
+                if start.checked_add(len).is_none_or(|end| end > there) {
                     return Err(error(ErrorKind::UnexpectedEof.into()));
                 }
                 (start, len)
             }
-            ByteRange::Suffix(n) => (there.len().saturating_sub(n), n.min(there.len())),
+            ByteRange::Suffix(n) => (there.saturating_sub(n), n.min(there)),
         };
         file.seek(SeekFrom::Start(start)).map_err(error)?;
         let mut out = vec![0u8; len as usize];

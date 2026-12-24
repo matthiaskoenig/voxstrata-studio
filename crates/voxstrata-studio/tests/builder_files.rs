@@ -241,12 +241,22 @@ fn the_facts_of_the_files_a_study_names() {
     let small = || MapBuilder::new([4, 5], |r, c| (r + c) as f64);
     map("map.zarr", &small());
     map("bytes.zarr", &small().data_type("uint8").fill(0.into()));
+    let mut large = small().metadata();
+    large["shape"] = [5000, 5000].into();
+    large["chunk_grid"]["configuration"]["chunk_shape"] = [5000, 5000].into();
+    std::fs::create_dir(dir.join("whole.zarr")).unwrap();
+    std::fs::write(dir.join("whole.zarr/zarr.json"), large.to_string()).unwrap();
     let facts = look(vec![
         file(Role::Map, "/a", "map.zarr"),
         file(Role::Map, "/b", "gone.zarr"),
         file(Role::Map, "/c", "scene.json"),
         file(Role::Map, "/d", "bytes.zarr"),
+        file(Role::Map, "/e", "whole.zarr"),
     ]);
+    // what only Studio does not do is told apart
+    let whole = "its chunks are of 5000 x 5000 pixels, more than the 4096 x 4096 that Studio reads \
+                 at once.";
+    assert_eq!(of(&facts, "/e"), FileFact::NotDrawn(whole.into()));
     assert_eq!(of(&facts, "/a"), FileFact::Found);
     assert_eq!(of(&facts, "/b"), FileFact::Missing);
     let file = "it is a file, and a map is the folder of a Zarr array.";

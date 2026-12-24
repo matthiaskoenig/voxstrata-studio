@@ -3,14 +3,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use contracts::MapSpec;
 use pollster::block_on;
 use serde_json::{Value, json};
-use voxstrata_io::map::{MAX_DRAWN, MapImage, TILE};
+use voxstrata_data::{BoxFuture, DataError};
+use voxstrata_io::map::{Fault, MAX_CHUNK_PIXELS, MAX_DRAWN, MapImage, OVERVIEW, TILE, check};
 use voxstrata_io::testing::MapBuilder;
-use voxstrata_io::zarr3::FsStore;
+use voxstrata_io::zarr3::{ByteRange, FsStore, Store};
 use voxstrata_io::{IoError, Opened};
 use voxstrata_render::{Colormap, TileKey};
 
@@ -159,7 +161,7 @@ fn a_map_without_a_value_has_no_range() {
 
 // --- a large one --------------------------------------------------------------------------------
 
-/// Of a map past the most pixels every nth is drawn, at the place it has, and the range is theirs.
+/// Of a map past the most pixels every nth is drawn, at the place it has, and the range is of all.
 #[test]
 fn of_a_large_map_every_nth_pixel_is_drawn() {
     let rows = u64::from(2 * MAX_DRAWN + 8);
@@ -177,8 +179,8 @@ fn of_a_large_map_every_nth_pixel_is_drawn() {
         (1.5, [100.0, 0.0])
     );
     assert!(levels.last().unwrap().size[0] <= TILE);
-    // (pixel (1, 1) is not among them)
-    assert_eq!(range(&image), Some([0.0, (8199 + 87) as f64]));
+    // (pixel (1, 1) is not among them, and the range is of all)
+    assert_eq!(range(&image), Some([0.0, 1e6]));
     for (k, level) in levels.iter().enumerate() {
         let step = 3u64 << k;
         let last = [level.tiles()[0] - 1, 0];
@@ -191,7 +193,7 @@ fn of_a_large_map_every_nth_pixel_is_drawn() {
     assert_eq!(image.every(), 1);
 }
 
-/// The coarse tiles are the same whether the range was read before, which keeps them, or not.
+/// The coarse tiles are the same whether the range was read before or not.
 #[test]
 fn a_coarse_tile_is_the_same_before_and_after_the_range() {
     let map = || MapBuilder::new([2100, 1300], |r, c| (r * 7 + c * 3) as f64);
@@ -335,14 +337,13 @@ fn a_map_of_too_much_is_not_begun() {
     let dir = tempfile::tempdir().unwrap();
     let start = Instant::now();
     let mut meta = MapBuilder::new([1 << 31, 1 << 31], |_, _| 1.0).metadata();
-    for chunk in [[1u64, 1], [1 << 14, 1 << 13]] {
+    for chunk in [[1u64, 1], [1 << 12, 1 << 12]] {
         meta["chunk_grid"]["configuration"]["chunk_shape"] = json!(chunk);
         std::fs::write(dir.path().join("zarr.json"), meta.to_string()).unwrap();
-        let image = open(dir.path(), &plain()).expect("its metadata is in order");
-        let said = block_on(image.range()).unwrap_err().to_string();
+        let said = open(dir.path(), &plain()).unwrap_err().to_string();
         assert!(said.contains("more than Studio reads"), "{said}");
-        let tile = block_on(image.values(key(0, 0, 0)));
-        assert!(tile.is_err());
+        let fault = block_on(check(&FsStore::new(dir.path())));
+        assert_eq!(fault, Some(Fault::Drawing(said)));
     }
     assert!(start.elapsed().as_secs() < 5);
 }
@@ -368,10 +369,10 @@ fn whole_numbers_are_read_and_told() {
     let map = MapBuilder::new([8, 8], |r, c| (r * 8 + c) as f64).data_type("uint8");
     let map = map.fill(json!(0));
     let (_dir, image) = opened(&map, &spec(1.0, [0.0; 2], Some(0.0)));
-    assert_eq!((image.data_type(), image.runs()), ("uint8", false));
+    assert_eq!(image.data_type(), "uint8");
     assert_eq!(range(&image), Some([1.0, 63.0]));
     let (_dir, image) = opened(&MapBuilder::new([8, 8], |_, _| 1.0), &plain());
-    assert_eq!((image.data_type(), image.runs()), ("float32", true));
+    assert_eq!(image.data_type(), "float32");
 }
 
 #[test]
@@ -381,4 +382,268 @@ fn a_map_is_no_result() {
     let opened: Result<Opened, _> =
         block_on(voxstrata_io::open_any(Arc::new(FsStore::new(dir.path()))));
     assert!(opened.is_err());
+}
+
+// --- what the simulator reads -------------------------------------------------------------------
+
+/// What `check` finds against a map whose `zarr.json` is that of a small one with `change` made in
+/// it, and whether zarrs opens it: here it is built as the simulator builds it.
+fn judged(change: impl FnOnce(&mut Value)) -> (Option<Fault>, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut meta = MapBuilder::new([100, 100], |_, _| 1.0).metadata();
+    change(&mut meta);
+    judged_in(dir.path(), "zarr.json", &meta)
+}
+
+fn judged_in(dir: &Path, name: &str, meta: &Value) -> (Option<Fault>, bool) {
+    std::fs::write(dir.join(name), meta.to_string()).unwrap();
+    let store = zarrs::filesystem::FilesystemStore::new(dir).unwrap();
+    let opened = zarrs::array::Array::open(Arc::new(store), "/");
+    (block_on(check(&FsStore::new(dir))), opened.is_ok())
+}
+
+/// The table of what the simulator reads (`SIMULATOR_READS`) is held against zarrs of its version
+/// and features: a codec is refused where zarrs has none of its name, and nowhere else.
+#[test]
+fn a_codec_is_an_error_of_a_run_where_the_simulator_lacks_it() {
+    let float = json!({"name": "bytes", "configuration": {"endian": "little"}});
+    let after = |codec: Value| json!([float, codec]);
+    let shard = |inner: Value, index: Value| {
+        json!([{"name": "sharding_indexed", "configuration": {
+            "chunk_shape": [32, 32], "codecs": inner, "index_codecs": index,
+        }}])
+    };
+    let zstd = json!({"name": "zstd", "configuration": {"level": 1, "checksum": false}});
+    let gzip = json!({"name": "gzip", "configuration": {"level": 5}});
+    let blosc = json!({"name": "blosc", "configuration": {
+        "cname": "lz4", "clevel": 5, "shuffle": "shuffle", "typesize": 4, "blocksize": 0,
+    }});
+    let crc = json!({"name": "crc32c"});
+    let transpose = json!({"name": "transpose", "configuration": {"order": [1, 0]}});
+    let scaled = json!({"name": "numcodecs.fixedscaleoffset", "configuration": {
+        "offset": 0, "scale": 1, "dtype": "f4", "astype": "f4",
+    }});
+    let shuffle = json!({"name": "numcodecs.shuffle", "configuration": {"elementsize": 4}});
+    let spare = json!({"name": "secret", "must_understand": false});
+    // the codecs, whether the simulator reads them and whether Studio draws them as well
+    let cases = [
+        (json!([float]), true, true),
+        (after(zstd.clone()), true, true),
+        (after(crc.clone()), true, true),
+        (shard(after(zstd.clone()), after(crc.clone())), true, true),
+        (after(shuffle), true, false),
+        (json!([scaled, float]), true, false),
+        (
+            json!([{"name": "reshape", "configuration": {"shape": [[0], [1]]}}, float]),
+            true,
+            false,
+        ),
+        (json!([{"name": "zarrs.squeeze"}, float]), true, false),
+        (json!([{"name": "packbits"}]), true, false),
+        (after(spare), true, false),
+        (after(gzip.clone()), false, true),
+        (after(blosc), false, true),
+        (json!([transpose, float]), false, false),
+        (after(json!({"name": "secret"})), false, false),
+        (
+            after(json!({"name": "numcodecs.zlib", "configuration": {"level": 1}})),
+            false,
+            false,
+        ),
+        (
+            after(json!({"name": "bz2", "configuration": {"level": 1}})),
+            false,
+            false,
+        ),
+        (shard(after(gzip.clone()), after(crc)), false, true),
+        (shard(after(zstd.clone()), after(gzip)), false, false),
+        (json!([zstd]), false, false),
+        (json!([float, float]), false, false),
+        (json!([]), false, false),
+    ];
+    for (codecs, runs, draws) in cases {
+        let (fault, opens) = judged(|meta| {
+            meta["chunk_grid"]["configuration"]["chunk_shape"] = json!([64, 64]);
+            meta["codecs"] = codecs.clone();
+        });
+        assert_eq!(opens, runs, "zarrs, {codecs}");
+        match (runs, draws) {
+            (true, true) => assert_eq!(fault, None, "{codecs}"),
+            (true, false) => assert!(
+                matches!(fault, Some(Fault::Drawing(_))),
+                "{codecs} {fault:?}"
+            ),
+            (false, _) => assert!(matches!(fault, Some(Fault::Run(_))), "{codecs} {fault:?}"),
+        }
+    }
+}
+
+/// `Map::read` of the simulator takes these data types of an array of two dimensions.
+#[test]
+fn a_data_type_is_an_error_of_a_run_where_the_simulator_does_not_take_it() {
+    for (name, runs) in [
+        ("float32", true),
+        ("float64", true),
+        ("float16", false),
+        ("uint8", false),
+        ("int32", false),
+        ("bool", false),
+    ] {
+        let (fault, _) = judged(|meta| {
+            meta["data_type"] = json!(name);
+            meta["fill_value"] = json!(0);
+        });
+        match fault {
+            None => assert!(runs, "{name}"),
+            Some(Fault::Run(why)) => assert!(!runs && why.contains(name), "{name}: {why}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    // the simulator refuses what zarrs does, too
+    for (key, value) in [
+        ("shape", json!([100, 100, 100])),
+        ("shape", json!([1, 100])),
+        ("fill_value", json!("nothing")),
+        ("node_type", json!("group")),
+        ("codecs", json!(7)),
+        ("chunk_grid", json!(7)),
+        (
+            "chunk_grid",
+            json!({"name": "regular", "configuration": {"chunk_shape": [0, 9]}}),
+        ),
+        (
+            "chunk_grid",
+            json!({"name": "regular", "configuration": {"chunk_shape": [9]}}),
+        ),
+    ] {
+        let (fault, _) = judged(|meta| meta[key] = value.clone());
+        assert!(
+            matches!(fault, Some(Fault::Run(_))),
+            "{key} {value}: {fault:?}"
+        );
+    }
+    // Studio's own bound is none of the simulator's
+    let (fault, opens) = judged(|meta| {
+        meta["shape"] = json!([8000, 8000]);
+        meta["chunk_grid"]["configuration"]["chunk_shape"] = json!([8000, 8000]);
+    });
+    assert!(
+        opens && matches!(fault, Some(Fault::Drawing(_))),
+        "{fault:?}"
+    );
+}
+
+/// The simulator's reader opens an array of Zarr v2 as well, which Studio does not draw.
+#[test]
+fn a_map_of_zarr_v2_is_judged_as_the_simulator_reads_it() {
+    let plain = json!({
+        "zarr_format": 2, "shape": [100, 100], "chunks": [64, 64], "dtype": "<f4", "order": "C",
+        "compressor": null, "filters": null, "fill_value": 0,
+    });
+    let with = |key: &str, value: Value| {
+        let mut meta = plain.clone();
+        meta[key] = value;
+        meta
+    };
+    let cases = [
+        (plain.clone(), true),
+        (with("dtype", json!(">f8")), true),
+        (with("compressor", json!({"id": "zstd", "level": 1})), true),
+        (with("compressor", json!({"id": "gzip", "level": 1})), false),
+        (with("order", json!("F")), false),
+    ];
+    for (meta, runs) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (fault, opens) = judged_in(dir.path(), ".zarray", &meta);
+        assert_eq!(opens, runs, "zarrs, {meta}");
+        assert_eq!(
+            matches!(fault, Some(Fault::Drawing(_))),
+            runs,
+            "{meta} {fault:?}"
+        );
+        assert_eq!(
+            matches!(fault, Some(Fault::Run(_))),
+            !runs,
+            "{meta} {fault:?}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (fault, _) = judged_in(dir.path(), ".zarray", &with("dtype", json!("|u1")));
+    assert!(matches!(fault, Some(Fault::Run(_))), "{fault:?}");
+}
+
+// --- what is kept -------------------------------------------------------------------------------
+
+/// A store that counts what is read of it.
+struct Counted(FsStore, AtomicUsize);
+
+impl Store for Counted {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: ByteRange,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.get(key, range)
+    }
+}
+
+/// What a map keeps for the next tiles is bounded, and nothing is kept of one that is not shown.
+#[test]
+fn a_map_keeps_no_more_than_it_says_and_nothing_unless_it_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = MapBuilder::new([2100, 1300], |r, c| (r * 7 + c * 3) as f64).chunk([700, 650]);
+    map.write(dir.path());
+    let store = Arc::new(Counted(FsStore::new(dir.path()), AtomicUsize::new(0)));
+    let image = block_on(MapImage::open(store.clone(), &plain())).unwrap();
+    let reads = || store.1.swap(0, Ordering::Relaxed);
+    // reading the range keeps nothing
+    range(&image);
+    assert_eq!((reads(), image.pixels_kept()), (1 + 6, 0));
+    let levels = image.pyramid().levels;
+    let coarse = levels
+        .iter()
+        .position(|l| l.size.iter().all(|n| *n <= OVERVIEW));
+    let coarse = key(coarse.unwrap() as u8, 0, 0);
+    let of = |key| block_on(image.values(key)).unwrap();
+    let first = [of(key(0, 0, 0)), of(coarse)];
+    assert!(image.pixels_kept() > 0);
+    reads();
+    assert_eq!([of(key(0, 0, 0)), of(coarse)], first);
+    assert_eq!(reads(), 0);
+    // and none of it is left once it is not shown, though its tiles are read all the same
+    image.keep(false);
+    assert_eq!(image.pixels_kept(), 0);
+    assert_eq!([of(key(0, 0, 0)), of(coarse)], first);
+    assert!(reads() > 0);
+    assert_eq!(image.pixels_kept(), 0);
+    image.keep(true);
+    of(coarse);
+    assert!(image.pixels_kept() > 0);
+}
+
+/// A map of a chunk past the bound is refused, and one of chunks as large as that is not.
+#[test]
+fn a_chunk_past_the_bound_is_refused() {
+    let side = MAX_CHUNK_PIXELS.isqrt();
+    let said = |chunk: [u64; 2]| {
+        refusal(move |meta| {
+            meta["shape"] = json!([side + 1, side + 1]);
+            meta["chunk_grid"]["configuration"]["chunk_shape"] = json!(chunk);
+        })
+    };
+    let why = said([side, side + 1]);
+    assert!(
+        why.contains("4096 x 4097 pixels") && why.contains("4096 x 4096"),
+        "{why}"
+    );
+    // (none of its four chunks is written: each is the fill value)
+    let dir = tempfile::tempdir().unwrap();
+    let mut meta = MapBuilder::new([1, 1], |_, _| 1.0).metadata();
+    meta["shape"] = json!([2 * side, 2 * side]);
+    meta["fill_value"] = json!(3);
+    meta["chunk_grid"]["configuration"]["chunk_shape"] = json!([side, side]);
+    std::fs::write(dir.path().join("zarr.json"), meta.to_string()).unwrap();
+    let image = open(dir.path(), &plain()).unwrap();
+    assert_eq!(range(&image), Some([3.0, 3.0]));
 }

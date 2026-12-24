@@ -575,7 +575,10 @@ impl Builder {
         }
         // another program may have changed them
         let returned = |e: &egui::Event| matches!(e, egui::Event::WindowFocused(true));
-        self.look_due |= ctx.input(|i| i.events.iter().any(returned));
+        if ctx.input(|i| i.events.iter().any(returned)) {
+            self.look_due = true;
+            self.maps.read_the_broken();
+        }
         if self.look_due && self.looking.in_flight() == 0 {
             self.look_due = false;
             let (files, ctx) = (self.files.clone(), ctx.clone());
@@ -592,6 +595,7 @@ impl Builder {
     fn know(&mut self, mut facts: Facts) {
         // (what the maps hold is read apart from the files)
         facts.maps.clone_from(&self.facts.maps);
+        facts.map_faults.clone_from(&self.facts.map_faults);
         if facts != self.facts {
             self.facts = facts;
             self.facts_read += 1;

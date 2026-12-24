@@ -20,7 +20,8 @@ const FROM_MAP: &str = "From a map";
 /// The width of the box that switches, beside a number, points.
 const SWITCH: f32 = 28.0;
 
-/// The most points of equal first values, and of those outside the map, that are marked: each is a message of the table.
+/// The most points of equal first values, and of those outside the map, that are marked: each is a
+/// message of the table.
 const MAX_MARKED: usize = 200;
 
 /// What the row of a coefficient says is to be done.
@@ -94,13 +95,9 @@ impl BuilderEditors<'_> {
             MapFact::Failed => {
                 format!("The map {name} cannot be read, so its range is not known.")
             }
-            MapFact::Range { values, every } => {
-                let [least, most] = Ends::of(*values).words();
-                let range = format!("The map {name} goes from {least} to {most}");
-                match every {
-                    0 | 1 => format!("{range}."),
-                    n => format!("{range} in the pixels looked at, one of {n} along each side."),
-                }
+            MapFact::Range(range) => {
+                let [least, most] = Ends::of(*range).words();
+                format!("The map {name} goes from {least} to {most}.")
             }
         })
     }
@@ -113,7 +110,8 @@ impl BuilderEditors<'_> {
     }
 
     /// Draws the points of a table, under the form's heading of them. Those of the same first value
-    /// are marked, and those outside the range of the map. (When they are sorted is the builder's: `builder/order.rs`.)
+    /// are marked, and those outside the range of the map. (When they are sorted is the builder's:
+    /// `builder/order.rs`.)
     pub(super) fn points(&mut self, ui: &mut Ui, field: &Field<'_>) -> Vec<FormEdit> {
         let points = field.value.and_then(Value::as_array).map_or(&[][..], |v| v);
         let range = self.range_of(&field.pointer);

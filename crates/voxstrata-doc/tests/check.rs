@@ -12,7 +12,7 @@ use voxstrata_doc::builder::check::place::place;
 use voxstrata_doc::builder::check::{
     Checked, Checker, Engine, Layer, Level, MAX_MESSAGES, Named, offered, tags,
 };
-use voxstrata_doc::builder::facts::{Facts, FileFact, MeshTag};
+use voxstrata_doc::builder::facts::{Facts, FileFact, MapFault, MeshTag};
 use voxstrata_doc::command::{At, Part};
 
 static CHECKER: LazyLock<Checker> = LazyLock::new(Checker::new);
@@ -1469,6 +1469,82 @@ fn a_file_is_told_by_what_is_known_of_it() {
         with(FileFact::Reading),
         one(Level::Note, "cell.xml is being read.")
     );
+}
+
+/// The simulator reads the maps a study names: what is wrong with another one blocks no run, and
+/// neither does what only Studio does not do.
+#[test]
+fn a_map_is_an_error_where_a_run_would_fail_of_it() {
+    let (study, mut scene) = mapped();
+    let spare = json!({
+        "id": "spare", "path": "spare.zarr", "units": "1", "um_per_px": 1, "origin_um": [0, 0]
+    });
+    scene["maps"].as_array_mut().unwrap().push(spare);
+    let last = scene["maps"].as_array().unwrap().len() - 1;
+    let used = scene["maps"][0]["id"].as_str().unwrap().to_owned();
+    let said = |i: usize, facts: Facts| {
+        let at = At::new(Part::Scene, format!("/maps/{i}/path"));
+        let checked = CHECKER.check(&study, &scene, &facts);
+        let mut of = checked.messages.into_iter().filter(|m| m.at == at);
+        let one = of.next().map(|m| (m.level, m.text));
+        assert!(of.next().is_none());
+        one
+    };
+    let file = |i: usize, fact: FileFact| {
+        let at = At::new(Part::Scene, format!("/maps/{i}/path"));
+        said(
+            i,
+            Facts {
+                files: [(at, fact)].into(),
+                ..Facts::default()
+            },
+        )
+    };
+    let values = |i: usize, fault: MapFault| {
+        let id = [used.clone(), "spare".into()][usize::from(i == last)].clone();
+        said(
+            i,
+            Facts {
+                map_faults: [(id, fault)].into(),
+                ..Facts::default()
+            },
+        )
+    };
+    let not_used = "Nothing in the study uses it, so a run does not read it.";
+    let level = |said: &Option<(Level, String)>| said.as_ref().map(|(level, _)| *level);
+    let ends = |said: &Option<(Level, String)>, end: &str| said.as_ref().unwrap().1.ends_with(end);
+    let why = || "it is so.".to_owned();
+    for of in [
+        &(|i| file(i, FileFact::Missing)) as &dyn Fn(usize) -> Option<(Level, String)>,
+        &|i| file(i, FileFact::Unreadable(why())),
+        &|i| values(i, MapFault::Broken(why())),
+    ] {
+        let (first, other) = (of(0), of(last));
+        assert_eq!(level(&first), Some(Level::Error));
+        assert!(!ends(&first, not_used));
+        assert_eq!(level(&other), Some(Level::Warning));
+        assert!(ends(&other, not_used), "{other:?}");
+    }
+    for i in [0, last] {
+        for said in [
+            file(i, FileFact::NotDrawn(why())),
+            values(i, MapFault::NotDrawn(why())),
+        ] {
+            assert_eq!(level(&said), Some(Level::Warning));
+            assert!(said.as_ref().unwrap().1.starts_with("Studio cannot draw "));
+            assert!(ends(&said, "it is so. The simulator reads it."), "{said:?}");
+        }
+        assert_eq!(level(&values(i, MapFault::Empty)), Some(Level::Warning));
+        assert_eq!(file(i, FileFact::Found), None);
+    }
+    // what is wrong with the file is said once
+    let at = At::new(Part::Scene, "/maps/0/path");
+    let both = Facts {
+        files: [(at, FileFact::Unreadable(why()))].into(),
+        map_faults: [(used.clone(), MapFault::Broken(why()))].into(),
+        ..Facts::default()
+    };
+    assert_eq!(level(&said(0, both)), Some(Level::Error));
 }
 
 #[test]

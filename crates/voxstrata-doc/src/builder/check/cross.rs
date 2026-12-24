@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::names::Names;
 use super::{Checked, Engine, Layer, Level, Message, Told, cut, cut_path, typed};
-use crate::builder::facts::{Facts, FileFact};
+use crate::builder::facts::{Facts, FileFact, MapFault};
 use crate::builder::paths::{self, Role};
 use crate::command::{At, Part};
 
@@ -90,7 +90,15 @@ pub(super) fn studio(
 /// Takes a message.
 pub(super) type Say<'a> = &'a mut dyn FnMut(Level, At, String);
 
+/// Of a map no part of the study names, after what is wrong with it.
+const NOT_USED: &str = " Nothing in the study uses it, so a run does not read it.";
+
+/// What is known of each file. What a run would fail of is an error. The simulator reads the maps
+/// that the study names and no other (`read_maps` in its `crates/simulation/src/lib.rs`), so what is
+/// wrong with another one is a warning, and so is what only Studio does not do with a map.
 fn files(study: &Value, scene: &Value, facts: &Facts, say: Say) {
+    let mut used = HashSet::new();
+    maps_named(study, &mut used);
     for file in paths::paths(study, scene) {
         let what = match file.role {
             Role::Scene => "the scene",
@@ -100,26 +108,69 @@ fn files(study: &Value, scene: &Value, facts: &Facts, say: Say) {
             Role::Vessels => "the vessels",
             Role::Map => "the map",
         };
+        let map = (file.role == Role::Map).then(|| {
+            let map = file.at.pointer.rsplit_once('/').map_or("", |(map, _)| map);
+            let id = scene.pointer(map).and_then(|map| map["id"].as_str());
+            id.unwrap_or_default()
+        });
+        let (level, rest) = match map {
+            Some(id) if !used.contains(id) => (Level::Warning, NOT_USED),
+            _ => (Level::Error, ""),
+        };
         let path = cut_path(&file.path);
         if path.is_empty() {
-            let text = format!("No file is given for {what}: choose one.");
-            say(Level::Error, file.at, text);
+            let text = format!("No file is given for {what}: choose one.{rest}");
+            say(level, file.at, text);
             continue;
         }
+        let not_drawn =
+            |why: &str| format!("Studio cannot draw {path}: {why} The simulator reads it.");
         match facts.files.get(&file.at) {
             Some(FileFact::Missing) => {
-                let text = format!("{path} is not there: choose {what} again.");
-                say(Level::Error, file.at, text);
+                let text = format!("{path} is not there: choose {what} again.{rest}");
+                say(level, file.at, text);
             }
             Some(FileFact::Unreadable(why)) => {
-                let text = format!("{path} cannot be read: {why}");
-                say(Level::Error, file.at, text);
+                let text = format!("{path} cannot be read: {why}{rest}");
+                say(level, file.at, text);
             }
+            Some(FileFact::NotDrawn(why)) => say(Level::Warning, file.at, not_drawn(why)),
             Some(FileFact::Reading) => {
                 say(Level::Note, file.at, format!("{path} is being read."));
             }
-            Some(FileFact::Found) | None => {}
+            Some(FileFact::Found) | None => match map.and_then(|id| facts.map_faults.get(id)) {
+                Some(MapFault::Broken(why)) => {
+                    let text = format!("{path} cannot be read: {why}{rest}");
+                    say(level, file.at, text);
+                }
+                Some(MapFault::NotDrawn(why)) => say(Level::Warning, file.at, not_drawn(why)),
+                Some(MapFault::Empty) => {
+                    let text =
+                        format!("No pixel of {path} has a value, so nothing of it is drawn.");
+                    say(Level::Warning, file.at, text);
+                }
+                None => {}
+            },
         }
+    }
+}
+
+/// Adds the maps that `value`, a part of a study, names: in the tables of its coefficients, for the
+/// direction of its perfusion and where a parameter of its cells is replaced, always as `map`.
+fn maps_named<'a>(value: &'a Value, named: &mut HashSet<&'a str>) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match value {
+                    Value::String(map) if key == "map" => {
+                        named.insert(map);
+                    }
+                    _ => maps_named(value, named),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| maps_named(item, named)),
+        _ => {}
     }
 }
 

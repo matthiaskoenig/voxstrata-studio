@@ -2,9 +2,10 @@
 //! thread, for the view that draws them and for the tables that name them.
 //!
 //! They are read anew when the valid scene is another one, or when one of their paths leads
-//! elsewhere or to something else, and not when a file changes by itself. What was asked for has a
-//! number, which every read looks at before each of its chunks: one that is out of date ends there,
-//! and its answer is let go. Until the new answer is there the old one is drawn.
+//! elsewhere or to something else, and not when a file changes by itself; but for one that is
+//! broken, once the user comes back to the window. What was asked for has a number, which every read
+//! looks at before each of its chunks: one that is out of date ends there, and its answer is let go.
+//! Until the new answer is there the old one is drawn.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use contracts::{MapSpec, Scene};
 use egui::Context;
 use voxstrata_data::{BoxFuture, DataError};
-use voxstrata_doc::builder::facts::{FileFact, MapFact};
+use voxstrata_doc::builder::facts::{FileFact, MapFact, MapFault};
 use voxstrata_doc::builder::shape::map_not_drawn;
 use voxstrata_doc::command::{At, Part};
 use voxstrata_io::IoError;
@@ -22,7 +23,7 @@ use voxstrata_io::map::{MapImage, Survey};
 use voxstrata_render::{Colormap, Rgba8Tile, SlideId, TileKey};
 
 use super::checks::CheckId;
-use super::files::Files;
+use super::files::{Files, with_stop};
 use super::{Builder, Place};
 use crate::open_form::sentence;
 use crate::reads::Reads;
@@ -34,7 +35,7 @@ pub(crate) const COLOURS: Colormap = Colormap::Viridis;
 /// What is said of a map where there are no files, as in a page.
 const NO_FILES: &str = "A page reads no files of this machine, so the map is not drawn.";
 
-/// The maps read at once: each may hold a large chunk.
+/// The maps read at once: each may hold a chunk of the largest size.
 const AT_ONCE: usize = 2;
 
 /// A map that was read and can be drawn.
@@ -76,6 +77,8 @@ pub(crate) struct SceneMap {
     pub(crate) state: State,
     /// What of it is drawn: while it is read anew, what it was.
     pub(crate) drawn: Option<Arc<ReadMap>>,
+    /// What its values have against them, for the check: while they are read anew, what they had.
+    fault: Option<MapFault>,
 }
 
 impl SceneMap {
@@ -83,17 +86,22 @@ impl SceneMap {
         match (&self.state, &self.drawn) {
             (State::Not(_, fact), _) => *fact,
             // (what it was, while it is read anew)
-            (_, Some(map)) => MapFact::Range {
-                values: map.range,
-                every: map.image.every(),
-            },
+            (_, Some(map)) => MapFact::Range(map.range),
             (_, None) => MapFact::Reading,
         }
     }
 }
 
 /// What a read says: none where it was told to stop.
-type Answer = Result<Option<(MapImage, Survey)>, String>;
+type Answer = Result<Option<(MapImage, Survey)>, Failed>;
+
+/// Why a map was not read.
+enum Failed {
+    /// It is none that Studio draws.
+    Opening(IoError),
+    /// Its values cannot be read.
+    Reading(IoError),
+}
 
 /// The maps of the newest valid scene.
 #[derive(Default)]
@@ -131,6 +139,24 @@ impl Maps {
         facts.collect()
     }
 
+    /// What their values have against them, by their ids.
+    fn faults(&self) -> BTreeMap<String, MapFault> {
+        let faults = self.all.iter();
+        let faults = faults.filter_map(|map| Some((map.spec.id.clone(), map.fault.clone()?)));
+        faults.collect()
+    }
+
+    /// Reads those anew whose values could not be read: they may have been written since.
+    pub(super) fn read_the_broken(&mut self) {
+        for (i, map) in self.all.iter_mut().enumerate() {
+            if matches!(map.fault, Some(MapFault::Broken(_))) && map.state != State::Reading {
+                map.state = State::Reading;
+                self.due.push_back(i);
+                self.changed = true;
+            }
+        }
+    }
+
     /// Asks for the maps of `scene`: each with where it is, or why it is nowhere, and what is known
     /// of the file there.
     fn ask(&mut self, scene: &Scene, at: Vec<(Result<PathBuf, String>, Option<FileFact>)>) {
@@ -159,14 +185,16 @@ impl Maps {
                 }
             };
             let path = path.ok();
-            // (another file is not what is drawn of this one)
-            let drawn = was.filter(|was| was.path == path).and_then(|was| was.drawn);
+            // (another file is not what is known of this one)
+            let was = was.filter(|was| was.path == path && state == State::Reading);
+            let (drawn, fault) = was.map_or((None, None), |was| (was.drawn, was.fault));
             self.all.push(SceneMap {
                 spec: spec.clone(),
                 path,
                 file,
-                drawn: drawn.filter(|_| state == State::Reading),
                 state,
+                drawn,
+                fault,
             });
         }
     }
@@ -188,6 +216,7 @@ impl Maps {
             for (_, map) in begun.filter(|(i, map)| map.state == State::Reading && !due.contains(i))
             {
                 let why = format!("Studio failed while it read the map: {why}.");
+                map.fault = Some(MapFault::NotDrawn(why.clone()));
                 map.state = State::Not(why, MapFact::Failed);
                 map.drawn = None;
             }
@@ -202,6 +231,7 @@ impl Maps {
             let Some(store) = disk.map(path) else {
                 self.changed = true;
                 self.all[i].state = State::Not(NO_FILES.into(), MapFact::Failed);
+                self.all[i].fault = None;
                 continue;
             };
             let spec = map.spec.clone();
@@ -209,13 +239,12 @@ impl Maps {
             self.reads.spawn(async move {
                 let go_on = || asked.load(Ordering::Relaxed) == now;
                 let read = async {
-                    let image = MapImage::open(store, &spec).await?;
-                    let survey = image.survey(&go_on).await?;
+                    let image = MapImage::open(store, &spec).await;
+                    let image = image.map_err(Failed::Opening)?;
+                    let survey = image.survey(&go_on).await.map_err(Failed::Reading)?;
                     Ok(survey.map(|survey| (image, survey)))
                 };
-                let answer = read
-                    .await
-                    .map_err(|why: IoError| sentence(&why.to_string()));
+                let answer = read.await;
                 ctx.request_repaint();
                 (now, i, answer)
             });
@@ -224,49 +253,58 @@ impl Maps {
 
     fn answered(&mut self, i: usize, answer: Answer) {
         let map = &mut self.all[i];
-        let not = |why: String, fact| (State::Not(why, fact), None);
-        (map.state, map.drawn) = match answer {
+        let before = map.drawn.take();
+        let not_drawn = |why: String| (why.clone(), Some(MapFault::NotDrawn(why)));
+        let ((why, fault), fact) = match answer {
             // (one that was told to stop is not of what is asked for now)
-            Ok(None) => return,
-            Err(why) => not(why, MapFact::Failed),
+            Ok(None) => {
+                map.drawn = before;
+                return;
+            }
+            Err(Failed::Opening(why)) => (not_drawn(with_stop(&why.to_string())), MapFact::Failed),
+            Err(Failed::Reading(why)) => {
+                let why = format!("a chunk of it cannot be read ({why}).");
+                ((why.clone(), Some(MapFault::Broken(why))), MapFact::Failed)
+            }
             Ok(Some((image, survey))) => match survey.range {
-                None => not("No pixel of it has a value.".into(), MapFact::Empty),
+                None => {
+                    let why = "No pixel of it has a value.".to_owned();
+                    ((why, Some(MapFault::Empty)), MapFact::Empty)
+                }
                 Some(range) => {
-                    let known = MapFact::Range {
-                        values: range,
-                        every: image.every(),
-                    };
-                    let bounds = image.bounds_um();
                     let large = range.iter().any(|v| !(*v as f32).is_finite());
-                    let same = map.drawn.take().filter(|drawn| {
-                        drawn.survey == survey
-                            && drawn.spec == map.spec
-                            && drawn.image.size() == image.size()
+                    let large = large.then(|| {
+                        "its values are too large to be drawn: a picture is of 32 bit numbers."
+                            .to_owned()
                     });
-                    match (map_not_drawn(bounds), same) {
-                        (Some(why), _) => not(why, known),
-                        (None, _) if large => not(
-                            "Its values are too large to be drawn: a picture is of 32 bit numbers."
-                                .into(),
-                            known,
-                        ),
-                        // (its picture stays, with the tiles that are read)
-                        (None, Some(same)) => (State::Ready, Some(same)),
-                        (None, None) => {
-                            self.pictures += 1;
-                            let read = ReadMap {
-                                id: self.pictures,
-                                image,
-                                range,
-                                survey,
-                                spec: map.spec.clone(),
-                            };
-                            (State::Ready, Some(Arc::new(read)))
+                    match map_not_drawn(image.bounds_um()).or(large) {
+                        Some(why) => (not_drawn(why), MapFact::Range(range)),
+                        None => {
+                            // (its picture stays, with the tiles that are read)
+                            let same = before.filter(|drawn| {
+                                drawn.survey == survey
+                                    && drawn.spec == map.spec
+                                    && drawn.image.size() == image.size()
+                            });
+                            map.drawn = Some(same.unwrap_or_else(|| {
+                                self.pictures += 1;
+                                Arc::new(ReadMap {
+                                    id: self.pictures,
+                                    image,
+                                    range,
+                                    survey,
+                                    spec: map.spec.clone(),
+                                })
+                            }));
+                            (map.state, map.fault) = (State::Ready, None);
+                            return;
                         }
                     }
                 }
             },
         };
+        map.state = State::Not(sentence(&why), fact);
+        map.fault = fault;
     }
 }
 
@@ -293,8 +331,13 @@ impl Builder {
         }
         self.maps.follow(ctx, disk);
         if std::mem::take(&mut self.maps.changed) {
-            // (no check asks for them, so what was checked is not out of date)
+            // (no check asks for the range, so what was checked is not out of date)
             self.facts.maps = self.maps.facts();
+            let faults = self.maps.faults();
+            if faults != self.facts.map_faults {
+                self.facts.map_faults = faults;
+                self.facts_read += 1;
+            }
         }
     }
 

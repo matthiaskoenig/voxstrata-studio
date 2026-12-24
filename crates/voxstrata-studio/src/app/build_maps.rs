@@ -9,9 +9,11 @@ use std::time::Duration;
 use egui::{Color32, Rect, RichText, Sense, Ui};
 use glam::Vec3;
 use voxstrata_render::{Gpu, Layer, Renderer, SlideId, TileKey};
+use voxstrata_ui::theme_in;
 use voxstrata_ui::widgets::form::one_line;
-use voxstrata_ui::widgets::{Colorbar, Corner, OVERLAY_INSET, format_value, overlay, switch};
-use voxstrata_ui::{text_in, weight};
+use voxstrata_ui::widgets::{
+    Colorbar, Corner, OVERLAY_INSET, format_value, overlay_opaque, switch,
+};
 
 use super::legends::{CHROME_GAP, LEGEND_BAR};
 use crate::builder::Builder;
@@ -19,6 +21,9 @@ use crate::builder::maps::{COLOURS, ReadMap, SceneMap, State};
 use crate::builder::scene_view::{SceneView, map_layer};
 use crate::open_form::sentence;
 use crate::tiles::{TileLoader, malformed};
+
+/// The width of the list where nothing is drawn, points: that of a few words a line.
+const ALONE: f32 = 320.0;
 
 /// The least height of the list, points: with less room it covers what stands under it.
 const LEAST: f32 = 56.0;
@@ -111,7 +116,10 @@ impl MapsUi {
             is_kept
         });
         for (id, (name, map)) in drawn {
-            if self.on.contains(name) && !self.pictures.contains_key(&id) {
+            let is_on = self.on.contains(name);
+            // (one that is switched off has its tiles still, and nothing of its file)
+            map.image.keep(is_on);
+            if is_on && !self.pictures.contains_key(&id) {
                 renderer.add_slide(id, map.image.pyramid());
                 tiles.add_slide(id, Some(map.clone()), None);
                 self.pictures.insert(id, map.clone());
@@ -164,19 +172,13 @@ impl MapsUi {
             // (the view under it takes no wheel and no click there)
             ui.interact(place, id.with("ground"), Sense::click_and_drag());
         }
-        overlay(ui, room, Corner::TopRight, id, |ui| {
+        overlay_opaque(ui, room, Corner::TopRight, id, |ui| {
             // (as high as the maps need, and it scrolls where there is less room)
             let high = self.high.clamp(1.0, most);
             let scroll = egui::ScrollArea::vertical().id_salt("maps");
             let scroll = scroll.max_height(high).min_scrolled_height(high);
             let shown = scroll.show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    ui.label(text_in(ui, "Maps", weight::SEMIBOLD));
-                    for (i, map) in maps.iter().enumerate() {
-                        ui.push_id(i, |ui| self.row(ui, builder, map, width));
-                    }
-                });
+                self.rows(ui, builder, width);
             });
             if (shown.content_size.y - self.high).abs() > 0.5 {
                 self.high = shown.content_size.y;
@@ -184,6 +186,46 @@ impl MapsUi {
             }
         });
         self.place = voxstrata_ui::widgets::overlay_rect(ui.ctx(), room, Corner::TopRight, id);
+    }
+
+    /// Lists the maps where nothing is drawn of the scene: why none of them is.
+    pub(super) fn list_alone(&mut self, ui: &mut Ui, builder: &Builder) {
+        self.place = None;
+        if builder.scene_maps().is_empty() {
+            return;
+        }
+        let room = ui.available_width();
+        let width = ALONE.min(room);
+        let spacing = ui.spacing().item_spacing;
+        ui.horizontal_top(|ui| {
+            // (nothing between the margin and the list, which is in the middle)
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(0.5 * (room - width));
+            let scroll = egui::ScrollArea::vertical().id_salt("maps alone");
+            scroll.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = spacing;
+                self.rows(ui, builder, width);
+            });
+        });
+    }
+
+    /// Draws the heading of the maps and a row for each.
+    fn rows(&mut self, ui: &mut Ui, builder: &Builder, width: f32) {
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            // (as that of the boundaries: `geometry::key_ui`)
+            let heading = RichText::new("Maps").weak().size(theme_in(ui).text.small);
+            ui.label(heading);
+            for (i, map) in builder.scene_maps().iter().enumerate() {
+                ui.push_id(i, |ui| self.row(ui, builder, map, width));
+            }
+        });
+    }
+
+    /// The pixels of the maps that are kept in memory.
+    pub(super) fn pixels_kept(&self, builder: &Builder) -> usize {
+        let drawn = builder.scene_maps().iter().filter_map(|m| m.drawn.as_ref());
+        drawn.map(|map| map.image.pixels_kept()).sum()
     }
 
     /// Draws the switch of `map`, its scale where it is shown, and what there is to say of it.
@@ -235,7 +277,7 @@ impl MapsUi {
                 });
                 if read.image.every() > 1 {
                     let every = ordinal(read.image.every());
-                    let said = format!("Every {every} pixel is drawn, and the range is of those.");
+                    let said = format!("Every {every} pixel is drawn. The range is of all.");
                     say(ui, &said);
                 }
                 if is_beside(builder.scene_view(), read) {

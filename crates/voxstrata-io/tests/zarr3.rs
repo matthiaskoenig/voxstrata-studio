@@ -443,3 +443,41 @@ fn metadata_past_a_limit_are_not_read() {
     let why = read.map(|_| ()).unwrap_err().to_string();
     assert!(why.contains("larger than"), "{why}");
 }
+
+/// A store that is written anew while it is read: what is read of a file is of one file, whichever
+/// it is.
+#[test]
+fn the_end_of_a_file_that_is_replaced_is_the_end_of_one_of_them() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let place = dir.path().join("a");
+    // (one is long and one is short, and each ends in its mark)
+    let files = [(900, 1u8), (100, 2u8)].map(|(n, mark)| {
+        let mut bytes = vec![0; n];
+        bytes.extend([mark; 8]);
+        bytes
+    });
+    std::fs::write(&place, &files[0]).unwrap();
+    let done = AtomicBool::new(false);
+    let store = FsStore::new(dir.path());
+    let wrong = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let other = dir.path().join("b");
+            for bytes in files.iter().cycle() {
+                if done.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::fs::write(&other, bytes).unwrap();
+                std::fs::rename(&other, &place).unwrap();
+            }
+        });
+        let is_wrong = |_: &u32| {
+            let end = pollster::block_on(store.get("a", ByteRange::Suffix(8)));
+            !matches!(end, Ok(Some(end)) if end == [1; 8] || end == [2; 8])
+        };
+        let wrong = (0..50_000).filter(is_wrong).count();
+        done.store(true, Ordering::Relaxed);
+        wrong
+    });
+    assert_eq!(wrong, 0);
+}
