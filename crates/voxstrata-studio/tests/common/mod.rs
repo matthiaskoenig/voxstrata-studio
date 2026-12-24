@@ -17,6 +17,45 @@ pub fn in_a_link(path: &Path) -> String {
     path.display().to_string().replace('\\', "%5C")
 }
 
+/// The seconds a frame moves the window's clock on while the window works.
+const WORKING: f64 = 0.005;
+
+/// Step the window once. A frame of the harness moves the window's clock on by 0.25 s, however
+/// short it took; while something is read or drawn it is moved on by [`WORKING`] instead, no more
+/// than the frame takes with the wait after it. So the clock never outruns the work: a store read
+/// again every second of it rests between two reads, however long one takes.
+#[allow(dead_code, reason = "not every test asks")]
+pub fn step(h: &mut Harness<'static, StudioApp>) {
+    if !h.state().settled() {
+        let now = h.ctx.input(|i| i.time);
+        h.input_mut().time = Some(now + WORKING);
+    }
+    h.step();
+}
+
+/// Step until what the window reads and draws arrived. Unlike [`settle`] it ends also where the
+/// window is drawn again by a timer (a run which goes on).
+#[allow(dead_code, reason = "not every test asks")]
+pub fn arrive(h: &mut Harness<'static, StudioApp>) {
+    let start = Instant::now();
+    loop {
+        step(h);
+        if h.state().settled() {
+            // one more frame shows what arrived last
+            step(h);
+            if h.state().settled() {
+                return;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "not all arrived: {}",
+            h.state().unsettled()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Step until every brick the views asked for arrived and was drawn and the interface rests
 /// (no animation, no popup opening, no repaint asked for). A software rasterizer (WARP on
 /// Windows CI) takes far more frames for that than a harness's `max_steps`, and up to minutes
@@ -32,7 +71,7 @@ pub fn settle(h: &mut Harness<'static, StudioApp>) {
                 .unwrap_or(300),
         )
     {
-        h.step();
+        step(h);
         if h.state().settled() && !h.ctx.has_requested_repaint() {
             // one more frame draws what arrived last
             h.step();
