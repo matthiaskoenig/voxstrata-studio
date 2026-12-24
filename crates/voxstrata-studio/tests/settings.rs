@@ -1,6 +1,6 @@
-//! The settings: kept in a file, changed in their dialog, checked as they are typed. Every window
-//! here has a folder of its own for them and an environment of the test's own, so none sees those
-//! of the user of this machine.
+//! The settings: kept in a file, changed in their dialog, checked as they are typed; a program
+//! named there is started only once it is meant. Every window here has a folder of its own for them
+//! and an environment of the test's own, so none sees those of the user of this machine.
 #![cfg(not(target_arch = "wasm32"))]
 
 #[path = "common/build.rs"]
@@ -27,11 +27,11 @@ use egui_kittest::SnapshotResults;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use voxstrata_compute::find::CONTRACTS_VERSION;
+use voxstrata_compute::find::{CONTRACTS_VERSION, VERSION_WITHIN};
 use voxstrata_devhost::fakes;
 use voxstrata_studio::StudioApp;
 use voxstrata_studio::settings::{
-    self, Check, ComposeSettings, FILE, Finding, Grade, Item, Settings,
+    self, Asked, Check, ComposeSettings, FILE, Finding, Grade, Item, Settings,
 };
 
 const SIZE: [f32; 2] = [1280.0, 800.0];
@@ -299,6 +299,56 @@ fn settings_that_cannot_be_written_say_so_and_are_used() {
 }
 
 #[test]
+fn a_file_that_cannot_be_read_stays_in_its_place_when_the_new_one_is_not_written() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(FILE);
+    std::fs::write(&file, "{").unwrap();
+    // (the new one is written under this name first, and it is taken)
+    let taken = format!(".{FILE}.{}.tmp", std::process::id());
+    std::fs::write(root.path().join(&taken), "").unwrap();
+    let mut h = settled(root.path(), vec![]);
+    open_dialog(&mut h);
+    type_into(&mut h, "Folder of runs", "/b");
+    until_said(&mut h, "The settings are not saved");
+    settle(&mut h);
+    assert_eq!(files(root.path()), [taken.as_str(), FILE]);
+    assert_eq!(std::fs::read(&file).unwrap(), b"{");
+    assert_says(
+        &h,
+        &format!("The file that could not be read is still {}", text(&file)),
+    );
+    // once it can be written it is, and the old one is beside it
+    std::fs::remove_file(root.path().join(&taken)).unwrap();
+    type_into(&mut h, "Folder of runs", "/c");
+    until_said(&mut h, "settings.unreadable.json");
+    settle(&mut h);
+    assert_eq!(kept(root.path()), json!({"runs": "/c"}));
+    assert_eq!(files(root.path()), [FILE, "settings.unreadable.json"]);
+}
+
+#[test]
+fn a_change_that_was_not_saved_and_is_taken_back_leaves_nothing_to_say() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join(FILE), r#"{"runs": "/a"}"#).unwrap();
+    let taken = format!(".{FILE}.{}.tmp", std::process::id());
+    std::fs::write(root.path().join(taken), "").unwrap();
+    let mut h = settled(root.path(), vec![]);
+    open_dialog(&mut h);
+    type_into(&mut h, "Folder of runs", "/b");
+    until_said(&mut h, "The settings are not saved");
+    // (what the toast said is gone with it)
+    click(&mut h, "Close");
+    settle(&mut h);
+    open_dialog(&mut h);
+    type_into(&mut h, "Folder of runs", "/a");
+    settle(&mut h);
+    for _ in 0..120 {
+        h.step();
+    }
+    assert!(!says(&h, "The settings are not saved"));
+}
+
+#[test]
 fn what_another_studio_wrote_is_kept() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join(FILE);
@@ -402,6 +452,7 @@ fn the_simulator_found_is_shown_with_its_version_and_what_named_it() {
     wait(&mut h);
     assert_eq!(starts(&of_variable), 1);
     type_into(&mut h, "Simulator", &text(&setting));
+    h.key_press(Key::Enter);
     settle(&mut h);
     assert_says(&h, &format!("voxstrata {CONTRACTS_VERSION}"));
     assert!(!says(&h, "VOXSTRATA_BIN:") && !says(&h, "Studio is built for"));
@@ -485,12 +536,15 @@ type Answers = Arc<Mutex<Vec<(Item, String, Sender<Vec<Finding>>)>>>;
 fn held_check() -> (Check, Answers) {
     let answers = Answers::default();
     let asked = answers.clone();
-    let check: Check = Arc::new(move |item, text, _env| {
+    let check: Check = Arc::new(move |item, of: &Asked| {
         if item != Item::Simulator {
             return Vec::new();
         }
         let (answer, answered): (_, Receiver<Vec<Finding>>) = channel();
-        asked.lock().unwrap().push((item, text.to_owned(), answer));
+        asked
+            .lock()
+            .unwrap()
+            .push((item, of.text.to_owned(), answer));
         let bound = Duration::from_secs(60);
         answered.recv_timeout(bound).unwrap_or_default()
     });
@@ -545,7 +599,7 @@ fn one_check_of_a_field_runs_at_a_time_and_the_newest_text_wins() {
 #[test]
 fn a_check_that_fails_says_so() {
     let root = tempfile::tempdir().unwrap();
-    let check: Check = Arc::new(|item, _, _| match item {
+    let check: Check = Arc::new(|item, _| match item {
         Item::Runs => panic!("the disk is gone"),
         _ => Vec::new(),
     });
@@ -555,29 +609,175 @@ fn a_check_that_fails_says_so() {
     assert_says(&h, "Studio failed while it checked this: the disk is gone.");
 }
 
+/// Types `text` at the end of the setting `name`, which has the keyboard then.
+fn type_on(h: &mut Window, name: &str, text: &str) {
+    h.get_by_role_and_label(role(name), name).focus();
+    h.key_press(Key::End);
+    h.step();
+    h.event(egui::Event::Text(text.into()));
+    h.step();
+}
+
+const ASKS: &str = "A program. Press Enter to ask for its version.";
+
 #[test]
-fn typing_starts_no_process_per_key() {
+fn a_program_on_the_way_to_the_one_typed_is_never_started() {
     let root = tempfile::tempdir().unwrap();
-    let (dir, program) = simulator(json!({"version_ms": 300}));
+    let (dir, on_the_way) = simulator(json!({}));
+    // `/home/me/run` is a program, and what is typed is `/home/me/run-mine/voxstrata`
+    let mine = PathBuf::from(format!("{}-mine", text(&on_the_way)));
+    std::fs::create_dir(&mine).unwrap();
+    let meant = fakes::simulator(&json!({"version": "9.9.9", "pids": "../mine.txt"}), &mine);
+    let rest = text(&meant)[text(&on_the_way).len()..].to_owned();
+    let mut h = settled(root.path(), vec![]);
+    open_dialog(&mut h);
+    type_into(&mut h, "Simulator", &text(&on_the_way));
+    // (it settles once the check of the text is back: each pause is longer than the delay)
+    settle(&mut h);
+    assert_eq!(starts(&dir), 0, "started on the way");
+    assert_says(&h, ASKS);
+    for key in rest.chars() {
+        type_on(&mut h, "Simulator", &key.to_string());
+        settle(&mut h);
+        assert_eq!(starts(&dir), 0, "started on the way");
+    }
+    assert_says(&h, ASKS);
+    let started = dir.path().join("mine.txt");
+    assert!(!started.exists(), "it is started before it is meant");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_says(&h, "voxstrata 9.9.9");
+    assert!(started.exists());
+    assert_eq!(starts(&dir), 0);
+}
+
+#[test]
+fn enter_asks_the_program_for_its_version() {
+    let root = tempfile::tempdir().unwrap();
+    let (dir, program) = simulator(json!({"version": "9.9.9"}));
+    let mut h = settled(root.path(), vec![]);
+    open_dialog(&mut h);
+    // (at once, though the text is not checked yet)
+    type_into(&mut h, "Simulator", &text(&program));
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_says(&h, "voxstrata 9.9.9");
+    assert!(!says(&h, ASKS));
+    assert_eq!(starts(&dir), 1);
+    // the field keeps the keyboard; left later, there is nothing more to ask
+    let node = h.get_by_role_and_label(Role::TextInput, "Simulator");
+    assert!(node.accesskit_node().is_focused());
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    assert_eq!(starts(&dir), 1);
+    // Enter again asks again: it may have been mended
+    h.get_by_role_and_label(Role::TextInput, "Simulator")
+        .focus();
+    h.step();
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!(starts(&dir), 2);
+}
+
+#[test]
+fn a_field_that_is_left_asks_the_program_for_its_version() {
+    let root = tempfile::tempdir().unwrap();
+    let (dir, program) = simulator(json!({"version": "9.9.9"}));
     let mut h = settled(root.path(), vec![]);
     open_dialog(&mut h);
     type_into(&mut h, "Simulator", &text(&program));
-    until(&mut h, "its start", |_| {
-        dir.path().join("pids.txt").exists()
-    });
-    let node = h.get_by_role_and_label(Role::TextInput, "Simulator");
-    node.focus();
-    h.key_press(Key::End);
-    for _ in 0..12 {
-        h.event(egui::Event::Text("/".into()));
-        h.step();
-        h.key_press(Key::Backspace);
-        h.step();
-    }
     settle(&mut h);
-    assert_says(&h, "voxstrata 0.0.0");
-    let starts = starts(&dir);
-    assert!((1..=2).contains(&starts), "{starts} were started");
+    assert_says(&h, ASKS);
+    assert_eq!(starts(&dir), 0);
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    assert_says(&h, "voxstrata 9.9.9");
+    assert_eq!(starts(&dir), 1);
+}
+
+#[test]
+fn the_dialog_asks_the_program_that_is_set_or_found_as_it_opens() {
+    let (of_setting, setting) = simulator(json!({"version": "1.0.0"}));
+    let (on_path, made) = simulator(json!({"version": "3.0.0"}));
+    let name = format!("voxstrata{}", std::env::consts::EXE_SUFFIX);
+    std::fs::rename(made, on_path.path().join(name)).unwrap();
+    let path = || vec![("PATH", on_path.path().into())];
+    let root = tempfile::tempdir().unwrap();
+    let mut h = settled(root.path(), path());
+    open_dialog(&mut h);
+    assert_says(&h, "voxstrata 3.0.0, found on PATH");
+    // left as it is, there is nothing more to ask
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    assert_eq!(starts(&on_path), 1);
+    // emptied while something else is to be typed, it is only looked for
+    type_into(&mut h, "Simulator", "/");
+    settle(&mut h);
+    type_into(&mut h, "Simulator", "");
+    settle(&mut h);
+    assert_says(&h, "A program, found on PATH: ");
+    assert_says(&h, "Press Enter to ask for its version.");
+    assert_eq!(starts(&on_path), 1);
+    drop(h);
+    let kept = json!({ "simulator": text(&setting) });
+    std::fs::write(root.path().join(FILE), kept.to_string()).unwrap();
+    let mut h = settled(root.path(), path());
+    assert_eq!(starts(&of_setting), 0);
+    open_dialog(&mut h);
+    assert_says(&h, "voxstrata 1.0.0");
+    assert_eq!((starts(&of_setting), starts(&on_path)), (1, 1));
+}
+
+#[test]
+fn the_command_of_the_model_editor_is_looked_for_and_never_started() {
+    let root = tempfile::tempdir().unwrap();
+    let (dir, made) = simulator(json!({}));
+    let python = format!("python{}", std::env::consts::EXE_SUFFIX);
+    std::fs::rename(made, dir.path().join(&python)).unwrap();
+    let mut h = settled(root.path(), vec![("PATH", dir.path().into())]);
+    open_dialog(&mut h);
+    let found = format!("Starts {}", text(&dir.path().join(&python)));
+    assert_says(&h, &found);
+    type_into(&mut h, "Command", "python\n-c\nprint()");
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_says(&h, &found);
+    type_into(&mut h, "Folder of runs", "");
+    settle(&mut h);
+    click(&mut h, "Close");
+    settle(&mut h);
+    assert_eq!(starts(&dir), 0);
+}
+
+#[test]
+fn a_program_whose_answer_is_not_wanted_any_more_is_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let (hangs, hanging) = simulator(json!({"version_ms": 90_000}));
+    let (answers, answering) = simulator(json!({"version": "9.9.9"}));
+    let started = hangs.path().join("pids.txt");
+    let mut h = settled(root.path(), vec![]);
+    open_dialog(&mut h);
+    // another text is typed
+    type_into(&mut h, "Simulator", &text(&hanging));
+    h.key_press(Key::Enter);
+    until(&mut h, "its start", |_| started.exists());
+    let since = Instant::now();
+    type_into(&mut h, "Simulator", &text(&answering));
+    h.key_press(Key::Enter);
+    until_said(&mut h, "voxstrata 9.9.9");
+    assert_eq!((starts(&hangs), starts(&answers)), (1, 1));
+    assert!(since.elapsed() < VERSION_WITHIN, "it was waited for");
+    // the dialog is closed
+    std::fs::remove_file(&started).unwrap();
+    type_into(&mut h, "Simulator", &text(&hanging));
+    h.key_press(Key::Enter);
+    until(&mut h, "its start", |_| started.exists());
+    let since = Instant::now();
+    click(&mut h, "Close");
+    settle(&mut h);
+    assert_eq!(starts(&hangs), 1);
+    assert!(since.elapsed() < VERSION_WITHIN, "it was waited for");
 }
 
 // --- the dialog ---------------------------------------------------------------------------------
@@ -626,7 +826,11 @@ fn drawn_check() -> Check {
         grade,
         text: text.into(),
     };
-    Arc::new(move |item, text, _| match (item, text) {
+    Arc::new(move |item, of| match (item, of.text) {
+        (Item::Simulator, _) if !of.meant => vec![said(
+            Grade::Note,
+            "A program. Press Enter to ask for its version.",
+        )],
         (Item::Simulator, "/home/ada/voxstrata/bin/voxstrata") => vec![
             said(Grade::Good, "voxstrata 0.2.9"),
             said(
@@ -680,6 +884,11 @@ fn settings_dialog() {
             .all_styles_mut(|s| s.visuals.text_cursor.blink = false);
         open_dialog(&mut h);
         snapshot(&mut h, &mut results, &format!("{name}_light"));
+        if name == "settings_defaults" {
+            // while a program is typed, it is not asked for its version
+            type_into(&mut h, "Simulator", "/usr/bin/voxstrata");
+            snapshot(&mut h, &mut results, "settings_typed_light");
+        }
         if name == "settings_dialog" {
             // in the smallest window it scrolls
             h.set_size(egui::vec2(960.0, 600.0));

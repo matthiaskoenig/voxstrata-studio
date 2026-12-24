@@ -5,9 +5,11 @@
 //! A setting is kept as it was written: no path is made another. The file may be shared by several
 //! windows, of a newer Studio too: only what was changed in this window is changed in it, and what
 //! this Studio does not know stays. A file that cannot be read is left as it is until something is
-//! changed, and is then kept beside the new one.
+//! changed, and is then kept beside the new one. The file is not locked: of two windows that write
+//! in the same few milliseconds, one may lose its change.
 //!
-//! Reading, writing and every check of a value happen away from the window's thread.
+//! Reading, writing and every check of a value happen away from the window's thread. A check
+//! starts a program only once the text that names it is meant, never while it is typed.
 
 use std::ffi::OsString;
 use std::fs;
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use voxstrata_compute::find::{self, Env, FindError, FoundBy};
+use voxstrata_compute::find::{self, Env, FindError, FoundBy, Stop, VERSION_WITHIN};
 
 use crate::builder::files::{self, Temporary};
 use crate::reads::Reads;
@@ -229,32 +231,43 @@ fn typed(value: &Value) -> Result<Settings, String> {
 
 /// Writes `settings` to the file in `folder`, which held `known` when this window saw it last: what
 /// is not changed since stays as the file has it now. A file that cannot be read is moved out of
-/// the way first; its new place is given back. Or why nothing was written: words that follow a
-/// colon.
+/// the way once the new one is written; its new place is given back. Or why nothing was saved:
+/// words that follow a colon.
 fn write(folder: &Path, settings: &Settings, known: &Settings) -> Result<Option<PathBuf>, String> {
-    let said = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
-    fs::create_dir_all(folder).map_err(|e| said(folder, e))?;
+    let said = |path: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    fs::create_dir_all(folder).map_err(|e| said(folder, &e))?;
     let path = folder.join(FILE);
-    let (mut value, known, aside) = match read(folder) {
-        Ok(Some((value, _))) => (value, known.clone(), None),
-        Ok(None) => (Value::Object(Map::new()), Settings::default(), None),
-        Err(_) => {
-            let aside = put_aside(folder).map_err(|e| said(&path, e))?;
-            (Value::Object(Map::new()), Settings::default(), Some(aside))
-        }
+    let (mut value, known, readable) = match read(folder) {
+        Ok(Some((value, _))) => (value, known.clone(), true),
+        Ok(None) => (Value::Object(Map::new()), Settings::default(), true),
+        Err(_) => (Value::Object(Map::new()), Settings::default(), false),
     };
     let json = |settings: &Settings| serde_json::to_value(settings).map_err(|e| e.to_string());
     change(&mut value, &json(&known)?, &json(settings)?);
     let mut text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
     text.push('\n');
-    // (where the file is a link, what it leads to is written)
-    let target = path.canonicalize().unwrap_or(path);
-    let temporary = Temporary::write(&target, text.as_bytes())
-        .map_err(|why| format!("{}: {why}", target.display()))?;
-    temporary
-        .take_place(&target)
-        .map_err(|e| said(&target, e))?;
-    Ok(aside)
+    if readable {
+        // (where the file is a link, what it leads to is written)
+        let target = path.canonicalize().unwrap_or(path);
+        let temporary =
+            Temporary::write(&target, text.as_bytes()).map_err(|why| said(&target, &why))?;
+        temporary
+            .take_place(&target)
+            .map_err(|e| said(&target, &e))?;
+        return Ok(None);
+    }
+    let still = |why: String, old: &Path| {
+        let why = why.trim_end_matches('.');
+        let old = old.display();
+        format!("{why}. The file that could not be read is still {old}")
+    };
+    let temporary =
+        Temporary::new(&path, text.as_bytes()).map_err(|why| still(said(&path, &why), &path))?;
+    let aside = put_aside(folder).map_err(|e| still(said(&path, &e), &path))?;
+    match temporary.take_place(&path) {
+        Ok(()) => Ok(Some(aside)),
+        Err(e) => Err(still(said(&path, &e), &aside)),
+    }
 }
 
 /// Moves the file in `folder` to a name beside it that is free: its new place.
@@ -494,6 +507,8 @@ impl Keeper {
         }
         self.due = None;
         if self.settings == self.known {
+            // (a change that was not saved is taken back)
+            self.failed = None;
             return;
         }
         let (folder, ctx) = (folder.clone(), ctx.cloned());
@@ -560,14 +575,29 @@ impl Finding {
 /// The variables of the environment.
 pub type Environment = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
 
-/// What checks the text of a setting: [`check`], or a test's in its place. It may take its time.
-pub type Check = Arc<dyn Fn(Item, &str, Env) -> Vec<Finding> + Send + Sync>;
+/// What is asked of a check.
+pub struct Asked<'a> {
+    /// The text of the setting.
+    pub text: &'a str,
+    /// Whether the text is meant: it was there as the dialog opened, or was left, or Enter was
+    /// pressed. No program is started for one that is still typed.
+    pub meant: bool,
+    /// The environment.
+    pub env: Env<'a>,
+    /// Ends the check, once its answer is not wanted any more.
+    pub stop: &'a Stop,
+}
 
-/// Checks the `text` of `item`. This waits for the disk, and for the simulator to say its version.
-pub fn check(item: Item, text: &str, env: Env) -> Vec<Finding> {
+/// What checks a setting: [`check`], or a test's in its place. It may take its time.
+pub type Check = Arc<dyn Fn(Item, &Asked) -> Vec<Finding> + Send + Sync>;
+
+/// Checks the text of `item`. This waits for the disk, and where the text is meant for the
+/// simulator to say its version.
+pub fn check(item: Item, asked: &Asked) -> Vec<Finding> {
+    let &Asked { text, env, .. } = asked;
     let blank = text.trim().is_empty();
     let mut findings = match item {
-        Item::Simulator => check_simulator((!blank).then(|| Path::new(text)), env),
+        Item::Simulator => check_simulator((!blank).then(|| Path::new(text)), asked),
         Item::Command => check_command(text, env),
         _ if blank => Vec::new(),
         Item::Address => vec![check_address(text)],
@@ -590,31 +620,43 @@ pub fn check(item: Item, text: &str, env: Env) -> Vec<Finding> {
     findings
 }
 
-fn check_simulator(setting: Option<&Path>, env: Env) -> Vec<Finding> {
-    match find::simulator(setting, env) {
-        Ok(found) => {
+fn check_simulator(setting: Option<&Path>, asked: &Asked) -> Vec<Finding> {
+    let found = if asked.meant {
+        find::simulator_within(setting, asked.env, VERSION_WITHIN, asked.stop).map(|found| {
             let version = format!("voxstrata {}", found.version);
-            let path = found.path.display();
-            let named = match found.from {
-                FoundBy::Setting => version,
-                FoundBy::Variable => format!("{version}, named by VOXSTRATA_BIN: {path}"),
-                FoundBy::Path => format!("{version}, found on PATH: {path}"),
-            };
+            let good = Finding::new(Grade::Good, named_by(&version, found.from, &found.path));
             let warning = found.warning();
             let warning = warning.map(|text| Finding::new(Grade::Warning, text));
-            [Finding::new(Grade::Good, named)]
-                .into_iter()
-                .chain(warning)
-                .collect()
-        }
-        Err(FindError::NotFound(why)) => vec![Finding::new(
+            [good].into_iter().chain(warning).collect()
+        })
+    } else {
+        find::simulator_file(setting, asked.env).map(|(path, from)| {
+            let program = named_by("A program", from, &path);
+            let text = format!("{program}. Press Enter to ask for its version.");
+            vec![Finding::new(Grade::Note, text)]
+        })
+    };
+    found.unwrap_or_else(|why| match why {
+        FindError::NotFound(why) => vec![Finding::new(
             Grade::Warning,
             format!("{why} To run a study on this machine, write where it is."),
         )],
-        Err(FindError::Unusable(why)) => vec![Finding::new(Grade::Error, why)],
+        FindError::Unusable(why) => vec![Finding::new(Grade::Error, why)],
+        FindError::Stopped => Vec::new(),
+    })
+}
+
+/// `what` is at `path`, and what named it where that is not the setting.
+fn named_by(what: &str, from: FoundBy, path: &Path) -> String {
+    let path = path.display();
+    match from {
+        FoundBy::Setting => what.to_owned(),
+        FoundBy::Variable => format!("{what}, named by VOXSTRATA_BIN: {path}"),
+        FoundBy::Path => format!("{what}, found on PATH: {path}"),
     }
 }
 
+/// Says which program the command names. It is never started here.
 fn check_command(text: &str, env: Env) -> Vec<Finding> {
     let mut command = arguments(text);
     if command.is_empty() {
@@ -667,19 +709,43 @@ fn check_address(text: &str) -> Finding {
     }
 }
 
+/// A text to check, and whether it is meant ([`Asked::meant`]).
+#[derive(Clone, Default, PartialEq)]
+struct Question {
+    text: String,
+    meant: bool,
+}
+
 /// The check of one setting.
 #[derive(Default)]
 struct Lane {
-    /// The text there, and since when (the window's clock, s).
-    text: String,
+    /// What is there to check, and since when (the window's clock, s).
+    question: Question,
     since: f64,
     /// When it is to be checked; none: it is, or is being checked.
     due: Option<f64>,
-    /// The check that runs, one at a time, of the text it hands back.
-    running: Reads<(String, Vec<Finding>)>,
-    /// The text of the check that runs.
-    of: String,
-    found: Option<(String, Vec<Finding>)>,
+    /// The check that runs, one at a time, of the question it hands back.
+    running: Reads<(Question, Vec<Finding>)>,
+    /// The question of the check that runs, and what ends it.
+    of: Question,
+    stop: Stop,
+    found: Option<(Question, Vec<Finding>)>,
+}
+
+impl Lane {
+    /// Asks `question` at `due`. What is asked now is stopped: its answer is of no use any more.
+    fn ask(&mut self, question: Question, now: f64, due: f64) {
+        self.stop.stop();
+        self.question = question;
+        self.since = now;
+        self.due = Some(due);
+    }
+
+    /// Whether the question is not answered yet, and will be.
+    fn is_asked(&self) -> bool {
+        let runs = self.running.in_flight() > 0 && self.of == self.question;
+        self.due.is_some() || (runs && !self.stop.stopped())
+    }
 }
 
 /// What is known of a setting.
@@ -709,26 +775,47 @@ impl Default for Checking {
 }
 
 impl Checking {
-    /// Asks for a check of `text`, just typed at `now`.
+    /// Asks for a check of `text`, just typed at `now`, which starts no program.
     pub(crate) fn typed(&mut self, item: Item, text: &str, now: f64) {
-        self.ask(item, text, now, CHECK_AFTER);
+        let text = text.to_owned();
+        let question = Question { text, meant: false };
+        self.lanes[item as usize].ask(question, now, now + CHECK_AFTER);
     }
 
-    /// Asks for a check of `text` at once: what it says of the disk may have changed.
+    /// Asks for a check at once of `text`, which is there as the dialog opens: what it says of the
+    /// disk may have changed.
     pub(crate) fn shown(&mut self, item: Item, text: &str, now: f64) {
-        self.ask(item, text, now, 0.0);
+        let text = text.to_owned();
+        let question = Question { text, meant: true };
+        self.lanes[item as usize].ask(question, now, now);
     }
 
-    fn ask(&mut self, item: Item, text: &str, now: f64, after: f64) {
+    /// Asks for the check at once of the text there: its field was left.
+    pub(crate) fn left(&mut self, item: Item, now: f64) {
         let lane = &mut self.lanes[item as usize];
-        text.clone_into(&mut lane.text);
-        lane.since = now;
-        lane.due = Some(now + after);
+        // (the others are checked in full as they are typed)
+        if item == Item::Simulator && !lane.question.meant {
+            let meant = true;
+            let text = lane.question.text.clone();
+            lane.ask(Question { text, meant }, now, now);
+        }
+    }
+
+    /// Asks for the check at once of the text there: Enter was pressed. One that is answered is
+    /// asked again.
+    pub(crate) fn entered(&mut self, item: Item, now: f64) {
+        self.left(item, now);
+        let lane = &mut self.lanes[item as usize];
+        if item == Item::Simulator && !lane.is_asked() {
+            lane.found = None;
+            lane.ask(lane.question.clone(), now, now);
+        }
     }
 
     /// Checks nothing more: nobody looks.
     pub(crate) fn rest(&mut self) {
         for lane in &mut self.lanes {
+            lane.stop.stop();
             lane.due = None;
         }
     }
@@ -747,8 +834,8 @@ impl Checking {
                 let of = std::mem::take(&mut lane.of);
                 answers.push((of, vec![Finding::new(Grade::Error, why)]));
             }
-            // (one of an earlier text is let go)
-            if let Some(answer) = answers.pop().filter(|(of, _)| *of == lane.text) {
+            // (one that was stopped is let go: it is of an earlier question, or of no use)
+            if let Some(answer) = answers.pop().filter(|_| !lane.stop.stopped()) {
                 lane.found = Some(answer);
             }
             if lane.running.in_flight() > 0 {
@@ -763,13 +850,20 @@ impl Checking {
                 continue;
             }
             lane.due = None;
-            lane.of.clone_from(&lane.text);
-            let text = lane.text.clone();
+            lane.stop = Stop::default();
+            lane.of.clone_from(&lane.question);
+            let (question, stop) = (lane.question.clone(), lane.stop.clone());
             let (check, env, wake) = (self.check.clone(), self.env.clone(), ctx.clone());
             lane.running.spawn(async move {
-                let found = check(item, &text, &|name| env(name));
+                let asked = Asked {
+                    text: &question.text,
+                    meant: question.meant,
+                    env: &|name| env(name),
+                    stop: &stop,
+                };
+                let found = check(item, &asked);
                 wake.request_repaint();
-                (text, found)
+                (question, found)
             });
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -781,7 +875,7 @@ impl Checking {
     pub(crate) fn known(&self, item: Item, now: f64) -> Known<'_> {
         let lane = &self.lanes[item as usize];
         match &lane.found {
-            Some((of, found)) if *of == lane.text => Known::Found(found),
+            Some((of, found)) if *of == lane.question => Known::Found(found),
             _ if item == Item::Simulator || now - lane.since > SAY_CHECKING_AFTER => {
                 Known::Checking
             }

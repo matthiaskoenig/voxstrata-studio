@@ -264,6 +264,21 @@ impl Temporary {
         if rights.as_ref().is_some_and(fs::Permissions::readonly) {
             return Err("it is read only".into());
         }
+        Temporary::with_rights(target, bytes, rights)
+    }
+
+    /// Writes `bytes` beside `target`, with the rights of a new file whatever is there: it is to
+    /// be moved away.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn new(target: &Path, bytes: &[u8]) -> Result<Temporary, String> {
+        Temporary::with_rights(target, bytes, None)
+    }
+
+    fn with_rights(
+        target: &Path,
+        bytes: &[u8],
+        rights: Option<fs::Permissions>,
+    ) -> Result<Temporary, String> {
         let name = format!(".{}.{}.tmp", file_name(target), std::process::id());
         let path = target.with_file_name(name);
         let new = fs::OpenOptions::new()

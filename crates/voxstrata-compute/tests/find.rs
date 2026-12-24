@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 use supervised::nothing_is_left_of;
 use tempfile::TempDir;
-use voxstrata_compute::find::{self, CONTRACTS_VERSION, FindError, FoundBy, VERSION_WITHIN};
+use voxstrata_compute::find::{self, CONTRACTS_VERSION, FindError, FoundBy, Stop, VERSION_WITHIN};
 use voxstrata_devhost::fakes;
 use voxstrata_doc::builder::check::Engine;
 
@@ -186,6 +186,33 @@ fn a_setting_that_does_not_start_says_why() {
 }
 
 #[test]
+fn what_a_program_says_is_repeated_once_and_plain() {
+    let dir = tempfile::tempdir().unwrap();
+    let why = "error while loading shared libraries: libceed.so: cannot open shared object file";
+    let said = |error: &str| {
+        let program = fakes::simulator(&json!({"version_error": error}), dir.path());
+        let shown = program.display().to_string();
+        let error = find::simulator(Some(&program), &env([])).unwrap_err();
+        let error = error.to_string();
+        let said = error.strip_prefix(&format!("{shown} does not start: "));
+        said.unwrap_or_else(|| panic!("{error}")).to_owned()
+    };
+    // the loader starts its line with the program
+    let program = dir.path().join(exe("fake-voxstrata"));
+    assert_eq!(said(&format!("{}: {why}", program.display())), why);
+    // colours, a title of the terminal, a link, and what else is no text
+    for coloured in [
+        format!("\u{1b}[1;31m{}: \u{1b}[0m{why}\u{1b}[K", program.display()),
+        format!("\u{1b}[0m\n\u{1b}]0;a title\u{7}\u{1b}(B{why}\u{8}\u{0}"),
+        format!("\u{1b}]8;;https://a.b\u{1b}\\{why}\u{1b}]8;;\u{1b}\\"),
+        format!("\u{9b}31m{why}\u{1b}[0"),
+    ] {
+        assert_eq!(said(&coloured), why, "{coloured:?}");
+    }
+    assert_eq!(said("no\tlibrary"), "no library");
+}
+
+#[test]
 fn a_path_that_is_not_from_the_root_is_refused() {
     let good = Simulator::version("3.0.0");
     for relative in ["voxstrata", "bin/voxstrata", "./voxstrata", "~/voxstrata"] {
@@ -211,7 +238,8 @@ fn a_program_that_does_not_answer_is_given_up_and_ended() {
     let slow = Simulator::new(json!({"version_ms": 90_000, "ignore_sigterm": cfg!(unix)}));
     let within = Duration::from_millis(400);
     let started = Instant::now();
-    let error = find::simulator_within(Some(&slow.program), &env([]), within).unwrap_err();
+    let error = find::simulator_within(Some(&slow.program), &env([]), within, &Stop::default())
+        .unwrap_err();
     assert!(started.elapsed() >= within);
     assert!(started.elapsed() < Duration::from_secs(60));
     assert_eq!(
@@ -223,6 +251,66 @@ fn a_program_that_does_not_answer_is_given_up_and_ended() {
     );
     // (it does not obey, so it is gone only once it was killed)
     assert!(slow.starts() <= 1);
+}
+
+#[test]
+fn a_program_whose_answer_is_not_wanted_any_more_is_ended() {
+    let slow = Simulator::new(json!({"version_ms": 90_000}));
+    let stop = Stop::default();
+    let within = Duration::from_secs(80);
+    let ask = |stop: &Stop| {
+        let started = Instant::now();
+        let answer = find::simulator_within(Some(&slow.program), &env([]), within, stop);
+        assert_eq!(answer, Err(FindError::Stopped));
+        assert!(started.elapsed() < within, "it was waited for");
+    };
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(|| ask(&stop));
+        supervised::appears(&slow.dir.path().join("pids.txt"));
+        stop.stop();
+        asking.join().unwrap();
+    });
+    assert_eq!(slow.starts(), 1);
+    // one that is stopped before it starts never does
+    assert!(stop.stopped());
+    ask(&stop);
+    assert_eq!(slow.starts(), 1);
+}
+
+#[test]
+fn the_file_of_the_simulator_is_looked_at_and_not_started() {
+    let [variable, path] = ["2.0.0", "3.0.0"].map(Simulator::version);
+    let all = env([
+        ("VOXSTRATA_BIN", variable.program.clone().into()),
+        ("PATH", path.path()),
+    ]);
+    assert_eq!(
+        find::simulator_file(Some(&path.program), &all),
+        Ok((path.program.clone(), FoundBy::Setting))
+    );
+    assert_eq!(
+        find::simulator_file(None, &all),
+        Ok((variable.program.clone(), FoundBy::Variable))
+    );
+    assert_eq!(
+        find::simulator_file(None, &env([("PATH", path.path())])),
+        Ok((path.program.clone(), FoundBy::Path))
+    );
+    // what is wrong is said as the lookup that starts it says it
+    let gone = path.dir.path().join("gone");
+    assert_eq!(
+        find::simulator_file(Some(&gone), &all),
+        Err(FindError::Unusable(format!(
+            "There is no file {}.",
+            gone.display()
+        )))
+    );
+    let wrong = env([("VOXSTRATA_BIN", gone.into())]);
+    assert_eq!(
+        find::simulator_file(None, &wrong).unwrap_err(),
+        find::simulator(None, &wrong).unwrap_err()
+    );
+    assert_eq!((variable.starts(), path.starts()), (0, 0));
 }
 
 #[test]
@@ -316,5 +404,6 @@ fn the_real_simulator_says_its_version() {
         return;
     };
     let found = find::simulator(None, &env([("VOXSTRATA_BIN", real)])).unwrap();
+    eprintln!("{} says {}", found.path.display(), found.version);
     assert!(!found.version.is_empty());
 }

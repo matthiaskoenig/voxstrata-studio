@@ -1,5 +1,5 @@
-//! The window closing: what Studio started ends with it, and what was set is kept. Alone in its file, because no process
-//! starts in the test binary afterwards.
+//! The window closing: what Studio started ends with it, and what was set is kept. Alone in its
+//! file, because no process starts in the test binary afterwards.
 
 mod common;
 

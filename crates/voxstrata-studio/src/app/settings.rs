@@ -169,7 +169,7 @@ impl StudioApp {
             about_file(ui, &part.keeper);
             // (its bar stands beside what scrolls, in the margin of the dialog)
             let bar = scroll_bar_room(ui);
-            let mut changed = Vec::new();
+            let mut typed = Vec::new();
             // (a dialog is given the half of the window it is first put in)
             let height = (screen.y - 160.0).max(120.0);
             let scrolled = egui::ScrollArea::vertical()
@@ -184,26 +184,33 @@ impl StudioApp {
                             _ => {}
                         }
                         let known = part.checking.known(item, now);
-                        if row(ui, item, &mut form.texts[item as usize], known, !form.drawn) {
-                            changed.push(item);
-                        }
+                        let text = &mut form.texts[item as usize];
+                        typed.push((item, row(ui, item, text, known, !form.drawn)));
                     }
                 });
             scroll_fades(ui, &scrolled, ctx.global_style().visuals.window_fill);
-            changed
+            typed
         });
         form.drawn = true;
-        if !shown.inner.is_empty() {
-            let mut settings = part.keeper.settings().clone();
-            for &item in &shown.inner {
+        let leaves = shown.should_close();
+        let mut settings = part.keeper.settings().clone();
+        for (item, typed) in shown.inner {
+            if typed.changed {
                 let text = &form.texts[item as usize];
                 item.set(&mut settings, text);
                 part.checking.typed(item, text, now);
             }
-            part.keeper.set(settings, now);
-            ctx.request_repaint();
+            if typed.entered {
+                part.checking.entered(item, now);
+            } else if typed.left {
+                part.checking.left(item, now);
+            }
+            if typed.changed || typed.entered || typed.left {
+                ctx.request_repaint();
+            }
         }
-        if closes || shown.should_close() {
+        part.keeper.set(settings, now);
+        if closes || leaves {
             part.form = None;
             part.checking.rest();
             part.keeper.write(Some(ctx));
@@ -240,16 +247,26 @@ fn heading(ui: &mut Ui, label: &str) {
 /// The width of the names, points.
 const NAMES: f32 = 116.0;
 
+/// What was done in a field.
+#[derive(Clone, Copy, Default)]
+struct Typed {
+    changed: bool,
+    /// Enter was pressed, which leaves the keyboard there.
+    entered: bool,
+    /// The keyboard went elsewhere.
+    left: bool,
+}
+
 /// Draws `item`: its name, the field of its `text` and under it what is `known` of it. The field
-/// gets the keyboard where it is the first of a dialog just `opened`. Whether it was changed.
-fn row(ui: &mut Ui, item: Item, text: &mut String, known: Known, opened: bool) -> bool {
+/// gets the keyboard where it is the first of a dialog just `opened`. What was done in it.
+fn row(ui: &mut Ui, item: Item, text: &mut String, known: Known, opened: bool) -> Typed {
     let t = theme_in(ui);
     let p = t.palette;
     let (name, hint) = named(item);
     let wrong = |f: &crate::settings::Finding| f.grade == Grade::Error;
     let wrong = matches!(known, Known::Found(found) if found.iter().any(wrong));
     let lines = if item == Item::Command { 4 } else { 1 };
-    let mut changed = false;
+    let mut typed = Typed::default();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 3.0);
         let size = vec2(NAMES, t.sizes.control);
@@ -271,7 +288,11 @@ fn row(ui: &mut Ui, item: Item, text: &mut String, known: Known, opened: bool) -
                 lines,
             };
             let response = field.show(ui, text);
-            changed = response.changed();
+            typed = Typed {
+                changed: response.changed(),
+                entered: response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)),
+                left: response.lost_focus(),
+            };
             if opened && item == Item::ALL[0] {
                 response.request_focus();
             } else if response.gained_focus() {
@@ -298,5 +319,5 @@ fn row(ui: &mut Ui, item: Item, text: &mut String, known: Known, opened: bool) -
         });
     });
     ui.add_space(4.0);
-    changed
+    typed
 }

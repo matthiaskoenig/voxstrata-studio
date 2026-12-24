@@ -4,11 +4,16 @@
 //! A lookup sees the environment through an [`Env`] alone, `PATH` too. What is named and cannot be
 //! used is an error: nothing else is taken in its place without a word. The functions here wait
 //! for the disk, and [`simulator`] for a program too, so none is for the UI thread.
+//!
+//! [`simulator`] starts the program it finds. It is for one the user or the system named, never for
+//! a text that is still typed: what that names so far may be any program. [`simulator_file`] looks
+//! without starting anything.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::channel;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use voxstrata_doc::builder::check::Engine;
@@ -79,48 +84,96 @@ pub enum FindError {
     /// What names one names nothing that can be used.
     #[error("{0}")]
     Unusable(String),
+    /// The answer was not wanted any more ([`Stop`]).
+    #[error("It was not looked for to the end.")]
+    Stopped,
+}
+
+/// Ends a lookup from another thread, once its answer is not wanted any more. Its clones are one,
+/// for one lookup.
+#[derive(Clone, Default)]
+pub struct Stop(Arc<Stopping>);
+
+#[derive(Default)]
+struct Stopping {
+    asked: AtomicBool,
+    /// Wakes the lookup while it waits for a program.
+    wake: Mutex<Option<Sender<()>>>,
+}
+
+impl Stop {
+    /// Stops the program that is asked, with its group; one not started yet never is.
+    pub fn stop(&self) {
+        self.0.asked.store(true, Ordering::SeqCst);
+        let wake = self.0.wake.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(wake) = &*wake {
+            // (the lookup may be done)
+            let _ = wake.send(());
+        }
+    }
+
+    /// Whether it was stopped.
+    pub fn stopped(&self) -> bool {
+        self.0.asked.load(Ordering::SeqCst)
+    }
+
+    /// Wakes with `wake` from now on. What was stopped before is seen by [`Stop::stopped`] after
+    /// this.
+    fn wakes(&self, wake: Sender<()>) {
+        *self.0.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
+    }
 }
 
 /// The simulator: that of the `setting`, else of `VOXSTRATA_BIN`, else the first on `PATH`. The
 /// one found is asked for its version, and has [`VERSION_WITHIN`] to say it.
 pub fn simulator(setting: Option<&Path>, env: Env) -> Result<Simulator, FindError> {
-    simulator_within(setting, env, VERSION_WITHIN)
+    simulator_within(setting, env, VERSION_WITHIN, &Stop::default())
 }
 
-/// [`simulator`], which has the time `within` to say its version.
+/// [`simulator`], which has the time `within` to say its version, and is ended by `stop`.
 pub fn simulator_within(
     setting: Option<&Path>,
     env: Env,
     within: Duration,
+    stop: &Stop,
 ) -> Result<Simulator, FindError> {
-    let variable = named(VARIABLE, env);
-    let (path, from) = match (setting, &variable) {
-        (Some(setting), _) => (usable(setting, env), FoundBy::Setting),
-        (None, Some(variable)) => (usable(Path::new(variable), env), FoundBy::Variable),
+    let (path, from) = simulator_file(setting, env)?;
+    match version(&path, within, stop) {
+        Ok(Some(version)) => Ok(Simulator {
+            path,
+            version,
+            from,
+        }),
+        Ok(None) => Err(FindError::Stopped),
+        Err(why) => Err(unusable(from, why)),
+    }
+}
+
+/// The file [`simulator`] would start, and what named it. It is there and may be run; nothing is
+/// started.
+pub fn simulator_file(setting: Option<&Path>, env: Env) -> Result<(PathBuf, FoundBy), FindError> {
+    let (named, from) = match (setting, named(VARIABLE, env)) {
+        (Some(setting), _) => (setting.to_owned(), FoundBy::Setting),
+        (None, Some(variable)) => (PathBuf::from(variable), FoundBy::Variable),
         (None, None) => {
             let found = on_path(OsStr::new("voxstrata"), env).ok_or_else(|| {
                 FindError::NotFound(format!(
                     "No voxstrata was found: {VARIABLE} is not set, and it is not on PATH."
                 ))
             });
-            (Ok(found?), FoundBy::Path)
+            return Ok((found?, FoundBy::Path));
         }
     };
-    let found = path.and_then(|path| match version(&path, within) {
-        Ok(version) => Ok((path, version)),
-        Err(why) => Err(why),
-    });
-    match found {
-        Ok((path, version)) => Ok(Simulator {
-            path,
-            version,
-            from,
-        }),
-        Err(why) if from == FoundBy::Variable => {
-            Err(FindError::Unusable(format!("{VARIABLE}: {why}")))
-        }
-        Err(why) => Err(FindError::Unusable(why)),
-    }
+    let path = usable(&named, env).map_err(|why| unusable(from, why))?;
+    Ok((path, from))
+}
+
+/// The simulator named by `from` cannot be used, and `why`.
+fn unusable(from: FoundBy, why: String) -> FindError {
+    FindError::Unusable(match from {
+        FoundBy::Variable => format!("{VARIABLE}: {why}"),
+        FoundBy::Setting | FoundBy::Path => why,
+    })
 }
 
 /// The compiler the simulator calls for the cells of a study that `engine` runs: `$CXX` or `c++`
@@ -260,11 +313,15 @@ fn with_endings(path: &Path, endings: Option<OsString>) -> Vec<PathBuf> {
 }
 
 /// The version the simulator `program` says; or why it says none, in a sentence. One that does not
-/// answer in time is stopped.
-fn version(program: &Path, within: Duration) -> Result<String, String> {
+/// answer in time is stopped. None where `stop` ended it.
+fn version(program: &Path, within: Duration, stop: &Stop) -> Result<Option<String>, String> {
     let shown = program.display();
     let until = Instant::now() + within;
     let (wake, woken) = channel();
+    stop.wakes(wake.clone());
+    if stop.stopped() {
+        return Ok(None);
+    }
     let launch = Launch {
         program: program.to_owned(),
         args: vec!["--version".into()],
@@ -283,8 +340,11 @@ fn version(program: &Path, within: Duration) -> Result<String, String> {
         for event in process.take() {
             match event {
                 ProcessEvent::Ended(ended) => break 'ended ended,
-                ProcessEvent::Line { text, .. } if text.trim().is_empty() => {}
                 ProcessEvent::Line { stream, text } => {
+                    let text = plain(&text);
+                    if text.trim().is_empty() {
+                        continue;
+                    }
                     let first = match stream {
                         Stream::Stdout => &mut stdout,
                         Stream::Stderr => &mut stderr,
@@ -292,6 +352,9 @@ fn version(program: &Path, within: Duration) -> Result<String, String> {
                     first.get_or_insert(text);
                 }
             }
+        }
+        if stop.stopped() {
+            return Ok(None);
         }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() || woken.recv_timeout(left).is_err() {
@@ -307,18 +370,73 @@ fn version(program: &Path, within: Duration) -> Result<String, String> {
             Ended::Signal(signal) => format!("signal {signal} ended it"),
             Ended::Stopped => "it was stopped".to_owned(),
         };
-        let why = stderr.map_or(how, |line| cut(&line));
+        // (the loader starts its line with the program, which is named already)
+        let own = format!("{shown}: ");
+        let why = stderr.map_or(how, |line| {
+            let line = line.trim();
+            cut(line.strip_prefix(&own).unwrap_or(line))
+        });
         return Err(format!("{shown} does not start: {why}"));
     }
     let said = stdout.unwrap_or_default();
     match said.trim().split_once(' ') {
-        Some(("voxstrata", version)) if !version.trim().is_empty() => Ok(cut(version)),
+        Some(("voxstrata", version)) if !version.trim().is_empty() => Ok(Some(cut(version))),
         _ if said.is_empty() => Err(format!("{shown} is not voxstrata: it says no version.")),
         _ => Err(format!(
             "{shown} is not voxstrata: its version is \"{}\".",
             cut(&said)
         )),
     }
+}
+
+/// `line` as text alone: without what a terminal takes for a command (colours, titles, links), and
+/// without control characters. A tab is a space.
+fn plain(line: &str) -> String {
+    const ESCAPE: char = '\u{1b}';
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let command = match c {
+            ESCAPE => chars.next(),
+            // (the same as one character)
+            '\u{9b}' => Some('['),
+            '\u{9d}' => Some(']'),
+            '\t' => {
+                plain.push(' ');
+                continue;
+            }
+            c => {
+                if !c.is_control() {
+                    plain.push(c);
+                }
+                continue;
+            }
+        };
+        match command {
+            // its numbers, then a letter
+            Some('[') => {
+                chars.find(|c| ('@'..='~').contains(c));
+            }
+            // a text up to a bell or `ESC \`
+            Some(']' | 'P' | 'X' | '^' | '_') => {
+                while let Some(c) = chars.next() {
+                    if matches!(c, '\u{7}' | '\u{9c}') {
+                        break;
+                    }
+                    if c == ESCAPE {
+                        chars.next_if_eq(&'\\');
+                        break;
+                    }
+                }
+            }
+            // more of it, then its last
+            Some(' '..='/') => {
+                chars.find(|c| !(' '..='/').contains(c));
+            }
+            _ => {}
+        }
+    }
+    plain
 }
 
 /// `line` without the space around it, cut where it is longer than anyone reads.
