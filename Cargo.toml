@@ -42,6 +42,8 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
 contracts = { git = "https://github.com/matthiaskoenig/voxstrata", tag = "v0.3.0-rc.1", package = "contracts" }
+# The simulator's own outlines of parametric lobules, of the same release.
+lobules = { git = "https://github.com/matthiaskoenig/voxstrata", tag = "v0.3.0-rc.1", package = "lobules" }
 
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }

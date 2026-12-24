@@ -242,7 +242,7 @@ fn row_of(
 }
 
 /// `number` as it is written by hand: a whole one without a fraction.
-fn plain_number(number: f64) -> Value {
+pub(super) fn plain_number(number: f64) -> Value {
     if number.fract() == 0.0 && number.abs() < 1e15 {
         json!(number as i64)
     } else {

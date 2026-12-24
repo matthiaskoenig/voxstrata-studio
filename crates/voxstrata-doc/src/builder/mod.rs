@@ -8,6 +8,7 @@
 pub mod check;
 pub mod facts;
 mod paths;
+pub mod shape;
 pub mod units;
 mod unknown;
 

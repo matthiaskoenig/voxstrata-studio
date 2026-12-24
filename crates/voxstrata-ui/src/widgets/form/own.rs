@@ -175,7 +175,7 @@ fn unseen(c: char) -> bool {
 
 /// `name` on one line, that no two names look alike for what is not seen: that is written as an
 /// escape, and so is the sign that begins one.
-fn one_line(name: &str) -> Cow<'_, str> {
+pub fn one_line(name: &str) -> Cow<'_, str> {
     let breaks = |c: char| c == '\\' || unseen(c);
     if !name.contains(breaks) {
         return name.into();

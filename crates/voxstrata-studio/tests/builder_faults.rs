@@ -958,7 +958,7 @@ fn it_is_said_that_another_scene_name_loads_no_scene() {
 fn the_views_stay_where_they_are_as_an_error_comes_and_goes() {
     let (_root, path) = a_channel();
     let mut h = opened(&path);
-    let views = |h: &Window| h.get_by_label("Nothing is drawn yet").rect();
+    let views = |h: &Window| h.get_by_role_and_label(Role::Canvas, "Scene").rect();
     let edge = |h: &Window| h.get_by_role_and_label(Role::Label, "Messages").rect();
     let before = (views(&h), edge(&h));
     // the line stands in the middle of its bar, which is 36 points high under a line of 1

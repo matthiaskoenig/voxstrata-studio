@@ -1,0 +1,930 @@
+//! The scene of a study as it is drawn and picked before a run: the pieces a view draws of a
+//! [`Shape`] and of the shapes the study names in it, what of them is under the pointer, and the
+//! handles that change them.
+//!
+//! The pieces are lines of the renderer. Their segments are made once for a scene; what follows
+//! the camera, as whether the voxels are wide enough to be drawn and which sides of the box are in
+//! front, only chooses among them. The renderer picks no lines, so what is under the pointer is
+//! worked out here ([`SceneView::pick`]).
+
+use std::cell::OnceCell;
+use std::sync::Arc;
+
+use egui::{Color32, Pos2, Rect};
+use glam::{Mat4, Vec3};
+use serde_json::{Value, json};
+use voxstrata_doc::builder::shape::{BoxShape, Face, Mark, Outline, Shape, marks};
+use voxstrata_doc::command::{At, Part};
+use voxstrata_render::{
+    Camera, Layer, LayerId, LayerKind, LineColour, LinesLayer, Projection, Segment,
+};
+use voxstrata_ui::tokens::{MARK_HALO, TAG_COLOURS, VIEW_BOUNDS};
+
+/// The ids of the layers start here: past those of a presenter's panels, and among those it counts
+/// as a geometry's, which a pick of the data leaves out.
+const LAYERS: LayerId = (1 << 40) + 80;
+
+/// The least width of a voxel to be drawn, physical pixels.
+const VOXEL_PX: f32 = 4.0;
+
+/// The most segments of the lines between voxels: a box of more has none.
+const MAX_GRID: u64 = 200_000;
+
+/// How near the pointer is to a line it picks, points.
+const REACH: f32 = 7.0;
+
+/// The pieces of a circle.
+const CIRCLE: usize = 64;
+
+/// The widths of lines, points: of a side of the box or a wall, of a voxel, of a mark, and of what
+/// is selected.
+const EDGE: f32 = 1.5;
+const VOXEL: f32 = 1.0;
+const MARK: f32 = 1.75;
+const SELECTED: f32 = 3.5;
+const SELECTED_MARK: f32 = 2.5;
+
+/// How much of itself the last valid state of a scene with errors is drawn at.
+const DIMMED: f32 = 0.35;
+
+/// How far around itself a box is drawn over a result, as a part of its diagonal: on the faces of
+/// the result its lines would be at one depth with them, and break up. The side selected is drawn
+/// twice as far, over the other edges.
+const AROUND: f32 = 0.003;
+
+/// How a view looks at the scene: its camera, and where it is on the screen.
+#[derive(Clone, Copy, Debug)]
+pub struct Eye {
+    /// The camera.
+    pub camera: Camera,
+    /// The view on the screen, points.
+    pub rect: Rect,
+    seen: Mat4,
+}
+
+impl Eye {
+    /// The view `rect` through `camera`.
+    pub fn new(camera: Camera, rect: Rect) -> Eye {
+        let aspect = rect.width().max(1.0) / rect.height().max(1.0);
+        Eye {
+            camera,
+            rect,
+            seen: camera.view_proj(aspect),
+        }
+    }
+
+    /// Where the point `p` is on the screen; none for one behind the camera.
+    pub fn project(&self, p: Vec3) -> Option<Pos2> {
+        let clip = self.seen * p.extend(1.0);
+        if clip.w.is_nan() || clip.w <= 1e-6 {
+            return None;
+        }
+        let at = clip.truncate() / clip.w;
+        Some(Pos2::new(
+            self.rect.min.x + (at.x + 1.0) * 0.5 * self.rect.width(),
+            self.rect.min.y + (1.0 - at.y) * 0.5 * self.rect.height(),
+        ))
+    }
+
+    /// How far in front of the camera `p` is.
+    fn depth(&self, p: Vec3) -> f32 {
+        (p - self.camera.eye).dot(self.forward())
+    }
+
+    fn forward(&self) -> Vec3 {
+        (self.camera.target - self.camera.eye).normalize_or_zero()
+    }
+
+    /// The ray under `at`: where it starts and its direction.
+    fn ray(&self, at: Pos2) -> (Vec3, Vec3) {
+        let forward = self.forward();
+        let right = forward.cross(self.camera.up).normalize_or_zero();
+        let up = right.cross(forward);
+        let half = 0.5 * self.rect.height().max(1.0);
+        let off = (at - self.rect.center()) / half;
+        match self.camera.projection {
+            Projection::Perspective { fov_y, .. } => {
+                let tan = (0.5 * fov_y).tan();
+                let to = forward + (right * off.x - up * off.y) * tan;
+                (self.camera.eye, to.normalize_or_zero())
+            }
+            Projection::Orthographic { height, .. } => {
+                let aside = (right * off.x - up * off.y) * 0.5 * height;
+                (self.camera.eye + aside, forward)
+            }
+        }
+    }
+
+    /// The um a point of the screen covers at `p`.
+    fn um_per_point(&self, p: Vec3) -> f32 {
+        let tall = match self.camera.projection {
+            Projection::Perspective { fov_y, .. } => {
+                2.0 * self.depth(p).max(0.0) * (0.5 * fov_y).tan()
+            }
+            Projection::Orthographic { height, .. } => height.abs(),
+        };
+        tall / self.rect.height().max(1.0)
+    }
+}
+
+/// What a click in the scene means.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScenePick {
+    /// The part of the boundary with this tag.
+    Tag(String),
+    /// The shape that the study names at this place.
+    Region(At),
+}
+
+/// How the pieces are to look.
+pub struct Look<'a> {
+    /// What is selected, drawn in the accent colour.
+    pub selected: Option<&'a ScenePick>,
+    /// The accent colour of the theme.
+    pub accent: Color32,
+    /// Physical pixels to a point.
+    pub scale: f32,
+    /// Whether the scene has errors, and this is what it was.
+    pub stale: bool,
+}
+
+/// What the window drew of the scene last, for tests.
+pub struct SceneSeen {
+    /// The view, points.
+    pub rect: Rect,
+    /// How it was seen.
+    pub eye: Eye,
+    /// The layers drawn.
+    pub layers: Vec<Layer>,
+    /// Whether the voxels are among them.
+    pub grid: bool,
+    /// Whether it is the last valid state of a scene with errors.
+    pub stale: bool,
+    /// What the part selected is called.
+    pub marked: Option<String>,
+    /// The handles: the name of each and where it is.
+    pub handles: Vec<(String, Pos2)>,
+}
+
+/// Lines ready to be drawn.
+type Lines = Arc<[Segment]>;
+
+/// A scene, ready to be drawn.
+pub struct SceneView {
+    shape: Shape,
+    /// The lines of the shape, by tag: the box's edges are one piece without a tag.
+    lines: Vec<(Option<String>, Lines)>,
+    /// The lines between the voxels of each face, in the order of the box's faces; none where there
+    /// are too many. They are made when they are drawn first.
+    grid: OnceCell<Option<[Lines; 6]>>,
+    /// The edges of the box as they are drawn over a result, made when they are drawn first.
+    around: OnceCell<Lines>,
+    marks: Vec<Mark>,
+    mark_lines: Vec<Lines>,
+    all_marks: Lines,
+}
+
+fn vec(p: [f64; 3]) -> Vec3 {
+    Vec3::from(p.map(|v| v as f32))
+}
+
+fn flat(p: [f64; 2]) -> Vec3 {
+    vec([p[0], p[1], 0.0])
+}
+
+fn segment(a: Vec3, b: Vec3, normal: Vec3) -> Segment {
+    Segment {
+        a,
+        b,
+        value: 0.0,
+        normal,
+    }
+}
+
+/// The direction out of a box through `face`.
+fn outwards(face: Face) -> Vec3 {
+    let mut out = Vec3::ZERO;
+    out[face.axis] = if face.high { 1.0 } else { -1.0 };
+    out
+}
+
+/// The corners of `face` of the box `lo..hi`, around it.
+fn corners(lo: Vec3, hi: Vec3, face: Face) -> [Vec3; 4] {
+    let [u, v] = [(face.axis + 1) % 3, (face.axis + 2) % 3];
+    [(false, false), (true, false), (true, true), (false, true)].map(|(at_u, at_v)| {
+        let mut corner = lo;
+        corner[face.axis] = if face.high { hi } else { lo }[face.axis];
+        corner[u] = if at_u { hi } else { lo }[u];
+        corner[v] = if at_v { hi } else { lo }[v];
+        corner
+    })
+}
+
+/// The box `lo..hi`, larger by `by` times its diagonal on every side.
+fn grown((lo, hi): (Vec3, Vec3), by: f32) -> (Vec3, Vec3) {
+    let more = Vec3::splat((hi - lo).length() * by);
+    (lo - more, hi + more)
+}
+
+/// The line around `points`, back to the first.
+fn around(points: &[Vec3]) -> impl Iterator<Item = Segment> + '_ {
+    let next = points.iter().cycle().skip(1);
+    points
+        .iter()
+        .zip(next)
+        .map(|(a, b)| segment(*a, *b, Vec3::ZERO))
+}
+
+/// The twelve edges of the box `lo..hi`.
+fn edges(lo: Vec3, hi: Vec3) -> Vec<Segment> {
+    let ends = [false, true].map(|high| corners(lo, hi, Face { axis: 2, high }));
+    let upright = ends[0].iter().zip(&ends[1]);
+    let upright = upright.map(|(a, b)| segment(*a, *b, Vec3::ZERO));
+    let mut out: Vec<_> = around(&ends[0]).chain(around(&ends[1])).collect();
+    out.extend(upright);
+    out
+}
+
+/// The lines of `outline`: a box's edges, or an ellipsoid's circles across its axes.
+fn lines_of(outline: &Outline) -> Vec<Segment> {
+    match *outline {
+        Outline::Cuboid { min, max } => edges(vec(min), vec(max)),
+        Outline::Ellipsoid {
+            center,
+            semiaxes,
+            axes,
+            ..
+        } => {
+            let center = vec(center);
+            let arms: [Vec3; 3] = std::array::from_fn(|i| vec(axes[i]) * semiaxes[i] as f32);
+            let circles = [(0, 1), (1, 2), (2, 0)].into_iter().flat_map(|(a, b)| {
+                let points: Vec<Vec3> = (0..CIRCLE)
+                    .map(|k| {
+                        let (sin, cos) =
+                            (k as f32 / CIRCLE as f32 * std::f32::consts::TAU).sin_cos();
+                        center + arms[a] * cos + arms[b] * sin
+                    })
+                    .collect();
+                around(&points).collect::<Vec<_>>()
+            });
+            circles.collect()
+        }
+    }
+}
+
+/// The lines between the voxels on each face of `shape`; none where they are too many.
+fn grid_of(shape: &BoxShape) -> Option<[Lines; 6]> {
+    let lines: u64 = shape.dims.iter().map(|n| u64::from(*n) - 1).sum();
+    if 4 * lines > MAX_GRID {
+        return None;
+    }
+    let [lo, hi] = shape.bounds.map(vec);
+    Some(std::array::from_fn(|i| {
+        let face = shape.faces[i].1;
+        let mut out = Vec::new();
+        for along in [(face.axis + 1) % 3, (face.axis + 2) % 3] {
+            let across = 3 - face.axis - along;
+            for k in 1..shape.dims[along] {
+                let mut a = corners(lo, hi, face)[0];
+                let at = shape.bounds[0][along] + f64::from(k) * shape.voxel_um;
+                a[along] = at as f32;
+                let mut b = a;
+                b[across] = hi[across];
+                out.push(segment(a, b, outwards(face)));
+            }
+        }
+        out.into()
+    }))
+}
+
+/// How far the point `p` is from the line between `a` and `b`, and how far along it, 0 to 1, that
+/// is.
+fn from_line(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
+    let along = b - a;
+    let t = ((p - a).dot(along) / along.length_sq().max(1e-12)).clamp(0.0, 1.0);
+    (p.distance(a + along * t), t)
+}
+
+impl SceneView {
+    /// The view of `shape`, with nothing named in it yet.
+    pub fn new(shape: Shape) -> SceneView {
+        let lines = match &shape {
+            Shape::Box(b) => {
+                let [lo, hi] = b.bounds.map(vec);
+                vec![(None, edges(lo, hi).into())]
+            }
+            Shape::Lobules(lobules) => {
+                let mut by_tag: Vec<(Option<String>, Vec<Segment>)> = Vec::new();
+                for (tag, points) in &lobules.chains {
+                    let pieces = points.windows(2);
+                    let pieces = pieces.map(|p| segment(flat(p[0]), flat(p[1]), Vec3::Z));
+                    match by_tag.iter_mut().find(|(of, _)| of.as_ref() == Some(tag)) {
+                        Some((_, lines)) => lines.extend(pieces),
+                        None => by_tag.push((Some(tag.clone()), pieces.collect())),
+                    }
+                }
+                let lines = by_tag.into_iter();
+                lines.map(|(tag, lines)| (tag, lines.into())).collect()
+            }
+            Shape::None(_) => Vec::new(),
+        };
+        SceneView {
+            shape,
+            lines,
+            grid: OnceCell::new(),
+            around: OnceCell::new(),
+            marks: Vec::new(),
+            mark_lines: Vec::new(),
+            all_marks: Arc::from([]),
+        }
+    }
+
+    /// What is drawn.
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    /// Why nothing is drawn, where that is so.
+    pub fn nothing(&self) -> Option<&str> {
+        match &self.shape {
+            Shape::None(why) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Takes the shapes `study` names; a box has them, 2D lobules have no room for them.
+    pub fn set_marks(&mut self, study: &Value) {
+        let marks = match &self.shape {
+            Shape::Box(_) => marks(study),
+            _ => Vec::new(),
+        };
+        if marks != self.marks {
+            let lines = marks.iter().map(|mark| lines_of(&mark.outline).into());
+            self.mark_lines = lines.collect();
+            let all = self
+                .mark_lines
+                .iter()
+                .flat_map(|lines| lines.iter().copied());
+            self.all_marks = all.collect();
+            self.marks = marks;
+        }
+    }
+
+    /// The box around all of it but the marks; none where nothing is drawn.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        match &self.shape {
+            Shape::Box(b) => Some((vec(b.bounds[0]), vec(b.bounds[1]))),
+            Shape::Lobules(l) => Some((flat(l.bounds[0]), flat(l.bounds[1]))),
+            Shape::None(_) => None,
+        }
+    }
+
+    /// Whether it is flat: seen from above, and moved but not turned.
+    pub fn is_flat(&self) -> bool {
+        matches!(self.shape, Shape::Lobules(_))
+    }
+
+    /// The tags with the colour of the lines of each, where these have one.
+    pub fn colours(&self) -> Vec<(&str, Color32)> {
+        let tags = self.lines.iter().zip(TAG_COLOURS.iter().cycle());
+        tags.filter_map(|((tag, _), colour)| Some((tag.as_deref()?, *colour)))
+            .collect()
+    }
+
+    /// Whether a voxel is wide enough to be drawn in `eye`, `scale` physical pixels to a point.
+    fn shows_voxels(&self, eye: &Eye, scale: f32) -> Option<&[Lines; 6]> {
+        let Shape::Box(shape) = &self.shape else {
+            return None;
+        };
+        let width = shape.voxel_um as f32 / eye.um_per_point(eye.camera.target) * scale;
+        if width.is_nan() || width < VOXEL_PX {
+            return None;
+        }
+        self.grid.get_or_init(|| grid_of(shape)).as_ref()
+    }
+
+    /// Whether `face` is seen from outside in `eye`.
+    fn is_front(&self, eye: &Eye, lo: Vec3, hi: Vec3, face: Face) -> bool {
+        let on = corners(lo, hi, face)[0];
+        let to = match eye.camera.projection {
+            Projection::Perspective { .. } => on - eye.camera.eye,
+            Projection::Orthographic { .. } => eye.forward(),
+        };
+        to.dot(outwards(face)) < 0.0
+    }
+
+    /// The layers that draw it as `look` says, and whether the voxels are among them. They are
+    /// drawn on the faces in front of `eye`; without an eye, as over a result, they are not.
+    pub fn layers(&self, look: &Look<'_>, eye: Option<&Eye>) -> (Vec<Layer>, bool) {
+        let mut layers = Vec::new();
+        let opacity = if look.stale { DIMMED } else { 1.0 };
+        let mut add = |segments: &Lines, colour: Color32, width: f32, faint: f32| {
+            if segments.is_empty() {
+                return;
+            }
+            let rgba = |colour: Color32| egui::Rgba::from(colour).to_array();
+            let halo = (faint == 1.0).then(|| {
+                let [.., alpha] = egui::Rgba::from(MARK_HALO).to_array();
+                ([0.0, 0.0, 0.0, alpha], (width + 2.0) * look.scale)
+            });
+            layers.push(Layer {
+                id: LAYERS + layers.len() as LayerId,
+                visible: true,
+                kind: LayerKind::Lines(LinesLayer {
+                    segments: segments.clone(),
+                    colour: LineColour::Fixed(rgba(colour)),
+                    width_px: width * look.scale,
+                    halo,
+                    opacity: opacity * faint,
+                }),
+            });
+        };
+        let grid = eye.and_then(|eye| Some((eye, self.shows_voxels(eye, look.scale)?)));
+        if let (Some((eye, grid)), Shape::Box(shape), Some((lo, hi))) =
+            (grid, &self.shape, self.bounds())
+        {
+            for ((_, face), lines) in shape.faces.iter().zip(grid) {
+                if self.is_front(eye, lo, hi, *face) {
+                    add(lines, VIEW_BOUNDS, VOXEL, 0.8);
+                }
+            }
+        }
+        for ((tag, lines), colour) in self.lines.iter().zip(TAG_COLOURS.iter().cycle()) {
+            // (the edges of a box are of no tag)
+            let colour = tag.as_ref().map_or(TAG_COLOURS[7], |_| *colour);
+            let around = eye.is_none().then(|| self.edges_around()).flatten();
+            add(around.unwrap_or(lines), colour, EDGE, 1.0);
+        }
+        add(&self.all_marks, TAG_COLOURS[2], MARK, 1.0);
+        let by = if eye.is_none() { 2.0 * AROUND } else { 0.0 };
+        if let Some(of) = look.selected
+            && let Some(lines) = self.outline_of(of, by)
+        {
+            // (its circles lie close together)
+            let width = match of {
+                ScenePick::Tag(_) => SELECTED,
+                ScenePick::Region(_) => SELECTED_MARK,
+            };
+            add(&lines, look.accent, width, 1.0);
+        }
+        (layers, grid.is_some())
+    }
+
+    fn mark(&self, at: &At) -> Option<(usize, &Mark)> {
+        self.marks.iter().enumerate().find(|(_, m)| m.at == *at)
+    }
+
+    /// The edges of a box as they are drawn over a result; none for another shape.
+    fn edges_around(&self) -> Option<&Lines> {
+        let Shape::Box(_) = self.shape else {
+            return None;
+        };
+        let (lo, hi) = grown(self.bounds()?, AROUND);
+        Some(self.around.get_or_init(|| edges(lo, hi).into()))
+    }
+
+    /// The lines around the part `of`, a side of the box as on one [`grown`] by `by`; none where
+    /// it is not drawn.
+    fn outline_of(&self, of: &ScenePick, by: f32) -> Option<Lines> {
+        match (of, &self.shape) {
+            (ScenePick::Region(at), _) => self.mark(at).map(|(i, _)| self.mark_lines[i].clone()),
+            (ScenePick::Tag(tag), Shape::Box(shape)) => {
+                let (lo, hi) = grown(self.bounds()?, by);
+                let faces: Vec<Face> = faces_of(shape, tag).collect();
+                if faces.len() == 6 {
+                    return Some(edges(lo, hi).into());
+                }
+                let lines = faces
+                    .iter()
+                    .flat_map(|face| around(&corners(lo, hi, *face)).collect::<Vec<_>>());
+                let lines: Lines = lines.collect();
+                (!lines.is_empty()).then_some(lines)
+            }
+            (ScenePick::Tag(tag), _) => {
+                let mut lines = self.lines.iter();
+                let lines = lines.find(|(of, _)| of.as_ref() == Some(tag));
+                lines.map(|(_, lines)| lines.clone())
+            }
+        }
+    }
+
+    /// The sides of the box with the tag of `of`, of several those in front, each as its corners on
+    /// the screen in `eye`.
+    pub fn sides(&self, of: &ScenePick, eye: &Eye) -> Vec<[Pos2; 4]> {
+        let (ScenePick::Tag(tag), Shape::Box(shape), Some((lo, hi))) =
+            (of, &self.shape, self.bounds())
+        else {
+            return Vec::new();
+        };
+        let all = faces_of(shape, tag).count() > 1;
+        faces_of(shape, tag)
+            .filter(|face| !all || self.is_front(eye, lo, hi, *face))
+            .filter_map(|face| {
+                let [a, b, c, d] = corners(lo, hi, face).map(|p| eye.project(p));
+                Some([a?, b?, c?, d?])
+            })
+            .collect()
+    }
+
+    /// What is under `at` in `eye`. The outline of a mark within reach comes first, since the faces
+    /// before it are seen through, and of several the one in front; then the nearest face, or the
+    /// nearest wall of 2D lobules.
+    pub fn pick(&self, eye: &Eye, at: Pos2) -> Option<ScenePick> {
+        if !eye.rect.contains(at) {
+            return None;
+        }
+        // (the least by the first number)
+        let least =
+            |found: &mut Option<(f32, ScenePick)>, by: f32, what: &dyn Fn() -> ScenePick| {
+                if found.as_ref().is_none_or(|(least, _)| by < *least) {
+                    *found = Some((by, what()));
+                }
+            };
+        let mut found = None;
+        for (mark, lines) in self.marks.iter().zip(&self.mark_lines) {
+            for line in lines.iter() {
+                if let Some((distance, depth)) = beside(eye, at, line)
+                    && distance <= REACH
+                {
+                    least(&mut found, depth, &|| ScenePick::Region(mark.at.clone()));
+                }
+            }
+        }
+        if let Some((_, pick)) = found {
+            return Some(pick);
+        }
+        match &self.shape {
+            Shape::Box(shape) => {
+                let (lo, hi) = self.bounds()?;
+                let (from, to) = eye.ray(at);
+                for (tag, face) in &shape.faces {
+                    let plane = if face.high { hi } else { lo }[face.axis];
+                    let t = (plane - from[face.axis]) / to[face.axis];
+                    let hit = from + to * t;
+                    let others = [(face.axis + 1) % 3, (face.axis + 2) % 3];
+                    let inside = others.iter().all(|k| (lo[*k]..=hi[*k]).contains(&hit[*k]));
+                    if t.is_finite() && t > 0.0 && inside {
+                        least(&mut found, t, &|| ScenePick::Tag(tag.clone()));
+                    }
+                }
+            }
+            Shape::Lobules(_) => {
+                for (tag, lines) in &self.lines {
+                    let Some(tag) = tag else { continue };
+                    for line in lines.iter() {
+                        if let Some((distance, _)) = beside(eye, at, line)
+                            && distance <= REACH
+                        {
+                            least(&mut found, distance, &|| ScenePick::Tag(tag.clone()));
+                        }
+                    }
+                }
+            }
+            Shape::None(_) => {}
+        }
+        found.map(|(_, pick)| pick)
+    }
+
+    /// What the part `of` is called; none where it is not drawn.
+    pub fn name(&self, of: &ScenePick) -> Option<String> {
+        match of {
+            ScenePick::Tag(tag) => {
+                self.outline_of(of, 0.0)?;
+                Some(tag.clone())
+            }
+            ScenePick::Region(at) => {
+                let (_, mark) = self.mark(at)?;
+                Some(match (at.pointer.as_str(), mark.name.as_str()) {
+                    ("/voxel/exclusive", _) => "exclusive cells".into(),
+                    (_, "") => "no name".into(),
+                    (_, name) => name.into(),
+                })
+            }
+        }
+    }
+
+    /// Where the name of the part `of` stands in `eye`: in the middle of a side of the box (true),
+    /// or over the highest point of its lines (false).
+    pub fn name_at(&self, of: &ScenePick, eye: &Eye) -> Option<(Pos2, bool)> {
+        if let (ScenePick::Tag(tag), Shape::Box(shape)) = (of, &self.shape) {
+            let (lo, hi) = self.bounds()?;
+            let faces = faces_of(shape, tag).map(|face| {
+                let [a, _, c, _] = corners(lo, hi, face);
+                ((a + c) * 0.5, self.is_front(eye, lo, hi, face))
+            });
+            // (of several the one in front that is nearest)
+            let near = |p: Vec3, front: bool| (!front, eye.depth(p));
+            let best = faces.min_by(|(p, f), (q, g)| {
+                let (a, b) = (near(*p, *f), near(*q, *g));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            });
+            return Some((eye.project(best?.0)?, true));
+        }
+        let lines = self.outline_of(of, 0.0)?;
+        // (one vein of several is enough: the first)
+        let one = match &self.shape {
+            Shape::Lobules(lobules) => {
+                let mut chains = lobules.chains.iter();
+                let of_tag = |(tag, _): &&(String, _)| *of == ScenePick::Tag(tag.clone());
+                chains
+                    .find(of_tag)
+                    .map_or(0, |(_, points)| points.len() - 1)
+            }
+            _ => lines.len(),
+        };
+        let ends = lines.iter().take(one).flat_map(|line| [line.a, line.b]);
+        let ends = ends.filter_map(|p| eye.project(p));
+        let highest = ends.min_by(|a, b| a.y.total_cmp(&b.y))?;
+        Some((highest, false))
+    }
+
+    /// The handles of the mark at `at` in `eye`; one whose axis points at the eye has none, since it
+    /// could not be dragged along it.
+    pub fn handles(&self, at: &At, eye: &Eye) -> Vec<Handle> {
+        let Some((_, mark)) = self.mark(at) else {
+            return Vec::new();
+        };
+        let sides = (0..6).map(|i| (i / 2, i % 2 == 1));
+        let handles = sides.map(|(axis, high)| match mark.outline {
+            Outline::Cuboid { min, max } => {
+                let mut on = vec(min).midpoint(vec(max));
+                on[axis] = if high { max } else { min }[axis] as f32;
+                Handle {
+                    number: at.child(if high { "max_um" } else { "min_um" }).child(axis),
+                    name: format!(
+                        "Drag the {} {} side of {}",
+                        if high { "upper" } else { "lower" },
+                        ["x", "y", "z"][axis],
+                        mark.name
+                    ),
+                    at: on,
+                    along: Vec3::from(std::array::from_fn(|k| f32::from(u8::from(k == axis)))),
+                    value: if high { max } else { min }[axis],
+                    least: if high { min[axis] } else { f64::NEG_INFINITY },
+                    most: if high { f64::INFINITY } else { max[axis] },
+                }
+            }
+            Outline::Ellipsoid {
+                center,
+                semiaxes,
+                axes,
+                sphere,
+            } => {
+                let along = vec(axes[axis]) * if high { 1.0 } else { -1.0 };
+                Handle {
+                    number: match sphere {
+                        true => at.child("radius_um"),
+                        false => at.child("semiaxes_um").child(axis),
+                    },
+                    name: format!(
+                        "Drag semiaxis {} at its {} end",
+                        axis + 1,
+                        if high { "upper" } else { "lower" }
+                    ),
+                    at: vec(center) + along * semiaxes[axis] as f32,
+                    along,
+                    value: semiaxes[axis],
+                    least: 0.0,
+                    most: f64::INFINITY,
+                }
+            }
+        });
+        handles
+            .filter(|handle| handle.can_be_dragged(eye))
+            .collect()
+    }
+}
+
+fn faces_of<'a>(shape: &'a BoxShape, tag: &'a str) -> impl Iterator<Item = Face> + 'a {
+    let faces = shape.faces.iter().filter(move |(name, _)| name == tag);
+    faces.map(|(_, face)| *face)
+}
+
+/// How far `line` is from `at` on the screen, and how far in front of the camera there; none for
+/// one that is behind it.
+fn beside(eye: &Eye, at: Pos2, line: &Segment) -> Option<(f32, f32)> {
+    let (distance, t) = from_line(at, eye.project(line.a)?, eye.project(line.b)?);
+    Some((distance, eye.depth(line.a.lerp(line.b, t))))
+}
+
+/// A handle that changes one number of a mark along an axis.
+#[derive(Clone, Debug)]
+pub struct Handle {
+    /// The place of the number.
+    pub number: At,
+    /// What it does.
+    pub name: String,
+    /// Where it is.
+    pub at: Vec3,
+    /// The direction in which the number grows, of length 1.
+    along: Vec3,
+    value: f64,
+    /// What the number stays between.
+    least: f64,
+    most: f64,
+}
+
+impl Handle {
+    fn can_be_dragged(&self, eye: &Eye) -> bool {
+        // (sideways to the ray by a tenth of its length)
+        let to = match eye.camera.projection {
+            Projection::Perspective { .. } => (self.at - eye.camera.eye).normalize_or_zero(),
+            Projection::Orthographic { .. } => eye.forward(),
+        };
+        eye.project(self.at).is_some() && to.cross(self.along).length() > 0.1
+    }
+
+    /// How far along its axis from where it is the pointer at `at` is; none where the two do not
+    /// meet.
+    pub fn along(&self, eye: &Eye, at: Pos2) -> Option<f64> {
+        let (from, to) = eye.ray(at);
+        let between = self.at - from;
+        let cos = self.along.dot(to);
+        let far = (cos * between.dot(to) - between.dot(self.along)) / (1.0 - cos * cos);
+        far.is_finite().then_some(f64::from(far))
+    }
+
+    /// The number once the handle is moved by `by` um, to the digit that is seen in `eye` and
+    /// within its bounds; none where there is no such number.
+    pub fn moved(&self, eye: &Eye, by: f64) -> Option<f64> {
+        let step = f64::from(eye.um_per_point(self.at));
+        let step = 10f64.powf(step.log10().floor());
+        if !(step.is_finite() && step > 0.0 && by.is_finite()) {
+            return None;
+        }
+        let steps = ((self.value + by) / step).round();
+        // (not on the bound: a side of nothing is no shape)
+        let steps = steps
+            .min((self.most / step).ceil() - 1.0)
+            .max((self.least / step).floor() + 1.0);
+        let digits = (-step.log10()).round().clamp(0.0, 12.0) as usize;
+        let number: f64 = format!("{:.*}", digits, steps * step).parse().ok()?;
+        let within = number.is_finite() && number > self.least && number < self.most;
+        within.then_some(number)
+    }
+}
+
+/// `study` with `number` at `at`: what of it a scene draws, for the while of a drag.
+pub fn with_number(study: &Value, at: &At, number: f64) -> Value {
+    let mut out = json!({"voxel": study["voxel"]});
+    debug_assert_eq!(at.part, Part::Study);
+    if let Some(there) = out.pointer_mut(&at.pointer) {
+        *there = json!(number);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a_box(voxel_um: f64, dims: [u32; 3], names: [&str; 6]) -> SceneView {
+        let faces = names.iter().enumerate().map(|(i, name)| {
+            let (axis, high) = (i / 2, i % 2 == 1);
+            ((*name).to_owned(), Face { axis, high })
+        });
+        SceneView::new(Shape::Box(BoxShape {
+            bounds: [[0.0; 3], dims.map(|n| f64::from(n) * voxel_um)],
+            voxel_um,
+            dims,
+            faces: faces.collect(),
+        }))
+    }
+
+    const NAMES: [&str; 6] = ["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"];
+
+    fn look() -> Look<'static> {
+        Look {
+            selected: None,
+            accent: TAG_COLOURS[1],
+            scale: 1.0,
+            stale: false,
+        }
+    }
+
+    fn eye(target: Vec3, distance: f32) -> Eye {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        Eye::new(Camera::orbit(target, distance, 0.7, 0.45), rect)
+    }
+
+    #[test]
+    fn a_ray_goes_through_the_point_it_was_seen_at() {
+        let view = eye(Vec3::splat(50.0), 300.0);
+        for p in [Vec3::ZERO, Vec3::new(100.0, 20.0, 80.0)] {
+            let (from, to) = view.ray(view.project(p).unwrap());
+            assert!((p - from).cross(to).length() < 0.05, "{p}");
+        }
+        let camera = Camera::slice(voxstrata_render::Axis::Z, Vec3::new(5.0, 6.0, 0.0), 100.0);
+        let view = Eye::new(camera, view.rect);
+        let p = Vec3::new(-20.0, 30.0, 0.0);
+        let (from, to) = view.ray(view.project(p).unwrap());
+        assert!((p - from).cross(to).length() < 0.05);
+    }
+
+    #[test]
+    fn the_nearest_face_is_picked_and_not_one_behind_it() {
+        let scene = a_box(10.0, [10, 10, 10], NAMES);
+        let view = eye(Vec3::splat(50.0), 400.0);
+        for (p, tag) in [
+            (Vec3::new(100.0, 50.0, 50.0), "x_max"),
+            (Vec3::new(50.0, 100.0, 50.0), "y_max"),
+            (Vec3::new(50.0, 50.0, 100.0), "z_max"),
+        ] {
+            let at = view.project(p).unwrap();
+            assert_eq!(scene.pick(&view, at), Some(ScenePick::Tag(tag.into())));
+        }
+        assert_eq!(scene.pick(&view, Pos2::new(1.0, 1.0)), None);
+        assert_eq!(scene.pick(&view, Pos2::new(-50.0, 300.0)), None);
+    }
+
+    #[test]
+    fn a_mark_is_picked_by_its_outline_and_the_face_beside_it() {
+        let mut scene = a_box(10.0, [10, 10, 10], NAMES);
+        scene.set_marks(&json!({"voxel": {"initial_states": [
+            {"id": "a", "center_um": [50, 50, 50], "radius_um": 30}
+        ]}}));
+        let view = eye(Vec3::splat(50.0), 400.0);
+        let on = view.project(Vec3::new(50.0, 50.0, 80.0)).unwrap();
+        let first = At::new(Part::Study, "/voxel/initial_states/0");
+        assert_eq!(scene.pick(&view, on), Some(ScenePick::Region(first)));
+        let off = view.project(Vec3::new(5.0, 95.0, 100.0)).unwrap();
+        assert_eq!(scene.pick(&view, off), Some(ScenePick::Tag("z_max".into())));
+    }
+
+    #[test]
+    fn a_bath_is_marked_all_around() {
+        let scene = a_box(10.0, [10, 10, 10], ["bath"; 6]);
+        let bath = ScenePick::Tag("bath".into());
+        assert_eq!(scene.outline_of(&bath, 0.0).unwrap().len(), 12);
+        assert_eq!(scene.outline_of(&ScenePick::Tag("x_min".into()), 0.0), None);
+        assert_eq!(scene.name(&ScenePick::Tag("x_min".into())), None);
+    }
+
+    /// Lines on the faces of a result would break up where the two are at one depth.
+    #[test]
+    fn a_box_over_a_result_is_drawn_around_it() {
+        let scene = a_box(10.0, [80, 10, 10], NAMES);
+        let side = ScenePick::Tag("y_max".into());
+        let look = Look {
+            selected: Some(&side),
+            ..look()
+        };
+        let y_of = |eye: Option<&Eye>| -> Vec<f32> {
+            let (layers, _) = scene.layers(&look, eye);
+            let highest = layers.iter().filter_map(|layer| match &layer.kind {
+                LayerKind::Lines(lines) => lines.segments.iter().map(|s| s.a.y).reduce(f32::max),
+                _ => None,
+            });
+            highest.collect()
+        };
+        let [edges, selected] = y_of(None)[..] else {
+            panic!("the edges and the side selected");
+        };
+        assert!(100.0 < edges && edges < selected && selected < 110.0);
+        let far = eye(Vec3::new(400.0, 50.0, 50.0), 1e5);
+        assert_eq!(y_of(Some(&far)), [100.0, 100.0]);
+    }
+
+    #[test]
+    fn the_voxels_of_a_very_long_box_are_not_made() {
+        let scene = a_box(1.0, [4_000_000_000, 1, 1], NAMES);
+        let near = eye(Vec3::ZERO, 10.0);
+        assert!(!scene.layers(&look(), Some(&near)).1);
+        // seen from afar they are not even asked for
+        let scene = a_box(1.0, [1000, 1000, 1000], NAMES);
+        let far = eye(Vec3::splat(500.0), 3000.0);
+        assert!(!scene.layers(&look(), Some(&far)).1 && scene.grid.get().is_none());
+        // half as wide on a screen of twice the pixels is as wide
+        let view = eye(Vec3::splat(500.0), 200.0);
+        let width = 1.0 / view.um_per_point(Vec3::splat(500.0));
+        let scale = |px: f32| Look {
+            scale: px / width,
+            ..look()
+        };
+        assert!(!scene.layers(&scale(3.9), Some(&view)).1);
+        assert!(scene.layers(&scale(4.1), Some(&view)).1);
+    }
+
+    #[test]
+    fn a_number_that_is_dragged_is_one_the_study_takes() {
+        let view = eye(Vec3::splat(50.0), 400.0);
+        let handle = |value: f64, least: f64, most: f64| Handle {
+            number: At::new(Part::Study, "/voxel/exclusive/semiaxes_um/0"),
+            name: String::new(),
+            at: Vec3::splat(50.0),
+            along: Vec3::X,
+            value,
+            least,
+            most,
+        };
+        // (a point is some 0.56 um: to a tenth)
+        let axis = handle(30.0, 0.0, f64::INFINITY);
+        assert_eq!(axis.moved(&view, 12.3456), Some(42.3));
+        assert_eq!(axis.moved(&view, -500.0), Some(0.1));
+        let side = handle(30.0, f64::NEG_INFINITY, 40.0);
+        assert_eq!(side.moved(&view, 500.0), Some(39.9));
+        assert_eq!(side.moved(&view, -50.0), Some(-20.0));
+        assert_eq!(axis.moved(&view, f64::NAN), None);
+        assert_eq!(handle(30.0, 40.0, 40.0).moved(&view, 1.0), None);
+    }
+}

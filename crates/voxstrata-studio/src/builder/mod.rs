@@ -6,6 +6,7 @@
 //! commands, the title bar, the questions) is in `app/build.rs`.
 
 pub mod checks;
+mod drawing;
 pub mod editors;
 pub mod files;
 mod inspect;
@@ -16,6 +17,7 @@ mod outline;
 // (a page runs no study yet)
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub mod run;
+pub mod scene_view;
 pub mod take_in;
 
 use std::collections::HashMap;
@@ -34,6 +36,7 @@ use web_time::Instant;
 use crate::open_form::sentence;
 use crate::reads::Reads;
 use checks::{CheckId, Checks};
+pub(crate) use drawing::Offer;
 pub(crate) use messages::named;
 
 /// The name of a new study's file.
@@ -132,6 +135,10 @@ pub struct Builder {
     time_unit_chosen: bool,
     /// Whether something in the form of the time had the focus as it was drawn last.
     time_edited: bool,
+    /// The boundary, or the shape in the scene, that the form was used at last.
+    picked: Option<At>,
+    /// The scene as it is drawn.
+    drawing: drawing::Drawing,
     /// A file that is to be asked for.
     wanted: Option<WantedFile>,
     pub(crate) outline_shown: bool,
@@ -317,6 +324,8 @@ impl Builder {
             time_unit: editors::TimeUnit::default(),
             time_unit_chosen: false,
             time_edited: false,
+            picked: None,
+            drawing: drawing::Drawing::default(),
             wanted: None,
             outline_shown: true,
             form_shown: true,
@@ -387,6 +396,7 @@ impl Builder {
             && self.stale_since.is_none()
             && self.word_due.is_none()
             && self.reveal.is_none()
+            && self.drawing.settled()
     }
 
     /// Whether the facts are those of the files as they are named now.
@@ -449,6 +459,7 @@ impl Builder {
         let at = self.sorted_place(at);
         self.select(outline::section_of(&at));
         self.keep_selection();
+        self.note_picked(&at);
         self.reveal = Some(at);
         self.follow_selected = true;
     }
@@ -456,6 +467,9 @@ impl Builder {
     /// Shows the form of `section`.
     pub(crate) fn select(&mut self, section: At) {
         self.sort_points_left();
+        if self.selected != section {
+            self.picked = None;
+        }
         self.selected = section;
         self.form_shown = true;
         self.tab = Tab::Form;
@@ -524,6 +538,7 @@ impl Builder {
             // (nothing is known at all before the first answer)
             self.checked.is_none() || now - since > SAID_AFTER
         });
+        self.follow_drawing(ctx);
     }
 
     fn follow_files(&mut self, ctx: &egui::Context, disk: &Arc<dyn files::Files>) {

@@ -222,6 +222,10 @@ impl StudioApp {
         } else {
             s.marks.timeline = egui::Rect::NOTHING;
         }
+        s.scene_over = match &self.builder {
+            Some(builder) if building => self.build.scene.over(ui, builder),
+            _ => Vec::new(),
+        };
         s.narrow = ui.ctx().content_rect().width() < NARROW;
         let (left, right) = if building {
             (false, false)
@@ -295,6 +299,9 @@ impl StudioApp {
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(p.bg).inner_margin(6))
                 .show(ui, |ui| {
+                    if let Some(builder) = self.builder.as_ref().filter(|_| building) {
+                        self.build.scene.switch(ui, builder);
+                    }
                     s.dock_tabs.clear();
                     self.tree.ui(&mut Panes { s, p }, ui);
                 });
@@ -515,6 +522,7 @@ impl StudioApp {
         }
         // the last store's GPU memory goes before the next takes its own
         self.studio = None;
+        self.build.scene.over_result = false;
         let label = self.server.as_ref().map(|v| v.label().to_owned());
         self.tell_opened(&dataset);
         let mut studio = Studio::new(&self.base, dataset, theme_kind, label);

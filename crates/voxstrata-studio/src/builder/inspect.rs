@@ -219,6 +219,9 @@ impl Builder {
         }
         let wanted = editors.wanted.take();
         let FormOut { edits, focused } = out.inner;
+        if let Some(focused) = &focused {
+            self.note_picked(&At::new(part, focused.clone()));
+        }
         if at.part == Part::Study && at.pointer == TIME {
             self.time_edited = focused.is_some();
         }

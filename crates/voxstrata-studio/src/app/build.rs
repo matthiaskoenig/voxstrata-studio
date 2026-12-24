@@ -15,10 +15,11 @@ use voxstrata_ui::widgets::{
 };
 use voxstrata_ui::{icons, text, theme, theme_in, weight};
 
+use super::build_scene::SceneUi;
 #[cfg(not(target_arch = "wasm32"))]
 use super::closing::Writes;
 use super::start::FolderFor;
-use super::{NARROW, StudioApp, empty_state};
+use super::{NARROW, StudioApp};
 use crate::builder::checks::{Checks, ThreadChecks};
 use crate::builder::editors::written;
 use crate::builder::files::{Disk, Files, SaveError, file_name};
@@ -126,6 +127,8 @@ pub(super) struct BuildMode {
     replace: Option<Replace>,
     /// The document and its revision that the user gave up for the study being read.
     discarded: Option<(u64, u64)>,
+    /// The view of its scene.
+    pub(super) scene: SceneUi,
     /// Whether the window closes over what is not saved.
     given_up: bool,
     /// How far it is with closing over files that are being written.
@@ -153,6 +156,7 @@ impl Default for BuildMode {
             warned: None,
             replace: None,
             discarded: None,
+            scene: SceneUi::default(),
             given_up: false,
             #[cfg(not(target_arch = "wasm32"))]
             writes: Writes::No,
@@ -642,6 +646,19 @@ impl StudioApp {
     /// Whether the window shows the study (Build mode).
     pub fn building(&self) -> bool {
         self.build.shown && self.builder.is_some()
+    }
+
+    /// What the window drew of the study's scene last; none where it drew none (for tests).
+    pub fn scene_seen(&self) -> Option<&crate::builder::scene_view::SceneSeen> {
+        self.build.scene.seen().filter(|_| self.building())
+    }
+
+    /// Shows the place `at` of the study open in its form, as a click on a message does.
+    pub fn show_in_study(&mut self, at: voxstrata_doc::command::At) {
+        if let Some(builder) = &mut self.builder {
+            builder.go_to(at);
+            self.base.ctx.request_repaint();
+        }
     }
 
     /// Does `command` on the study open, as a form's edit is done.
@@ -1214,32 +1231,12 @@ impl StudioApp {
         let views = panels(ui, builder, Under { idle, height, show });
         asks.extend(asked);
         if views {
-            egui::CentralPanel::default()
-                .frame(Frame::new().fill(p.bg).inner_margin(24))
-                .show(ui, |ui| {
-                    let body = match opening {
-                        Some(address) => format!("Opening {address}\u{2026}"),
-                        None => "Run the study or open a result to see it here.".into(),
-                    };
-                    empty_state(ui, icons::CUBE, "Nothing is drawn yet", &body);
-                    ui.add_space(10.0);
-                    ui.vertical_centered(|ui| {
-                        let label = format!("{}  Open a result", icons::FOLDER_OPEN);
-                        let height = theme_in(ui).sizes.control_large;
-                        let button = egui::Button::new(label).min_size(vec2(0.0, height));
-                        let button = ui.add_enabled(opening.is_none(), button);
-                        button.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                opening.is_none(),
-                                "Open a result",
-                            )
-                        });
-                        if button.clicked() {
-                            asks.push(Ask::Result);
-                        }
-                    });
-                });
+            let opening = opening.map(String::as_str);
+            let (scene, base) = (&mut self.build.scene, &self.base);
+            let shown = egui::CentralPanel::default()
+                .frame(Frame::new().fill(p.bg).inner_margin(6))
+                .show(ui, |ui| scene.show(ui, base, builder, opening));
+            asks.extend(shown.inner);
         }
         self.toasts.show(&ctx);
         for ask in asks {

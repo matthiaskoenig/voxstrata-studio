@@ -34,6 +34,7 @@ use voxstrata_data::{Credential, Keyring};
 mod access;
 mod bars;
 mod build;
+mod build_scene;
 #[cfg(not(target_arch = "wasm32"))]
 mod closing;
 mod data;
@@ -342,6 +343,8 @@ struct Studio {
     /// The layers each panel drew last, where they are kept ([`StudioApp::keep_drawn`]; a
     /// test's: the window keeps none otherwise).
     kept_layers: Option<Vec<Vec<voxstrata_render::Layer>>>,
+    /// The layers of the scene that is being built, drawn over every panel.
+    scene_over: Vec<voxstrata_render::Layer>,
     /// The cameras the panels drew with last, where the layers are kept.
     kept_cameras: Vec<Option<voxstrata_render::Camera>>,
 }
@@ -868,6 +871,7 @@ impl Studio {
             geometry_drawn: Vec::new(),
             points_drawn: Vec::new(),
             kept_layers: None,
+            scene_over: Vec::new(),
             kept_cameras: Vec::new(),
         };
         s.doc.source = s

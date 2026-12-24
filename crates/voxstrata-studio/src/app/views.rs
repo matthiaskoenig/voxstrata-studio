@@ -497,6 +497,11 @@ impl Studio {
             self.points_drawn.resize(index + 1, None);
         }
         self.points_drawn[index] = points_drawn;
+        // (after what is counted and picked above: the scene being built is neither)
+        for view in &mut scene.views {
+            view.layers.extend(self.scene_over.iter().map(|l| l.id));
+        }
+        scene.layers.extend(self.scene_over.iter().cloned());
         if self.kept_layers.is_some() {
             if self.kept_cameras.len() <= index {
                 self.kept_cameras.resize(index + 1, None);
