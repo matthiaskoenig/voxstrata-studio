@@ -60,6 +60,23 @@ pub trait Store: Send + Sync {
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>>;
 
+    /// All of `key`, of at most `most` bytes: a longer one is refused, no more of it read than that.
+    /// `None` where the key does not exist.
+    fn whole<'a>(
+        &'a self,
+        key: &'a str,
+        most: u64,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        Box::pin(async move {
+            // (of what is in memory already)
+            let bytes = self.get(key, ByteRange::All).await?;
+            match bytes {
+                Some(bytes) if bytes.len() as u64 > most => Err(too_large(key, most)),
+                bytes => Ok(bytes),
+            }
+        })
+    }
+
     /// The directory the keys are files of, where they are (a store on this machine's disk).
     fn local_dir(&self) -> Option<&std::path::Path> {
         None
@@ -140,12 +157,24 @@ fn meta_error(what: &str, message: impl std::fmt::Display) -> DataError {
     DataError::Metadata(format!("{what}: {message}"))
 }
 
+/// The most bytes read of a document of metadata, of a store or a slide: as JSON they take up to
+/// forty times that in memory. (Those of a result of some thousand times are 10 MB.)
+pub const MAX_METADATA_BYTES: u64 = 32 << 20;
+
+/// What is said of `key`, of which more than `most` bytes are not read.
+pub(crate) fn too_large(key: &str, most: u64) -> DataError {
+    let most = most >> 20;
+    DataError::Failed(format!(
+        "{key} is larger than {most} MiB, the most Studio reads of it"
+    ))
+}
+
 /// Read and parse `<path>/zarr.json`; without that of the root (`path` empty) there is no store
 /// ([`DataError::NoStore`]).
 pub async fn metadata(store: &dyn Store, path: &str) -> Result<Value, DataError> {
     let key = join(path, "zarr.json");
     let bytes = store
-        .get(&key, ByteRange::All)
+        .whole(&key, MAX_METADATA_BYTES)
         .await?
         .ok_or_else(|| match store.place() {
             Some(at) if key == "zarr.json" => DataError::NoStore { at },
@@ -156,8 +185,17 @@ pub async fn metadata(store: &dyn Store, path: &str) -> Result<Value, DataError>
 
 /// Read and parse `<path>/zarr.json`; `None` where the node does not exist.
 pub async fn metadata_if_any(store: &dyn Store, path: &str) -> Result<Option<Value>, DataError> {
+    metadata_within(store, path, MAX_METADATA_BYTES).await
+}
+
+/// The same of at most `most` bytes.
+pub async fn metadata_within(
+    store: &dyn Store,
+    path: &str,
+    most: u64,
+) -> Result<Option<Value>, DataError> {
     let key = join(path, "zarr.json");
-    match store.get(&key, ByteRange::All).await? {
+    match store.whole(&key, most).await? {
         None => Ok(None),
         Some(bytes) => serde_json::from_slice(&bytes)
             .map(Some)

@@ -77,6 +77,38 @@ fn the_studies_opened_last_are_offered_after_a_restart() {
 }
 
 #[test]
+fn a_study_is_kept_by_the_path_it_has_on_the_disk() {
+    let (root, settings) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = root.path().canonicalize().unwrap();
+    let study = a_study(&root, "in");
+    std::fs::create_dir(root.join("other")).unwrap();
+    let mut ways = vec![root.join("other/../in/channel/study.json")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("in"), root.join("link")).unwrap();
+        ways.push(root.join("link/channel/study.json"));
+    }
+    for way in &ways {
+        let settings = tempfile::tempdir().unwrap();
+        let mut h = window(settings.path());
+        h.state_mut().open_study(way.clone());
+        build::settle(&mut h);
+        let list = kept(settings.path());
+        assert_eq!(list, std::slice::from_ref(&study), "{}", way.display());
+    }
+    // those a list has already are one, and one that is gone stays as it is written
+    let gone = root.join("other/../lost/study.json");
+    let mut list = ways;
+    list.insert(0, gone.clone());
+    let text = json!({ "recent": list }).to_string();
+    std::fs::write(settings.path().join("settings.json"), text).unwrap();
+    let mut h = window(settings.path());
+    h.state_mut().open_study(study.clone());
+    build::settle(&mut h);
+    assert_eq!(kept(settings.path()), [study, gone]);
+}
+
+#[test]
 fn a_study_that_is_gone_is_shown_as_gone_and_can_be_removed() {
     let (root, settings) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let there = build::study::channel(root.path());

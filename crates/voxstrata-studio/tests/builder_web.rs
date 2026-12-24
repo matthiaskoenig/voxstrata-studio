@@ -22,7 +22,7 @@ use voxstrata_doc::builder::facts::{Facts, FileFact, MapFact, MapFault, MeshTag}
 use voxstrata_doc::command::{At, Part};
 use voxstrata_studio::bridge::{decode, encode};
 use voxstrata_studio::builder::checks::{self, CheckAsk, CheckId, CheckSaid, Checks, WorkerChecks};
-use voxstrata_studio::builder::draft::{Draft, Drafts};
+use voxstrata_studio::builder::draft::{Draft, Drafts, Unfit};
 use voxstrata_studio::builder::files::Files as _;
 use voxstrata_studio::builder::gather::{
     Entry, Room, Shelf, Unread, Web, Zipped, candidates, gather,
@@ -401,8 +401,7 @@ fn a_side_file_of_another_origin_is_refused() {
     let port = other.port;
     let away = format!("/to/{port}/channel/study.json");
     let why = from_address(&host.url(&away)).err().unwrap();
-    assert!(why.contains(&other.url("")), "{why}");
-    assert!(why.contains("another"), "{why}");
+    assert!(why.contains("another address"), "{why}");
 
     // the scene of another host opens nothing
     change(&study, |s| {
@@ -413,6 +412,48 @@ fn a_side_file_of_another_origin_is_refused() {
         .unwrap();
     assert!(why.contains(&other.url("")), "{why}");
     assert!(asked(&other).is_empty());
+}
+
+#[test]
+fn a_redirect_leads_to_no_file() {
+    let (root, host) = served();
+    let (_other_root, other) = served();
+    let cell = root.path().join("channel/cell.xml");
+    std::fs::create_dir(root.path().join("secret")).unwrap();
+    std::fs::rename(&cell, root.path().join("secret/cell.xml")).unwrap();
+    // out of the folder of the study, and to another host
+    for to in [host.url("/secret/cell.xml"), other.url("/channel/cell.xml")] {
+        std::fs::write(root.path().join("channel/cell.xml.redirect"), &to).unwrap();
+        asked(&host);
+        let (doc, files) = from_address(&host.url("/channel/study.json")).unwrap();
+        assert!(files.get("cell.xml").is_none(), "{to} was read");
+        let why = unreadable(&doc, &files, "cell.xml");
+        assert!(why.contains("sends the reader on"), "{why}");
+        assert!(asked(&other).is_empty(), "the other host was asked");
+        let own = asked(&host);
+        assert!(
+            !own.iter().any(|(line, _)| line.contains("secret")),
+            "{own:?}"
+        );
+    }
+}
+
+#[test]
+fn the_metadata_of_a_map_have_a_limit_of_their_own() {
+    let (root, host) = served();
+    let dir = root.path().join("channel");
+    change(&dir.join("scene.json"), |s| {
+        s["maps"] = json!([{"id": "m", "path": "map.zarr", "units": "1", "um_per_px": 1.0,
+            "origin_um": [0, 0]}]);
+    });
+    let map = voxstrata_io::testing::MapBuilder::new([4, 4], |r, c| (r + c) as f64);
+    map.write(&dir.join("map.zarr"));
+    let mut meta = map.metadata().to_string().into_bytes();
+    meta.resize((1 << 20) + 1, b' ');
+    std::fs::write(dir.join("map.zarr/zarr.json"), &meta).unwrap();
+    let (doc, files) = from_address(&host.url("/channel/study.json")).unwrap();
+    let why = unreadable(&doc, &files, "map.zarr");
+    assert!(why.contains("1 MiB"), "{why}");
 }
 
 #[test]
@@ -557,6 +598,17 @@ fn the_study_of_an_archive_is_at_its_root_or_is_chosen() {
     let found = block_on(candidates(&several)).unwrap();
     assert_eq!(found, ["a.study.json", "b.study.json"]);
 
+    // what a Mac packs beside the files, and what is hidden, is none
+    let entry = |name: &str| zips::entry(name, study.as_bytes());
+    let mac = unzipped(zips::zip(&[
+        entry("doses/4nM.study.json"),
+        entry("doses/.old.study.json"),
+        entry("__MACOSX/doses/._4nM.study.json"),
+        entry("__MACOSX/doses/4nM.study.json"),
+    ]));
+    let found = block_on(candidates(&mac)).unwrap();
+    assert_eq!(found, ["doses/4nM.study.json"]);
+
     // one that is called otherwise is found by what it holds
     let other = unzipped(zipped(|name| name.replace("study.json", "liver.json")));
     assert_eq!(block_on(candidates(&other)).unwrap(), ["liver.json"]);
@@ -618,10 +670,11 @@ type Kept = (u64, Vec<u8>);
 /// A file: its name and its bytes.
 type Named = (String, Vec<u8>);
 
-/// The one draft a browser keeps, by its bytes, and what it refuses.
+/// The drafts a browser keeps, the newest last, by their bytes; its note, and what it refuses.
 #[derive(Clone, Default)]
 struct Browser {
-    kept: Arc<Mutex<Option<Kept>>>,
+    kept: Arc<Mutex<Vec<Kept>>>,
+    note: Arc<Mutex<Option<Vec<u8>>>>,
     refuses: Arc<Mutex<Option<String>>>,
     puts: Arc<AtomicUsize>,
 }
@@ -634,31 +687,55 @@ impl Drafts for Browser {
                 return Err(why);
             }
             it.puts.fetch_add(1, Ordering::SeqCst);
-            *it.kept.lock().unwrap() = Some((draft.id, joined(&draft.parts())));
+            assert!(draft.is_whole());
+            let mut kept = it.kept.lock().unwrap();
+            kept.retain(|(id, _)| *id != draft.id);
+            kept.push((draft.id, joined(&draft.parts())));
             Ok(())
         })
     }
 
-    fn get(&self) -> voxstrata_data::BoxFuture<'static, Result<Option<Draft>, String>> {
-        let kept = self.kept.lock().unwrap().clone();
-        Box::pin(async move { kept.map(|(_, bytes)| Draft::read(&bytes)).transpose() })
+    fn newest(
+        &self,
+        skip: Vec<u64>,
+    ) -> voxstrata_data::BoxFuture<'static, Result<Option<Draft>, Unfit>> {
+        let mut kept = self.kept.lock().unwrap();
+        if let Some(note) = self.note.lock().unwrap().take() {
+            let mut note = Draft::read(&note).unwrap();
+            if let Some(at) = kept.iter().position(|(id, _)| *id == note.id) {
+                note = note.joined(Draft::read(&kept.remove(at).1).unwrap());
+            }
+            assert!(note.is_whole());
+            kept.push((note.id, joined(&note.parts())));
+        }
+        let newest = kept.iter().rev().find(|(id, _)| !skip.contains(id));
+        let newest = newest.map(|(id, bytes)| {
+            let id = Some(*id);
+            Draft::read(bytes).map_err(|why| Unfit { id, why })
+        });
+        Box::pin(std::future::ready(newest.transpose()))
     }
 
-    fn clear(&self, id: Option<u64>) -> voxstrata_data::BoxFuture<'static, Result<(), String>> {
+    fn clear(&self, id: u64) -> voxstrata_data::BoxFuture<'static, Result<(), String>> {
         let kept = self.kept.clone();
         Box::pin(async move {
-            let mut kept = kept.lock().unwrap();
-            if id.is_none() || kept.as_ref().map(|(id, _)| *id) == id {
-                *kept = None;
-            }
+            kept.lock().unwrap().retain(|(of, _)| *of != id);
             Ok(())
         })
+    }
+
+    fn note(&self, draft: &Draft) -> bool {
+        let refuses = self.refuses.lock().unwrap().is_some();
+        if !refuses {
+            *self.note.lock().unwrap() = Some(joined(&draft.parts()));
+        }
+        !refuses
     }
 }
 
 impl Browser {
     fn keeps(&self) -> bool {
-        self.kept.lock().unwrap().is_some()
+        !self.kept.lock().unwrap().is_empty()
     }
 }
 
@@ -704,6 +781,8 @@ struct Page {
     folder: Option<std::path::PathBuf>,
     saved: Arc<Mutex<Vec<Named>>>,
     refuses: Arc<Mutex<Option<String>>>,
+    /// How many questions for an archive get no answer.
+    silent: Arc<AtomicUsize>,
     browser: Browser,
 }
 
@@ -711,8 +790,16 @@ impl Page {
     fn studies(&self) -> PageStudies {
         let (picks, saved, refuses) =
             (self.picks.clone(), self.saved.clone(), self.refuses.clone());
+        let silent = self.silent.clone();
         PageStudies {
             pick_archive: Box::new(move || {
+                let less = |n: usize| n.checked_sub(1);
+                if silent
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, less)
+                    .is_ok()
+                {
+                    return Box::pin(std::future::pending());
+                }
                 let pick = picks.lock().unwrap().pop().map(Ok);
                 Box::pin(std::future::ready(pick))
             }),
@@ -989,6 +1076,19 @@ fn one_of_several_studies_is_chosen() {
 }
 
 #[test]
+fn an_archive_is_asked_for_again_where_the_browser_told_no_answer() {
+    let page = Page::default().picks("channel.zip", zipped(str::to_owned));
+    // (a browser that does not tell that its dialog was closed)
+    page.silent.store(1, Ordering::SeqCst);
+    let mut h = page.opens("");
+    build::click(&mut h, "Open study ZIP");
+    h.step();
+    assert!(h.state().builder().is_none());
+    build::click(&mut h, "Open study ZIP");
+    build::until(&mut h, "the study", |h| h.state().builder().is_some());
+}
+
+#[test]
 fn an_archive_that_holds_no_study_says_so() {
     for (archive, says) in [
         (b"no archive".to_vec(), "This is no ZIP archive"),
@@ -1030,9 +1130,6 @@ fn a_draft_is_offered_after_a_reload_and_cleared_by_a_save() {
     };
     h.state_mut().edit_study(command);
     h.step();
-    wait(&mut h, 1.0);
-    assert!(!page.browser.keeps(), "it is kept 2 s after the last edit");
-    wait(&mut h, 1.0);
     until_kept(&mut h, &page, true);
     wait(&mut h, 5.0);
     assert_eq!(
@@ -1097,7 +1194,7 @@ fn a_draft_is_kept_as_the_page_is_hidden_and_can_be_discarded() {
     build::click(&mut h, "Discard");
     build::settle(&mut h);
     assert!(!page.browser.keeps() && !build::says(&h, "Restore the study"));
-    *page.browser.kept.lock().unwrap() = theirs.map(|(id, bytes)| (id + 1, bytes));
+    *page.browser.kept.lock().unwrap() = theirs.into_iter().map(|(id, b)| (id + 1, b)).collect();
     build::click(&mut h, "New study");
     build::settle(&mut h);
     edit(&mut h, 6.0);
@@ -1171,6 +1268,162 @@ fn a_study_that_is_too_large_for_a_draft_is_said_once() {
     assert!(!build::says(&h, "larger than 64 MiB"), "twice");
 }
 
+#[test]
+fn a_draft_that_is_offered_stays_until_it_is_answered() {
+    let (_root, host) = served();
+    let page = Page::default();
+    let mut h = page.opens("");
+    build::click(&mut h, "New study");
+    build::settle(&mut h);
+    edit(&mut h, 5.0);
+    h.state_mut().keep_draft();
+    build::settle(&mut h);
+    drop(h);
+
+    // another study is edited beside the offer, which is not answered
+    let mut h = page.opens(&format!("builder={}", host.url("/channel/study.json")));
+    build::assert_says(&h, "Restore the study New study");
+    edit(&mut h, 77.0);
+    h.state_mut().keep_draft();
+    build::settle(&mut h);
+    build::assert_says(&h, "Restore the study New study");
+    drop(h);
+
+    // both are there, one after the other: the newest first
+    let mut h = page.opens("");
+    build::click(&mut h, "Discard");
+    build::until_said(&mut h, "Restore the study New study");
+    build::click(&mut h, "Restore the study New study of 10:42");
+    build::settle(&mut h);
+    assert_eq!(study_name(&h), "New study");
+    assert_eq!(build::value(&h, "/time/end"), json!(5.0));
+    assert!(!build::says(&h, "Restore the study"));
+}
+
+#[test]
+fn a_damaged_draft_that_is_found_late_takes_no_other_with_it() {
+    let page = Page::default();
+    let mut damaged = a_draft();
+    damaged.truncate(100);
+    *page.browser.kept.lock().unwrap() = vec![(1, damaged)];
+    let (_root, host) = served();
+    let mut h = page.opens(&format!("builder={}", host.url("/channel/study.json")));
+    edit(&mut h, 77.0);
+    h.state_mut().keep_draft();
+    build::settle(&mut h);
+    let kept = page.browser.kept.lock().unwrap().clone();
+    assert_eq!(kept.len(), 1);
+    assert_ne!(kept[0].0, 1, "the damaged one is let go, and it alone");
+}
+
+#[test]
+fn an_edit_is_written_down_as_the_page_is_left() {
+    let (_root, host) = served();
+    let page = Page::default();
+    let query = format!("builder={}", host.url("/channel/study.json"));
+    let mut h = page.opens(&query);
+    assert!(h.state_mut().leave_page(), "there is nothing to lose");
+    assert!(page.browser.note.lock().unwrap().is_none());
+    // at once, before anything is drawn or waited for
+    h.state_mut()
+        .edit_study(build::set("/time/end", json!(77.0)));
+    assert!(h.state_mut().leave_page());
+    assert!(!page.browser.keeps());
+    drop(h);
+    let mut h = page.opens(&query);
+    build::click(&mut h, "Restore the study channel of 10:42");
+    build::settle(&mut h);
+    assert_eq!(build::value(&h, "/time/end"), json!(77.0));
+    assert!(h.state().builder().unwrap().facts.model.is_some());
+
+    // where it cannot be written down the page says so
+    *page.browser.refuses.lock().unwrap() = Some("there is no room left".into());
+    h.state_mut()
+        .edit_study(build::set("/time/end", json!(78.0)));
+    assert!(!h.state_mut().leave_page());
+}
+
+#[test]
+fn of_a_large_study_the_edits_alone_are_written_down() {
+    let (root, host) = served();
+    let cell = root.path().join("channel/cell.xml");
+    let mut model = std::fs::read(&cell).unwrap();
+    model.extend(b"<!--");
+    model.resize(model.len() + (5 << 20), b'x');
+    model.extend(b"-->");
+    std::fs::write(&cell, model).unwrap();
+    let page = Page::default();
+    let query = format!("builder={}", host.url("/channel/study.json"));
+    let mut h = page.opens(&query);
+    edit(&mut h, 76.0);
+    // (its files are not kept yet)
+    assert!(!h.state_mut().leave_page());
+    h.state_mut().keep_draft();
+    build::settle(&mut h);
+    assert!(h.state_mut().leave_page() && page.browser.note.lock().unwrap().is_none());
+    h.state_mut()
+        .edit_study(build::set("/time/end", json!(77.0)));
+    assert!(h.state_mut().leave_page());
+    let note = page.browser.note.lock().unwrap().clone().unwrap();
+    assert!(note.len() < 1 << 20, "{}", note.len());
+    drop(h);
+    let mut h = page.opens(&query);
+    build::click(&mut h, "Restore the study channel of 10:42");
+    build::settle(&mut h);
+    assert_eq!(build::value(&h, "/time/end"), json!(77.0));
+    assert!(h.state().builder().unwrap().facts.model.is_some());
+}
+
+#[test]
+fn a_file_past_a_limit_leaves_its_room_to_the_others() {
+    use voxstrata_studio::builder::gather::{Most, Web, gather_within};
+    let (root, host) = served();
+    let dir = root.path().join("channel");
+    change(&dir.join("scene.json"), |s| {
+        s["mesh"] = json!({"format": "gmsh", "path": "mesh.msh"});
+    });
+    // (a cell model that is read in many pieces)
+    let mut model = std::fs::read(dir.join("cell.xml")).unwrap();
+    model.extend(b"<!--");
+    model.resize(1 << 20, b'x');
+    model.extend(b"-->");
+    std::fs::write(dir.join("cell.xml"), &model).unwrap();
+    let cell = model.len() as u64;
+    let read = |most: Most, slow: &str| {
+        let address = host.url(&format!("{slow}/channel/study.json"));
+        let (web, study) = Web::new(&address).unwrap();
+        block_on(gather_within(&web, &study, &most)).unwrap()
+    };
+    let mesh = |bytes: u64| std::fs::write(dir.join("mesh.msh"), vec![b' '; bytes as usize]);
+    let all = Most {
+        model: 1 << 30,
+        together: 4 << 20,
+        files: 10,
+    };
+    // (from a server that says how long a file is, and from one that does not)
+    for slow in ["", "/gzip"] {
+        // all together: the mesh is too much, and the rest is held all the same
+        mesh((4 << 20) + 1).unwrap();
+        let (doc, files) = read(all, slow);
+        assert_eq!(files.paths(), ["cell.xml"], "{slow}");
+        let why = unreadable(&doc, &files, "mesh.msh");
+        assert!(why.contains("more than 4 MiB"), "{why}");
+        // to the last byte
+        mesh((4 << 20) - cell).unwrap();
+        assert_eq!(read(all, slow).1.paths(), ["cell.xml", "mesh.msh"]);
+        // the cell model by its own limit, which leaves its room to the mesh
+        mesh(4 << 20).unwrap();
+        let small = Most {
+            model: 1 << 19,
+            ..all
+        };
+        let (doc, files) = read(small, slow);
+        assert_eq!(files.paths(), ["mesh.msh"], "{slow}");
+        let why = unreadable(&doc, &files, "cell.xml");
+        assert!(why.contains("a cell model in a page"), "{why}");
+    }
+}
+
 /// The bytes of the draft of a study that was edited.
 fn a_draft() -> Vec<u8> {
     let (_root, host) = served();
@@ -1179,7 +1432,7 @@ fn a_draft() -> Vec<u8> {
     edit(&mut h, 5.0);
     h.state_mut().keep_draft();
     build::settle(&mut h);
-    page.browser.kept.lock().unwrap().take().unwrap().1
+    page.browser.kept.lock().unwrap().pop().unwrap().1
 }
 
 #[test]
@@ -1188,7 +1441,7 @@ fn a_draft_of_another_version_is_let_go_with_a_sentence() {
     let magic = b"voxstrata-studio draft\n".len();
     old[magic] += 1;
     let page = Page::default();
-    *page.browser.kept.lock().unwrap() = Some((1, old));
+    *page.browser.kept.lock().unwrap() = vec![(1, old)];
     let mut h = page.opens("");
     build::until_said(&mut h, "another version of Studio");
     build::settle(&mut h);
@@ -1217,12 +1470,32 @@ fn a_damaged_draft_is_an_error_and_never_a_panic() {
     let mut changed = whole.clone();
     changed[study] = b'}';
     let page = Page::default();
-    *page.browser.kept.lock().unwrap() = Some((draft.id, changed));
+    *page.browser.kept.lock().unwrap() = vec![(draft.id, changed)];
     let mut h = page.opens("");
     build::click(&mut h, "Restore the study channel of 10:42");
     build::settle(&mut h);
     build::assert_says(&h, "The draft of channel cannot be opened");
     assert!(h.state().builder().is_none());
+}
+
+#[test]
+fn the_browsers_keys_with_shift_do_nothing_in_the_window() {
+    let (_root, host) = served();
+    let mut h = Page::default().opens(&format!("builder={}", host.url("/channel/study.json")));
+    let shown = |h: &build::Window| h.state().report()["study"]["open"]["panels"].clone();
+    let before = shown(&h);
+    use egui::{Key, Modifiers};
+    for more in [Modifiers::SHIFT, Modifiers::ALT] {
+        for key in [Key::B, Key::I, Key::J, Key::K, Key::S] {
+            h.key_press_modifiers(Modifiers::COMMAND | more, key);
+            build::settle(&mut h);
+            assert_eq!(shown(&h), before, "{more:?} {key:?}");
+            assert!(!build::says(&h, "Open a study ZIP"), "{more:?} {key:?}");
+        }
+    }
+    h.key_press_modifiers(Modifiers::COMMAND, Key::J);
+    build::settle(&mut h);
+    assert_ne!(shown(&h), before);
 }
 
 #[test]
@@ -1350,7 +1623,7 @@ fn the_studies_of_a_page_look_as_drawn() {
     let mut results = egui_kittest::SnapshotResults::new();
     // a draft is offered over the start
     let mut page = Page::default();
-    *page.browser.kept.lock().unwrap() = Some((1, a_draft()));
+    *page.browser.kept.lock().unwrap() = vec![(1, a_draft())];
     page.folder = Some("/".into());
     let mut h = page.opens_sized("", [1000.0, 700.0]);
     pictures(&mut h, &mut results, "start");

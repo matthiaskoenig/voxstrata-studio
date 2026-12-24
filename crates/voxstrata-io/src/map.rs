@@ -27,7 +27,7 @@ use voxstrata_data::DataError;
 use voxstrata_render::{Colormap, Rgba8Tile, SlideLevel, SlidePyramid, TileKey};
 
 use crate::IoError;
-use crate::zarr3::{self, Array, ByteRange, ChunkCache, Gates, MAX_REGION_CHUNKS, Store};
+use crate::zarr3::{self, Array, ChunkCache, Gates, MAX_REGION_CHUNKS, Store};
 
 /// The most rows and columns drawn of a map.
 pub const MAX_DRAWN: u32 = 4096;
@@ -373,6 +373,9 @@ fn other_data_type(name: &str) -> String {
     format!("its values are {name}, and a run takes maps of {one} or {other}")
 }
 
+/// The most bytes read of the metadata of a map, which are of one array: far more than any has.
+pub const MAX_METADATA: u64 = 1 << 20;
+
 /// The metadata of an array.
 enum Metadata {
     /// Of Zarr v3: its `zarr.json`.
@@ -432,9 +435,9 @@ pub fn files_of(name: &str, meta: &[u8], most: usize) -> Result<Vec<String>, Str
 
 /// The metadata of the array at the root of `store`.
 async fn metadata(store: &dyn Store) -> Result<Metadata, IoError> {
-    let meta = zarr3::metadata_if_any(store, "").await;
+    let meta = zarr3::metadata_within(store, "", MAX_METADATA).await;
     let Some(meta) = meta.map_err(|why| unread("zarr.json", why))? else {
-        let old = store.get(".zarray", ByteRange::All).await;
+        let old = store.whole(".zarray", MAX_METADATA).await;
         let Some(old) = old.map_err(|why| unread(".zarray", why))? else {
             return Err(no_map(
                 "it is no Zarr v3 array: there is no zarr.json in it",

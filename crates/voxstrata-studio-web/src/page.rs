@@ -151,7 +151,8 @@ fn load_again_from_the_cache(window: &web_sys::Window) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// Keep the draft of a study as the page is hidden: it may not be shown again.
+/// Keep the draft of a study as the page is hidden or left: it may not be shown again. What was
+/// edited last is written down at once; where that cannot be, the browser asks whether to leave.
 fn keep_the_draft_on_leaving(window: &web_sys::Window, handle: &WebHandle) -> Result<(), JsValue> {
     let runner = handle.runner.clone();
     let hide = Closure::<dyn FnMut()>::new(move || {
@@ -159,9 +160,28 @@ fn keep_the_draft_on_leaving(window: &web_sys::Window, handle: &WebHandle) -> Re
         if document.is_some_and(|d| d.hidden())
             && let Some(mut app) = runner.app_mut::<voxstrata_studio::StudioApp>()
         {
+            app.leave_page();
             app.keep_draft();
         }
     });
+    let of = handle.runner.clone();
+    let leave = Closure::<dyn FnMut()>::new(move || {
+        if let Some(mut app) = of.app_mut::<voxstrata_studio::StudioApp>() {
+            app.leave_page();
+        }
+    });
+    window.add_event_listener_with_callback("pagehide", leave.as_ref().unchecked_ref())?;
+    leave.forget();
+    let of = handle.runner.clone();
+    let ask = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        if let Some(mut app) = of.app_mut::<voxstrata_studio::StudioApp>()
+            && !app.leave_page()
+        {
+            event.prevent_default();
+        }
+    });
+    window.add_event_listener_with_callback("beforeunload", ask.as_ref().unchecked_ref())?;
+    ask.forget();
     let document = window.document().ok_or("no document")?;
     // (a reload hides the page as well)
     document.add_event_listener_with_callback("visibilitychange", hide.as_ref().unchecked_ref())?;

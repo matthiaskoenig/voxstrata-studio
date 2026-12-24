@@ -18,12 +18,31 @@ use crate::Url;
 use crate::reads::pause;
 use crate::unzip::{Limits, is_name, unzip_in_pieces};
 use crate::zip::Part;
+use voxstrata_io::map::MAX_METADATA;
 
 /// The most bytes held of the files a study names, all together.
 pub const MAX_SIDE_FILES: u64 = 512 << 20;
 
 /// The most files held of a study, with itself and its scene.
 pub const MAX_FILES: usize = 1000;
+
+/// The most that is held of a study.
+#[derive(Clone, Copy, Debug)]
+pub struct Most {
+    /// Of the bytes of a cell model.
+    pub model: u64,
+    /// Of the bytes of the files it names, all together.
+    pub together: u64,
+    /// Of files, with itself and its scene.
+    pub files: usize,
+}
+
+/// What a page holds of one.
+const MOST: Most = Most {
+    model: MAX_MODEL_HELD,
+    together: MAX_SIDE_FILES,
+    files: MAX_FILES,
+};
 
 /// What an archive of a study may hold: as much as is held of one.
 pub const ARCHIVE: Limits = Limits {
@@ -43,6 +62,9 @@ const MAX_TRIED: usize = 32;
 
 /// What needs a sign-in.
 const LOCKED: &str = "The study needs a sign-in: download it and open it as a ZIP.";
+
+/// What a server does whose answer is a redirect.
+const SENT_ON: &str = "sends the reader on to another address, and Studio follows none";
 
 /// A file or a folder in a folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,9 +244,8 @@ async fn read_json(
         Unread::Missing => None,
         Unread::Locked => Some(LOCKED.into()),
         Unread::NoRoom => Some(format!("{path} is {}.", larger(limit, what))),
-        Unread::Elsewhere(host) => Some(format!(
-            "{} is not opened: its server sends the page on to another one, {host}. Give the \
-             address it is at.",
+        Unread::Elsewhere => Some(format!(
+            "{} is not opened: its server {SENT_ON}. Give the address it is at.",
             named()
         )),
         Unread::Failed(why) => Some(why),
@@ -252,10 +273,14 @@ pub async fn candidates(shelf: &dyn Shelf) -> Result<Vec<String>, String> {
         let entries = shelf.list(&folder).await.map_err(unread)?;
         for entry in entries.unwrap_or_default() {
             let path = join(&folder, &entry.name);
-            // (a store is a folder of thousands of files)
-            let hidden = entry.name.starts_with('.') || entry.name.ends_with(".zarr");
+            // (a Mac packs what it knows of a file beside it: __MACOSX/._study.json)
+            if entry.name.starts_with('.') || entry.name == "__MACOSX" {
+                continue;
+            }
             if entry.folder {
-                if !hidden && depth < MAX_DEPTH && looked + folders.len() < MAX_FOLDERS {
+                // (a store is a folder of thousands of files)
+                let store = entry.name.ends_with(".zarr");
+                if !store && depth < MAX_DEPTH && looked + folders.len() < MAX_FOLDERS {
                     folders.push((path, depth + 1));
                 }
             } else if path == "study.json" {
@@ -298,6 +323,15 @@ pub(crate) fn is_called_study(name: &str) -> bool {
 /// The study at `study` on `shelf`, with the files it names; or why it does not open, in a
 /// sentence. A side file that is not read is said in its check: the study opens without it.
 pub async fn gather(shelf: &dyn Shelf, study: &str) -> Result<(StudyDoc, Files), String> {
+    gather_within(shelf, study, &MOST).await
+}
+
+/// The same, holding at most `most`.
+pub async fn gather_within(
+    shelf: &dyn Shelf,
+    study: &str,
+    most: &Most,
+) -> Result<(StudyDoc, Files), String> {
     let name = |path: &str| file_name(path.as_ref());
     let bytes = read_json(shelf, study, MAX_STUDY, "a study").await;
     let source = Source {
@@ -332,8 +366,11 @@ pub async fn gather(shelf: &dyn Shelf, study: &str) -> Result<(StudyDoc, Files),
     let doc = StudyDoc::read(source, scene).map_err(sentence)?;
     pause().await;
 
-    let left = Left::new(MAX_SIDE_FILES);
-    let mut count = 2;
+    let mut held = Held {
+        most,
+        left: Left::new(most.together),
+        count: 2,
+    };
     for (file, path) in files.named(&doc) {
         let path = path.to_string_lossy().into_owned();
         if is_absolute(&path) {
@@ -343,22 +380,30 @@ pub async fn gather(shelf: &dyn Shelf, study: &str) -> Result<(StudyDoc, Files),
                 Ok(there) if shelf.root().is_none() => there,
                 _ => continue,
             };
-            let _ = hold(shelf, &mut files, file.role, &there, &left, &mut count).await;
+            let _ = hold(shelf, &mut files, file.role, &there, &mut held).await;
             continue;
         }
         if resolve("", &path, shelf.root()).is_err() || files.holds(&path) {
             continue;
         }
-        let held = hold(shelf, &mut files, file.role, &path, &left, &mut count).await;
-        if let Err(why) = held {
+        let done = hold(shelf, &mut files, file.role, &path, &mut held).await;
+        if let Err(why) = done {
             files.refuse(path, why);
         }
     }
     Ok((doc, files.into()))
 }
 
+/// What is held of a study so far.
+struct Held<'a> {
+    most: &'a Most,
+    /// The room there is for more bytes.
+    left: Left,
+    count: usize,
+}
+
 /// Why a file is not held, as words that follow a colon; nothing where there is none.
-fn unheld(why: Unread, limit: Option<u64>) -> Option<String> {
+fn unheld(why: Unread, limit: Option<u64>, most: &Most) -> Option<String> {
     Some(match why {
         Unread::Missing => return None,
         Unread::Locked => "it needs a sign-in. Download the study and open it as a ZIP".into(),
@@ -366,10 +411,10 @@ fn unheld(why: Unread, limit: Option<u64>) -> Option<String> {
             Some(limit) => format!("it is {}", larger(limit, "a cell model in a page")),
             None => format!(
                 "with it the files of the study are more than {} MiB, the most Studio holds",
-                MAX_SIDE_FILES >> 20
+                most.together >> 20
             ),
         },
-        Unread::Elsewhere(host) => format!("its server sends the page on to another one, {host}"),
+        Unread::Elsewhere => format!("its server {SENT_ON}"),
         Unread::Failed(why) => why.trim_end_matches('.').to_owned(),
     })
 }
@@ -381,29 +426,31 @@ async fn hold(
     files: &mut Inner,
     role: Role,
     path: &str,
-    left: &Left,
-    count: &mut usize,
+    so_far: &mut Held<'_>,
 ) -> Result<(), String> {
-    let too_many =
-        || format!("with it the study is of more than {MAX_FILES} files, the most Studio holds");
+    let Held { most, left, count } = so_far;
+    let most = *most;
     let named = match role {
         Role::Map | Role::Vessels => {
-            let room = MAX_FILES.saturating_sub(*count);
-            files_in(shelf, role, path, room, left).await?
+            let room = most.files.saturating_sub(*count);
+            files_in(shelf, role, path, room, most).await?
         }
         _ => vec![path.to_owned()],
     };
-    if *count + named.len() > MAX_FILES {
-        return Err(too_many());
+    if *count + named.len() > most.files {
+        return Err(too_many(most));
     }
     // (a cell model has a limit of its own)
-    let limit = (role == Role::CellModel).then_some(MAX_MODEL_HELD);
+    let limit = (role == Role::CellModel).then_some(most.model);
     let own = Left::new(limit.unwrap_or(u64::MAX));
     let over_own = std::sync::atomic::AtomicBool::new(false);
+    let taken = AtomicU64::new(0);
     let room = |bytes: u64| {
         let fits = own.take(bytes);
         over_own.fetch_or(!fits, Ordering::Relaxed);
-        fits && left.take(bytes)
+        let fits = fits && left.take(bytes);
+        taken.fetch_add(if fits { bytes } else { 0 }, Ordering::Relaxed);
+        fits
     };
     let room: Room<'_> = &room;
     // (boxed one by one: what the compiler knows of a mapped iterator is not enough for a thread)
@@ -419,11 +466,11 @@ async fn hold(
             Ok(bytes) => held.push((path.clone(), bytes)),
             Err(why) => {
                 let limit = limit.filter(|_| over_own.load(Ordering::Relaxed));
-                // (what was read of it is let go, and makes room again)
-                let freed = held.iter().map(|(_, bytes): &(_, Part)| bytes.len() as u64);
-                let freed: u64 = freed.sum();
-                if let Some(why) = unheld(why, limit) {
-                    left.0.fetch_add(freed, Ordering::Relaxed);
+                if let Some(why) = unheld(why, limit, most) {
+                    // (all that was read of it is let go, the part of this file too)
+                    drop(reads);
+                    left.0
+                        .fetch_add(taken.load(Ordering::Relaxed), Ordering::Relaxed);
                     return Err(why);
                 }
             }
@@ -436,25 +483,32 @@ async fn hold(
     Ok(())
 }
 
-/// The paths of the files in the folder `path`, a `role`, at most `most`; or why they are not
+fn too_many(most: &Most) -> String {
+    format!(
+        "with it the study is of more than {} files, the most Studio holds",
+        most.files
+    )
+}
+
+/// The paths of the files in the folder `path`, a `role`, at most `room`; or why they are not
 /// told. Of a map on a server, which lists none, those its metadata tell of.
 async fn files_in(
     shelf: &dyn Shelf,
     role: Role,
     path: &str,
-    most: usize,
-    left: &Left,
+    room: usize,
+    most: &Most,
 ) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
     let mut folders = vec![path.to_owned()];
     while let Some(folder) = folders.pop() {
         let listed = match shelf.list(&folder).await {
             Ok(listed) => listed,
-            Err(why) => return unheld(why, None).map_or(Ok(Vec::new()), Err),
+            Err(why) => return unheld(why, None, most).map_or(Ok(Vec::new()), Err),
         };
         let Some(entries) = listed else {
             return match role {
-                Role::Map => map_files(shelf, path, most, left).await,
+                Role::Map => map_files(shelf, path, room, most).await,
                 _ => Err(
                     "a server does not tell the files of a folder. Download the study and \
                           open it as a ZIP"
@@ -468,10 +522,8 @@ async fn files_in(
                 true => folders.push(path),
                 false => files.push(path),
             }
-            if files.len() + folders.len() > most {
-                return Err(format!(
-                    "with it the study is of more than {MAX_FILES} files, the most Studio holds"
-                ));
+            if files.len() + folders.len() > room {
+                return Err(too_many(most));
             }
         }
     }
@@ -483,19 +535,25 @@ async fn files_in(
 async fn map_files(
     shelf: &dyn Shelf,
     path: &str,
-    most: usize,
-    left: &Left,
+    room: usize,
+    most: &Most,
 ) -> Result<Vec<String>, String> {
     for name in ["zarr.json", ".zarray"] {
         let at = join(path, name);
-        let meta = match shelf.read(&at, &|bytes| left.take(bytes)).await {
+        // (read here to know its chunks alone: it is held with them)
+        let own = Left::new(MAX_METADATA);
+        let meta = match shelf.read(&at, &|bytes| own.take(bytes)).await {
             Ok(meta) => meta,
-            Err(why) => match unheld(why, None) {
+            Err(Unread::NoRoom) => {
+                let what = "the metadata of a map";
+                return Err(format!("its {name} is {}", larger(MAX_METADATA, what)));
+            }
+            Err(why) => match unheld(why, None, most) {
                 Some(why) => return Err(why),
                 None => continue,
             },
         };
-        let chunks = voxstrata_io::map::files_of(name, &meta, most.saturating_sub(3))?;
+        let chunks = voxstrata_io::map::files_of(name, &meta, room.saturating_sub(3))?;
         let more = [".zattrs", ".zgroup"]
             .into_iter()
             .filter(|_| name == ".zarray");

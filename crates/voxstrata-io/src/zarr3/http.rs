@@ -187,18 +187,32 @@ impl Transport for HttpStore {
         })
     }
 
-    async fn bytes(&self, key: &str, (response, signal): Self::Body) -> Result<Vec<u8>, DataError> {
+    async fn bytes(
+        &self,
+        key: &str,
+        (response, signal): Self::Body,
+        most: u64,
+    ) -> Result<Option<Vec<u8>>, DataError> {
         let url = self.url(key);
-        let buffer = JsFuture::from(response.array_buffer().map_err(|e| error(&url, e))?)
-            .await
-            .map_err(|e| {
-                if signal.aborted() {
-                    failed(&url, format!("no answer in {TIMEOUT_SECONDS} s"))
-                } else {
-                    error(&url, e)
-                }
-            })?;
-        Ok(Uint8Array::new(&buffer).to_vec())
+        let lost = |e: JsValue| {
+            if signal.aborted() {
+                failed(&url, format!("no answer in {TIMEOUT_SECONDS} s"))
+            } else {
+                error(&url, e)
+            }
+        };
+        if most < u64::MAX {
+            let mut left = most;
+            let room = |bytes: u64| {
+                let less = left.checked_sub(bytes);
+                left = less.unwrap_or(left);
+                less.is_some()
+            };
+            return crate::plain::body(&response, room).await.map_err(lost);
+        }
+        let buffer = response.array_buffer().map_err(|e| error(&url, e))?;
+        let buffer = JsFuture::from(buffer).await.map_err(lost)?;
+        Ok(Some(Uint8Array::new(&buffer).to_vec()))
     }
 
     fn url(&self, key: &str) -> String {
@@ -217,6 +231,14 @@ impl Store for HttpStore {
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
         Box::pin(ranges::read(self, key, range))
+    }
+
+    fn whole<'a>(
+        &'a self,
+        key: &'a str,
+        most: u64,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        Box::pin(ranges::whole(self, key, most))
     }
 
     fn place(&self) -> Option<String> {

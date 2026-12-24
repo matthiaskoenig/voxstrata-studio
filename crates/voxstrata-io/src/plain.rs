@@ -1,11 +1,8 @@
 //! A file read whole by its address, from a host that is not trusted: with no token and no
-//! cookies, its bytes counted as they come, and from no other host than the address names.
+//! cookies, its bytes counted as they come, and from no other place than the address names: where
+//! its host sends the reader on, nothing is followed. (A page is not told where that leads.)
 
 use url::Url;
-
-/// The most redirects followed, all on one host.
-#[cfg(not(target_arch = "wasm32"))]
-const MOST_REDIRECTS: usize = 5;
 
 /// How long a host may take to answer, and in a page to go on with its answer, s.
 const TIMEOUT_SECONDS: u32 = 30;
@@ -22,8 +19,8 @@ pub enum Unread {
     Locked,
     /// There is no room for it.
     NoRoom,
-    /// The host sends the reader on to this other one.
-    Elsewhere(String),
+    /// The host sends the reader on to another address (a redirect).
+    Elsewhere,
     /// What went wrong, in a sentence.
     Failed(String),
 }
@@ -54,6 +51,7 @@ fn address_of(address: &str) -> Result<Url, Unread> {
 fn refused(url: &Url, status: u16) -> Result<(), Unread> {
     match status {
         200 => Ok(()),
+        301 | 302 | 303 | 307 | 308 => Err(Unread::Elsewhere),
         401 => Err(Unread::Locked),
         404 | 410 => Err(Unread::Missing),
         403 => Err(Unread::Failed(format!(
@@ -73,55 +71,36 @@ pub async fn read(address: &str, room: Room<'_>) -> Result<Vec<u8>, Unread> {
     use std::io::Read;
     use std::time::Duration;
 
-    let asked = address_of(address)?;
+    let url = address_of(address)?;
     let agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        // (followed here, where the host of each is looked at)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(TIMEOUT_SECONDS.into())))
         .timeout_recv_response(Some(Duration::from_secs(TIMEOUT_SECONDS.into())))
         .build()
         .new_agent();
-    let mut url = asked.clone();
-    for _ in 0..=MOST_REDIRECTS {
-        let answer = agent.get(url.as_str()).call().map_err(|_| {
-            Unread::Failed(format!(
-                "No server answers at {}. Check the address, and that its server runs.",
-                origin(&url)
-            ))
-        })?;
-        let status = answer.status().as_u16();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            let to = answer.headers().get("Location");
-            let to = to.and_then(|to| to.to_str().ok());
-            let to = to.and_then(|to| url.join(to).ok());
-            url = to.ok_or_else(|| {
-                Unread::Failed(format!("The server sends {url} on to no address."))
-            })?;
-            if url.origin() != asked.origin() {
-                return Err(Unread::Elsewhere(origin(&url)));
-            }
-            continue;
+    let answer = agent.get(url.as_str()).call().map_err(|_| {
+        Unread::Failed(format!(
+            "No server answers at {}. Check the address, and that its server runs.",
+            origin(&url)
+        ))
+    })?;
+    refused(&url, answer.status().as_u16())?;
+    let mut body = answer.into_body();
+    let mut body = body.with_config().limit(u64::MAX).reader();
+    let mut bytes = Vec::new();
+    let mut piece = vec![0; 1 << 16];
+    loop {
+        let broke = |e| Unread::Failed(format!("{url} broke off as it was read: {e}."));
+        let read = body.read(&mut piece).map_err(broke)?;
+        if read == 0 {
+            return Ok(bytes);
         }
-        refused(&url, status)?;
-        let mut body = answer.into_body();
-        let mut body = body.with_config().limit(u64::MAX).reader();
-        let mut bytes = Vec::new();
-        let mut piece = vec![0; 1 << 16];
-        loop {
-            let broke = |e| Unread::Failed(format!("{url} broke off as it was read: {e}."));
-            let read = body.read(&mut piece).map_err(broke)?;
-            if read == 0 {
-                return Ok(bytes);
-            }
-            if !room(read as u64) {
-                return Err(Unread::NoRoom);
-            }
-            bytes.extend_from_slice(&piece[..read]);
+        if !room(read as u64) {
+            return Err(Unread::NoRoom);
         }
+        bytes.extend_from_slice(&piece[..read]);
     }
-    let why = format!("The server sends {asked} on more than {MOST_REDIRECTS} times.");
-    Err(Unread::Failed(why))
 }
 
 /// The bytes of the file at `address`, each taken from `room` before it is kept.
@@ -129,6 +108,9 @@ pub async fn read(address: &str, room: Room<'_>) -> Result<Vec<u8>, Unread> {
 pub async fn read(address: &str, room: Room<'_>) -> Result<Vec<u8>, Unread> {
     page::read(address, room).await
 }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use page::body;
 
 #[cfg(target_arch = "wasm32")]
 mod page {
@@ -139,10 +121,10 @@ mod page {
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
         AbortController, ReadableStreamDefaultReader, ReferrerPolicy, Request, RequestCache,
-        RequestCredentials, RequestInit, Response,
+        RequestCredentials, RequestInit, RequestRedirect, Response, ResponseType,
     };
 
-    use super::{Room, TIMEOUT_SECONDS, Unread, Url, address_of, origin, refused};
+    use super::{Room, TIMEOUT_SECONDS, Unread, Url, address_of, refused};
 
     /// Ends a request whose host is silent for [`TIMEOUT_SECONDS`]; let go, it ends it as well.
     struct Patience {
@@ -223,6 +205,8 @@ mod page {
         init.set_method("GET");
         init.set_credentials(RequestCredentials::Omit);
         init.set_referrer_policy(ReferrerPolicy::NoReferrer);
+        // (followed, another host would have the request before it is known which that is)
+        init.set_redirect(RequestRedirect::Manual);
         // (a study that was edited since is read as it is now)
         init.set_cache(RequestCache::NoCache);
         init.set_signal(Some(&patience.ends.signal()));
@@ -232,29 +216,40 @@ mod page {
             Ok(answer) => answer.unchecked_into(),
             Err(_) => return Err(lost(&url, &patience)),
         };
-        // (a page does not see where a redirect leads before it is there)
-        if let Ok(there) = Url::parse(&answer.url())
-            && there.origin() != url.origin()
-        {
-            return Err(Unread::Elsewhere(origin(&there)));
+        if answer.type_() == ResponseType::Opaqueredirect {
+            return Err(Unread::Elsewhere);
         }
         refused(&url, answer.status())?;
+        let room = |bytes: u64| {
+            patience.again();
+            room(bytes)
+        };
+        let read = body(&answer, room).await;
+        read.map_err(|_| lost(&url, &patience))?
+            .ok_or(Unread::NoRoom)
+    }
+
+    /// The body of `answer`, each piece taken from `room` before it is kept; none where there is no
+    /// room for it, and the rest is not read.
+    pub(crate) async fn body(
+        answer: &Response,
+        mut room: impl FnMut(u64) -> bool,
+    ) -> Result<Option<Vec<u8>>, JsValue> {
         let mut bytes = Vec::new();
         let Some(body) = answer.body() else {
-            return Ok(bytes);
+            return Ok(Some(bytes));
         };
         let reader: ReadableStreamDefaultReader = body.get_reader().unchecked_into();
         loop {
-            patience.again();
-            let piece = JsFuture::from(reader.read()).await;
-            let piece = piece.map_err(|_| lost(&url, &patience))?;
+            let piece = JsFuture::from(reader.read()).await?;
             let of = |name: &str| Reflect::get(&piece, &name.into()).unwrap_or_default();
             if of("done").is_truthy() {
-                return Ok(bytes);
+                return Ok(Some(bytes));
             }
             let piece: Uint8Array = of("value").unchecked_into();
             if !room(piece.length().into()) {
-                return Err(Unread::NoRoom);
+                let _ = JsFuture::from(reader.cancel()).await;
+                return Ok(None);
             }
             let start = bytes.len();
             bytes.resize(start + piece.length() as usize, 0);

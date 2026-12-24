@@ -304,6 +304,21 @@ impl Store for FolderStore {
         })
     }
 
+    fn whole<'a>(
+        &'a self,
+        key: &'a str,
+        most: u64,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        Box::pin(async move {
+            // (its size is known before it is read)
+            match self.file(key).await? {
+                Some(file) if file.size() > most as f64 => Err(super::too_large(key, most)),
+                Some(_) => self.get(key, ByteRange::All).await,
+                None => Ok(None),
+            }
+        })
+    }
+
     fn place(&self) -> Option<String> {
         Some(self.name.clone())
     }

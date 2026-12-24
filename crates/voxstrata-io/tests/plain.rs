@@ -64,16 +64,23 @@ fn what_is_not_there_and_what_needs_a_sign_in_are_told_apart() {
 }
 
 #[test]
-fn a_redirect_is_followed_on_its_own_host_alone() {
+fn a_redirect_is_followed_nowhere() {
     let (_root, host) = host();
     let (_other_root, other) = self::host();
-    let port = |served: &Served| served.url("").rsplit(':').next().unwrap().to_owned();
-    let own = host.url(&format!("/to/{}/a.json", port(&host)));
-    assert_eq!(read_most(&own, 100).unwrap(), b"{\"a\": 1}");
-    let away = host.url(&format!("/to/{}/a.json", port(&other)));
-    let elsewhere = other.url("");
-    assert_eq!(read_most(&away, 100), Err(Unread::Elsewhere(elsewhere)));
+    // to another host, which hears nothing of it
+    let away = host.url(&format!("/to/{}/a.json", other.port));
+    let read = read_most(&away, 100);
+    assert!(read.is_err(), "{read:?}");
     assert!(other.asked.try_recv().is_err(), "the other host was asked");
+    // and on the same host, where it may lead out of the folder that is read
+    let own = host.url(&format!("/to/{}/a.json", host.port));
+    let read = read_most(&own, 100);
+    assert!(read.is_err(), "{read:?}");
+    let asked: Vec<String> = host.asked.try_iter().collect();
+    assert!(
+        !asked.iter().any(|text| text.starts_with("GET /a.json")),
+        "{asked:?}"
+    );
 }
 
 #[test]

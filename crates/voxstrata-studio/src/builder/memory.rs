@@ -23,9 +23,9 @@ use crate::unzip::is_name;
 use crate::zip::Part;
 
 /// The most bytes read of a cell model that is held in memory. A page parses it between two of its
-/// pictures, in the 4 GB it has at most. Of nothing but the smallest elements, 16 MiB take a quarter
-/// of a second and 360 MB on this side of a browser, and the 64 MiB read from a disk a second and
-/// 1.3 GB.
+/// pictures, in the 4 GB it has at most. 16 MiB of nothing but the smallest elements stop Chrome's
+/// window once for 0.9 s and take 430 MB, and 16 MiB of 330 000 parameters 0.4 s and 310 MB; the
+/// 64 MiB read from a disk would take four times that.
 pub const MAX_MODEL_HELD: u64 = 16 << 20;
 
 /// The files of a study, held in memory. A clone is the same files.

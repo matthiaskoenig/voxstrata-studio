@@ -30,8 +30,8 @@ web-sys = { workspace = true, features = [
   "PageTransitionEvent", "MediaQueryList", "NamedNodeMap", "Attr", "ShadowRoot",
   "Response", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "ResizeObserver",
   "ResizeObserverEntry", "ResizeObserverSize", "KeyboardEvent", "EventTarget", "Event",
-  "DomException", "File", "FileList", "HtmlInputElement", "IdbDatabase", "IdbFactory",
-  "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "Node",
+  "DomException", "File", "FileList", "HtmlInputElement", "IdbDatabase", "IdbFactory", "IdbKeyRange",
+  "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "Node", "Storage",
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

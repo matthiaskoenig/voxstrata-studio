@@ -1,6 +1,6 @@
 //! The draft of a study: what of it is not saved yet, kept by the page over a reload.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
@@ -20,12 +20,19 @@ use crate::zip::Part;
 /// The most bytes of a draft.
 pub const MAX_DRAFT: u64 = 64 << 20;
 
-/// How long after the last edit a draft is kept, s.
-const KEPT_AFTER: f64 = 2.0;
+/// How long after the last edit a draft is kept, s: of a study with few bytes of files, and of one
+/// with more, which take their time.
+const KEPT_AFTER: f64 = 0.25;
+const LARGE_KEPT_AFTER: f64 = 2.0;
+const LARGE: u64 = 4 << 20;
+
+/// The most bytes of a note, which is written while the page is left: a browser has room for about
+/// 5 million characters.
+pub const MAX_NOTE: u64 = 2 << 20;
 
 /// What a draft begins with, and the version of what follows.
 const MAGIC: &[u8] = b"voxstrata-studio draft\n";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// A study that is not saved.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +54,9 @@ pub struct Draft {
     now: [Part; 2],
     /// The files it names.
     files: BTreeMap<String, Part>,
+    /// Whether it is only what was edited since the draft of the same number was kept, which has the
+    /// rest.
+    since: bool,
 }
 
 /// What a draft says of itself, before its bytes: these follow in this order.
@@ -61,6 +71,7 @@ struct Head {
     read: Option<[u64; 2]>,
     now: [u64; 2],
     files: Vec<(String, u64)>,
+    since: bool,
 }
 
 /// Takes `n` bytes off the start of `bytes`.
@@ -94,7 +105,37 @@ impl Draft {
             read: read(Of::Study).zip(read(Of::Scene)).map(Into::into),
             now: [Of::Study, Of::Scene].map(|of| doc.bytes(of).into()),
             files: files.all().clone(),
+            since: false,
         })
+    }
+
+    /// What of it changes with an edit, to be joined with the draft of the same number that is kept
+    /// ([`Draft::joined`]).
+    fn since(self) -> Draft {
+        Draft {
+            read: None,
+            files: BTreeMap::new(),
+            since: true,
+            ..self
+        }
+    }
+
+    /// Whether it is whole; else it says only what was edited since another was kept.
+    pub fn is_whole(&self) -> bool {
+        !self.since
+    }
+
+    /// The draft `kept` with what was edited since, which this one is.
+    pub fn joined(self, kept: Draft) -> Draft {
+        match self.since {
+            true => Draft {
+                at_ms: self.at_ms,
+                path: self.path,
+                now: self.now,
+                ..kept
+            },
+            false => self,
+        }
     }
 
     /// How many bytes it holds.
@@ -124,6 +165,7 @@ impl Draft {
             files: files
                 .map(|(path, b)| (path.clone(), b.len() as u64))
                 .collect(),
+            since: self.since,
         };
         let head = postcard::to_allocvec(&head).unwrap_or_default();
         let mut start = MAGIC.to_vec();
@@ -183,6 +225,7 @@ impl Draft {
             read,
             now,
             files,
+            since: head.since,
         })
     }
 
@@ -240,37 +283,58 @@ impl Draft {
     }
 }
 
-/// Where a page keeps one draft. What goes wrong is said in a sentence.
+/// A draft that is there and is not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unfit {
+    /// Its number, by which it is let go; none: it is gone already.
+    pub id: Option<u64>,
+    /// Why it is not read, in a sentence.
+    pub why: String,
+}
+
+/// Where a page keeps drafts, one for each number. What goes wrong is said in a sentence.
 pub trait Drafts {
-    /// Keeps `draft` in place of the one there.
+    /// Keeps `draft`, in place of an older one of its number.
     fn put(&self, draft: Draft) -> BoxFuture<'static, Result<(), String>>;
-    /// The draft that is there; an error where one is there and is not read.
-    fn get(&self) -> BoxFuture<'static, Result<Option<Draft>, String>>;
-    /// Lets the draft `id` go, where it is the one there; none: whatever is there.
-    fn clear(&self, id: Option<u64>) -> BoxFuture<'static, Result<(), String>>;
+    /// The newest draft that is there, but those of the numbers `skip`.
+    fn newest(&self, skip: Vec<u64>) -> BoxFuture<'static, Result<Option<Draft>, Unfit>>;
+    /// Lets the draft `id` go, and its note.
+    fn clear(&self, id: u64) -> BoxFuture<'static, Result<(), String>>;
+    /// Writes `draft` down at once, in place of what was noted before, for as long as the tab lasts:
+    /// nothing is waited for. [`Drafts::newest`] knows of it. Whether it is written.
+    fn note(&self, draft: &Draft) -> bool;
 }
 
 /// What there is to do with what is kept.
 enum Job {
-    Put(Draft),
-    Clear(Option<u64>),
+    /// Keeps the draft, of this revision of this document.
+    Put(Box<Draft>, (u64, u64)),
+    Clear(u64),
 }
+
+/// What was done: the draft put, by its document, its revision and its number; and how it went.
+type Done = (Option<(u64, u64, u64)>, Result<(), String>);
 
 /// Keeps the draft of the study a window has open.
 pub(crate) struct Keeper {
     drafts: Rc<dyn Drafts>,
-    found: Reads<Result<Option<Draft>, String>>,
-    /// The draft that was there as the page was opened, until the user says what becomes of it.
+    found: Reads<Result<Option<Draft>, Unfit>>,
+    /// A draft that was there as the page was opened, until the user says what becomes of it. The
+    /// study that is open is kept beside it.
     pub(crate) offered: Option<Draft>,
-    /// One at a time; of those that wait only the newest is done.
-    doing: Reads<Result<(), String>>,
-    next: Option<Job>,
+    /// The numbers of the drafts that are not offered (again).
+    answered: Vec<u64>,
+    /// One at a time, in their order.
+    doing: Reads<Done>,
+    next: VecDeque<Job>,
     /// The study that has something to keep: its document and the revision of that.
     of: Option<(u64, u64)>,
     /// When it is kept (the window's clock, s).
     due: Option<f64>,
     /// The number of the draft of that document.
     id: Option<(u64, u64)>,
+    /// What is kept: a document, its revision and the number of its draft.
+    kept: Option<(u64, u64, u64)>,
     /// Whether it was said that a study is too large to be kept, and that one is not kept.
     said_large: bool,
     said_failed: bool,
@@ -278,44 +342,69 @@ pub(crate) struct Keeper {
 
 impl Keeper {
     pub(crate) fn new(drafts: Rc<dyn Drafts>, ctx: egui::Context) -> Keeper {
-        let mut found = Reads::default();
-        let there = drafts.get();
-        found.spawn(async move {
+        let mut keeper = Keeper {
+            drafts,
+            found: Reads::default(),
+            offered: None,
+            answered: Vec::new(),
+            doing: Reads::default(),
+            next: VecDeque::new(),
+            of: None,
+            due: None,
+            id: None,
+            kept: None,
+            said_large: false,
+            said_failed: false,
+        };
+        keeper.look(&ctx);
+        keeper
+    }
+
+    /// Looks for a draft to offer.
+    fn look(&mut self, ctx: &egui::Context) {
+        let mut skip = self.answered.clone();
+        skip.extend(self.id.map(|(_, id)| id));
+        let there = self.drafts.newest(skip);
+        let ctx = ctx.clone();
+        self.found.spawn(async move {
             let there = there.await;
             ctx.request_repaint();
             there
         });
-        Keeper {
-            drafts,
-            found,
-            offered: None,
-            doing: Reads::default(),
-            next: None,
-            of: None,
-            due: None,
-            id: None,
-            said_large: false,
-            said_failed: false,
-        }
     }
 
     pub(crate) fn settled(&self) -> bool {
-        self.found.in_flight() == 0 && self.doing.in_flight() == 0 && self.next.is_none()
+        self.found.in_flight() == 0 && self.doing.in_flight() == 0 && self.next.is_empty()
     }
 
     /// The study `document` is that of the draft `id`, which was offered.
-    pub(crate) fn restored(&mut self, document: u64, id: u64) {
+    pub(crate) fn restored(&mut self, ctx: &egui::Context, document: u64, id: u64) {
+        // (the study that was open was given up)
+        if let Some((_, given_up)) = self.id.take() {
+            self.clear(given_up);
+        }
         self.id = Some((document, id));
+        self.answered.push(id);
         self.offered = None;
+        self.look(ctx);
     }
 
     /// Lets go what is offered.
     pub(crate) fn discard(&mut self, ctx: &egui::Context) {
         if let Some(draft) = self.offered.take() {
-            // (a study edited since has a draft of its own, which stays)
-            self.next.get_or_insert(Job::Clear(Some(draft.id)));
+            self.clear(draft.id);
+            self.look(ctx);
             self.start(ctx);
         }
+    }
+
+    /// Has the draft `id` let go, which is not offered again.
+    fn clear(&mut self, id: u64) {
+        self.answered.push(id);
+        self.next
+            .retain(|job| !matches!(job, Job::Put(draft, _) if draft.id == id));
+        self.next.push_back(Job::Clear(id));
+        self.kept.take_if(|(.., kept)| *kept == id);
     }
 
     /// Looks at the study open at the time `now`, and keeps what is due, with `at_once` whatever is
@@ -331,31 +420,39 @@ impl Keeper {
         for found in self.found.take() {
             match found {
                 Ok(draft) => self.offered = draft,
-                Err(why) => {
+                Err(Unfit { id, why }) => {
                     said.push(why);
-                    self.next.get_or_insert(Job::Clear(None));
+                    if let Some(id) = id {
+                        self.clear(id);
+                    }
+                    self.look(ctx);
                 }
             }
         }
-        for done in self.doing.take() {
-            if let Err(why) = done
-                && !std::mem::replace(&mut self.said_failed, true)
-            {
-                said.push(format!(
-                    "The browser does not keep the draft of the study, so a reload loses what is \
-                     not saved: {why}"
-                ));
+        for (put, done) in self.doing.take() {
+            match done {
+                Ok(()) => self.kept = put.or(self.kept),
+                Err(why) if !std::mem::replace(&mut self.said_failed, true) => {
+                    said.push(format!(
+                        "The browser does not keep the draft of the study, so closing the page \
+                         loses what is not saved: {why}"
+                    ));
+                }
+                Err(_) => {}
             }
         }
         let open = builder.filter(|b| b.loses_work());
         let of = open.map(|b| (b.document(), b.doc.revision()));
         if of != self.of {
             self.of = of;
-            self.due = of.map(|_| now + KEPT_AFTER);
-            if of.is_none()
-                && let Some((_, id)) = self.id.take()
-            {
-                self.next = Some(Job::Clear(Some(id)));
+            self.due = open.map(|builder| match files_of(builder) {
+                0..=LARGE => now + KEPT_AFTER,
+                _ => now + LARGE_KEPT_AFTER,
+            });
+            // (it is saved or as it was opened, or another took its place)
+            let document = of.map(|(document, _)| document);
+            if let Some((_, id)) = self.id.take_if(|(of, _)| Some(*of) != document) {
+                self.clear(id);
             }
         }
         if let (Some(due), Some(builder)) = (self.due, open) {
@@ -371,23 +468,54 @@ impl Keeper {
         said
     }
 
-    /// Has the study of `builder` kept; or what there is to say, once.
-    fn keep(&mut self, builder: &Builder) -> Option<String> {
-        let document = builder.document();
-        let id = match self.id {
+    /// The page is left, and nothing can be waited for: writes down what of `builder` is not kept
+    /// yet. False: it could not, and leaving now loses it.
+    pub(crate) fn leave(&mut self, builder: Option<&Builder>) -> bool {
+        let Some(builder) = builder.filter(|b| b.loses_work()) else {
+            return true;
+        };
+        let (document, revision) = (builder.document(), builder.doc.revision());
+        let id = self.number(document);
+        if self.kept == Some((document, revision, id)) {
+            return true;
+        }
+        let Some(draft) = Draft::of(builder, id) else {
+            return true;
+        };
+        let has_rest = self
+            .kept
+            .is_some_and(|(of, _, kept)| (of, kept) == (document, id));
+        let note = match draft.len() {
+            0..=MAX_NOTE => draft,
+            _ if has_rest => draft.since(),
+            _ => return false,
+        };
+        note.len() <= MAX_NOTE && self.drafts.note(&note)
+    }
+
+    /// The number of the draft of `document`.
+    fn number(&mut self, document: u64) -> u64 {
+        match self.id {
             Some((of, id)) if of == document => id,
             _ => {
                 let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-                since.map_or(0, |since| since.as_micros() as u64)
+                let id = since.map_or(0, |since| since.as_micros() as u64);
+                self.id = Some((document, id));
+                id
             }
-        };
+        }
+    }
+
+    /// Has the study of `builder` kept; or what there is to say, once.
+    fn keep(&mut self, builder: &Builder) -> Option<String> {
+        let document = builder.document();
+        let id = self.number(document);
         let draft = Draft::of(builder, id)?;
         if draft.len() > MAX_DRAFT {
-            let said = std::mem::replace(&mut self.said_large, true);
             // (an older draft of it would be offered as if it were the newest)
-            if let Some((_, id)) = self.id.take() {
-                self.next = Some(Job::Clear(Some(id)));
-            }
+            self.id = None;
+            self.clear(id);
+            let said = std::mem::replace(&mut self.said_large, true);
             return (!said).then(|| {
                 format!(
                     "{} is larger than {} MiB with its files, so the browser keeps no draft of \
@@ -397,8 +525,10 @@ impl Keeper {
                 )
             });
         }
-        self.id = Some((document, id));
-        self.next = Some(Job::Put(draft));
+        // (of those that wait only the newest is kept)
+        self.next.retain(|job| !matches!(job, Job::Put(..)));
+        let of = (document, builder.doc.revision());
+        self.next.push_back(Job::Put(Box::new(draft), of));
         None
     }
 
@@ -406,16 +536,27 @@ impl Keeper {
         if self.doing.in_flight() > 0 {
             return;
         }
-        let doing = match self.next.take() {
+        let (put, doing) = match self.next.pop_front() {
             None => return,
-            Some(Job::Put(draft)) => self.drafts.put(draft),
-            Some(Job::Clear(id)) => self.drafts.clear(id),
+            Some(Job::Put(draft, (document, revision))) => {
+                let put = (document, revision, draft.id);
+                (Some(put), self.drafts.put(*draft))
+            }
+            Some(Job::Clear(id)) => (None, self.drafts.clear(id)),
         };
         let ctx = ctx.clone();
         self.doing.spawn(async move {
             let done = doing.await;
             ctx.request_repaint();
-            done
+            (put, done)
         });
+    }
+}
+
+/// How many bytes the files of the study of `builder` are.
+fn files_of(builder: &Builder) -> u64 {
+    match &builder.place {
+        Place::Memory { files, .. } => files.all().values().map(|b| b.len() as u64).sum(),
+        _ => 0,
     }
 }

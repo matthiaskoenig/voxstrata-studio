@@ -14,7 +14,7 @@ use voxstrata_io::map::{
     Fault, MAX_CHUNK_PIXELS, MAX_DRAWN, MapImage, OVERVIEW, TILE, check, files_of,
 };
 use voxstrata_io::testing::MapBuilder;
-use voxstrata_io::zarr3::{ByteRange, FsStore, Store};
+use voxstrata_io::zarr3::{self, ByteRange, FsStore, Store};
 use voxstrata_io::{IoError, Opened};
 use voxstrata_render::{Colormap, TileKey};
 
@@ -821,4 +821,48 @@ fn the_files_of_a_hostile_map_are_not_counted_out() {
         assert!(of(shape.clone(), chunk).is_err(), "{shape}");
     }
     assert!(files_of("zarr.json", b"{", 10).is_err());
+}
+
+/// `meta` as a document of `bytes` bytes, which reads as well: blanks follow it.
+fn padded(meta: &Value, bytes: usize) -> Vec<u8> {
+    let mut meta = meta.to_string().into_bytes();
+    meta.resize(bytes, b' ');
+    meta
+}
+
+#[test]
+fn the_metadata_of_a_map_past_their_limit_are_refused() {
+    let map = MapBuilder::new([10, 10], |_, _| 1.0);
+    let dir = tempfile::tempdir().unwrap();
+    map.write(dir.path());
+    let large = padded(&map.metadata(), (1 << 20) + 1);
+    std::fs::write(dir.path().join("zarr.json"), large).unwrap();
+    let why = format!("{:?}", block_on(check(&FsStore::new(dir.path()))));
+    assert!(why.contains("1 MiB"), "{why}");
+    let why = open(dir.path(), &plain()).expect_err("it is refused");
+    assert!(why.to_string().contains("1 MiB"), "{why}");
+}
+
+#[test]
+fn the_metadata_of_a_store_past_their_limit_are_refused() {
+    let map = MapBuilder::new([10, 10], |_, _| 1.0);
+    let dir = tempfile::tempdir().unwrap();
+    map.write(dir.path());
+    let large = padded(&map.metadata(), (32 << 20) + 1);
+    for name in ["zarr.json", ".zattrs"] {
+        std::fs::write(dir.path().join(name), &large).unwrap();
+    }
+    // from a host that says how long they are, from one that does not, and on the disk
+    let host = voxstrata_devhost::serve(dir.path().to_owned(), 0).unwrap();
+    let path = dir.path().display().to_string();
+    for place in [host.url(""), host.url("/gzip"), path] {
+        let store = zarr3::store_at(&place, None);
+        let read = block_on(zarr3::metadata(store.as_ref(), ""));
+        let why = read.err().map(|why| why.to_string()).unwrap_or_default();
+        assert!(why.contains("32 MiB"), "{place}: {why}");
+        assert!(block_on(zarr3::metadata_if_any(store.as_ref(), "")).is_err());
+        // (a slide's, of Zarr v2)
+        let old = block_on(voxstrata_io::zarr2::attributes(store.as_ref(), ""));
+        assert!(old.is_err(), "{place}");
+    }
 }

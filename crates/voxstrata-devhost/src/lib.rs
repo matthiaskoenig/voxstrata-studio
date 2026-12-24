@@ -288,6 +288,17 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
         }
         file = file.with_extension("json");
     }
+    // (a file that is elsewhere: `<file>.redirect` holds the address it is sent on to)
+    let mut elsewhere = file.clone().into_os_string();
+    elsewhere.push(".redirect");
+    if let (true, Ok(to)) = (inside, std::fs::read_to_string(&elsewhere)) {
+        return write!(
+            stream,
+            "HTTP/1.1 302 Found\r\nLocation: {}\r\n{headers}Content-Length: 0\r\n\
+             Connection: close\r\n\r\n",
+            to.trim()
+        );
+    }
     let (status, body, kind) = match (inside, std::fs::read(&file)) {
         (true, Ok(body)) => {
             let kind = match file.extension().and_then(|e| e.to_str()) {

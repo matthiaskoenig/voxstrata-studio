@@ -4686,6 +4686,7 @@ dependencies = [
  "contracts",
  "crc32fast",
  "ctrlc",
+ "dunce",
  "eframe",
  "egui",
  "egui-wgpu",

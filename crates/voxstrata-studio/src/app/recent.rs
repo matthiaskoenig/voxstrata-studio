@@ -8,15 +8,28 @@ use voxstrata_ui::widgets::icon_button;
 use voxstrata_ui::{icons, text, theme, weight};
 
 use super::StudioApp;
-use crate::builder::{files::same_file, study_name};
+use crate::builder::study_name;
 use crate::reads::{InOrder, Reads};
 use crate::settings::MOST_RECENT;
+
+/// A study that was opened.
+struct Opened {
+    /// Its path on the disk: without a link in it, and without `..`.
+    path: PathBuf,
+    /// The same of those in the list that were there by another path: that one, and this.
+    others: Vec<(PathBuf, PathBuf)>,
+}
+
+/// The path of the file on the disk that `path` leads to; none where it leads to none.
+fn on_disk(path: &Path) -> Option<PathBuf> {
+    // (on Windows as it is written there, not as `\\?\C:\...`)
+    dunce::canonicalize(path).ok()
+}
 
 /// What is under way for the list.
 #[derive(Default)]
 pub(super) struct RecentPart {
-    /// The studies that were opened, each by the path it is kept by.
-    opened: InOrder<PathBuf>,
+    opened: InOrder<Opened>,
     /// The list that was looked at last, and which of it is there.
     known: Vec<(PathBuf, bool)>,
     looking: Reads<Vec<(PathBuf, bool)>>,
@@ -43,10 +56,17 @@ impl StudioApp {
         let list = self.settings().recent.clone();
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         self.recent.opened.spawn(async move {
-            // (the same file by another path is in the list already)
-            let same = list.into_iter().find(|known| same_file(known, &path));
+            // (one that is gone stays as it is written)
+            let others = list.into_iter().filter_map(|known| {
+                let there = on_disk(&known)?;
+                (there != known).then_some((known, there))
+            });
+            let opened = Opened {
+                others: others.collect(),
+                path: on_disk(&path).unwrap_or(path),
+            };
             ctx.request_repaint();
-            same.unwrap_or(path)
+            opened
         });
     }
 
@@ -54,10 +74,17 @@ impl StudioApp {
     pub(super) fn follow_recent(&mut self, ctx: &egui::Context) {
         // (one that is opened before the file is read is added to what the file has)
         if self.settings.is_read() {
-            for path in self.recent.opened.take() {
+            for Opened { path, others } in self.recent.opened.take() {
                 let mut settings = self.settings().clone();
-                settings.recent.retain(|p| *p != path);
-                settings.recent.insert(0, path);
+                let mut list = vec![path];
+                for known in std::mem::take(&mut settings.recent) {
+                    let there = others.iter().find(|(written, _)| *written == known);
+                    let known = there.map_or(known, |(_, there)| there.clone());
+                    if !list.contains(&known) {
+                        list.push(known);
+                    }
+                }
+                settings.recent = list;
                 settings.recent.truncate(MOST_RECENT);
                 self.set_settings(settings);
             }

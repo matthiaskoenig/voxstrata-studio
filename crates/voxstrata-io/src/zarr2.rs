@@ -11,7 +11,7 @@
 use serde_json::Value;
 use voxstrata_data::DataError;
 
-use crate::zarr3::{ByteRange, Store};
+use crate::zarr3::{ByteRange, MAX_METADATA_BYTES, Store};
 
 fn meta_error(what: &str, message: impl std::fmt::Display) -> DataError {
     DataError::Metadata(format!("{what}: {message}"))
@@ -34,7 +34,7 @@ pub async fn json_if_any(
     name: &str,
 ) -> Result<Option<Value>, DataError> {
     let key = join(path, name);
-    match store.get(&key, ByteRange::All).await? {
+    match store.whole(&key, MAX_METADATA_BYTES).await? {
         None => Ok(None),
         Some(bytes) => serde_json::from_slice(&bytes)
             .map(Some)

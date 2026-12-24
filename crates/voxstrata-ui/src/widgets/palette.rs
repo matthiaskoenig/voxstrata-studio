@@ -78,7 +78,7 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
 impl CommandPalette {
     /// Open or close it on Ctrl/Cmd-K; draw it when open. Returns the id of the command chosen.
     pub fn show(&mut self, ctx: &Context, commands: &[Command]) -> Option<String> {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+        if crate::keys::take(ctx, Modifiers::COMMAND, Key::K) {
             self.open = !self.open;
             self.query.clear();
             self.highlighted = 0;

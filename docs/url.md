@@ -230,10 +230,11 @@ names, and the files they name (a cell model, a mesh, maps), by their paths from
   answers 401 is not asked again: "The study needs a sign-in: download it and open it as a ZIP."
 - **One server, one folder.** A path that leads to another server or out of the study's folder, an
   absolute path, and one with a backslash are not read; the study's check names each of them. A
-  server that sends the page on to another one is not followed there.
+  redirect is not followed, wherever it leads: no other server hears of it, and the study or the
+  file is refused with a sentence. Give the address the study is at.
 - **Limits.** A study and a scene hold at most 32 MiB each, a cell model 16 MiB, the files together
-  512 MiB and 1000 files. The files of a map are found by its metadata; a folder of vessels is not
-  read from a server, which does not list it.
+  512 MiB and 1000 files. The files of a map are found by its metadata, of at most 1 MiB; a folder of
+  vessels is not read from a server, which does not list it.
 - **CORS.** A server on another origin has to allow the page to read, as for a store (see
   [What a server of a store needs](#what-a-server-of-a-store-needs)).
 
@@ -244,11 +245,14 @@ A page has no disk: Save downloads `<name>.zip` with the study, its scene and it
 paths from the study. An absolute path is written there as the name of its file, which the message
 says. The same study is the same archive, byte for byte, and it opens again as the same.
 
-What is not saved is kept as a draft in the browser (its IndexedDB), 2 s after the last edit and as
-the page is hidden. After a reload the page offers "Restore the study <name> of <time>" and
-"Discard". It keeps one draft for each address the page is served at, so the newest edit in any of
-its tabs is the one kept. A study of more than 64 MiB with its files has no draft, and saving it
-lets the draft go. An element keeps none.
+What is not saved is kept as a draft in the browser (its IndexedDB): a quarter of a second after the
+last edit, or 2 s where the study's files are more than 4 MiB. What was edited since is written down
+as the page is left (in the tab's `sessionStorage`), so an edit is there after a reload at any
+moment; where it cannot be written down, the browser asks whether to leave. After a reload the page
+offers "Restore the study <name> of <time>" and "Discard", the newest draft first and then the next.
+An offer stays until it is answered, also while another study is edited. The page keeps the five
+newest drafts for each address it is served at. A study of more than 64 MiB with its files has no
+draft, and saving it lets the draft go. An element keeps none.
 
 A link names a study only where others can open it. The link of a study from an address holds that
 address, without the changes made since; one from an archive, a folder or a new one is in no link.

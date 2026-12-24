@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::{Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel, RichText, Ui, vec2};
+use egui::{Frame, Key, Margin, Modifiers, Panel, RichText, Ui, vec2};
 use voxstrata_data::BoxFuture;
 use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::command::Command as Edit;
@@ -1342,7 +1342,6 @@ impl StudioApp {
         if palette {
             return Vec::new();
         }
-        // (with Shift first: the keys without it are in those with it)
         let shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let keys = [
             (shift, Key::Z, Ask::Redo),
@@ -1352,12 +1351,9 @@ impl StudioApp {
             (Modifiers::COMMAND, Key::I, Ask::Form),
             (Modifiers::COMMAND, Key::J, Ask::Messages),
         ];
-        let pressed = |modifiers, key| {
-            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
-        };
         let mut asks = Vec::new();
         for (modifiers, key, ask) in keys {
-            while pressed(modifiers, key) {
+            while voxstrata_ui::keys::take(ctx, modifiers, key) {
                 asks.push(ask);
             }
         }

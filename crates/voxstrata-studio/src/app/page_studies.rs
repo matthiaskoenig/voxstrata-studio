@@ -190,9 +190,7 @@ impl StudioApp {
         let Some(page) = &self.page else {
             return;
         };
-        if self.build.archives_picked.in_flight() > 0 {
-            return;
-        }
+        // (a browser may not tell that its dialog was closed: a question may stay without an answer)
         let asked = (page.gives.pick_archive)();
         let ctx = self.base.ctx.clone();
         self.build.archives_picked.spawn(async move {
@@ -332,6 +330,13 @@ impl StudioApp {
         self.keep_draft_at(&ctx, now, true);
     }
 
+    /// The page is left: what is not kept yet is written down at once. False: it could not, and
+    /// leaving now loses it.
+    pub fn leave_page(&mut self) -> bool {
+        let keeper = self.page.as_mut().and_then(|page| page.keeper.as_mut());
+        keeper.is_none_or(|keeper| keeper.leave(self.builder.as_ref()))
+    }
+
     fn keep_draft_at(&mut self, ctx: &egui::Context, now: f64, at_once: bool) {
         let keeper = self.page.as_mut().and_then(|page| page.keeper.as_mut());
         let Some(keeper) = keeper else {
@@ -347,7 +352,7 @@ impl StudioApp {
         let document = self.builder.as_ref().map(Builder::document);
         let keeper = self.page.as_mut().and_then(|page| page.keeper.as_mut());
         if let (Some(keeper), Some(document)) = (keeper, document) {
-            keeper.restored(document, id);
+            keeper.restored(&self.base.ctx, document, id);
         }
     }
 

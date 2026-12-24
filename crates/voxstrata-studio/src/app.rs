@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::{Arc, mpsc};
 
 use crate::legend::LegendShown;
-use egui::{Color32, Key, KeyboardShortcut, Modifiers, RichText, Stroke, Ui};
+use egui::{Color32, Key, Modifiers, RichText, Stroke, Ui};
 use egui_tiles::{TileId, Tiles, Tree};
 use voxstrata_doc::present::{
     Clearance, IsoDrawn, IsoWant, MESH_TUBES, PanelNote, Presenter, Sources, VesselTrees,
@@ -2026,13 +2026,10 @@ impl Studio {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let pressed = |key, modifiers| {
-            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
-        };
-        if pressed(Key::B, Modifiers::COMMAND) {
+        if voxstrata_ui::keys::take(ctx, Modifiers::COMMAND, Key::B) {
             self.run(ctx, "panel.left");
         }
-        if pressed(Key::I, Modifiers::COMMAND) {
+        if voxstrata_ui::keys::take(ctx, Modifiers::COMMAND, Key::I) {
             self.run(ctx, "panel.right");
         }
         // (Home is a view's own key, where it has the focus or the pointer rests on it:

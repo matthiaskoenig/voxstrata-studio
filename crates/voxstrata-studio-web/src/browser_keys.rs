@@ -4,8 +4,10 @@
 //! listener hears them: the window never takes them, and the browser does as it would.
 //!
 //! The other way round for the window's own keys with Ctrl or Cmd: the browser does not do what it
-//! would with them (Ctrl+J opens Chrome's downloads, Ctrl+B Firefox' bookmarks).
+//! would with them (Ctrl+J opens Chrome's downloads, Ctrl+B Firefox' bookmarks). The same keys with
+//! Shift or Alt it keeps, but for redo ([`is_the_windows`]).
 
+use voxstrata_studio::input::is_the_windows;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -20,14 +22,6 @@ pub struct BrowserKeys {
 /// Whether `key` with `alt`, `ctrl` or `meta` is the browser's.
 fn is_the_browsers(key: &str, alt: bool, ctrl: bool, meta: bool) -> bool {
     (alt || ctrl || meta) && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown")
-}
-
-/// Whether `key` with `alt` and with Ctrl or Cmd is the window's: those of its shortcuts which
-/// eframe leaves to the browser.
-fn is_the_windows(key: &str, alt: bool, command: bool) -> bool {
-    // (with Shift it is a capital)
-    let key = key.to_ascii_lowercase();
-    command && !alt && matches!(key.as_str(), "b" | "i" | "j" | "k" | "s" | "z")
 }
 
 /// Has `listener` hear the keys pressed in `target` first.
@@ -60,7 +54,8 @@ impl BrowserKeys {
         if let Some(parent) = canvas.parent_node() {
             let ours = Listener::new(|event: web_sys::KeyboardEvent| {
                 let command = event.ctrl_key() || event.meta_key();
-                if is_the_windows(&event.key(), event.alt_key(), command) {
+                let (shift, alt) = (event.shift_key(), event.alt_key());
+                if is_the_windows(&event.key(), command, shift, alt) {
                     // (eframe hears it all the same)
                     event.prevent_default();
                 }

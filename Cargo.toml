@@ -28,6 +28,8 @@ voxstrata-devhost = { path = "crates/voxstrata-devhost" }
 wgpu = "30"
 # The WGSL front end wgpu uses (the shaders' tests read them as it does).
 naga = { version = "30", features = ["wgsl-in"] }
+# (a path as Windows writes it, where the standard library gives `\\?\C:\...`)
+dunce = "1"
 egui = "0.38.1"
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "default_fonts", "wayland", "x11", "persistence"] }
 egui-wgpu = "0.38.1"
