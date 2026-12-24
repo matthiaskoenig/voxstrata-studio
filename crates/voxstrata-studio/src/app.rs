@@ -34,6 +34,7 @@ use voxstrata_data::{Credential, Keyring};
 mod access;
 mod bars;
 mod build;
+mod build_maps;
 mod build_scene;
 #[cfg(not(target_arch = "wasm32"))]
 mod closing;

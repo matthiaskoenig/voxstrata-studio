@@ -6,7 +6,8 @@ use std::path::Path;
 use contracts::Scene;
 use serde_json::{Value, json};
 use voxstrata_doc::builder::shape::{
-    BoxShape, Face, LobuleShape, MAX_LOBULE_POINTS, Mark, Outline, Shape, marks, shape,
+    BoxShape, Face, LobuleShape, MAX_LOBULE_POINTS, Mark, Outline, Shape, map_not_drawn, marks,
+    shape,
 };
 use voxstrata_doc::command::{At, Part};
 
@@ -69,7 +70,8 @@ fn the_channels_box_has_eight_by_one_by_one_voxels() {
     assert_eq!(shape.dims, [8, 1, 1]);
     assert_eq!(shape.voxel_um, 100.0);
     assert_eq!(shape.bounds, [[0.0, 0.0, 0.0], [800.0, 100.0, 100.0]]);
-    let faces: Vec<_> = shape.faces.iter().map(|(n, f)| (n.as_str(), *f)).collect();
+    let faces = shape.faces.iter();
+    let faces: Vec<_> = faces.map(|(n, f)| (n.as_deref().unwrap(), *f)).collect();
     assert_eq!(
         faces,
         [
@@ -124,7 +126,12 @@ fn the_box_without_perfusion_is_one_bath() {
     for study in [json!({}), json!({"perfusion": null}), json!([1])] {
         let shape = of_box(shape(&scene(value(CHANNEL_SCENE)), &study));
         assert_eq!(shape.faces.len(), 6);
-        assert!(shape.faces.iter().all(|(name, _)| name == "bath"));
+        assert!(
+            shape
+                .faces
+                .iter()
+                .all(|(name, _)| name.as_deref() == Some("bath"))
+        );
     }
 }
 
@@ -261,6 +268,42 @@ fn the_outline_with_jitter_is_the_recorded_one() {
     // the vein moved with the seed: its first point is 30 um right of its middle
     let central = &shape.chains[12].1;
     assert!(near(central[0], [67.25358537503575, 3.9442959971964875]));
+}
+
+/// The voxels around vessels: their box is drawn, and no boundary is of a side of it.
+#[test]
+fn the_box_of_a_voxel_scene_has_sides_without_a_tag() {
+    let voxels = scene(json!({
+        "version": "scene/1", "dimension": 3, "units": {"length": "um"},
+        "mesh": {
+            "format": "voxels", "path": "set", "voxel_um": 100,
+            "bounds_um": [[-100, 0, 0], [700, 400, 300]],
+            "terminals": "trees", "terminal_ball_um": 200
+        }
+    }));
+    let study = json!({"perfusion": {"boundaries": [{"tag": "V_root"}]}});
+    let shape = of_box(shape(&voxels, &study));
+    assert_eq!(shape.bounds, [[-100.0, 0.0, 0.0], [700.0, 400.0, 300.0]]);
+    assert_eq!((shape.dims, shape.voxel_um), ([8, 4, 3], 100.0));
+    assert_eq!(shape.faces.len(), 6);
+    assert!(shape.faces.iter().all(|(name, _)| name.is_none()));
+}
+
+/// A map is drawn where a box is: near enough for the numbers of a picture.
+#[test]
+fn a_map_too_far_away_is_told() {
+    let why = |lo: [f64; 2], hi: [f64; 2]| map_not_drawn([lo, hi]);
+    assert_eq!(why([-5.0, -5.0], [4000.0, 3000.0]), None);
+    assert_eq!(why([1e5, 0.0], [1e5 + 800.0, 800.0]), None);
+    for (lo, hi) in [
+        ([1e9, 0.0], [1e9 + 10.0, 10.0]),
+        ([0.0, 0.0], [1e12, 1.0]),
+        ([f64::NAN, 0.0], [1.0, 1.0]),
+        ([0.0, 0.0], [f64::INFINITY, 1.0]),
+    ] {
+        let why = why(lo, hi).expect("it is not drawn");
+        assert!(why.starts_with("The map is too far"), "{why}");
+    }
 }
 
 #[test]

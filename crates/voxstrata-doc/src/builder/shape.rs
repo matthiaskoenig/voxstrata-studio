@@ -48,8 +48,9 @@ pub struct BoxShape {
     pub voxel_um: f64,
     /// The voxels along x, y and z.
     pub dims: [u32; 3],
-    /// Its six faces, each with the tag a boundary names it by.
-    pub faces: Vec<(String, Face)>,
+    /// Its six faces, each with the tag a boundary names it by; none names those of the box around
+    /// vessels.
+    pub faces: Vec<(Option<String>, Face)>,
 }
 
 /// A face of a box.
@@ -94,14 +95,12 @@ pub fn shape(scene: &Scene, study: &Value) -> Shape {
         MeshSource::Avascular {
             bounds_um,
             voxel_um,
-        } => a_box(*bounds_um, *voxel_um, study).map(Shape::Box),
+        } => a_box(*bounds_um, *voxel_um, Some(study)).map(Shape::Box),
         MeshSource::Lobules(spec) if scene.dimension == 2 => outlines(spec).map(Shape::Lobules),
         MeshSource::Lobules(_) => {
             Err("Lobules in 3D are drawn from their mesh. Build the mesh to see them.".into())
         }
-        MeshSource::Voxels(_) => {
-            Err("The box around these vessels is not drawn before a run.".into())
-        }
+        MeshSource::Voxels(spec) => a_box(spec.bounds_um, spec.voxel_um, None).map(Shape::Box),
         MeshSource::Gmsh { .. } | MeshSource::Polygons { .. } | MeshSource::Vessels(_) => {
             Err("This scene is drawn from its mesh. Build the mesh to see it.".into())
         }
@@ -109,7 +108,30 @@ pub fn shape(scene: &Scene, study: &Value) -> Shape {
     drawn.unwrap_or_else(Shape::None)
 }
 
-fn a_box(bounds: [[f64; 3]; 2], voxel_um: f64, study: &Value) -> Result<BoxShape, String> {
+/// Why what is within `bounds` is not drawn: a sentence of `what`.
+fn too_far(what: &str, bounds: [&[f64]; 2]) -> Option<String> {
+    let all = || bounds.into_iter().flatten();
+    if !all().all(|v| v.abs() <= MAX_UM) {
+        let why = format!("{what} is too far from the origin, or too large, to be drawn.");
+        return Some(why);
+    }
+    let size: f64 = bounds[0]
+        .iter()
+        .zip(bounds[1])
+        .map(|(lo, hi)| (hi - lo).powi(2))
+        .sum();
+    let furthest = all().fold(0.0, |far: f64, v| v.abs().max(far));
+    (furthest > MAX_AWAY * size.sqrt())
+        .then(|| format!("{what} is too far from the origin for its size to be drawn."))
+}
+
+/// Why a map whose pixels are within `bounds`, um, is not drawn; none for one that is.
+pub fn map_not_drawn(bounds: [[f64; 2]; 2]) -> Option<String> {
+    too_far("The map", [&bounds[0], &bounds[1]])
+}
+
+/// The box of voxels; its faces have the names that the boundaries of a `study` give them.
+fn a_box(bounds: [[f64; 3]; 2], voxel_um: f64, study: Option<&Value>) -> Result<BoxShape, String> {
     let counts = grid_dims(bounds, voxel_um).map_err(|error| format!("{error}."))?;
     let mut dims = [0; 3];
     for (k, axis) in ["x", "y", "z"].into_iter().enumerate() {
@@ -123,18 +145,18 @@ fn a_box(bounds: [[f64; 3]; 2], voxel_um: f64, study: &Value) -> Result<BoxShape
             )
         })?;
     }
-    if bounds.iter().flatten().any(|v| v.abs() > MAX_UM) {
-        return Err("The box is too far from the origin, or too large, to be drawn.".into());
+    if let Some(why) = too_far("The box", [&bounds[0], &bounds[1]]) {
+        return Err(why);
     }
-    let size: f64 = (0..3).map(|k| (bounds[1][k] - bounds[0][k]).powi(2)).sum();
-    let furthest = bounds.iter().flatten().fold(0.0, |far, v| v.abs().max(far));
-    if furthest > MAX_AWAY * size.sqrt() {
-        return Err("The box is too far from the origin for its size to be drawn.".into());
-    }
-    let mesh = json!({"mesh": {"format": "avascular"}});
-    let names = tags(&mesh, study, &Facts::default()).names;
+    let names = study.map(|study| {
+        let mesh = json!({"mesh": {"format": "avascular"}});
+        tags(&mesh, study, &Facts::default()).names
+    });
     // (all six are the one bath, or each has a name)
-    let name = |i: usize| names.get(i).or(names.first()).cloned().unwrap_or_default();
+    let name = |i: usize| {
+        let names = names.as_ref()?;
+        Some(names.get(i).or(names.first()).cloned().unwrap_or_default())
+    };
     let faces = FACES.into_iter().enumerate();
     Ok(BoxShape {
         bounds,

@@ -16,13 +16,17 @@ use serde_json::{Value, json};
 use voxstrata_doc::builder::shape::{BoxShape, Face, Mark, Outline, Shape, marks};
 use voxstrata_doc::command::{At, Part};
 use voxstrata_render::{
-    Camera, Layer, LayerId, LayerKind, LineColour, LinesLayer, Projection, Segment,
+    Camera, Layer, LayerId, LayerKind, LineColour, LinesLayer, Projection, Segment, SlideId,
+    SlideLayer,
 };
 use voxstrata_ui::tokens::{MARK_HALO, TAG_COLOURS, VIEW_BOUNDS};
 
 /// The ids of the layers start here: past those of a presenter's panels, and among those it counts
 /// as a geometry's, which a pick of the data leaves out.
 const LAYERS: LayerId = (1 << 40) + 80;
+
+/// And those of its maps here.
+const MAPS: LayerId = LAYERS + 1000;
 
 /// The least width of a voxel to be drawn, physical pixels.
 const VOXEL_PX: f32 = 4.0;
@@ -41,6 +45,17 @@ const GRID_STEP: u32 = 1024;
 /// the 32 bit numbers of a picture do not tell one from the next.
 const MAX_VOXELS_AWAY: f64 = 524_288.0;
 
+/// What is said where the lines between the voxels of a box are never drawn: they are too many, or
+/// it is too far away.
+const TOO_SMALL: &str = "The voxels of this box are too small beside it to be drawn";
+const TOO_FAR: &str = "The box is too far from the origin for its voxels to be drawn";
+
+/// What is said of the box around vessels.
+const TREES_COME: &str = "The vessel trees are drawn after the first run";
+
+/// How far within a side cut off by the edge of the view its name points, points.
+const WITHIN: f32 = 6.0;
+
 /// How near the pointer is to a line it picks, points.
 const REACH: f32 = 7.0;
 
@@ -57,6 +72,21 @@ const SELECTED_MARK: f32 = 2.5;
 
 /// How much of itself the last valid state of a scene with errors is drawn at.
 const DIMMED: f32 = 0.35;
+
+/// The layer that draws the map of number `i` of the scene, whose picture is `slide`; `stale` as
+/// [`Look::stale`].
+pub(crate) fn map_layer(i: usize, slide: SlideId, stale: bool) -> Layer {
+    Layer {
+        id: MAPS + i as LayerId,
+        visible: true,
+        kind: LayerKind::Slide(SlideLayer {
+            slide,
+            brightness: 0.0,
+            contrast: 1.0,
+            opacity: if stale { DIMMED } else { 1.0 },
+        }),
+    }
+}
 
 /// How a view looks at the scene: its camera, and where it is on the screen.
 #[derive(Clone, Copy, Debug)]
@@ -125,6 +155,33 @@ impl Eye {
             points = kept;
         }
         points
+    }
+
+    /// Where on the screen the `middle` of `side`, which is flat and convex, is; or of one whose
+    /// middle is outside the view what is nearest to that, a little within what is seen of it.
+    fn seen_near(&self, side: [Vec3; 4], middle: Vec3) -> Option<Pos2> {
+        let middle = self.project(middle);
+        if let Some(at) = middle.filter(|at| self.rect.contains(*at)) {
+            return Some(at);
+        }
+        let seen = self.seen_of(side).into_iter();
+        let seen: Vec<Pos2> = seen.filter_map(|p| self.project(p)).collect();
+        let sum = seen.iter().fold(Vec2::ZERO, |sum, p| sum + p.to_vec2());
+        // (none has no centre)
+        let centre = (!seen.is_empty()).then(|| (sum / seen.len() as f32).to_pos2())?;
+        let edges = seen.iter().zip(seen.iter().cycle().skip(1));
+        // (behind the camera it is nowhere on the screen)
+        let nearest = middle.and_then(|middle| {
+            let points = edges.map(|(a, b)| {
+                let (far, t) = from_line(middle, *a, *b);
+                (far, *a + (*b - *a) * t)
+            });
+            points.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p)
+        });
+        let nearest = nearest.unwrap_or(centre);
+        let inwards = centre - nearest;
+        let within = inwards.normalized() * inwards.length().min(WITHIN);
+        Some(self.rect.clamp(nearest + within))
     }
 
     /// How far in front of the camera `p` is.
@@ -212,6 +269,8 @@ pub struct SceneSeen {
     pub label: Option<Rect>,
     /// The key: the tags and their colours.
     pub key: Vec<(String, Color32)>,
+    /// Where the maps are listed.
+    pub maps: Option<Rect>,
 }
 
 /// Lines ready to be drawn.
@@ -343,6 +402,25 @@ fn grid_of(shape: &BoxShape, voxels: &Voxels) -> [Lines; 6] {
     })
 }
 
+/// The part of the line from `a` to `b` that is within `rect`; none where it passes it.
+fn cut(rect: Rect, [a, b]: [Pos2; 2]) -> Option<[Pos2; 2]> {
+    let (mut from, mut to) = (0.0f32, 1.0f32);
+    for k in 0..2 {
+        let along = b[k] - a[k];
+        let ends = [rect.min[k] - a[k], rect.max[k] - a[k]];
+        if along.abs() < 1e-6 {
+            if ends[0] > 0.0 || ends[1] < 0.0 {
+                return None;
+            }
+        } else {
+            let (p, q) = (ends[0] / along, ends[1] / along);
+            (from, to) = (from.max(p.min(q)), to.min(p.max(q)));
+        }
+    }
+    // (rounded, an end may be just outside)
+    (from <= to).then(|| [from, to].map(|t| rect.clamp(a + (b - a) * t)))
+}
+
 /// How far the point `p` is from the line between `a` and `b`, and how far along it, 0 to 1, that
 /// is.
 fn from_line(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
@@ -463,14 +541,29 @@ impl SceneView {
             .collect()
     }
 
-    /// Whether the voxels are too small beside the box, or its distance from the origin, to be drawn
-    /// however near they are seen.
-    pub fn voxels_too_small(&self) -> bool {
+    /// Why the voxels are not drawn however near they are seen, where that is so.
+    pub fn no_voxels(&self) -> Option<&'static str> {
         let Shape::Box(shape) = &self.shape else {
-            return false;
+            return None;
         };
+        let most = MAX_VOXELS_AWAY * shape.voxel_um;
         let away = shape.bounds.iter().flatten();
-        away.fold(0.0, |far, v| v.abs().max(far)) > MAX_VOXELS_AWAY * shape.voxel_um
+        if away.fold(0.0, |far, v| v.abs().max(far)) <= most {
+            return None;
+        }
+        let [lo, hi] = shape.bounds;
+        let long = (0..3).any(|k| hi[k] - lo[k] > most);
+        Some(if long { TOO_SMALL } else { TOO_FAR })
+    }
+
+    /// What of the scene is not drawn yet, where a run gives it.
+    pub fn comes_later(&self) -> Option<&'static str> {
+        // (the sides of a box around vessels alone have no tag)
+        let Shape::Box(shape) = &self.shape else {
+            return None;
+        };
+        let no_tags = shape.faces.iter().all(|(tag, _)| tag.is_none());
+        no_tags.then_some(TREES_COME)
     }
 
     /// The lines between the voxels, where one is wide enough to be drawn in `eye`, `scale` physical
@@ -480,7 +573,7 @@ impl SceneView {
             return None;
         };
         let width = shape.voxel_um as f32 / eye.um_per_point(eye.camera.target) * scale;
-        if width.is_nan() || width < VOXEL_PX || self.voxels_too_small() {
+        if width.is_nan() || width < VOXEL_PX || self.no_voxels().is_some() {
             return None;
         }
         let voxels = self.voxels_near(shape, eye);
@@ -683,6 +776,8 @@ impl SceneView {
                 let (lo, hi) = self.bounds()?;
                 let (from, to) = eye.ray(at);
                 for (tag, face) in &shape.faces {
+                    // (no boundary is of one without a tag)
+                    let Some(tag) = tag else { continue };
                     let plane = if face.high { hi } else { lo }[face.axis];
                     let t = (plane - from[face.axis]) / to[face.axis];
                     let hit = from + to * t;
@@ -730,22 +825,25 @@ impl SceneView {
 
     /// The point of the part `of` in `eye` that its name stands beside, and the direction it is best
     /// to be in: the middle of a side of the box, out of the box; or the highest point of its lines,
-    /// up.
+    /// up. Of a part that is cut off by the edge of the view it is a point that is seen; none where
+    /// nothing of it is.
     pub fn name_at(&self, of: &ScenePick, eye: &Eye) -> Option<(Pos2, Vec2)> {
         let up = egui::vec2(0.0, -1.0);
         if let (ScenePick::Tag(tag), Shape::Box(shape)) = (of, &self.shape) {
             let (lo, hi) = self.bounds()?;
             let faces = faces_of(shape, tag).map(|face| {
-                let [a, _, c, _] = corners(lo, hi, face);
-                ((a + c) * 0.5, self.is_front(eye, lo, hi, face))
+                let side = corners(lo, hi, face);
+                let middle = (side[0] + side[2]) * 0.5;
+                (side, middle, self.is_front(eye, lo, hi, face))
             });
             // (of several the one in front that is nearest)
-            let near = |p: Vec3, front: bool| (!front, eye.depth(p));
-            let best = faces.min_by(|(p, f), (q, g)| {
-                let (a, b) = (near(*p, *f), near(*q, *g));
-                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            let mut faces: Vec<_> = faces.collect();
+            faces.sort_by(|(_, p, f), (_, q, g)| {
+                let depths = eye.depth(*p).total_cmp(&eye.depth(*q));
+                g.cmp(f).then(depths)
             });
-            let at = eye.project(best?.0)?;
+            let mut seen = faces.into_iter();
+            let at = seen.find_map(|(side, middle, _)| eye.seen_near(side, middle))?;
             let out = eye.project((lo + hi) * 0.5).map(|middle| at - middle);
             return Some((at, out.filter(|out| out.length() > 1.0).unwrap_or(up)));
         }
@@ -761,9 +859,15 @@ impl SceneView {
             }
             _ => lines.len(),
         };
-        let ends = lines.iter().take(one).flat_map(|line| [line.a, line.b]);
-        let ends = ends.filter_map(|p| eye.project(p));
-        let highest = ends.min_by(|a, b| a.y.total_cmp(&b.y))?;
+        let highest = |lines: &[Segment]| {
+            let seen = lines.iter().filter_map(|line| {
+                let line = [eye.project(line.a)?, eye.project(line.b)?];
+                cut(eye.rect, line)
+            });
+            seen.flatten().min_by(|a, b| a.y.total_cmp(&b.y))
+        };
+        // (one that is not in the view has no name in it: another one may be)
+        let highest = highest(&lines[..one]).or_else(|| highest(&lines))?;
         Some((highest, up))
     }
 
@@ -825,7 +929,10 @@ impl SceneView {
 }
 
 fn faces_of<'a>(shape: &'a BoxShape, tag: &'a str) -> impl Iterator<Item = Face> + 'a {
-    let faces = shape.faces.iter().filter(move |(name, _)| name == tag);
+    let faces = shape
+        .faces
+        .iter()
+        .filter(move |(name, _)| name.as_deref() == Some(tag));
     faces.map(|(_, face)| *face)
 }
 
@@ -914,7 +1021,7 @@ mod tests {
     fn a_box(voxel_um: f64, dims: [u32; 3], names: [&str; 6]) -> SceneView {
         let faces = names.iter().enumerate().map(|(i, name)| {
             let (axis, high) = (i / 2, i % 2 == 1);
-            ((*name).to_owned(), Face { axis, high })
+            (Some((*name).to_owned()), Face { axis, high })
         });
         SceneView::new(Shape::Box(BoxShape {
             bounds: [[0.0; 3], dims.map(|n| f64::from(n) * voxel_um)],

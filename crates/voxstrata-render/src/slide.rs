@@ -145,7 +145,8 @@ pub struct TileKey {
     pub tile: [u32; 2],
 }
 
-/// The pixels of a tile: RGBA bytes as stored (sRGB), row by row.
+/// The pixels of a tile: RGBA bytes as stored (sRGB), row by row. A pixel of alpha 0 is clear, and
+/// its colour is 0 as well: it is filtered with those beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rgba8Tile {

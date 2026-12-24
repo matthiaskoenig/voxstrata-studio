@@ -9,6 +9,8 @@ use std::sync::Arc;
 use voxstrata_data::BoxFuture;
 use voxstrata_doc::builder::facts::{Facts, FileFact};
 use voxstrata_doc::builder::{ReadError, Role, SideFile, Source, StudyDoc, scene_path};
+use voxstrata_io::map;
+use voxstrata_io::zarr3::Store;
 
 use super::take_in::{Origin, TakeInError, take_in};
 use crate::ending::Writing;
@@ -37,6 +39,10 @@ pub trait Files: Send + Sync {
     ) -> BoxFuture<'static, Result<(), SaveError>>;
     /// What is known of the files a study names ([`facts`]).
     fn facts(&self, files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts>;
+    /// The store at `path` that is a map of a scene; none where there are no files to read.
+    fn map(&self, path: PathBuf) -> Option<Arc<dyn Store>> {
+        store_in(path)
+    }
     /// Takes a study archive into a folder ([`take_in`]).
     fn take_in(
         &self,
@@ -47,6 +53,18 @@ pub trait Files: Send + Sync {
     ) -> BoxFuture<'static, Result<PathBuf, TakeInError>> {
         take_in(archive, folder, overwrite, origin)
     }
+}
+
+/// The store in the folder `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn store_in(path: PathBuf) -> Option<Arc<dyn Store>> {
+    Some(Arc::new(voxstrata_io::zarr3::FsStore::new(path)))
+}
+
+/// The same: a page has no files.
+#[cfg(target_arch = "wasm32")]
+fn store_in(_: PathBuf) -> Option<Arc<dyn Store>> {
+    None
 }
 
 /// The files of this machine.
@@ -333,13 +351,17 @@ impl Drop for Temporary {
     }
 }
 
-/// Looks at the files a study names, each at its path. The names in the cell model are read; of
-/// the others it is told whether they are there.
+/// Looks at the files a study names, each at its path. The names in the cell model are read, and of
+/// a map what it says of itself; of the others it is told whether they are there.
 pub fn facts(files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts> {
     Box::pin(async move {
         let mut facts = Facts::default();
         for (file, path) in files {
-            let fact = match look(file.role, &path, &mut facts) {
+            let looked = match file.role {
+                Role::Map => look_at_map(&path).await,
+                role => look(role, &path, &mut facts),
+            };
+            let fact = match looked {
                 Ok(()) => FileFact::Found,
                 Err(e) if e.kind() == ErrorKind::NotFound => FileFact::Missing,
                 Err(e) => FileFact::Unreadable(with_stop(&e.to_string())),
@@ -350,11 +372,24 @@ pub fn facts(files: Vec<(SideFile, PathBuf)>) -> BoxFuture<'static, Facts> {
     })
 }
 
+/// That a run takes the map at `path`, by its metadata.
+async fn look_at_map(path: &Path) -> std::io::Result<()> {
+    if !fs::metadata(path)?.is_dir() {
+        let why = "it is a file, and a map is the folder of a Zarr array";
+        return Err(Error::other(why));
+    }
+    let store = store_in(path.to_owned()).ok_or(ErrorKind::Unsupported)?;
+    let data_type = map::check(&*store).await.map_err(Error::other)?;
+    if !map::runs(&data_type) {
+        let why = format!("its values are {data_type}, and a run takes maps of float32 or float64");
+        return Err(Error::other(why));
+    }
+    Ok(())
+}
+
 fn look(role: Role, path: &Path, facts: &mut Facts) -> std::io::Result<()> {
     let folder = fs::metadata(path)?.is_dir();
     match role {
-        // (a map is an array in a Zarr store, which is a folder)
-        Role::Map => Ok(()),
         Role::Vessels if folder => Ok(()),
         Role::Vessels => Err(Error::other("it is a file, not a folder")),
         Role::CellModel => {
@@ -362,7 +397,8 @@ fn look(role: Role, path: &Path, facts: &mut Facts) -> std::io::Result<()> {
             facts.model = Some(Arc::new(model.map_err(Error::other)?));
             Ok(())
         }
-        Role::Scene | Role::Mesh | Role::Polygons => {
+        // (a map is looked at by what it says of itself: `look_at_map`)
+        Role::Scene | Role::Mesh | Role::Polygons | Role::Map => {
             is_file(path)?;
             fs::File::open(path).map(drop)
         }

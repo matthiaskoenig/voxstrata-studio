@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use voxstrata_io::zarr3::{Array, FsStore};
+use voxstrata_io::zarr3::{Array, ByteRange, FsStore, Store};
 use zarrs::array::{Array as ZArray, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 
@@ -398,4 +398,48 @@ fn an_array_which_claims_more_than_can_be_read_at_once_is_refused_in_words() {
         read_whole(&plain(json!([300, 300]), json!([64, 64]))),
         Ok(90_000)
     );
+}
+
+/// What a store says of its sizes is not made room for before it is seen to be there.
+#[test]
+fn a_range_past_the_end_of_a_file_is_an_error_and_no_room() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), b"0123456789").unwrap();
+    let store = FsStore::new(dir.path());
+    let get = |start, len| pollster::block_on(store.get("a", ByteRange::At { start, len }));
+    assert_eq!(get(2, 3).unwrap().unwrap(), b"234");
+    for (start, len) in [(0, 1 << 60), (0, u64::MAX), (5, 6), (u64::MAX, 2), (11, 0)] {
+        assert!(get(start, len).is_err(), "{start} {len}");
+    }
+}
+
+/// A pipe may never have a byte: it is no file of a store.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_a_store_is_not_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("zarr.json");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let store = FsStore::new(dir.path());
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let read = pollster::block_on(store.get("zarr.json", ByteRange::All));
+        let _ = send.send(read.map(|_| ()));
+    });
+    let read = answer.recv_timeout(std::time::Duration::from_secs(10));
+    assert!(read.expect("it does not wait").is_err());
+}
+
+/// Metadata of more than any store has are not read, nor parsed.
+#[test]
+fn metadata_past_a_limit_are_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    // (a file with a hole takes no room)
+    let file = std::fs::File::create(dir.path().join("zarr.json")).unwrap();
+    file.set_len(65 << 20).unwrap();
+    let store = FsStore::new(dir.path());
+    let read = pollster::block_on(store.get("zarr.json", ByteRange::All));
+    let why = read.map(|_| ()).unwrap_err().to_string();
+    assert!(why.contains("larger than"), "{why}");
 }

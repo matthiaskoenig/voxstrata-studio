@@ -12,6 +12,7 @@ use study::channel;
 use voxstrata_doc::builder::facts::{Facts, FileFact};
 use voxstrata_doc::builder::{Role, SideFile};
 use voxstrata_doc::command::{At, Part};
+use voxstrata_io::testing::MapBuilder;
 use voxstrata_studio::builder::checks::{CheckId, Checks, ThreadChecks};
 use voxstrata_studio::builder::files::{self, SaveError};
 
@@ -228,10 +229,30 @@ fn the_facts_of_the_files_a_study_names() {
     assert_eq!(of(&facts, "/b"), unreadable("it is a folder, not a file."));
     assert_eq!(of(&facts, "/c"), FileFact::Found);
     assert_eq!(of(&facts, "/d"), unreadable("it is a file, not a folder."));
-    assert_eq!(of(&facts, "/e"), FileFact::Found);
+    assert_eq!(
+        of(&facts, "/e"),
+        unreadable("it is no Zarr v3 array: there is no zarr.json in it.")
+    );
     assert_eq!(of(&facts, "/f"), FileFact::Found);
     assert!(matches!(of(&facts, "/g"), FileFact::Unreadable(_)));
     assert_eq!(facts.model, None);
+    // a map is an array of two dimensions that the simulator reads
+    let map = |name: &str, map: &MapBuilder| map.write(&dir.join(name));
+    let small = || MapBuilder::new([4, 5], |r, c| (r + c) as f64);
+    map("map.zarr", &small());
+    map("bytes.zarr", &small().data_type("uint8").fill(0.into()));
+    let facts = look(vec![
+        file(Role::Map, "/a", "map.zarr"),
+        file(Role::Map, "/b", "gone.zarr"),
+        file(Role::Map, "/c", "scene.json"),
+        file(Role::Map, "/d", "bytes.zarr"),
+    ]);
+    assert_eq!(of(&facts, "/a"), FileFact::Found);
+    assert_eq!(of(&facts, "/b"), FileFact::Missing);
+    let file = "it is a file, and a map is the folder of a Zarr array.";
+    assert_eq!(of(&facts, "/c"), unreadable(file));
+    let bytes = "its values are uint8, and a run takes maps of float32 or float64.";
+    assert_eq!(of(&facts, "/d"), unreadable(bytes));
 }
 
 #[test]

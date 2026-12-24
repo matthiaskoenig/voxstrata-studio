@@ -18,8 +18,36 @@ pub struct Facts {
     pub model: Option<Arc<CellModel>>,
     /// The tags of the scene's mesh, once it is built.
     pub mesh_tags: Option<Vec<MeshTag>>,
-    /// The least and the greatest value of each map that is read, by the map's id.
-    pub maps: BTreeMap<String, [f64; 2]>,
+    /// What is known of the values of each map of the scene, by the map's id.
+    pub maps: BTreeMap<String, MapFact>,
+}
+
+/// What is known of the values of a map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MapFact {
+    /// They are being read.
+    Reading,
+    /// The least and the greatest of them.
+    Range {
+        /// The two values.
+        values: [f64; 2],
+        /// Of how many pixels along each side one was looked at: 1 is each.
+        every: u64,
+    },
+    /// No pixel has one.
+    Empty,
+    /// They cannot be read: the map itself says why.
+    Failed,
+}
+
+impl MapFact {
+    /// The least and the greatest value, where they are known.
+    pub fn values(&self) -> Option<[f64; 2]> {
+        match self {
+            MapFact::Range { values, .. } => Some(*values),
+            _ => None,
+        }
+    }
 }
 
 /// What is known of a file.

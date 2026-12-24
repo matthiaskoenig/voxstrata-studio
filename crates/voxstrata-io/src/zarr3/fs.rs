@@ -1,10 +1,18 @@
 //! The files of a directory as a [`Store`].
 
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::File;
+use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use super::{BoxFuture, ByteRange, Store};
 use voxstrata_data::DataError;
+
+/// The most bytes of a file read whole: twice the largest chunk
+/// ([`MAX_CHUNK_BYTES`](super::MAX_CHUNK_BYTES)).
+const MAX_FILE_BYTES: u64 = 2 << 30;
+
+/// The most bytes of a store's metadata: as JSON they take several times that in memory.
+const MAX_METADATA_BYTES: u64 = 64 << 20;
 
 /// A store in a directory: key `a/b` is the file `<root>/a/b`.
 #[derive(Debug, Clone)]
@@ -61,22 +69,41 @@ impl FsStore {
             what: path.display().to_string(),
             message: e.to_string(),
         };
-        let mut file = match std::fs::File::open(&path) {
+        // (looked at before it is opened: that waits for ever at a pipe)
+        let there = match std::fs::metadata(&path) {
+            Ok(there) => there,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(error(e)),
+        };
+        if !there.is_file() {
+            return Err(error(Error::other("it is no file")));
+        }
+        let mut file = match File::open(&path) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(error(e)),
         };
         let (start, len) = match range {
             ByteRange::All => {
                 let mut out = Vec::new();
-                file.read_to_end(&mut out).map_err(error)?;
+                let most = match key.ends_with(".json") {
+                    true => MAX_METADATA_BYTES,
+                    false => MAX_FILE_BYTES,
+                };
+                let read = file.take(most + 1).read_to_end(&mut out);
+                if read.map_err(error)? as u64 > most {
+                    return Err(error(Error::other("it is larger than is read at once")));
+                }
                 return Ok(Some(out));
             }
-            ByteRange::At { start, len } => (start, len),
-            ByteRange::Suffix(n) => {
-                let size = file.metadata().map_err(error)?.len();
-                (size.saturating_sub(n), n.min(size))
+            ByteRange::At { start, len } => {
+                // (no room is made for what a store only says is there)
+                if start.checked_add(len).is_none_or(|end| end > there.len()) {
+                    return Err(error(ErrorKind::UnexpectedEof.into()));
+                }
+                (start, len)
             }
+            ByteRange::Suffix(n) => (there.len().saturating_sub(n), n.min(there.len())),
         };
         file.seek(SeekFrom::Start(start)).map_err(error)?;
         let mut out = vec![0u8; len as usize];

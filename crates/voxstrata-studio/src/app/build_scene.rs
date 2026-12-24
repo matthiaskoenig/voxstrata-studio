@@ -16,6 +16,7 @@ use voxstrata_ui::widgets::{
 use voxstrata_ui::{icons, text_in, theme_in, weight};
 
 use super::build::Ask;
+use super::build_maps::{self, MapsUi};
 use super::legends::{CHROME_GAP, format_length};
 use super::{Base, empty_state, linear, nice_length, scene_label};
 use crate::builder::scene_view::{Eye, Handle, Look, ScenePick, SceneSeen, SceneView, with_number};
@@ -26,11 +27,9 @@ use crate::views::{ViewState, full_uv, pixels};
 /// What is said over the last valid state of a scene that has errors.
 const LAST_VALID: &str = "The scene has errors: this is its last valid state";
 
-/// What is said where the lines between the voxels are never drawn.
-const NO_VOXELS: &str = "The voxels of this box are too small beside it to be drawn";
-
-/// The key of the overlay that says one of these.
+/// The key of the overlay that says this and the like, and of that with the maps.
 const SAID: &str = "said";
+const MAPS: &str = "maps";
 
 /// The part of a flat view that its content fills.
 const FIT: f32 = 0.8;
@@ -87,9 +86,21 @@ pub(super) struct SceneUi {
     offered: Option<Offered>,
     /// What was drawn last.
     seen: Option<SceneSeen>,
+    /// The maps that are shown, and the pictures they are drawn from.
+    maps: MapsUi,
 }
 
 impl SceneUi {
+    /// Whether all that is to be drawn is.
+    pub(super) fn settled(&self) -> bool {
+        self.maps.settled()
+    }
+
+    /// Begins a pass of the window, which may not draw the scene.
+    pub(super) fn begin_pass(&mut self) {
+        self.maps.begin_pass();
+    }
+
     /// What was drawn of the scene in the last frame; none where there was nothing to draw.
     pub(super) fn seen(&self) -> Option<&SceneSeen> {
         self.seen.as_ref()
@@ -144,9 +155,13 @@ impl SceneUi {
             self.orbit = None;
             self.framing = Shared::default();
             (self.drag, self.offered) = (None, None);
+            self.maps.forget(self.renderer.as_mut());
         }
         let view = builder.scene_view();
-        let Some((lo, hi)) = view.and_then(SceneView::bounds) else {
+        let of_scene = view.and_then(SceneView::bounds);
+        // (what nothing is drawn of before its mesh is there may have maps)
+        let of_maps = || view.and_then(|_| build_maps::bounds(builder));
+        let Some((lo, hi)) = of_scene.or_else(of_maps) else {
             (self.drag, self.offered) = (None, None);
             let nothing = view.and_then(SceneView::nothing);
             let why = match (opening, nothing) {
@@ -163,7 +178,7 @@ impl SceneUi {
             let asked = ui.vertical_centered(|ui| result_button(ui, opening.is_none(), true));
             return asked.inner.then_some(Ask::Result);
         };
-        let is_flat = view.is_some_and(SceneView::is_flat);
+        let is_flat = of_scene.is_none() || view.is_some_and(SceneView::is_flat);
         let (rect, response) = panel2d::allocate(ui, "Scene");
         if !rect.is_positive() {
             self.drag = None;
@@ -249,8 +264,11 @@ impl SceneUi {
         // the picture
         let look = look(ui, builder, selected.as_ref());
         let view = builder.scene_view()?;
-        let (layers, grid) = view.layers(&look, Some(&eye));
-        let texture = self.draw(ui, base, camera, &layers, rect);
+        let (lines, grid) = view.layers(&look, Some(&eye));
+        // (the maps lie under the lines)
+        let mut layers = self.maps.layers(builder);
+        layers.extend(lines);
+        let texture = self.draw(ui, base, builder, camera, &layers, rect);
         let t = theme_in(ui);
         let p = t.palette;
         egui::Image::new((texture, rect.size()))
@@ -282,7 +300,7 @@ impl SceneUi {
             && let Some(at) = view.name_at(of, &eye).filter(|(at, _)| rect.contains(*at))
         {
             let handle = |at: &Pos2| Rect::from_center_size(*at, vec2(2.0, 2.0) * HANDLE);
-            let mut taken = self.overlays(ui, rect, stale || view.voxels_too_small());
+            let mut taken = self.overlays(ui, rect, !said(builder).is_empty());
             taken.extend(letters);
             taken.extend(places.iter().map(|(_, at)| handle(at)));
             let around = scene_label::Around {
@@ -362,6 +380,7 @@ impl SceneUi {
             handles: places,
             label,
             key,
+            maps: self.maps.place,
         });
         asked
     }
@@ -443,7 +462,7 @@ impl SceneUi {
         let offered = offered.map(|offered| offer_place(ui, rect, offered.at).1);
         places
             .into_iter()
-            .chain([said, offered])
+            .chain([said, offered, self.maps.place])
             .flatten()
             .collect()
     }
@@ -453,17 +472,18 @@ impl SceneUi {
         &mut self,
         ui: &Ui,
         base: &Base,
+        builder: &Builder,
         camera: Camera,
         layers: &[Layer],
         rect: Rect,
     ) -> egui::TextureId {
-        // (it draws lines alone: no bricks and no tiles are kept for it)
+        // (it draws lines, and the maps as slides: no bricks are kept for it)
         let renderer = self.renderer.get_or_insert_with(|| {
             let least = Budgets {
                 gpu_atlas_bytes: 1,
                 host_cache_bytes: 1,
                 upload_bytes_per_frame: 1,
-                gpu_slide_bytes: 1,
+                ..Budgets::for_caps(&base.gpu.caps, cfg!(target_arch = "wasm32"))
             };
             Renderer::with_budgets(&base.gpu, least)
         });
@@ -478,7 +498,12 @@ impl SceneUi {
             layers: layers.to_vec(),
             volume_bricks: None,
         };
-        let drawn = renderer.render_view(&base.gpu, &scene, 1, pixels(ui, rect));
+        let size = pixels(ui, rect);
+        self.maps
+            .follow(ui.ctx(), &base.gpu, renderer, builder, |r| {
+                r.slide_requests(&scene, 1, size)
+            });
+        let drawn = renderer.render_view(&base.gpu, &scene, 1, size);
         if !renderer.settled() {
             // (the GPU is behind: it is asked again)
             ui.ctx().request_repaint();
@@ -537,19 +562,21 @@ impl SceneUi {
         let head = head.into_iter().flatten().map(|r| r.bottom());
         let head = head.fold(rect.top() + OVERLAY_INSET, f32::max);
         let below = rect.with_min_y(head + CHROME_GAP - OVERLAY_INSET);
-        let said = if builder.scene_stale() {
-            Some((Some(icons::WARNING), LAST_VALID))
-        } else {
-            view.voxels_too_small().then_some((None, NO_VOXELS))
-        };
-        if let Some((icon, said)) = said {
+        let said = said(builder);
+        if !said.is_empty() {
             overlay(ui, below, Corner::TopLeft, id.with(SAID), |ui| {
                 ui.set_max_width(rect.width() - 2.0 * OVERLAY_INSET - 18.0);
-                let warning = theme_in(ui).palette.warning;
-                if let Some(icon) = icon {
-                    ui.label(RichText::new(icon).color(warning));
-                }
-                ui.add(egui::Label::new(said).wrap());
+                ui.vertical(|ui| {
+                    for (is_warning, said) in &said {
+                        ui.horizontal(|ui| {
+                            if *is_warning {
+                                let warning = theme_in(ui).palette.warning;
+                                ui.label(RichText::new(icons::WARNING).color(warning));
+                            }
+                            ui.add(egui::Label::new(*said).wrap());
+                        });
+                    }
+                });
             });
         }
         let mut ask = None;
@@ -607,6 +634,16 @@ impl SceneUi {
                 scale_bar(ui, length / um, &format_length(length));
             });
         }
+        // the maps, between what stands at the corners
+        let said = overlay_rect(ui.ctx(), below, Corner::TopLeft, id.with(SAID))
+            .filter(|_| !said.is_empty());
+        let others = [
+            said,
+            at(ui.ctx(), Corner::TopRight, "tr"),
+            at(ui.ctx(), Corner::BottomRight, "br"),
+            at(ui.ctx(), Corner::BottomLeft, "bl").filter(|_| !key.entries.is_empty()),
+        ];
+        self.maps.list(ui, builder, rect, id.with(MAPS), others);
         ask
     }
 
@@ -655,6 +692,18 @@ impl SceneUi {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// What is said over the scene, each a line, and whether it is a warning.
+fn said(builder: &Builder) -> Vec<(bool, &str)> {
+    let stale = builder.scene_stale().then_some((true, LAST_VALID));
+    let view = builder.scene_view();
+    let of_view = view.map(|view| [view.nothing(), view.comes_later(), view.no_voxels()]);
+    let of_view = of_view.into_iter().flatten().flatten();
+    stale
+        .into_iter()
+        .chain(of_view.map(|said| (false, said)))
+        .collect()
 }
 
 /// The widest what is offered is, points.

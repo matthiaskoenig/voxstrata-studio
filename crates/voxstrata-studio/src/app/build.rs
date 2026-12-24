@@ -170,6 +170,7 @@ impl BuildMode {
             && self.named.in_flight() == 0
             && self.opening.is_none()
             && self.saves.in_flight() == 0
+            && self.scene.settled()
     }
 
     /// Why the study asked for last did not open.
@@ -1030,6 +1031,7 @@ impl StudioApp {
             // wakes none)
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        self.build.scene.begin_pass();
         let Some(builder) = &mut self.builder else {
             return;
         };

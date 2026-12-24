@@ -11,6 +11,7 @@ pub mod editors;
 pub mod files;
 mod inspect;
 mod list;
+pub(crate) mod maps;
 mod messages;
 mod order;
 mod outline;
@@ -139,6 +140,8 @@ pub struct Builder {
     picked: Option<At>,
     /// The scene as it is drawn.
     drawing: drawing::Drawing,
+    /// The maps of that scene.
+    maps: maps::Maps,
     /// A file that is to be asked for.
     wanted: Option<WantedFile>,
     pub(crate) outline_shown: bool,
@@ -326,6 +329,7 @@ impl Builder {
             time_edited: false,
             picked: None,
             drawing: drawing::Drawing::default(),
+            maps: maps::Maps::default(),
             wanted: None,
             outline_shown: true,
             form_shown: true,
@@ -397,6 +401,7 @@ impl Builder {
             && self.word_due.is_none()
             && self.reveal.is_none()
             && self.drawing.settled()
+            && self.maps.settled()
     }
 
     /// Whether the facts are those of the files as they are named now.
@@ -539,6 +544,7 @@ impl Builder {
             self.checked.is_none() || now - since > SAID_AFTER
         });
         self.follow_drawing(ctx);
+        self.follow_maps(ctx, disk);
     }
 
     fn follow_files(&mut self, ctx: &egui::Context, disk: &Arc<dyn files::Files>) {
@@ -583,7 +589,9 @@ impl Builder {
     }
 
     /// Takes `facts` in: where they are others, what was checked is out of date.
-    fn know(&mut self, facts: Facts) {
+    fn know(&mut self, mut facts: Facts) {
+        // (what the maps hold is read apart from the files)
+        facts.maps.clone_from(&self.facts.maps);
         if facts != self.facts {
             self.facts = facts;
             self.facts_read += 1;

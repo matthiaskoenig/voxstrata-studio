@@ -394,7 +394,8 @@ pub struct Array {
     /// The shape of a stored chunk (a shard when sharded).
     chunk: Vec<u64>,
     dtype: DataType,
-    fill: f32,
+    /// The fill value, as the array's elements hold it.
+    fill: f64,
     /// The fill value of an array of unsigned integers.
     fill_u64: u64,
     /// The key of chunk (0, 0): `c/0/0` (default) or `0.0` (v2), with its separator.
@@ -466,19 +467,29 @@ impl<K: Clone + Eq + Hash> Drop for Gate<'_, K> {
 type ShardIndex = Arc<Option<Vec<Option<(u64, u64)>>>>;
 
 /// A decoded chunk; `None` for one that does not exist (fill value).
-type Decoded = Option<Arc<Vec<f32>>>;
+type Decoded<T> = Option<Arc<Vec<T>>>;
 
 /// Decoded chunks, least recently used out first, within a budget of elements.
 #[derive(Debug, Default)]
-struct ChunkCache {
-    chunks: HashMap<Vec<u64>, (Decoded, u64)>,
+pub(crate) struct ChunkCache<T = f32> {
+    chunks: HashMap<Vec<u64>, (Decoded<T>, u64)>,
     tick: u64,
     elements: usize,
     budget: usize,
 }
 
-impl ChunkCache {
-    fn get(&mut self, coords: &[u64]) -> Option<Decoded> {
+impl<T> ChunkCache<T> {
+    /// A cache of at most `budget` elements, but of one chunk at least.
+    pub(crate) fn new(budget: usize) -> ChunkCache<T> {
+        ChunkCache {
+            chunks: HashMap::new(),
+            tick: 0,
+            elements: 0,
+            budget,
+        }
+    }
+
+    pub(crate) fn get(&mut self, coords: &[u64]) -> Option<Decoded<T>> {
         self.tick += 1;
         let tick = self.tick;
         self.chunks.get_mut(coords).map(|(v, t)| {
@@ -492,7 +503,7 @@ impl ChunkCache {
         self.chunks.retain(|_, (v, _)| v.is_some());
     }
 
-    fn insert(&mut self, coords: Vec<u64>, values: Decoded) {
+    pub(crate) fn insert(&mut self, coords: Vec<u64>, values: Decoded<T>) {
         if self.budget == 0 {
             return;
         }
@@ -666,17 +677,31 @@ fn shape(v: &Value, what: &str, key: &str) -> Result<Vec<u64>, DataError> {
         .ok_or_else(|| meta_error(what, format!("{key} is not a list of sizes")))
 }
 
-fn fill_value(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
-        Value::String(s) => match s.as_str() {
-            "NaN" => f32::NAN,
-            "Infinity" => f32::INFINITY,
-            "-Infinity" => f32::NEG_INFINITY,
-            _ => f32::NAN,
+/// The fill value `v` of an array of `dtype`, as its elements hold it; none where it is no number.
+fn fill_value(v: &Value, dtype: DataType) -> Option<f64> {
+    let fill = match v {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => match (s.as_str(), dtype) {
+            ("NaN", _) => f64::NAN,
+            ("Infinity", _) => f64::INFINITY,
+            ("-Infinity", _) => f64::NEG_INFINITY,
+            // (the bits of a float)
+            (s, DataType::F32) => {
+                let bits = u32::from_str_radix(s.strip_prefix("0x")?, 16);
+                f64::from(f32::from_bits(bits.ok()?))
+            }
+            (s, DataType::F64) => {
+                let bits = u64::from_str_radix(s.strip_prefix("0x")?, 16);
+                f64::from_bits(bits.ok()?)
+            }
+            _ => return None,
         },
-        _ => 0.0,
-    }
+        _ => return None,
+    };
+    Some(match dtype {
+        DataType::F32 => f64::from(fill as f32),
+        _ => fill,
+    })
 }
 
 impl Array {
@@ -688,7 +713,7 @@ impl Array {
 
     /// The array at `path` described by `meta` (its `zarr.json`).
     pub fn from_metadata(path: &str, meta: &Value) -> Result<Array, DataError> {
-        let what = path;
+        let what = if path.is_empty() { "zarr.json" } else { path };
         if meta["zarr_format"].as_u64() != Some(3) || meta["node_type"].as_str() != Some("array") {
             return Err(meta_error(what, "not a Zarr v3 array"));
         }
@@ -767,7 +792,11 @@ impl Array {
             shape: shape_,
             chunk,
             dtype,
-            fill: fill_value(&meta["fill_value"]),
+            // (one that is none is only met where a chunk is not there)
+            fill: fill_value(&meta["fill_value"], dtype).unwrap_or(match meta["fill_value"] {
+                Value::String(_) => f64::NAN,
+                _ => 0.0,
+            }),
             fill_u64: meta["fill_value"].as_u64().unwrap_or(0),
             prefix,
             separator,
@@ -775,20 +804,14 @@ impl Array {
             sharding,
             indices: Mutex::new(IndexCache::new(DEFAULT_INDEX_CACHE)),
             reading: Gates::default(),
-            decoded: Mutex::new(ChunkCache {
-                budget: DEFAULT_CHUNK_CACHE / 4,
-                ..ChunkCache::default()
-            }),
+            decoded: Mutex::new(ChunkCache::new(DEFAULT_CHUNK_CACHE / 4)),
         })
     }
 
     /// Keep up to `bytes` of decoded chunks (0: none).
     pub fn set_chunk_cache(&self, bytes: usize) {
         let mut cache = self.decoded.lock().expect("the chunk cache");
-        *cache = ChunkCache {
-            budget: bytes / 4,
-            ..ChunkCache::default()
-        };
+        *cache = ChunkCache::new(bytes / 4);
     }
 
     /// Keep up to `bytes` of shard indices.
@@ -910,6 +933,26 @@ impl Array {
             .map(|(bytes, little)| self.dtype.to_f32(&bytes, little)))
     }
 
+    /// The same as `f64`, exactly (but a `uint64` beyond 2^53); not kept.
+    pub(crate) async fn read_chunk_f64(
+        &self,
+        store: &dyn Store,
+        coords: &[u64],
+    ) -> Result<Option<Vec<f64>>, DataError> {
+        let read = self.read_chunk_bytes(store, coords).await?;
+        Ok(read.map(|(bytes, little)| self.dtype.to_f64(&bytes, little)))
+    }
+
+    /// Whether the `fill_value` of `meta`, its `zarr.json`, is a number its elements can hold.
+    pub(crate) fn has_fill_value(&self, meta: &Value) -> bool {
+        fill_value(&meta["fill_value"], self.dtype).is_some()
+    }
+
+    /// The value of the elements never written.
+    pub(crate) fn fill(&self) -> f64 {
+        self.fill
+    }
+
     /// The decoded bytes of the read chunk at `coords` with their endianness (little: true).
     async fn read_chunk_bytes(
         &self,
@@ -1016,7 +1059,7 @@ impl Array {
             futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_cached(store, c)))
                 .await;
         let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
-        let mut out = room(&extent, self.fill, &self.path)?;
+        let mut out = room(&extent, self.fill as f32, &self.path)?;
         let cs = self.read_chunk_shape();
         for (chunk, values) in chunks.iter().zip(decoded) {
             let Some(values) = values? else {
@@ -1036,7 +1079,7 @@ impl Array {
         hi: &[u64],
     ) -> Result<Vec<f64>, DataError> {
         let dtype = self.dtype;
-        self.read_region_as(store, lo, hi, f64::from(self.fill), |bytes, little| {
+        self.read_region_as(store, lo, hi, self.fill, |bytes, little| {
             Ok(dtype.to_f64(bytes, little))
         })
         .await

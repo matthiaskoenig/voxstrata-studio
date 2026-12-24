@@ -5,14 +5,23 @@
 mod build;
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use build::*;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::SnapshotResults;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
+use voxstrata_data::{BoxFuture, DataError};
+use voxstrata_doc::builder::facts::Facts;
+use voxstrata_doc::builder::{SideFile, StudyDoc};
 use voxstrata_doc::command::{At, Command, Edit, Part};
-use voxstrata_render::LayerKind;
+use voxstrata_io::testing::MapBuilder;
+use voxstrata_io::zarr3::{ByteRange, FsStore, Store};
+use voxstrata_render::{Colormap, LayerKind};
+use voxstrata_studio::builder::files::{Disk, Files, SaveError};
 use voxstrata_studio::builder::scene_view::SceneSeen;
 use voxstrata_studio::{Dataset, StudioApp};
 
@@ -285,6 +294,72 @@ fn the_name_of_the_selected_part_covers_none_of_the_lines() {
     assert_beside(&h);
 }
 
+/// As long as something of the part selected is in the view its name is, also where the middle of
+/// it is not any more.
+#[test]
+fn the_name_of_the_selected_part_stays_while_some_of_it_is_seen() {
+    let follow = |h: &mut Window,
+                  (zoom, held): (usize, Modifiers),
+                  points: &[[f64; 3]],
+                  anchor: [f64; 3]| {
+        let within = |h: &Window, um: &[f64; 3]| {
+            let at = seen(h).eye.project(um.map(|v| v as f32).into());
+            at.is_some_and(|at| seen(h).rect.shrink(2.0).contains(at))
+        };
+        let mut without_its_middle = 0;
+        // (a click beside all of it gives the view the keys)
+        let beside = seen(h).rect.left_center() + vec2(8.0, 0.0);
+        click_at(h, beside);
+        for _ in 0..zoom {
+            h.key_press(Key::Plus);
+            settle(h);
+        }
+        for _ in 0..40 {
+            h.key_press_modifiers(held, Key::ArrowDown);
+            settle(h);
+            if !points.iter().any(|um| within(h, um)) {
+                continue;
+            }
+            let label = seen(h).label.expect("some of it is seen");
+            assert!(seen(h).rect.contains_rect(label));
+            without_its_middle += usize::from(!within(h, &anchor));
+        }
+        assert!(without_its_middle > 0, "it leaves the view at once");
+    };
+    let (_root, path) = a_channel();
+    let mut h = opened(&path);
+    h.state_mut()
+        .show_in_study(At::new(Part::Study, "/perfusion/boundaries/1/pressure"));
+    settle(&mut h);
+    let side = (0..=20)
+        .flat_map(|i| (0..=20).map(move |k| [800.0, 5.0 * f64::from(i), 5.0 * f64::from(k)]));
+    follow(
+        &mut h,
+        (0, Modifiers::SHIFT),
+        &side.collect::<Vec<_>>(),
+        [800.0, 50.0, 50.0],
+    );
+    drop(h);
+    // the wall of the vein in the middle
+    let (_root, path) = a_lobule(2);
+    let mut study = json_of(&path);
+    study["fields"][0]["boundaries"][0]["tag"] = json!("central_wall");
+    std::fs::write(&path, study.to_string()).unwrap();
+    let mut h = opened(&path);
+    h.state_mut()
+        .show_in_study(At::new(Part::Study, "/fields/0/boundaries/0/dirichlet"));
+    settle(&mut h);
+    let voxstrata_doc::builder::shape::Shape::Lobules(shape) =
+        h.state().builder().unwrap().drawn_shape().unwrap().clone()
+    else {
+        panic!("lobules");
+    };
+    let wall = shape.chains.iter().find(|(tag, _)| tag == "central_wall");
+    let wall: Vec<_> = wall.unwrap().1.iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let top = wall.iter().copied().min_by(|a, b| a[1].total_cmp(&b[1]));
+    follow(&mut h, (5, Modifiers::NONE), &wall, top.unwrap());
+}
+
 /// What the key says of a tag is the colour it is drawn in, selected or not.
 #[test]
 fn the_key_has_the_colours_of_the_drawing() {
@@ -444,6 +519,547 @@ fn the_voxels_of_a_long_box_are_drawn_close_up() {
     settle(&mut h);
     to(&mut h, 5_000_000.0);
     assert!(!seen(&h).grid && says_none(&h));
+}
+
+/// The voxels of a box of 800 are drawn, but not where it is so far away that the numbers of a
+/// picture do not tell them apart: then that is what is said.
+#[test]
+fn the_voxels_of_a_box_far_away_are_not_drawn_for_its_distance() {
+    let (_root, path) = a_channel();
+    let mut h = opened(&path);
+    let too_far = "The box is too far from the origin for its voxels to be drawn";
+    for (from, far) in [(0.0, false), (600_000.0, true)] {
+        let mut change = set_scene(
+            "/mesh/bounds_um",
+            json!([[from, 0, 0], [from + 800.0, 100, 100]]),
+        );
+        change
+            .edits
+            .extend(set_scene("/mesh/voxel_um", json!(1)).edits);
+        h.state_mut().edit_study(change);
+        settle(&mut h);
+        assert_eq!(says(&h, too_far), far, "from {from}");
+        assert!(!says(&h, "too small beside it"), "from {from}");
+    }
+}
+
+// --- the box of voxels around vessels -----------------------------------------------------------
+
+/// A study of a tissue block of voxels around vessels that are not grown yet.
+fn trees() -> (tempfile::TempDir, std::path::PathBuf) {
+    let (root, path) = changed_channel(|study| {
+        for key in ["voxel", "cells"] {
+            study.as_object_mut().unwrap().remove(key);
+        }
+        study["fields"] = json!([{
+            "id": "S", "diffusion": 100, "decay": 0, "source": 0, "porosity": 0.2, "initial": 0,
+            "boundaries": [{"tag": "P_root", "dirichlet": 1}]
+        }]);
+        study["perfusion"]["boundaries"] = json!([{"tag": "V_root", "pressure": 0}]);
+    });
+    let scene = json!({
+        "version": "scene/1", "dimension": 3, "units": {"length": "um"},
+        "mesh": {
+            "format": "voxels", "path": "set", "voxel_um": 100,
+            "bounds_um": [[0, 0, 0], [800, 800, 800]],
+            "terminals": "trees", "terminal_ball_um": 200
+        }
+    });
+    std::fs::create_dir_all(path.with_file_name("set")).unwrap();
+    std::fs::write(path.with_file_name("scene.json"), scene.to_string()).unwrap();
+    (root, path)
+}
+
+const TREES_COME: &str = "The vessel trees are drawn after the first run";
+
+#[test]
+fn a_voxel_scene_draws_its_box_and_says_when_its_trees_come() {
+    let (_root, path) = trees();
+    let mut h = opened(&path);
+    assert!(seen(&h).grid);
+    h.get_by_label(TREES_COME);
+    assert_says(&h, "8 \u{d7} 8 \u{d7} 8 voxels of 100 \u{b5}m");
+    // no boundary is of a side of the box: a click there selects and offers nothing
+    let before = (selected(&h), picked(&h));
+    let at = on_screen(&h, [400.0, 400.0, 800.0]);
+    click_at(&mut h, at);
+    assert_eq!((selected(&h), picked(&h)), before);
+    assert!(!says(&h, "has no boundary at") && !button(&h, "Add a boundary"));
+    // nor is one marked in it
+    h.state_mut()
+        .show_in_study(At::new(Part::Study, "/fields/0/boundaries/0/dirichlet"));
+    settle(&mut h);
+    assert_eq!(seen(&h).marked, None);
+    // with an error in the scene both are said
+    h.state_mut()
+        .edit_study(set_scene("/mesh/voxel_um", json!(33)));
+    settle(&mut h);
+    h.get_by_label(LAST_VALID);
+    h.get_by_label(TREES_COME);
+    drop(h);
+    let (_root, path) = a_channel();
+    assert!(!says(&opened(&path), TREES_COME));
+}
+
+// --- the maps -----------------------------------------------------------------------------------
+
+/// The lobule with the maps `maps` in its scene, each its id and what else it says of itself, and
+/// the porosity from the first.
+fn with_maps(maps: &[(&str, Value)]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let (root, path) = a_lobule(2);
+    let at = path.with_file_name("scene.json");
+    let mut scene = json_of(&at);
+    let maps = maps.iter().map(|(id, more)| {
+        let mut map = json!({
+            "id": id, "path": format!("maps/{id}.zarr"), "units": "1", "um_per_px": 100,
+            "origin_um": [-150, -100]
+        });
+        let more = more.as_object().unwrap().clone();
+        map.as_object_mut().unwrap().extend(more);
+        map
+    });
+    scene["maps"] = maps.collect();
+    std::fs::write(&at, scene.to_string()).unwrap();
+    (root, path)
+}
+
+/// Writes `map` where the study `path` has its map `id`.
+fn write_map(path: &std::path::Path, id: &str, map: &MapBuilder) {
+    map.write(&path.with_file_name("maps").join(format!("{id}.zarr")));
+}
+
+/// Three rows of four pixels: each is its row and its column, 0 to 23.
+fn small() -> MapBuilder {
+    MapBuilder::new([3, 4], |r, c| (10 * r + c) as f64)
+}
+
+/// The lobule with the map `fat`, which is written.
+fn mapped(map: &MapBuilder) -> (tempfile::TempDir, std::path::PathBuf) {
+    let (root, path) = with_maps(&[("fat", json!({}))]);
+    write_map(&path, "fat", map);
+    (root, path)
+}
+
+fn switch(h: &mut Window, map: &str) {
+    let name = format!("Show the map {map}");
+    h.get_by_role_and_label(Role::Switch, &name).click();
+    settle(h);
+}
+
+/// How many maps are drawn.
+fn maps_drawn(h: &Window) -> usize {
+    let layers = seen(h).layers.iter();
+    let is_map = |l: &&voxstrata_render::Layer| matches!(l.kind, LayerKind::Slide(_));
+    layers.filter(is_map).count()
+}
+
+/// The colour drawn at `um`.
+fn colour_at(h: &mut Window, um: [f64; 2]) -> [u8; 3] {
+    let at = on_screen(h, [um[0], um[1], 0.0]);
+    let picture = h.render().expect("the window is drawn");
+    let [r, g, b, _] = picture.get_pixel(at.x as u32, at.y as u32).0;
+    [r, g, b]
+}
+
+fn assert_colour(got: [u8; 3], t: f64, what: &str) {
+    let want = Colormap::Viridis.table()[(t * 255.0).round() as usize];
+    let near = got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 3);
+    assert!(near, "{what}: {got:?}, not {want:?}");
+}
+
+#[test]
+fn a_map_lies_where_the_scene_places_it() {
+    let (_root, path) = mapped(&small());
+    let mut h = opened(&path);
+    // it can be switched on, which is no edit
+    assert_eq!(maps_drawn(&h), 0);
+    let clear = colour_at(&mut h, [-150.0, -100.0]);
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
+    let builder = h.state().builder().unwrap();
+    assert_eq!((builder.doc.revision(), builder.unsaved()), (0, false));
+    // pixel (row, column) is centred at the origin and so many pixels along y and along x
+    for (row, col) in [(0, 0), (0, 3), (2, 0), (2, 3), (1, 1)] {
+        let um = [
+            -150.0 + 100.0 * f64::from(col),
+            -100.0 + 100.0 * f64::from(row),
+        ];
+        let value = f64::from(10 * row + col);
+        let got = colour_at(&mut h, um);
+        assert_colour(got, value / 23.0, &format!("({row}, {col})"));
+    }
+    // (y goes down, as in a view of a section)
+    let [first, last] = [-100.0, 100.0].map(|y| on_screen(&h, [0.0, y, 0.0]).y);
+    assert!(first < last);
+    // it ends half a pixel beyond the centres of the outermost
+    assert_ne!(colour_at(&mut h, [-150.0, 145.0]), clear);
+    assert_eq!(colour_at(&mut h, [-150.0, 155.0]), clear);
+    // the lines of the scene are over it, and its scale is said
+    let slide = |l: &voxstrata_render::Layer| matches!(l.kind, LayerKind::Slide(_));
+    assert!(slide(&seen(&h).layers[0]));
+    assert_says(&h, "fat [1]: 0 to 23");
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 0);
+}
+
+#[test]
+fn a_pixel_without_a_value_is_clear() {
+    let map = MapBuilder::new([3, 4], |r, c| match (r, c) {
+        (0, 0) => f64::NAN,
+        (2, 3) => -9.0,
+        _ => (10 * r + c) as f64,
+    });
+    let (_root, path) = with_maps(&[("fat", json!({"no_value": -9}))]);
+    write_map(&path, "fat", &map);
+    let mut h = opened(&path);
+    let clear = colour_at(&mut h, [-150.0, -100.0]);
+    switch(&mut h, "fat");
+    assert_eq!(colour_at(&mut h, [-150.0, -100.0]), clear);
+    assert_eq!(colour_at(&mut h, [150.0, 100.0]), clear);
+    // the range is of the others
+    assert_colour(colour_at(&mut h, [-50.0, -100.0]), 0.0, "the least");
+    assert_colour(colour_at(&mut h, [50.0, 100.0]), 1.0, "the most");
+    assert_says(&h, "fat [1]: 1 to 22");
+}
+
+/// What is said at the path of the first map.
+fn at_the_path(h: &Window) -> Vec<String> {
+    let builder = h.state().builder().unwrap();
+    let messages = &builder.current().expect("it is checked").messages;
+    let of =
+        |m: &&voxstrata_doc::builder::check::Message| m.at == At::new(Part::Scene, "/maps/0/path");
+    messages.iter().filter(of).map(|m| m.text.clone()).collect()
+}
+
+#[test]
+fn a_map_of_three_dimensions_is_refused_at_its_path() {
+    let (_root, path) = mapped(&small());
+    let meta = path.with_file_name("maps/fat.zarr/zarr.json");
+    let mut array = json_of(&meta);
+    array["shape"] = json!([3, 4, 5]);
+    std::fs::write(&meta, array.to_string()).unwrap();
+    let h = opened(&path);
+    let said = at_the_path(&h);
+    assert!(
+        said.len() == 1 && said[0].contains("it has 3 dimensions"),
+        "{said:?}"
+    );
+    // the view says so as well, and its switch does nothing
+    assert_says(&h, "It has 3 dimensions");
+    let name = "Show the map fat";
+    let switch = h.get_by_role_and_label(Role::Switch, name);
+    assert!(switch.accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_map_that_is_not_there_is_said_until_it_is() {
+    let (_root, path) = with_maps(&[("fat", json!({}))]);
+    let mut h = opened(&path);
+    let said = at_the_path(&h);
+    assert!(
+        said.len() == 1 && said[0].contains("is not there"),
+        "{said:?}"
+    );
+    assert_says(&h, "Nothing is at its path.");
+    // it is written while the user is in another window
+    write_map(&path, "fat", &small());
+    h.event(Event::WindowFocused(true));
+    settle(&mut h);
+    assert!(at_the_path(&h).is_empty() && !says(&h, "Nothing is at its path."));
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
+}
+
+/// A map that Studio draws and the simulator does not take is said before a run fails of it.
+#[test]
+fn a_map_of_whole_numbers_is_drawn_and_said() {
+    let map = MapBuilder::new([3, 4], |r, c| (r * 4 + c) as f64);
+    let (_root, path) = mapped(&map.data_type("uint8").fill(json!(0)));
+    let mut h = opened(&path);
+    let said = at_the_path(&h);
+    assert!(said.len() == 1 && said[0].contains("uint8"), "{said:?}");
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
+}
+
+#[test]
+fn a_map_without_a_value_says_so() {
+    let (_root, path) = mapped(&MapBuilder::new([3, 4], |_, _| f64::NAN));
+    let h = opened(&path);
+    assert!(at_the_path(&h).is_empty());
+    assert_says(&h, "No pixel of it has a value.");
+    assert_eq!(maps_drawn(&h), 0);
+}
+
+#[test]
+fn a_large_map_is_drawn_from_every_nth_pixel_and_says_so() {
+    let map = MapBuilder::new([5000, 40], |r, _| r as f64).chunk([512, 40]);
+    let (_root, path) = with_maps(&[("fat", json!({"um_per_px": 0.1, "origin_um": [0, -250]}))]);
+    write_map(&path, "fat", &map);
+    let mut h = opened(&path);
+    switch(&mut h, "fat");
+    assert_says(&h, "Every 2nd pixel is drawn, and the range is of those.");
+    assert_says(&h, "fat [1]: 0 to 4998");
+}
+
+/// What would take too much to read is said, and nothing of it is.
+#[test]
+fn a_map_of_too_much_is_said_in_the_view() {
+    let (_root, path) = mapped(&small());
+    let meta = path.with_file_name("maps/fat.zarr/zarr.json");
+    let mut array = json_of(&meta);
+    array["shape"] = json!([1u64 << 31, 1u64 << 31]);
+    array["chunk_grid"]["configuration"]["chunk_shape"] = json!([1 << 14, 1 << 14]);
+    std::fs::write(&meta, array.to_string()).unwrap();
+    let h = opened(&path);
+    assert_says(&h, "more than Studio reads");
+    assert_eq!(maps_drawn(&h), 0);
+}
+
+#[test]
+fn a_map_is_read_anew_with_the_scene_and_not_before() {
+    let (_root, path) = mapped(&small());
+    let mut h = opened(&path);
+    switch(&mut h, "fat");
+    assert_says(&h, "fat [1]: 0 to 23");
+    let map = MapBuilder::new([3, 4], |r, c| (100 * r + c) as f64);
+    write_map(&path, "fat", &map);
+    wait(&mut h);
+    assert_says(&h, "fat [1]: 0 to 23");
+    h.state_mut()
+        .edit_study(set_scene("/maps/0/um_per_px", json!(50)));
+    settle(&mut h);
+    // (and it is still on)
+    assert_says(&h, "fat [1]: 0 to 203");
+    assert_colour(
+        colour_at(&mut h, [0.0, 0.0]),
+        203.0 / 203.0,
+        "the last pixel",
+    );
+}
+
+/// Of a scene with errors the maps are drawn as its lines are: faint, and as they were.
+#[test]
+fn the_maps_of_a_scene_with_errors_are_dimmed() {
+    let (_root, path) = mapped(&small());
+    let mut h = opened(&path);
+    switch(&mut h, "fat");
+    let opacity = |h: &Window| match &seen(h).layers[0].kind {
+        LayerKind::Slide(map) => map.opacity,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(opacity(&h), 1.0);
+    h.state_mut()
+        .edit_study(set_scene("/maps/0/um_per_px", json!(0)));
+    settle(&mut h);
+    assert!(seen(&h).stale && opacity(&h) < 0.6);
+}
+
+/// Before its mesh is built nothing is drawn of a scene but its maps.
+#[test]
+fn a_scene_without_a_drawing_shows_its_maps() {
+    let (_root, path) = mapped(&small());
+    let at = path.with_file_name("scene.json");
+    let mut scene = json_of(&at);
+    scene["mesh"] = json!({"format": "gmsh", "path": "tissue.msh"});
+    std::fs::write(&at, scene.to_string()).unwrap();
+    std::fs::write(path.with_file_name("tissue.msh"), "").unwrap();
+    let mut h = opened(&path);
+    assert_says(&h, "Build the mesh to see it.");
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
+    // all of it is in the view
+    let rect = seen(&h).rect;
+    for um in [[-200.0, -150.0, 0.0], [200.0, 150.0, 0.0]] {
+        assert!(rect.contains(on_screen(&h, um)));
+    }
+    assert_colour(colour_at(&mut h, [150.0, 100.0]), 1.0, "the last pixel");
+}
+
+#[test]
+fn a_map_beside_the_scene_says_so() {
+    let (_root, path) = with_maps(&[("fat", json!({"origin_um": [5000, 0]}))]);
+    write_map(&path, "fat", &small());
+    let mut h = opened(&path);
+    switch(&mut h, "fat");
+    assert_says(&h, "It lies beside the scene.");
+}
+
+/// However many there are, their list stays within the view and each can be reached.
+#[test]
+fn a_long_list_of_maps_stays_in_the_view() {
+    let ids: Vec<String> = (0..60).map(|i| format!("map{i}")).collect();
+    let maps: Vec<_> = ids.iter().map(|id| (id.as_str(), json!({}))).collect();
+    let (_root, path) = with_maps(&maps);
+    for id in &ids {
+        write_map(&path, id, &small());
+    }
+    let mut h = opened_sized(&path, [1100.0, 700.0]);
+    let rect = seen(&h).rect;
+    let panel = seen(&h).maps.expect("the maps are listed");
+    assert!(rect.contains_rect(panel), "{panel:?} in {rect:?}");
+    // the wheel over it scrolls it and does not zoom the view under it, and a click there is not
+    // one in the view
+    let before = seen(&h).eye.camera;
+    let first = |h: &Window| {
+        let name = "Show the map map0";
+        h.get_by_role_and_label(Role::Switch, name).rect().top()
+    };
+    let top = first(&h);
+    h.event(Event::PointerMoved(panel.center()));
+    h.step();
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    settle(&mut h);
+    assert!(first(&h) < top - 50.0);
+    assert_eq!(seen(&h).eye.camera, before);
+    let last = "Show the map map59";
+    h.get_by_role_and_label(Role::Switch, last).scroll_to_me();
+    settle(&mut h);
+    let there = h.get_by_role_and_label(Role::Switch, last).rect();
+    assert!(panel.contains_rect(there), "{there:?} in {panel:?}");
+    switch(&mut h, "map59");
+    assert_eq!(maps_drawn(&h), 1);
+}
+
+/// The files of this machine, of which a map is read once the test lets it.
+struct Gated(Arc<AtomicBool>);
+
+struct GatedStore(FsStore, Arc<AtomicBool>);
+
+impl Store for GatedStore {
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        range: ByteRange,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        while !self.1.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        self.0.get(key, range)
+    }
+}
+
+impl Files for Gated {
+    fn open(&self, path: std::path::PathBuf) -> BoxFuture<'static, Result<StudyDoc, String>> {
+        Disk.open(path)
+    }
+
+    fn save(
+        &self,
+        files: Vec<(std::path::PathBuf, Vec<u8>)>,
+        read: Vec<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), SaveError>> {
+        Disk.save(files, read)
+    }
+
+    fn facts(&self, files: Vec<(SideFile, std::path::PathBuf)>) -> BoxFuture<'static, Facts> {
+        Disk.facts(files)
+    }
+
+    fn map(&self, path: std::path::PathBuf) -> Option<Arc<dyn Store>> {
+        let store = GatedStore(FsStore::new(path), self.0.clone());
+        Some(Arc::new(store))
+    }
+}
+
+/// The table of the field's decay over the map.
+fn over_the_map(path: &std::path::Path, points: Value) {
+    let mut study = json_of(path);
+    study["fields"][0]["decay"] = json!({"map": "fat", "points": points});
+    std::fs::write(path, study.to_string()).unwrap();
+}
+
+const OUTSIDE: &str = "Outside the map, which goes from 0 to 23.";
+
+#[test]
+fn a_points_table_outside_the_maps_range_is_marked() {
+    let (_root, path) = mapped(&small());
+    over_the_map(&path, json!([[-1, 1], [0, 2], [23, 3], [23.5, 4]]));
+    let mut h = opened(&path);
+    select(&mut h, "S");
+    assert_says(&h, "The map fat goes from 0 to 23.");
+    // (the first and the last, and the ends of the range are in it)
+    assert_eq!(h.query_all_by_label(OUTSIDE).count(), 2);
+    // it is a word on the table and no error: the simulator takes such a point
+    assert_eq!(h.state().builder().unwrap().errors(), Some(0));
+    type_into(&mut h, "decay points 1 1", "-0");
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    assert_eq!(h.query_all_by_label(OUTSIDE).count(), 1);
+}
+
+/// While the map is read nothing is marked, and a table that is begun then has the ends 0 and 1.
+#[test]
+fn while_a_map_is_read_its_table_has_no_marks() {
+    let (_root, path) = mapped(&small());
+    over_the_map(&path, json!([[-1, 1], [0, 2]]));
+    let gate = Arc::new(AtomicBool::new(false));
+    let files = Gated(gate.clone());
+    let shown = path.display().to_string();
+    let mut h = harness([1440.0, 900.0], move |cc| {
+        let app = StudioApp::launch(cc, Some(&shown), None).expect("the window opens");
+        app.with_files(Arc::new(files))
+    });
+    until(&mut h, "the check", |h| {
+        let builder = h.state().builder();
+        builder.is_some_and(|b| b.current().is_some_and(|c| c.scene.is_some()))
+            && says(h, "It is being read.")
+    });
+    h.get_by_role_and_label(Role::ListItem, "S").click();
+    until(&mut h, "the form", |h| {
+        says(h, "The map fat is being read.")
+    });
+    assert_eq!(h.query_all_by_label(OUTSIDE).count(), 0);
+    assert!(!h.state().settled());
+    // the window goes on, and once the map is read all of it is said
+    gate.store(true, Ordering::Relaxed);
+    settle(&mut h);
+    assert_eq!(h.query_all_by_label(OUTSIDE).count(), 1);
+    assert!(!says(&h, "is being read"));
+}
+
+/// A table that is begun over a map goes from its least to its greatest value.
+#[test]
+fn a_table_begins_with_the_range_of_its_map() {
+    let (_root, path) = mapped(&small());
+    let mut h = opened(&path);
+    select(&mut h, "S");
+    h.get_by_role_and_label(Role::ComboBox, "How decay is given")
+        .click();
+    settle(&mut h);
+    click(&mut h, "From a map");
+    settle(&mut h);
+    let points = value(&h, "/fields/0/decay/points");
+    assert_eq!(points, json!([[0, 0], [23, 0]]));
+}
+
+/// A study that is not saved yet has no folder from which the path of a map goes.
+#[test]
+fn a_study_without_a_folder_says_why_its_map_is_not_drawn() {
+    let mut h = harness([1440.0, 900.0], |cc| {
+        StudioApp::launch(cc, None, None).expect("the window opens")
+    });
+    settle(&mut h);
+    click(&mut h, "New study");
+    settle(&mut h);
+    let (_root, path) = mapped(&small());
+    let scene = json_of(&path.with_file_name("scene.json"));
+    h.state_mut().edit_study(set_scene("", scene));
+    settle(&mut h);
+    assert_says(&h, "Save the study first");
+    // one at an absolute path is read
+    let map = path.with_file_name("maps/fat.zarr").display().to_string();
+    h.state_mut()
+        .edit_study(set_scene("/maps/0/path", json!(map)));
+    settle(&mut h);
+    switch(&mut h, "fat");
+    assert_eq!(maps_drawn(&h), 1);
 }
 
 // --- handles ------------------------------------------------------------------------------------
@@ -867,7 +1483,42 @@ fn the_scenes_in_pictures() {
     pictures(&mut h, &mut results, "offer");
     drop(h);
 
+    // a map under the lines, clear where it has no value, and one that is not there
+    let (_root, path) = with_maps(&[
+        (
+            "fat",
+            json!({"um_per_px": 5, "origin_um": [-300, -300], "no_value": -1}),
+        ),
+        ("oxygen", json!({})),
+    ]);
+    let fat = MapBuilder::new([121, 121], |r, c| {
+        let [x, y] = [c, r].map(|k| k as f64 * 5.0 - 300.0);
+        match (x - 120.0).hypot(y + 90.0) < 45.0 {
+            true => -1.0,
+            false => 0.4 + 0.3 * (x / 90.0).sin() * (y / 70.0).cos(),
+        }
+    });
+    write_map(&path, "fat", &fat);
+    over_the_map(&path, json!([[0, 0.5], [0.4, 1], [0.7, 2]]));
+    let mut h = opened_sized(&path, size);
+    select(&mut h, "S");
+    switch(&mut h, "fat");
+    pictures(&mut h, &mut results, "map");
+    // on a phone
+    h.set_size(vec2(390.0, 760.0));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Views").click();
+    settle(&mut h);
+    snapshot(&mut h, &mut results, "scene_map_phone");
+    drop(h);
+
+    let (_root, path) = trees();
+    let mut h = opened_sized(&path, size);
+    pictures(&mut h, &mut results, "voxels");
+    drop(h);
+
     // over a result
+    let (_root, path) = a_channel();
     let mut h = over_a_result(&path, size);
     h.state_mut()
         .show_in_study(At::new(Part::Study, "/perfusion/boundaries/1/pressure"));
