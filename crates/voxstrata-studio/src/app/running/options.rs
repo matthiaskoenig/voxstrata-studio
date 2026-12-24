@@ -7,10 +7,11 @@ use egui::{RichText, Ui, vec2};
 use voxstrata_compute::run::local::{compiler_needed, refusal};
 use voxstrata_compute::run::{Device, LocalOptions};
 use voxstrata_doc::builder::check::{Checked, Engine};
-use voxstrata_ui::widgets::form::{Choice, ChoiceBox, TextField, line_under};
+use voxstrata_ui::widgets::form::{TextField, line_under};
 use voxstrata_ui::{icons, theme_in};
 
 use crate::builder::checks::CheckId;
+use crate::builder::run::{pick, row};
 
 /// What the user chose of a run on this machine. What is not for the study is not used.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -138,49 +139,10 @@ pub(super) fn judge(
     }
 }
 
-/// A row of the panel: its name and its `content` in the width that is left.
-pub(super) fn row(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
-    let t = theme_in(ui);
-    ui.horizontal(|ui| {
-        ui.set_min_height(t.sizes.control);
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let size = vec2(NAMES, t.sizes.control);
-        let left = egui::Layout::left_to_right(egui::Align::Center);
-        ui.allocate_ui_with_layout(size, left, |ui| {
-            ui.set_min_size(size);
-            let name = RichText::new(name).color(t.palette.muted);
-            ui.add(egui::Label::new(name).selectable(false));
-        });
-        content(ui);
-    });
-}
-
-/// The width of the names of the options, points.
-const NAMES: f32 = 76.0;
-
 /// Draws the options that the study takes, and why this machine does not run it so.
 pub(super) fn show_options(ui: &mut Ui, options: &mut Options, judged: &Judged) {
     let p = theme_in(ui).palette;
     let offer = &judged.offer;
-    let pick = |ui: &mut Ui, name: &str, chosen: usize, all: &[&str]| {
-        let mut picked = None;
-        row(ui, name, |ui| {
-            let choice = ChoiceBox {
-                salt: ui.make_persistent_id(("run-option", name)),
-                name,
-                shown: RichText::new(all[chosen]),
-                wrong: false,
-                width: ui.available_width(),
-                chosen: Some(chosen),
-            };
-            let option = |i: usize| Choice {
-                name: all[i].into(),
-                ..Choice::default()
-            };
-            picked = choice.show(ui, all.len(), option).1;
-        });
-        picked
-    };
     if let (Some(own), Some(other)) = (offer.own, offer.other) {
         let chosen = usize::from(judged.options.engine == Some(other));
         let names = [own, other].map(engine_name);

@@ -5,9 +5,10 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use egui::{Color32, Rect, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use voxstrata_compute::run::browser::{Broken, Isolation};
 use voxstrata_compute::run::{RunEnd, RunEvent, RunRequest, RunState, Runner, StoreAt};
 use voxstrata_doc::command::At;
-use voxstrata_ui::widgets::form::line_under;
+use voxstrata_ui::widgets::form::{Choice, ChoiceBox, line_under};
 use voxstrata_ui::widgets::{MESSAGE_INDENT, MessageKind, message_row, readable_unit};
 use voxstrata_ui::{icons, theme_in};
 
@@ -16,7 +17,9 @@ use super::files::file_name;
 pub use super::log::LOG_LINES;
 use super::log::{keep_line, log_ui};
 use super::messages::place_name;
+use super::run_page::Live;
 use crate::dataset::Dataset;
+use crate::run_panel::clause;
 
 /// Where a study runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +92,17 @@ impl Progress {
         }
     }
 
+    /// That of a store in the page, of whose `times` in s so many are `written`.
+    fn of_page(times: &[f64], written: u32) -> Progress {
+        let (scale, unit) = readable_unit(times, "s");
+        Progress {
+            written: written as usize,
+            times: times.iter().map(|time| time * scale).collect(),
+            unit,
+            last_shown: false,
+        }
+    }
+
     /// The last time written of the last one there is, in words; none before the first.
     fn at(&self) -> Option<String> {
         let at = self.times.get(self.written.checked_sub(1)?)?;
@@ -125,6 +139,10 @@ pub struct BuilderRun {
     pub store: Option<StoreAt>,
     /// How much of the store is written, once it was opened.
     pub progress: Option<Progress>,
+    /// Whether the page is cross-origin isolated, once its runner said so.
+    pub isolation: Option<Isolation>,
+    /// What the page holds of it, where it runs in the page.
+    pub(crate) live: Option<Live>,
     /// The number of the run among those of the window.
     pub(crate) number: u64,
     /// How long the longest line of the log drawn so far is, points.
@@ -145,6 +163,8 @@ impl BuilderRun {
             folder: None,
             store: None,
             progress: None,
+            isolation: None,
+            live: None,
             number: 0,
             widest: 0.0,
             log_ends: None,
@@ -164,9 +184,78 @@ impl BuilderRun {
         self.folder = None;
         self.store = None;
         self.progress = None;
+        self.live = None;
         self.number += 1;
         self.widest = 0.0;
         self.runner.start(request);
+    }
+
+    /// Starts the run `request` of the study `of` in the page, which keeps `most` bytes of its output
+    /// times. None goes.
+    pub(crate) fn start_in_page(&mut self, request: RunRequest, of: RunOf, most: u64) {
+        let live = Live::new(&request, most);
+        self.start(request, of);
+        self.live = Some(live);
+    }
+
+    /// Lets the run go on that told its plan.
+    pub(crate) fn proceed(&mut self) {
+        if let Some(live) = self.live.as_mut().filter(|live| live.waits) {
+            live.waits = false;
+            self.runner.proceed();
+        }
+    }
+
+    /// Stops the run, which ends as `end` where that is given.
+    pub(crate) fn stop(&mut self, end: Option<RunEnd>) {
+        if let Some(live) = &mut self.live {
+            live.waits = false;
+            live.ends = live.ends.take().or(end);
+        }
+        if self.goes() {
+            self.state = Phase::Going(RunState::Stopping);
+        }
+        self.runner.stop();
+    }
+
+    /// Takes what a run in the page tells of its result. One that goes wrong is stopped.
+    fn take_live(&mut self, event: RunEvent) {
+        let Some(live) = self.live.as_mut().filter(|live| live.ends.is_none()) else {
+            return;
+        };
+        let before = live.written;
+        match live.take(event) {
+            Ok(()) if live.written > before => {
+                self.store = Some(StoreAt::Page(live.number));
+                self.progress = Some(Progress::of_page(&live.times, live.written));
+            }
+            Ok(()) => {}
+            Err(end) => self.stop(Some(end)),
+        }
+    }
+
+    /// How a run that the runner says ended as `end` ended.
+    fn ends_as(&mut self, end: RunEnd) -> RunEnd {
+        let Some(live) = &mut self.live else {
+            return end;
+        };
+        live.waits = false;
+        let end = live.ends.take().unwrap_or(end);
+        match end {
+            RunEnd::Done { seconds } => match live.finish(seconds) {
+                Ok(()) => RunEnd::Done { seconds },
+                Err(end) => end,
+            },
+            RunEnd::Failed { message, at } if is_out_of_memory(&message) => RunEnd::Failed {
+                message: format!(
+                    "{}. Give the engine more memory under Run, or run it on this machine with \
+                     Studio.",
+                    clause(&message)
+                ),
+                at,
+            },
+            end => end,
+        }
     }
 
     /// Takes what the run told; whether it ended just now.
@@ -174,17 +263,34 @@ impl BuilderRun {
         let mut ended = false;
         for event in self.runner.take() {
             match event {
-                RunEvent::State(state) => self.state = Phase::Going(state),
+                // (one that is stopped for what it told says a little more)
+                RunEvent::State(state) if !self.is_ending() => self.state = Phase::Going(state),
+                RunEvent::State(_) => {}
                 RunEvent::Folder(folder) => self.folder = Some(folder),
                 RunEvent::Log(line) => keep_line(&mut self.log, line),
                 RunEvent::Store(store) => self.store = Some(store),
+                // (of a run in the page)
+                RunEvent::Settled(isolation) => self.isolation = Some(isolation),
+                event @ (RunEvent::Meshed(_)
+                | RunEvent::Progress(_)
+                | RunEvent::Chunks(_)
+                | RunEvent::Written(_)
+                | RunEvent::Planned(_)
+                | RunEvent::VoxelSetup(_)
+                | RunEvent::VoxelFrame(_)) => self.take_live(event),
                 RunEvent::Ended(end) => {
+                    let end = self.ends_as(end);
                     self.state = Phase::Ended(end);
                     ended = true;
                 }
             }
         }
         ended
+    }
+
+    /// Whether it is stopped for what it told.
+    fn is_ending(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.ends.is_some())
     }
 
     /// The name of its folder.
@@ -211,6 +317,7 @@ impl BuilderRun {
             ),
             Phase::Going(RunState::Starting) => going("Starting\u{2026}"),
             Phase::Going(RunState::Meshing) => going("Meshing\u{2026}"),
+            Phase::Going(RunState::SettingUp) => going("Setting up\u{2026}"),
             Phase::Going(RunState::Running) => going("Running"),
             Phase::Going(RunState::Stopping) => going("Stopping\u{2026}"),
             Phase::Ended(RunEnd::Done { .. }) if self.store.is_none() => {
@@ -232,7 +339,7 @@ impl BuilderRun {
                 };
                 (icons::STOP_CIRCLE, p.muted, word)
             }
-            Phase::Ended(RunEnd::Failed { .. }) => {
+            Phase::Ended(RunEnd::Failed { .. } | RunEnd::Broken(_)) => {
                 (icons::WARNING_CIRCLE, p.error, "Failed".to_owned())
             }
         }
@@ -277,6 +384,13 @@ impl BuilderRun {
                 builder.go_to(at);
             }
         }
+        if let Phase::Ended(RunEnd::Broken(broken)) = &self.state {
+            let why = broken_says(broken);
+            line_under(ui, (icons::WARNING_CIRCLE, p.error), &why, p.text);
+        }
+        if let Some(mode) = self.live.as_ref().and_then(|live| live.mode.as_ref()) {
+            line_under(ui, (icons::CPU, p.muted), &mode.line(), p.muted);
+        }
         if let (Some(folder), Some(name)) = (&self.folder, self.folder_name()) {
             let whole = folder.display().to_string();
             ui.horizontal(|ui| {
@@ -308,6 +422,66 @@ impl BuilderRun {
         }
         stop
     }
+}
+
+/// Whether `message` is the engine's for a memory that was too small.
+fn is_out_of_memory(message: &str) -> bool {
+    message.contains("memory.maximumPages") || message.contains("out of memory")
+}
+
+/// What there is to do about a run that could not go on.
+fn broken_says(broken: &Broken) -> String {
+    match broken {
+        Broken::Bundle(why) => format!(
+            "The run could not start: {}. Reload the page to read the files of the engine again.",
+            clause(why)
+        ),
+        Broken::Worker(why) => format!(
+            "The run failed: {}. Run it again; if it fails again, reload the page.",
+            clause(why)
+        ),
+    }
+}
+
+/// A row of the panel: its name and its `content` in the width that is left.
+pub(crate) fn row(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
+    let t = theme_in(ui);
+    ui.horizontal(|ui| {
+        ui.set_min_height(t.sizes.control);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let size = vec2(NAMES, t.sizes.control);
+        let left = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, left, |ui| {
+            ui.set_min_size(size);
+            let name = RichText::new(name).color(t.palette.muted);
+            ui.add(egui::Label::new(name).selectable(false));
+        });
+        content(ui);
+    });
+}
+
+/// The width of the names of the options, points.
+const NAMES: f32 = 76.0;
+
+/// A row of the panel with a choice among `all`; which was picked.
+pub(crate) fn pick(ui: &mut Ui, name: &str, chosen: usize, all: &[&str]) -> Option<usize> {
+    let mut picked = None;
+    row(ui, name, |ui| {
+        let choice = ChoiceBox {
+            salt: ui.make_persistent_id(("run-option", name)),
+            name,
+            shown: RichText::new(all[chosen]),
+            wrong: false,
+            width: ui.available_width(),
+            chosen: Some(chosen),
+        };
+        let option = |i: usize| Choice {
+            name: all[i].into(),
+            ..Choice::default()
+        };
+        picked = choice.show(ui, all.len(), option).1;
+    });
+    picked
 }
 
 /// How long something took, in words.
@@ -350,9 +524,14 @@ fn show_progress(ui: &mut Ui, progress: &Progress, goes: bool) {
     });
 }
 
-/// Why the run failed. It is pressed to go to the place `at` where it names one, which is given
-/// then.
-fn show_failure(ui: &mut Ui, builder: &Builder, message: &str, at: Option<&At>) -> Option<At> {
+/// Why a run failed, or is not started. It is pressed to go to the place `at` where it names one,
+/// which is given then.
+pub(crate) fn show_failure(
+    ui: &mut Ui,
+    builder: &Builder,
+    message: &str,
+    at: Option<&At>,
+) -> Option<At> {
     let p = theme_in(ui).palette;
     let Some(at) = at else {
         line_under(ui, (icons::WARNING_CIRCLE, p.error), message, p.text);

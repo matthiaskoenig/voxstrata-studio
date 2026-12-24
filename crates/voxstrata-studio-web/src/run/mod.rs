@@ -18,6 +18,7 @@
 
 pub mod hcc;
 pub mod lobule;
+pub mod study;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;

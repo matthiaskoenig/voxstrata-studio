@@ -281,6 +281,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
     let window = web_sys::window().ok_or("no window")?;
     // a mesh store is read in the mesh worker, its pieces made there
     crate::mesh::start(&module, &format!("{base}/mesh-worker.js"));
+    let studies_run = crate::run::study::page_runs(&base, isolation.clone(), threads(&window));
     // a run's panel, its runs in the run worker
     let run_panel = || {
         let live = crate::run::LiveRun::new(
@@ -371,7 +372,8 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                         let part = bytes.to_vec().into();
                         crate::download::save(name, "application/octet-stream", &[part])
                     }));
-                let app = hooks(app.with_page_studies(crate::studies::studies(drafts)));
+                let app = app.with_page_studies(crate::studies::studies(drafts));
+                let app = hooks(app.with_page_runs(studies_run));
                 // the view of the link; its geometry and slide are read with the token only where
                 // they are on the token's own server
                 Ok(Box::new(app.with_view(page, view_token)))

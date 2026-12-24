@@ -1,0 +1,9 @@
+{
+  "refused": [
+    {
+      "part": "scene",
+      "pointer": "/maps/0"
+    }
+  ],
+  "mesh": "mesh.json"
+}

@@ -28,11 +28,13 @@ pub(crate) mod mesh_view;
 mod messages;
 mod order;
 mod outline;
-// (a page runs no study yet)
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub mod run;
+pub(crate) mod run_page;
 pub mod scene_view;
+pub(crate) mod supplied;
 pub mod take_in;
+mod voxel_store;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,7 +51,7 @@ use web_time::Instant;
 
 use crate::open_form::sentence;
 use crate::reads::Reads;
-pub(crate) use archive::ArchiveJob;
+pub(crate) use archive::{ArchiveJob, archive_name};
 use checks::{CheckId, Checks};
 pub(crate) use drawing::Offer;
 pub use memory::Files;
@@ -167,6 +169,8 @@ pub struct Builder {
     maps: maps::Maps,
     /// Its mesh.
     mesh: mesh::SceneMesh,
+    /// The mesh that was given for it, in a page.
+    supplied: supplied::Supplied,
     /// A file that is to be asked for.
     wanted: Option<WantedFile>,
     pub(crate) outline_shown: bool,
@@ -358,6 +362,7 @@ impl Builder {
             came,
             maps: maps::Maps::default(),
             mesh: mesh::SceneMesh::default(),
+            supplied: supplied::Supplied::default(),
             wanted: None,
             outline_shown: true,
             form_shown: true,
@@ -438,6 +443,7 @@ impl Builder {
             && self.drawing.settled()
             && self.maps.settled()
             && self.mesh.settled()
+            && self.supplied.settled()
     }
 
     /// Whether the facts are those of the files as they are named now.
@@ -639,6 +645,7 @@ impl Builder {
         facts.mesh_tags.clone_from(&self.facts.mesh_tags);
         facts.maps.clone_from(&self.facts.maps);
         facts.map_faults.clone_from(&self.facts.map_faults);
+        self.know_supplied(&mut facts.files);
         if facts != self.facts {
             self.facts = facts;
             self.facts_read += 1;

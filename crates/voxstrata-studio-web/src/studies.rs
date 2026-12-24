@@ -62,8 +62,18 @@ impl Shelf for Folder {
 
 /// Asks the reader for an archive.
 fn pick_archive() -> BoxFuture<'static, Option<PickedArchive>> {
+    pick(".zip,application/zip")
+}
+
+/// Asks the reader for the `mesh.json` of a scene.
+pub fn pick_mesh() -> BoxFuture<'static, Option<PickedArchive>> {
+    pick(".json,application/json")
+}
+
+/// Asks the reader for a file that the browser takes for `accept`.
+fn pick(accept: &str) -> BoxFuture<'static, Option<PickedArchive>> {
     // (asked at once: the browser wants the reader's click)
-    let asked = ask_for_file(".zip,application/zip");
+    let asked = ask_for_file(accept);
     Box::pin(async move {
         let file = match asked {
             Ok(asked) => JsFuture::from(asked).await,

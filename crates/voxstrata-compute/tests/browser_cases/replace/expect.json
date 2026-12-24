@@ -1,0 +1,12 @@
+{
+  "refused": [
+    {
+      "part": "study",
+      "pointer": "/cells/parameters/0/replace"
+    },
+    {
+      "part": "scene",
+      "pointer": "/maps/0"
+    }
+  ]
+}

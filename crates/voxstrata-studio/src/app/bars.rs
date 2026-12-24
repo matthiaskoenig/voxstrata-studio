@@ -161,16 +161,8 @@ impl Studio {
                 });
                 // a run in this page has its own Run, in its panel
                 if !self.dataset.live {
-                    let why = match cfg!(not(target_arch = "wasm32")) {
-                        true => {
-                            "A study is run where it is built: open one, or begin one, from the \
-                             commands (Ctrl K)"
-                        }
-                        false => {
-                            "A page builds studies and shows results. It does not run studies yet: run \
-                             them with Studio on your machine"
-                        }
-                    };
+                    let why = "A study is run where it is built: open one, or begin one, from the \
+                               commands (Ctrl K)";
                     ui.add_enabled_ui(false, |ui| {
                         primary_button(ui, &format!("{}  Run study", icons::PLAY))
                             .on_disabled_hover_text(why);

@@ -36,6 +36,7 @@ use voxstrata_doc::command::{At, Part};
 
 use super::{
     Device, LocalOptions, RunEnd, RunEvent, RunRequest, RunState, Runner, StoreAt, TargetOptions,
+    place_named,
 };
 use crate::find::{self, plain};
 use crate::process::{
@@ -296,7 +297,9 @@ fn failed(message: String) -> RunEnd {
 
 /// Do the run `request`: how it ended.
 fn run(shared: &Arc<Shared>, request: &RunRequest, env: &LocalEnv, kill_after: Duration) -> RunEnd {
-    let TargetOptions::Local(options) = &request.options;
+    let TargetOptions::Local(options) = &request.options else {
+        return failed("The run is not one for this machine.".to_owned());
+    };
     let (study, scene) = (&request.study, &request.scene);
     if shared.stopping() {
         return RunEnd::Stopped;
@@ -417,10 +420,8 @@ fn failure(said: &Said, ended: &Ended, request: &RunRequest, runs: &Path) -> Run
 
 /// The place that `message`, an error of the simulator, names; none where it names none.
 ///
-/// The simulator puts what it was doing before the words of the contracts (`the cell model:
-/// cells.parameters[0] 'k': ...`), so what follows each colon is looked at too, for a place inside
-/// the one found so far. The paths of files are left out: a folder may be called `cells`. Those
-/// known, the folder `runs` and the files of the study and the scene, may have spaces in them.
+/// The paths of files are left out: a folder may be called `cells`. Those known, the folder `runs`
+/// and the files of the study and the scene, may have spaces in them.
 fn named(message: &str, study: &Value, scene: &Value, runs: &Path) -> Option<At> {
     // (what the voxel engine puts before an error of its store: no `result` of the study)
     let message = message.strip_prefix("result store: ").unwrap_or(message);
@@ -441,18 +442,7 @@ fn named(message: &str, study: &Value, scene: &Value, runs: &Path) -> Option<At>
     let is_path = |word: &&str| Path::new(word.trim_start_matches(['\'', '"', '('])).is_absolute();
     let words: Vec<&str> = message.split(' ').filter(|word| !is_path(word)).collect();
     let message = words.join(" ");
-    let found = |origin| {
-        let mut at = place(&message, study, scene, origin);
-        for (colon, _) in message.match_indices(": ") {
-            let inner = place(&message[colon + 2..], study, scene, origin);
-            let deeper = at.pointer.is_empty() || (inner != at && inner.is_in(&at));
-            if deeper && !inner.pointer.is_empty() {
-                at = inner;
-            }
-        }
-        (!at.pointer.is_empty()).then_some(at)
-    };
-    found(Part::Study).or_else(|| found(Part::Scene))
+    place_named(&message, study, scene)
 }
 
 /// Add the texts of `value` that are absolute paths to `known`.

@@ -1,0 +1,26 @@
+{
+  "version": "scene/1",
+  "dimension": 3,
+  "units": {
+    "length": "um"
+  },
+  "mesh": {
+    "format": "voxels",
+    "terminals": "trees",
+    "terminal_ball_um": 200,
+    "path": "trees",
+    "voxel_um": 100,
+    "bounds_um": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        800,
+        400,
+        400
+      ]
+    ]
+  }
+}

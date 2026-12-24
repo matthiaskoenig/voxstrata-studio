@@ -31,6 +31,7 @@ js-sys.workspace = true
 web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "RequestRedirect", "Response", "ResponseType", "Window", "WorkerGlobalScope"] }
 
 [dev-dependencies]
+voxstrata-io.workspace = true
 voxstrata-compute = { path = ".", features = ["testing"] }
 voxstrata-devhost.workspace = true
 pollster.workspace = true

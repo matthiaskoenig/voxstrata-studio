@@ -347,12 +347,12 @@ pub(super) fn is_study(path: &Path) -> bool {
 }
 
 /// The commands of Build mode where `builder` is open, and whether that is `shown`; there is one to
-/// stop the run while one `goes`, and one to stop the mesh while one is `meshing`. A `page` has
-/// others: which, and whether it can ask for a folder.
+/// stop the run while one `goes` (none: the window runs no studies), and one to stop the mesh while
+/// one is `meshing`. A `page` has others: which, and whether it can ask for a folder.
 pub(super) fn commands(
     builder: Option<&Builder>,
     shown: bool,
-    goes: bool,
+    goes: Option<bool>,
     meshing: bool,
     page: Option<bool>,
 ) -> Vec<Command> {
@@ -372,7 +372,7 @@ pub(super) fn commands(
             folder.into_iter().chain(more).collect()
         }
     };
-    if goes {
+    if goes == Some(true) {
         out.push(new("build.stop", "Stop the run"));
     }
     if meshing {
@@ -385,7 +385,7 @@ pub(super) fn commands(
         out.push(new("build.show", "Show the study"));
         return out;
     }
-    if !goes && page.is_none() {
+    if goes == Some(false) {
         out.push(new("build.run", "Run"));
     }
     if !meshing && page.is_none() && builder.has_mesh() {
@@ -497,7 +497,10 @@ pub(super) fn title_bar(
                         button
                     });
                     let button = match run {
-                        Ok(()) => button.inner.on_hover_text("Save the study and run it"),
+                        Ok(()) => button.inner.on_hover_text(match builder.place {
+                            Place::Memory { .. } => "Run the study in this browser",
+                            _ => "Save the study and run it",
+                        }),
                         Err(why) => off_because(button.inner, why),
                     };
                     if button.clicked() {
@@ -591,6 +594,8 @@ pub(super) struct Under<'a> {
     pub(super) idle: bool,
     /// The height it needs, points; none where nothing is run (in a page).
     pub(super) height: Option<f32>,
+    /// Whether what it says scrolls: it does not grow with it by itself then.
+    pub(super) scrolls: bool,
     pub(super) show: &'a mut dyn FnMut(&mut Ui, &mut Builder),
 }
 
@@ -612,6 +617,10 @@ fn outline(ui: &mut Ui, builder: &mut Builder, under: Under) {
     let needs = needed + margin.sum().y + line;
     let least = RUN.min(height * 0.5).max(needs).min(most);
     let panel = match under.idle {
+        // (what scrolls is as high as it is let be: that is said here)
+        true if under.scrolls => Panel::bottom("run-panel-idle")
+            .resizable(false)
+            .exact_size(needs.min(most)),
         true => Panel::bottom("run-panel-idle").resizable(false),
         false => Panel::bottom("run-panel")
             .resizable(true)
@@ -1378,16 +1387,14 @@ impl StudioApp {
             (Ask::Build, _) => self.build.shown = true,
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::TakeIn, _) => self.pick_study_archive(),
-            #[cfg(not(target_arch = "wasm32"))]
             (Ask::Run, _) => self.ask_run(),
-            #[cfg(not(target_arch = "wasm32"))]
             (Ask::Stop, _) => self.stop_run(),
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::Mesh, _) => self.build_mesh(),
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::StopMesh, _) => self.stop_mesh(),
             #[cfg(target_arch = "wasm32")]
-            (Ask::TakeIn | Ask::Run | Ask::Stop | Ask::Mesh | Ask::StopMesh, _) => {}
+            (Ask::TakeIn | Ask::Mesh | Ask::StopMesh, _) => {}
             (Ask::Result, _) => self.ask_folder(FolderFor::Open),
             (Ask::Search, _) => match &mut self.studio {
                 Some(s) => s.palette.open = true,
@@ -1430,10 +1437,15 @@ impl StudioApp {
         let opening = self.opening.as_ref().map(|opening| &opening.address);
         let mut asked = None;
         let running = &mut self.running;
-        let (idle, height) = (running.idle(), running.height());
+        let (idle, height, scrolls) = (running.idle(), running.height(), running.page.is_some());
         let mut show = |ui: &mut Ui, builder: &mut Builder| asked = running.panel(ui, builder);
-        let show = &mut show;
-        let views = panels(ui, builder, Under { idle, height, show });
+        let under = Under {
+            idle,
+            height,
+            scrolls,
+            show: &mut show,
+        };
+        let views = panels(ui, builder, under);
         asks.extend(asked);
         if views {
             let opening = opening.map(String::as_str);

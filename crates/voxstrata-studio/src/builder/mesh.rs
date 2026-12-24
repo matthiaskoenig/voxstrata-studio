@@ -80,7 +80,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// `scene` without its maps.
-fn without_maps(scene: &Value) -> Value {
+pub(super) fn without_maps(scene: &Value) -> Value {
     let mut scene = scene.clone();
     if let Some(entries) = scene.as_object_mut() {
         entries.remove("maps");
@@ -359,6 +359,9 @@ impl Builder {
 
     /// What is said over the view of its mesh.
     pub(crate) fn mesh_says(&self) -> Option<&'static str> {
+        if let Some(said) = self.supplied_says() {
+            return Some(said);
+        }
         let part = &self.mesh;
         let shown = part.shown.as_ref()?;
         let old = part.key.is_some() && part.current().is_none();
@@ -371,7 +374,10 @@ impl Builder {
 
     /// Whether the mesh in the view is not that of the scene as it is now.
     pub(crate) fn mesh_is_old(&self) -> bool {
-        self.mesh.shown.is_some() && self.mesh.current().is_none()
+        match self.supplied_view() {
+            Some((_, old)) => old,
+            None => self.mesh.shown.is_some() && self.mesh.current().is_none(),
+        }
     }
 
     /// Why there is no mesh to see yet, where one is on its way.
@@ -412,14 +418,20 @@ impl Builder {
     /// Takes what was found of the mesh and asks for what is out of date.
     pub(super) fn follow_mesh(&mut self, ctx: &Context) {
         self.look_at_mesh(ctx);
-        let tags = self.mesh.current().map(|shown| shown.mesh.tags.clone());
+        self.follow_supplied();
+        let supplied = self.supplied_view();
+        let tags = match &supplied {
+            Some((mesh, old)) => (!old).then(|| mesh.tags.clone()),
+            None => self.mesh.current().map(|shown| shown.mesh.tags.clone()),
+        };
         if tags != self.facts.mesh_tags {
             self.facts.mesh_tags = tags;
             self.facts_read += 1;
         }
         let shown = self.mesh.shown.as_ref().map(|shown| shown.mesh.clone());
         let old = self.mesh_is_old();
-        self.drawing.set_mesh(shown.map(|mesh| (mesh, old)));
+        self.drawing
+            .set_mesh(supplied.or(shown.map(|mesh| (mesh, old))));
     }
 
     /// A page builds no meshes, and has no files to look at.

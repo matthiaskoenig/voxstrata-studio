@@ -43,7 +43,7 @@ fn list(names: &[String]) -> String {
 }
 
 /// The name of the archive of the study `name`, one that every system takes.
-fn archive_name(name: &str) -> String {
+pub(crate) fn archive_name(name: &str) -> String {
     let kept = |c: char| match c {
         '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
         c if c.is_control() => '-',

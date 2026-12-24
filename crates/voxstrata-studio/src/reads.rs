@@ -38,7 +38,7 @@ pub struct Reads<T> {
     panics: Vec<String>,
 }
 
-impl<T: Send + 'static> Default for Reads<T> {
+impl<T: 'static> Default for Reads<T> {
     fn default() -> Self {
         let (sender, results) = channel();
         Reads {
@@ -50,10 +50,13 @@ impl<T: Send + 'static> Default for Reads<T> {
     }
 }
 
-impl<T: Send + 'static> Reads<T> {
+impl<T: 'static> Reads<T> {
     /// Run `read`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn spawn(&mut self, read: impl Future<Output = T> + Send + 'static) {
+    pub fn spawn(&mut self, read: impl Future<Output = T> + Send + 'static)
+    where
+        T: Send,
+    {
         self.in_flight += 1;
         let sender = self.sender.clone();
         std::thread::spawn(move || {

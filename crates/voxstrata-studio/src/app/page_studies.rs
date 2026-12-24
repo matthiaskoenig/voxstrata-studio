@@ -455,6 +455,7 @@ impl StudioApp {
             "scene": seen.map(|s| serde_json::json!({
                 "rect": css(s.rect), "layers": s.layers.len(), "stale": s.stale,
             })),
+            "run": self.page_run_report(&css),
             "draft_at": self.page.as_ref().and_then(|p| p.draft_at).map(|at| at.map(css)),
         })
     }

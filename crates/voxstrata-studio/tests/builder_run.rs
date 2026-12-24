@@ -10,6 +10,8 @@ mod bench;
 #[path = "common/build.rs"]
 mod build;
 mod common;
+#[path = "builder_run/page.rs"]
+mod page;
 #[path = "../../voxstrata-compute/tests/supervised/mod.rs"]
 mod supervised;
 
@@ -89,6 +91,10 @@ struct Kept(Rc<RefCell<KeptRuns>>);
 struct KeptRuns {
     started: Vec<RunRequest>,
     stops: usize,
+    /// How often a run that waited was told to go on.
+    proceeds: usize,
+    /// The files that were downloaded.
+    saved: Vec<(String, Vec<u8>)>,
     events: Vec<RunEvent>,
 }
 
@@ -109,11 +115,25 @@ impl Runner for Kept {
     fn take(&mut self) -> Vec<RunEvent> {
         std::mem::take(&mut self.0.borrow_mut().events)
     }
+
+    fn proceed(&mut self) {
+        self.0.borrow_mut().proceeds += 1;
+    }
+
+    fn save(&mut self, name: &str, parts: &[Arc<[u8]>]) -> Result<(), String> {
+        let saved = (name.to_owned(), parts.concat());
+        self.0.borrow_mut().saved.push(saved);
+        Ok(())
+    }
 }
 
 impl Kept {
     fn tell(&self, event: RunEvent) {
         self.0.borrow_mut().events.push(event);
+    }
+
+    fn proceeds(&self) -> usize {
+        self.0.borrow().proceeds
     }
 
     fn started(&self) -> Vec<RunRequest> {
@@ -848,7 +868,9 @@ fn the_folder_of_runs_is_asked_for_once_and_kept() {
     until_said(&mut h, "Where are runs kept?");
     click(&mut h, "Choose the folder");
     until(&mut h, "the run", |_| kept.started().len() == 1);
-    let TargetOptions::Local(options) = &kept.started()[0].options;
+    let TargetOptions::Local(options) = &kept.started()[0].options else {
+        panic!("a run on this machine");
+    };
     assert_eq!(options.runs, runs);
     until(&mut h, "the settings", |_| {
         bench.kept()["runs"] == json!(runs)
@@ -1223,7 +1245,9 @@ fn only_options_the_study_takes_are_offered() {
     settle(&mut h);
     run(&mut h);
     until(&mut h, "the run", |_| kept.started().len() == 1);
-    let TargetOptions::Local(options) = &kept.started()[0].options;
+    let TargetOptions::Local(options) = &kept.started()[0].options else {
+        panic!("a run on this machine");
+    };
     assert_eq!(options.voxel_um, Some(20.0));
     assert_eq!(
         options.engine,

@@ -29,6 +29,9 @@ pub(super) enum Wish {
 impl StudioApp {
     /// Runs the study as it is now, once it is checked and saved.
     pub(in crate::app) fn ask_run(&mut self) {
+        if self.running.page.is_some() {
+            return self.ask_page_run();
+        }
         let Some(builder) = &mut self.builder else {
             return;
         };
@@ -43,6 +46,9 @@ impl StudioApp {
 
     /// Stops the run.
     pub(in crate::app) fn stop_run(&mut self) {
+        if let Some(page) = &mut self.running.page {
+            return page.stop();
+        }
         if let Some(run) = &mut self.running.run {
             run.runner.stop();
         }
@@ -50,6 +56,9 @@ impl StudioApp {
 
     /// Forgets that Run was asked for: the study is left, or was not saved.
     pub(in crate::app) fn drop_wish(&mut self) -> bool {
+        if let Some(page) = &mut self.running.page {
+            return page.drop_wish();
+        }
         self.running.mesh.wish = None;
         self.running.wish.take().is_some()
     }

@@ -1,9 +1,10 @@
 //! Running a study: what a run is asked for, what it tells, and the [`Runner`] each target has.
-//! This machine is [`local`] (native only).
+//! This machine is [`local`] (native only), the page's own engine is [`browser`].
 //!
 //! A runner has one run at a time. It tells `State(Starting)` first and one [`RunEvent::Ended`]
 //! last, whatever happens in between.
 
+pub mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod local;
 
@@ -12,7 +13,10 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use voxstrata_doc::builder::check::Engine;
-use voxstrata_doc::command::At;
+use voxstrata_doc::builder::check::place::place;
+use voxstrata_doc::command::{At, Part};
+
+use browser::{Broken, Isolation, Meshed, Progress, VoxelFrame, VoxelPlan, VoxelSetup};
 
 /// A study to run.
 #[derive(Clone, Debug)]
@@ -44,6 +48,18 @@ pub struct RunFile {
 pub enum TargetOptions {
     /// On this machine.
     Local(LocalOptions),
+    /// In the page, by its own engine.
+    Browser(BrowserOptions),
+}
+
+/// How a study runs in the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrowserOptions {
+    /// The kernel workers beside the run's own: one less than the cores it is on.
+    pub workers: u32,
+    /// The most memory the engine takes, in pages of 64 KiB; else all that wasm32 has
+    /// ([`browser::WASM32_PAGES`]).
+    pub memory_pages: Option<u32>,
 }
 
 /// How a study runs on this machine. What is `None` is left to the simulator.
@@ -113,6 +129,24 @@ pub enum RunEvent {
     Log(String),
     /// Its store can be opened. It is told once.
     Store(StoreAt),
+    /// Whether the page is cross-origin isolated is known. (Like all that follow but the end, only
+    /// of a run in the page.)
+    Settled(Isolation),
+    /// The mesh is made; its chunks follow.
+    Meshed(Meshed),
+    /// An output time is computed; its chunks follow.
+    Progress(Progress),
+    /// Keys of its store and their bytes, written since the last.
+    Chunks(Vec<(String, Vec<u8>)>),
+    /// The store holds this many output times, its chunks told above.
+    Written(u32),
+    /// What a run of voxels will write. Nothing of it is started: the runner waits for
+    /// [`Runner::proceed`], or for the stop.
+    Planned(Arc<VoxelPlan>),
+    /// The run of voxels is set up: its store may be made.
+    VoxelSetup(Box<VoxelSetup>),
+    /// An output time of a run of voxels, whole.
+    VoxelFrame(Box<VoxelFrame>),
     /// It ended: the last event of a run.
     Ended(RunEnd),
 }
@@ -124,6 +158,8 @@ pub enum RunState {
     Starting,
     /// Its scene is meshed. (A run on this machine does not tell it: the log does.)
     Meshing,
+    /// Its voxels and their cells are set up. (Only of a run in the page.)
+    SettingUp,
     /// The simulator runs.
     Running,
     /// It was asked to stop.
@@ -159,4 +195,27 @@ pub enum RunEnd {
         /// The place of the study the message is about, if it names one.
         at: Option<At>,
     },
+    /// It could not go on, and not by a fault of the study. (Only of a run in the page.)
+    Broken(Broken),
+}
+
+/// The place that `message`, an error of the simulator without the paths of files, names; none
+/// where it names none.
+///
+/// The simulator puts what it was doing before the words of the contracts (`the cell model:
+/// cells.parameters[0] 'k': ...`), so what follows each colon is looked at too, for a place inside
+/// the one found so far.
+fn place_named(message: &str, study: &Value, scene: &Value) -> Option<At> {
+    let found = |origin| {
+        let mut at = place(message, study, scene, origin);
+        for (colon, _) in message.match_indices(": ") {
+            let inner = place(&message[colon + 2..], study, scene, origin);
+            let deeper = at.pointer.is_empty() || (inner != at && inner.is_in(&at));
+            if deeper && !inner.pointer.is_empty() {
+                at = inner;
+            }
+        }
+        (!at.pointer.is_empty()).then_some(at)
+    };
+    found(Part::Study).or_else(|| found(Part::Scene))
 }

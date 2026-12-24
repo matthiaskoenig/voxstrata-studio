@@ -798,7 +798,7 @@ impl StudioApp {
         out.extend(build::commands(
             self.builder.as_ref(),
             self.building(),
-            self.running.goes(),
+            self.running.runs().then(|| self.running.goes()),
             self.running.meshes(),
             self.page_folders(),
         ));

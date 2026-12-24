@@ -176,7 +176,7 @@ impl StudioApp {
         commands.extend(build::commands(
             builder.as_deref(),
             building,
-            self.running.goes(),
+            self.running.runs().then(|| self.running.goes()),
             self.running.meshes(),
             page,
         ));
@@ -214,10 +214,15 @@ impl StudioApp {
             });
         let mut asked = None;
         let running = &mut self.running;
-        let (idle, height) = (running.idle(), running.height());
+        let (idle, height, scrolls) = (running.idle(), running.height(), running.page.is_some());
         let mut show = |ui: &mut Ui, b: &mut Builder| asked = running.panel(ui, b);
-        let show = &mut show;
-        let views = study.is_none_or(|b| build::panels(ui, b, build::Under { idle, height, show }));
+        let under = build::Under {
+            idle,
+            height,
+            scrolls,
+            show: &mut show,
+        };
+        let views = study.is_none_or(|b| build::panels(ui, b, under));
         asks.extend(asked);
         // a store of no times and no slice to move (a slide's geometry) has no timeline
         if views && (!s.times.is_empty() || s.presenter.slice_bar(&s.doc).is_some()) {

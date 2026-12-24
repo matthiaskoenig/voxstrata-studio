@@ -29,14 +29,15 @@ use voxstrata_ui::widgets::section;
 use self::closing::Closing;
 use self::lookup::Lookup;
 use self::meshing::{Kept, Meshing};
-use self::options::{Judged, Options, judge, row, show_options};
+use self::options::{Judged, Options, judge, show_options};
 use self::store::Opens;
 use self::wish::Wish;
 use super::StudioApp;
 use super::build::Ask;
+use super::page_runs::{Off, PagePart, study_off};
+use crate::builder::Builder;
 use crate::builder::mesh_build::MeshAsk;
-use crate::builder::run::{BuilderRun, Phase, Target};
-use crate::builder::{Builder, named};
+use crate::builder::run::{BuilderRun, Phase, Target, row};
 use crate::settings::Environment;
 
 /// Makes what runs studies; it is given what wakes the window.
@@ -45,18 +46,11 @@ pub type MakeRunner = Box<dyn FnOnce(Wake) -> Box<dyn Runner>>;
 /// How soon the window looks again at what no thread wakes it for.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
-/// Why Run is off.
-#[derive(Clone, Debug, PartialEq)]
-struct Off {
-    /// The reason, and what to do.
-    why: String,
-    /// Whether it goes by itself in a moment: a click waits for that.
-    waits: bool,
-}
-
 /// The runs of the window.
 #[derive(Default)]
 pub(super) struct RunPart {
+    /// The runs of a page, which has those alone.
+    pub(super) page: Option<PagePart>,
     make: Option<MakeRunner>,
     /// The run, once Build mode was shown.
     run: Option<BuilderRun>,
@@ -83,6 +77,9 @@ pub(super) struct RunPart {
 impl RunPart {
     /// Whether nothing is looked for, saved or opened. A run that goes does not count.
     pub(super) fn settled(&self) -> bool {
+        if let Some(page) = &self.page {
+            return page.settled();
+        }
         self.simulator.reads.in_flight() == 0
             && self.compiler.reads.in_flight() == 0
             && self.wish.is_none()
@@ -99,17 +96,21 @@ impl RunPart {
 
     /// Whether nothing was run yet: its panel is then as small as what it says.
     pub(super) fn idle(&self) -> bool {
-        self.run.as_ref().is_none_or(|run| run.state == Phase::Idle)
+        let idle = |run: &BuilderRun| run.state == Phase::Idle;
+        self.page
+            .as_ref()
+            .map_or_else(|| self.run.as_ref().is_none_or(idle), PagePart::idle)
     }
 
     /// The height its panel needs, points.
     pub(super) fn height(&self) -> Option<f32> {
-        Some(self.height)
+        Some(self.page.as_ref().map_or(self.height, PagePart::height))
     }
 
     /// Whether a run goes.
     pub(super) fn goes(&self) -> bool {
-        self.run.as_ref().is_some_and(BuilderRun::goes)
+        let run = self.page.as_ref().map(PagePart::run);
+        run.or(self.run.as_ref()).is_some_and(BuilderRun::goes)
     }
 
     /// Whether a mesh is being built.
@@ -127,8 +128,16 @@ impl RunPart {
         self.goes() || self.meshes()
     }
 
+    /// Whether studies are run here.
+    pub(super) fn runs(&self) -> bool {
+        true
+    }
+
     /// Whether Run is on; else why not.
     pub(super) fn state(&self) -> Result<(), String> {
+        if let Some(page) = &self.page {
+            return page.state();
+        }
         if self.wish.is_some() {
             return Err("The study runs in a moment: it is checked and saved first.".into());
         }
@@ -137,6 +146,9 @@ impl RunPart {
 
     /// Draws the panel of the run; what its button asks.
     pub(super) fn panel(&mut self, ui: &mut Ui, builder: &mut Builder) -> Option<Ask> {
+        if let Some(page) = &mut self.page {
+            return page.panel(ui, builder);
+        }
         self.run.as_ref()?;
         let top = ui.max_rect().top();
         let mesh = self.mesh_panel(ui, builder).map(|ask| match ask {
@@ -199,29 +211,11 @@ impl RunPart {
 
     /// Why the study does not run now; none: it does, with what is judged and found.
     fn off_now(&self, builder: &Builder) -> Option<Off> {
-        let off = |why: String| Some(Off { why, waits: false });
-        let waits = |why: &str| {
-            let why = why.to_owned();
-            Some(Off { why, waits: true })
-        };
-        if builder.doc.read_only() {
-            let unknown = builder.doc.unknown();
-            return off(format!(
-                "This version of Studio does not know {}, and does not run what it cannot check. \
-                 Open the study with a newer version, or take {} out in a text editor.",
-                named(&builder.doc, unknown),
-                if unknown.len() == 1 { "it" } else { "them" }
-            ));
+        if let Some(off) = study_off(builder, self.goes()) {
+            return Some(off);
         }
-        if self.goes() {
-            return off("A run is going. Stop it first.".into());
-        }
-        if builder.current().is_none() {
-            return waits("The study is being checked.");
-        }
-        if let Some(error) = builder.first_error() {
-            return off(error);
-        }
+        let off = |why: String| Some(Off::now(why));
+        let waits = |why: &str| Some(Off::soon(why));
         let judged = self.judged.as_ref();
         let judged =
             judged.filter(|judged| judged.of == (builder.check_id(), self.options.clone()));
@@ -265,13 +259,17 @@ impl StudioApp {
 
     /// The run of the window, once a study was open: the one that goes, or the last.
     pub fn study_run(&self) -> Option<&BuilderRun> {
-        self.running.run.as_ref()
+        let page = self.running.page.as_ref().map(PagePart::run);
+        page.or(self.running.run.as_ref())
     }
 
     // --- in every pass --------------------------------------------------------------------------
 
     /// Follows the run and a click on Run, whether the window is drawn or not.
     pub(super) fn follow_runs(&mut self, ctx: &egui::Context) {
+        if self.running.page.is_some() {
+            return self.follow_page_runs(ctx);
+        }
         if self.builder.is_none() {
             return self.follow_meshes_kept(ctx);
         }

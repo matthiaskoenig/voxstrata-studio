@@ -19,6 +19,12 @@
 // a frame into its store and counts it at once, so a stop between two messages keeps every
 // frame posted.
 //
+// A study of the builder is asked with either type too, and then holds its values and not where
+// they are: "study", "scene" and "mesh" (the text of a mesh.json, where the scene is meshed
+// elsewhere) and "sbml" as bytes. Nothing of it is fetched. Such an ask names a "lock", which this
+// worker holds while it lives, and the page then waits for: a worker that is gone says nothing.
+// "started" is its first word, and a failure before voxstrata was loaded says stage "bundle".
+//
 // A stop ends this worker (and its pool with it): nothing runs on in the background.
 
 const encoder = new TextEncoder();
@@ -32,6 +38,27 @@ function post(message, transfer = []) {
 function messageOf(error) {
   if (error && typeof error.message === "string" && error.message) return error.message;
   return String(error);
+}
+
+const decoder = new TextDecoder();
+
+/** Hold the lock `name` until this worker ends, then say "started". */
+async function begin(name) {
+  if (name && self.navigator?.locks) {
+    await new Promise((held) => {
+      const until = () => {
+        held();
+        return new Promise(() => {});
+      };
+      self.navigator.locks.request(name, until).catch(held);
+    });
+  }
+  post({ type: "started" });
+}
+
+/** What the page gave as bytes: the text of them; anything else as it is. */
+function given(value) {
+  return value instanceof Uint8Array ? decoder.decode(value) : value;
 }
 
 /** The keys of a result/4 store, gathered for one message. */
@@ -164,6 +191,27 @@ async function pooled(api, bundle, workers, fail, options = {}) {
   }
 }
 
+/** What a demo's run is of, read from the bundle. */
+async function ofBundle(api, ask) {
+  const [demo, sbml, sceneOf] = await Promise.all([
+    fetched(ask.study.url, "json"),
+    fetched(ask.sbml, "text"),
+    ask.scene.url ? fetched(ask.scene.url, "json") : null,
+  ]);
+  const scene = sceneOf ?? api.lobuleScene(ask.scene.lobule, ask.scene.tags);
+  const { end, every } = ask.study;
+  const study = { ...demo, time: { ...demo.time, end, outputs: outputs(end, every) } };
+  return { study, scene, sbml };
+}
+
+/** What a run of the page's own values is of. */
+function ofPage(ask) {
+  const values = { study: ask.study, scene: ask.scene, sbml: given(ask.sbml) };
+  values.memory = { maximumPages: ask.memoryPages };
+  if (ask.mesh) values.mesh = JSON.parse(given(ask.mesh));
+  return values;
+}
+
 /** The run the page asks for. */
 async function run(ask) {
   const started = performance.now();
@@ -171,20 +219,12 @@ async function run(ask) {
   const bundle = ask.bundle;
   const api = await import(`${bundle}/voxstrata.mjs`);
   const modules = await compiled(bundle, ask.modules);
-  const [demo, sbml, sceneOf] = await Promise.all([
-    fetched(ask.study.url, "json"),
-    fetched(ask.sbml, "text"),
-    ask.scene.url ? fetched(ask.scene.url, "json") : null,
-  ]);
-  const scene = sceneOf ?? api.lobuleScene(ask.scene.lobule, ask.scene.tags);
-  const study = {
-    ...demo,
-    time: { ...demo.time, end: ask.study.end, outputs: outputs(ask.study.end, ask.study.every) },
-  };
+  running.loaded = true;
+  const { study, scene, ...values } = ask.study.url ? await ofBundle(api, ask) : ofPage(ask);
   post({ type: "meshing" });
   const { pool, cores, why } = await pooled(api, bundle, ask.workers, ask.failPool === true);
   running.pool = pool;
-  const sim = await api.createSimulation({ ...modules, sbml, scene, study, pool });
+  const sim = await api.createSimulation({ ...modules, ...values, scene, study, pool });
   const m = sim.meta;
   const T = sim.times.length;
   const mesh = sim.mesh;
@@ -336,6 +376,7 @@ async function voxels(ask) {
   const bundle = ask.bundle;
   const api = await import(`${bundle}/voxstrata.mjs`);
   const modules = await compiled(bundle, ask.modules);
+  running.loaded = true;
   const loaded = seconds();
   post({ type: "setting-up" });
   // each group of cells counts: a small grid's few go to the pool too
@@ -345,7 +386,7 @@ async function voxels(ask) {
   running.pool = pool;
   const sim = await api.createVoxelSimulation({
     ...modules,
-    sbml: ask.sbml,
+    sbml: given(ask.sbml),
     scene: ask.scene,
     study: ask.study,
     memory: { maximumPages: ask.memoryPages },
@@ -414,18 +455,21 @@ async function voxels(ask) {
 
 let asked = false;
 
-/** What the run holds which ends with it: its kernel pool. */
-const running = { pool: null, sim: null };
+/** What the run holds which ends with it: its kernel pool; whether voxstrata is loaded. */
+const running = { pool: null, sim: null, loaded: false };
 
 self.addEventListener("message", (event) => {
   const ask = event.data;
   // one run a worker: the page starts another for the next
   if (!ask || (ask.type !== "run" && ask.type !== "voxels") || asked) return;
   asked = true;
-  (ask.type === "voxels" ? voxels(ask) : run(ask)).catch((error) => {
+  const go = ask.type === "voxels" ? voxels : run;
+  const ready = ask.lock === undefined ? Promise.resolve() : begin(ask.lock);
+  ready.then(() => go(ask)).catch((error) => {
     // a run failed lets its kernel workers go (the page ends this worker too)
     running.pool?.terminate();
     running.pool = null;
-    post({ type: "failed", message: messageOf(error) });
+    const stage = running.loaded ? "run" : "bundle";
+    post({ type: "failed", message: messageOf(error), stage });
   });
 });

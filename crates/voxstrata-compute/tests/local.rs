@@ -447,7 +447,9 @@ fn stopped_while_held(
     let (env, go, held) = held_then(named);
     let mut bench = Bench::with(json!({"lines": ["up"]}), env);
     let mut request = bench.request();
-    let TargetOptions::Local(options) = &mut request.options;
+    let TargetOptions::Local(options) = &mut request.options else {
+        panic!("a run on this machine");
+    };
     change(&bench, options);
     bench.runner.start(request);
     held.recv_timeout(BOUND).unwrap();
@@ -488,7 +490,9 @@ fn a_stop_while_a_missing_simulator_is_started_is_no_failure() {
     let missing = bench.dir.path().join("no-such-program");
     for i in 0..200_u64 {
         let mut request = bench.request();
-        let TargetOptions::Local(options) = &mut request.options;
+        let TargetOptions::Local(options) = &mut request.options else {
+            panic!("a run on this machine");
+        };
         options.simulator = missing.clone();
         bench.runner.start(request);
         std::thread::sleep(Duration::from_micros(i * 10));
@@ -709,7 +713,9 @@ fn a_known_path_with_a_space_leads_to_no_field() {
     let model = bench.dir.path().join("the time of cells/cell.xml");
     let mut request = bench.request();
     request.study["cells"]["model"] = model.to_str().unwrap().into();
-    let TargetOptions::Local(options) = &mut request.options;
+    let TargetOptions::Local(options) = &mut request.options else {
+        panic!("a run on this machine");
+    };
     options.runs = tumor.join("runs");
     let cases = [
         // the reviewer's

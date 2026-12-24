@@ -27,6 +27,9 @@ use std::sync::Arc;
 
 use egui::{Color32, Rect, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
+pub use voxstrata_compute::run::browser::{
+    Broken, Isolation, KEEP_BYTES, Meshed, Mode, Progress, VoxelFrame,
+};
 use voxstrata_doc::BrowserRun;
 use voxstrata_doc::lobule::LobuleRun;
 use voxstrata_io::zarr3::MemoryStore;
@@ -37,9 +40,6 @@ use crate::about::format_bytes;
 use crate::app::PageLink;
 use crate::hcc_plan::{HccPlan, HccSettings, STATES};
 use crate::hcc_store::{FrameSummary, HccStore, InitialTumour, now_s};
-
-/// The bytes of output times a run in the browser keeps at most: the host budget of the web.
-pub const KEEP_BYTES: u64 = 1 << 30;
 
 /// The boundary tag of the portal veins in every scene of a run: its totals show what flows in
 /// through it.
@@ -259,100 +259,6 @@ pub struct RunRequest {
     pub hcc: HccSettings,
 }
 
-/// Whether the page is cross-origin isolated, which the kernel workers need, and why not.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Isolation {
-    /// Whether it is.
-    pub isolated: bool,
-    /// Why not, in a few words.
-    pub why: Option<String>,
-}
-
-impl Isolation {
-    /// The isolation of a page that is `isolated` or not, by what it `found` of it (its
-    /// `index.html`): `off` (the link's `coi=0`), `unsupported` (no service workers), `element`
-    /// (a `<voxstrata-studio>` in a page not isolated), else its service worker did not start.
-    pub fn found(isolated: bool, found: &str) -> Isolation {
-        let why = match found {
-            "off" => "the link turns cross-origin isolation off (coi=0)",
-            "unsupported" => "this browser cannot isolate the page (it has no service workers)",
-            "element" => "the page this view is in is not cross-origin isolated",
-            _ => {
-                "the page could not be isolated (its service worker did not start); reload to \
-                 try again"
-            }
-        };
-        Isolation {
-            isolated,
-            why: (!isolated).then(|| why.to_owned()),
-        }
-    }
-}
-
-/// The cores a run is on, and why only one where it could be on more.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Mode {
-    /// The cores: the run's worker and its kernel workers.
-    pub cores: u32,
-    /// Why one core where more were asked for.
-    pub why: Option<String>,
-}
-
-impl Mode {
-    /// "4 cores", "1 core: why".
-    pub fn line(&self) -> String {
-        let cores = if self.cores == 1 {
-            "1 core".to_owned()
-        } else {
-            format!("{} cores", self.cores)
-        };
-        match &self.why {
-            Some(why) => format!("{cores}: {why}"),
-            None => cores,
-        }
-    }
-}
-
-/// The run's mesh, made.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Meshed {
-    /// Its triangles or tetrahedra.
-    pub elements: u64,
-    /// 2 or 3.
-    pub dimension: u8,
-    /// Its quality: the smallest angle of a triangle, or the smallest dihedral angle of a
-    /// tetrahedron, degrees.
-    pub quality_deg: f64,
-    /// Since the run started, s.
-    pub seconds: f64,
-    /// The bytes the store keeps of an output time.
-    pub bytes_per_time: u64,
-    /// The output times.
-    pub times: u32,
-    /// The cores it runs on.
-    pub mode: Mode,
-}
-
-/// An output time computed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Progress {
-    /// Its index.
-    pub index: u32,
-    /// Its time, s.
-    pub time_s: f64,
-    /// The wall time of the run in the cells so far, s.
-    pub cells_s: f64,
-    /// The wall time of the run in the transport so far, s.
-    pub transport_s: f64,
-    /// Since the run started, s.
-    pub seconds: f64,
-    /// The flow into the lobule through its portal veins ([`PORTAL_TAG`]), steady over the run:
-    /// um^2/s in 2D (per um of the lobule's thickness), um^3/s in 3D; none without a perfusion.
-    pub portal_inflow: Option<f64>,
-    /// The cores it runs on.
-    pub mode: Mode,
-}
-
 /// A voxel run set up (the HCC demo's): what its store holds and what the engine took.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoxelSetup {
@@ -374,41 +280,6 @@ pub struct VoxelSetup {
     pub seconds: f64,
     /// The cores it runs on.
     pub mode: Mode,
-}
-
-/// An output time of a voxel run, whole.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VoxelFrame {
-    /// Its index.
-    pub index: u32,
-    /// Its time, s.
-    pub time_s: f64,
-    /// The values of each image of the plan, in its order (x fastest).
-    pub images: Vec<Vec<f32>>,
-    /// The exact lineage of each id of the plan, in its order.
-    pub lineage: Vec<Vec<u32>>,
-    /// The exclusive model's events since the output time before (none: `[]`).
-    pub events: Value,
-    /// The exclusive model's balance of material and fluid (none: `null`).
-    pub balance: Value,
-    /// The bytes of the engine's memory now.
-    pub memory_bytes: u64,
-    /// The wall time of the simulation's steps so far, s.
-    pub simulation_s: f64,
-    /// Since the run started, s.
-    pub seconds: f64,
-    /// The cores it runs on.
-    pub mode: Mode,
-}
-
-/// Why a run could not go on which is not voxstrata's (whose errors are
-/// [`RunMessage::Failed`]): each its own advice.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Broken {
-    /// The demo's files of the bundle could not be read, or are not what Studio reads.
-    Bundle(String),
-    /// The run's worker could not be started, took no message, or stopped.
-    Worker(String),
 }
 
 /// What a run's worker posted, in its order.
@@ -602,7 +473,7 @@ pub struct RunPanel {
 
 /// The number of the next run in this page (in this process): each past every earlier one's,
 /// whichever panel runs it, so that what the page holds of a run is never taken for another's.
-fn next_run() -> u32 {
+pub(crate) fn next_run() -> u32 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

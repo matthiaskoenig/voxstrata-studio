@@ -67,9 +67,339 @@ pub fn checks(
     run("a_page_shown_again_while_it_was_isolated_opens", &|| {
         shown_again(base, &link)
     });
+    run("the_engine_agrees_with_every_case", &|| cases(base, out));
+    run("a_lobule_study_runs_from_the_builder_and_fills", &|| {
+        lobule_fills(out)
+    });
+    run("a_box_of_voxels_runs_from_the_builder", &|| {
+        voxels(base, out)
+    });
+    run("a_supplied_mesh_json_is_drawn_and_run", &|| {
+        supplied(base, out)
+    });
+    run(
+        "a_study_the_browser_does_not_run_says_every_reason",
+        &|| refused(base, out),
+    );
+    run("a_run_ends_with_its_worker_and_with_its_page", &|| {
+        run_ends(base, out)
+    });
     run("a_page_that_cannot_be_isolated_is_loaded_once", &|| {
         not_isolated(base, &study, out)
     });
+    Ok(())
+}
+
+/// The studies which the engine runs in a browser, or refuses, each as the window's own tests say.
+fn case_folder() -> PathBuf {
+    let xtask = Path::new(env!("CARGO_MANIFEST_DIR"));
+    xtask.join("../crates/voxstrata-compute/tests/browser_cases")
+}
+
+/// Serves the case `name` among the studies; the names of all its files.
+fn serve_case(out: &Path, name: &str) -> Result<Vec<String>, String> {
+    let to = out.join("studies/cases").join(name);
+    std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+    let there = std::fs::read_dir(case_folder().join(name)).map_err(|e| format!("{name}: {e}"))?;
+    let mut names = Vec::new();
+    for file in there {
+        let file = file.map_err(|e| e.to_string())?;
+        std::fs::copy(file.path(), to.join(file.file_name())).map_err(|e| e.to_string())?;
+        names.push(file.file_name().to_string_lossy().into_owned());
+    }
+    Ok(names)
+}
+
+/// Every case is given to `@voxstrata/wasm` itself, as the page serves it: it starts where the case
+/// says that the browser runs it, and it refuses each other.
+fn cases(base: &str, out: &Path) -> Result<(), String> {
+    let mut names = Vec::new();
+    for case in std::fs::read_dir(case_folder()).map_err(|e| e.to_string())? {
+        let name = case.map_err(|e| e.to_string())?.file_name();
+        let name = name.to_string_lossy().into_owned();
+        serve_case(out, &name)?;
+        names.push(name);
+    }
+    names.sort();
+    open(base)?;
+    eval(
+        "async () => { const api = await import('/voxstrata/voxstrata.mjs'); \
+         const of = async (at) => WebAssembly.compileStreaming(fetch('/voxstrata/' + at)); \
+         const modules = { voxstrata: await of('voxstrata.wasm'), \
+           compiler: await of('sbmlsim-core/compiler.wasm'), \
+           mathlib: await of('sbmlsim-core/mathlib.wasm') }; \
+         window.e2e_case = async (name) => { \
+           const at = '/studies/cases/' + name + '/'; \
+           const json = async (file) => (await fetch(at + file)).json(); \
+           const [study, scene, expect] = await Promise.all( \
+             ['study.json', 'scene.json', 'expect.json'].map(json)); \
+           const sbml = await (await fetch(at + 'cells.xml')).text(); \
+           const ask = { ...modules, study, scene, sbml }; \
+           if (expect.mesh) ask.mesh = await json(expect.mesh); \
+           const make = scene.mesh.format === 'avascular' \
+             ? api.createVoxelSimulation : api.createSimulation; \
+           let sim; \
+           try { sim = await make(ask); await sim.step(); return [expect.runs === true, null]; } \
+           catch (e) { return [expect.runs === true, String(e?.message ?? e)]; } \
+           finally { sim?.free(); } }; return 1 }",
+    )?;
+    let mut wrong = Vec::new();
+    let mut run = 0;
+    for name in &names {
+        let said = eval(&format!("async () => window.e2e_case('{name}')"))?;
+        let runs = said[1].is_null();
+        run += u32::from(runs);
+        if said[0] != runs {
+            wrong.push(format!("{name}: {said}"));
+        }
+    }
+    println!("    {} cases, {run} of them run", names.len());
+    match wrong.is_empty() && run > 0 {
+        true => Ok(()),
+        false => Err(format!(
+            "the engine does not agree (whether the case runs, what the engine says): {}",
+            wrong.join("; ")
+        )),
+    }
+}
+
+/// What the window tells of the run of its study.
+fn run_of(s: &Value) -> &Value {
+    &s["study"]["run"]
+}
+
+fn state(s: &Value) -> &str {
+    run_of(s)["state"].as_str().unwrap_or_default()
+}
+
+fn ended(s: &Value) -> bool {
+    matches!(state(s), "done" | "failed" | "broken" | "stopped")
+}
+
+/// The study is checked and Run is on.
+fn may_run(s: &Value) -> bool {
+    checked(s) && run_of(s)["off"].is_null() && run_of(s)["state"].is_string()
+}
+
+/// Waits for the run to be done with every time written, and shown.
+fn all_of_it() -> Result<Value, String> {
+    let s = wait_for("the run ends", Duration::from_secs(300), |s| {
+        ended(s) && settled(s)
+    })?;
+    let run = run_of(&s);
+    let whole = run["written"].as_u64() > Some(1) && run["written"] == run["times"];
+    match state(&s) == "done" && whole && run["shown"].is_u64() {
+        true => Ok(s),
+        false => Err(format!("the run should be done, whole and shown: {run}")),
+    }
+}
+
+/// Serves the case of a lobule with rings around it and many output times: a run of some seconds.
+fn long_lobule(out: &Path) -> Result<(), String> {
+    serve_case(out, "lobule")?;
+    let dir = out.join("studies/cases/lobule");
+    let edited = |name: &str, edit: &dyn Fn(&mut Value)| -> Result<(), String> {
+        let at = dir.join(name);
+        let text = std::fs::read(&at).map_err(|e| e.to_string())?;
+        let mut value: Value = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
+        edit(&mut value);
+        std::fs::write(&at, value.to_string()).map_err(|e| e.to_string())
+    };
+    edited("scene.json", &|scene| {
+        scene["mesh"]["rings"] = json!(1);
+        scene["mesh"]["size"] = json!({"wall_um": 10, "interior_um": 15});
+    })?;
+    edited("study.json", &|study| {
+        study["time"]["end"] = json!(2000);
+        study["time"]["outputs"] = (0..=100).map(|n| n * 20).collect();
+    })
+}
+
+/// A lobule study of the builder runs in the page: it fills while it is watched, on all cores, asks
+/// no server for anything but the engine, and its result is one that is saved. The next is stopped.
+fn lobule_fills(out: &Path) -> Result<(), String> {
+    long_lobule(out)?;
+    // (a server of its own, which tells what it is asked)
+    let server = voxstrata_devhost::serve(out.to_owned(), 0).map_err(|e| e.to_string())?;
+    let link = server.url("/?builder=/studies/cases/lobule/study.json");
+    let link = link.replace("builder=/", &format!("builder={}", server.url("/")));
+    for theme in ["light", "dark"] {
+        open(&format!("{link}&theme={theme}"))?;
+        wait_for("Run is on", SOON, may_run)?;
+        std::thread::sleep(Duration::from_secs(1));
+        server.asked.try_iter().for_each(drop);
+        palette("Run")?;
+        let going = wait_for("it fills", SOON, |s| {
+            state(s) == "running" && run_of(s)["written"].as_u64() > Some(3)
+        })?;
+        picture(out, &format!("e2e-builder-run-going-{theme}.png"));
+        if run_of(&going)["written"] == run_of(&going)["times"] {
+            return Err(format!("it should be seen as it fills: {going}"));
+        }
+        let s = all_of_it()?;
+        let cores = eval("() => navigator.hardwareConcurrency")?;
+        if run_of(&s)["cores"] != cores {
+            return Err(format!("it should be on {cores} cores: {}", run_of(&s)));
+        }
+        picture(out, &format!("e2e-builder-run-done-{theme}.png"));
+        for asked in server.asked.try_iter() {
+            let line = asked.lines().next().unwrap_or_default().to_owned();
+            // (the browser itself looks whether the service worker has changed)
+            let engine = ["GET /run-worker.js", "GET /voxstrata/", "GET /coi.js"];
+            if !engine.iter().any(|of| line.starts_with(of)) {
+                return Err(format!("a run should ask for the engine alone: {line}"));
+            }
+        }
+        no_errors()?;
+    }
+    let scratch = Scratch::new(out.with_file_name("web-e2e-study-run"));
+    let file = downloaded(&scratch.dir().join("downloads"), || {
+        let s = stats()?;
+        let at = rect(&run_of(&s)["download_at"]).ok_or("no download is offered")?;
+        let (x, y) = centre(at);
+        point(x, y, true)
+    })?;
+    let names = zip_names(&std::fs::read(&file).map_err(|e| e.to_string())?)?;
+    if !names.iter().any(|name| name.ends_with("zarr.json")) {
+        return Err(format!("the result holds {names:?}"));
+    }
+    // the next one is stopped
+    palette("Run")?;
+    wait_for("the second run", SOON, |s| {
+        state(s) == "running" && run_of(s)["written"].as_u64() > Some(1)
+    })?;
+    palette("Stop the run")?;
+    let s = wait_for("it is stopped", Duration::from_secs(10), ended)?;
+    let written = run_of(&s)["written"].clone();
+    if state(&s) != "stopped" || written == run_of(&s)["times"] {
+        return Err(format!("the run should be stopped: {}", run_of(&s)));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let s = stats()?;
+    picture(out, "e2e-builder-run-stopped-dark.png");
+    match run_of(&s)["written"] == written && may_run(&s) {
+        true => no_errors(),
+        false => Err(format!("nothing should run on: {}", run_of(&s))),
+    }
+}
+
+fn case_link(base: &str, name: &str, theme: &str) -> String {
+    format!("{base}?builder={base}studies/cases/{name}/study.json&theme={theme}")
+}
+
+/// A box in voxels runs, and is shown as it was kept.
+fn voxels(base: &str, out: &Path) -> Result<(), String> {
+    for (name, theme) in [("avascular", "light"), ("exclusive", "dark")] {
+        serve_case(out, name)?;
+        open(&case_link(base, name, theme))?;
+        wait_for("Run is on", SOON, may_run)?;
+        palette("Run")?;
+        all_of_it()?;
+        picture(out, &format!("e2e-builder-run-{name}-{theme}.png"));
+        no_errors()?;
+    }
+    Ok(())
+}
+
+/// A scene that is meshed elsewhere runs once its mesh.json is supplied, which is drawn.
+fn supplied(base: &str, out: &Path) -> Result<(), String> {
+    serve_case(out, "mesh_supplied")?;
+    // (the study's own file, which the page does not read)
+    let source = out.join("studies/cases/mesh_supplied/lobule.msh");
+    std::fs::write(source, "$MeshFormat\n").map_err(|e| e.to_string())?;
+    open(&case_link(base, "mesh_supplied", "light"))?;
+    let s = wait_for("the study is checked", SOON, checked)?;
+    let run = run_of(&s);
+    let at = rect(&run["supply_at"]).ok_or_else(|| format!("no mesh is asked for: {run}"))?;
+    if run["off"].is_null() {
+        return Err(format!("Run should wait for the mesh: {run}"));
+    }
+    picture(out, "e2e-builder-supply-light.png");
+    eval(
+        "async () => { const from = '/studies/cases/mesh_supplied/mesh.json'; \
+         const file = new File([await (await fetch(from)).blob()], 'mesh.json'); \
+         HTMLInputElement.prototype.click = function () { \
+           const t = new DataTransfer(); t.items.add(file); this.files = t.files; \
+           this.dispatchEvent(new Event('change')); }; return 1 }",
+    )?;
+    let (x, y) = centre(at);
+    point(x, y, true)?;
+    wait_for("Run is on with the mesh", SOON, may_run)?;
+    picture(out, "e2e-builder-supplied-light.png");
+    palette("Run")?;
+    all_of_it()?;
+    picture(out, "e2e-builder-supplied-done-light.png");
+    no_errors()
+}
+
+/// A study the browser does not run opens, and says each reason; Run starts no worker.
+fn refused(base: &str, out: &Path) -> Result<(), String> {
+    serve_case(out, "two_species")?;
+    let expect = std::fs::read(case_folder().join("two_species/expect.json"));
+    let expect: Value =
+        serde_json::from_slice(&expect.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let expect = expect["refused"].as_array().ok_or("no reasons")?;
+    for theme in ["light", "dark"] {
+        open(&case_link(base, "two_species", theme))?;
+        let s = wait_for("the study is checked", SOON, |s| {
+            checked(s) && run_of(s)["refused"][0].is_array()
+        })?;
+        let run = run_of(&s);
+        let said = run["refused"].as_array().ok_or("no reasons")?;
+        let places = |all: &[Value], at: &dyn Fn(&Value) -> Value| -> Vec<Value> {
+            all.iter().map(at).collect()
+        };
+        let want = places(expect, &|m| m["pointer"].clone());
+        if places(said, &|m| m[0].clone()) != want || !run["off"].is_string() {
+            return Err(format!("it should be refused at {want:?}: {run}"));
+        }
+        picture(out, &format!("e2e-builder-refused-{theme}.png"));
+        no_errors()?;
+    }
+    // (in a narrow window every reason is there to be read)
+    axi(&["resize", "480", "800"])?;
+    std::thread::sleep(Duration::from_secs(1));
+    picture(out, "e2e-builder-refused-narrow-dark.png");
+    axi(&["resize", "1440", "900"])?;
+    Ok(())
+}
+
+/// A run whose worker is gone says so and the next one runs; the worker of a run whose page is left
+/// is ended.
+fn run_ends(base: &str, out: &Path) -> Result<(), String> {
+    long_lobule(out)?;
+    let link = case_link(base, "lobule", "light");
+    open(&link)?;
+    wait_for("Run is on", SOON, may_run)?;
+    eval(super::run::COUNT_RUN_WORKERS)?;
+    eval(
+        "() => { const Made = window.Worker; \
+         window.Worker = class extends Made { constructor(...of) { super(...of); \
+           if (String(of[0]).includes('run-worker')) window.e2e_worker = this; } }; \
+         window.e2e_end = Made.prototype.terminate; return 1 }",
+    )?;
+    let goes = |s: &Value| state(s) == "running" && run_of(s)["written"].as_u64() > Some(0);
+    palette("Run")?;
+    wait_for("it runs", SOON, goes)?;
+    // (as a browser ends one: nothing is said of it)
+    eval("() => { window.e2e_end.call(window.e2e_worker); return 1 }")?;
+    let s = wait_for("its end is told", Duration::from_secs(20), ended)?;
+    if state(&s) != "broken" || !may_run(&s) {
+        return Err(format!("the run should be broken: {}", run_of(&s)));
+    }
+    picture(out, "e2e-builder-run-broken-light.png");
+    // (what counts them saw the end the test made, too)
+    let before = super::run::run_workers()?;
+    palette("Run")?;
+    wait_for("the next runs", SOON, goes)?;
+    open(base)?;
+    wait_for("the next page", SOON, settled)?;
+    let after = super::run::run_workers()?;
+    if (after.0 - before.0, after.1 - before.1) != (1, 1) {
+        return Err(format!(
+            "a page left should end its worker (made, ended): {before:?}, then {after:?}"
+        ));
+    }
     Ok(())
 }
 

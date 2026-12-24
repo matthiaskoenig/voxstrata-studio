@@ -180,7 +180,7 @@ impl SceneUi {
                 (_, _) if builder.scene_stale() => {
                     "The scene has errors. It is drawn once they are gone.".into()
                 }
-                (_, Some(why)) => why.to_owned(),
+                (_, Some(why)) => builder.without_mesh(why),
                 (_, None) => "The scene is being checked.".into(),
             };
             ui.add_space(18.0);

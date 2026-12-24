@@ -1,0 +1,85 @@
+{
+  "version": "study/1",
+  "scene": "scene.json",
+  "perfusion": {
+    "viscosity": 0.001,
+    "k_across": 0.001,
+    "boundaries": [
+      {
+        "tag": "x_min",
+        "pressure": 8
+      },
+      {
+        "tag": "x_max",
+        "pressure": 0
+      }
+    ]
+  },
+  "fields": [
+    {
+      "id": "D",
+      "diffusion": 100,
+      "porosity": 0.2,
+      "advection": true,
+      "boundaries": [
+        {
+          "tag": "x_min",
+          "dirichlet": 1
+        },
+        {
+          "tag": "x_max",
+          "dirichlet": 0
+        }
+      ]
+    }
+  ],
+  "time": {
+    "dt": 300,
+    "end": 1200,
+    "outputs": [
+      0,
+      600,
+      1200
+    ]
+  },
+  "voxel": {
+    "cell_outputs": [],
+    "fluxes": [
+      "D"
+    ],
+    "exclusive": {
+      "version": "exclusive/1",
+      "seed": 7,
+      "step_s": 600,
+      "tumor_fraction": 0.8,
+      "resistant_fraction": 0.3,
+      "center_um": [
+        400,
+        200,
+        200
+      ],
+      "semiaxes_um": [
+        250,
+        150,
+        150
+      ]
+    }
+  },
+  "cells": {
+    "model": "cells.xml",
+    "time_unit_s": 60,
+    "species": [
+      {
+        "field": "D",
+        "species": "D_blood"
+      }
+    ],
+    "volumes": {
+      "blood": "V_blood",
+      "cells": "V_cells",
+      "voxel": "V_voxel"
+    },
+    "parameters": [],
+    "split_step": 600
+  }
+}
