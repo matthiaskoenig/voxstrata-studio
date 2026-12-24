@@ -274,7 +274,9 @@ impl ServerView {
         self.token.open
     }
 
-    /// Whether something was asked of the server and is not answered yet.
+    /// Whether something was asked of the server and is not answered yet: what it is, its
+    /// lists (connected, they are there), a run to start or stop. Not while it is lost: it is
+    /// asked again by itself, however long it stays away.
     pub fn busy(&self) -> bool {
         self.asked.in_flight() > 0
             || self.calls.in_flight() > 0
@@ -325,9 +327,16 @@ impl ServerView {
             .unwrap_or_default();
         for event in events {
             match event {
-                StreamEvent::Open => {
+                StreamEvent::Open { stores, runs } => {
                     self.state = Connection::Open;
                     self.again_at = None;
+                    // (one gone since the last connection goes)
+                    self.stores
+                        .retain(|s| stores.iter().any(|now| now.path == s.path));
+                    for store in stores {
+                        self.apply(ServeMessage::Store(store));
+                    }
+                    self.runs = runs;
                 }
                 StreamEvent::Message(m) => self.apply(m),
                 StreamEvent::Dropped { error, .. } if error == ServeError::Unauthorized => {

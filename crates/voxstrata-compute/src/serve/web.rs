@@ -6,7 +6,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{ReadableStreamDefaultReader, Request, RequestInit, Response};
 
-use super::{Ended, ServeError, Sink, SseParser, StreamEvent, after};
+use super::{Ended, ServeClient, ServeError, Sink, SseParser, StreamEvent, after};
 use voxstrata_data::Credential;
 
 /// What a request with a token says where the server answers with a redirect.
@@ -114,12 +114,12 @@ async fn sleep(ms: i32) {
     let _ = JsFuture::from(promise).await;
 }
 
-/// Read the events at `url` into `sink` as a task, connecting again after each drop.
-pub(super) fn follow(url: String, credential: Option<Credential>, sink: Sink) {
+/// Read the events of `client`'s server into `sink` as a task, connecting again after each drop.
+pub(super) fn follow(client: ServeClient, sink: Sink) {
     wasm_bindgen_futures::spawn_local(async move {
         let mut drops = 0;
         while !sink.stopped() {
-            let ended = connect(&url, credential.as_ref(), &sink).await;
+            let ended = connect(&client, &sink).await;
             if sink.stopped() {
                 return;
             }
@@ -146,12 +146,16 @@ pub(super) fn follow(url: String, credential: Option<Credential>, sink: Sink) {
 }
 
 /// One connection of an event stream, until it ends.
-async fn connect(url: &str, credential: Option<&Credential>, sink: &Sink) -> Ended {
+async fn connect(client: &ServeClient, sink: &Sink) -> Ended {
     let failed = |error| Ended {
         opened: false,
         error,
     };
-    let request = match new_request("GET", url, credential, None) {
+    let opening = match client.opening().await {
+        Ok(o) => o,
+        Err(e) => return failed(e),
+    };
+    let request = match new_request("GET", &client.url("api/events"), client.credential(), None) {
         Ok(r) => r,
         Err(e) => return failed(e),
     };
@@ -179,7 +183,7 @@ async fn connect(url: &str, credential: Option<&Credential>, sink: &Sink) -> End
         return failed(ServeError::Network("the events came without a body".into()));
     };
     let reader: ReadableStreamDefaultReader = body.get_reader().unchecked_into();
-    if !sink.send(StreamEvent::Open) {
+    if !sink.send(opening) {
         let _ = reader.cancel();
         return Ended {
             opened: true,

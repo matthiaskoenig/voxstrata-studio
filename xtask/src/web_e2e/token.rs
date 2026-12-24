@@ -132,13 +132,12 @@ pub fn goes_to_no_other_host(base: &str, out: &Path) -> Result<(), String> {
         r#"{"type":"info","format":"serve-1","voxstrata":"0.3.0","formats":["geometry/1"],"runs":false,"max_runs":0}"#,
     )
     .map_err(|e| e.to_string())?;
-    std::fs::write(
-        pointing.join("api/events.events"),
-        format!(
-            "data: {{\"type\":\"store\",\"path\":\"cube\",\"format\":\"geometry/1\",\"written\":0,\"times\":0,\"state\":\"done\",\"generation\":\"{GENERATION}\",\"href\":\"{elsewhere}geometry-cube-quad.zarr\"}}\n\n"
+    super::lists(
+        &pointing,
+        &format!(
+            r#""path":"cube","format":"geometry/1","written":0,"times":0,"state":"done","generation":"{GENERATION}","href":"{elsewhere}geometry-cube-quad.zarr""#
         ),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     forget(&other);
     open(&format!(
         "{base}?server={base}locked/pointing/#token={LOCKED_TOKEN}"
