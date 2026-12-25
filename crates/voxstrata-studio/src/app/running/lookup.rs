@@ -63,10 +63,8 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Lookup<K, T> {
         }
         self.anew = false;
         self.asked = Some(of.clone());
-        let ctx = ctx.clone();
-        self.reads.spawn(async move {
+        self.reads.spawn_waking(ctx, async move {
             let found = look();
-            ctx.request_repaint();
             (of, found)
         });
     }

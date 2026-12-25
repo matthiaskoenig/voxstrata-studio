@@ -637,11 +637,10 @@ impl Builder {
         }
         if self.look_due && self.looking.in_flight() == 0 {
             self.look_due = false;
-            let (files, ctx) = (self.files.clone(), ctx.clone());
+            let files = self.files.clone();
             let disk = disk.clone();
-            self.looking.spawn(async move {
+            self.looking.spawn_waking(ctx, async move {
                 let facts = disk.facts(files.clone()).await;
-                ctx.request_repaint();
                 (files, facts)
             });
         }

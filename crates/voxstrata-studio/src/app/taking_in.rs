@@ -148,11 +148,9 @@ impl StudioApp {
             None => pick_archive(None),
         };
         let ctx = self.base.ctx.clone();
-        self.taking_in.picked.spawn(async move {
-            let archive = asked.await.map(read);
-            ctx.request_repaint();
-            archive
-        });
+        self.taking_in
+            .picked
+            .spawn_waking(&ctx, async move { asked.await.map(read) });
     }
 
     /// The folder the archive lies in, where the dialog for the study's own starts.
@@ -225,14 +223,13 @@ impl StudioApp {
         // (what is known of where it came from is told by a model editor that runs, not by a file)
         let disk = &self.build.disk;
         let taken = disk.take_in(archive.bytes.clone(), folder.clone(), overwrite, None);
-        self.taking_in.taken.spawn(async move {
+        self.taking_in.taken.spawn_waking(&ctx, async move {
             // (it was told with the question whether files are replaced)
             let left = match overwrite {
                 true => Vec::new(),
                 false => left_in(&folder),
             };
             let taken = taken.await;
-            ctx.request_repaint();
             (archive, folder, left, taken)
         });
     }

@@ -288,7 +288,7 @@ impl StudioApp {
             }
         }
         if !self.running.settled() {
-            // (a thread that panicked wakes nobody)
+            // (a click on Run goes on with what the study's check and the save find)
             ctx.request_repaint_after(LOOK_AGAIN);
         }
     }

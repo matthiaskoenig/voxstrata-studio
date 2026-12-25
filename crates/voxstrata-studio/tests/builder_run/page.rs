@@ -82,6 +82,8 @@ struct Page {
     kept: Kept,
     /// The files that are chosen, one after another.
     picks: Files,
+    /// Held while the file chosen is being read.
+    reads: Arc<Mutex<()>>,
     /// The archives that are chosen, and those that were saved.
     archives: Files,
     saved: Files,
@@ -110,6 +112,7 @@ fn page() -> Page {
         _root: root,
         kept: Kept::default(),
         picks: Files::default(),
+        reads: Arc::default(),
         archives: Files::default(),
         saved: Files::default(),
         draft: OneDraft::default(),
@@ -131,6 +134,7 @@ impl Page {
         let (archives, saved) = (self.archives.clone(), self.saved.clone());
         let draft = self.draft.clone();
         let (kept, picks) = (self.kept.clone(), self.picks.clone());
+        let reads = self.reads.clone();
         let keep_bytes = self.keep_bytes;
         let mut h = harness(self.size, move |cc| {
             let studies = PageStudies {
@@ -152,7 +156,11 @@ impl Page {
                 keep_bytes,
                 pick_mesh: Box::new(move || {
                     let picked = picks.lock().unwrap().pop_front().map(Ok);
-                    Box::pin(std::future::ready(picked))
+                    let reads = reads.clone();
+                    Box::pin(async move {
+                        drop(reads.lock());
+                        picked
+                    })
                 }),
             };
             let app = StudioApp::start(cc, None).unwrap();
@@ -769,6 +777,24 @@ fn a_mesh_the_engine_refuses_is_refused_as_it_is_supplied() {
     settle(&mut h);
     let why = run_is_on(&h).unwrap_err();
     assert!(why.contains("portal"), "{why}");
+}
+
+#[test]
+fn the_window_waits_for_the_mesh_that_is_chosen() {
+    let page = page();
+    let mut h = page.opens("mesh_supplied");
+    page.supplies("notes.json", b"{\"tags\": 3}");
+    let reading = page.reads.lock().unwrap();
+    click(&mut h, "Supply its mesh.json");
+    for _ in 0..5 {
+        h.step();
+        assert!(!h.state().settled());
+    }
+    let waits = h.state().unsettled();
+    assert!(waits.contains("a run or a mesh asked for"), "{waits}");
+    drop(reading);
+    settle(&mut h);
+    assert_says(&h, "notes.json");
 }
 
 /// The mesh is of the work that is not saved: it is there after a reload and in what is saved.

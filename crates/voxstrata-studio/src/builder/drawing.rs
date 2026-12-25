@@ -80,8 +80,8 @@ impl Drawing {
             && let Some((scene, named)) = self.of.clone()
         {
             self.waits = false;
-            let (generation, ctx) = (self.generation, ctx.clone());
-            self.making.spawn(async move {
+            let generation = self.generation;
+            self.making.spawn_waking(ctx, async move {
                 // (whether there is a perfusion is all that a shape asks of the study)
                 let study = if named {
                     json!({"perfusion": {}})
@@ -89,7 +89,6 @@ impl Drawing {
                     json!({})
                 };
                 let made = shape(&scene, &study);
-                ctx.request_repaint();
                 (generation, made)
             });
         }

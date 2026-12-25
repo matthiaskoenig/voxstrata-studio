@@ -193,11 +193,7 @@ impl StudioApp {
         // (a browser may not tell that its dialog was closed: a question may stay without an answer)
         let asked = (page.gives.pick_archive)();
         let ctx = self.base.ctx.clone();
-        self.build.archives_picked.spawn(async move {
-            let picked = asked.await;
-            ctx.request_repaint();
-            picked
-        });
+        self.build.archives_picked.spawn_waking(&ctx, asked);
     }
 
     /// Opens the study in the folder chosen at `path`.
@@ -240,12 +236,11 @@ impl StudioApp {
             Err(why) => return self.not_saved(&ctx, &why),
         };
         let save = page.gives.save_archive.clone();
-        self.build.archives.spawn(async move {
+        self.build.archives.spawn_waking(&ctx, async move {
             let done = match job.pack().await {
                 Ok(parts) => save(job.name.clone(), parts).await,
                 Err(why) => Err(why),
             };
-            ctx.request_repaint();
             (job, done)
         });
     }

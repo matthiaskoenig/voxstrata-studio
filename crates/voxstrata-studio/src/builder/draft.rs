@@ -389,12 +389,7 @@ impl Keeper {
         let mut skip = self.answered.clone();
         skip.extend(self.id.map(|(_, id)| id));
         let there = self.drafts.newest(skip);
-        let ctx = ctx.clone();
-        self.found.spawn(async move {
-            let there = there.await;
-            ctx.request_repaint();
-            there
-        });
+        self.found.spawn_waking(ctx, there);
     }
 
     pub(crate) fn settled(&self) -> bool {
@@ -582,10 +577,8 @@ impl Keeper {
             }
             Some(Job::Clear(id)) => (None, self.drafts.clear(id)),
         };
-        let ctx = ctx.clone();
-        self.doing.spawn(async move {
+        self.doing.spawn_waking(ctx, async move {
             let done = doing.await;
-            ctx.request_repaint();
             (put, done)
         });
     }

@@ -247,13 +247,10 @@ impl StudioApp {
         let Some(dir) = part.build.dir.clone() else {
             return;
         };
-        let ctx = ctx.clone();
-        part.reading.spawn(async move {
+        part.reading.spawn_waking(ctx, async move {
             let gone =
                 || "The mesh was removed as soon as it was built. Build it again.".to_owned();
-            let read = open(&dir).await.and_then(|mesh| mesh.ok_or_else(gone));
-            ctx.request_repaint();
-            read
+            open(&dir).await.and_then(|mesh| mesh.ok_or_else(gone))
         });
     }
 
@@ -348,12 +345,8 @@ impl StudioApp {
             Some(0) => {
                 kept.asks = false;
                 kept.failed = None;
-                let ctx = ctx.clone();
-                kept.removing.spawn(async move {
-                    let removed = mesh::remove_kept(&runs);
-                    ctx.request_repaint();
-                    removed
-                });
+                kept.removing
+                    .spawn_waking(ctx, async move { mesh::remove_kept(&runs) });
             }
             Some(_) => kept.asks = false,
         }
@@ -431,12 +424,10 @@ impl Kept {
             && let Some(of) = self.of.clone()
         {
             self.due = false;
-            let ctx = ctx.clone();
-            self.counting.spawn(async move {
+            self.counting.spawn_waking(ctx, async move {
                 let known = mesh::kept(&of);
                 let store = of.join(MESHES);
                 let known = known.map_err(|e| format!("{} cannot be read: {e}.", store.display()));
-                ctx.request_repaint();
                 (of, known)
             });
         }

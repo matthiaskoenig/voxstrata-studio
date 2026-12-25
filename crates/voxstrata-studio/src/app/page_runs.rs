@@ -170,8 +170,7 @@ impl PagePart {
     }
 
     pub(super) fn settled(&self) -> bool {
-        // (a browser may not tell that its dialog was closed: a question may stay without an answer)
-        self.wish.is_none() && self.opens.reads.in_flight() == 0
+        self.wish.is_none() && self.picked.in_flight() == 0 && self.opens.reads.in_flight() == 0
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -364,10 +363,8 @@ impl PagePart {
         if button.clicked() {
             // (asked at once: the browser wants the reader's click)
             let (asked, of) = ((self.pick_mesh)(), builder.document());
-            let ctx = ui.ctx().clone();
-            self.picked.spawn(async move {
+            self.picked.spawn_waking(ui.ctx(), async move {
                 let picked = asked.await;
-                ctx.request_repaint();
                 (of, picked)
             });
         }
@@ -611,10 +608,8 @@ impl StudioApp {
         let (number, store, in_3d) = (live.number, live.store.clone(), live.in_3d);
         live_voxels::hold(number);
         page.opens.asked = Some(number);
-        let ctx = ctx.clone();
-        page.opens.reads.spawn(async move {
+        page.opens.reads.spawn_waking(ctx, async move {
             let opened = Dataset::open_live(store, number, String::new(), in_3d).await;
-            ctx.request_repaint();
             (number, opened)
         });
     }

@@ -543,11 +543,10 @@ impl SceneMesh {
                 if known.is_none() && self.known.take().is_some() {
                     self.key = None;
                 }
-                let (runs, asked, ctx) = (self.runs.clone(), self.asked.clone(), ctx.clone());
-                self.looking.spawn(async move {
+                let (runs, asked) = (self.runs.clone(), self.asked.clone());
+                self.looking.spawn_waking(ctx, async move {
                     let go_on = || asked.load(Ordering::Relaxed) == now;
                     let looked = look(&of, known.as_ref(), runs.as_deref(), thorough, &go_on);
-                    ctx.request_repaint();
                     (now, looked)
                 });
             }
@@ -589,11 +588,10 @@ impl SceneMesh {
             && self.read.as_ref() != Some(key)
         {
             self.read = Some(key.clone());
-            let (key, ctx) = (key.clone(), ctx.clone());
+            let key = key.clone();
             let dir = super::mesh_store::folder(runs, &key);
-            self.reading.spawn(async move {
+            self.reading.spawn_waking(ctx, async move {
                 let read = open(&dir).await;
-                ctx.request_repaint();
                 (key, read)
             });
         }

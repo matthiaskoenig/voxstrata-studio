@@ -436,11 +436,9 @@ impl Keeper {
         };
         if !self.asked {
             self.asked = true;
-            let (folder, ctx) = (folder.clone(), ctx.clone());
-            self.reading.spawn(async move {
-                let settings = read(&folder).map(|read| read.map(|(_, settings)| settings));
-                ctx.request_repaint();
-                settings
+            let folder = folder.clone();
+            self.reading.spawn_waking(ctx, async move {
+                read(&folder).map(|read| read.map(|(_, settings)| settings))
             });
         }
         self.take_read();
@@ -448,10 +446,10 @@ impl Keeper {
         if self.due.is_some_and(|due| due <= now) {
             self.write(Some(ctx));
         }
-        if self.reading.in_flight() + self.writing.in_flight() > 0 {
-            // (an answer may come just after its thread woke the window)
-            ctx.request_repaint_after(Duration::from_millis(50));
-        } else if let Some(due) = self.due {
+        // (what is under way wakes the window, and a change is written after it)
+        if self.reading.in_flight() + self.writing.in_flight() == 0
+            && let Some(due) = self.due
+        {
             ctx.request_repaint_after(Duration::from_secs_f64((due - now).max(0.0)));
         }
     }
@@ -532,15 +530,16 @@ impl Keeper {
             self.failed = None;
             return;
         }
-        let (folder, ctx) = (folder.clone(), ctx.cloned());
+        let folder = folder.clone();
         let (settings, known) = (self.settings.clone(), self.known.clone());
-        self.writing.spawn(async move {
+        let writes = async move {
             let written = write(&folder, &settings, &known);
-            if let Some(ctx) = ctx {
-                ctx.request_repaint();
-            }
             (settings, written)
-        });
+        };
+        match ctx {
+            Some(ctx) => self.writing.spawn_waking(ctx, writes),
+            None => self.writing.spawn(writes),
+        }
     }
 
     /// Writes what is left as the window closes, and waits for that, not longer than
@@ -874,8 +873,8 @@ impl Checking {
             lane.stop = Stop::default();
             lane.of.clone_from(&lane.question);
             let (question, stop) = (lane.question.clone(), lane.stop.clone());
-            let (check, env, wake) = (self.check.clone(), self.env.clone(), ctx.clone());
-            lane.running.spawn(async move {
+            let (check, env) = (self.check.clone(), self.env.clone());
+            lane.running.spawn_waking(ctx, async move {
                 let asked = Asked {
                     text: &question.text,
                     meant: question.meant,
@@ -883,7 +882,6 @@ impl Checking {
                     stop: &stop,
                 };
                 let found = check(item, &asked);
-                wake.request_repaint();
                 (question, found)
             });
             ctx.request_repaint_after(Duration::from_millis(50));

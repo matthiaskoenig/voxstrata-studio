@@ -239,8 +239,8 @@ impl Maps {
                 continue;
             };
             let spec = map.spec.clone();
-            let (asked, ctx) = (self.asked.clone(), ctx.clone());
-            self.reads.spawn(async move {
+            let asked = self.asked.clone();
+            self.reads.spawn_waking(ctx, async move {
                 let go_on = || asked.load(Ordering::Relaxed) == now;
                 let read = async {
                     let image = MapImage::open(store, &spec).await;
@@ -249,7 +249,6 @@ impl Maps {
                     Ok(survey.map(|survey| (image, survey)))
                 };
                 let answer = read.await;
-                ctx.request_repaint();
                 (now, i, answer)
             });
         }

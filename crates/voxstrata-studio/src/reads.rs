@@ -190,6 +190,19 @@ impl<T: Send + 'static> InOrder<T> {
         self.reads.spawn(async move { (at, read.await) });
     }
 
+    /// Run `read`, and draw `ctx`'s window again once its result is there ([`Reads::spawn_waking`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn spawn_waking(
+        &mut self,
+        ctx: &egui::Context,
+        read: impl Future<Output = T> + Send + 'static,
+    ) {
+        let at = self.asked;
+        self.asked += 1;
+        self.reads
+            .spawn_waking(ctx, async move { (at, read.await) });
+    }
+
     /// The results since the last call, in the order their reads were asked for.
     pub fn take(&mut self) -> Vec<T> {
         self.early.extend(self.reads.take());

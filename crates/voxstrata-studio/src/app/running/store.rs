@@ -165,10 +165,9 @@ impl StudioApp {
         }
         opens.next = Some(now + OPEN_EVERY);
         opens.tried += u32::from(!goes);
-        let (number, ctx) = (opens.number, ctx.clone());
-        opens.reads.spawn(async move {
+        let number = opens.number;
+        opens.reads.spawn_waking(ctx, async move {
             let opened = Dataset::open_at(&path, None).await;
-            ctx.request_repaint();
             (number, opened.map_err(|e| e.to_string()))
         });
     }

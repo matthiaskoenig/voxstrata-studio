@@ -86,11 +86,10 @@ impl ThreadChecks {
         };
         self.of = Some(id);
         let checker = self.checker.take();
-        let (ctx, check) = (self.ctx.clone(), self.check.clone());
-        self.running.spawn(async move {
+        let check = self.check.clone();
+        self.running.spawn_waking(&self.ctx, async move {
             let checker = checker.unwrap_or_default();
             let checked = check(&checker, &study, &scene, &facts);
-            ctx.request_repaint();
             (id, checked, checker)
         });
     }
@@ -209,11 +208,10 @@ impl WorkerChecks {
         let Some(job) = self.waiting.take() else {
             return;
         };
-        let (ctx, worker) = (self.ctx.clone(), self.worker);
-        self.running.spawn(async move {
+        let worker = self.worker;
+        self.running.spawn_waking(&self.ctx, async move {
             let id = job.0;
             let asked = check_in(worker, job).await;
-            ctx.request_repaint();
             (id, asked)
         });
     }

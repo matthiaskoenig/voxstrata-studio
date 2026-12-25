@@ -227,10 +227,8 @@ impl Supplied {
 
     /// Reads `file`.
     fn read(&mut self, ctx: &Context, file: File) {
-        let ctx = ctx.clone();
-        self.reading.spawn(async move {
+        self.reading.spawn_waking(ctx, async move {
             let made = asked(worker(), &file.bytes, &file.of).await;
-            ctx.request_repaint();
             (file, made)
         });
     }

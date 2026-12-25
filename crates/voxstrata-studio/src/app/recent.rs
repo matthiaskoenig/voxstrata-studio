@@ -55,18 +55,16 @@ impl StudioApp {
         let ctx = self.base.ctx.clone();
         let list = self.settings().recent.clone();
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-        self.recent.opened.spawn(async move {
+        self.recent.opened.spawn_waking(&ctx, async move {
             // (one that is gone stays as it is written)
             let others = list.into_iter().filter_map(|known| {
                 let there = on_disk(&known)?;
                 (there != known).then_some((known, there))
             });
-            let opened = Opened {
+            Opened {
                 others: others.collect(),
                 path: on_disk(&path).unwrap_or(path),
-            };
-            ctx.request_repaint();
-            opened
+            }
         });
     }
 
@@ -107,16 +105,13 @@ impl StudioApp {
         }
         if self.recent.asked != list && self.recent.looking.in_flight() == 0 {
             self.recent.asked.clone_from(&list);
-            let ctx = ui.ctx().clone();
             let of = list.clone();
-            self.recent.looking.spawn(async move {
+            self.recent.looking.spawn_waking(ui.ctx(), async move {
                 let known = of.into_iter().map(|path| {
                     let there = path.is_file();
                     (path, there)
                 });
-                let known = known.collect();
-                ctx.request_repaint();
-                known
+                known.collect()
             });
         }
         let there = |path: &PathBuf| {

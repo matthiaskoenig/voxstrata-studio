@@ -878,7 +878,7 @@ impl StudioApp {
                 self.build.openings += 1;
                 let number = self.build.openings;
                 let disk = self.build.disk.clone();
-                self.build.opened.spawn(async move {
+                self.build.opened.spawn_waking(&ctx, async move {
                     let opened = match from {
                         Where::File(path) => {
                             let opened = disk.open(path.clone()).await;
@@ -886,7 +886,6 @@ impl StudioApp {
                         }
                         from => page_studies::read(from).await,
                     };
-                    ctx.request_repaint();
                     (number, opened)
                 });
             }
@@ -949,11 +948,7 @@ impl StudioApp {
             None => pick_file("Choose a study", ("Study", &["json"]), start),
         };
         let ctx = self.base.ctx.clone();
-        self.build.picked.spawn(async move {
-            let path = asked.await;
-            ctx.request_repaint();
-            path
-        });
+        self.build.picked.spawn_waking(&ctx, asked);
     }
 
     /// Asks for `wanted`, a file or a folder the study is to name. How its path is written is found
@@ -972,13 +967,12 @@ impl StudioApp {
             },
         };
         let ctx = self.base.ctx.clone();
-        self.build.named.spawn(async move {
+        self.build.named.spawn_waking(&ctx, async move {
             let path = asked.await;
             let path = path.map(|path| {
                 let path = written(wanted.from.as_deref(), &path);
                 path.map_err(|why| why.to_string())
             });
-            ctx.request_repaint();
             (wanted, path)
         });
     }
@@ -1089,10 +1083,9 @@ impl StudioApp {
     fn start_save(&mut self, mut job: SaveJob) {
         let ctx = self.base.ctx.clone();
         let disk = self.build.disk.clone();
-        self.build.saves.spawn(async move {
+        self.build.saves.spawn_waking(&ctx, async move {
             job.meet();
             let done = disk.save(job.files.clone(), job.read.clone()).await;
-            ctx.request_repaint();
             (job, done)
         });
     }
@@ -1222,8 +1215,7 @@ impl StudioApp {
             }
         }
         if self.build.opening.is_some() || self.saving() {
-            // (an answer may come just after its thread woke the window, and one that panicked
-            // wakes none)
+            // (what was read waits while something is asked)
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.build.scene.begin_pass();

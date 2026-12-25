@@ -9,7 +9,7 @@ use voxstrata_ui::{text, theme, weight};
 
 use super::StudioApp;
 
-/// How soon the window looks again whether they are written. (A thread that panicked wakes nobody.)
+/// How soon the window looks again whether they are written.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// How far the window is with closing over files that are being written.
