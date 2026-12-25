@@ -954,20 +954,26 @@ fn a_path_is_opened_only_by_the_answer_to_its_own_question() {
 }
 
 /// Without a root the compositions are those of the service itself: which these are goes by its
-/// command and the folder it runs in.
+/// program, and by the folder it runs in where the settings name one.
 #[test]
-fn a_service_of_another_command_or_folder_is_another() {
+fn a_service_of_another_program_or_folder_is_another() {
     let editor = Editor::whole();
-    let [here, there] = ["here", "there"].map(|name| editor.folder(name));
+    let [here, there] = ["here", "there"].map(|name| {
+        let folder = editor.folder(name).canonicalize().unwrap();
+        folder.display().to_string()
+    });
     let taken = editor.folder("taken");
-    let runs_in = |dir: &Path| {
-        let dir = dir.canonicalize().unwrap();
+    let program = editor.program.display().to_string();
+    let runs = |program: &str, more: &[&str], dir: &str| {
+        let mut command = vec![program, "serve"];
+        command.extend(more);
         editor.set(|compose| {
             compose["root"] = Value::Null;
             compose["dir"] = json!(dir);
+            compose["command"] = json!(command);
         });
     };
-    runs_in(&here);
+    runs(&program, &["--host", "127.0.0.1"], &here);
     let mut h = editor.given(None, &[&taken]);
     Page::open(&mut h).study("channel", Some(CHANNEL));
     until_said(&mut h, SAVED);
@@ -976,40 +982,100 @@ fn a_service_of_another_command_or_folder_is_another() {
     let study = taken.join("study.json");
     until(&mut h, "the study", |h| is_at(h, &study));
     drop(h);
-    // the command may hold what is not to lie beside a study
-    let beside = std::fs::read_to_string(taken.join("voxstrata-studio.json")).unwrap();
-    assert!(!beside.contains("fake-compose"), "{beside}");
+    // the arguments may hold what is not to lie beside a study, and nothing is made of them
+    let expected = json!({
+        "version": "studio-origin/1",
+        "composition": CHANNEL,
+        "service": {"kind": "started", "own": {"program": program, "dir": here}},
+    });
+    assert_eq!(json_of(&taken.join("voxstrata-studio.json")), expected);
     let edit = |h: &mut Window| {
         settle(h);
         palette(h, "Edit the model");
     };
-    // the same one
+    // other arguments leave it the same one
+    runs(&program, &[], &here);
     let mut h = editor.window(Some(&study));
     edit(&mut h);
     assert_eq!(composition_at(&opens(&mut h)).as_deref(), Some(CHANNEL));
     drop(h);
     // in another folder
-    runs_in(&there);
+    runs(&program, &[], &there);
     let mut h = editor.window(Some(&study));
     edit(&mut h);
     until_said(&mut h, "The model is somewhere else");
-    let named = here.canonicalize().unwrap().display().to_string();
-    assert_says(&h, &format!("\"Working folder\" to {named}"));
+    assert_says(&h, &format!("\"Working folder\" to {here}"));
     opens_nothing(&mut h);
     drop(h);
-    // by another command
-    runs_in(&here);
-    editor.set(|compose| {
-        compose["command"]
-            .as_array_mut()
-            .unwrap()
-            .push("--more".into());
-    });
+    // by another program: that is what is said, and not one place twice
+    runs("/opt/other/python", &[], &here);
     let mut h = editor.window(Some(&study));
     edit(&mut h);
     until_said(&mut h, "The model is somewhere else");
+    assert_says(
+        &h,
+        &format!(
+            "The study came from a service of the program {program}. The model editor works with one of the program /opt/other/python."
+        ),
+    );
+    assert!(!says(&h, "started in"), "{:?}", words(&h));
     opens_nothing(&mut h);
     drop(h);
+    editor.nothing_is_left(2);
+}
+
+/// Whether this is the process of `test` alone. If it is not, it is started and waited for: the
+/// folder a process works in is that of all its tests.
+fn is_alone(test: &str) -> bool {
+    const ALONE: &str = "VOXSTRATA_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let name = format!("studio::{test}");
+    let done = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&name, "--exact", "--nocapture"])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    let wrong = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}{wrong}");
+    assert!(said.contains("1 passed"), "{said}");
+    false
+}
+
+/// With the settings as they are at first, but for the program: neither a root nor a folder.
+#[test]
+fn the_model_is_edited_from_any_folder_studio_is_started_in() {
+    if !is_alone("the_model_is_edited_from_any_folder_studio_is_started_in") {
+        return;
+    }
+    let editor = Editor::whole();
+    editor.set(|compose| compose["root"] = Value::Null);
+    assert!(editor.bench.kept()["compose"]["dir"].is_null());
+    let taken = editor.folder("taken");
+    let mut h = editor.given(None, &[&taken]);
+    Page::open(&mut h).study("channel", Some(CHANNEL));
+    until_said(&mut h, SAVED);
+    settle(&mut h);
+    click(&mut h, "Take into the builder");
+    let study = taken.join("study.json");
+    until(&mut h, "the study", |h| is_at(h, &study));
+    drop(h);
+    let origin = json_of(&taken.join("voxstrata-studio.json"));
+    let before = std::env::current_dir().unwrap();
+    std::env::set_current_dir(editor.folder("elsewhere")).unwrap();
+    let mut h = editor.window(Some(&study));
+    settle(&mut h);
+    palette(&mut h, "Edit the model");
+    let address = opens(&mut h);
+    assert_eq!(composition_at(&address).as_deref(), Some(CHANNEL));
+    drop(h);
+    std::env::set_current_dir(before).unwrap();
+    // nothing of a folder is kept that the settings do not name
+    let program = editor.program.display().to_string();
+    let service = json!({"kind": "started", "own": {"program": program}});
+    assert_eq!(origin["service"], service);
     editor.nothing_is_left(2);
 }
 

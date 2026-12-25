@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use voxstrata_data::BoxFuture;
 
 use super::STUDY_FILE;
@@ -50,7 +49,7 @@ pub enum OriginService {
         /// The folder of its compositions; none for the service's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         root: Option<PathBuf>,
-        /// Without a root: what tells which folder is its own.
+        /// Without a root: what tells whose folder it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         own: Option<OwnFolder>,
     },
@@ -61,30 +60,51 @@ pub enum OriginService {
     },
 }
 
+impl OriginService {
+    /// Whether this is the service `other`, as far as both are known.
+    pub fn is(&self, other: &OriginService) -> bool {
+        match (self, other) {
+            (
+                OriginService::Started { root: None, own },
+                OriginService::Started {
+                    root: None,
+                    own: other,
+                },
+            ) => {
+                let [own, other] = [own, other].map(|own| own.clone().unwrap_or_default());
+                own.dir == other.dir && !own.is_of_another_program(&other)
+            }
+            _ => self == other,
+        }
+    }
+}
+
 /// What the own folder of a service that Studio starts goes by: it is where its program finds itself.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnFolder {
-    /// A digest of its command, SHA-256 in hex. (The command itself may hold what is not to lie
-    /// beside a study.)
-    pub command: String,
-    /// The folder it runs in.
-    pub dir: PathBuf,
+    /// Its program, as the settings name it; none where it is not known. (Not its arguments: they may
+    /// hold what is not to lie beside a study.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// The folder it runs in; none where the settings name none. (It is not the folder of Studio
+    /// then: that is another one with each way to start it, and the service is the same.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
 }
 
 impl OwnFolder {
     /// That of the service that `command` starts in `dir`.
-    pub fn of(command: &[String], dir: PathBuf) -> OwnFolder {
-        let mut digest = Sha256::new();
-        for word in command {
-            // (no word holds this end: two commands are not one by where their words part)
-            digest.update(word.as_bytes());
-            digest.update([0]);
-        }
-        let command = digest.finalize().into_iter().map(|b| format!("{b:02x}"));
+    pub fn of(command: &[String], dir: Option<PathBuf>) -> OwnFolder {
         OwnFolder {
-            command: command.collect(),
+            program: command.first().cloned(),
             dir,
         }
+    }
+
+    /// Whether the programs of this one and `other` are known to be two.
+    pub fn is_of_another_program(&self, other: &OwnFolder) -> bool {
+        let both = self.program.as_ref().zip(other.program.as_ref());
+        both.is_some_and(|(program, other)| program != other)
     }
 }
 

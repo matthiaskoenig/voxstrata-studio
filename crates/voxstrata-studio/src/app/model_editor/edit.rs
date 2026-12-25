@@ -123,7 +123,7 @@ pub(super) fn as_known(service: OriginService) -> OriginService {
         OriginService::Started { root, own } => OriginService::Started {
             root: root.map(whole),
             own: own.map(|own| OwnFolder {
-                dir: whole(own.dir),
+                dir: own.dir.map(whole),
                 ..own
             }),
         },
@@ -146,13 +146,42 @@ fn place_of(service: &OriginService) -> String {
         OriginService::Started {
             root: Some(root), ..
         } => shown(&root.display().to_string()),
-        OriginService::Started { own: Some(own), .. } => {
-            let dir = shown(&own.dir.display().to_string());
+        OriginService::Started {
+            own: Some(OwnFolder { dir: Some(dir), .. }),
+            ..
+        } => {
+            let dir = shown(&dir.display().to_string());
             format!("the own folder of a service started in {dir}")
         }
         OriginService::Started { .. } => "a service's own folder".to_owned(),
         OriginService::Named { address } => format!("the service at {}", shown(address)),
     }
+}
+
+/// That a study is `of` another service than the one that is `there`, in sentences.
+fn told_apart(of: &OriginService, there: &OriginService) -> String {
+    if let (
+        OriginService::Started { own: Some(own), .. },
+        OriginService::Started {
+            own: Some(other), ..
+        },
+    ) = (of, there)
+        && own.dir == other.dir
+        && let Some((program, other)) = own.program.as_ref().zip(other.program.as_ref())
+    {
+        // (their place is one, or not known: it would be named twice)
+        return format!(
+            "The study came from a service of the program {}. The model editor works with one of \
+             the program {}.",
+            shown(program),
+            shown(other)
+        );
+    }
+    format!(
+        "The study came from a composition in {}. The model editor works with {}.",
+        place_of(of),
+        place_of(there)
+    )
 }
 
 /// How the settings name `service`, in words.
@@ -166,11 +195,21 @@ fn setting_of(service: &OriginService) -> String {
             "Set \"{root}\" to {} in the Settings, and leave \"{address}\" empty.",
             shown(&folder.display().to_string())
         ),
-        OriginService::Started { own: Some(own), .. } => format!(
-            "Leave \"{root}\" and \"{address}\" empty in the Settings, set \"{dir}\" to {}, and \
-             \"{command}\" to what it was then.",
-            shown(&own.dir.display().to_string())
-        ),
+        OriginService::Started { own: Some(own), .. } => {
+            let mut said = match &own.dir {
+                Some(folder) => format!(
+                    "Leave \"{root}\" and \"{address}\" empty in the Settings, and set \"{dir}\" to {}.",
+                    shown(&folder.display().to_string())
+                ),
+                None => {
+                    format!("Leave \"{root}\", \"{address}\" and \"{dir}\" empty in the Settings.")
+                }
+            };
+            if let Some(program) = &own.program {
+                said += &format!(" \"{command}\" is to start with {}.", shown(program));
+            }
+            said
+        }
         OriginService::Started { .. } => {
             format!("Leave \"{root}\" and \"{address}\" empty in the Settings.")
         }
@@ -310,7 +349,7 @@ impl StudioApp {
         }
         // the one that the settings name is started where it is the study's
         if let Some(service) = named.into_iter().next_back() {
-            if service != wanted.service {
+            if !service.is(&wanted.service) {
                 part.editing.other = Some([wanted.service, service]);
                 return part.editing.give_up();
             }
@@ -326,7 +365,7 @@ impl StudioApp {
             Status::Starting | Status::Stopping => {}
             Status::Running(_) => {
                 if let Some(origin) = part.origin.clone()
-                    && origin != wanted.service
+                    && !origin.is(&wanted.service)
                 {
                     part.editing.other = Some([wanted.service, origin]);
                     return part.editing.give_up();
@@ -378,14 +417,7 @@ impl StudioApp {
         let question = Question {
             id: "another-model-editor",
             title: "The model is somewhere else".into(),
-            body: vec![
-                format!(
-                    "The study came from a composition in {}. The model editor works with {}.",
-                    place_of(of),
-                    place_of(there)
-                ),
-                format!("{}{then}", setting_of(of)),
-            ],
+            body: vec![told_apart(of, there), format!("{}{then}", setting_of(of))],
             buttons: &["Settings", "Cancel"],
             focus: 0,
         };

@@ -394,11 +394,8 @@ fn service_of(compose: &ComposeSettings) -> OriginService {
         },
         None => OriginService::Started {
             root: compose.root.clone(),
-            own: compose.root.is_none().then(|| {
-                // (without a folder it runs in Studio's)
-                let here = || std::env::current_dir().unwrap_or_default();
-                OwnFolder::of(&compose.command, compose.dir.clone().unwrap_or_else(here))
-            }),
+            own: (compose.root.is_none())
+                .then(|| OwnFolder::of(&compose.command, compose.dir.clone())),
         },
     })
 }

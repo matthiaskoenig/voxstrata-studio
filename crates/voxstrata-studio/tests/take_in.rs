@@ -12,7 +12,9 @@ use archive::{Entry, entry, stored, zip};
 use pollster::block_on;
 use serde_json::{Value, json};
 use voxstrata_studio::builder::files::{MAX_MODEL, MAX_SCENE, MAX_STUDY};
-use voxstrata_studio::builder::take_in::{Origin, OriginService, TakeInError, take_in};
+use voxstrata_studio::builder::take_in::{
+    Origin, OriginService, OwnFolder, TakeInError, origin_in, take_in,
+};
 use voxstrata_studio::unzip::{Limits, unzip};
 
 /// The files of the channel, as the editor's archive holds them.
@@ -544,4 +546,35 @@ fn where_a_study_came_from_is_written_beside_it_where_it_is_known() {
     let folder = tempfile::tempdir().unwrap();
     take(&archive, folder.path(), false).unwrap();
     assert!(!folder.path().join("voxstrata-studio.json").exists());
+}
+
+/// A program counts only where both are known: the files of the first builds of Studio name none, but
+/// a digest of the command.
+#[test]
+fn a_service_is_another_where_that_is_known() {
+    let of = |command: &[&str], dir: Option<&str>| {
+        let command: Vec<String> = command.iter().map(|&word| word.into()).collect();
+        OriginService::Started {
+            root: None,
+            own: Some(OwnFolder::of(&command, dir.map(Into::into))),
+        }
+    };
+    let python = of(&["python", "serve"], None);
+    assert!(python.is(&of(&["python", "serve", "--port", "1"], None)));
+    assert!(!python.is(&of(&["python3", "serve"], None)));
+    assert!(!python.is(&of(&["python", "serve"], Some("there"))));
+    let folder = tempfile::tempdir().unwrap();
+    let old = json!({
+        "version": "studio-origin/1",
+        "composition": "liver/channel",
+        "service": {"kind": "started", "own": {"command": "ab".repeat(32), "dir": "here"}},
+    });
+    std::fs::write(folder.path().join("voxstrata-studio.json"), old.to_string()).unwrap();
+    let old = origin_in(folder.path()).unwrap().unwrap().service;
+    for program in ["python", "python3"] {
+        let now = of(&[program, "serve"], Some("here"));
+        assert!(now.is(&old) && old.is(&now), "{program}");
+        assert!(!of(&[program, "serve"], Some("there")).is(&old));
+        assert!(!of(&[program, "serve"], None).is(&old));
+    }
 }
