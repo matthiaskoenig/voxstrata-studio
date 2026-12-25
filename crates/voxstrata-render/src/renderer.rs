@@ -7,17 +7,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::budgets::Ledger;
 use crate::cutaway::{Cutaways, Faces};
+use crate::fem::{FemError, Fems};
 use crate::glyphs::Glyphs;
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
+use crate::points::{Part, Points};
 use crate::slice::{Slices, plane_bricks};
+use crate::slide::{Plan, Rgba8Tile, SlideId, SlidePyramid, Slides, TileKey};
 use crate::tubes::Tubes;
-use crate::volume::gpu::{BRICK_BYTES, Volumes};
-use crate::volume::{BrickKey, VolumeGrid, select_bricks};
+use crate::volume::gpu::{BRICK_BYTES, Seen, Volumes};
+use crate::volume::{Brick, BrickKey, VolumeGrid, VolumeLimits, VolumeRefused, select_bricks};
 use crate::{
-    Budgets, Gpu, Hit, Layer, LayerId, LayerKind, MeshId, RenderScene, TriMesh, Tube, TubesId,
-    View, ViewId, VolumeId,
+    Budgets, CutawayLayer, FemGeometry, FemId, FemValues, Gpu, Hit, Layer, LayerId, LayerKind,
+    MeshId, Point, PointsId, RenderScene, TriMesh, Tube, TubesId, View, ViewId, VolumeId,
+    VolumeLayer,
 };
 
 /// The format of a view's colour texture: what hosts show and captures read.
@@ -43,6 +48,20 @@ pub struct RenderedView {
     pub levels: Vec<(LayerId, u8)>,
     /// Whether a part of a slice shown has no brick in the atlas at any level (drawn empty).
     pub missing: bool,
+    /// Per slide layer of the view: the level it shows and whether every tile of it in view is
+    /// there (else coarser or finer tiles stand in, or nothing is drawn yet).
+    pub slides: Vec<(LayerId, SlideShown)>,
+}
+
+/// What a view shows of a slide layer ([`RenderedView::slides`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlideShown {
+    /// The level drawn (0 the finest).
+    pub level: u8,
+    /// Its tiles in view.
+    pub tiles: u32,
+    /// Of them those there, drawn at the level.
+    pub resident: u32,
 }
 
 #[repr(C)]
@@ -72,6 +91,7 @@ struct ViewTarget {
     /// The levels and gaps of the slices last drawn ([`RenderedView`]).
     levels: Vec<(LayerId, u8)>,
     missing: bool,
+    slides: Vec<(LayerId, SlideShown)>,
     /// The lower-resolution target volumes are marched into when the view's volume scale is
     /// below 1.
     volume: Option<Box<ViewTarget>>,
@@ -89,8 +109,13 @@ struct Passes {
 pub struct Renderer {
     passes: Passes,
     meshes: Meshes,
+    fems: Fems,
+    /// The bytes held against the atlas's budget.
+    ledger: Ledger,
     tubes: Tubes,
+    points: Points,
     glyphs: Glyphs,
+    slides: Slides,
     targets: HashMap<ViewId, ViewTarget>,
     budgets: Budgets,
     volumes: Volumes,
@@ -107,6 +132,8 @@ pub struct Renderer {
     held: HashSet<ViewId>,
     /// The target picks draw into, and the reader of its depths.
     pick_target: Option<ViewTarget>,
+    /// The target a pick of a FEM surface writes its cell into (the pick target's size).
+    pick_cells: Option<wgpu::Texture>,
     probe: DepthProbe,
 }
 
@@ -124,15 +151,21 @@ impl Renderer {
     }
 
     /// Come back on `gpu` after the device was lost: every GPU resource made again (the
-    /// pipelines, the atlas, the views' targets), the volumes registered again with their grids.
-    /// The meshes are gone (their owner adds them again). Returns the bricks the atlas held, to be
-    /// uploaded again; the next frames draw them as they arrive.
+    /// pipelines, the atlas, the views' targets), the volumes registered again with their grids
+    /// and the slides with their pyramids. The meshes, tubes and FEM surfaces are gone (their
+    /// owner adds them again), and the slides' tiles (asked for again by
+    /// [`Renderer::slide_requests`]). Returns the bricks the atlas held, to be uploaded again;
+    /// the next frames draw them as they arrive.
     pub fn recover(&mut self, gpu: &Gpu) -> Vec<(VolumeId, BrickKey)> {
         let held = self.volumes.resident_all();
         let grids = self.volumes.grids();
         let mut fresh = Renderer::with_budgets(gpu, self.budgets);
         for (id, grid) in grids {
-            fresh.add_volume(gpu, id, grid);
+            // each was held before: the new device's limits are the adapter's again
+            let _ = fresh.add_volume(gpu, id, grid);
+        }
+        for (id, pyramid) in self.slides.pyramids() {
+            fresh.slides.add(*id, pyramid.clone());
         }
         // the generations go on, so a view drawn before is drawn again
         fresh.generation = self.generation + 1;
@@ -159,7 +192,8 @@ impl Renderer {
         )
     }
 
-    /// The number of bricks the atlas holds.
+    /// The number of bricks the atlas holds: its budget less the FEM surfaces'
+    /// ([`Renderer::fem_bytes`]), in bricks.
     pub fn atlas_slots(&self) -> u32 {
         self.volumes.capacity()
     }
@@ -197,9 +231,19 @@ impl Renderer {
         self.volumes.is_resident(id, key)
     }
 
-    /// Register a volume: its bricks can then be uploaded and drawn by volume layers.
-    pub fn add_volume(&mut self, gpu: &Gpu, id: VolumeId, grid: VolumeGrid) {
+    /// Register a volume: its bricks can then be uploaded and drawn by volume layers. A grid
+    /// beyond the device ([`VolumeGrid::refusal`]) is refused, with why.
+    pub fn add_volume(
+        &mut self,
+        gpu: &Gpu,
+        id: VolumeId,
+        grid: VolumeGrid,
+    ) -> Result<(), VolumeRefused> {
+        if let Some(why) = grid.refusal(&VolumeLimits::of(&gpu.caps.limits)) {
+            return Err(why);
+        }
         self.volumes.add(gpu, id, grid);
+        Ok(())
     }
 
     /// Upload `mesh` as `id` for [`crate::MeshLayer`]s (replacing the mesh of that id).
@@ -222,9 +266,44 @@ impl Renderer {
         self.generation += 1;
     }
 
+    /// How the pieces of `layer` are drawn in a view of `size` pixels through `camera`: as
+    /// capsules, flat, or not at all where they lie out of the view.
+    pub fn tubes_drawn(
+        &self,
+        layer: &crate::TubesLayer,
+        camera: &crate::Camera,
+        size: (u32, u32),
+    ) -> crate::TubesDrawn {
+        self.tubes.drawn(layer, camera, size)
+    }
+
     /// Forget tubes `id`: their layers draw nothing.
     pub fn remove_tubes(&mut self, id: TubesId) {
         if self.tubes.remove(id) {
+            self.generation += 1;
+        }
+    }
+
+    /// Upload `points` as points `id`, replacing the points of that id.
+    pub fn add_points(&mut self, gpu: &Gpu, id: PointsId, points: &[Point]) {
+        self.points.add(gpu, id, points);
+        self.generation += 1;
+    }
+
+    /// How many of the points of `layer` a view of `size` pixels through `camera` draws: all
+    /// of them, or of a dense set a part.
+    pub fn points_drawn(
+        &self,
+        layer: &crate::PointsLayer,
+        camera: &crate::Camera,
+        size: (u32, u32),
+    ) -> crate::PointsDrawn {
+        self.points.drawn(layer, camera, size)
+    }
+
+    /// Forget points `id`: their layers draw nothing.
+    pub fn remove_points(&mut self, id: PointsId) {
+        if self.points.remove(id) {
             self.generation += 1;
         }
     }
@@ -236,10 +315,161 @@ impl Renderer {
         }
     }
 
-    /// Upload brick `key` of volume `id`: [`crate::volume::BRICK`]^3 texels, x fastest, core
-    /// plus apron. Returns false when the atlas is full of bricks of the current frame.
-    pub fn upload_brick(&mut self, gpu: &Gpu, id: VolumeId, key: BrickKey, texels: &[f32]) -> bool {
-        let uploaded = self.volumes.upload(gpu, id, key, texels, self.frame);
+    /// Upload `geometry` as FEM surface `id` for [`crate::FemLayer`]s, replacing the surface of
+    /// that id and its values (missing until [`Renderer::set_fem_values`] gives them). Which
+    /// sides of its triangles carry an edge, and what lies across each, is decided here. The
+    /// surfaces take their bytes from the atlas's budget: the atlas is made again smaller
+    /// ([`Renderer::atlas_bytes`]), its bricks dropped to be uploaded again as after a lost
+    /// device ([`Renderer::is_resident`] says which are missing).
+    ///
+    /// # Errors
+    /// Refused, with nothing changed, if the adapter's vertex shaders cannot read storage
+    /// buffers, if a triangle names a position past those given or `cell_of` (or `tags`, unless
+    /// empty) has not one entry per triangle, if a buffer exceeds the device's limits, or if the
+    /// surfaces would leave the atlas less than a quarter of its budget.
+    pub fn add_fem(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        geometry: &FemGeometry,
+    ) -> Result<(), FemError> {
+        let prepared = Fems::prepare(gpu, geometry)?;
+        let after = self.fems.bytes() - self.fems.bytes_of(id) + prepared.bytes();
+        self.fem_budget(after)?;
+        self.change_fems(gpu, after, |fems, ledger| {
+            fems.insert(gpu, id, prepared, ledger)
+        });
+        Ok(())
+    }
+
+    /// Make the FEM pass's pipelines now, as a host does when it opens a mesh: the frame that
+    /// draws its first surface does not compile them (tens of ms on a software rasterizer).
+    /// Nothing where the adapter cannot draw surfaces ([`FemError::NoVertexStorage`]).
+    pub fn prepare_fems(&mut self, gpu: &Gpu) {
+        self.fems.make_pipelines(gpu);
+    }
+
+    /// Give FEM surface `id` its values at a time (a position or cell past those given has
+    /// none). Values for no surface of that id are dropped.
+    ///
+    /// # Errors
+    /// Refused, with nothing changed, if they exceed the device's limits or the atlas's budget
+    /// ([`Renderer::add_fem`]).
+    pub fn set_fem_values(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        values: FemValues<'_>,
+    ) -> Result<(), FemError> {
+        let bytes = Fems::check_values(gpu, &values)?;
+        if !self.fems.contains(id) {
+            return Ok(());
+        }
+        let after = self.fems.bytes() - self.fems.value_bytes_of(id) + bytes;
+        self.fem_budget(after)?;
+        self.change_fems(gpu, after, |fems, ledger| {
+            fems.set_values(gpu, id, values, ledger)
+        });
+        Ok(())
+    }
+
+    /// Forget FEM surface `id`: its layers draw nothing.
+    pub fn remove_fem(&mut self, gpu: &Gpu, id: FemId) {
+        // (a surface of no triangles holds no bytes and is forgotten too)
+        if self.fems.contains(id) {
+            let after = self.fems.bytes() - self.fems.bytes_of(id);
+            self.change_fems(gpu, after, |fems, ledger| {
+                fems.remove(id, ledger);
+            });
+        }
+    }
+
+    /// The bytes the FEM surfaces hold on the GPU: taken from the atlas's budget, the atlas as
+    /// much smaller ([`Renderer::atlas_bytes`]).
+    pub fn fem_bytes(&self) -> u64 {
+        self.fems.bytes()
+    }
+
+    /// The bytes of the brick atlas on the GPU: its budget less the FEM surfaces', in whole
+    /// bricks.
+    pub fn atlas_bytes(&self) -> u64 {
+        self.volumes.atlas_bytes()
+    }
+
+    /// The most bytes the atlas and the FEM surfaces held on the GPU at once since the renderer
+    /// was made: within the atlas's budget, the atlas made smaller before a surface is uploaded
+    /// and larger only after one is dropped.
+    pub fn peak_bytes(&self) -> u64 {
+        self.ledger.peak()
+    }
+
+    /// Make the atlas of a budget of `bytes` (none: its adapter's own), less what the FEM
+    /// surfaces hold, as [`Renderer::change_fems`] does: an atlas of another size is made anew,
+    /// its bricks read again as the views ask for them. A budget past the largest 3D texture is
+    /// that texture's.
+    pub fn set_atlas_budget(&mut self, gpu: &Gpu, bytes: Option<u64>) {
+        let own = Budgets::for_caps(&gpu.caps, cfg!(target_arch = "wasm32")).gpu_atlas_bytes;
+        let dim = u64::from(gpu.caps.limits.max_texture_dimension_3d);
+        let budget = bytes.unwrap_or(own).clamp(BRICK_BYTES, dim * dim * dim * 2);
+        if budget == self.budgets.gpu_atlas_bytes {
+            return;
+        }
+        self.budgets.gpu_atlas_bytes = budget;
+        let atlas = budget
+            .saturating_sub(self.fems.bytes())
+            .max(self.least_atlas_bytes());
+        self.volumes.resize(gpu, atlas, &mut self.ledger);
+        self.generation += 1;
+    }
+
+    /// The least the atlas keeps of its budget while FEM surfaces take the rest: a quarter (at
+    /// least a brick), so that a volume or voxel layer drawn beside a mesh still has its bricks
+    /// of a view (a quarter of 1 GiB holds 512 bricks: the planes and the coarse levels of a
+    /// view). A surface past the other three quarters is a mesh of millions of cells, past
+    /// what the kernels make.
+    fn least_atlas_bytes(&self) -> u64 {
+        (self.budgets.gpu_atlas_bytes / 4).max(BRICK_BYTES)
+    }
+
+    /// Whether FEM surfaces of `bytes` in all fit the atlas's budget.
+    fn fem_budget(&self, bytes: u64) -> Result<(), FemError> {
+        let available = self
+            .budgets
+            .gpu_atlas_bytes
+            .saturating_sub(self.least_atlas_bytes());
+        if bytes > available {
+            return Err(FemError::OverBudget { bytes, available });
+        }
+        Ok(())
+    }
+
+    /// Change the FEM surfaces by `change`, which leaves them `after` bytes in all at most, the
+    /// atlas made the size of its budget less what they hold: smaller before they grow (by
+    /// `after`), then the size of what they hold after the change, so that the two never hold
+    /// more than the budget at once (a surface or values replaced are destroyed before their
+    /// successors are made) and an atlas of the same size keeps its bricks. The views are
+    /// drawn again.
+    fn change_fems(&mut self, gpu: &Gpu, after: u64, change: impl FnOnce(&mut Fems, &mut Ledger)) {
+        let (budget, least) = (self.budgets.gpu_atlas_bytes, self.least_atlas_bytes());
+        let atlas = |fem: u64| budget.saturating_sub(fem).max(least);
+        if after > self.fems.bytes() {
+            let smaller = atlas(after);
+            self.volumes.resize(gpu, smaller, &mut self.ledger);
+        }
+        change(&mut self.fems, &mut self.ledger);
+        // the atlas of the bytes the surfaces hold now: an atlas of the same size keeps its
+        // bricks
+        let now = atlas(self.fems.bytes());
+        self.volumes.resize(gpu, now, &mut self.ledger);
+        self.generation += 1;
+    }
+
+    /// Upload brick `key` of volume `id`: its [`crate::volume::BRICK`]^3 texels (x fastest, core
+    /// plus apron) and its guide, made with it where it was made ([`Brick::new`]: the upload
+    /// copies them, and builds nothing on the thread drawing the frames). Returns false when
+    /// the atlas is full of bricks of the current frame.
+    pub fn upload_brick(&mut self, gpu: &Gpu, id: VolumeId, key: BrickKey, brick: &Brick) -> bool {
+        let uploaded = self.volumes.upload(gpu, id, key, brick, self.frame);
         if uploaded {
             self.generation += 1;
         }
@@ -256,7 +486,22 @@ impl Renderer {
 
     /// Read the bricks the rays missed (`wait`: block until the last frame's feedback arrived).
     pub fn collect_feedback(&mut self, gpu: &Gpu, wait: bool) {
-        self.volumes.collect_feedback(gpu, wait, self.frame);
+        // (a volume its rays read at other levels now is drawn again)
+        if self.volumes.collect_feedback(gpu, wait, self.frame) {
+            self.generation += 1;
+        }
+    }
+
+    /// How many of the open views ([`Renderer::keep_views`]) drew volume `id` by its rays.
+    pub fn volume_views(&self, id: VolumeId) -> usize {
+        self.volumes.views_of(id)
+    }
+
+    /// The volumes their rays draw from coarser levels than a voxel a pixel, so that the bricks
+    /// they need fit in their share of the atlas ([`RenderScene::volume_bricks`]), with by how
+    /// many levels; by id.
+    pub fn volumes_coarser(&self) -> Vec<(VolumeId, u8)> {
+        self.volumes.coarser()
     }
 
     /// The bricks `view` needs and the atlas lacks, coarse first, at most a frame's upload budget:
@@ -295,7 +540,7 @@ impl Renderer {
                 &v.camera,
                 size,
                 time,
-                self.volumes.capacity() as usize,
+                self.volumes.share(scene.volume_bricks) as usize,
             );
             for key in &selected {
                 if self.volumes.is_resident(volume, *key) {
@@ -315,6 +560,145 @@ impl Renderer {
         out.dedup();
         out.truncate((self.budgets.upload_bytes_per_frame / BRICK_BYTES).max(1) as usize);
         out
+    }
+
+    /// Register slide `id` by its pyramid (replacing one of the id, its tiles dropped where the
+    /// pyramid differs). Its tiles come by [`Renderer::upload_slide_tile`].
+    pub fn add_slide(&mut self, id: SlideId, pyramid: SlidePyramid) {
+        self.slides.add(id, pyramid);
+        self.generation += 1;
+    }
+
+    /// Forget slide `id` and its tiles.
+    pub fn remove_slide(&mut self, id: SlideId) {
+        if self.slides.remove(id) {
+            self.generation += 1;
+        }
+    }
+
+    /// Put `tile` of slide `id` on the GPU as `key`, filtered seamlessly with its neighbours
+    /// there; the least recently used tiles out down to the budget, never one drawn in the
+    /// frame. False where the slide, the tile or its size is not that of the pyramid.
+    pub fn upload_slide_tile(
+        &mut self,
+        gpu: &Gpu,
+        id: SlideId,
+        key: TileKey,
+        tile: &Rgba8Tile,
+    ) -> bool {
+        let uploaded = self.slides.upload(gpu, id, key, tile, self.frame);
+        if uploaded {
+            self.generation += 1;
+        }
+        uploaded
+    }
+
+    /// The tiles of slide `id` on the GPU.
+    pub fn slide_tiles(&self, id: SlideId) -> Vec<TileKey> {
+        self.slides.resident(id)
+    }
+
+    /// The number of the slides' tiles on the GPU.
+    pub fn slide_tile_count(&self) -> usize {
+        self.slides.tile_count()
+    }
+
+    /// The bytes of the slides' tiles on the GPU.
+    pub fn slide_bytes(&self) -> u64 {
+        self.slides.bytes()
+    }
+
+    /// The tiles the visible slide layers of `view` of `scene` at `size` pixels show and are
+    /// not on the GPU: first the coarsest level's tiles under those in view (a few, which
+    /// stand in for the rest while they come, so that no part of the view is empty), then
+    /// those of the level the view shows, nearest the view's centre first.
+    pub fn slide_requests(
+        &self,
+        scene: &RenderScene,
+        view: ViewId,
+        size: (u32, u32),
+    ) -> Vec<(SlideId, TileKey)> {
+        let Some(v) = scene.views.iter().find(|v| v.id == view) else {
+            return Vec::new();
+        };
+        let size = (size.0.max(1), size.1.max(1));
+        let mut out = Vec::new();
+        for id in &v.layers {
+            let Some(layer) = scene.layers.iter().find(|l| l.id == *id && l.visible) else {
+                continue;
+            };
+            let LayerKind::Slide(slide) = &layer.kind else {
+                continue;
+            };
+            let Some(plan) = self.slides.plan(slide, view, &v.camera, size) else {
+                continue;
+            };
+            // first the coarsest level's tiles under them (few, often one): they stand in for
+            // the rest at once until those come, so that a part of the view is never empty
+            let mut wanted = Vec::new();
+            if let Some(pyramid) = self.slides.pyramids().get(&slide.slide)
+                && let Some(top) = pyramid.levels.len().checked_sub(1)
+                && usize::from(plan.level) < top
+            {
+                let (level, coarsest) = (
+                    &pyramid.levels[usize::from(plan.level)],
+                    &pyramid.levels[top],
+                );
+                for key in &plan.visible {
+                    let (rows, cols) = coarsest.tiles_in(level.tile_box(key.tile));
+                    for row in rows[0]..rows[1] {
+                        for col in cols[0]..cols[1] {
+                            let coarse = TileKey {
+                                level: top as u8,
+                                tile: [row, col],
+                            };
+                            if !wanted.contains(&coarse) {
+                                wanted.push(coarse);
+                            }
+                        }
+                    }
+                }
+            }
+            wanted.extend(plan.visible);
+            for key in wanted {
+                if !self.slides.is_resident(slide.slide, key) && !out.contains(&(slide.slide, key))
+                {
+                    out.push((slide.slide, key));
+                }
+            }
+        }
+        out
+    }
+
+    /// What view `view` of `scene` at `size` pixels draws of slide layer `layer`; none where it
+    /// shows no part of a slide.
+    pub fn slide_plan(
+        &self,
+        scene: &RenderScene,
+        view: ViewId,
+        layer: LayerId,
+        size: (u32, u32),
+    ) -> Option<Plan> {
+        let v = scene.views.iter().find(|v| v.id == view)?;
+        let LayerKind::Slide(slide) = &scene.layers.iter().find(|l| l.id == layer)?.kind else {
+            return None;
+        };
+        self.slides
+            .plan(slide, view, &v.camera, (size.0.max(1), size.1.max(1)))
+    }
+
+    /// How many views share the slide budget (those whose last picture showed a slide).
+    pub fn slide_views(&self) -> usize {
+        self.slides.view_count()
+    }
+
+    /// Only the views `views` are drawn from now on (the panels open): the others' pictures
+    /// are let go, and their shares of the slide budget go to the views kept.
+    pub fn keep_views(&mut self, views: &[ViewId]) {
+        self.targets.retain(|v, _| views.contains(v));
+        self.held.retain(|v| views.contains(v));
+        self.slides.keep_views(views);
+        self.volumes.keep_views(views);
     }
 
     /// A renderer for a GPU with explicit budgets.
@@ -377,11 +761,15 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let volumes = Volumes::new(gpu, &budgets);
+        let mut ledger = Ledger::default();
+        let volumes = Volumes::new(gpu, &budgets, &mut ledger);
         Renderer {
             meshes: Meshes::new(gpu),
+            fems: Fems::default(),
             tubes: Tubes::new(gpu),
+            points: Points::new(gpu),
             glyphs: Glyphs::new(gpu),
+            slides: Slides::new(gpu, budgets.gpu_slide_bytes),
             passes: Passes {
                 slices: Slices::new(gpu, &volumes),
                 cutaways: Cutaways::new(gpu, &volumes),
@@ -391,6 +779,7 @@ impl Renderer {
             targets: HashMap::new(),
             budgets,
             volumes,
+            ledger,
             frame: 0,
             generation: 0,
             drawn_generation: 0,
@@ -398,6 +787,7 @@ impl Renderer {
             finished: Arc::new(AtomicU64::new(0)),
             held: HashSet::new(),
             pick_target: None,
+            pick_cells: None,
             probe: DepthProbe::new(&gpu.device),
         }
     }
@@ -444,9 +834,12 @@ impl Renderer {
                     | LayerKind::Slice(_)
                     | LayerKind::Cutaway(_)
                     | LayerKind::Mesh(_)
+                    | LayerKind::Fem(_)
                     | LayerKind::Tubes(_)
+                    | LayerKind::Points(_)
                     | LayerKind::Glyphs(_)
                     | LayerKind::Lines(_)
+                    | LayerKind::Slide(_)
             )
         }) {
             self.generation
@@ -477,6 +870,7 @@ impl Renderer {
                 redrawn: false,
                 levels: target.levels.clone(),
                 missing: target.missing,
+                slides: target.slides.clone(),
             };
         }
         if self.submitted - self.finished.load(Ordering::Acquire) >= limit {
@@ -491,6 +885,7 @@ impl Renderer {
                 redrawn: false,
                 levels: target.levels.clone(),
                 missing: target.missing,
+                slides: target.slides.clone(),
             };
         }
         self.held.remove(&view);
@@ -499,9 +894,18 @@ impl Renderer {
         let mut missing = false;
         for layer in drawn.layers.iter().filter(|l| l.visible) {
             match &layer.kind {
-                LayerKind::Volume(vol) => self.volumes.show_time(gpu, vol.volume, vol.time),
-                LayerKind::Cutaway(cut) => self.volumes.show_time(gpu, cut.volume, cut.time),
-                LayerKind::Mesh(_) => {}
+                LayerKind::Volume(VolumeLayer { volume, time, .. })
+                | LayerKind::Cutaway(CutawayLayer { volume, time, .. }) => {
+                    self.volumes.show_time(gpu, *volume, *time);
+                    let seen = Seen {
+                        view,
+                        camera: drawn.view.camera,
+                        size,
+                        layer: layer.kind.clone(),
+                    };
+                    self.volumes.see(*volume, scene.volume_bricks, seen);
+                }
+                LayerKind::Mesh(_) | LayerKind::Fem(_) => {}
                 LayerKind::Slice(slice) => {
                     self.volumes.show_time(gpu, slice.volume, slice.time);
                     let Some(grid) = self.volumes.grid(slice.volume).copied() else {
@@ -527,27 +931,57 @@ impl Renderer {
                 }
                 LayerKind::Box(_)
                 | LayerKind::Tubes(_)
+                | LayerKind::Points(_)
                 | LayerKind::Glyphs(_)
-                | LayerKind::Lines(_) => {}
+                | LayerKind::Lines(_)
+                | LayerKind::Slide(_) => {}
             }
+        }
+        if !drawn
+            .layers
+            .iter()
+            .any(|l| l.visible && matches!(l.kind, LayerKind::Slide(_)))
+        {
+            self.slides.forget_view(view);
         }
         if generation != 0 {
             self.drawn_generation = generation;
         }
         self.volumes.generation = self.generation;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        draw(
+        let plans = draw(
             &self.passes,
             &self.meshes,
+            &self.fems,
             &self.tubes,
+            &self.points,
             &self.glyphs,
             &mut self.volumes,
+            Some((&mut self.slides, view, self.frame)),
             gpu,
             &mut encoder,
             target,
             &drawn,
             None,
         );
+        let slides: Vec<(LayerId, SlideShown)> = plans
+            .into_iter()
+            .map(|(id, plan)| {
+                let resident = plan
+                    .quads
+                    .iter()
+                    .filter(|q| q.key.level == plan.level)
+                    .count();
+                (
+                    id,
+                    SlideShown {
+                        level: plan.level,
+                        tiles: plan.visible.len() as u32,
+                        resident: resident.min(plan.visible.len()) as u32,
+                    },
+                )
+            })
+            .collect();
         self.volumes.end_frame(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
         self.submitted += 1;
@@ -561,19 +995,22 @@ impl Renderer {
         target.drawn = Some(drawn);
         target.levels = levels.clone();
         target.missing = missing;
+        target.slides = slides.clone();
         RenderedView {
             texture,
             display,
             redrawn: true,
             levels,
             missing,
+            slides,
         }
     }
 
     /// The nearest layer of `view` under `pixel` (from its top left) as last drawn, and its point
     /// there: of a slice the plane's, of a volume that of its first opacity, of a cutaway that
-    /// of its faces (see-through or not), of a mesh that of its triangles; nothing where no
-    /// layer is (or the view was not drawn). Only the layers `among` are picked, when given.
+    /// of its faces (see-through or not), of a mesh that of its triangles, of a FEM surface that
+    /// of its triangles with their cell as the hit's item; nothing where no layer is (or the
+    /// view was not drawn). Only the layers `among` are picked, when given.
     pub fn pick(
         &mut self,
         gpu: &Gpu,
@@ -610,6 +1047,7 @@ impl Renderer {
                             layer: layer.id,
                             position,
                             item: 0,
+                            error: 0.0,
                         },
                     ));
                 }
@@ -621,6 +1059,7 @@ impl Renderer {
                             layer: layer.id,
                             position,
                             item,
+                            error: 0.0,
                         },
                     ));
                 }
@@ -642,9 +1081,11 @@ impl Renderer {
         let mut pick_target = pick_target;
         let row = self.probe.row(&gpu.device, layers.len() as u32);
         let row_view = row.create_view(&Default::default());
+        // the layers' depths, then the items of those which name one (a FEM surface's cell)
+        let n = layers.len() as u64;
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("pick"),
-            size: 4 * layers.len() as u64,
+            size: 8 * n,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -655,27 +1096,92 @@ impl Renderer {
                 LayerKind::Cutaway(c) => self.volumes.show_time(gpu, c.volume, c.time),
                 _ => {}
             }
-            let alone = Drawn {
-                view: View {
-                    layers: vec![layer.id],
-                    ..view_drawn.clone()
-                },
-                layers: vec![layer.clone()],
-                size,
-                generation: 0,
-            };
-            draw(
-                &self.passes,
-                &self.meshes,
-                &self.tubes,
-                &self.glyphs,
-                &mut self.volumes,
-                gpu,
-                &mut encoder,
-                &mut pick_target,
-                &alone,
-                Some(pixel),
-            );
+            if let LayerKind::Fem(fem) = &layer.kind {
+                let cells = match self.pick_cells.take() {
+                    Some(t) if (t.width(), t.height()) == size => t,
+                    _ => pick_cells(gpu, size),
+                };
+                let cells_view = cells.create_view(&Default::default());
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("fem pick"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &cells_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &pick_target.depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_scissor_rect(pixel[0], pixel[1], 1, 1);
+                    self.fems
+                        .draw(gpu, &mut pass, fem, &view_drawn.camera, size, true);
+                }
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &cells,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: pixel[0],
+                            y: pixel[1],
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 4 * (n + i as u64),
+                            bytes_per_row: None,
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.pick_cells = Some(cells);
+            } else {
+                let alone = Drawn {
+                    view: View {
+                        layers: vec![layer.id],
+                        ..view_drawn.clone()
+                    },
+                    layers: vec![layer.clone()],
+                    size,
+                    generation: 0,
+                };
+                draw(
+                    &self.passes,
+                    &self.meshes,
+                    &self.fems,
+                    &self.tubes,
+                    &self.points,
+                    &self.glyphs,
+                    &mut self.volumes,
+                    None,
+                    gpu,
+                    &mut encoder,
+                    &mut pick_target,
+                    &alone,
+                    Some(pixel),
+                );
+            }
             self.probe.read(
                 gpu,
                 &mut encoder,
@@ -783,25 +1289,31 @@ impl ViewTarget {
             drawn: None,
             levels: Vec::new(),
             missing: false,
+            slides: Vec::new(),
             volume: None,
         }
     }
 }
 
-/// Draw `drawn` into `target`; for a pick only at pixel `pick`, keeping the depth.
+/// Draw `drawn` into `target`; for a pick only at pixel `pick`, keeping the depth. The slides
+/// are drawn where `slides` (with the view and the frame) is given: the plans drawn, per
+/// slide layer.
 #[allow(clippy::too_many_arguments)]
 fn draw(
     passes: &Passes,
     meshes: &Meshes,
+    fems: &Fems,
     tubes: &Tubes,
+    points: &Points,
     glyphs: &Glyphs,
     volumes: &mut Volumes,
+    slides: Option<(&mut Slides, ViewId, u64)>,
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
     target: &mut ViewTarget,
     drawn: &Drawn,
     pick: Option<[u32; 2]>,
-) {
+) -> Vec<(LayerId, Plan)> {
     let aspect = drawn.size.0 as f32 / drawn.size.1.max(1) as f32;
     let view_proj = drawn.view.camera.view_proj(aspect);
     let uniforms = gpu
@@ -912,10 +1424,23 @@ fn draw(
     if let Some([x, y]) = pick {
         pass.set_scissor_rect(x, y, 1, 1);
     }
-    // the opaque faces and meshes first, with depth; the flat slices; the volumes, writing the
+    // the slides first, under all (a 2D view) or as a plane behind what lies on it; the opaque
+    // faces, meshes and FEM surfaces, with depth; the flat slices; the volumes, writing the
     // depth of their first opacity; the lines, under the depth test; what is see-through last,
-    // over all of it: a boundary's far side, then its near side, then see-through meshes
+    // over all of it: a boundary's far side, then its near side, then see-through meshes and
+    // FEM surfaces
     let camera = &drawn.view.camera;
+    let mut plans = Vec::new();
+    if let Some((slides, view, frame)) = slides {
+        for layer in drawn.layers.iter().filter(|l| l.visible) {
+            if let LayerKind::Slide(slide) = &layer.kind
+                && let Some(plan) =
+                    slides.draw(gpu, &mut pass, slide, view, frame, camera, drawn.size)
+            {
+                plans.push((layer.id, plan));
+            }
+        }
+    }
     for layer in drawn.layers.iter().filter(|l| l.visible) {
         match &layer.kind {
             LayerKind::Cutaway(cut) if !Cutaways::see_through(cut) => {
@@ -933,6 +1458,9 @@ fn draw(
             }
             LayerKind::Mesh(mesh) if !Meshes::see_through(mesh) => {
                 meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
+            }
+            LayerKind::Fem(fem) if !Fems::see_through(fem) => {
+                fems.draw(gpu, &mut pass, fem, camera, drawn.size, false)
             }
             _ => {}
         }
@@ -957,12 +1485,25 @@ fn draw(
             volumes.draw(gpu, &mut pass, vol, &drawn.view.camera, drawn.size);
         }
     }
-    // the opaque tubes, under the depth of what is opaque and of the volumes' first opacity
+    // the opaque tubes and points, under the depth of what is opaque and of the volumes' first
+    // opacity
     for layer in drawn.layers.iter().filter(|l| l.visible) {
-        if let LayerKind::Tubes(t) = &layer.kind
-            && !Tubes::see_through(t)
+        match &layer.kind {
+            LayerKind::Tubes(t) if !Tubes::see_through(t) => {
+                tubes.draw(gpu, &mut pass, t, camera, drawn.size)
+            }
+            LayerKind::Points(p) if !Points::see_through(p) => {
+                points.draw(gpu, &mut pass, p, Part::Inside, camera, drawn.size)
+            }
+            _ => {}
+        }
+    }
+    // the opaque points' antialiased rims over all that is opaque
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Points(p) = &layer.kind
+            && !Points::see_through(p)
         {
-            tubes.draw(gpu, &mut pass, t, camera, drawn.size);
+            points.draw(gpu, &mut pass, p, Part::Rims, camera, drawn.size);
         }
     }
     if let Some(buffer) = &vertex_buffer {
@@ -991,12 +1532,19 @@ fn draw(
             LayerKind::Mesh(mesh) if Meshes::see_through(mesh) => {
                 meshes.draw(gpu, &mut pass, mesh, camera, drawn.size)
             }
+            LayerKind::Fem(fem) if Fems::see_through(fem) => {
+                fems.draw(gpu, &mut pass, fem, camera, drawn.size, false)
+            }
             LayerKind::Tubes(t) if Tubes::see_through(t) => {
                 tubes.draw(gpu, &mut pass, t, camera, drawn.size)
+            }
+            LayerKind::Points(p) if Points::see_through(p) => {
+                points.draw(gpu, &mut pass, p, Part::Whole, camera, drawn.size)
             }
             _ => {}
         }
     }
+    plans
 }
 
 /// The twelve edges of a box layer as a line list.
@@ -1006,9 +1554,12 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
         | LayerKind::Slice(_)
         | LayerKind::Cutaway(_)
         | LayerKind::Mesh(_)
+        | LayerKind::Fem(_)
         | LayerKind::Tubes(_)
+        | LayerKind::Points(_)
         | LayerKind::Glyphs(_)
-        | LayerKind::Lines(_) => Vec::new(),
+        | LayerKind::Lines(_)
+        | LayerKind::Slide(_) => Vec::new(),
         LayerKind::Box(b) => {
             let corner = |i: usize| {
                 [
@@ -1017,16 +1568,38 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
                     if i & 4 == 0 { b.min.z } else { b.max.z },
                 ]
             };
+            // the part of the edge `from`-`to` which nothing fills
+            let free = |from: [f32; 3], to: [f32; 3]| match b.fill {
+                crate::BoxFill::Nothing => Some((from, to)),
+                crate::BoxFill::Whole => None,
+                crate::BoxFill::Kept(clip) => {
+                    // how far each end is past the plane, on the side cut away
+                    let m = clip.half_space();
+                    let normal = glam::Vec3::new(m[0], m[1], m[2]);
+                    let (a, b) = (glam::Vec3::from(from), glam::Vec3::from(to));
+                    let (da, db) = (normal.dot(a) - m[3], normal.dot(b) - m[3]);
+                    match (da > 0.0, db > 0.0) {
+                        (false, false) => None,
+                        (true, true) => Some((from, to)),
+                        (past_a, _) => {
+                            let on = (a + (b - a) * (da / (da - db))).to_array();
+                            Some(if past_a { (from, on) } else { (on, to) })
+                        }
+                    }
+                }
+            };
             let mut out = Vec::with_capacity(24);
             for i in 0..8usize {
                 for bit in [1usize, 2, 4] {
-                    if i & bit == 0 {
+                    if i & bit == 0
+                        && let Some((from, to)) = free(corner(i), corner(i | bit))
+                    {
                         out.push(LineVertex {
-                            position: corner(i),
+                            position: from,
                             color: b.color,
                         });
                         out.push(LineVertex {
-                            position: corner(i | bit),
+                            position: to,
                             color: b.color,
                         });
                     }
@@ -1035,6 +1608,24 @@ fn line_vertices(layer: &Layer) -> Vec<LineVertex> {
             out
         }
     }
+}
+
+/// The target a pick of a FEM surface writes the cell under its pixel into, of `size` px.
+fn pick_cells(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pick cells"),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: crate::fem::PICK_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
 }
 
 /// Read an RGBA8 texture back to the host.

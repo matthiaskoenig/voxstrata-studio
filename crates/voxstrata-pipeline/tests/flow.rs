@@ -149,7 +149,7 @@ fn arrows_thin_by_powers_of_two_when_zoomed_out() {
     assert_eq!(spacing(0.5), 80.0);
     for px_per_um in [2.4, 0.5] {
         let s = spacing(px_per_um);
-        let shown = arrows::grid(&field, 1.0, 10.0, px_per_um, 24.0);
+        let shown = arrows::grid(&field, 10.0, px_per_um, 24.0).arrows;
         // on the grid anchored at the origin, a spacing apart
         for a in shown.iter() {
             assert_eq!((f64::from(a.at.x) / s).fract(), 0.0, "{a:?}");
@@ -158,7 +158,7 @@ fn arrows_thin_by_powers_of_two_when_zoomed_out() {
         }
         let per_row = (200.0 / s).ceil() as usize - 1;
         assert_eq!(shown.len(), per_row * per_row, "{s} um apart");
-        // the fastest arrow is 0.8 of the spacing
+        // all as fast, all full length: 0.8 of the spacing
         assert!(
             (shown[0].length - 0.8 * s as f32).abs() < 1e-3,
             "{}",
@@ -179,9 +179,9 @@ fn no_arrow_at_zero_velocity_or_on_the_border() {
             [0.0, 1.0, 0.0]
         }
     });
-    let shown = arrows::grid(&field, 1.0, 10.0, 2.4, 24.0);
+    let shown = arrows::grid(&field, 10.0, 2.4, 24.0).arrows;
     assert!(!shown.is_empty());
-    for a in &shown {
+    for a in shown.iter() {
         // (a point on a voxel's face takes the voxel above it)
         assert!(a.at.x >= 100.0, "no arrow where it is still: {a:?}");
         assert!(a.at.y < 143.0, "none off the tissue: {a:?}");
@@ -199,21 +199,49 @@ fn no_arrow_at_zero_velocity_or_on_the_border() {
 #[test]
 fn an_arrow_on_a_slice_is_its_in_plane_projection_coloured_by_whole_speed() {
     let field = velocity(|_, _| [3.0, 4.0, 12.0]);
-    let shown = arrows::grid(&field, 13.0, 10.0, 2.4, 24.0);
-    let a = shown[0];
+    let shown = arrows::grid(&field, 10.0, 2.4, 24.0);
+    let a = shown.arrows[0];
     assert!((a.dir - Vec3::new(0.6, 0.8, 0.0)).length() < 1e-5, "{a:?}");
     assert_eq!(a.speed, 13.0);
-    // its length that of the speed in its plane: a ln(1 + 5 / v0), 0.8 of the spacing at vmax
-    let v0 = 13.0f32 / 100.0;
-    let expected = 8.0 * (1.0 + 5.0 / v0).ln() / 101f32.ln();
-    assert!(
-        (a.length - expected).abs() < 1e-3,
-        "{} {expected}",
-        a.length
-    );
+    // its length that of the speed in its plane (5): as fast as all, full length
+    assert_eq!(shown.full, 5.0);
+    assert!((a.length - 8.0).abs() < 1e-3, "{}", a.length);
     // straight across the plane: none
     let across = velocity(|_, _| [0.0, 0.0, 2.0]);
-    assert!(arrows::grid(&across, 2.0, 10.0, 2.4, 24.0).is_empty());
+    assert!(arrows::grid(&across, 10.0, 2.4, 24.0).arrows.is_empty());
+}
+
+#[test]
+fn arrows_are_full_length_from_the_95th_percentile_of_their_speeds() {
+    // speeds of 1 to 19 um/s across x, and hot spots of 10 mm/s on the last row
+    let field = velocity(|x, y| {
+        let speed = if y > 185.0 && x < 100.0 {
+            1e4
+        } else {
+            (x / 10.0) as f32
+        };
+        [speed, 0.0, 0.0]
+    });
+    let shown = arrows::grid(&field, 10.0, 2.4, 24.0);
+    let mut speeds: Vec<f32> = shown.arrows.iter().map(|a| a.speed).collect();
+    speeds.sort_by(f32::total_cmp);
+    // the speed as fast as 95 % of the arrows (the nearest rank), not the hot spot's
+    let rank = (0.95 * speeds.len() as f32).ceil() as usize - 1;
+    assert_eq!(shown.full, speeds[rank]);
+    assert!(shown.full < 100.0, "{}", shown.full);
+    let v0 = shown.full / 100.0;
+    for a in shown.arrows.iter() {
+        // a ln(1 + v / v0), 0.8 of the spacing from the 95th percentile on (the hot spot too)
+        let expected = 8.0 * (1.0f32 + a.speed.min(shown.full) / v0).ln() / 101f32.ln();
+        assert!((a.length - expected).abs() < 1e-3, "{a:?} {expected}");
+    }
+    // the arrows of the middling speeds are long enough to read their direction
+    let middle = shown
+        .arrows
+        .iter()
+        .find(|a| a.at.x == 90.0 && a.at.y == 100.0)
+        .unwrap();
+    assert!(middle.length > 0.5 * 8.0, "{middle:?}");
 }
 
 #[test]
@@ -279,4 +307,59 @@ fn flow_lines_follow_the_velocity_and_stop_where_it_has_no_value() {
     );
     assert_eq!(seeds.len(), 256);
     assert_eq!(seeds[0], Vec3::new(2.5, 1.25, 7.0));
+}
+
+#[test]
+fn a_boundary_tag_is_outlined_where_the_field_ends_from_its_own_side() {
+    use voxstrata_data::TagKind;
+    use voxstrata_pipeline::contours::tag_outlines;
+    // 4 x 3 voxels of 1 um: the domain the left two columns (x < 2); a vein's wall (bit 0,
+    // outside) on the third column, the outer cut (bit 1, inside) on the first, a bead (bit 2,
+    // a region) on the fourth
+    let domain = slice(4, 3, |x, _| if x < 2.0 { 1.0 } else { 0.0 });
+    let tags = slice(4, 3, |x, _| match x as u32 {
+        0 => 2.0,
+        2 => 1.0,
+        3 => 4.0,
+        _ => 0.0,
+    });
+    let kinds = [
+        TagKind::BoundaryOutside,
+        TagKind::BoundaryInside,
+        TagKind::Region,
+    ];
+    let lines = tag_outlines(&tags, &domain, &kinds, 0b111);
+    let length = |segments: &[[[f32; 3]; 2]]| -> f32 {
+        segments
+            .iter()
+            .map(|[a, b]| ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt())
+            .sum()
+    };
+    // the wall: along x = 2 (the border of the second and third columns), between the voxels'
+    // centres and round the corners of the domain (marching squares cut them)
+    let within = |segments: &[[[f32; 3]; 2]], lo: f32, hi: f32| {
+        segments
+            .iter()
+            .flatten()
+            .all(|p| p[0] >= lo - 1e-6 && p[0] <= hi + 1e-6)
+    };
+    assert!(within(&lines[0], 1.75, 2.0), "{:?}", lines[0]);
+    let wall = length(&lines[0]);
+    assert!(wall > 2.5 && wall < 3.0, "{wall}");
+    // the cut: along the grid's sides where its voxels (the first column) are, x = 0 and the
+    // first column's ends, up to the next voxel's centre
+    assert!(within(&lines[1], 0.0, 1.0), "{:?}", lines[1]);
+    let side: f32 = lines[1]
+        .iter()
+        .filter(|[a, b]| a[0] == 0.0 && b[0] == 0.0)
+        .map(|[a, b]| (b[1] - a[1]).abs())
+        .sum();
+    assert!((side - 2.0).abs() < 1e-5, "{side}");
+    let cut = length(&lines[1]);
+    // a region tag: no outline
+    assert!(lines[2].is_empty());
+    // a tag not shown: none, and the border is no other tag's
+    let lines = tag_outlines(&tags, &domain, &kinds, 0b010);
+    assert!(lines[0].is_empty());
+    assert!((length(&lines[1]) - cut).abs() < 1e-5);
 }

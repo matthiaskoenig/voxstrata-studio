@@ -1,6 +1,6 @@
-//! The flow's planes and lines, read off the frame for the presenter: a store's flow images are
-//! opened once, then each plane or line set the panels lack is read from the bricks and handed
-//! back.
+//! The flow's planes and lines and the tags' planes, read off the frame for the presenter: a
+//! store's flow images are opened once, then each plane or line set the panels lack is read
+//! from the bricks and handed back.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,7 +37,11 @@ impl FlowHost {
                     opened.insert(name.clone(), source);
                 }
             }
-            (epoch, FlowImages::of(&names, |n| opened.get(n).cloned()))
+            let tags = store.tags();
+            (
+                epoch,
+                FlowImages::of(&names, &tags, |n| opened.get(n).cloned()),
+            )
         });
     }
 
@@ -58,6 +62,7 @@ impl FlowHost {
                     match &want {
                         FlowWant::Pressure(_) => "the pressure",
                         FlowWant::Vectors(_) | FlowWant::Lines { .. } => "the vectors",
+                        FlowWant::Tags(_) => "the tags",
                     }
                 )),
                 Err(_) => {}

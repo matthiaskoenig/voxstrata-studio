@@ -15,16 +15,18 @@ use std::time::Duration;
 
 use voxstrata_data::schedule::{Priority, Request};
 use voxstrata_data::volume::BrickSource;
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_render::volume::{BrickKey, VolumeGrid, VolumeRefused};
 use voxstrata_render::{
-    Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, RenderScene, Renderer, TriMesh, Tube, ViewId,
-    VolumeId,
+    FemGeometry, FemId, Gpu, Hit, LayerId, MAX_TREES, MeshId, PickFuture, Point, PointsId,
+    RenderScene, Renderer, SlideId, TileKey, TriMesh, Tube, ViewId, VolumeId,
 };
 
 use crate::bridge::{
-    FrameTime, FromWorker, SourceDesc, SourceSpec, Status, ToWorker, ViewFrame, Wish, WorkerFrame,
+    FemData, FrameTime, FromWorker, SlideRefusal, SlideSpec, SourceDesc, SourceSpec, Status,
+    ToWorker, ViewFrame, Wish, WorkerFrame,
 };
 use crate::loader::Loader;
+use crate::tiles::TileLoader;
 
 /// Where a panel's canvas goes under the window, as egui placed it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +89,13 @@ pub struct Drawn {
 struct Local {
     renderer: Renderer,
     loader: Loader,
+    /// The slides' tile reader, and the tiles the panels of this frame wish for.
+    tiles: TileLoader,
+    tile_wishes: Vec<(SlideId, TileKey)>,
+    /// The FEM surfaces refused, with why.
+    refused: Vec<(FemId, String)>,
+    /// The volumes refused, with why.
+    volumes_refused: Vec<(VolumeId, VolumeRefused)>,
 }
 
 struct Remote {
@@ -112,6 +121,14 @@ struct Remote {
     shown: Vec<(egui::Id, u64, f32)>,
     /// Whether the worker stopped answering (its device failed).
     failed: Option<String>,
+    /// The FEM surfaces the worker refused, with why.
+    refused: Vec<(FemId, String)>,
+    /// The slides the worker does not show, with why.
+    slides_refused: Vec<(SlideId, u64, SlideRefusal)>,
+    /// The views last said to be open ([`Stage::keep_views`]).
+    views_kept: Option<Vec<ViewId>>,
+    /// The volumes the worker refused, with why.
+    volumes_refused: Vec<(VolumeId, VolumeRefused)>,
 }
 
 enum Kind {
@@ -125,6 +142,8 @@ pub struct Stage {
     kind: Kind,
     /// Each panel's last scene (its view and size), for a picture of it.
     last: HashMap<u64, (ViewId, (u32, u32), RenderScene)>,
+    /// The slides added so far: each add's generation, which a late refusal names.
+    slides_added: u64,
 }
 
 impl Stage {
@@ -135,8 +154,13 @@ impl Stage {
             kind: Kind::Local(Box::new(Local {
                 renderer: Renderer::new(gpu),
                 loader: Loader::new(workers),
+                tiles: TileLoader::new(),
+                tile_wishes: Vec::new(),
+                refused: Vec::new(),
+                volumes_refused: Vec::new(),
             })),
             last: HashMap::new(),
+            slides_added: 0,
         }
     }
 
@@ -167,8 +191,13 @@ impl Stage {
                 frames: Vec::new(),
                 shown: Vec::new(),
                 failed: None,
+                refused: Vec::new(),
+                slides_refused: Vec::new(),
+                views_kept: None,
+                volumes_refused: Vec::new(),
             })),
             last: HashMap::new(),
+            slides_added: 0,
         }
     }
 
@@ -212,8 +241,11 @@ impl Stage {
         });
         match &mut self.kind {
             Kind::Local(l) => {
-                l.renderer.add_volume(&self.gpu, id, grid);
-                l.loader.add_source(id, source, desc);
+                // a grid beyond the device is not read: its panels say why
+                match l.renderer.add_volume(&self.gpu, id, grid) {
+                    Ok(()) => l.loader.add_source(id, source, desc),
+                    Err(why) => l.volumes_refused.push((id, why)),
+                }
                 Ok(())
             }
             Kind::Remote(r) => {
@@ -268,6 +300,25 @@ impl Stage {
         }
     }
 
+    /// Point set `id`, replacing the one of that id.
+    pub fn add_points(&mut self, id: PointsId, points: &[Point]) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.add_points(&self.gpu, id, points),
+            Kind::Remote(r) => r.link.send(&ToWorker::Points {
+                id,
+                points: points.to_vec(),
+            }),
+        }
+    }
+
+    /// Forget point set `id`.
+    pub fn remove_points(&mut self, id: PointsId) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.remove_points(id),
+            Kind::Remote(r) => r.link.send(&ToWorker::RemovePoints { id }),
+        }
+    }
+
     /// Mesh `id`, replacing the one of that id.
     pub fn add_mesh(&mut self, id: MeshId, mesh: &TriMesh) {
         match &mut self.kind {
@@ -287,6 +338,95 @@ impl Stage {
         }
     }
 
+    /// Make the FEM pass ready before a mesh's first surface (where the panels are drawn: in
+    /// a worker, it does so with the first surface, off the window's thread).
+    pub fn prepare_fems(&mut self) {
+        if let Kind::Local(l) = &mut self.kind {
+            l.renderer.prepare_fems(&self.gpu);
+        }
+    }
+
+    /// FEM surface `id` of `geometry`, replacing the one of that id. A refusal is kept for
+    /// [`Stage::take_fem_refusals`].
+    pub fn add_fem(&mut self, id: FemId, geometry: &FemGeometry) {
+        match &mut self.kind {
+            Kind::Local(l) => {
+                if let Err(e) = l.renderer.add_fem(&self.gpu, id, geometry) {
+                    l.refused
+                        .push((id, voxstrata_doc::present::fem_refusal(&e)));
+                }
+            }
+            Kind::Remote(r) => r.link.send(&ToWorker::Fem {
+                id,
+                geometry: geometry.clone(),
+            }),
+        }
+    }
+
+    /// The values of FEM surface `id` at a time. A refusal is kept for
+    /// [`Stage::take_fem_refusals`].
+    pub fn set_fem_values(&mut self, id: FemId, values: FemData) {
+        match &mut self.kind {
+            Kind::Local(l) => {
+                if let Err(e) = l.renderer.set_fem_values(&self.gpu, id, values.as_values()) {
+                    l.refused
+                        .push((id, voxstrata_doc::present::fem_refusal(&e)));
+                }
+            }
+            Kind::Remote(r) => r.link.send(&ToWorker::FemValues { id, values }),
+        }
+    }
+
+    /// Forget FEM surface `id`.
+    pub fn remove_fem(&mut self, id: FemId) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.remove_fem(&self.gpu, id),
+            Kind::Remote(r) => r.link.send(&ToWorker::RemoveFem { id }),
+        }
+    }
+
+    /// The FEM surfaces refused since the last call, with why (as a panel says it).
+    pub fn take_fem_refusals(&mut self) -> Vec<(FemId, String)> {
+        match &mut self.kind {
+            Kind::Local(l) => std::mem::take(&mut l.refused),
+            Kind::Remote(r) => std::mem::take(&mut r.refused),
+        }
+    }
+
+    /// Only the views `views` are open (the panels' views): the pictures of the others and
+    /// their shares of the slide budget are let go. A view open but not drawn in a frame (its
+    /// variable opening) is kept.
+    pub fn keep_views(&mut self, views: &[ViewId]) {
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.keep_views(views),
+            Kind::Remote(r) => {
+                if r.views_kept.as_deref() != Some(views) {
+                    r.link.send(&ToWorker::KeepViews {
+                        views: views.to_vec(),
+                    });
+                    r.views_kept = Some(views.to_vec());
+                }
+            }
+        }
+    }
+
+    /// The slides the worker does not show since the last call, with why (none on the
+    /// window's thread, which says so as it adds one).
+    pub fn take_slide_refusals(&mut self) -> Vec<(SlideId, u64, SlideRefusal)> {
+        match &mut self.kind {
+            Kind::Local(_) => Vec::new(),
+            Kind::Remote(r) => std::mem::take(&mut r.slides_refused),
+        }
+    }
+
+    /// The volumes refused since the last call, with why.
+    pub fn take_volume_refusals(&mut self) -> Vec<(VolumeId, VolumeRefused)> {
+        match &mut self.kind {
+            Kind::Local(l) => std::mem::take(&mut l.volumes_refused),
+            Kind::Remote(r) => std::mem::take(&mut r.volumes_refused),
+        }
+    }
+
     /// Drop volume `id`'s bricks of `time` (written further since they were read).
     pub fn forget_time(&mut self, id: VolumeId, time: u32) {
         match &mut self.kind {
@@ -300,6 +440,28 @@ impl Stage {
         }
     }
 
+    /// Make the atlas of a budget of `mib` MiB (none: the adapter's own), its bricks read again
+    /// as the views ask for them (`?budget=`).
+    pub fn set_atlas_budget(&mut self, mib: Option<u32>) {
+        let bytes = mib.map(|m| u64::from(m) << 20);
+        match &mut self.kind {
+            Kind::Local(l) => l.renderer.set_atlas_budget(&self.gpu, bytes),
+            Kind::Remote(r) => {
+                // the worker's atlas is made anew: it holds none of the bricks it held
+                r.resident.clear();
+                r.link.send(&ToWorker::AtlasBudget { bytes });
+            }
+        }
+    }
+
+    /// The bytes of the atlas's budget on the window's device (none where a worker draws).
+    pub fn atlas_budget(&self) -> Option<u64> {
+        match &self.kind {
+            Kind::Local(l) => Some(l.renderer.budgets().gpu_atlas_bytes),
+            Kind::Remote(_) => None,
+        }
+    }
+
     /// The bricks the atlas holds.
     pub fn atlas_slots(&self) -> u32 {
         match &self.kind {
@@ -308,11 +470,27 @@ impl Stage {
         }
     }
 
+    /// The bytes the FEM surfaces hold on the device now (geometry and values).
+    pub fn fem_bytes(&self) -> u64 {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.fem_bytes(),
+            Kind::Remote(r) => r.status.fem_bytes,
+        }
+    }
+
     /// The bricks in the atlas now.
     pub fn atlas_used(&self) -> u32 {
         match &self.kind {
             Kind::Local(l) => l.renderer.atlas_used(),
             Kind::Remote(r) => r.status.atlas_used,
+        }
+    }
+
+    /// The volumes the 3D views draw from coarser levels than a voxel a pixel, with by how many.
+    pub fn volumes_coarser(&self) -> Vec<(VolumeId, u8)> {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.volumes_coarser(),
+            Kind::Remote(r) => r.status.coarser.clone(),
         }
     }
 
@@ -349,6 +527,107 @@ impl Stage {
         }
     }
 
+    /// Slide `id` of `slide`'s pyramid, its tiles read from `slide` here or (in a worker) where
+    /// `spec` says, replacing the slide of that id. Fails where its tiles do not fit this GPU's
+    /// textures, or a worker draws and nothing says where the slide is; a worker which does
+    /// not show it says so later ([`Stage::take_slide_refusals`]), naming this add by the
+    /// generation returned.
+    pub fn add_slide(
+        &mut self,
+        id: SlideId,
+        slide: Arc<voxstrata_io::slide::Slide>,
+        spec: Option<SlideSpec>,
+    ) -> Result<u64, SlideRefusal> {
+        let pyramid = slide.pyramid();
+        self.slides_added += 1;
+        let generation = self.slides_added;
+        match &mut self.kind {
+            Kind::Local(l) => {
+                let max_side = self.gpu.caps.limits.max_texture_dimension_2d;
+                if let Some(tile) = voxstrata_render::slide::oversized_tile(&pyramid, max_side) {
+                    let most = voxstrata_render::slide::most_tile_side(max_side);
+                    return Err(SlideRefusal::TooLarge { tile, most });
+                }
+                l.renderer.add_slide(id, pyramid);
+                l.tiles.add_slide(id, Some(slide), spec);
+                Ok(generation)
+            }
+            Kind::Remote(r) => {
+                let spec = spec.ok_or_else(|| {
+                    SlideRefusal::Unopened("the render worker cannot read this slide".into())
+                })?;
+                r.link.send(&ToWorker::Slide {
+                    id,
+                    generation,
+                    pyramid,
+                    spec,
+                });
+                Ok(generation)
+            }
+        }
+    }
+
+    /// Forget slide `id` and its tiles.
+    pub fn remove_slide(&mut self, id: SlideId) {
+        match &mut self.kind {
+            Kind::Local(l) => {
+                l.renderer.remove_slide(id);
+                l.tiles.remove_slide(id);
+            }
+            Kind::Remote(r) => r.link.send(&ToWorker::RemoveSlide { id }),
+        }
+    }
+
+    /// Ask again for the slides' tiles that failed for good.
+    pub fn retry_tiles(&mut self) {
+        match &mut self.kind {
+            Kind::Local(l) => l.tiles.retry_failed(),
+            Kind::Remote(r) => r.link.send(&ToWorker::RetrySlides),
+        }
+    }
+
+    /// The slides' tiles wished for and not arrived.
+    pub fn tiles_pending(&self) -> usize {
+        match &self.kind {
+            Kind::Local(l) => l.tiles.pending(),
+            Kind::Remote(r) => r.status.tiles_pending as usize,
+        }
+    }
+
+    /// The slides' tiles that failed for good, with why.
+    pub fn tiles_failed(&self) -> Vec<(SlideId, TileKey, voxstrata_data::DataError)> {
+        match &self.kind {
+            Kind::Local(l) => l.tiles.failed(),
+            Kind::Remote(r) => r.status.tiles_failed.clone(),
+        }
+    }
+
+    /// How many tiles of the slides are on the device which draws them (the window's, or the
+    /// worker's).
+    pub fn tiles_resident(&self) -> usize {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.slide_tile_count(),
+            Kind::Remote(r) => r.status.tiles_resident as usize,
+        }
+    }
+
+    /// How many views share the slide budget on the window's device (none where a worker
+    /// draws).
+    pub fn slide_views(&self) -> usize {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.slide_views(),
+            Kind::Remote(_) => 0,
+        }
+    }
+
+    /// The tiles of slide `id` on the window's device (none where a worker draws).
+    pub fn slide_tiles(&self, id: SlideId) -> Vec<TileKey> {
+        match &self.kind {
+            Kind::Local(l) => l.renderer.slide_tiles(id),
+            Kind::Remote(_) => Vec::new(),
+        }
+    }
+
     /// The bricks wished for and not arrived.
     pub fn pending(&self) -> usize {
         match &self.kind {
@@ -358,7 +637,7 @@ impl Stage {
     }
 
     /// The bricks that failed for good, with why.
-    pub fn failed(&self) -> Vec<(VolumeId, BrickKey, String)> {
+    pub fn failed(&self) -> Vec<(VolumeId, BrickKey, voxstrata_data::DataError)> {
         match &self.kind {
             Kind::Local(l) => l.loader.failed(),
             Kind::Remote(r) => r.status.failed.clone(),
@@ -384,7 +663,10 @@ impl Stage {
     /// How long until a retry or a timeout is due.
     pub fn next_due(&self) -> Option<Duration> {
         match &self.kind {
-            Kind::Local(l) => l.loader.next_due(),
+            Kind::Local(l) => match (l.loader.next_due(), l.tiles.next_due()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
             Kind::Remote(r) => r
                 .status
                 .next_due_ms
@@ -396,7 +678,12 @@ impl Stage {
     /// last frame sent).
     pub fn settled(&self) -> bool {
         match &self.kind {
-            Kind::Local(l) => l.loader.pending() == 0 && l.renderer.settled(),
+            Kind::Local(l) => {
+                l.loader.pending() == 0
+                    && l.tiles.pending() == 0
+                    && l.tile_wishes.is_empty()
+                    && l.renderer.settled()
+            }
             Kind::Remote(r) => {
                 r.failed.is_some()
                     || (r.status.settled
@@ -444,9 +731,18 @@ impl Stage {
                 let mut uploads = 0;
                 for (volume, key, result) in l.loader.poll() {
                     // a failure counts towards the brick's retries in the loader's scheduler
-                    if let Ok(texels) = result {
-                        l.renderer.upload_brick(&self.gpu, volume, key, &texels);
+                    if let Ok(brick) = result {
+                        l.renderer.upload_brick(&self.gpu, volume, key, &brick);
                         uploads += 1;
+                    }
+                }
+                for (slide, key, result) in l.tiles.poll() {
+                    let Ok(tile) = result else { continue };
+                    if l.renderer.upload_slide_tile(&self.gpu, slide, key, &tile) {
+                        uploads += 1;
+                    } else {
+                        // said with the tiles which failed
+                        l.tiles.refuse(slide, key, crate::tiles::malformed());
                     }
                 }
                 uploads
@@ -474,6 +770,17 @@ impl Stage {
                         FromWorker::Frames(frames) => r.frames.extend(frames),
                         FromWorker::Failed { why } => r.failed = Some(why),
                         FromWorker::Ready { adapter, .. } => r.adapter = adapter,
+                        FromWorker::FemRefused { id, why } => r.refused.push((id, why)),
+                        FromWorker::SlideRefused {
+                            id,
+                            generation,
+                            why,
+                        } => {
+                            r.slides_refused.push((id, generation, why));
+                        }
+                        FromWorker::VolumeRefused { id, why } => {
+                            r.volumes_refused.push((id, why));
+                        }
                     }
                 }
                 let uploads = r.status.uploads.saturating_sub(r.uploads_seen);
@@ -508,6 +815,11 @@ impl Stage {
                 } else {
                     Vec::new()
                 };
+                for wish in l.renderer.slide_requests(&scene, view, size) {
+                    if !l.tile_wishes.contains(&wish) {
+                        l.tile_wishes.push(wish);
+                    }
+                }
                 let rendered = l.renderer.render_view(&self.gpu, &scene, view, size);
                 Drawn {
                     texture: Some(rendered.display),
@@ -576,8 +888,13 @@ impl Stage {
         }
     }
 
-    /// End the frame: send the worker what to draw, if it changed.
+    /// End the frame: ask for the tiles the panels wish for, or send the worker what to draw, if
+    /// it changed.
     pub fn end_frame(&mut self) {
+        if let Kind::Local(l) = &mut self.kind {
+            let wishes = std::mem::take(&mut l.tile_wishes);
+            l.tiles.request(&wishes);
+        }
         if let Kind::Remote(r) = &mut self.kind {
             let frame = WorkerFrame {
                 seq: r.seq,

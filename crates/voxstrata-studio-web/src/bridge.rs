@@ -60,6 +60,11 @@ pub fn has_offscreen_canvas() -> bool {
 }
 
 impl WorkerLink {
+    /// The render worker.
+    pub fn worker(&self) -> &web_sys::Worker {
+        &self.worker
+    }
+
     /// Start the render worker (`script`) on the wasm `module`, its decode pool of `pool`
     /// workers; once it says it draws. Err: why it cannot (the page draws then).
     pub async fn start(script: &str, module: &JsValue, pool: u32) -> Result<WorkerLink, String> {
@@ -68,6 +73,7 @@ impl WorkerLink {
         options.set_name("render");
         let worker = web_sys::Worker::new_with_options(script, &options)
             .map_err(|e| format!("the render worker could not start: {e:?}"))?;
+        crate::leaving::stop_on_leaving(&worker);
         // its first answer: ready, or why not
         let first = js_sys::Promise::new(&mut |resolve, _reject| {
             let w = worker.clone();
@@ -109,6 +115,12 @@ impl WorkerLink {
             let (inbox, ticks, ctx) = (inbox.clone(), ticks.clone(), ctx.clone());
             Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
                 let data = event.data();
+                crate::errors::kept_from(&data);
+                // since when the render worker waits for the mesh worker
+                let since = field(&data, "meshWaiting");
+                if !since.is_undefined() {
+                    crate::mesh::port_waiting(since.as_f64());
+                }
                 if let Ok(bytes) = field(&data, "bytes").dyn_into::<Uint8Array>() {
                     match decode::<FromWorker>(&bytes.to_vec()) {
                         Ok(message) => {

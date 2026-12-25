@@ -5,7 +5,7 @@
 
 use egui::{Color32, Key, Painter, Pos2, Stroke, Ui};
 use voxstrata_ui::tokens::{PIN_COLOURS, PIN_INKS};
-use voxstrata_ui::{icons, theme};
+use voxstrata_ui::{icons, theme_in};
 
 /// The most points pinned at once.
 pub const MAX_PINS: usize = 8;
@@ -18,7 +18,7 @@ pub const MARKER_RADIUS: f32 = 8.0;
 pub enum PinRefused {
     /// Eight points are pinned.
     Ninth,
-    /// The point is off the mesh.
+    /// The click is not on the mesh.
     OffTheMesh,
     /// The point is beyond the grid's box.
     OffTheGrid,
@@ -27,12 +27,16 @@ pub enum PinRefused {
 }
 
 impl PinRefused {
-    /// What the window says (voxstrata-viewer's words).
+    /// What the window says: what happened, and what to do.
     pub fn text(self) -> &'static str {
         match self {
             PinRefused::Ninth => "At most 8 points: remove one first.",
-            PinRefused::OffTheMesh => "The pinned point is off the mesh.",
-            PinRefused::OffTheGrid => "The pinned point is off the grid.",
+            PinRefused::OffTheMesh => {
+                "That click is not on the mesh, so no point was pinned: click the mesh's surface."
+            }
+            PinRefused::OffTheGrid => {
+                "That click is not on the grid, so no point was pinned: click inside the grid."
+            }
             PinRefused::NoSurface => "Click a surface to pin a point.",
         }
     }
@@ -45,28 +49,44 @@ pub struct Pin {
     pub number: u8,
     /// Where it is, um.
     pub at: [f64; 3],
+    /// How far off the surface it was picked on it may lie, um: the pick's own error
+    /// ([`voxstrata_render::Hit::error`]), or a link's rounding; 0 for a point given, and for
+    /// one clicked on a mesh (it is pinned where the mesh holds it).
+    pub error: f64,
 }
 
 /// The pinned points, in the order they were pinned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pins {
     pins: Vec<Pin>,
-    /// The grid's box points must lie in (its faces included), um.
+    /// The grid's box points must lie in (its faces included), um; none of a mesh, whose
+    /// points are placed by its locator.
     grid: Option<([f64; 3], [f64; 3])>,
 }
 
 impl Pins {
-    /// The box of the grid of the store shown (none: no store); the points stay.
+    /// The box of the grid of the store shown (none: no store, or a mesh, which has no grid);
+    /// the points stay.
     pub fn set_grid(&mut self, grid: Option<([f64; 3], [f64; 3])>) {
         self.grid = grid;
     }
 
-    /// Pin `at`: its number, or why not.
+    /// Pin `at`, a point given: its number, or why not.
     pub fn add(&mut self, at: [f64; 3]) -> Result<u8, PinRefused> {
-        if let Some((lo, hi)) = self.grid
-            && !(0..3).all(|a| at[a] >= lo[a] && at[a] <= hi[a])
-        {
-            return Err(PinRefused::OffTheGrid);
+        self.add_picked(at, 0.0)
+    }
+
+    /// Pin `at`, picked on a surface with the pick's `error` (um): a point that far off the
+    /// grid's box at most is put on it (where it is read), one farther refused. Its number, or
+    /// why not.
+    pub fn add_picked(&mut self, mut at: [f64; 3], error: f64) -> Result<u8, PinRefused> {
+        if let Some((lo, hi)) = self.grid {
+            if !(0..3).all(|a| at[a] >= lo[a] - error && at[a] <= hi[a] + error) {
+                return Err(PinRefused::OffTheGrid);
+            }
+            for a in 0..3 {
+                at[a] = at[a].clamp(lo[a], hi[a]);
+            }
         }
         if self.pins.len() >= MAX_PINS {
             return Err(PinRefused::Ninth);
@@ -74,7 +94,7 @@ impl Pins {
         let number = (1..=MAX_PINS as u8)
             .find(|n| !self.pins.iter().any(|p| p.number == *n))
             .expect("a free number below the most");
-        self.pins.push(Pin { number, at });
+        self.pins.push(Pin { number, at, error });
         Ok(number)
     }
 
@@ -132,7 +152,7 @@ pub fn marker(painter: &Painter, centre: Pos2, number: u8, colour: Color32, holl
         painter.circle(
             centre,
             MARKER_RADIUS - 1.0,
-            Color32::from_black_alpha(140),
+            voxstrata_ui::tokens::MARK_SCRIM,
             Stroke::new(2.0, colour),
         );
         painter.text(
@@ -147,7 +167,7 @@ pub fn marker(painter: &Painter, centre: Pos2, number: u8, colour: Color32, holl
             centre,
             MARKER_RADIUS,
             colour,
-            Stroke::new(1.0, Color32::from_black_alpha(160)),
+            Stroke::new(1.0, voxstrata_ui::tokens::MARK_HALO),
         );
         painter.text(
             centre,
@@ -161,9 +181,9 @@ pub fn marker(painter: &Painter, centre: Pos2, number: u8, colour: Color32, holl
 
 /// The legend of the points: each with its number and where it is, and a button which removes
 /// it (focused by Tab; Delete or Enter removes the point and the focus goes to the next); the
-/// point hovered or focused, if any.
+/// point whose entry is hovered or whose button is focused, if any.
 pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let dark = t.is_dark();
     let focus_key = ui.scope_id().with("focus-pin");
     let focus_next: Option<u8> = ui.ctx().data_mut(|d| d.remove_temp(focus_key));
@@ -171,9 +191,9 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
     let mut highlighted = None;
     let entries: Vec<Pin> = pins.iter().copied().collect();
     for (i, pin) in entries.iter().enumerate() {
-        let response = ui
+        let (response, row_hovered) = ui
             .push_id(("pin", pin.number), |ui| {
-                ui.horizontal(|ui| {
+                let row = ui.horizontal_top(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                     marker(
@@ -183,13 +203,27 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
                         Pins::colour(pin.number, dark),
                         false,
                     );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{:.1}, {:.1}, {:.1} \u{00b5}m",
-                            pin.at[0], pin.at[1], pin.at[2]
-                        ))
-                        .monospace()
-                        .size(t.text.small),
+                    // where it is, whole: wrapped between its coordinates where the legend is
+                    // narrow, the button beside it
+                    let spacing = ui.spacing().item_spacing.x;
+                    let width = (ui.available_width() - 18.0 - spacing).max(0.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 18.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(voxstrata_doc::format::format_point(
+                                        pin.at,
+                                    ))
+                                    .monospace()
+                                    .size(t.text.small),
+                                )
+                                .wrap(),
+                            );
+                        },
                     );
                     let button = ui
                         .add(
@@ -203,8 +237,9 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, &label)
                     });
                     button
-                })
-                .inner
+                });
+                let hovered = row.response.contains_pointer();
+                (row.inner, hovered)
             })
             .inner;
         if focus_next == Some(pin.number) {
@@ -215,7 +250,7 @@ pub fn legend(ui: &mut Ui, pins: &mut Pins) -> Option<u8> {
         if response.clicked() || delete {
             removed = Some((i, pin.number, response.has_focus()));
         }
-        if response.hovered() || response.has_focus() {
+        if row_hovered || response.hovered() || response.has_focus() {
             highlighted = Some(pin.number);
         }
     }

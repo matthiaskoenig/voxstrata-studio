@@ -1,33 +1,29 @@
-//! `voxstrata-studio [<store> [<field>]]`: open a result store, or the synthetic field with
-//! `--synthetic <edge>` (the default without a store); `--screenshot <png>` saves the window once
-//! every brick arrived and closes it. A store may be an address (`http://host:port/...`): of a
-//! store `voxstrata serve` serves, or of the server itself, whose stores and runs the window
-//! lists; its token comes from the address (`#token=...`) or `VOXSTRATA_TOKEN`.
+//! `voxstrata-studio [<store> [<field>] | <link>]`: open a store, a link's view (`docs/url.md`:
+//! a link Copy link gave, or its query `?store=...&p1.var=...`), or the synthetic field with
+//! `--synthetic <edge>`; without either the window offers to open one; `--screenshot <png>` saves the window once
+//! every brick arrived and closes it, or fails when the window did not open, or did not settle,
+//! within `--wait`. A store may be an address (`http://host:port/...`): of a store
+//! `voxstrata serve` serves, or of the server itself, whose stores and runs the window lists;
+//! its token comes from the address (`#token=...`) or `VOXSTRATA_TOKEN`.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut synthetic: u32 = 512;
+    let mut synthetic: Option<u32> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;
     let mut bench: Option<f64> = None;
+    let mut wait = voxstrata_studio::SETTLE_WITHIN;
     let mut size: Option<[f32; 2]> = None;
-    let mut time: usize = 0;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--synthetic" => {
-                synthetic = it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+                synthetic = Some(it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
                     eprintln!("--synthetic needs an edge length in voxels");
                     std::process::exit(2)
-                });
-            }
-            "--time" => {
-                time = it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
-                    eprintln!("--time needs the index of an output time");
-                    std::process::exit(2)
-                });
+                }));
             }
             "--screenshot" => {
                 screenshot = it.next().map(Into::into);
@@ -37,6 +33,16 @@ fn main() -> eframe::Result {
                     eprintln!("--bench needs the seconds to measure");
                     std::process::exit(2)
                 }));
+            }
+            "--wait" => {
+                wait = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("--wait needs the seconds to wait for the window to settle");
+                        std::process::exit(2)
+                    });
             }
             "--size" => {
                 size = it
@@ -50,12 +56,18 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "voxstrata-studio [<store> [<field>]] [--synthetic <edge>] [--time <index>] [--screenshot <png>] [--bench <s>] [--size <WxH>]\n\n\
+                    "voxstrata-studio [<store> [<field>] | <link>] [--synthetic <edge>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
+                     without a store or a link the window offers to open one\n\
                      <store>: a directory, or the address of a store or of a server (voxstrata serve);\n\
                      \x20 a server's token: #token=<token> in its address, or VOXSTRATA_TOKEN\n\
+                     <link>: a view's link (Copy link), or its query: '?store=<store>&p1.var=<field>'\n\
+                     \x20 with the geometry, the slide, the time, the pins and the camera (docs/url.md)\n\
                      --screenshot: save the window once every brick arrived, then close\n\
                      --bench: after the first picture, turn the 3D views while playing for <s> seconds;\n\
                      \x20 print the first picture's time, the frame times and the playback rate as JSON\n\
+                     --wait: how long --screenshot and --bench wait for the window to open (its store\n\
+                     \x20 opened too), and then for it to settle (300 s); past it they say what kept\n\
+                     \x20 them and fail\n\
                      --size: the window's inner size in points"
                 );
                 return Ok(());
@@ -63,36 +75,63 @@ fn main() -> eframe::Result {
             _ => positional.push(a.clone()),
         }
     }
-    eframe::run_native(
+    // a screenshot or a benchmark of a window which is not drawn at all gives up too
+    let pulse = match (&screenshot, bench) {
+        (Some(_), _) => Some("so no picture was saved"),
+        (None, Some(_)) => Some("so nothing was measured"),
+        (None, None) => None,
+    }
+    .map(|lost| {
+        use voxstrata_studio::watchdog::{GRACE, Pulse, watch};
+        let pulse = std::sync::Arc::new(Pulse::starting(started));
+        watch(pulse.clone(), wait, GRACE, lost, |why| {
+            // the window said so itself when it gave up, and is closing
+            if voxstrata_studio::gave_up_waiting().is_none() {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        });
+        pulse
+    });
+    let strict = screenshot.is_some() || bench.is_some();
+    // a window of a size asked for, a picture and a measurement start from nothing kept and
+    // keep nothing: the size the last window was left at would win over the one asked for
+    let apart = (size.is_some() || strict)
+        .then(|| std::env::temp_dir().join(format!("voxstrata-studio-{}.ron", std::process::id())));
+    let ran = eframe::run_native(
         "Voxstrata Studio",
         {
             let mut options = voxstrata_studio::native_options();
             if let Some(size) = size {
                 options.viewport = options.viewport.with_inner_size(size);
-                // the size asked for, not the one the last window was left at
+            }
+            if let Some(apart) = &apart {
                 options.persist_window = false;
+                options.persistence_path = Some(apart.clone());
             }
             options
         },
         Box::new(move |cc| {
-            let app = match positional.first() {
-                Some(address)
-                    if address.starts_with("http://") || address.starts_with("https://") =>
-                {
-                    open_address(cc, address, positional.get(1).cloned())
-                }
-                Some(store) => voxstrata_studio::StudioApp::open(
+            let address = positional.first().map(String::as_str);
+            let field = positional.get(1).cloned();
+            let app = match (address, synthetic) {
+                (None, Some(edge)) => voxstrata_studio::StudioApp::new(
                     cc,
-                    std::path::Path::new(store),
-                    positional.get(1).map(String::as_str),
+                    voxstrata_studio::Dataset::synthetic(edge, 4, 16),
                 ),
-                None => voxstrata_studio::StudioApp::new(
-                    cc,
-                    voxstrata_studio::Dataset::synthetic(synthetic, 4, 16),
-                ),
+                _ => voxstrata_studio::StudioApp::launch(cc, address, field),
             };
+            // a picture or a benchmark of a store which did not open is none: it fails
+            let app = app.and_then(|app| match app.opening_failed() {
+                Some(why) if strict => Err(why.to_owned()),
+                _ => Ok(app),
+            });
             let app = app.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
-            let app = app.with_time(time);
+            let app = app.settle_within(wait);
+            let app = match pulse {
+                Some(pulse) => app.watched(pulse),
+                None => app,
+            };
             let app = match screenshot {
                 Some(path) => app.screenshot_when_settled(path),
                 None => app,
@@ -102,30 +141,16 @@ fn main() -> eframe::Result {
                 None => app,
             }))
         }),
-    )
-}
-
-/// The window of a store or a server at `address`.
-#[cfg(not(target_arch = "wasm32"))]
-fn open_address(
-    cc: &eframe::CreationContext<'_>,
-    address: &str,
-    field: Option<String>,
-) -> Result<voxstrata_studio::StudioApp, String> {
-    use voxstrata_studio::server_view::{is_store_url, token_of};
-    let mut url = voxstrata_studio::Url::parse(address).map_err(|e| format!("{address}: {e}"))?;
-    let token = token_of(&url).or_else(|| std::env::var("VOXSTRATA_TOKEN").ok());
-    url.set_fragment(None);
-    if is_store_url(url.as_str()) {
-        let dataset = pollster::block_on(voxstrata_studio::Dataset::open_url(
-            url.as_str(),
-            token,
-            field,
-        ))?;
-        voxstrata_studio::StudioApp::new(cc, dataset)
-    } else {
-        voxstrata_studio::StudioApp::server(cc, url, token)
+    );
+    if let Some(apart) = &apart {
+        // (written when the window closes; a run which wrote none left none)
+        let _ = std::fs::remove_file(apart);
     }
+    // the window closed because it did not settle in time (said when it gave up)
+    if voxstrata_studio::gave_up_waiting().is_some() {
+        std::process::exit(1);
+    }
+    ran
 }
 
 /// The browser starts Studio from `voxstrata-studio-web`.

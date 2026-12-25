@@ -3,10 +3,10 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::volume::gpu::{Volumes, drawable_range};
-use crate::{Camera, CutawayLayer, Gpu, Projection, Scale};
+use crate::volume::gpu::{Volumes, voxel_range};
+use crate::{Camera, CutawayLayer, Gpu, Projection};
 
-const MAX_LEVELS: usize = 16;
+const MAX_LEVELS: usize = crate::volume::MAX_LEVELS as usize;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -23,6 +23,7 @@ struct Uniforms {
     lod: [f32; 4],
     lumen: [f32; 4],
     face: [f32; 4],
+    flat: [f32; 4],
     levels: [[u32; 4]; MAX_LEVELS],
 }
 
@@ -131,10 +132,7 @@ impl Cutaways {
             }
         };
         let slots = volumes.slots();
-        let [lo, hi] = match layer.scale {
-            Scale::Linear { lo, hi } => drawable_range([lo, hi]),
-            Scale::Log { lo, hi } => [lo, hi],
-        };
+        let ([lo, hi], flat) = voxel_range(layer.scale, &g);
         let [r, gr, b, a] = layer.lumen_grey;
         let uniforms = Uniforms {
             inv_view_proj: view_proj.inverse().to_cols_array(),
@@ -169,6 +167,7 @@ impl Cutaways {
                 if faces == Faces::Far { 1.0 } else { 0.0 },
                 f32::from(layer.min_level),
             ],
+            flat,
             levels,
         };
         let Some(bind_group) = volumes.bind(gpu, layer.volume, bytemuck::bytes_of(&uniforms))

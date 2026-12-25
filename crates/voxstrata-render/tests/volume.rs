@@ -4,7 +4,7 @@
 mod common;
 
 use glam::Vec3;
-use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey, CORE, VolumeGrid};
 use voxstrata_render::{
     Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
     VolumeMode,
@@ -60,6 +60,7 @@ fn all_keys(grid: &VolumeGrid, level: u8) -> Vec<BrickKey> {
 
 fn scene() -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(Vec3::ZERO, 220.0, 0.7, 0.4),
@@ -90,7 +91,8 @@ fn renderer(gpu: &voxstrata_render::Gpu) -> Renderer {
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 16 * u64::from(BRICK).pow(3) * 2; // 16 slots
     let mut r = Renderer::with_budgets(gpu, budgets);
-    r.add_volume(gpu, VOLUME, grid());
+    r.add_volume(gpu, VOLUME, grid())
+        .expect("a grid the device holds");
     r
 }
 
@@ -105,7 +107,7 @@ fn a_fully_resident_ball_matches_its_golden_image() {
     let g = grid();
     for level in [1u8, 0] {
         for key in all_keys(&g, level) {
-            r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+            r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
         }
     }
     let img = pollster::block_on(r.capture(&gpu, &scene(), 1, (192, 192)));
@@ -119,7 +121,7 @@ fn a_fully_resident_ball_matches_its_golden_image() {
         [0, 0, 0, 255],
         "the corner shows the background"
     );
-    common::assert_golden(&gpu, "volume_ball", &img, 3, 0.01);
+    common::assert_golden(&gpu, "volume_ball", &img);
 }
 
 #[test]
@@ -136,7 +138,7 @@ fn missing_bricks_draw_from_coarser_levels_and_are_requested() {
     let coarsest: Vec<_> = all_keys(&g, 1).into_iter().map(|k| (VOLUME, k)).collect();
     assert_eq!(first[..coarsest.len()], coarsest[..], "{first:?}");
     for (_, key) in &coarsest {
-        r.upload_brick(&gpu, VOLUME, *key, &brick(&g, *key));
+        r.upload_brick(&gpu, VOLUME, *key, &Brick::new(brick(&g, *key)));
     }
     // the coarse level draws the ball; the rays ask for the level-0 bricks they crossed
     let img = pollster::block_on(r.capture(&gpu, &scene, 1, size));
@@ -148,7 +150,7 @@ fn missing_bricks_draw_from_coarser_levels_and_are_requested() {
         "{second:?}"
     );
     for (_, key) in &second {
-        r.upload_brick(&gpu, VOLUME, *key, &brick(&g, *key));
+        r.upload_brick(&gpu, VOLUME, *key, &Brick::new(brick(&g, *key)));
     }
     assert!(r.render_view(&gpu, &scene, 1, size).redrawn);
     r.collect_feedback(&gpu, true);
@@ -168,7 +170,7 @@ fn an_uploaded_brick_redraws_the_view() {
     assert!(r.render_view(&gpu, &scene, 1, (32, 32)).redrawn);
     assert!(!r.render_view(&gpu, &scene, 1, (32, 32)).redrawn);
     let key = all_keys(&g, 1)[0];
-    r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     assert!(r.render_view(&gpu, &scene, 1, (32, 32)).redrawn);
 }
 
@@ -180,7 +182,7 @@ fn a_new_time_asks_for_the_bricks_the_last_time_needed() {
     let size = (192, 192);
     let mut scene = scene();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     r.render_view(&gpu, &scene, 1, size);
     r.collect_feedback(&gpu, true);
@@ -228,7 +230,7 @@ fn converge(
         for (_, key) in requests {
             assert_eq!(key.time, 0);
             assert!(u32::from(key.level) < g.levels);
-            r.upload_brick(gpu, VOLUME, key, &source(key));
+            r.upload_brick(gpu, VOLUME, key, &Brick::new(source(key)));
         }
     }
     panic!("the requests never stopped");
@@ -241,7 +243,8 @@ fn a_view_needing_more_bricks_than_the_atlas_holds_settles_on_coarser_levels() {
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 12 * u64::from(BRICK).pow(3) * 2; // 12 slots: far fewer than 64 + 8 + 1
     let mut r = Renderer::with_budgets(&gpu, budgets);
-    r.add_volume(&gpu, VOLUME, g);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
     let scene = scene();
     let rounds = converge(&gpu, &mut r, &scene, &g, (256, 256), |k| brick(&g, k));
     assert!(rounds < 40);
@@ -261,7 +264,8 @@ fn bricks_under_a_transparent_coarse_brick_are_not_asked_for() {
     let mut budgets = Budgets::for_caps(&gpu.caps, false);
     budgets.gpu_atlas_bytes = 128 * u64::from(BRICK).pow(3) * 2;
     let mut r = Renderer::with_budgets(&gpu, budgets);
-    r.add_volume(&gpu, VOLUME, g);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
     let mut scene = scene();
     scene.views[0].camera = Camera::orbit(Vec3::splat(30.0), 150.0, 0.7, 0.4);
     let mut asked = Vec::new();
@@ -286,7 +290,7 @@ fn an_interactive_view_draws_the_volume_at_a_lower_resolution() {
     let g = grid();
     for level in [1u8, 0] {
         for key in all_keys(&g, level) {
-            r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+            r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
         }
     }
     let full = pollster::block_on(r.capture(&gpu, &scene(), 1, (192, 192)));
@@ -317,7 +321,7 @@ fn resident_renderer(gpu: &voxstrata_render::Gpu) -> Renderer {
     let g = grid();
     for level in [1u8, 0] {
         for key in all_keys(&g, level) {
-            r.upload_brick(gpu, VOLUME, key, &brick(&g, key));
+            r.upload_brick(gpu, VOLUME, key, &Brick::new(brick(&g, key)));
         }
     }
     r
@@ -381,11 +385,21 @@ fn the_renderer_reports_what_is_resident_per_time() {
     let g = grid();
     assert_eq!((r.atlas_used(), r.resident_times(VOLUME)), (0, vec![]));
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
-        r.upload_brick(&gpu, VOLUME, BrickKey { time: 4, ..key }, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
+        r.upload_brick(
+            &gpu,
+            VOLUME,
+            BrickKey { time: 4, ..key },
+            &Brick::new(brick(&g, key)),
+        );
     }
     let fine = all_keys(&g, 0)[0];
-    r.upload_brick(&gpu, VOLUME, BrickKey { time: 4, ..fine }, &brick(&g, fine));
+    r.upload_brick(
+        &gpu,
+        VOLUME,
+        BrickKey { time: 4, ..fine },
+        &Brick::new(brick(&g, fine)),
+    );
     assert_eq!(r.atlas_used(), 3);
     assert_eq!(r.resident_times(VOLUME), vec![(0, 1), (4, 0)]);
 }
@@ -396,7 +410,7 @@ fn an_orthographic_view_asks_for_the_level_its_pixels_need() {
     let mut r = renderer(&gpu);
     let g = grid();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     // the whole grid (120 voxels) across 128 pixels from far away: a level-0 voxel is a pixel
     let mut s = scene();
@@ -436,7 +450,7 @@ fn the_feedback_of_every_view_drawn_in_a_frame_arrives() {
     let mut r = renderer(&gpu);
     let g = grid();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     let s = two_views();
     r.render_view(&gpu, &s, 1, (128, 128));
@@ -453,6 +467,18 @@ fn the_feedback_of_every_view_drawn_in_a_frame_arrives() {
 }
 
 #[test]
+fn a_view_closed_is_forgotten_by_the_volume_it_showed() {
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let s = two_views();
+    r.render_view(&gpu, &s, 1, (64, 64));
+    r.render_view(&gpu, &s, 2, (64, 64));
+    assert_eq!(r.volume_views(VOLUME), 2);
+    r.keep_views(&[2]);
+    assert_eq!(r.volume_views(VOLUME), 1, "the closed view stays");
+}
+
+#[test]
 fn the_renderer_settles_once_the_feedback_covers_the_last_upload() {
     let gpu = common::gpu();
     let mut r = renderer(&gpu);
@@ -460,7 +486,7 @@ fn the_renderer_settles_once_the_feedback_covers_the_last_upload() {
     let s = two_views();
     assert!(r.settled(), "nothing drawn, nothing to wait for");
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     assert!(!r.settled(), "an upload is not drawn yet");
     let mut rounds = 0;
@@ -480,7 +506,7 @@ fn the_renderer_settles_once_the_feedback_covers_the_last_upload() {
             break;
         }
         for (_, key) in requests {
-            r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+            r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
         }
         rounds += 1;
         assert!(rounds < 40, "it converges");
@@ -497,7 +523,7 @@ fn misses_of_an_old_camera_do_not_outlive_it() {
     let mut r = renderer(&gpu);
     let g = grid();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
     }
     let mut s = scene();
     let mut second = s.views[0].clone();
@@ -537,7 +563,7 @@ fn a_constant_field_with_a_range_of_zero_width_is_drawn() {
     let g = grid();
     let constant = vec![0.5; (BRICK * BRICK * BRICK) as usize];
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &constant);
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(constant.clone()));
     }
     let draw = |r: &mut Renderer, range: [f32; 2]| {
         let s = with_layer(|v| {
@@ -555,6 +581,39 @@ fn a_constant_field_with_a_range_of_zero_width_is_drawn() {
     assert_eq!(centre(&flat), centre(&tiny));
 }
 
+#[test]
+fn the_skip_of_empty_bricks_takes_their_values_as_the_texels_hold_them() {
+    // A range of no width a little above a constant field, within a half float's step: the
+    // texels hold the field at the range's value, so the field is drawn mid-map, and the bricks
+    // the rays skip as empty are judged by the same values, not by the field's own.
+    let gpu = common::gpu();
+    let mut r = renderer(&gpu);
+    let g = grid();
+    let constant = vec![0.5; (BRICK * BRICK * BRICK) as usize];
+    for key in all_keys(&g, 1) {
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(constant.clone()));
+    }
+    let draw = |r: &mut Renderer, lo: f32| {
+        let s = with_layer(|v| {
+            v.scale = Scale::Linear { lo, hi: lo };
+            v.opacity = [0.1, 1.0];
+        });
+        pollster::block_on(r.capture(&gpu, &s, 1, (64, 64)))
+    };
+    let at = draw(&mut r, 0.5);
+    assert_ne!(centre(&at), [0, 0, 0, 255], "the constant field is drawn");
+    let within = draw(&mut r, 0.5 + 1e-4);
+    assert_eq!(
+        centre(&within),
+        centre(&at),
+        "within a half float's step of it"
+    );
+}
+
+/// The steps of a ray, in voxels, the tests of the edge of missing values draw at: the ends, the
+/// default and a step between of Studio's range, and a fine one.
+const STEPS: [f32; 5] = [0.1, 0.25, 0.5, 1.0, 2.0];
+
 /// Looking down z at the middle of a 32 x 32 grid from above, one pixel a voxel.
 fn down_z() -> Camera {
     Camera {
@@ -566,6 +625,410 @@ fn down_z() -> Camera {
             near: 1.0,
             far: 1000.0,
         },
+    }
+}
+
+#[test]
+fn the_edge_of_missing_values_fades_in_without_steps() {
+    // The turned square of values inside and missing outside, composited: its rim fades from
+    // nothing at the edge to the inside over about a voxel (no step of all or nothing, which
+    // draws a toothed edge where the rim runs across the voxels), and nothing is drawn outside,
+    // at every step Studio draws at.
+    let gpu = common::gpu();
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    let g = VolumeGrid::new([32, 32, 8], 1, 1.0, Vec3::ZERO);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
+    let (sin, cos) = 30f32.to_radians().sin_cos();
+    let inside = |x: f32, y: f32| {
+        let (dx, dy) = (x - 16.0, y - 16.0);
+        let (u, v) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+        9.0 - u.abs().max(v.abs())
+    };
+    let texels: Vec<f32> = (0..BRICK.pow(3))
+        .map(|n| {
+            let [i, j] = [n % BRICK, n / BRICK % BRICK].map(|t| (t as f32 - 1.0).clamp(0.0, 31.0));
+            if inside(i + 0.5, j + 0.5) >= 0.0 {
+                1.0
+            } else {
+                f32::NAN
+            }
+        })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(texels.clone()));
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        // four pixels a voxel
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let shade = |p: &image::Rgba<u8>| f32::from(p.0[0].max(p.0[1]).max(p.0[2]));
+        let mut inner: Vec<f32> = img
+            .enumerate_pixels()
+            .filter(|&(px, py, _)| {
+                inside((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0) > 2.0
+            })
+            .map(|(_, _, p)| shade(p))
+            .collect();
+        inner.sort_by(f32::total_cmp);
+        let full = inner[inner.len() / 2];
+        assert!(
+            full > 64.0,
+            "at steps of {step} voxel the inside is drawn: {full}"
+        );
+        let (mut rim, mut between, mut bleeds) = (0, 0, Vec::new());
+        for (px, py, p) in img.enumerate_pixels() {
+            let d = inside((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0);
+            let f = shade(p) / full;
+            if d < -0.75 && shade(p) > 8.0 {
+                bleeds.push((px, py, d));
+            }
+            if d.abs() < 0.5 {
+                rim += 1;
+                if f > 0.1 && f < 0.9 {
+                    between += 1;
+                }
+            }
+        }
+        assert!(
+            bleeds.is_empty(),
+            "at steps of {step} voxel {} pixels outside drawn: {:?}",
+            bleeds.len(),
+            &bleeds[..bleeds.len().min(8)]
+        );
+        assert!(
+            between * 3 >= rim,
+            "at steps of {step} voxel the rim steps from all to nothing: {between} of its {rim} \
+             pixels between"
+        );
+    }
+}
+
+#[test]
+fn a_wall_one_voxel_thick_between_missing_values_draws_in_full() {
+    // A sheet of values one voxel thick (z = 3) with missing values above and below it (a voxel
+    // store's wall around a lumen), crossed square on by the rays at the steps Studio draws: it
+    // is drawn opaque everywhere, as where every voxel has a value; the fade at the edge of
+    // missing values dims no ray which crosses the wall.
+    let gpu = common::gpu();
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    let g = VolumeGrid::new([32, 32, 8], 1, 1.0, Vec3::ZERO);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
+    let texels: Vec<f32> = (0..BRICK.pow(3))
+        .map(|n| {
+            let k = (n / (BRICK * BRICK)) as i64 - 1;
+            if k == 3 { 1.0 } else { f32::NAN }
+        })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(texels.clone()));
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (64, 64)));
+        let dim: Vec<(u32, u32, u8)> = img
+            .enumerate_pixels()
+            .filter(|&(px, py, _)| (4..60).contains(&px) && (4..60).contains(&py))
+            .map(|(px, py, p)| (px, py, p.0[0].max(p.0[1]).max(p.0[2])))
+            .filter(|&(_, _, shade)| shade < 250)
+            .collect();
+        assert!(
+            dim.is_empty(),
+            "at steps of {step} voxel {} pixels of the wall dimmed: {:?}",
+            dim.len(),
+            &dim[..dim.len().min(8)]
+        );
+    }
+}
+
+/// A renderer holding one brick of `VOLUME` on a grid of `dims` voxels: a value of 1 at the
+/// voxels (and the texels around the grid) where `valid` says so, missing elsewhere.
+fn with_valid(
+    gpu: &voxstrata_render::Gpu,
+    dims: [u32; 3],
+    valid: impl Fn([i64; 3]) -> bool,
+) -> Renderer {
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(gpu, budgets);
+    r.add_volume(gpu, VOLUME, VolumeGrid::new(dims, 1, 1.0, Vec3::ZERO))
+        .expect("a grid the device holds");
+    let texels: Vec<f32> = (0..BRICK.pow(3))
+        .map(|n| {
+            let at = [n % BRICK, n / BRICK % BRICK, n / (BRICK * BRICK)].map(|t| i64::from(t) - 1);
+            if valid(at) { 1.0 } else { f32::NAN }
+        })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(gpu, VOLUME, key, &Brick::new(texels.clone()));
+    r
+}
+
+/// The pixels of `img` in the columns `xs` and rows `ys` darker than an opaque white.
+fn dimmed(
+    img: &image::RgbaImage,
+    xs: std::ops::Range<u32>,
+    ys: std::ops::Range<u32>,
+) -> Vec<(u32, u32, u8)> {
+    img.enumerate_pixels()
+        .filter(|&(px, py, _)| xs.contains(&px) && ys.contains(&py))
+        .map(|(px, py, p)| (px, py, p.0[0].max(p.0[1]).max(p.0[2])))
+        .filter(|&(_, _, shade)| shade < 250)
+        .collect()
+}
+
+#[test]
+fn a_diagonal_wall_one_voxel_thick_draws_without_gaps() {
+    // A wall one voxel thick running diagonally through the voxels, missing values on both
+    // sides: its voxels touch only along their edges. A ray passing between two of them is in
+    // the wall as much as one through a voxel's middle: the wall is drawn opaque everywhere, at
+    // every step Studio draws at, with no stripe where the voxels meet.
+    let gpu = common::gpu();
+    // askew: the wall climbs a voxel in z for each in x and is looked at down z
+    let mut r = with_valid(&gpu, [32, 32, 32], |[i, _, k]| i == k);
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let dim = dimmed(&img, 8..120, 8..120);
+        assert!(
+            dim.is_empty(),
+            "askew, at steps of {step} voxel {} pixels of the wall dimmed: {:?}",
+            dim.len(),
+            &dim[..dim.len().min(8)]
+        );
+    }
+    // square on: the wall runs along x = y and is looked at across it, the rays passing through
+    // the edges its voxels touch along
+    let mut r = with_valid(&gpu, [32, 32, 8], |[i, j, _]| i == j);
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
+        layer.step = step;
+        let mut scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        let centre = Vec3::new(16.0, 16.0, 4.0);
+        scene.views[0].camera = Camera {
+            eye: centre + Vec3::new(1.0, -1.0, 0.0).normalize() * 300.0,
+            target: centre,
+            up: Vec3::Z,
+            projection: voxstrata_render::Projection::Orthographic {
+                height: 8.0,
+                near: 1.0,
+                far: 1000.0,
+            },
+        };
+        // eight pixels a voxel, the middle 28 voxels of the wall's 45 wide and 6 of its 8 high
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (512, 64)));
+        let dim = dimmed(&img, 144..368, 8..56);
+        assert!(
+            dim.is_empty(),
+            "square on, at steps of {step} voxel {} pixels of the wall dimmed: {:?}",
+            dim.len(),
+            &dim[..dim.len().min(8)]
+        );
+    }
+}
+
+#[test]
+fn a_diagonal_wall_seen_along_itself_is_drawn_in_its_voxels_only() {
+    // The wall along x = y looked at down z, along itself: a chain of squares touching at their
+    // corners. Joining them draws nothing beside the wall: no pixel outside the squares is
+    // drawn but within a quarter voxel of a corner two of them share, and their middles are.
+    let gpu = common::gpu();
+    let mut r = with_valid(&gpu, [32, 32, 8], |[i, j, _]| i == j);
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        // four pixels a voxel
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let (mut bleeds, mut holes) = (Vec::new(), Vec::new());
+        for (px, py, p) in img.enumerate_pixels() {
+            let (x, y) = ((px as f32 + 0.5) / 4.0, 32.0 - (py as f32 + 0.5) / 4.0);
+            let shade = p.0[0].max(p.0[1]).max(p.0[2]);
+            let corner = ((x + y) / 2.0).round();
+            let from_corner = (x - corner).hypot(y - corner);
+            if x.floor() != y.floor() && from_corner > 0.25 && shade > 8 {
+                bleeds.push((px, py, shade));
+            }
+            let from_middle = (x.fract() - 0.5).abs().max((y.fract() - 0.5).abs());
+            if x.floor() == y.floor() && from_middle < 0.2 && shade < 64 {
+                holes.push((px, py, shade));
+            }
+        }
+        assert!(
+            bleeds.is_empty(),
+            "at steps of {step} voxel {} pixels beside the wall drawn: {:?}",
+            bleeds.len(),
+            &bleeds[..bleeds.len().min(8)]
+        );
+        assert!(
+            holes.is_empty(),
+            "at steps of {step} voxel {} pixels in the wall's voxels not drawn: {:?}",
+            holes.len(),
+            &holes[..holes.len().min(8)]
+        );
+    }
+}
+
+/// Looking at `target` along `towards` (up z), `height` world units high, from far outside.
+fn along(towards: Vec3, target: Vec3, height: f32) -> Camera {
+    Camera {
+        eye: target - towards.normalize() * 300.0,
+        target,
+        up: Vec3::Z,
+        projection: voxstrata_render::Projection::Orthographic {
+            height,
+            near: 1.0,
+            far: 1000.0,
+        },
+    }
+}
+
+#[test]
+fn a_sheet_whose_voxels_meet_three_at_a_corner_draws_without_gaps() {
+    // The sheet x + y + z = 48, one voxel thick, missing values on both sides: its voxels touch
+    // along edges and meet three at a corner. Looked at along (1, 1, 1) a ray through such a
+    // corner passes between three voxels; the sheet is drawn opaque there as everywhere, from
+    // that side and askew, at every step.
+    let gpu = common::gpu();
+    let mut r = with_valid(&gpu, [32, 32, 32], |[i, j, k]| i + j + k == 48);
+    let views = [
+        ("along (1, 1, 1)", Vec3::new(-1.0, -1.0, -1.0)),
+        (
+            "down z",
+            Vec3::new(0.0, 0.0, -1.0) + Vec3::new(1e-4, 0.0, 0.0),
+        ),
+        ("along (2, 1, 1)", Vec3::new(-2.0, -1.0, -1.0)),
+        ("along (3, 2, 1)", Vec3::new(-3.0, -2.0, -1.0)),
+    ];
+    for (name, towards) in views {
+        for step in STEPS {
+            let mut layer = slab_layer(Colormap::Grey, 200.0, VolumeMode::Composite);
+            layer.step = step;
+            let mut scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+            // sixteen pixels a voxel, the middle 10 voxels of the sheet
+            scene.views[0].camera = along(towards, Vec3::splat(16.0), 10.0);
+            let img = pollster::block_on(r.capture(&gpu, &scene, 1, (160, 160)));
+            let dim = dimmed(&img, 0..160, 0..160);
+            assert!(
+                dim.is_empty(),
+                "{name}, at steps of {step} voxel {} pixels of the sheet dimmed: {:?}",
+                dim.len(),
+                &dim[..dim.len().min(8)]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sheet_whose_voxels_meet_at_corners_is_drawn_near_its_voxels_only() {
+    // The same sheet looked at along (1, -1, 0), within itself: its voxels are seen as rows of
+    // bars 1.41 by 1 voxel, each row half a bar on from the one above. Joining the voxels at
+    // their corners draws nothing further than a quarter voxel from them.
+    let gpu = common::gpu();
+    let mut r = with_valid(&gpu, [32, 32, 32], |[i, j, k]| i + j + k == 48);
+    let root = std::f32::consts::SQRT_2;
+    // how far (u along (1, 1, 0), z) is from the bar of the sheet's voxels of layer `k`
+    let from_bar = |u: f32, z: f32, k: f32| {
+        let (lo, hi) = ((48.0 - k) / root, (50.0 - k) / root);
+        let du = (lo - u).max(u - hi).max(0.0);
+        let dz = (k - z).max(z - (k + 1.0)).max(0.0);
+        du.hypot(dz)
+    };
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+        layer.step = step;
+        let mut scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        // sixteen pixels a voxel, 8 voxels around the middle of the grid
+        scene.views[0].camera = along(Vec3::new(-1.0, 1.0, 0.0), Vec3::splat(16.0), 8.0);
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let (mut bleeds, mut drawn) = (Vec::new(), 0);
+        for (px, py, p) in img.enumerate_pixels() {
+            let u = 32.0 / root + (px as f32 + 0.5 - 64.0) / 16.0;
+            let z = 16.0 + (64.0 - (py as f32 + 0.5)) / 16.0;
+            let shade = p.0[0].max(p.0[1]).max(p.0[2]);
+            let away = (0..32)
+                .map(|k| from_bar(u, z, k as f32))
+                .fold(f32::INFINITY, f32::min);
+            if away > 0.25 && shade > 8 {
+                bleeds.push((px, py, shade));
+            }
+            if away == 0.0 && shade > 64 {
+                drawn += 1;
+            }
+        }
+        assert!(
+            bleeds.is_empty(),
+            "at steps of {step} voxel {} pixels away from the sheet drawn: {:?}",
+            bleeds.len(),
+            &bleeds[..bleeds.len().min(8)]
+        );
+        assert!(
+            drawn > 1000,
+            "at steps of {step} voxel the sheet is drawn: {drawn}"
+        );
+    }
+}
+
+#[test]
+fn a_rim_grazed_in_front_of_a_diagonal_wall_does_not_dim_the_wall() {
+    // A plate two voxels thick ending at y = 16, and behind it a diagonal wall one voxel thick
+    // climbing along x, looked at down z. The rays just inside the plate's rim graze it and
+    // then cross the wall, some between two of its voxels: they are covered in full by the
+    // wall, as the rays further inside the plate are, and not as far as the rim alone would
+    // cover them.
+    let gpu = common::gpu();
+    let mut r = with_valid(&gpu, [32, 32, 32], |[i, j, k]| {
+        (i == k && k < 24) || ((28..30).contains(&k) && j < 16)
+    });
+    for step in STEPS {
+        let mut layer = slab_layer(Colormap::Grey, 1.0, VolumeMode::Composite);
+        layer.step = step;
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        // four pixels a voxel
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (128, 128)));
+        let shade = |px: u32, py: u32| {
+            let p = img.get_pixel(px, py).0;
+            f32::from(p[0].max(p[1]).max(p[2]))
+        };
+        let mut dim = Vec::new();
+        for px in 8..92 {
+            // well inside the plate (y = 14.4)
+            let full = shade(px, 70);
+            assert!(full > 128.0, "the plate and the wall are drawn: {full}");
+            // the two rows inside the rim (y = 15.9 and 15.6)
+            for py in [64, 65] {
+                if shade(px, py) < 0.9 * full {
+                    dim.push((px, py, shade(px, py), full));
+                }
+            }
+        }
+        assert!(
+            dim.is_empty(),
+            "at steps of {step} voxel {} pixels inside the rim dimmed: {:?}",
+            dim.len(),
+            &dim[..dim.len().min(8)]
+        );
     }
 }
 
@@ -594,6 +1057,7 @@ fn slab_layer(colormap: Colormap, density: f32, mode: VolumeMode) -> VolumeLayer
 
 fn looking_down(layers: Vec<Layer>) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: down_z(),
@@ -708,6 +1172,7 @@ fn lines_behind_an_opaque_volume_are_hidden() {
             min: Vec3::new(8.0, 8.0, -10.0),
             max: Vec3::new(24.0, 24.0, -9.0),
             color: [1.0, 0.0, 0.0, 1.0],
+            fill: Default::default(),
         }),
     };
     let alone =
@@ -735,8 +1200,13 @@ fn a_time_forgotten_is_asked_for_again_and_drawn_without_its_old_bricks() {
     let g = grid();
     let scene = scene();
     for key in all_keys(&g, 1) {
-        r.upload_brick(&gpu, VOLUME, key, &brick(&g, key));
-        r.upload_brick(&gpu, VOLUME, BrickKey { time: 1, ..key }, &brick(&g, key));
+        r.upload_brick(&gpu, VOLUME, key, &Brick::new(brick(&g, key)));
+        r.upload_brick(
+            &gpu,
+            VOLUME,
+            BrickKey { time: 1, ..key },
+            &Brick::new(brick(&g, key)),
+        );
     }
     let size = (64, 64);
     let empty = centre(&pollster::block_on(
@@ -758,4 +1228,183 @@ fn a_time_forgotten_is_asked_for_again_and_drawn_without_its_old_bricks() {
         asked.iter().any(|(_, k)| k.time == 0),
         "asked for again: {asked:?}"
     );
+}
+
+#[test]
+fn a_grid_beyond_the_device_is_refused_with_why() {
+    let gpu = common::gpu();
+    let limits = voxstrata_render::volume::VolumeLimits::of(&gpu.caps.limits);
+    let mut r = Renderer::new(&gpu);
+    // the levels of a grid 2^20 bricks long: more than the passes address
+    let long = VolumeGrid::new([CORE << 20, 1, 1], 21, 1.0, Vec3::ZERO);
+    let refused = long.refusal(&limits).expect("too many levels");
+    assert_eq!(
+        refused.to_string(),
+        "it has 21 levels, and the volume passes address at most 16"
+    );
+    assert_eq!(r.add_volume(&gpu, VOLUME, long), Err(refused));
+    // the page tables of a grid of too many bricks: past what a buffer binds
+    let max = limits.max_pages;
+    let side = (max as f64).cbrt().ceil() as u32 + 1;
+    let wide = VolumeGrid::new([side * CORE; 3], 1, 1.0, Vec3::ZERO);
+    let refused = wide.refusal(&limits).expect("too many bricks");
+    assert!(
+        refused.to_string().starts_with(&format!(
+            "its {} bricks need page tables of more than",
+            u64::from(side).pow(3)
+        )),
+        "{refused}"
+    );
+    assert_eq!(r.add_volume(&gpu, VOLUME, wide), Err(refused));
+    // a grid the device holds
+    assert_eq!(grid().refusal(&limits), None);
+    assert_eq!(r.add_volume(&gpu, VOLUME, grid()), Ok(()));
+}
+
+#[test]
+fn a_field_missing_outside_a_shape_is_drawn_to_its_edge() {
+    // A square turned 30 degrees, of values inside and missing outside (the volume of a mesh,
+    // whose voxel centres off the mesh have no value): the volume draws to the square's edges
+    // within half a voxel and a quarter, not a voxel in from them, with no hole along its rim.
+    let gpu = common::gpu();
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 4 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    let g = VolumeGrid::new([32, 32, 8], 1, 1.0, Vec3::ZERO);
+    r.add_volume(&gpu, VOLUME, g)
+        .expect("a grid the device holds");
+    let (sin, cos) = 30f32.to_radians().sin_cos();
+    // the distance of `p` (x, y) inside the square's edges (negative outside)
+    let inside = |x: f32, y: f32| {
+        let (dx, dy) = (x - 16.0, y - 16.0);
+        let (u, v) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+        9.0 - u.abs().max(v.abs())
+    };
+    let texels: Vec<f32> = (0..BRICK.pow(3))
+        .map(|n| {
+            let [i, j] = [n % BRICK, n / BRICK % BRICK].map(|t| (t as f32 - 1.0).clamp(0.0, 31.0));
+            if inside(i + 0.5, j + 0.5) >= 0.0 {
+                0.5
+            } else {
+                f32::NAN
+            }
+        })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(texels.clone()));
+    let mut layer = slab_layer(Colormap::Viridis, 1.0, VolumeMode::Mip);
+    layer.scale = Scale::Linear { lo: 0.0, hi: 1.0 };
+    let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+    // two pixels a voxel
+    let img = pollster::block_on(r.capture(&gpu, &scene, 1, (64, 64)));
+    let (mut holes, mut bleeds) = (Vec::new(), Vec::new());
+    for (px, py, p) in img.enumerate_pixels() {
+        let (x, y) = ((px as f32 + 0.5) / 2.0, 32.0 - (py as f32 + 0.5) / 2.0);
+        let drawn = p.0[..3].iter().any(|&c| c > 8);
+        let d = inside(x, y);
+        if d > 0.75 && !drawn {
+            holes.push((px, py, d));
+        }
+        if d < -0.75 && drawn {
+            bleeds.push((px, py, d));
+        }
+    }
+    assert!(
+        holes.is_empty(),
+        "{} pixels inside not drawn: {:?}",
+        holes.len(),
+        &holes[..holes.len().min(8)]
+    );
+    assert!(
+        bleeds.is_empty(),
+        "{} pixels outside drawn: {:?}",
+        bleeds.len(),
+        &bleeds[..bleeds.len().min(8)]
+    );
+}
+
+/// The bricks of a burst, made as a loader makes them (their guides with them): of a field with
+/// holes (a guide to build for each), at keys of a grid of 4 x 4 x 4 bricks.
+fn burst() -> (VolumeGrid, Vec<(BrickKey, Brick)>) {
+    let n = 4 * CORE;
+    let grid = VolumeGrid::new([n, n, n], 1, 1.0, Vec3::ZERO);
+    let holes = |[x, y, z]: [u32; 3]| {
+        if (x / 3 + y / 5 + z / 7) % 4 == 0 {
+            f32::NAN
+        } else {
+            (x + y + z) as f32
+        }
+    };
+    let bricks = all_keys(&grid, 0)
+        .into_iter()
+        .map(|key| (key, Brick::new(common::brick_of(&grid, key, &holes))))
+        .collect();
+    (grid, bricks)
+}
+
+#[test]
+fn a_burst_of_64_uploads_costs_the_drawing_thread_no_more_than_its_texels() {
+    let gpu = common::gpu();
+    let (grid, bricks) = burst();
+    assert_eq!(bricks.len(), 64);
+    let mut budgets = Budgets::for_caps(&gpu.caps, false);
+    budgets.gpu_atlas_bytes = 64 * u64::from(BRICK).pow(3) * 2;
+    let mut r = Renderer::with_budgets(&gpu, budgets);
+    r.add_volume(&gpu, VOLUME, grid)
+        .expect("a grid the device holds");
+    // a warm-up: the first write allocates the queue's staging
+    let (key, first) = &bricks[0];
+    assert!(r.upload_brick(&gpu, VOLUME, *key, first));
+    let built = voxstrata_render::volume::guides_built_here();
+    let start = std::time::Instant::now();
+    for (key, brick) in &bricks[1..] {
+        assert!(r.upload_brick(&gpu, VOLUME, *key, brick));
+    }
+    let per_brick = start.elapsed().as_secs_f64() * 1000.0 / 63.0;
+    assert_eq!(
+        voxstrata_render::volume::guides_built_here(),
+        built,
+        "no guide built while uploading"
+    );
+    assert!(
+        bricks
+            .iter()
+            .all(|(_, b)| matches!(b.guide, voxstrata_render::volume::BrickGuide::Words(_))),
+        "every brick of the burst has a guide to build"
+    );
+    eprintln!("an upload costs the drawing thread {per_brick:.3} ms a brick");
+    // no more than before the guides were built at upload (release; a debug build converts the
+    // texels several times slower, and its uploads are untimed)
+    if !cfg!(debug_assertions) {
+        assert!(
+            per_brick <= 0.85,
+            "an upload costs the drawing thread {per_brick:.3} ms a brick, more than 0.85 ms"
+        );
+    }
+}
+
+#[test]
+fn the_density_scales_the_volume_and_values_below_the_ramp_are_clear() {
+    let gpu = common::gpu();
+    let grid = VolumeGrid::new([32, 32, 20], 1, 1.0, Vec3::ZERO);
+    // low values on the left, the top of the range on the right
+    let f = |[x, _, _]: [u32; 3]| if x < 16 { 0.2 } else { 1.0 };
+    let mut r = common::resident(&gpu, VOLUME, grid, 0, &f);
+    let mut at = |density: f32| {
+        let mut layer = slab_layer(Colormap::Grey, density, VolumeMode::Composite);
+        layer.opacity = [0.3, 1.0];
+        let scene = looking_down(vec![plain(LayerKind::Volume(layer))]);
+        let img = pollster::block_on(r.capture(&gpu, &scene, 1, (32, 32)));
+        [img.get_pixel(5, 16).0[0], img.get_pixel(26, 16).0[0]]
+    };
+    let (thin, thick) = (at(0.02), at(0.1));
+    assert_eq!([thin[0], thick[0]], [0, 0], "values below 0.3 are clear");
+    for (density, got) in [(0.02f32, thin[1]), (0.1, thick[1])] {
+        let want = common::srgb(1.0 - (-density * 20.0).exp());
+        assert!(got.abs_diff(want) <= 1, "{got} against {want} at {density}");
+    }
 }

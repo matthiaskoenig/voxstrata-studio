@@ -8,11 +8,14 @@ it replaces voxstrata-viewer, the slideviz viewer and visfem.
 Its renderer, `voxstrata-render`, is a standalone wgpu crate with no dependency on any UI toolkit,
 on voxstrata or on a file format, for use in other applications.
 
-Status: v0.1.0, milestone M1: parity with voxstrata-viewer for voxel results (result/5
-stores, slices, the 3D cutaway, volume and iso-surfaces, probe and pins, time courses, vessels,
-flow, totals, following a run, the web render worker, headless pictures and movies). The design
-is `docs/superpowers/specs/2026-12-19-voxstrata-render-design.md` in the voxstrata repository;
-the plans are `docs/plans/`, the results of each milestone `docs/results/`.
+Status: v0.1.0 is released (milestone M1, the voxel results); this is milestone M2, not tagged yet:
+parity with voxstrata-viewer. Results of voxels (result/5) and of finite elements (result/4),
+geometries (geometry/1) and slides (OME-Zarr); slices, the 3D cutaway, volume and iso-surfaces,
+probe and pins, time courses, vessels, flow, totals; following a run, the lobule and HCC demos run
+in the browser; the whole view in a link, and the `<voxstrata-studio>` element for other pages;
+headless pictures and movies. `docs/retiring-voxstrata-viewer.md` says what replaces the viewer.
+The design is `docs/superpowers/specs/2026-12-19-voxstrata-render-design.md` in the voxstrata
+repository; the plans are `docs/plans/`, the results of each milestone `docs/results/`.
 
 ## Headless
 
@@ -24,9 +27,10 @@ window.
 ## In the browser
 
 https://matthiaskoenig.github.io/voxstrata-studio/ runs Studio on WebGPU (Chrome or Edge; Safari
-and Firefox are not tested yet). Without a store it shows a synthetic field. A store of
+and Firefox are not tested yet). Without a store it offers to open one: by its address, or in Chrome
+and Edge from a folder of this machine. A store of
 `voxstrata serve --cors https://matthiaskoenig.github.io` opens with
-`?store=<url of the store>&field=<name>&time=<index>#token=<token>`.
+`?store=<url of the store>&p1.var=<name>&time=<seconds>#token=<token>`.
 
 ## Crates
 

@@ -1,19 +1,143 @@
-//! Small result/5 stores for tests, written as the voxel engine writes them (voxstrata
-//! `docs/contracts.md`): sharded float32 pyramids with the `range` of each level, a time not
-//! written holding no chunk, the vessel pieces and the totals.
+//! Small result stores for tests, written as the engines write them (voxstrata
+//! `docs/contracts.md`). result/5: sharded float32 pyramids with the `range` of each level, a time
+//! not written holding no chunk, the vessel pieces and the totals. result/4: [`Result4Builder`].
+//! OME-Zarr slides: [`SlideBuilder`].
 
-use std::path::Path;
-use std::sync::Arc;
+mod result4;
+mod slide;
 
-use contracts::{Derivation, GridMeta, ImageKind, RESULT_VOXEL_CONTRACT, VoxelResultMeta};
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use contracts::{Derivation, GridMeta, ImageKind, RESULT_VOXEL_CONTRACT, TagKind, VoxelResultMeta};
 use serde_json::{Value, json};
 use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
+
+pub use result4::Result4Builder;
+pub use slide::{SLIDE_UM_PER_PX, SlideBuilder, SlideCodec, SlideFormat, gzip};
+
+/// The locks this process holds on its kept directories ([`kept_dir`]), until it ends.
+static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
+
+/// The geometry/1 store `name` (`geometry-cube-quad.zarr`, `geometry-slide-field.zarr`) which
+/// `scripts/make-geometry-fixtures.sh` made of voxstrata's golden cases: read it, never change
+/// it (copy it first).
+pub fn geometry_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data")
+        .join(name)
+}
+
+/// A copy of the geometry/1 fixture `name` at `to` (a directory not there yet), its raster `raster`
+/// changed: each value given by `change` of its column, its row and the value it had. The
+/// listing holds as it was: only the raster's chunks are written again.
+pub fn geometry_copy_with_raster(
+    name: &str,
+    to: &Path,
+    raster: &str,
+    change: impl Fn(u64, u64, f64) -> f64,
+) {
+    copy_tree(&geometry_fixture(name), to);
+    let storage = Arc::new(FilesystemStore::new(to).expect("the store"));
+    let array = Array::open(storage, &format!("/rasters/{raster}/values")).expect("the raster");
+    let subset = array.subset_all();
+    let values: Vec<f64> = array
+        .retrieve_array_subset(&subset)
+        .expect("the raster's values");
+    let cols = array.shape()[1];
+    let changed: Vec<f64> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| change(i as u64 % cols, i as u64 / cols, v))
+        .collect();
+    array
+        .store_array_subset(&subset, &changed[..])
+        .expect("the raster's values written");
+}
+
+/// Copy the directory `from` to `to`, files and directories.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a directory");
+    for entry in std::fs::read_dir(from).expect("a directory") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a file type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("a copy");
+        }
+    }
+}
+
+/// A directory for the files a test holds until its process ends (a store which a worker's
+/// thread of the tests reads: no test can remove it when it is done): `name` with the
+/// process's id, in `voxstrata-tests` under the system's temporary directory, made empty. The
+/// process holds a lock on it while it lives; the directories of `name` whose process ended
+/// (its lock let go) are removed, so they do not pile up, and none of a run still going is
+/// touched.
+pub fn kept_dir(name: &str) -> PathBuf {
+    kept_dir_in(&std::env::temp_dir().join("voxstrata-tests"), name)
+}
+
+/// The lock file of the kept directory `dir`: beside it.
+fn lock_of(dir: &Path) -> PathBuf {
+    let mut name = dir.file_name().unwrap_or_default().to_owned();
+    name.push(".lock");
+    dir.with_file_name(name)
+}
+
+/// [`kept_dir`] under `base`.
+pub fn kept_dir_in(base: &Path, name: &str) -> PathBuf {
+    let dir = base.join(format!("{name}-{}", std::process::id()));
+    std::fs::create_dir_all(base).expect("a directory for the tests' files");
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if !held.iter().any(|(d, _)| *d == dir) {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_of(&dir))
+            .expect("the lock of the tests' directory");
+        lock.lock().expect("the lock of the tests' directory");
+        held.push((dir.clone(), lock));
+    }
+    // the directories of processes which ended: their locks are free. One with no lock file is
+    // not known to be such, and stays. (Another process may remove the same one at the same
+    // time: no error then.)
+    let prefix = format!("{name}-");
+    for left in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let left = left.path();
+        let of_name = left
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(&prefix))
+            .is_some_and(|id| id.parse::<u32>().is_ok());
+        if !of_name || left == dir {
+            continue;
+        }
+        let Ok(lock) = OpenOptions::new().write(true).open(lock_of(&left)) else {
+            continue;
+        };
+        if lock.try_lock().is_ok() {
+            let _ = std::fs::remove_dir_all(&left);
+            let _ = std::fs::remove_file(lock_of(&left));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a directory for the tests' files");
+    dir
+}
 
 /// The value of a field at (t, z, y, x).
 type FieldFn = Box<dyn Fn(u32, u32, u32, u32) -> f32>;
 /// The value of a property at (z, y, x).
 type PropertyFn = Box<dyn Fn(u32, u32, u32) -> f32>;
+
+/// The bits of a voxel (z, y, x): its tags, or 1 in the domain.
+type BitsFn = Box<dyn Fn(u32, u32, u32) -> u8>;
 
 /// The vessel pieces of a store.
 #[derive(Clone, Debug, Default)]
@@ -60,6 +184,9 @@ pub struct Result5Builder {
     written: Option<u32>,
     provenance: Option<Value>,
     level0_every: usize,
+    tags: Vec<(String, TagKind)>,
+    tag_bits: Option<BitsFn>,
+    domain: Option<BitsFn>,
 }
 
 /// The voxels of each level: halving (rounding up) until a level fits one chunk.
@@ -142,6 +269,9 @@ impl Result5Builder {
             written: None,
             provenance: None,
             level0_every: 1,
+            tags: Vec::new(),
+            tag_bits: None,
+            domain: None,
         }
     }
 
@@ -172,6 +302,25 @@ impl Result5Builder {
     ) -> Self {
         self.properties
             .push((name.to_owned(), units.to_owned(), Box::new(f)));
+        self
+    }
+
+    /// The tags `tags` (at most 8, a bit each, and the kind of each) of the voxels, bit `k` of
+    /// `bits(z, y, x)` the tag `tags[k]`: the image `tags`.
+    pub fn tags(
+        mut self,
+        tags: &[(&str, TagKind)],
+        bits: impl Fn(u32, u32, u32) -> u8 + 'static,
+    ) -> Self {
+        self.tags = tags.iter().map(|(n, k)| ((*n).to_owned(), *k)).collect();
+        self.tag_bits = Some(Box::new(bits));
+        self
+    }
+
+    /// The domain of the field: the voxels (z, y, x) where `inside` is true, the image
+    /// `domain`.
+    pub fn domain(mut self, inside: impl Fn(u32, u32, u32) -> bool + 'static) -> Self {
+        self.domain = Some(Box::new(move |z, y, x| u8::from(inside(z, y, x))));
         self
     }
 
@@ -219,9 +368,9 @@ impl Result5Builder {
             times: self.times.clone(),
             fields: self.fields.iter().map(|f| f.0.clone()).collect(),
             properties: self.properties.iter().map(|p| p.0.clone()).collect(),
-            tags: Vec::new(),
-            tag_kinds: Vec::new(),
-            domain: false,
+            tags: self.tags.iter().map(|t| t.0.clone()).collect(),
+            tag_kinds: self.tags.iter().map(|t| t.1).collect(),
+            domain: self.domain.is_some(),
             mri_level: None,
             written: Some(written),
             provenance: None,
@@ -279,6 +428,25 @@ impl Result5Builder {
                 None,
             );
             self.levels(&storage, dir, &format!("properties/{name}"), &[out], false);
+        }
+        for (node, kind, bits) in [
+            ("tags", ImageKind::Tags, &self.tag_bits),
+            ("domain", ImageKind::Domain, &self.domain),
+        ] {
+            let Some(bits) = bits else {
+                continue;
+            };
+            let mut out = Vec::new();
+            let [nx, ny, nz] = self.dims;
+            for z in 0..nz {
+                for y in 0..ny {
+                    for x in 0..nx {
+                        out.push(bits(z, y, x));
+                    }
+                }
+            }
+            self.image(&storage, dir, node, node, "", kind, None);
+            self.bits_levels(&storage, dir, node, &out);
         }
         if let Some(v) = &self.vessels {
             self.write_vessels(&storage, dir, v, written);
@@ -417,6 +585,64 @@ impl Result5Builder {
                     .store_array_subset(&ArraySubset::new_with_ranges(&ranges), v.as_slice())
                     .expect("the level's values");
             }
+        }
+    }
+
+    /// The levels of a fixed image of bits (uint8): a coarse voxel the OR of its block.
+    fn bits_levels(&self, storage: &Arc<FilesystemStore>, dir: &Path, node: &str, level0: &[u8]) {
+        let c = u64::from(self.chunk);
+        let d0 = self.dims;
+        for (k, d) in level_dims(self.dims, self.chunk).iter().enumerate() {
+            let b = 1u32 << k;
+            let mut values = Vec::with_capacity((d[0] * d[1] * d[2]) as usize);
+            for z in 0..d[2] {
+                for y in 0..d[1] {
+                    for x in 0..d[0] {
+                        let mut v = 0u8;
+                        for zz in z * b..((z + 1) * b).min(d0[2]) {
+                            for yy in y * b..((y + 1) * b).min(d0[1]) {
+                                for xx in x * b..((x + 1) * b).min(d0[0]) {
+                                    v |= level0[(xx + d0[0] * (yy + d0[1] * zz)) as usize];
+                                }
+                            }
+                        }
+                        values.push(v);
+                    }
+                }
+            }
+            let space = [d[2], d[1], d[0]].map(u64::from);
+            let shard = space.map(|n| (n.div_ceil(c) * c).min(2 * c));
+            let or = values.iter().fold(0u8, |a, v| a | v);
+            let meta = json!({
+                "zarr_format": 3,
+                "node_type": "array",
+                "shape": space,
+                "data_type": "uint8",
+                "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": shard}},
+                "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                "fill_value": 0,
+                "codecs": [{"name": "sharding_indexed", "configuration": {
+                    "chunk_shape": [c, c, c],
+                    "codecs": [
+                        {"name": "bytes"},
+                        {"name": "zstd", "configuration": {"level": 3, "checksum": false}}
+                    ],
+                    "index_codecs": [
+                        {"name": "bytes", "configuration": {"endian": "little"}},
+                        {"name": "crc32c"}
+                    ],
+                    "index_location": "end"
+                }}],
+                "dimension_names": ["z", "y", "x"],
+                "attributes": {"range": [0, or]}
+            });
+            let path = format!("{node}/{k}");
+            write_json(dir, &path, &meta);
+            let array = Array::open(storage.clone(), &format!("/{path}")).expect("the level");
+            let ranges: Vec<_> = space.iter().map(|&n| 0..n).collect();
+            array
+                .store_array_subset(&ArraySubset::new_with_ranges(&ranges), values.as_slice())
+                .expect("the level's values");
         }
     }
 

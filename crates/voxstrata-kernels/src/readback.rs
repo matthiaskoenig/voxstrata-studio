@@ -36,19 +36,53 @@ impl Future for Mapped {
 /// `len` values of `T` of `source` from byte `offset`, after the commands of `encoder` ran.
 pub(crate) async fn read_at<T: bytemuck::Pod>(
     gpu: &Gpu,
-    mut encoder: wgpu::CommandEncoder,
+    encoder: wgpu::CommandEncoder,
     source: &wgpu::Buffer,
     offset: u64,
     len: usize,
 ) -> Vec<T> {
-    let size = (len * size_of::<T>()) as u64;
+    let bytes = read_ranges(gpu, encoder, &[(source, offset, len * size_of::<T>())]).await;
+    values(&bytes[0])
+}
+
+/// The values of `T` of `bytes` (whole values).
+pub(crate) fn values<T: bytemuck::Pod>(bytes: &[u8]) -> Vec<T> {
+    let len = bytes.len() / size_of::<T>();
+    let mut out = vec![T::zeroed(); len];
+    bytemuck::cast_slice_mut::<T, u8>(&mut out).copy_from_slice(&bytes[..len * size_of::<T>()]);
+    out
+}
+
+/// The byte ranges `(source, offset, bytes)` (multiples of 4), after the commands of `encoder`
+/// ran: copied into one staging buffer, mapped once (into more where one would be larger than the
+/// device allows).
+pub(crate) async fn read_ranges(
+    gpu: &Gpu,
+    mut encoder: wgpu::CommandEncoder,
+    ranges: &[(&wgpu::Buffer, u64, usize)],
+) -> Vec<Vec<u8>> {
+    let size: u64 = ranges.iter().map(|r| r.2 as u64).sum();
+    if ranges.len() > 1 && size > gpu.device.limits().max_buffer_size {
+        // more than one staging buffer holds: in halves (each range fits, as its buffer does)
+        let half = ranges.len() / 2;
+        let mut out = Box::pin(read_ranges(gpu, encoder, &ranges[..half])).await;
+        let encoder = gpu.device.create_command_encoder(&Default::default());
+        out.extend(Box::pin(read_ranges(gpu, encoder, &ranges[half..])).await);
+        return out;
+    }
     let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("kernels readback"),
         size: size.max(4),
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    encoder.copy_buffer_to_buffer(source, offset, &staging, 0, size);
+    let mut at = 0;
+    for &(source, offset, bytes) in ranges {
+        if bytes > 0 {
+            encoder.copy_buffer_to_buffer(source, offset, &staging, at, bytes as u64);
+        }
+        at += bytes as u64;
+    }
     gpu.queue.submit([encoder.finish()]);
     let shared = Arc::new(Mutex::new(Shared::default()));
     let callback = shared.clone();
@@ -69,13 +103,17 @@ pub(crate) async fn read_at<T: bytemuck::Pod>(
         })
         .expect("the GPU finishes the kernel");
     Mapped(shared).await.expect("the readback maps");
-    let mut out = vec![T::zeroed(); len];
+    let mut out = Vec::with_capacity(ranges.len());
     {
         let data = staging
             .slice(..)
             .get_mapped_range()
             .expect("the mapped range is readable");
-        bytemuck::cast_slice_mut::<T, u8>(&mut out).copy_from_slice(&data[..size as usize]);
+        let mut at = 0;
+        for &(_, _, bytes) in ranges {
+            out.push(data[at..at + bytes].to_vec());
+            at += bytes;
+        }
     }
     staging.unmap();
     out

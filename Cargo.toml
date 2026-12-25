@@ -21,10 +21,13 @@ voxstrata-batch = { path = "crates/voxstrata-batch" }
 voxstrata-ui = { path = "crates/voxstrata-ui" }
 voxstrata-studio = { path = "crates/voxstrata-studio" }
 voxstrata-compute = { path = "crates/voxstrata-compute" }
+voxstrata-devhost = { path = "crates/voxstrata-devhost" }
 
 # The GPU and the shell. wgpu follows egui-wgpu's major (30 for egui 0.38): the renderer and egui
 # share one device, so they must use the same wgpu (design, "Settled by the designer" 2).
 wgpu = "30"
+# The WGSL front end wgpu uses (the shaders' tests read them as it does).
+naga = { version = "30", features = ["wgsl-in"] }
 egui = "0.38.1"
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "default_fonts", "wayland", "x11", "persistence"] }
 egui-wgpu = "0.38.1"
@@ -32,6 +35,8 @@ egui_tiles = "0.19"
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 egui-phosphor = "0.15"
 egui_plot = "0.39"
+# The system's folder dialog of the native window (on Linux the desktop's portal: no GTK).
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 # The contracts of voxstrata (result/5, serve-1, ...), pinned to its release.
 serde = { version = "1", features = ["derive"] }
@@ -51,16 +56,30 @@ url = "2"
 zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }
 rayon = "1"
 tempfile = "3"
+fastrand = "2"
 thiserror = "2"
+# Exact orientation predicates of the cell locator (pure Rust, as wasm needs).
+robust = "1.2"
+# Constrained Delaunay triangulation (the areas of polygon sets; pure Rust, as wasm needs).
+spade = { version = "2.15", default-features = false, features = ["std"] }
 
 # Zarr v3 in pure Rust for both targets (the web reader, spike c), and the browser.
 ruzstd = "0.9"
 crc32c = "0.6"
+# The CRC-32 of a run's archive (ZIP) and the SHA-256 of its inputs, pure Rust.
+crc32fast = "1.5"
+sha2 = "0.10"
+# The codecs of OME-Zarr slides on Zarr v2 (blosc's lz4, zlib and gzip; zstd is ruzstd's), pure
+# Rust for both targets; blosc's framing and shuffles are decoded in voxstrata-io.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+miniz_oxide = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = "0.3"
+# The element's work in a browser's page (crates/voxstrata-studio-web/tests/element.rs)
+wasm-bindgen-test = "0.3.80"
 
 # The web build (`cargo xtask web`): one codegen unit and fat LTO make the wasm smaller and
 # faster; the native release build keeps the defaults, which build much faster.

@@ -32,6 +32,7 @@ fn store(dir: &Path) -> PathBuf {
 fn document(path: &Path, view: ViewKind) -> Document {
     let mut doc = Document::new(Some(Source::Store {
         url: path.display().to_string(),
+        server: None,
     }));
     doc.panels[0].variable = "glucose".into();
     doc.panels[0].settings.view = view;
@@ -130,6 +131,106 @@ fn a_picture_of_another_time_differs() {
     let last = pollster::block_on(b.frame([200, 150], Some(2.0))).unwrap();
     assert!(first != last);
     assert_eq!(b.times(), TIMES.to_vec());
+}
+
+#[test]
+fn an_image_over_more_than_three_decades_is_drawn_in_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.zarr");
+    Result5Builder::new([24, 20, 9], 5.0, &[0.0])
+        .field("glucose", "mM", |_, _, _, x| {
+            10f32.powf(-6.0 + 6.0 * x as f32 / 23.0)
+        })
+        .write(&path);
+    let gpu = gpu();
+    let of = |log: Option<bool>| {
+        let mut doc = document(&path, ViewKind::TwoD);
+        doc.panels[0].settings.log = log;
+        pollster::block_on(voxstrata_batch::render(&gpu, &doc, [200, 150], None)).unwrap()
+    };
+    let own = of(None);
+    assert!(own != of(Some(false)), "not linear");
+    assert!(
+        own == of(Some(true)),
+        "its own scale is the log one, as in Studio"
+    );
+}
+
+/// A source whose bricks of time `time` cannot be read while `down`.
+struct Down {
+    source: Arc<dyn BrickSource>,
+    time: u32,
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl BrickSource for Down {
+    fn grid(&self) -> VolumeGrid {
+        self.source.grid()
+    }
+    fn times(&self) -> u32 {
+        self.source.times()
+    }
+    fn time_values(&self) -> Vec<f64> {
+        self.source.time_values()
+    }
+    fn value_range(&self) -> [f32; 2] {
+        self.source.value_range()
+    }
+    fn brick(&self, key: BrickKey) -> Result<Vec<f32>, DataError> {
+        if key.time == self.time && self.down.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(DataError::Failed("the disk was busy".into()));
+        }
+        self.source.brick(key)
+    }
+}
+
+/// The sample which says whether an image is drawn in log is of the last time written: where it
+/// cannot be read the picture of another time fails with the reason, instead of coming out in a
+/// scale Studio does not show; asked for again, it is drawn once the read succeeds. An image
+/// whose document says linear needs no sample.
+#[test]
+fn a_picture_whose_sample_cannot_be_read_fails_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.zarr");
+    Result5Builder::new([24, 20, 9], 5.0, &[0.0, 1.0])
+        .field("glucose", "mM", |_, _, _, x| {
+            10f32.powf(-6.0 + 6.0 * x as f32 / 23.0)
+        })
+        .write(&path);
+    let gpu = gpu();
+    let mut doc = document(&path, ViewKind::TwoD);
+    let store = pollster::block_on(ResultStore::open(Arc::new(
+        voxstrata_io::zarr3::FsStore::new(&path),
+    )))
+    .unwrap();
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let source: Arc<dyn BrickSource> = Arc::new(Down {
+        source: pollster::block_on(store.field("glucose")).unwrap(),
+        time: 1,
+        down: down.clone(),
+    });
+    let of = |doc: &Document| {
+        let sources = vec![("glucose".into(), source.clone())];
+        let mut b = Batch::with_sources(&gpu, doc, None, sources).unwrap();
+        b.set_look(voxstrata_batch::default_look(&b_grid(&path)));
+        b
+    };
+    let mut b = of(&doc);
+    let failed = pollster::block_on(b.frame([200, 150], Some(0.0)));
+    let Err(BatchError::Data(why)) = failed else {
+        panic!("a picture was drawn without its sample");
+    };
+    assert!(
+        why.contains("glucose") && why.contains("the disk was busy"),
+        "{why}"
+    );
+    doc.panels[0].settings.log = Some(false);
+    pollster::block_on(of(&doc).frame([200, 150], Some(0.0))).expect("linear needs no sample");
+    down.store(false, std::sync::atomic::Ordering::Relaxed);
+    let again = pollster::block_on(b.frame([200, 150], Some(0.0))).expect("the picture");
+    doc.panels[0].settings.log = Some(true);
+    let log = pollster::block_on(of(&doc).frame([200, 150], Some(0.0))).unwrap();
+    assert!(again == log, "in log, as Studio shows it");
 }
 
 #[test]
@@ -310,6 +411,23 @@ fn a_store_that_cannot_be_read_is_an_error_not_a_hang() {
 }
 
 #[test]
+fn a_geometry_store_is_refused_saying_where_it_opens() {
+    let path = voxstrata_io::testing::geometry_fixture("geometry-cube-quad.zarr");
+    let doc = document(&path, ViewKind::ThreeD);
+    let gpu = gpu();
+    let failed = pollster::block_on(Batch::open(&gpu, &doc)).map(|_| ());
+    assert_eq!(
+        failed.unwrap_err().to_string(),
+        format!("the data: {}", voxstrata_batch::GEOMETRY_REFUSED)
+    );
+    assert_eq!(
+        voxstrata_batch::GEOMETRY_REFUSED,
+        "the store is a geometry store (geometry/1), which voxstrata-batch does not draw yet: \
+         open it in Voxstrata Studio, alone or over the result of its model"
+    );
+}
+
+#[test]
 fn batch_builds_without_ui_or_studio() {
     let tree = Command::new(env!("CARGO"))
         .args([
@@ -395,4 +513,104 @@ fn help_prints_the_usage_and_succeeds() {
             "{flag}: {text}"
         );
     }
+}
+
+#[test]
+fn a_result4_document_renders_headless() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mesh.zarr");
+    voxstrata_io::testing::Result4Builder::cubes([4, 4, 4], 10.0, &TIMES)
+        .field("glucose", |t, p| p[0] / 40.0 + f64::from(t))
+        .write(&path);
+    for view in [ViewKind::TwoD, ViewKind::ThreeD] {
+        let doc = write_doc(dir.path(), &document(&path, view));
+        let out = dir.path().join("mesh.png");
+        let run = batch(
+            &[
+                "render",
+                doc.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--size",
+                "160x120",
+            ],
+            None,
+        );
+        assert!(
+            run.status.success(),
+            "{view:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let picture = image::open(&out).unwrap().to_rgba8();
+        assert_eq!(picture.dimensions(), (160, 120));
+        // the mesh over the background: colours of the field across it
+        let background = *picture.get_pixel(0, 0);
+        let centre = *picture.get_pixel(80, 60);
+        assert_ne!(centre, background, "{view:?}: the mesh is drawn");
+        let colours: std::collections::HashSet<[u8; 4]> = picture.pixels().map(|p| p.0).collect();
+        assert!(colours.len() > 20, "{view:?}: a field of many colours");
+    }
+    // the same picture twice: a final frame is complete
+    let doc = document(&path, ViewKind::ThreeD);
+    let gpu = gpu();
+    let a = pollster::block_on(voxstrata_batch::render(&gpu, &doc, [96, 64], Some(1.0))).unwrap();
+    let b = pollster::block_on(voxstrata_batch::render(&gpu, &doc, [96, 64], Some(1.0))).unwrap();
+    assert!(a == b, "repeatable");
+}
+
+/// A mesh store whose values cannot be read: reading them panics.
+struct Faulty(Arc<dyn voxstrata_data::mesh::MeshSource>);
+
+impl voxstrata_data::mesh::MeshSource for Faulty {
+    fn mesh(&self) -> Arc<voxstrata_data::mesh::FemMesh> {
+        self.0.mesh()
+    }
+    fn times(&self) -> Vec<f64> {
+        self.0.times()
+    }
+    fn written(&self) -> u32 {
+        self.0.written()
+    }
+    fn variables(&self) -> Vec<voxstrata_data::mesh::MeshVar> {
+        self.0.variables()
+    }
+    fn values(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> voxstrata_data::BoxFuture<'_, Result<Arc<[f64]>, DataError>> {
+        panic!("a fault in the reader")
+    }
+    fn extent(&self, var: &str, time: Option<u32>) -> Option<[f64; 2]> {
+        self.0.extent(var, time)
+    }
+    fn cell_of_value(&self) -> Arc<[u32]> {
+        self.0.cell_of_value()
+    }
+    fn refresh(&self) -> voxstrata_data::BoxFuture<'_, Result<bool, DataError>> {
+        self.0.refresh()
+    }
+}
+
+#[test]
+fn a_piece_of_a_mesh_whose_making_panics_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mesh.zarr");
+    voxstrata_io::testing::Result4Builder::cubes([4, 4, 4], 10.0, &TIMES)
+        .field("glucose", |_, p| p[0])
+        .write(&path);
+    let store = pollster::block_on(voxstrata_io::result4::Result4Store::open(Arc::new(
+        voxstrata_io::zarr3::FsStore::new(&path),
+    )))
+    .unwrap();
+    let source: Arc<dyn voxstrata_data::mesh::MeshSource> = Arc::new(Faulty(Arc::new(store)));
+    let doc = document(&path, ViewKind::TwoD);
+    let gpu = gpu();
+    let mut b = Batch::with_mesh(&gpu, &doc, source, None).unwrap();
+    let e = pollster::block_on(b.frame([64, 48], Some(1.0))).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("A piece of the mesh could not be made: a fault in the reader"),
+        "{e}"
+    );
 }

@@ -1,23 +1,35 @@
 //! A store over HTTP with `Range` requests (the browser's `fetch`), such as `voxstrata serve`.
 
+use std::sync::Arc;
+
 use js_sys::Uint8Array;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortSignal, Request, RequestInit, Response};
 
+use super::ranges::{self, Answer, Ends, Transport};
 use super::{BoxFuture, ByteRange, Store};
-use voxstrata_data::DataError;
+use voxstrata_data::{Credential, DataError};
 
 /// Seconds a read may take before it is given up (a server that never answers would otherwise
 /// hold the read, and every brick waiting on its chunk, for good).
 pub const TIMEOUT_SECONDS: u32 = 30;
 
-/// A store under a base URL: key `a/b` is `<base>/a/b`, with an optional bearer token.
+/// A store under a base URL: key `a/b` is `<base>/a/b`, read with the token of its server where
+/// one was given for it. Parts of files are asked for by `Range` headers, and must come as such
+/// (206). A request which carries the token follows no redirect: a page cannot see where one
+/// leads, and the token goes to no other host.
 #[derive(Debug, Clone)]
 pub struct HttpStore {
     base: String,
-    token: Option<String>,
+    credential: Option<Credential>,
+    ends: Arc<Ends>,
 }
+
+/// What a read with a token says where its server answers with a redirect.
+pub const REDIRECT_WITH_TOKEN: &str = "its server sends the reader on to another address \
+     (a redirect). A read with a token follows none, so that the token reaches no other \
+     server. Give the address the store is at now.";
 
 fn error(what: &str, e: impl std::fmt::Debug) -> DataError {
     DataError::Store {
@@ -34,45 +46,67 @@ fn failed(what: &str, message: String) -> DataError {
     }
 }
 
+/// The origin of the page (or of the page of this worker).
+fn origin() -> String {
+    let global = js_sys::global();
+    match global.dyn_ref::<web_sys::Window>() {
+        Some(window) => window.origin(),
+        None => global
+            .unchecked_ref::<web_sys::WorkerGlobalScope>()
+            .origin(),
+    }
+}
+
 impl HttpStore {
-    /// The store under `base` (without a trailing slash), sending `token` as a bearer token.
-    pub fn new(base: &str, token: Option<String>) -> HttpStore {
+    /// The store under `base` (its own query, if any, sent with each of its files), read with
+    /// `credential` where that was given for its address (else, and with none: no
+    /// `Authorization` header).
+    pub fn new(base: &str, credential: Option<Credential>) -> HttpStore {
+        // (one given for another place is of no use here: it is not kept)
+        let credential = credential.filter(|c| c.covers(base));
+        // a suffix range is no simple header: of another origin it is asked for first, per file,
+        // which a range from a first to a last byte is not (with a token every request is)
+        let page = origin();
+        let own = base
+            .strip_prefix(page.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?']));
+        let ends = if own || credential.is_some() {
+            Ends::by_suffix()
+        } else {
+            Ends::by_first_and_last()
+        };
         HttpStore {
-            base: base.trim_end_matches('/').to_owned(),
-            token,
+            base: base.to_owned(),
+            credential,
+            ends: Arc::new(ends),
         }
     }
 
-    async fn fetch(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
-        let url = format!("{}/{key}", self.base);
-        if let ByteRange::At { len: 0, .. } = range {
-            return Ok(Some(Vec::new()));
-        }
+    /// The answer to `method` of `key`, after at most [`TIMEOUT_SECONDS`].
+    async fn ask(
+        &self,
+        method: &str,
+        key: &str,
+        range: Option<String>,
+    ) -> Result<(Response, AbortSignal), DataError> {
+        let url = self.url(key);
         let init = RequestInit::new();
-        init.set_method("GET");
+        init.set_method(method);
+        // with the token no redirect is followed (the page is given it unread, and says so)
+        if self.credential.as_ref().is_some_and(|c| c.covers(&url)) {
+            init.set_redirect(web_sys::RequestRedirect::Manual);
+        }
         let signal = AbortSignal::timeout_with_u32(TIMEOUT_SECONDS * 1000);
         init.set_signal(Some(&signal));
-        let timed_out = |e: JsValue| {
-            if signal.aborted() {
-                failed(&url, format!("no answer in {TIMEOUT_SECONDS} s"))
-            } else {
-                error(&url, e)
-            }
-        };
         let request = Request::new_with_str_and_init(&url, &init).map_err(|e| error(&url, e))?;
         let headers = request.headers();
-        match range {
-            ByteRange::All => {}
-            ByteRange::At { start, len } => headers
-                .set("Range", &format!("bytes={start}-{}", start + len - 1))
-                .map_err(|e| error(&url, e))?,
-            ByteRange::Suffix(n) => headers
-                .set("Range", &format!("bytes=-{n}"))
-                .map_err(|e| error(&url, e))?,
+        if let Some(range) = range {
+            headers.set("Range", &range).map_err(|e| error(&url, e))?;
         }
-        if let Some(token) = &self.token {
+        let bearer = self.credential.as_ref().and_then(|c| c.bearer_for(&url));
+        if let Some(bearer) = &bearer {
             headers
-                .set("Authorization", &format!("Bearer {token}"))
+                .set("Authorization", bearer)
                 .map_err(|e| error(&url, e))?;
         }
         let global = js_sys::global();
@@ -85,31 +119,94 @@ impl HttpStore {
         };
         let response: Response = JsFuture::from(promise)
             .await
-            .map_err(timed_out)?
+            .map_err(|_| self.lost(&signal))?
             .dyn_into()
             .map_err(|e: JsValue| error(&url, e))?;
-        match response.status() {
-            404 => return Ok(None),
-            200 | 206 => {}
-            status => return Err(failed(&url, format!("HTTP {status}"))),
+        if response.type_() == web_sys::ResponseType::Opaqueredirect {
+            return Err(failed(&url, REDIRECT_WITH_TOKEN.to_owned()));
         }
+        Ok((response, signal))
+    }
+
+    /// What a request which got no answer says. A page's `fetch` tells no more than that it
+    /// failed, whether nothing answers or the server does not let the page read it.
+    fn lost(&self, signal: &AbortSignal) -> DataError {
+        let at = &self.base;
+        DataError::Unreachable(if signal.aborted() {
+            format!(
+                "the server of {at} did not answer in {TIMEOUT_SECONDS} s. Check that it runs, \
+                 then try again."
+            )
+        } else {
+            format!(
+                "the browser could not read {at}. Either no server answers there, or the server \
+                 does not let this page read it (CORS). Check the address, and that the server \
+                 allows requests from {}.",
+                origin()
+            )
+        })
+    }
+
+    /// When `key` was last written, as the server's `Last-Modified` says (a `HEAD` request);
+    /// none where the server has no such file or does not say.
+    async fn last_modified(&self, key: &str) -> Result<Option<f64>, DataError> {
+        let url = self.url(key);
+        let (response, _) = self.ask("HEAD", key, None).await?;
+        match response.status() {
+            404 => Ok(None),
+            200 => Ok(response
+                .headers()
+                .get("Last-Modified")
+                .map_err(|e| error(&url, e))?
+                .as_deref()
+                .and_then(super::http_date_seconds)),
+            status => Err(ranges::refused(url, status)),
+        }
+    }
+}
+
+impl Transport for HttpStore {
+    type Body = (Response, AbortSignal);
+
+    async fn send(
+        &self,
+        method: &str,
+        key: &str,
+        range: Option<String>,
+    ) -> Result<Answer<Self::Body>, DataError> {
+        let (response, signal) = self.ask(method, key, range).await?;
+        let header = |name: &str| response.headers().get(name).ok().flatten();
+        let encoded = header("Content-Encoding").is_some_and(|e| e != "identity");
+        Ok(Answer {
+            status: response.status(),
+            content_range: header("Content-Range"),
+            length: header("Content-Length")
+                .filter(|_| !encoded)
+                .and_then(|l| l.parse().ok()),
+            body: (response, signal),
+        })
+    }
+
+    async fn bytes(&self, key: &str, (response, signal): Self::Body) -> Result<Vec<u8>, DataError> {
+        let url = self.url(key);
         let buffer = JsFuture::from(response.array_buffer().map_err(|e| error(&url, e))?)
             .await
-            .map_err(timed_out)?;
-        let mut bytes = Uint8Array::new(&buffer).to_vec();
-        // a server that ignores Range answers 200 with the whole file
-        if response.status() == 200 {
-            let size = bytes.len() as u64;
-            match range {
-                ByteRange::All => {}
-                ByteRange::At { start, len } => {
-                    bytes =
-                        bytes[start.min(size) as usize..(start + len).min(size) as usize].to_vec();
+            .map_err(|e| {
+                if signal.aborted() {
+                    failed(&url, format!("no answer in {TIMEOUT_SECONDS} s"))
+                } else {
+                    error(&url, e)
                 }
-                ByteRange::Suffix(n) => bytes = bytes[size.saturating_sub(n) as usize..].to_vec(),
-            }
-        }
-        Ok(Some(bytes))
+            })?;
+        Ok(Uint8Array::new(&buffer).to_vec())
+    }
+
+    fn url(&self, key: &str) -> String {
+        super::key_url(&self.base, key)
+    }
+
+    fn ends(&self) -> &Ends {
+        &self.ends
     }
 }
 
@@ -119,6 +216,14 @@ impl Store for HttpStore {
         key: &'a str,
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
-        Box::pin(self.fetch(key, range))
+        Box::pin(ranges::read(self, key, range))
+    }
+
+    fn place(&self) -> Option<String> {
+        Some(self.base.clone())
+    }
+
+    fn modified<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<f64>, DataError>> {
+        Box::pin(self.last_modified(key))
     }
 }

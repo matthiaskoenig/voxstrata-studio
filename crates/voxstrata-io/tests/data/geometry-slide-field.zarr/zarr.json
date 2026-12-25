@@ -1,0 +1,2257 @@
+{
+  "zarr_format": 3,
+  "node_type": "group",
+  "attributes": {
+    "voxstrata": {
+      "format": "geometry/1",
+      "dimension": 2,
+      "frame": {
+        "length": "um",
+        "slide": {
+          "name": "mouse_apap_281mg_m1_he",
+          "um_per_px": 0.2210677572676025
+        }
+      },
+      "bounds_um": [
+        [
+          6134.334375755861,
+          2321.266792036779,
+          0.0
+        ],
+        [
+          6643.686631837074,
+          2830.6190481179924,
+          0.0
+        ]
+      ],
+      "sources": [
+        {
+          "id": "field",
+          "kind": "polygons",
+          "files": [
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/polygons.geojson",
+              "bytes": 66191,
+              "sha256": "794d9919b24239ca25c03882d7810ef8fb922698f3145fbd81474e167cdff2a8"
+            }
+          ],
+          "length_unit": "um"
+        },
+        {
+          "id": "zonation",
+          "kind": "raster",
+          "files": [
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/zonation.zarr/zarr.json",
+              "bytes": 946,
+              "sha256": "14080d79dd4a4b240537bb297f1a0a51d0b1428a4705afff66f3944bbb4c7f06"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/zonation.zarr/c/0/0",
+              "bytes": 204145,
+              "sha256": "fa871155716f2b471b5b96cd8e1ab0176ebef11bc889d6617d1bd857d2eec127"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/zonation.zarr/c/0/1",
+              "bytes": 28817,
+              "sha256": "43f6b4aaf6325a2337b16a29bb68c72b8ae716fbd01d37ec57869044431711c1"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/zonation.zarr/c/1/0",
+              "bytes": 28772,
+              "sha256": "d0d7f55c1d0c2ecb8ce5d8f4ad51a3dca45c14930e4f7f7edda54c862816b564"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/zonation.zarr/c/1/1",
+              "bytes": 3741,
+              "sha256": "f7e2ffdd4069977118fbc4c32b680d248aee69b8dbbb98482a8e73d5346ff059"
+            }
+          ],
+          "length_unit": "px"
+        },
+        {
+          "id": "cyp2e1",
+          "kind": "raster",
+          "files": [
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/cyp2e1.zarr/zarr.json",
+              "bytes": 1012,
+              "sha256": "cd0d8a5f3b2e710ca6e4956cf2935da03b444fcbbc4eed9aeb46b595fe588b01"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/cyp2e1.zarr/c/0/0",
+              "bytes": 60587,
+              "sha256": "85914dfa7921e3779b8e17aba7292611e0a46fd27504a6128486d6404aa6ded6"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/cyp2e1.zarr/c/0/1",
+              "bytes": 11689,
+              "sha256": "f0add32eae50c4ba955b454f1a9f166d0c0be24ca0df8f38d4e0ab67d753c5d9"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/cyp2e1.zarr/c/1/0",
+              "bytes": 8526,
+              "sha256": "5935748a3bfa584f9d1878dd6e07ca603c57e188f98affeb9af67b916d90df40"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/cyp2e1.zarr/c/1/1",
+              "bytes": 2054,
+              "sha256": "54b0ebd49ff84102aee4c13117668a4582a7652e31382f828b58ae4579067bd6"
+            }
+          ],
+          "length_unit": "px"
+        },
+        {
+          "id": "necrosis",
+          "kind": "raster",
+          "files": [
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/necrosis.zarr/zarr.json",
+              "bytes": 1056,
+              "sha256": "dba8fa938beef2584035d336fea39653d80ce527544e125839db7771c3dbb399"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/necrosis.zarr/c/0/0",
+              "bytes": 2569,
+              "sha256": "6ce74cff23d7fb88a10b95ea3ca04203c69782b661d83ddeda1e8c3c5d54b858"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/necrosis.zarr/c/0/1",
+              "bytes": 617,
+              "sha256": "4673ed2c6c53d4aaf1ac811b44762f976eddd4e393ddf7e7244b81cd566b5c63"
+            },
+            {
+              "path": "/home/mkoenig/git/voxstrata/testdata/studies/slide_fields/281mg_m1/necrosis.zarr/c/1/0",
+              "bytes": 194,
+              "sha256": "d4096360a339abc04159ba6495f8aa4388da365aec74acfb5cf4570480715963"
+            }
+          ],
+          "length_unit": "px"
+        }
+      ],
+      "provenance": {
+        "voxstrata": "0.3.0-rc.1",
+        "commit": "ffe9303e176ec9456226eac95a96e60bad84269d",
+        "dirty": false
+      }
+    }
+  },
+  "consolidated_metadata": {
+    "must_understand": false,
+    "kind": "inline",
+    "metadata": {
+      "graphs": {
+        "zarr_format": 3,
+        "node_type": "group"
+      },
+      "points": {
+        "zarr_format": 3,
+        "node_type": "group"
+      },
+      "polygons": {
+        "zarr_format": 3,
+        "node_type": "group"
+      },
+      "polygons/field": {
+        "zarr_format": 3,
+        "node_type": "group",
+        "attributes": {
+          "source": "field",
+          "meta": {
+            "slide": "mouse_apap_281mg_m1_he",
+            "animal": "281mg_m1",
+            "inputs": {
+              "file": "$OUT/fields/281mg_m1/inputs/281mg_m1_mesh_inputs.npz",
+              "sha256": "30e7ada83be1f3c42d7b02f45c2658663302bbbafddb583aa5c907e53d709e79",
+              "code": "98b30a7"
+            },
+            "coordinates": "x along the columns, y along the rows, um on the H&E level-0 frame",
+            "um_per_px": 1.76854205814082,
+            "origin_um": [
+              2327.401348513319,
+              6140.378025864927
+            ],
+            "tolerance_um": 2.0,
+            "variant": "follow",
+            "min_piece_um2": 100.0,
+            "changed_pieces": [
+              {
+                "from": {
+                  "necrotic": 1
+                },
+                "to": "surviving",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6260.639,
+                  2327.401
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6327.843,
+                  2375.152
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 4
+                },
+                "to": "necrotic",
+                "area_um2": 12.5,
+                "centre_um": [
+                  6348.624,
+                  2401.68
+                ]
+              },
+              {
+                "from": {
+                  "necrotic": 1
+                },
+                "to": "surviving",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6349.066,
+                  2419.366
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6462.842,
+                  2451.789
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6465.79,
+                  2452.968
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6467.558,
+                  2454.736
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6456.947,
+                  2460.042
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "none",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6476.401,
+                  2470.653
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6448.104,
+                  2475.959
+                ]
+              },
+              {
+                "from": {
+                  "necrotic": 1
+                },
+                "to": "surviving",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6502.929,
+                  2484.802
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 5
+                },
+                "to": "necrotic",
+                "area_um2": 15.6,
+                "centre_um": [
+                  6514.955,
+                  2491.168
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6511.772,
+                  2490.107
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6518.846,
+                  2503.371
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 27
+                },
+                "to": "necrotic",
+                "area_um2": 84.4,
+                "centre_um": [
+                  6514.326,
+                  2518.404
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 12
+                },
+                "to": "necrotic",
+                "area_um2": 37.5,
+                "centre_um": [
+                  6510.003,
+                  2534.173
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6508.235,
+                  2539.626
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6508.235,
+                  2543.163
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6506.466,
+                  2544.932
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6504.698,
+                  2548.469
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6397.406,
+                  2554.364
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6502.929,
+                  2556.428
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6392.101,
+                  2558.491
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6395.048,
+                  2557.312
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6385.026,
+                  2560.259
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6501.161,
+                  2561.733
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6389.742,
+                  2564.386
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6386.795,
+                  2566.744
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6499.392,
+                  2566.155
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6387.974,
+                  2569.692
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6495.855,
+                  2570.576
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6384.437,
+                  2573.229
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6386.205,
+                  2574.997
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6494.086,
+                  2574.997
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 15
+                },
+                "to": "necrotic",
+                "area_um2": 46.9,
+                "centre_um": [
+                  6381.136,
+                  2582.307
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6490.549,
+                  2578.534
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6377.363,
+                  2580.303
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6488.781,
+                  2580.303
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6487.012,
+                  2582.071
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6485.244,
+                  2585.608
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6483.475,
+                  2588.261
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6375.594,
+                  2590.914
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6481.707,
+                  2590.914
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6372.647,
+                  2593.272
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6479.938,
+                  2592.683
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 9
+                },
+                "to": "necrotic",
+                "area_um2": 28.1,
+                "centre_um": [
+                  6476.008,
+                  2598.774
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 7
+                },
+                "to": "necrotic",
+                "area_um2": 21.9,
+                "centre_um": [
+                  6368.52,
+                  2598.999
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6481.707,
+                  2596.22
+                ]
+              },
+              {
+                "from": {
+                  "necrotic": 1
+                },
+                "to": "surviving",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6271.25,
+                  2599.757
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6471.095,
+                  2604.178
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6478.17,
+                  2603.294
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6366.751,
+                  2605.062
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6479.938,
+                  2605.062
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 30
+                },
+                "to": "necrotic",
+                "area_um2": 93.8,
+                "centre_um": [
+                  6362.389,
+                  2614.023
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6469.327,
+                  2608.6
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6467.558,
+                  2610.368
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6465.79,
+                  2612.137
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6354.372,
+                  2613.905
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6464.021,
+                  2613.905
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6462.253,
+                  2615.674
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6460.484,
+                  2617.442
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 6
+                },
+                "to": "necrotic",
+                "area_um2": 18.8,
+                "centre_um": [
+                  6457.831,
+                  2621.864
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6244.722,
+                  2622.748
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6354.372,
+                  2624.516
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6455.179,
+                  2627.169
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 4
+                },
+                "to": "necrotic",
+                "area_um2": 12.5,
+                "centre_um": [
+                  6349.508,
+                  2629.38
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6453.41,
+                  2630.706
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 5
+                },
+                "to": "necrotic",
+                "area_um2": 15.6,
+                "centre_um": [
+                  6345.529,
+                  2634.42
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6451.641,
+                  2635.128
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6449.873,
+                  2636.896
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6334.918,
+                  2638.665
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6448.104,
+                  2638.665
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6446.336,
+                  2640.433
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6444.567,
+                  2642.202
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6446.336,
+                  2647.507
+                ]
+              },
+              {
+                "from": {
+                  "necrotic": 1
+                },
+                "to": "surviving",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6441.03,
+                  2649.276
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6329.612,
+                  2666.961
+                ]
+              },
+              {
+                "from": {
+                  "necrotic": 1
+                },
+                "to": "surviving",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6485.244,
+                  2666.961
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6327.843,
+                  2673.151
+                ]
+              },
+              {
+                "from": {
+                  "necrotic": 3
+                },
+                "to": "surviving",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6422.755,
+                  2673.446
+                ]
+              },
+              {
+                "from": {
+                  "necrotic": 1
+                },
+                "to": "surviving",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6419.808,
+                  2675.804
+                ]
+              },
+              {
+                "from": {
+                  "necrotic": 1
+                },
+                "to": "surviving",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6186.36,
+                  2682.878
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 6
+                },
+                "to": "necrotic",
+                "area_um2": 18.8,
+                "centre_um": [
+                  6326.075,
+                  2690.837
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6403.891,
+                  2688.184
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6407.428,
+                  2688.184
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6382.079,
+                  2699.974
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6178.402,
+                  2702.332
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6326.075,
+                  2702.332
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6379.131,
+                  2703.217
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6377.363,
+                  2705.869
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 4
+                },
+                "to": "necrotic",
+                "area_um2": 12.5,
+                "centre_um": [
+                  6374.71,
+                  2709.406
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6371.468,
+                  2714.123
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 2
+                },
+                "to": "necrotic",
+                "area_um2": 6.3,
+                "centre_um": [
+                  6351.719,
+                  2716.481
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6368.52,
+                  2716.481
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6356.14,
+                  2718.249
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6366.751,
+                  2718.249
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6357.909,
+                  2720.018
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6364.983,
+                  2720.018
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6361.446,
+                  2721.786
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6430.419,
+                  2730.629
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 4
+                },
+                "to": "necrotic",
+                "area_um2": 12.5,
+                "centre_um": [
+                  6186.36,
+                  2815.961
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6175.749,
+                  2817.287
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 20
+                },
+                "to": "necrotic",
+                "area_um2": 62.6,
+                "centre_um": [
+                  6194.938,
+                  2821.532
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6168.675,
+                  2819.056
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 6
+                },
+                "to": "necrotic",
+                "area_um2": 18.8,
+                "centre_um": [
+                  6164.253,
+                  2822.298
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 1
+                },
+                "to": "necrotic",
+                "area_um2": 3.1,
+                "centre_um": [
+                  6198.74,
+                  2820.825
+                ]
+              },
+              {
+                "from": {
+                  "surviving": 3
+                },
+                "to": "necrotic",
+                "area_um2": 9.4,
+                "centre_um": [
+                  6210.53,
+                  2823.183
+                ]
+              }
+            ],
+            "corner_pixels_joined": 0,
+            "checks": {
+              "polygons": {
+                "surviving": 8,
+                "necrotic": 1
+              },
+              "points": 853,
+              "points_pixel_edges": 4247,
+              "area_um2": 227579.1,
+              "area_pixels_um2": 227580.7,
+              "necrotic_pct": 51.89,
+              "necrotic_pixels_pct": 51.89,
+              "all_valid": true,
+              "coverage_valid": true,
+              "corner_contacts_left": 0,
+              "smallest_um2": 215.8,
+              "edge_chains": {
+                "vessel_wall": 2,
+                "section_edge": 2,
+                "field_cut": 2,
+                "necrosis_border": 7,
+                "portal_wall": 1,
+                "central_wall": 3
+              }
+            },
+            "code": "98b30a7",
+            "written": "2026-11-27T07:08:55+00:00"
+          }
+        }
+      },
+      "polygons/field/areas": {
+        "zarr_format": 3,
+        "node_type": "group"
+      },
+      "polygons/field/areas/ends": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          9
+        ],
+        "data_type": "uint64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1"
+        }
+      },
+      "polygons/field/areas/points": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          853,
+          2
+        ],
+        "data_type": "float64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536,
+              2
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096,
+                2
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "um"
+        }
+      },
+      "polygons/field/areas/ring_ends": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          11
+        ],
+        "data_type": "uint64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1"
+        }
+      },
+      "polygons/field/areas/tag": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          9
+        ],
+        "data_type": "uint8",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1",
+          "tag_names": [
+            "necrotic",
+            "surviving"
+          ]
+        }
+      },
+      "polygons/field/areas/value": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          9
+        ],
+        "data_type": "uint32",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1"
+        }
+      },
+      "polygons/field/edges": {
+        "zarr_format": 3,
+        "node_type": "group"
+      },
+      "polygons/field/edges/ends": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          17
+        ],
+        "data_type": "uint64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1"
+        }
+      },
+      "polygons/field/edges/points": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          542,
+          2
+        ],
+        "data_type": "float64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536,
+              2
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096,
+                2
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "um"
+        }
+      },
+      "polygons/field/edges/tag": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          17
+        ],
+        "data_type": "uint8",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1",
+          "tag_names": [
+            "central_wall",
+            "field_cut",
+            "necrosis_border",
+            "portal_wall",
+            "section_edge",
+            "vessel_wall"
+          ]
+        }
+      },
+      "polygons/field/edges/value": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          17
+        ],
+        "data_type": "uint32",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              65536
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                4096
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1"
+        }
+      },
+      "rasters": {
+        "zarr_format": 3,
+        "node_type": "group"
+      },
+      "rasters/cyp2e1": {
+        "zarr_format": 3,
+        "node_type": "group",
+        "attributes": {
+          "source": "cyp2e1",
+          "origin_um": [
+            6135.218667867113,
+            2322.1510841480313
+          ],
+          "spacing_um": [
+            1.7685842225042125,
+            1.7685842225042125
+          ],
+          "attributes": {
+            "provenance": {
+              "source": "$SLIDEVIZ_DATA/predictions/mouse_apap_281mg_m1_cyp2e1_readout.npz",
+              "sha256": "b11d32060af5d8291eb38d2cf3b24c779a22b5143c32d094eda7365a7cc0734a",
+              "values": "cyp2e1_readout.py position / 250: the DAB between its window's low (0) and high (1)",
+              "fill": "nearest",
+              "filled_share": 0.09760802469135803
+            }
+          }
+        }
+      },
+      "rasters/cyp2e1/values": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          288,
+          288
+        ],
+        "data_type": "float64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              1024,
+              1024
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                256,
+                256
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1"
+        }
+      },
+      "rasters/necrosis": {
+        "zarr_format": 3,
+        "node_type": "group",
+        "attributes": {
+          "source": "necrosis",
+          "origin_um": [
+            6135.218667867113,
+            2322.1510841480313
+          ],
+          "spacing_um": [
+            1.7685842225042125,
+            1.7685842225042125
+          ],
+          "attributes": {
+            "provenance": {
+              "source": "$SLIDEVIZ_DATA/predictions/mouse_apap_281mg_m1_he_necrosis.npz",
+              "sha256": "75413f1431c61affa6a0deb798c34f0d924a8bfecd075b41cb0e5415bfb9aa8f",
+              "values": "call_E, 1 necrotic, 0 not",
+              "cutoff": 0.75,
+              "resampling": "majority of the calls at 0.4421460556260532 um/px per pixel",
+              "fill": "nearest",
+              "filled_share": 0.08234471450617284
+            }
+          }
+        }
+      },
+      "rasters/necrosis/values": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          288,
+          288
+        ],
+        "data_type": "float64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              1024,
+              1024
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                256,
+                256
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1"
+        }
+      },
+      "rasters/zonation": {
+        "zarr_format": 3,
+        "node_type": "group",
+        "attributes": {
+          "source": "zonation",
+          "origin_um": [
+            6135.218667867113,
+            2322.1510841480313
+          ],
+          "spacing_um": [
+            1.7685842225042125,
+            1.7685842225042125
+          ],
+          "attributes": {
+            "provenance": {
+              "source": "$OUT/zonation/mouse_apap_281mg_m1_cyp2e1_lobules.npz",
+              "sha256": "ec7155e595ec7b65f723d8f1f185c153af0e4481673c81c96c982b26dae3a056",
+              "values": "zonation position, 0 periportal, 1 pericentral",
+              "fill": "nearest",
+              "filled_share": 0.0
+            }
+          }
+        }
+      },
+      "rasters/zonation/values": {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [
+          288,
+          288
+        ],
+        "data_type": "float64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              1024,
+              1024
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "sharding_indexed",
+            "configuration": {
+              "chunk_shape": [
+                256,
+                256
+              ],
+              "codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "zstd",
+                  "configuration": {
+                    "level": 3,
+                    "checksum": false
+                  }
+                }
+              ],
+              "index_codecs": [
+                {
+                  "name": "bytes",
+                  "configuration": {
+                    "endian": "little"
+                  }
+                },
+                {
+                  "name": "crc32c"
+                }
+              ],
+              "index_location": "end"
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1"
+        }
+      }
+    }
+  }
+}

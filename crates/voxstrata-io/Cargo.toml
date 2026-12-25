@@ -8,7 +8,9 @@ repository.workspace = true
 
 [features]
 # `testing::Result5Builder`, which writes small result/5 stores (native only).
-testing = []
+testing = ["dep:voxstrata-devhost"]
+# The totals as serde values (sent from a mesh worker).
+serde = ["dep:serde"]
 
 [dependencies]
 voxstrata-data.workspace = true
@@ -16,10 +18,14 @@ voxstrata-render.workspace = true
 contracts.workspace = true
 glam.workspace = true
 serde_json.workspace = true
+serde = { workspace = true, optional = true }
 thiserror.workspace = true
 ruzstd.workspace = true
 crc32c.workspace = true
+lz4_flex.workspace = true
+miniz_oxide.workspace = true
 futures-util.workspace = true
+voxstrata-devhost = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 zarrs.workspace = true
@@ -30,10 +36,15 @@ pollster.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["AbortSignal", "Headers", "Request", "RequestInit", "RequestMode", "Response", "Window", "WorkerGlobalScope"] }
+web-sys = { workspace = true, features = [
+  "AbortSignal", "Blob", "BroadcastChannel", "DomException", "File", "FileSystemDirectoryHandle",
+  "FileSystemFileHandle", "FileSystemHandle", "Headers", "MessageEvent", "Request", "RequestInit",
+  "RequestMode", "RequestRedirect", "Response", "ResponseType", "Window", "WorkerGlobalScope",
+] }
 
 [dev-dependencies]
 voxstrata-io = { path = ".", features = ["testing"] }
+voxstrata-devhost.workspace = true
 pollster.workspace = true
 rayon.workspace = true
 wgpu.workspace = true
@@ -45,6 +56,10 @@ futures-util.workspace = true
 
 [[example]]
 name = "grow_store"
+required-features = ["testing"]
+
+[[example]]
+name = "write_slide"
 required-features = ["testing"]
 
 [lints]

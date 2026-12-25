@@ -7,7 +7,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
+voxstrata-devhost.workspace = true
 serde_json.workspace = true
+# The @voxstrata/wasm bundle of the web build: fetched, checked and unpacked (src/bundle.rs).
+ureq.workspace = true
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+sha2 = "0.10"
 
 [lints]
 workspace = true

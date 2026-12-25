@@ -5,15 +5,15 @@ use egui::{
     StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
-use super::galley;
+use super::{galley, galley_within};
 use crate::style::text;
 use crate::tokens::with_alpha;
-use crate::{theme, weight};
+use crate::{theme, theme_in, weight};
 
 /// An upper-case section label in a panel ("SOURCES"); a screen reader reads it as written
 /// ("Sources"), not letter by letter.
 pub fn section(ui: &mut Ui, label: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.add_space(6.0);
     let response = ui.label(
         RichText::new(label.to_uppercase())
@@ -23,7 +23,55 @@ pub fn section(ui: &mut Ui, label: &str) -> Response {
             .variation(b"wght", weight::SEMIBOLD),
     );
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
+    record_heading(ui.ctx(), response.rect);
     response
+}
+
+/// The headings of the sections drawn in a pass, where they are (see [`headings`]).
+#[derive(Clone, Default)]
+struct Headings {
+    pass: u64,
+    rects: Vec<Rect>,
+}
+
+/// The id the headings of a pass are kept under.
+fn headings_id() -> egui::Id {
+    egui::Id::unique("voxstrata-ui-section-headings")
+}
+
+/// Keep where the heading of a section was drawn in this pass.
+fn record_heading(ctx: &egui::Context, rect: Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let headings = d.get_temp_mut_or_default::<Headings>(headings_id());
+        if headings.pass != pass {
+            *headings = Headings {
+                pass,
+                rects: Vec::new(),
+            };
+        }
+        headings.rects.push(rect);
+    });
+}
+
+/// Keep `rect`, drawn in this pass, with what follows it as the heading of a section is kept
+/// ([`headings`]): a note of several lines, which a scroll area's edge would else end after its
+/// first.
+pub fn keep_whole(ctx: &egui::Context, rect: Rect) {
+    record_heading(ctx, rect);
+}
+
+/// Where the headings of the sections ([`section`]) drawn so far in this pass are (and what
+/// else is kept whole, [`keep_whole`]), in the order they were drawn: a scroll area may keep a
+/// heading with what follows it.
+pub fn headings(ctx: &egui::Context) -> Vec<Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| {
+        d.get_temp::<Headings>(headings_id())
+            .filter(|h| h.pass == pass)
+            .map(|h| h.rects)
+            .unwrap_or_default()
+    })
 }
 
 /// How a list row is marked.
@@ -44,6 +92,7 @@ pub enum RowState {
 #[derive(Debug, Clone)]
 pub struct ListRow<'a> {
     label: &'a str,
+    kind: Option<&'a str>,
     icon: Option<&'a str>,
     dot: Option<Color32>,
     tag: Option<&'a str>,
@@ -57,6 +106,7 @@ impl<'a> ListRow<'a> {
     pub fn new(label: &'a str) -> ListRow<'a> {
         ListRow {
             label,
+            kind: None,
             icon: None,
             dot: None,
             tag: None,
@@ -64,6 +114,12 @@ impl<'a> ListRow<'a> {
             indent: 0,
             state: RowState::Normal,
         }
+    }
+    /// What the label names, after it (`label · kind`): always shown whole, the label shortened
+    /// where the row is too narrow for both.
+    pub fn kind(mut self, kind: &'a str) -> Self {
+        self.kind = Some(kind);
+        self
     }
     /// A leading icon.
     pub fn icon(mut self, icon: &'a str) -> Self {
@@ -99,17 +155,21 @@ impl<'a> ListRow<'a> {
 
     /// Draw the row across the available width.
     pub fn show(self, ui: &mut Ui) -> Response {
-        let t = theme(ui.ctx());
+        let t = theme_in(ui);
         let p = t.palette;
         let height = t.sizes.control;
-        let (rect, response) =
+        let (rect, mut response) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        let whole = match self.kind {
+            Some(kind) => format!("{} \u{00b7} {kind}", self.label),
+            None => self.label.to_owned(),
+        };
         response.widget_info(|| {
             WidgetInfo::selected(
                 Role::ListItem,
                 ui.is_enabled(),
                 matches!(self.state, RowState::Selected | RowState::Active),
-                self.label,
+                &whole,
             )
         });
         // a screen reader hears the tag (units, a kind) after the label
@@ -181,24 +241,44 @@ impl<'a> ListRow<'a> {
             painter.galley(pos2(right, cy - g.size().y / 2.0), g, p.muted);
             right -= 8.0;
         }
-        let g = galley(
+        // the kind whole after the label: the label gives way to it
+        let kind = self.kind.map(|kind| {
+            galley(
+                ui,
+                &format!(" \u{00b7} {kind}"),
+                FontId::proportional(t.text.body),
+                text_color,
+                weight::REGULAR,
+            )
+        });
+        let kind_width = kind.as_ref().map_or(0.0, |k| k.size().x);
+        // a label longer than the row ends in an ellipsis, and the row's tooltip gives it whole
+        let g = galley_within(
             ui,
             self.label,
             FontId::proportional(t.text.body),
             text_color,
             weight::REGULAR,
+            (right - x - kind_width).max(0.0),
         );
-        let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
+        let elided = g.elided;
+        let end = x + g.size().x;
         ui.painter()
-            .with_clip_rect(clip)
             .galley(pos2(x, cy - g.size().y / 2.0), g, text_color);
+        if let Some(k) = kind {
+            ui.painter()
+                .galley(pos2(end, cy - k.size().y / 2.0), k, text_color);
+        }
+        if elided {
+            response = response.on_hover_text(whole);
+        }
         response
     }
 }
 
 /// A square icon button with a tooltip naming its action and shortcut.
 pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, shortcut: Option<&str>) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let size = Vec2::splat(t.sizes.control);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -230,9 +310,70 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, shortcut: Option<&str
     response.on_hover_text(tip)
 }
 
+/// A square icon button of a choice, on (`on`) where its choice is the one made: filled in
+/// the accent's soft tint, said as pressed. `mixed`: why neither of the choices is on (the
+/// panels differ), said as its description and in its tooltip.
+pub fn choice_icon_button(
+    ui: &mut Ui,
+    icon: &str,
+    tooltip: &str,
+    on: bool,
+    mixed: Option<&str>,
+) -> Response {
+    let t = theme_in(ui);
+    let p = t.palette;
+    let size = Vec2::splat(t.sizes.control);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip));
+    if let Some(why) = mixed {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(why));
+    }
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), t.motion.fast);
+    if on {
+        ui.painter()
+            .rect_filled(rect, t.radii.control, p.accent_soft);
+    } else if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, t.radii.control, with_alpha(p.control, hover));
+    }
+    if mixed.is_some() {
+        // neither on: a dash under the icon says the choice is mixed
+        let y = rect.bottom() - 4.0;
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.center().x - 4.0, y),
+                egui::pos2(rect.center().x + 4.0, y),
+            ],
+            egui::Stroke::new(1.5, p.muted),
+        );
+    }
+    let color = if on {
+        p.accent
+    } else if response.hovered() {
+        p.text
+    } else {
+        p.muted
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::proportional(t.sizes.icon),
+        color,
+    );
+    let tip = match mixed {
+        Some(why) => format!("{tooltip} ({why})"),
+        None => tooltip.to_owned(),
+    };
+    response.on_hover_text(tip)
+}
+
 /// The one primary action of a surface (accent fill).
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let g = galley(
         ui,
@@ -244,6 +385,28 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     let size = vec2(g.size().x + 24.0, t.sizes.control_large);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    if !ui.is_enabled() {
+        // disabled: a plain control, its label muted, unfaded (a faded accent reads on
+        // neither theme's panel)
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(1.0);
+        painter.rect(
+            rect,
+            t.radii.control,
+            p.control,
+            Stroke::new(1.0, p.line),
+            StrokeKind::Inside,
+        );
+        let g = galley(
+            ui,
+            label,
+            FontId::proportional(t.text.body),
+            p.muted,
+            weight::SEMIBOLD,
+        );
+        painter.galley(rect.center() - g.size() / 2.0, g, p.muted);
+        return response;
+    }
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), t.motion.fast);
@@ -267,7 +430,7 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
 
 /// A small rounded label: status ("live"), a count, a level; `dot` leads it with a status dot.
 pub fn pill(ui: &mut Ui, label: &str, color: Color32, dot: bool) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let g = galley(
         ui,
         label,
@@ -278,6 +441,7 @@ pub fn pill(ui: &mut Ui, label: &str, color: Color32, dot: bool) -> Response {
     let lead = if dot { 10.0 } else { 0.0 };
     let size = g.size() + vec2(16.0 + lead, 4.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), label));
     ui.painter()
         .rect_filled(rect, CornerRadius::same(255), with_alpha(color, 0.14));
     if dot {
@@ -294,7 +458,7 @@ pub fn pill(ui: &mut Ui, label: &str, color: Color32, dot: bool) -> Response {
 
 /// A chip: a toggle shown as a rounded label (field chips, clip planes, filters).
 pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let color = if selected { p.text } else { p.muted };
     let g = galley(
@@ -332,7 +496,7 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
 
 /// An on/off switch named `name`.
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let (rect, mut response) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
     if response.clicked() {
@@ -352,14 +516,20 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
         StrokeKind::Inside,
     );
     let x = egui::lerp(rect.left() + 8.0..=rect.right() - 8.0, k);
+    // white, edged while off where the panel is light (else it is lost on its light track)
+    let edge = if t.is_dark() {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0, with_alpha(p.muted, 1.0 - k))
+    };
     ui.painter()
-        .circle_filled(pos2(x, rect.center().y), 6.0, Color32::WHITE);
+        .circle(pos2(x, rect.center().y), 6.0, Color32::WHITE, edge);
     response
 }
 
 /// A keyboard shortcut ("Ctrl K").
 pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let p = t.palette;
     let g = galley(
         ui,
@@ -377,12 +547,14 @@ pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
     );
     ui.painter()
         .galley(rect.center() - g.size() / 2.0, g, p.muted);
+    // read out as the keys it shows
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, keys));
     response
 }
 
 /// A number in mono with tabular figures and its unit in the muted colour.
 pub fn value_text(ui: &mut Ui, value: &str, unit: &str) -> Response {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(RichText::new(value).monospace().color(t.palette.text));
@@ -399,7 +571,7 @@ pub fn value_text(ui: &mut Ui, value: &str, unit: &str) -> Response {
 
 /// An inspector row: a muted label of fixed width, then the content.
 pub fn field<R>(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui) -> R) -> R {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     ui.horizontal(|ui| {
         ui.set_min_height(t.sizes.control);
         let (rect, _) =
@@ -430,4 +602,98 @@ pub fn dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
             .inner_margin(egui::Margin::same(16))
             .corner_radius(CornerRadius::same(t.radii.popover)),
     )
+}
+
+/// A control `response` which is off: `why` its hover text and its description for assistive
+/// technology (a disabled control's hover text alone is said by none).
+pub fn off_because(response: Response, why: &str) -> Response {
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_description(why));
+    response.on_disabled_hover_text(why)
+}
+
+/// The room of the line under a list which goes on ([`more_below`]), points.
+pub const MORE_BELOW: f32 = 20.0;
+
+/// Where a scrolled list of `rows` (their tops and bottoms in the content) ends whose room ends at
+/// `bottom` of it, and how many rows follow: after the last row whole in view with the line which
+/// says so ([`more_below`]) under it. None where the last row is in view, or none is whole.
+pub fn list_end(rows: &[[f32; 2]], bottom: f32) -> Option<(f32, usize)> {
+    if rows.last()?[1] <= bottom + 0.5 {
+        return None;
+    }
+    let whole = rows.iter().filter(|r| r[1] + MORE_BELOW <= bottom).count();
+    let end = rows.get(whole.checked_sub(1)?)?[1];
+    Some((end, rows.len() - whole))
+}
+
+/// The line under a list whose view is `list`: that `hidden` more rows follow, as it is scrolled.
+pub fn more_below(ui: &mut Ui, list: Rect, hidden: usize) {
+    let t = theme_in(ui);
+    let text = RichText::new(format!("{hidden} more below"))
+        .size(t.text.small)
+        .color(t.palette.muted);
+    let at = Rect::from_min_size(list.left_bottom(), vec2(list.width(), MORE_BELOW));
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(at)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    )
+    .add(egui::Label::new(text).selectable(false));
+}
+
+/// The height of the fade at the edge of a scroll area where its content goes on, points.
+pub const SCROLL_FADE: f32 = 20.0;
+
+/// Fade the edges of the scroll area of `output` into `fill` (the surface under it) where its
+/// content goes on past them: a row cut by the edge fades out rather than ending hard.
+pub fn scroll_fades<R>(ui: &Ui, output: &egui::scroll_area::ScrollAreaOutput<R>, fill: Color32) {
+    scroll_fades_at(ui, output, fill, [true, true]);
+}
+
+/// [`scroll_fades`] at the edges `at` (top, bottom) alone: an edge which falls between two rows
+/// cuts none, and needs none.
+pub fn scroll_fades_at<R>(
+    ui: &Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    fill: Color32,
+    [top_edge, bottom_edge]: [bool; 2],
+) {
+    // the content's width, the scroll bar's room on its right left clear
+    let bar = {
+        let s = &ui.spacing().scroll;
+        s.bar_inner_margin + s.bar_width + s.bar_outer_margin
+    };
+    let rect = output
+        .inner_rect
+        .with_max_x(output.inner_rect.right() - bar);
+    let offset = output.state.clamped_offset().y;
+    let more_below = bottom_edge && offset + rect.height() < output.content_size.y - 0.5;
+    let more_above = top_edge && offset > 0.5;
+    let painter = ui.painter_at(rect);
+    let fade = |top: f32, bottom: f32, opaque_at_bottom: bool| {
+        let clear = with_alpha(fill, 0.0);
+        let (a, b) = if opaque_at_bottom {
+            (clear, fill)
+        } else {
+            (fill, clear)
+        };
+        let mut mesh = egui::Mesh::default();
+        let r = Rect::from_x_y_ranges(rect.x_range(), top..=bottom);
+        mesh.colored_vertex(r.left_top(), a);
+        mesh.colored_vertex(r.right_top(), a);
+        mesh.colored_vertex(r.left_bottom(), b);
+        mesh.colored_vertex(r.right_bottom(), b);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        painter.add(mesh);
+    };
+    let h = SCROLL_FADE.min(rect.height() / 3.0);
+    if more_below {
+        fade(rect.bottom() - h, rect.bottom(), true);
+    }
+    if more_above {
+        fade(rect.top(), rect.top() + h, false);
+    }
 }

@@ -189,6 +189,41 @@ fn refresh_sees_new_times() {
 }
 
 #[test]
+fn a_store_made_again_in_place_must_be_opened_again() {
+    let of = |started: &str| {
+        builder().provenance(serde_json::json!({
+            "run": {"started_utc": started, "ended_utc": null}
+        }))
+    };
+    let first = "2026-12-20T10:00:00Z";
+    let remakes: [(&str, Result5Builder); 3] = [
+        ("another run of the same study", of("2026-12-21T10:00:00Z")),
+        (
+            "other times",
+            Result5Builder::new([40, 24, 9], 5.0, &[0.0, 3.0, 5.0]).field(
+                "glucose",
+                "mM",
+                |t, z, y, x| code(t, x, y, z),
+            ),
+        ),
+        ("fewer times written", of(first).written(1)),
+    ];
+    for (what, remake) in remakes {
+        let dir = tempfile::tempdir().unwrap();
+        of(first).written(3).write(dir.path());
+        let store = open(dir.path());
+        remake.write(dir.path());
+        let e = pollster::block_on(store.refresh()).unwrap_err();
+        assert!(
+            matches!(e, voxstrata_io::IoError::Data(DataError::MadeAgain)),
+            "{what}: {e:?}"
+        );
+        assert_eq!(store.written(), 3, "{what}");
+        assert!(open(dir.path()).written() > 0, "{what}: it opens again");
+    }
+}
+
+#[test]
 fn a_store_that_grows_names_the_finest_level_and_extent_of_its_new_times() {
     // a run still writing, its level 0 at every second time: the times written since the store
     // opened draw from their own finest level, not the coarsest
@@ -519,4 +554,76 @@ fn bricks_read_at_once_fetch_and_decode_each_chunk_once() {
     unique.dedup();
     // each shard index and inner chunk once; the second pass (brick) came from the cache
     assert_eq!(asked.len(), unique.len(), "{asked:?}");
+}
+
+#[test]
+fn the_tags_and_the_domain_are_read_with_their_kinds_a_coarse_voxel_the_or_of_its_block() {
+    use voxstrata_data::{ImageKind, TagKind};
+    let dir = tempfile::tempdir().unwrap();
+    Result5Builder::new([40, 24, 9], 5.0, &[0.0])
+        .field("glucose", "mM", |_, _, _, x| x as f32)
+        .tags(
+            &[
+                ("vein", TagKind::BoundaryOutside),
+                ("bead", TagKind::Region),
+            ],
+            |_, _, x| match x {
+                20 => 1,
+                21 => 2,
+                _ => 0,
+            },
+        )
+        .domain(|_, _, x| x < 20)
+        .write(dir.path());
+    let store = open(dir.path());
+    assert_eq!(
+        store.tags(),
+        vec![
+            ("vein".to_owned(), TagKind::BoundaryOutside),
+            ("bead".to_owned(), TagKind::Region)
+        ]
+    );
+    let kinds: Vec<_> = store
+        .images()
+        .iter()
+        .map(|i| (i.name.as_str(), i.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("glucose", ImageKind::Field),
+            ("tags", ImageKind::Tags),
+            ("domain", ImageKind::Domain)
+        ]
+    );
+    for read in [open, open_plain] {
+        let store = read(dir.path());
+        let tags = pollster::block_on(store.field("tags")).unwrap();
+        let domain = pollster::block_on(store.field("domain")).unwrap();
+        let fine = pollster::block_on(tags.brick_async(BrickKey {
+            time: 0,
+            level: 0,
+            brick: [0, 0, 0],
+        }))
+        .unwrap();
+        // brick (0, 0, 0) of level 0 holds voxels 0..CORE; x = 20, 21 are in the next
+        assert_eq!(texel(&fine, 1, 1, 1), 0.0);
+        let coarse = pollster::block_on(tags.brick_async(BrickKey {
+            time: 0,
+            level: 1,
+            brick: [0, 0, 0],
+        }))
+        .unwrap();
+        // level 1: voxel 10 holds 20 and 21 of level 0
+        assert_eq!(texel(&coarse, 11, 1, 1), 3.0);
+        assert_eq!(texel(&coarse, 10, 1, 1), 0.0);
+        let inside = pollster::block_on(domain.brick_async(BrickKey {
+            time: 0,
+            level: 1,
+            brick: [0, 0, 0],
+        }))
+        .unwrap();
+        assert_eq!(texel(&inside, 10, 1, 1), 1.0);
+        assert_eq!(texel(&inside, 11, 1, 1), 0.0);
+    }
 }

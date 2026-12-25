@@ -44,6 +44,7 @@ fn from_above() -> Camera {
 
 fn scene(camera: Camera, layers: Vec<Layer>) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera,
@@ -124,7 +125,7 @@ fn iso_colours_are_their_levels() {
         1,
         (96, 96),
     ));
-    common::assert_golden(&gpu, "iso_sphere", &img, 3, 0.01);
+    common::assert_golden(&gpu, "iso_sphere", &img);
 }
 
 #[test]

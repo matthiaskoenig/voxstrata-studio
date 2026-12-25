@@ -9,7 +9,7 @@
 mod field;
 mod held;
 mod images;
-mod totals;
+pub(crate) mod totals;
 mod vessels;
 #[cfg(not(target_arch = "wasm32"))]
 mod zarr;
@@ -23,8 +23,8 @@ use contracts::{
 };
 use glam::Vec3;
 use serde_json::Value;
-use voxstrata_data::ImageInfo;
 use voxstrata_data::volume::BrickSource;
+use voxstrata_data::{DataError, ImageInfo, TagKind};
 
 pub use field::ResultField;
 use images::ImageSpec;
@@ -38,6 +38,10 @@ use crate::zarr3::{Store, metadata, metadata_if_any};
 
 /// The root key of a store written before the rename to voxstrata.
 const OLD_KEY: &str = "slidesim";
+
+/// The most levels of an image which names none (they are then asked for one after another,
+/// each half the one before: a host which answers every path is not asked for ever).
+pub(crate) const MAX_LEVELS: usize = 32;
 
 /// An image open whose levels' holdings the store reads again as it grows: its group, the paths
 /// of its levels, its times and what they hold (gone with the image).
@@ -82,7 +86,12 @@ impl std::fmt::Debug for ResultStore {
 /// The root attributes of `store`, checked against the contract, and its record of the run as
 /// written (a damaged record leaves `provenance` empty, not the store unread).
 async fn read_meta(store: &dyn Store) -> Result<(VoxelResultMeta, Option<Value>), IoError> {
-    let root = metadata(store, "").await?;
+    meta_of(&metadata(store, "").await?)
+}
+
+/// The root attributes of the root group `root` (its `zarr.json`), checked against the contract,
+/// and its record of the run.
+fn meta_of(root: &Value) -> Result<(VoxelResultMeta, Option<Value>), IoError> {
     let attributes = &root["attributes"];
     let Some(value) = attributes.get("voxstrata") else {
         return Err(IoError::Contract(if attributes.get(OLD_KEY).is_some() {
@@ -114,6 +123,11 @@ async fn read_meta(store: &dyn Store) -> Result<(VoxelResultMeta, Option<Value>)
     Ok((meta, provenance))
 }
 
+/// When the run of the record `provenance` started, as it says.
+fn started(provenance: &Option<Value>) -> Option<&str> {
+    provenance.as_ref()?["run"]["started_utc"].as_str()
+}
+
 /// The leading output times written: the root's `written`, else (a store written before the
 /// engine kept it) the times of the coarsest level of the first field with a `range`.
 async fn written(
@@ -142,7 +156,16 @@ impl ResultStore {
     /// Open the result/5 store `store`: its root attributes, the descriptions of its images and
     /// its vessels. A store of another contract is refused, saying which.
     pub async fn open(store: Arc<dyn Store>) -> Result<ResultStore, IoError> {
-        let (meta, provenance) = read_meta(store.as_ref()).await?;
+        let root = metadata(store.as_ref(), "").await?;
+        ResultStore::open_root(store, &root).await
+    }
+
+    /// Open the result/5 store `store` whose root group `root` (its `zarr.json`) was read.
+    pub(crate) async fn open_root(
+        store: Arc<dyn Store>,
+        root: &Value,
+    ) -> Result<ResultStore, IoError> {
+        let (meta, provenance) = meta_of(root)?;
         let named = images::named(&meta);
         let s = store.as_ref();
         let groups_read =
@@ -160,7 +183,7 @@ impl ResultStore {
             );
         }
         let written = Arc::new(AtomicU32::new(written(s, &meta, &groups).await?));
-        let vessels = Vessels::open(store.clone(), written.clone()).await?;
+        let vessels = Vessels::open(store.clone(), Some(written.clone())).await?;
         Ok(ResultStore {
             meta: RwLock::new(meta),
             provenance: RwLock::new(provenance),
@@ -185,13 +208,65 @@ impl ResultStore {
         self.meta.read().expect("the root attributes").times.len() as u32
     }
 
+    /// When the store last raised the output times written (the root attributes last written),
+    /// s since 1970-01-01 UTC: the time of its last output once it has one; `None` where the
+    /// store does not tell, or keeps no `written` in its root (a writer before it did, which
+    /// rewrites the root at no output).
+    pub async fn written_at(&self) -> Result<Option<f64>, IoError> {
+        if self
+            .meta
+            .read()
+            .expect("the root attributes")
+            .written
+            .is_none()
+        {
+            return Ok(None);
+        }
+        Ok(self.store.modified("zarr.json").await?)
+    }
+
     /// The record of the run as written (`None`: the store keeps none), each section read on
     /// its own so a damaged one leaves the others.
     pub fn provenance_json(&self) -> Option<Value> {
         self.provenance.read().expect("the record").clone()
     }
 
-    /// The images: the fields, then the properties, then the tags.
+    /// The record of the run as the store holds it now, read again from its root (the engine
+    /// records the run's end there after its last output, when the store is followed no more);
+    /// kept as [`ResultStore::provenance_json`] says it.
+    pub async fn read_provenance(&self) -> Result<Option<Value>, IoError> {
+        let (_, provenance) = read_meta(self.store.as_ref()).await?;
+        *self.provenance.write().expect("the record") = provenance.clone();
+        Ok(provenance)
+    }
+
+    /// The copy of an input of the run the store keeps at `stored` (`inputs/<copy>`, as its
+    /// record names it), its plain bytes.
+    pub async fn input(&self, stored: &str) -> Result<Vec<u8>, IoError> {
+        let copy = stored
+            .strip_prefix("inputs/")
+            .filter(|c| !c.is_empty() && !c.starts_with('.') && !c.contains(['/', '\\', '\0']));
+        if copy.is_none() {
+            return Err(IoError::Contract(format!(
+                "the record names {stored:?}, which is no input a store keeps"
+            )));
+        }
+        let bytes = self.store.get(stored, crate::zarr3::ByteRange::All).await?;
+        bytes.ok_or_else(|| IoError::Contract(format!("the store holds no {stored}")))
+    }
+
+    /// The tags of the image `tags` (bit `k` of a voxel: `tags()[k]`) and the kind of each,
+    /// which says how it is outlined; none without the image.
+    pub fn tags(&self) -> Vec<(String, TagKind)> {
+        let meta = self.meta.read().expect("the root attributes");
+        meta.tags
+            .iter()
+            .cloned()
+            .zip(meta.tag_kinds.iter().copied())
+            .collect()
+    }
+
+    /// The images: the fields, then the properties, then the tags and the domain.
     pub fn images(&self) -> &[ImageInfo] {
         &self.images
     }
@@ -288,19 +363,25 @@ impl ResultStore {
     }
 
     /// Read the root attributes again: the output times written since (true when there are
-    /// more), seen by the images already open too, whose caches forget what was missing.
+    /// more), seen by the images already open too, whose caches forget what was missing. A store
+    /// made again since is no longer this one ([`DataError::MadeAgain`]): open it anew.
     pub async fn refresh(&self) -> Result<bool, IoError> {
         let (meta, provenance) = read_meta(self.store.as_ref()).await?;
         {
             let now = self.meta.read().expect("the root attributes");
-            if meta.times != now.times || meta.grid != now.grid {
-                return Err(IoError::Contract(
-                    "the store was made again with other times or another grid: open it again"
-                        .to_owned(),
-                ));
+            let ours = self.provenance.read().expect("the record");
+            // a run into the same directory: another start time, whatever else is the same
+            if meta.times != now.times
+                || meta.grid != now.grid
+                || matches!((started(&provenance), started(&ours)), (Some(now), Some(ours)) if now != ours)
+            {
+                return Err(DataError::MadeAgain.into());
             }
         }
         let written = written(self.store.as_ref(), &meta, &self.groups).await?;
+        if written < self.written() {
+            return Err(DataError::MadeAgain.into());
+        }
         let before = self.written.swap(written, Ordering::AcqRel);
         *self.meta.write().expect("the root attributes") = meta;
         *self.provenance.write().expect("the record") = provenance;

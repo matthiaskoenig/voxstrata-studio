@@ -11,15 +11,19 @@ mod timeline;
 mod toasts;
 
 pub use basic::{
-    ListRow, RowState, chip, dialog, field, icon_button, kbd, pill, primary_button, section,
-    switch, value_text,
+    ListRow, MORE_BELOW, RowState, SCROLL_FADE, chip, choice_icon_button, dialog, field, headings,
+    icon_button, kbd, keep_whole, list_end, more_below, off_because, pill, primary_button,
+    scroll_fades, scroll_fades_at, section, switch, value_text,
 };
-pub use colorbar::{Colorbar, colormap_bar, format_value};
-pub use overlay::{Corner, overlay, scale_bar, view_toolbar};
+pub use colorbar::{Colorbar, ColorbarLayout, ColorbarTick, colormap_bar, format_value};
+pub use overlay::{
+    Corner, OVERLAY_INSET, over_view, overlay, overlay_rect, overlay_room, scale_bar,
+    scale_bar_backed, view_toolbar,
+};
 pub use palette::{Command, CommandPalette, fuzzy_score};
-pub use segmented::segmented;
+pub use segmented::{segmented, segmented_mixed, segmented_width, segmented_with};
 pub use slider::ValueSlider;
-pub use timeline::{Timeline, TimelineAction, fractional_index};
+pub use timeline::{TimeLabel, Timeline, TimelineAction, readable_unit, time_labels};
 pub use toasts::{ToastKind, Toasts};
 
 use egui::{Color32, FontId, Galley, Ui, text::LayoutJob};
@@ -37,5 +41,22 @@ pub(crate) fn galley(
     for section in &mut job.sections {
         section.format.coords.push(b"wght", weight);
     }
+    ui.ctx().fonts_mut(|f| f.layout_job(job))
+}
+
+/// [`galley`] on one line of at most `width` points: a longer text ends in an ellipsis.
+pub(crate) fn galley_within(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    weight: f32,
+    width: f32,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    for section in &mut job.sections {
+        section.format.coords.push(b"wght", weight);
+    }
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     ui.ctx().fonts_mut(|f| f.layout_job(job))
 }

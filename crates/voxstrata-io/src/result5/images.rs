@@ -159,7 +159,8 @@ pub(crate) struct Named {
     pub kind: ImageKind,
 }
 
-/// The images of a store in order: its fields, then its properties, then its tags.
+/// The images of a store in order: its fields, then its properties, then its tags and its
+/// domain.
 pub(crate) fn named(meta: &VoxelResultMeta) -> Vec<Named> {
     let fields = meta.fields.iter().map(|n| Named {
         name: n.clone(),
@@ -176,12 +177,27 @@ pub(crate) fn named(meta: &VoxelResultMeta) -> Vec<Named> {
         group: "tags".to_owned(),
         kind: ImageKind::Tags,
     });
-    fields.chain(properties).chain(tags).collect()
+    let domain = meta.domain.then(|| Named {
+        name: "domain".to_owned(),
+        group: "domain".to_owned(),
+        kind: ImageKind::Domain,
+    });
+    fields.chain(properties).chain(tags).chain(domain).collect()
 }
 
 /// The description of image `named` from its group's metadata (`None`: none was found): its
-/// `voxstrata` attribute where it reads as the contract's image info, else what can be told.
+/// `voxstrata` attribute where it reads as the contract's image info, else what can be told;
+/// the names of its categories where the group's attribute `categories` lists them (a store of
+/// a run in Studio's page: the states of the exclusive HCC model).
 pub(crate) fn info(named: &Named, group: Option<&Value>) -> ImageInfo {
+    let categories: Vec<String> = group
+        .and_then(|g| g["attributes"]["categories"].as_array())
+        .map(|c| {
+            c.iter()
+                .filter_map(|n| n.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
     let attribute = group.map(|g| &g["attributes"]["voxstrata"]);
     match attribute.and_then(|a| serde_json::from_value::<contracts::ImageInfo>(a.clone()).ok()) {
         Some(i) => ImageInfo {
@@ -190,6 +206,7 @@ pub(crate) fn info(named: &Named, group: Option<&Value>) -> ImageInfo {
             units: i.units,
             kind: i.kind,
             description: i.description,
+            categories,
         },
         None => ImageInfo {
             name: named.name.clone(),
@@ -200,6 +217,7 @@ pub(crate) fn info(named: &Named, group: Option<&Value>) -> ImageInfo {
                 .to_owned(),
             kind: named.kind,
             description: String::new(),
+            categories,
         },
     }
 }

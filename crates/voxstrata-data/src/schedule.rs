@@ -72,7 +72,7 @@ pub struct Scheduler {
     in_flight: HashMap<Id, Duration>,
     backoff: HashMap<Id, Backoff>,
     /// The bricks that failed for good, with why.
-    failed: HashMap<Id, String>,
+    failed: HashMap<Id, DataError>,
     /// The bricks read and not delivered to the frame yet: not asked for again meanwhile.
     arrived: HashSet<Id>,
     cancelled: usize,
@@ -91,12 +91,23 @@ impl Scheduler {
         Scheduler::with_clock(bytes_in_flight, timeout, system_clock())
     }
 
+    /// A scheduler of `slots` reads at once (at least one), whatever a read's size (a slide's
+    /// tiles), a read not done within `timeout` counting as failed.
+    pub fn with_slots(slots: usize, timeout: Duration) -> Scheduler {
+        Scheduler::of(slots, timeout, system_clock())
+    }
+
     /// [`Scheduler::new`] on `clock`.
     pub fn with_clock(bytes_in_flight: usize, timeout: Duration, clock: Clock) -> Scheduler {
+        Scheduler::of(bytes_in_flight / BRICK_BYTES, timeout, clock)
+    }
+
+    /// A scheduler of `slots` reads at once (at least one) on `clock`.
+    fn of(slots: usize, timeout: Duration, clock: Clock) -> Scheduler {
         Scheduler {
             clock,
             timeout,
-            slots: (bytes_in_flight / BRICK_BYTES).max(1),
+            slots: slots.max(1),
             frame: 0,
             queue: Vec::new(),
             in_flight: HashMap::new(),
@@ -149,12 +160,18 @@ impl Scheduler {
         for id in late {
             self.in_flight.remove(&id);
             let message = format!("no answer within {:.0?}", self.timeout);
-            self.fail(id, message);
+            self.fail(
+                id,
+                DataError::Store {
+                    what: format!("brick {:?}", id.1),
+                    message,
+                },
+            );
         }
     }
 
     /// Brick `id` failed: back in the queue after its wait, or failed for good.
-    fn fail(&mut self, id: Id, message: String) {
+    fn fail(&mut self, id: Id, why: DataError) {
         let now = (self.clock)();
         let failures = self.backoff.get(&id).map_or(0, |b| b.failures) + 1;
         match BACKOFF.get(failures - 1) {
@@ -182,7 +199,7 @@ impl Scheduler {
             None => {
                 self.backoff.remove(&id);
                 self.queue.retain(|r| (r.source, r.key) != id);
-                self.failed.insert(id, message);
+                self.failed.insert(id, why);
             }
         }
     }
@@ -219,10 +236,21 @@ impl Scheduler {
                 self.queue.retain(|r| (r.source, r.key) != id);
                 self.arrived.insert(id);
             }
-            Err(e) if was_in_flight => self.fail(id, e.to_string()),
+            Err(e) if was_in_flight => self.fail(id, e),
             // the read had timed out and counted as failed already
             Err(_) => {}
         }
+    }
+
+    /// Brick `key` of `source`, read, could not be used (it is not what its source says it
+    /// is): it failed for good at once, for `why`, a read again giving the same.
+    pub fn refuse(&mut self, source: SourceId, key: BrickKey, why: DataError) {
+        let id = (source, key);
+        self.in_flight.remove(&id);
+        self.arrived.remove(&id);
+        self.backoff.remove(&id);
+        self.queue.retain(|r| (r.source, r.key) != id);
+        self.failed.insert(id, why);
     }
 
     /// Brick `key` of `source`, read, reached the frame: a later wish for it is a new read.
@@ -231,8 +259,8 @@ impl Scheduler {
     }
 
     /// The bricks that failed for good, with why (the last failure).
-    pub fn failed(&self) -> Vec<(SourceId, BrickKey, String)> {
-        let mut out: Vec<(SourceId, BrickKey, String)> = self
+    pub fn failed(&self) -> Vec<(SourceId, BrickKey, DataError)> {
+        let mut out: Vec<(SourceId, BrickKey, DataError)> = self
             .failed
             .iter()
             .map(|(&(s, k), m)| (s, k, m.clone()))

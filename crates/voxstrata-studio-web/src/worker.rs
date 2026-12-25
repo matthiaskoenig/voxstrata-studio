@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use voxstrata_render::{COLOR_FORMAT, Gpu};
 use voxstrata_studio::bridge::{FromWorker, ToWorker, decode, encode};
-use voxstrata_studio::host::{Host, described_opener};
+use voxstrata_studio::host::{Host, described_opener_with_mesh};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -87,13 +87,18 @@ fn post(message: &FromWorker) {
 #[wasm_bindgen]
 pub async fn render_worker_start(module: JsValue, pool: u32) {
     console_error_panic_hook();
+    crate::errors::in_a_worker();
     match device().await {
         Ok((instance, adapter, gpu)) => {
             let decode = format!("{}/decode-worker.js", base_url());
             if let Err(e) = crate::pool::start(&module, pool, &decode) {
                 web_sys::console::error_2(&"the decode pool could not start".into(), &e);
             }
-            let host = Host::new(gpu.clone(), 1, described_opener());
+            let host = Host::new(
+                gpu.clone(),
+                1,
+                described_opener_with_mesh(crate::mesh_port::ask),
+            );
             post(&host.ready());
             WORKER.with(|w| {
                 *w.borrow_mut() = Some(Worker {
@@ -133,7 +138,8 @@ fn console_error_panic_hook() {
     }));
 }
 
-async fn device() -> Result<(wgpu::Instance, wgpu::Adapter, Gpu), String> {
+/// A WebGPU device of this worker's (and its instance and adapter).
+pub(crate) async fn device() -> Result<(wgpu::Instance, wgpu::Adapter, Gpu), String> {
     let has_gpu = Reflect::has(&scope().navigator(), &"gpu".into()).unwrap_or(false);
     if !has_gpu {
         return Err("no WebGPU in workers".to_owned());
@@ -159,13 +165,21 @@ async fn device_on(instance: &wgpu::Instance) -> Result<(wgpu::Adapter, Gpu), St
         .request_device(&Gpu::device_descriptor(&adapter))
         .await
         .map_err(|e| format!("no device: {e}"))?;
-    let gpu = Gpu::from_device(&adapter.get_info(), device, queue);
+    let gpu = Gpu::from_device(&adapter.get_info(), device, queue)
+        .with_downlevel(adapter.get_downlevel_capabilities().flags);
     Ok((adapter, gpu))
 }
 
 /// A message of the page's: the bridge's bytes, or a panel's canvas.
 #[wasm_bindgen]
 pub fn render_worker_message(data: JsValue) {
+    // the page's link to the mesh worker: at once, ready or not
+    if let Ok(port) = Reflect::get(&data, &"meshPort".into())
+        && let Ok(port) = port.dyn_into::<web_sys::MessagePort>()
+    {
+        crate::mesh_port::attach(port);
+        return;
+    }
     let ready = WORKER.with(|w| w.borrow().is_some());
     if !ready {
         EARLY.with(|e| e.borrow_mut().push(data));

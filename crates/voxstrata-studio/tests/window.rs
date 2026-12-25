@@ -16,7 +16,7 @@ fn harness() -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(128, 2, 6)).expect("the window"))
 }
 
@@ -33,10 +33,8 @@ fn check(results: SnapshotResults) {
 fn the_main_window() {
     let mut h = harness();
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_main_window"));
+    results.add(common::window_snapshot(&mut h, "studio_main_window"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -65,10 +63,8 @@ fn the_3d_panel_opens_on_the_cutaway_with_its_clip() {
     h.get_by_label("Keep the part below the plane").click();
     h.event(egui::Event::PointerGone);
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_cutaway"));
+    results.add(common::window_snapshot(&mut h, "studio_cutaway"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -88,10 +84,8 @@ fn the_iso_mode_draws_three_levels_inside_the_see_through_boundary() {
     );
     h.event(egui::Event::PointerGone);
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_iso"));
+    results.add(common::window_snapshot(&mut h, "studio_iso"));
     results.extend_harness(&mut h);
     check(results);
 }
@@ -143,7 +137,7 @@ fn a_result_store() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
             StudioApp::open(cc, std::path::Path::new(&store), field.as_deref()).expect("the store")
         });
@@ -170,7 +164,7 @@ fn two_fields(field: &str) -> Dataset {
     use std::sync::Arc;
     use voxstrata_data::ImageInfo;
     let fields = vec![ImageInfo::field("a", "mM"), ImageInfo::field("b", "")];
-    let source = Dataset::synthetic(64, 2, 6).source;
+    let source = Dataset::synthetic(64, 2, 6).bricks().expect("bricks");
     let opener: voxstrata_studio::FieldOpener = Arc::new(|name, sender| {
         let _ = sender.send(Ok(two_fields(&name)));
     });
@@ -182,7 +176,7 @@ fn a_click_on_another_field_shows_it_with_its_own_units() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, two_fields("a")).expect("the window"));
     settle(&mut h);
     // the units tag only the field they belong to
@@ -233,7 +227,7 @@ impl voxstrata_data::volume::BrickSource for Refusing {
 
 #[test]
 fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
-    let source = Dataset::synthetic(128, 2, 6).source;
+    let source = Dataset::synthetic(128, 2, 6).bricks().expect("bricks");
     let dataset = Dataset::new(
         "refusing",
         "result/5",
@@ -245,7 +239,7 @@ fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
     let mut h = Harness::builder()
         .with_size([1440.0, 900.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
     // failed bricks wait 5 s before they are asked for again: the window comes to rest
     settle(&mut h);
@@ -268,6 +262,14 @@ fn a_store_that_refuses_every_brick_is_told_once_and_the_window_rests() {
             .is_some(),
         "the status bar says so"
     );
+    // and the panel over the slice it could not draw
+    // (what happened and what to do; the detail is the log's)
+    let unread = format!(
+        "Some values of blobs could not be read: {}",
+        voxstrata_doc::said::UNREACHABLE
+    );
+    let notes = h.state().panel_notes(0);
+    assert!(notes.contains(&unread), "{notes:?}");
 }
 
 /// The canvas of the first panel, focused by a click (and the frame the focus asks for).
@@ -295,7 +297,15 @@ fn keys_pan_zoom_and_fit_the_focused_canvas() {
     let moved = h.state().document().shared.view2d.expect("panned");
     let side = h.state().panel_points(0).min_elem() as f64;
     assert!((moved.centre_um[0] - 64.0 - 0.1 * side * moved.um_per_point).abs() < 1e-6);
-    assert_eq!(moved.centre_um[1], 64.0);
+    // as fitted, clear of the overlays: the panel's middle that far from the slice's (down the
+    // screen and down y on a z slice)
+    let chrome = h.state().panel_chrome(0).expect("the panel's chrome");
+    let below = f64::from(chrome.slice.expect("a slice").center().y - chrome.panel.center().y);
+    assert!(
+        // (within half a point: the panel's whole pixels)
+        (moved.centre_um[1] - (64.0 - below * moved.um_per_point)).abs() < 0.5 * moved.um_per_point,
+        "{moved:?}, the slice {below} points below the middle"
+    );
     h.key_press(egui::Key::ArrowDown);
     h.step();
     let down = h.state().document().shared.view2d.expect("panned");
@@ -361,6 +371,37 @@ fn the_slice_bar_moves_the_plane_by_keys() {
 }
 
 #[test]
+fn the_fitted_slice_stays_put_while_the_probe_reads() {
+    let mut h = harness();
+    settle(&mut h);
+    let slice = |h: &Harness<'static, StudioApp>| {
+        h.state()
+            .panel_chrome(0)
+            .and_then(|c| c.slice)
+            .expect("a slice")
+    };
+    let before = slice(&h);
+    let centre = h
+        .get_by_role_and_label(Role::Canvas, "Panel 1: blobs")
+        .rect()
+        .center();
+    h.hover_at(centre);
+    let start = std::time::Instant::now();
+    while h.query_by_label_contains("level 0").is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the probe never read"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(slice(&h), before, "the slice moved for the probe's readout");
+}
+
+#[test]
 fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
     let mut h = harness();
     settle(&mut h);
@@ -391,19 +432,52 @@ fn the_probe_reads_under_the_pointer_and_a_click_pins_a_point() {
         std::thread::sleep(Duration::from_millis(20));
     }
     settle(&mut h);
-    h.state_mut().clear_frame_times();
-    h.step();
     let mut results = SnapshotResults::new();
-    results.add(h.try_snapshot("studio_pinned"));
+    results.add(common::window_snapshot(&mut h, "studio_pinned"));
     results.extend_harness(&mut h);
     check(results);
+}
+
+#[test]
+fn a_screenshot_or_a_benchmark_gives_up_on_a_window_which_does_not_settle_in_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let shot = dir.path().join("shot.png");
+    for (bench, said) in [
+        (false, "so no picture was saved"),
+        (true, "so nothing was measured"),
+    ] {
+        let path = shot.clone();
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_eframe(move |cc| {
+                // a big field: not settled within no time at all
+                let app = StudioApp::new(cc, Dataset::synthetic(256, 2, 32))
+                    .expect("the window")
+                    .settle_within(Duration::ZERO);
+                if bench {
+                    app.bench_when_settled(1.0, std::time::Instant::now())
+                } else {
+                    app.screenshot_when_settled(path)
+                }
+            });
+        for _ in 0..4 {
+            h.step();
+        }
+        let gave_up = h.state().gave_up().expect("gave up").to_owned();
+        assert!(
+            gave_up.starts_with("The window did not settle within 0 s, ") && gave_up.contains(said),
+            "{gave_up}"
+        );
+        assert!(!shot.exists() && h.state().bench_report().is_none());
+    }
 }
 
 #[test]
 fn the_benchmark_turns_the_3d_views_while_playing_and_says_how_fast() {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| {
             StudioApp::new(cc, Dataset::synthetic(64, 2, 6))
                 .expect("the window")
@@ -429,4 +503,91 @@ fn the_benchmark_turns_the_3d_views_while_playing_and_says_how_fast() {
             .iter()
             .all(|p| p.settings.view == voxstrata_doc::ViewKind::ThreeD)
     );
+}
+
+#[test]
+fn a_store_of_more_levels_than_studio_draws_says_so_in_its_panels() {
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(64, 17, 1)).expect("the window"));
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let want = "No picture: this store has 17 levels, and Studio draws at most 16. Write it with \
+                fewer levels.";
+    let notes = h.state().notes();
+    assert!(notes.iter().any(|n| n == want), "{notes:?}");
+    assert_eq!(h.state().uploads_total(), 0, "no brick read");
+}
+
+#[test]
+fn the_views_turn_for_as_long_as_asked() {
+    let mut h = harness();
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let before = h.state().camera(0);
+    h.state_mut().turn_for(0.3);
+    for _ in 0..5 {
+        h.step();
+    }
+    let turning = h.state().camera(0);
+    assert_ne!(before.eye, turning.eye, "turning");
+    std::thread::sleep(Duration::from_millis(400));
+    settle(&mut h);
+    let stopped = h.state().camera(0);
+    h.step();
+    assert_eq!(stopped.eye, h.state().camera(0).eye, "stopped after it");
+}
+
+#[test]
+fn the_slice_bar_of_the_3d_view_takes_a_second_row_only_where_one_is_too_narrow() {
+    // (296 pt: an element on a phone, whose modes take a row of their own)
+    for (width, two_rows) in [(296.0, true), (390.0, true), (1280.0, false)] {
+        let mut h = Harness::builder()
+            .with_size([width, 844.0])
+            .with_max_steps(64)
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_eframe(|cc| {
+                StudioApp::new(cc, Dataset::synthetic(64, 2, 6)).expect("the window")
+            });
+        settle(&mut h);
+        h.state_mut().document_mut().panels[0].settings.view = voxstrata_doc::ViewKind::ThreeD;
+        settle(&mut h);
+        let rect = |h: &Harness<'static, StudioApp>, role, name: &str| {
+            h.get_by_role_and_label(role, name).rect()
+        };
+        let modes = rect(&h, Role::Tab, "Cutaway");
+        let position = rect(&h, Role::Slider, "Slice position");
+        let clip = rect(&h, Role::Switch, "Clip");
+        let what = format!(
+            "at {width} pt: the modes {modes:?}, the position {position:?}, the clip {clip:?}"
+        );
+        if two_rows {
+            assert!(position.center().y > modes.center().y + 20.0, "{what}");
+            assert!(
+                (clip.center().y - position.center().y).abs() < 0.5,
+                "{what}"
+            );
+        } else {
+            assert!(
+                (position.center().y - modes.center().y).abs() < 0.5,
+                "{what}"
+            );
+        }
+        // the bar and the time bar under it within the window (the panel's rect reaches past
+        // it by 4 pt at any width; a bar too wide for its row widened it to 626 pt at 390)
+        let report = h.state().report();
+        let timeline = &report["places"]["timeline"];
+        let right = timeline[2].as_f64().expect("the time bar's place");
+        assert!(
+            right <= f64::from(width) + 4.0,
+            "{what}: the time bar {timeline}"
+        );
+        let volume = rect(&h, Role::Tab, "Volume");
+        assert!(
+            position.right() <= width && clip.right() <= width && volume.right() <= width,
+            "{what}, the last mode {volume:?}"
+        );
+    }
 }

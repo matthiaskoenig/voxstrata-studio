@@ -4,27 +4,32 @@
 
 mod common;
 
-use common::settle;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use common::{settle, step};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use voxstrata_studio::bridge::{FromWorker, ToWorker};
 use voxstrata_studio::host::InProcess;
+use voxstrata_studio::stage::{Link, Placement};
 use voxstrata_studio::{Dataset, StudioApp};
 
 fn local() -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, Dataset::synthetic(64, 2, 4)).expect("the window"))
 }
 
-fn remote(link: InProcess) -> Harness<'static, StudioApp> {
+fn remote(link: impl Link + 'static) -> Harness<'static, StudioApp> {
     Harness::builder()
         .with_size([1280.0, 800.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(move |cc| {
-            StudioApp::with_link(cc, Dataset::synthetic(64, 2, 4), std::rc::Rc::new(link))
+            StudioApp::with_link(cc, Dataset::synthetic(64, 2, 4), Rc::new(link))
                 .expect("the window")
         })
 }
@@ -124,6 +129,89 @@ fn the_probe_reads_under_the_pointer_over_a_worker_panel() {
     assert!(report["probe"]["values"][0][1].is_number(), "{report}");
 }
 
+/// A worker whose answers to picks wait while `held`.
+struct SlowPicks {
+    worker: InProcess,
+    held: Rc<Cell<bool>>,
+    waiting: Rc<RefCell<Vec<FromWorker>>>,
+}
+
+impl Link for SlowPicks {
+    fn send(&self, message: &ToWorker) {
+        self.worker.send(message);
+    }
+    fn receive(&self) -> Vec<FromWorker> {
+        let (picks, mut arrived): (Vec<_>, Vec<_>) = self
+            .worker
+            .receive()
+            .into_iter()
+            .partition(|m| matches!(m, FromWorker::Picked { .. }));
+        let mut waiting = self.waiting.borrow_mut();
+        waiting.extend(picks);
+        if !self.held.get() {
+            arrived.append(&mut waiting);
+        }
+        arrived
+    }
+    fn place(&self, views: &[Placement]) {
+        self.worker.place(views);
+    }
+    fn adapter(&self) -> String {
+        self.worker.adapter()
+    }
+    fn atlas_slots(&self) -> u32 {
+        self.worker.atlas_slots()
+    }
+}
+
+#[test]
+fn a_pick_answered_after_the_pointer_left_is_not_read() {
+    let (held, waiting) = (Rc::new(Cell::new(false)), Rc::default());
+    let mut h = remote(SlowPicks {
+        worker: InProcess::new(),
+        held: held.clone(),
+        waiting: Rc::clone(&waiting),
+    });
+    settle(&mut h);
+    let panel = h
+        .get_by_role_and_label(egui::accesskit::Role::Canvas, "Panel 1: blobs")
+        .rect();
+    let until_waiting = |h: &mut Harness<'static, StudioApp>| {
+        let start = std::time::Instant::now();
+        while waiting.borrow().is_empty() {
+            assert!(start.elapsed().as_secs() < 30, "no pick was answered");
+            step(h);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    // the pointer leaves the panel before its pick is answered
+    held.set(true);
+    h.hover_at(panel.center());
+    until_waiting(&mut h);
+    h.event(egui::Event::PointerGone);
+    step(&mut h);
+    held.set(false);
+    settle(&mut h);
+    assert_eq!(h.state().probe_point(), None, "the pointer is away");
+    // it leaves and comes back elsewhere: the probe reads there, not where it was
+    held.set(true);
+    h.hover_at(panel.center());
+    until_waiting(&mut h);
+    h.event(egui::Event::PointerGone);
+    step(&mut h);
+    let back = panel.center() + egui::vec2(60.0, 0.0);
+    h.hover_at(back);
+    step(&mut h);
+    held.set(false);
+    settle(&mut h);
+    let (_, there) = h.state().probe_point().expect("read where it came back");
+    h.hover_at(panel.center());
+    step(&mut h);
+    settle(&mut h);
+    let (_, before) = h.state().probe_point().expect("read where it was");
+    assert!(there[0] > before[0] + 1.0, "{there:?} beside {before:?}");
+}
+
 /// The most common colour of `image` in `[x0, x1) x [y0, y1)`.
 fn commonest(image: &image::RgbaImage, [x0, y0, x1, y1]: [u32; 4]) -> [u8; 3] {
     let mut counts = std::collections::HashMap::new();
@@ -183,4 +271,72 @@ fn a_lost_device_in_the_worker_comes_back_with_the_same_picture() {
     let after = host.borrow_mut().capture(0).expect("the worker's picture");
     assert_eq!(before.dimensions(), after.dimensions());
     assert!(before == after, "the same picture comes back");
+}
+
+#[test]
+fn the_window_and_its_worker_draw_on_the_adapter_the_tests_run_on() {
+    // `WGPU_ADAPTER_NAME` names the adapter of a run of the tests, as for the renderer's own:
+    // the window draws on it and the worker beside it too. (On two adapters their pictures
+    // would differ; on another than the one named, that one would not be tested at all.)
+    let mut h = remote(InProcess::new());
+    settle(&mut h);
+    let report = h.state().report();
+    let window = report["adapter"].as_str().expect("the window's adapter");
+    let worker = report["worker_adapter"]
+        .as_str()
+        .expect("the worker's adapter");
+    assert_eq!(window, worker, "the window's adapter and its worker's");
+    if let Ok(name) = std::env::var("WGPU_ADAPTER_NAME") {
+        let named = pollster::block_on(voxstrata_render::Gpu::headless())
+            .expect("the adapter named")
+            .caps
+            .adapter_name;
+        assert!(
+            window.contains(&named),
+            "WGPU_ADAPTER_NAME={name:?} names {named}, and the window draws on {window}"
+        );
+    }
+}
+
+#[test]
+fn a_volume_the_worker_refuses_says_why_in_its_panels() {
+    // the worker's device binds eight pages a table, the window's many more: the worker refuses
+    // the 9 bricks of the synthetic grid, and the window's panels say so
+    let mut gpu = InProcess::gpu();
+    gpu.caps.limits.max_storage_buffer_binding_size = 8 * 8;
+    let mut h = remote(InProcess::on(gpu));
+    h.state_mut().set_all_3d();
+    settle(&mut h);
+    let want = "No picture: this grid's 9 bricks are more than this graphics device holds. \
+                Open it on a device with more memory.";
+    let notes = h.state().notes();
+    assert!(notes.iter().any(|n| n == want), "{notes:?}");
+}
+
+#[test]
+fn a_new_budget_makes_the_workers_atlas_again_and_its_panel_draws_on() {
+    let link = InProcess::new();
+    let host = link.host();
+    let mut h = remote(link);
+    settle(&mut h);
+    let own = host.borrow().atlas_budget();
+    let own_slots = h.state().atlas_slots();
+    let before = host.borrow_mut().capture(0).expect("the worker's picture");
+    let uploads = host.borrow().uploads();
+    // a budget below the device's own: the worker's atlas made again, smaller, its bricks read
+    // again, the panel drawn as it was
+    h.state_mut().document_mut().shared.budget_mib = Some(16);
+    settle(&mut h);
+    assert_eq!(host.borrow().atlas_budget(), 16 << 20);
+    assert!(h.state().atlas_slots() < own_slots, "{own_slots}");
+    assert!(host.borrow().uploads() > uploads, "the bricks read again");
+    let after = host.borrow_mut().capture(0).expect("the worker's picture");
+    assert!(before == after, "the panel draws on as it did");
+    // the device's own again
+    h.state_mut().document_mut().shared.budget_mib = None;
+    settle(&mut h);
+    assert_eq!(host.borrow().atlas_budget(), own);
+    assert_eq!(h.state().atlas_slots(), own_slots);
+    let again = host.borrow_mut().capture(0).expect("the worker's picture");
+    assert!(before == again, "and on");
 }

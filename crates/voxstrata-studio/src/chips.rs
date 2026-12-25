@@ -1,12 +1,13 @@
 //! The chips of the variables shown, a panel each, grouped by kind (fields, cell values,
-//! observations, properties): a chip's list switches its panel's variable in place, its button
+//! the perfusion, observations, properties): a chip's list switches its panel's variable in place, its button
 //! (or Delete on the focused chip) removes it, the last has none; **Add** adds a panel of
 //! another variable and focuses its chip.
 
 use egui::{Key, Modifiers, Popup, RichText, Ui};
 use voxstrata_data::{ImageInfo, ImageKind};
+use voxstrata_doc::present::FlowImages;
 use voxstrata_doc::{Document, Panel, PanelSettings};
-use voxstrata_ui::{icons, theme};
+use voxstrata_ui::{icons, theme_in};
 
 /// What the chips did this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,9 +23,10 @@ pub enum ChipAction {
 }
 
 /// The groups of the chips, in order, by their names.
-const GROUPS: [&str; 5] = [
+const GROUPS: [&str; 6] = [
     "Fields",
     "Cell values",
+    "Perfusion",
     "Observations",
     "Properties",
     "Images",
@@ -35,13 +37,18 @@ fn group_of_kind(kind: ImageKind) -> usize {
     match kind {
         ImageKind::Field => 0,
         ImageKind::CellState => 1,
-        ImageKind::Observation => 2,
-        ImageKind::Property => 3,
-        ImageKind::Tags | ImageKind::Domain => 4,
+        ImageKind::Observation => 3,
+        ImageKind::Property => 4,
+        ImageKind::Tags | ImageKind::Domain => 5,
     }
 }
 
+/// The group of the variable `variable` of `images`: the perfusion's by its name (its pressure
+/// and velocity are properties of a store), another by its kind.
 fn group_of(images: &[ImageInfo], variable: &str) -> usize {
+    if FlowImages::is_perfusion(variable) {
+        return 2;
+    }
     images
         .iter()
         .find(|i| i.name == variable)
@@ -64,7 +71,7 @@ fn chip_id(ui: &Ui, index: usize) -> egui::Id {
 
 /// Show the chips of `doc`'s panels, of the variables `images` of the store.
 pub fn show(ui: &mut Ui, doc: &mut Document, images: &[ImageInfo]) -> ChipAction {
-    let t = theme(ui.ctx());
+    let t = theme_in(ui);
     let mut action = ChipAction::None;
     let focus_key = ui.make_persistent_id("chip-focus");
     let focus: Option<usize> = ui.ctx().data_mut(|d| d.remove_temp(focus_key));
@@ -149,18 +156,26 @@ pub fn show(ui: &mut Ui, doc: &mut Document, images: &[ImageInfo]) -> ChipAction
         add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Add a variable"));
         Popup::menu(&add).show(|ui| {
             for image in &others {
-                let item = ui.selectable_label(false, &image.name);
+                let mut item = ui.selectable_label(false, &image.name);
+                // what it is, where the store says
+                if !image.description.is_empty() {
+                    item = item.on_hover_text(&image.description);
+                }
                 let label = format!("Add {}", image.name);
                 item.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, false, &label)
                 });
                 if item.clicked() {
                     let at = place_of(doc, images, &image.name);
+                    // drawn as the first panel is, its colours the variable's own: a variable
+                    // added again starts from the defaults
                     let settings = doc
                         .panels
                         .first()
                         .map(|p| PanelSettings {
+                            colormap: Default::default(),
                             range: Default::default(),
+                            log: None,
                             iso: Default::default(),
                             ..p.settings.clone()
                         })

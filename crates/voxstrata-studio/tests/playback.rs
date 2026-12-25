@@ -166,7 +166,7 @@ impl BrickSource for Flaky {
 fn a_failing_brick_is_retried_and_never_blocks_a_frame() {
     let synthetic = Dataset::synthetic(64, 1, 2);
     let flaky = Arc::new(Flaky {
-        inner: synthetic.source.clone(),
+        inner: synthetic.bricks().expect("bricks"),
         tries: Default::default(),
         reads: AtomicUsize::new(0),
     });
@@ -181,7 +181,7 @@ fn a_failing_brick_is_retried_and_never_blocks_a_frame() {
     let mut h = Harness::builder()
         .with_size([1024.0, 700.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
     let start = std::time::Instant::now();
     let mut slowest = Duration::ZERO;
@@ -250,10 +250,13 @@ fn stepping_through_many_times_keeps_the_tables_bounded() {
     budgets.gpu_atlas_bytes = 8 * 64 * 64 * 64 * 2; // 8 slots
     let mut renderer = Renderer::with_budgets(&gpu, budgets);
     let grid = field.grid();
-    renderer.add_volume(&gpu, 1, grid);
+    renderer
+        .add_volume(&gpu, 1, grid)
+        .expect("a grid the device holds");
     let levels = grid.levels;
     // the window draws the time shown each frame
     let scene = |time| RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(glam::Vec3::splat(100.0), 600.0, 0.5, 0.3),
@@ -288,8 +291,9 @@ fn stepping_through_many_times_keeps_the_tables_bounded() {
                     level: level as u8,
                     brick: [i % bx, (i / bx) % by, i / (bx * by)],
                 };
-                let texels = field.brick(key).expect("the brick");
-                renderer.upload_brick(&gpu, 1, key, &texels);
+                let brick =
+                    voxstrata_render::volume::Brick::new(field.brick(key).expect("the brick"));
+                renderer.upload_brick(&gpu, 1, key, &brick);
             }
         }
         assert!(
@@ -320,7 +324,7 @@ fn playback_runs_through_times_without_level_0() {
     let mut h = Harness::builder()
         .with_size([1024.0, 700.0])
         .with_max_steps(64)
-        .wgpu()
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(60) && !h.state().settled() {

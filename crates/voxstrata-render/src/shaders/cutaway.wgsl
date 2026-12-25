@@ -9,7 +9,8 @@
 // surface's, so that lines and tubes inside the part kept are hidden by its faces. Drawn
 // see-through (the boundary of the iso-surfaces), a pass draws the faces where the rays enter the
 // part kept or, a pass before it, where they leave it (the far side under the near one), each
-// under the depth of what is opaque inside, without the lumens and, if asked, the cut face.
+// under the depth of what is opaque inside, without the lumens and, if asked, the cut face. The
+// outline of the part kept is antialiased over what is behind it.
 
 struct Uniforms {
     inv_view_proj: mat4x4<f32>,
@@ -36,6 +37,8 @@ struct Uniforms {
     // x: opacity (1 opaque), y: 1 draws the cut face, z: 1 the far side's faces, 0 the near;
     // w: the finest level held at the time shown
     face: vec4<f32>,
+    // a range of no width (x 1): lo's texel (y) and a half float's step there (z)
+    flat: vec4<f32>,
     // per level: bricks per axis (xyz) and the first page (w)
     levels: array<vec4<u32>, 16>,
 };
@@ -50,7 +53,7 @@ struct Uniforms {
 
 const CORE: u32 = 62u;
 const BRICK: u32 = 64u;
-const COLORMAP_ROWS: f32 = 5.0;
+const COLORMAP_ROWS: f32 = 6.0;
 const MISSING: u32 = 1u;
 const USED: u32 = 2u;
 // the light at the camera (voxstrata-viewer's HEADLIGHT): ambient plus Lambert, adding up to 1
@@ -86,14 +89,34 @@ fn unit(axis: u32) -> vec3<f32> {
     return vec3<f32>(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
 }
 
+// The place of value `v` in the colour map, as `Scale::map` puts it: on a range of no width,
+// linear or log, 0, 0.5 or 1 below, at or above it. A log scale puts a value not above 0 at -1.
 fn place(v: f32) -> f32 {
-    if u.scale.x > 0.5 {
-        if v <= 0.0 {
-            return -1.0;
-        }
+    let log_scale = u.scale.x > 0.5;
+    if log_scale && v <= 0.0 {
+        return -1.0;
+    }
+    if u.look.y == u.look.x {
+        return select(select(0.5, 0.0, v < u.look.x), 1.0, v > u.look.x);
+    }
+    if log_scale {
         return log(v / u.look.x) / log(u.look.y / u.look.x);
     }
-    return (v - u.look.x) / max(u.look.y - u.look.x, 1e-30);
+    return (v - u.look.x) / (u.look.y - u.look.x);
+}
+
+// The place of a stored texel: on a range of no width, 0, 0.5 or 1 where it lies below lo's
+// texel, at it (within a half float's step) or above it, as `Scale::map` puts a value below,
+// at or above lo; else the place of its value.
+fn place_stored(stored: f32) -> f32 {
+    if u.flat.x > 0.5 {
+        let d = stored - u.flat.y;
+        if abs(d) <= u.flat.z {
+            return 0.5;
+        }
+        return select(0.0, 1.0, d > 0.0);
+    }
+    return place(stored * u.scale.z + u.scale.y);
 }
 
 fn colour(t: f32) -> vec3<f32> {
@@ -208,12 +231,21 @@ fn on_face(ndc: vec2<f32>, p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return r[0] + r[1] * (dot(normal, p - r[0]) / along);
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> FragmentOut {
-    let r = ray(in.ndc);
-    let ro = r[0];
-    let rd = r[1];
-    let dir = normalize(rd);
+// The part of a ray in the part kept, and the faces it crosses there.
+struct Span {
+    hit: bool,
+    t_in: f32,
+    t_out: f32,
+    // the face entered, and whether it is the cut
+    normal: vec3<f32>,
+    cut: bool,
+    // the face left
+    exit_normal: vec3<f32>,
+    exit_cut: bool,
+};
+
+// Where the ray `ro + t rd` crosses the grid's box, cut by the clip.
+fn span(ro: vec3<f32>, rd: vec3<f32>) -> Span {
     let lo = u.origin.xyz;
     let hi = lo + vec3<f32>(u.dims.xyz) * u.origin.w;
     let inv = 1.0 / rd;
@@ -221,8 +253,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     let tb = (hi - ro) * inv;
     let near = min(ta, tb);
     let far = max(ta, tb);
-    var t_in = max(max(near.x, near.y), near.z);
-    var t_out = min(min(far.x, far.y), far.z);
+    var s: Span;
+    s.t_in = max(max(near.x, near.y), near.z);
+    s.t_out = min(min(far.x, far.y), far.z);
     // the face entered: the box's along the axis whose slab is entered last, or the cut
     var axis = 0u;
     if near.y >= near.x && near.y >= near.z {
@@ -230,8 +263,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     } else if near.z >= near.x && near.z >= near.y {
         axis = 2u;
     }
-    var normal = -sign(rd[axis]) * unit(axis);
-    var cut = false;
+    s.normal = -sign(rd[axis]) * unit(axis);
+    s.cut = false;
     // the face left: the box's along the axis whose slab is left first, or the cut
     var exit_axis = 0u;
     if far.y <= far.x && far.y <= far.z {
@@ -239,36 +272,91 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     } else if far.z <= far.x && far.z <= far.y {
         exit_axis = 2u;
     }
-    var exit_normal = sign(rd[exit_axis]) * unit(exit_axis);
-    var exit_cut = false;
+    s.exit_normal = sign(rd[exit_axis]) * unit(exit_axis);
+    s.exit_cut = false;
     if u.look.w > 0.5 {
         let along = dot(u.clip.xyz, rd);
         let room = u.clip.w - dot(u.clip.xyz, ro);
         if abs(along) < 1e-30 {
             if room < 0.0 {
-                discard;
+                s.t_out = s.t_in;
             }
         } else if along > 0.0 {
-            if room / along < t_out {
-                t_out = room / along;
-                exit_normal = u.clip.xyz;
-                exit_cut = true;
+            if room / along < s.t_out {
+                s.t_out = room / along;
+                s.exit_normal = u.clip.xyz;
+                s.exit_cut = true;
             }
-        } else if room / along > t_in {
-            t_in = room / along;
-            normal = u.clip.xyz;
-            cut = true;
+        } else if room / along > s.t_in {
+            s.t_in = room / along;
+            s.normal = u.clip.xyz;
+            s.cut = true;
         }
     }
-    if t_out <= t_in || t_in < 0.0 {
+    s.hit = s.t_out > s.t_in && s.t_in >= 0.0;
+    return s;
+}
+
+// The rays a side which measure how much of a pixel at the outline the part kept covers.
+const COVER_RAYS: u32 = 6u;
+
+@fragment
+fn fs_main(in: VertexOut) -> FragmentOut {
+    // the part kept is convex: a pixel whose corners it covers is covered. At its outline the
+    // share of the pixel's rays which meet it is the pixel's share of its colour, the point
+    // coloured on the ray at the pixel's centre, or on one which meets it nearest to that
+    let half_px = 1.0 / u.lod.zw;
+    var r = ray(in.ndc);
+    var at = span(r[0], r[1]);
+    var covered = 1.0;
+    // the nearest of the outline's points in the pixel (t)
+    var t_edge = 1e30;
+    var corners = 0u;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let c = vec2<f32>(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
+        let edge = ray(in.ndc + c * half_px);
+        corners = corners + u32(span(edge[0], edge[1]).hit);
+    }
+    if corners == 0u && !at.hit {
         discard;
     }
+    if corners < 4u {
+        var met = 0u;
+        var nearest = 1e9;
+        let centre_hit = at.hit;
+        for (var i = 0u; i < COVER_RAYS * COVER_RAYS; i = i + 1u) {
+            let cell = vec2<f32>(f32(i % COVER_RAYS), f32(i / COVER_RAYS)) + 0.5;
+            let c = cell / f32(COVER_RAYS) * 2.0 - 1.0;
+            let other = ray(in.ndc + c * half_px);
+            let there = span(other[0], other[1]);
+            if there.hit {
+                met = met + 1u;
+                t_edge = min(t_edge, there.t_in);
+                if !centre_hit && dot(c, c) < nearest {
+                    nearest = dot(c, c);
+                    r = other;
+                    at = there;
+                }
+            }
+        }
+        if met == 0u {
+            discard;
+        }
+        covered = f32(met) / f32(COVER_RAYS * COVER_RAYS);
+    }
+    let ro = r[0];
+    let rd = r[1];
+    let dir = normalize(rd);
+    let t_in = at.t_in;
+    let t_out = at.t_out;
+    var normal = at.normal;
+    var cut = at.cut;
     let see_through = u.face.x < 1.0;
     var t_face = t_in;
     if u.face.z > 0.5 {
         t_face = t_out;
-        normal = exit_normal;
-        cut = exit_cut;
+        normal = at.exit_normal;
+        cut = at.exit_cut;
     }
     if cut && u.face.y < 0.5 {
         discard;
@@ -326,19 +414,19 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             last = cell;
         }
         if u.lumen.a > 0.0 {
-            out.colour = u.lumen;
+            out.colour = u.lumen * covered;
             out.depth = depth_of(ro + rd * floor_t);
             return out;
         }
         if !hit {
             discard;
         }
-        let rgb = colour(place(stored * u.scale.z + u.scale.y));
-        out.colour = vec4<f32>(lit(rgb, hit_normal, dir), 1.0);
+        let rgb = colour(place_stored(stored));
+        out.colour = vec4<f32>(lit(rgb, hit_normal, dir), 1.0) * covered;
         out.depth = depth_of(ro + rd * floor_t);
         return out;
     }
-    var rgb = colour(place(s.stored * u.scale.z + u.scale.y));
+    var rgb = colour(place_stored(s.stored));
     if u.scale.w > 0.5 {
         // 1 px lines inside the lower borders of the voxels on the face, antialiased: the
         // voxels a pixel across, from the neighbouring pixels' points on the face
@@ -361,8 +449,15 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     if !cut {
         rgb = lit(rgb, normal, dir);
     }
-    let opacity = clamp(u.face.x, 0.0, 1.0);
+    let opacity = clamp(u.face.x, 0.0, 1.0) * covered;
     out.colour = vec4<f32>(rgb * opacity, opacity);
-    out.depth = depth_of(p);
+    var at_depth = p;
+    if covered < 1.0 && !see_through {
+        // a pixel of the outline lies a pixel's width before it, so that a line along the edge
+        // itself (the grid's box) is not drawn over some of its pixels
+        let width = distance / u.lod.y / length(rd);
+        at_depth = ro + rd * max(min(t_edge, t_face) - width, 0.0);
+    }
+    out.depth = depth_of(at_depth);
     return out;
 }

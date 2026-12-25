@@ -1,10 +1,10 @@
-//! Colour: the five colour maps, linear and log scales, and values far from 1 drawn as their own
+//! Colour: the six colour maps (the categorical one of blocks), linear and log scales, and values far from 1 drawn as their own
 //! colours (the bricks are normalised before they become half floats).
 
 mod common;
 
 use glam::Vec3;
-use voxstrata_render::volume::{BRICK, BrickKey, VolumeGrid};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey, VolumeGrid};
 use voxstrata_render::{
     Budgets, Camera, Colormap, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
     VolumeMode,
@@ -118,7 +118,7 @@ fn each_colormap_matches_its_reference_at_eleven_points() {
         let t = k as f32 / 255.0;
         assert_eq!(Colormap::Grey.sample(t), [t; 3]);
     }
-    assert_eq!(Colormap::ALL.len(), 5);
+    assert_eq!(Colormap::ALL.len(), 6);
 }
 
 const VOLUME: u64 = 1;
@@ -126,7 +126,8 @@ const VOLUME: u64 = 1;
 /// A volume of 32^3 unit voxels about the origin, one level, holding `value` everywhere.
 fn constant(r: &mut Renderer, gpu: &voxstrata_render::Gpu, value: f32, extent: [f32; 2]) {
     let grid = VolumeGrid::new([32, 32, 32], 1, 1.0, Vec3::splat(-16.0)).with_values(extent);
-    r.add_volume(gpu, VOLUME, grid);
+    r.add_volume(gpu, VOLUME, grid)
+        .expect("a grid the device holds");
     let key = BrickKey {
         time: 0,
         level: 0,
@@ -136,12 +137,13 @@ fn constant(r: &mut Renderer, gpu: &voxstrata_render::Gpu, value: f32, extent: [
         gpu,
         VOLUME,
         key,
-        &vec![value; (BRICK * BRICK * BRICK) as usize],
+        &Brick::new(vec![value; (BRICK * BRICK * BRICK) as usize]),
     );
 }
 
 fn scene(scale: Scale, colormap: Colormap) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(Vec3::ZERO, 80.0, 0.3, 0.2),
@@ -259,5 +261,204 @@ fn tiny_and_huge_values_draw_as_their_float32_colours() {
                 "{value} in {scale:?}: {got:?} against {want:?} (t = {t})"
             );
         }
+    }
+}
+
+#[test]
+fn a_constant_field_takes_the_middle_colour() {
+    // a range of no width (an auto range of a constant field) puts its value in the middle of
+    // the map, as `Scale::map` says: the volume, the cutaway and the slice draw it as on a
+    // range about it
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    constant(&mut r, &gpu, 0.4, [0.0, 1.0]);
+    // linear, and log about the value (0.4 is the geometric middle of 0.2 and 0.8)
+    let ranges = [
+        (
+            Scale::Linear { lo: 0.4, hi: 0.4 },
+            Scale::Linear { lo: 0.3, hi: 0.5 },
+        ),
+        (
+            Scale::Log { lo: 0.4, hi: 0.4 },
+            Scale::Log { lo: 0.2, hi: 0.8 },
+        ),
+    ];
+    for (flat, about) in ranges {
+        assert_eq!(flat.map(0.4), Some(0.5), "{flat:?}");
+        assert!(
+            (about.map(0.4).expect("a place") - 0.5).abs() < 1e-6,
+            "{about:?}"
+        );
+    }
+    let cutaway = |scale| {
+        LayerKind::Cutaway(voxstrata_render::CutawayLayer {
+            volume: VOLUME,
+            time: 0,
+            min_level: 0,
+            clip: None,
+            scale,
+            colormap: Colormap::Magma,
+            edges: false,
+            lumen_grey: [0.0; 4],
+            opacity: 1.0,
+            cut_face: true,
+        })
+    };
+    let slice = |scale| {
+        LayerKind::Slice(voxstrata_render::SliceLayer {
+            volume: VOLUME,
+            time: 0,
+            axis: voxstrata_render::Axis::Z,
+            position: 0.0,
+            level: 0,
+            scale,
+            colormap: Colormap::Magma,
+            edges: false,
+            opacity: 1.0,
+        })
+    };
+    let kinds: [(&str, &dyn Fn(Scale) -> LayerKind); 3] = [
+        ("volume", &|scale| {
+            scene(scale, Colormap::Magma).layers[0].kind.clone()
+        }),
+        ("cutaway", &cutaway),
+        ("slice", &slice),
+    ];
+    for (name, kind) in kinds {
+        for (flat, about) in ranges {
+            let shot = |r: &mut Renderer, scale| {
+                let mut s = scene(scale, Colormap::Magma);
+                s.layers[0].kind = kind(scale);
+                pollster::block_on(r.capture(&gpu, &s, 1, (48, 48)))
+            };
+            let (a, b) = (shot(&mut r, flat), shot(&mut r, about));
+            let differ = a
+                .pixels()
+                .zip(b.pixels())
+                .filter(|(p, q)| p.0.iter().zip(q.0.iter()).any(|(x, y)| x.abs_diff(*y) > 1))
+                .count();
+            assert_eq!(differ, 0, "{name} {flat:?}: {differ} pixels differ");
+            assert!(a.pixels().any(|p| p.0[..3] != [0, 0, 0]), "{name} draws");
+        }
+    }
+}
+
+#[test]
+fn the_categorical_map_gives_each_category_its_own_colour() {
+    // over its range, category k takes the middle of block k: its own colour, and so does a
+    // value near it (the blocks are a colour each, the texture's filter blends none within one)
+    let [lo, hi] = Colormap::categorical_range();
+    let scale = Scale::Linear { lo, hi };
+    let colours: Vec<[u8; 3]> = (0..voxstrata_render::CATEGORIES)
+        .map(|k| {
+            let at = scale.map(k as f32).expect("a place");
+            let got = Colormap::Categorical
+                .sample(at)
+                .map(|c| (c * 255.0).round() as u8);
+            assert_eq!(got, voxstrata_render::CATEGORY_COLOURS[k], "category {k}");
+            let near = scale.map(k as f32 + 0.3).expect("a place");
+            assert_eq!(
+                Colormap::Categorical
+                    .sample(near)
+                    .map(|c| (c * 255.0).round() as u8),
+                got,
+                "near category {k}"
+            );
+            got
+        })
+        .collect();
+    for (i, a) in colours.iter().enumerate() {
+        assert!(
+            !colours[i + 1..].contains(a),
+            "category {i}'s colour is its own"
+        );
+    }
+    // a slice of category 2 draws in its colour
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    constant(&mut r, &gpu, 2.0, [lo, hi]);
+    let mut s = scene(scale, Colormap::Categorical);
+    s.layers[0].kind = LayerKind::Slice(voxstrata_render::SliceLayer {
+        volume: VOLUME,
+        time: 0,
+        axis: voxstrata_render::Axis::Z,
+        position: 0.0,
+        level: 0,
+        scale,
+        colormap: Colormap::Categorical,
+        edges: false,
+        opacity: 1.0,
+    });
+    let shot = pollster::block_on(r.capture(&gpu, &s, 1, (48, 48)));
+    let want = voxstrata_render::CATEGORY_COLOURS[2];
+    let centre = shot.get_pixel(24, 24).0;
+    assert!(
+        centre[..3]
+            .iter()
+            .zip(want)
+            .all(|(got, want)| got.abs_diff(want) <= 2),
+        "the slice draws category 2 as {want:?}: {centre:?}"
+    );
+}
+
+#[test]
+fn a_volume_of_categories_draws_no_state_between_two() {
+    // a volume of category 2 left of x = 0 and category 4 right of it, seen across z (each
+    // ray stays on its side): the volume and its maximum projection show the two states, and
+    // nowhere the 3 a blend of them would (pink, the red of neither)
+    let gpu = common::gpu();
+    let mut r = Renderer::with_budgets(&gpu, Budgets::for_caps(&gpu.caps, false));
+    let [lo, hi] = Colormap::categorical_range();
+    let grid = VolumeGrid::new([32, 32, 32], 1, 1.0, Vec3::splat(-16.0)).with_values([lo, hi]);
+    r.add_volume(&gpu, VOLUME, grid)
+        .expect("a grid the device holds");
+    let n = BRICK as usize;
+    // (texel x of the brick: voxel x + 1, the apron first)
+    let values: Vec<f32> = (0..n * n * n)
+        .map(|i| if i % n < 17 { 2.0 } else { 4.0 })
+        .collect();
+    let key = BrickKey {
+        time: 0,
+        level: 0,
+        brick: [0, 0, 0],
+    };
+    r.upload_brick(&gpu, VOLUME, key, &Brick::new(values));
+    let scale = Scale::Linear { lo, hi };
+    for mode in [VolumeMode::Mip, VolumeMode::Composite] {
+        let mut s = scene(scale, Colormap::Categorical);
+        s.views[0].camera =
+            voxstrata_render::Camera::slice(voxstrata_render::Axis::Z, Vec3::ZERO, 24.0);
+        if let LayerKind::Volume(v) = &mut s.layers[0].kind {
+            v.mode = mode;
+            v.density = 4.0;
+        }
+        let shot = pollster::block_on(r.capture(&gpu, &s, 1, (96, 96)));
+        let blended = shot
+            .pixels()
+            .filter(|p| p.0[0] > 120 && p.0[0] > p.0[1])
+            .count();
+        assert_eq!(
+            blended, 0,
+            "{mode:?}: {blended} pixels of a state between the two"
+        );
+        let [blue, sky] = [2, 4].map(|k| voxstrata_render::CATEGORY_COLOURS[k]);
+        let near = |c: [u8; 3]| {
+            move |p: &&image::Rgba<u8>| {
+                let [r, g, b, _] = p.0;
+                // the state's colour, darkened where its volume is not opaque
+                let k = f32::from(b) / f32::from(c[2]).max(1.0);
+                (f32::from(r) - k * f32::from(c[0])).abs() < 12.0
+                    && (f32::from(g) - k * f32::from(c[1])).abs() < 12.0
+                    && k > 0.3
+            }
+        };
+        let (left, right) = (
+            shot.pixels().filter(near(blue)).count(),
+            shot.pixels().filter(near(sky)).count(),
+        );
+        assert!(
+            left > 500 && right > 500,
+            "{mode:?}: both states drawn: {left} {right}"
+        );
     }
 }

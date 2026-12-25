@@ -14,6 +14,18 @@ use super::{RunRecord, RunState, ServeInfo, ServeMessage, StoreEntry, StoreState
 /// The generation of the fake's store URLs.
 pub const GENERATION: &str = "0123456789ab";
 
+/// `entry`, its store made again since: of the generation `generation`, under its address.
+pub fn made_again(entry: StoreEntry, generation: &str) -> StoreEntry {
+    StoreEntry {
+        href: entry.href.replace(
+            &format!("g/{}/", entry.generation),
+            &format!("g/{generation}/"),
+        ),
+        generation: generation.to_owned(),
+        ..entry
+    }
+}
+
 /// The entry of store `path` (`result.zarr` in that directory) with `written` of `times` written.
 pub fn store(path: &str, written: u32, times: u32) -> StoreEntry {
     StoreEntry {
@@ -51,12 +63,20 @@ struct State {
     runs: Vec<RunRecord>,
     token: Option<String>,
     files: Option<PathBuf>,
-    /// The event connections asked for.
+    /// The event connections made.
     connections: usize,
+    /// The requests refused for want of the token.
+    refused: usize,
     /// The requests for files.
     file_requests: usize,
     /// The open event connections.
     streams: Vec<Sender<Option<String>>>,
+    /// Whether it is down: every connection closed without an answer.
+    down: bool,
+    /// It keeps waiting what is asked of a path with this in it.
+    held: Option<String>,
+    /// The status and words of the refusal of every run asked for, if any.
+    refuses_runs: Option<(u16, String)>,
 }
 
 /// A fake `voxstrata serve`, serving until the test ends.
@@ -102,6 +122,31 @@ impl FakeServe {
         self
     }
 
+    /// Take the server down, or up again: down it closes every connection without an answer, its
+    /// events too, and keeps its port, which no other test can then be given.
+    pub fn set_down(&self, down: bool) {
+        self.state.lock().expect("the fake").down = down;
+        if down {
+            self.drop_streams();
+        }
+    }
+
+    /// Keep waiting what is asked from now on of a path with `part` in it (none: answer it all).
+    pub fn hold(&self, part: Option<&str>) {
+        self.state.lock().expect("the fake").held = part.map(str::to_owned);
+    }
+
+    /// Refuse every run asked for from now on, with `status` and `message` (none: start them).
+    pub fn refuse_runs(&self, refusal: Option<(u16, &str)>) {
+        self.state.lock().expect("the fake").refuses_runs =
+            refusal.map(|(status, message)| (status, message.to_owned()));
+    }
+
+    /// Ask for `token` from now on (none: for no token).
+    pub fn set_token(&self, token: Option<&str>) {
+        self.state.lock().expect("the fake").token = token.map(str::to_owned);
+    }
+
     /// The server's root.
     pub fn base(&self) -> &Url {
         &self.base
@@ -133,9 +178,14 @@ impl FakeServe {
         }
     }
 
-    /// The event connections asked for so far.
+    /// The event connections made so far.
     pub fn connections(&self) -> usize {
         self.state.lock().expect("the fake").connections
+    }
+
+    /// The requests refused so far for want of the token.
+    pub fn refused(&self) -> usize {
+        self.state.lock().expect("the fake").refused
     }
 
     /// The requests for files so far.
@@ -213,16 +263,27 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
 }
 
 fn serve(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
+    if state.lock().expect("the fake").down {
+        return;
+    }
     let Some(request) = read_request(&stream) else {
         return;
     };
+    let held = || {
+        let held = state.lock().expect("the fake").held.clone();
+        held.is_some_and(|part| request.path.contains(&part))
+    };
+    while held() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if state.lock().expect("the fake").down {
+        return;
+    }
     let token = state.lock().expect("the fake").token.clone();
     if let Some(token) = token
         && request.header("authorization") != Some(&format!("Bearer {token}"))
     {
-        if request.path == "/api/events" {
-            state.lock().expect("the fake").connections += 1;
-        }
+        state.lock().expect("the fake").refused += 1;
         error(&mut stream, 401, "the token is missing or wrong");
         return;
     }
@@ -252,8 +313,23 @@ fn serve(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
         }
         ("GET", "/api/events") => events(stream, state),
         ("GET", p) => {
-            let file = p
-                .strip_prefix(&format!("/g/{GENERATION}/stores/"))
+            // `/g/<generation>/stores/<store>/<key>`, the generation the store's current one
+            let pinned = p
+                .strip_prefix("/g/")
+                .and_then(|rest| rest.split_once("/stores/"));
+            if let Some((generation, file)) = pinned {
+                let gone = {
+                    let s = state.lock().expect("the fake");
+                    s.stores.iter().any(|e| {
+                        file.starts_with(&format!("{}/", e.path)) && e.generation != generation
+                    })
+                };
+                if gone {
+                    return error(&mut stream, 410, "the store was made again");
+                }
+            }
+            let file = pinned
+                .map(|(_, file)| file)
                 .or_else(|| p.strip_prefix("/stores/"));
             match file {
                 Some(file) => serve_file(&mut stream, state, file, request.header("range")),
@@ -273,6 +349,10 @@ fn broadcast(state: &Arc<Mutex<State>>, message: &ServeMessage) {
 }
 
 fn start_run(stream: &mut TcpStream, state: &Arc<Mutex<State>>, body: &[u8]) {
+    let refusal = state.lock().expect("the fake").refuses_runs.clone();
+    if let Some((status, message)) = refusal {
+        return error(stream, status, &message);
+    }
     let request = match serde_json::from_slice::<ServeMessage>(body) {
         Ok(ServeMessage::RunRequest(r)) => r,
         _ => return error(stream, 400, "not a run request"),
@@ -321,6 +401,7 @@ fn serve_file(stream: &mut TcpStream, state: &Arc<Mutex<State>>, file: &str, ran
         return error(stream, 404, "not found");
     };
     let size = bytes.len();
+    let mut headers = String::new();
     let (status, part) = match range.and_then(|r| r.strip_prefix("bytes=")) {
         Some(r) => {
             let (a, b) = r.split_once('-').unwrap_or((r, ""));
@@ -332,13 +413,17 @@ fn serve_file(stream: &mut TcpStream, state: &Arc<Mutex<State>>, file: &str, ran
                 let end = b.parse::<usize>().map_or(size, |e| e + 1);
                 (start.min(size), end.min(size))
             };
+            headers = format!(
+                "Content-Range: bytes {start}-{}/{size}\r\n",
+                end.max(start + 1) - 1
+            );
             (206, &bytes[start..end.max(start)])
         }
         None => (200, &bytes[..]),
     };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {status} X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n{headers}\
          Connection: close\r\n\r\n",
         part.len()
     );

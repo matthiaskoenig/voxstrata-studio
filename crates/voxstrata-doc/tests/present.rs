@@ -7,7 +7,7 @@ use glam::Vec3;
 use voxstrata_data::DataError;
 use voxstrata_data::schedule::Priority;
 use voxstrata_data::volume::BrickSource;
-use voxstrata_doc::present::{IsoDrawn, Presenter, Sources, ViewPort};
+use voxstrata_doc::present::{Clearance, IsoDrawn, Presenter, Sources, ViewPort};
 use voxstrata_doc::{Axis, Document, Panel, PanelSettings};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use voxstrata_render::{LayerKind, RenderScene, SliceLayer};
@@ -51,6 +51,7 @@ fn port() -> ViewPort {
         panel: 0,
         size: [400, 300],
         scale: 1.0,
+        clear: ViewPort::CLEAR,
     }
 }
 
@@ -154,6 +155,7 @@ fn a_panel_says_the_level_it_is_drawn_from() {
         panel: 0,
         size: [200, 200],
         scale: 1.0,
+        clear: ViewPort::CLEAR,
     };
     let (scene, requests, notes) = p.frame(&doc, &[view]);
     let slice = slice_of(&scene).expect("a slice");
@@ -177,7 +179,7 @@ fn a_panel_says_the_level_it_is_drawn_from() {
 #[test]
 fn voxel_edges_under_4_px_are_said_to_be_hidden() {
     let (mut p, mut doc) = presenter([40, 30, 20]);
-    doc.panels[0].settings.edges = true;
+    doc.panels[0].settings.edges = Some(true);
     // fitted: 400 x 300 px over 80 x 60 um, about 9 px a voxel of 2 um: edges drawn
     let (_, _, notes) = p.frame(&doc, &[port()]);
     assert!(notes.is_empty(), "{notes:?}");
@@ -231,6 +233,25 @@ fn the_3d_view_opens_on_the_cutaway_clipped_by_the_slice() {
     // the clip off: the whole surface
     doc.shared.clip = false;
     assert_eq!(cutaway(&mut p, &doc).clip, None);
+}
+
+#[test]
+fn the_documents_camera_turns_by_its_degrees() {
+    let (mut p, mut doc) = presenter([40, 30, 20]);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    // a quarter turn about z, level: the eye on +y of the target
+    doc.shared.camera = Some(voxstrata_doc::CameraState {
+        target: [10.0, 20.0, 5.0],
+        yaw: 90.0,
+        pitch: 0.0,
+        distance: 100.0,
+    });
+    let (scene, _, _) = p.frame(&doc, &[port()]);
+    let camera = scene.views[0].camera;
+    assert!(
+        (camera.eye - Vec3::new(10.0, 120.0, 5.0)).length() < 1e-3,
+        "{camera:?}"
+    );
 }
 
 #[test]
@@ -388,6 +409,55 @@ fn the_iso_mode_draws_three_levels_inside_the_see_through_boundary() {
 }
 
 #[test]
+fn a_coarser_surface_stands_in_until_the_finer_one_is_built() {
+    let (mut p, doc) = iso_doc(field());
+    let wants = p.iso_wants(&doc);
+    assert!(wants.iter().all(|w| w.lod == 0));
+    // of the coarsest level, which is there first
+    let stand_ins: Vec<_> = wants.iter().filter_map(|w| p.iso_stand_in(w)).collect();
+    assert_eq!(
+        stand_ins
+            .iter()
+            .map(|w| (w.lod, w.value))
+            .collect::<Vec<_>>(),
+        [(1, 0.25), (1, 0.5), (1, 0.75)]
+    );
+    let drawn = |mesh, complete| IsoDrawn {
+        mesh,
+        triangles: 10,
+        complete,
+        span: Some([0.0, 1.0]),
+    };
+    for (i, want) in stand_ins.iter().enumerate() {
+        p.set_iso(want, drawn(200 + i as u64, false));
+    }
+    let shown = |p: &mut Presenter| {
+        let (scene, _, notes) = p.frame(&doc, &[port()]);
+        assert!(
+            notes.is_empty(),
+            "of the surface asked for alone: {notes:?}"
+        );
+        meshes(&scene).iter().map(|m| m.mesh).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&mut p), [200, 201, 202]);
+    // each gives way as its finer one comes
+    p.set_iso(&wants[1], drawn(101, true));
+    assert_eq!(shown(&mut p), [200, 101, 202]);
+    // a store of one level has no coarser one
+    let (p, doc) = iso_doc(Arc::new(Field(VolumeGrid::new(
+        [40, 30, 20],
+        1,
+        2.0,
+        Vec3::ZERO,
+    ))));
+    assert!(
+        p.iso_wants(&doc)
+            .iter()
+            .all(|w| p.iso_stand_in(w).is_none())
+    );
+}
+
+#[test]
 fn iso_colours_are_their_levels() {
     let (mut p, mut doc) = iso_doc(field());
     build(&mut p, &doc, 10, true, [0.0, 1.0]);
@@ -399,7 +469,7 @@ fn iso_colours_are_their_levels() {
         lo: 1.0,
         hi: 1000.0,
     };
-    doc.panels[0].settings.log = true;
+    doc.panels[0].settings.log = Some(true);
     build(&mut p, &doc, 10, true, [1.0, 1000.0]);
     let (scene, _, _) = p.frame(&doc, &[port()]);
     let place = |v: f32| (v / 1.0).ln() / 1000f32.ln();
@@ -503,6 +573,7 @@ fn vessel_trees_are_drawn_in_3d_as_the_panel_and_the_shared_settings_say() {
     p.set_vessels(Some(VesselTrees {
         trees: vec!["A".into(), "P".into(), "V".into()],
         not_drawn: 0,
+        lumen: true,
     }));
     doc.panels[0].settings.view = voxstrata_doc::ViewKind::TwoD;
     assert_eq!(tubes(&mut p, &doc).0, None);
@@ -550,6 +621,7 @@ fn vessel_trees_are_drawn_in_3d_as_the_panel_and_the_shared_settings_say() {
     p.set_vessels(Some(VesselTrees {
         trees: (0..40).map(|i| format!("T{i}")).collect(),
         not_drawn: 12,
+        lumen: true,
     }));
     let notes = tubes(&mut p, &doc).1;
     assert!(
@@ -611,6 +683,7 @@ fn a_time_without_level_0_says_the_level_it_is_drawn_from() {
         panel: 0,
         size: [200, 200],
         scale: 1.0,
+        clear: ViewPort::CLEAR,
     };
     let texts = |notes: &[voxstrata_doc::present::PanelNote]| -> Vec<String> {
         notes.iter().map(|n| n.text.clone()).collect()
@@ -647,11 +720,141 @@ fn the_range_of_this_time_follows_the_time_shown() {
     doc.shared.time = Some(2.0);
     assert_eq!(hi(&mut p, &doc), 3.0);
     // the colour bar says the same
-    let source = Sparse(VolumeGrid::new([200, 200, 8], 3, 1.0, Vec3::ZERO));
     assert!(matches!(
-        voxstrata_doc::present::scale_of(&doc, 0, &source),
+        p.scale(&doc, 0),
         Some(voxstrata_render::Scale::Linear { hi: 3.0, .. })
     ));
     doc.panels[0].settings.range = voxstrata_doc::RangeMode::AllTimes;
     assert_eq!(hi(&mut p, &doc), 10.0);
+}
+
+#[test]
+fn a_fitted_slice_keeps_clear_of_the_bands_its_host_asks_for() {
+    // 80 x 60 um on every axis's slice
+    let (p, mut doc) = presenter([40, 30, 30]);
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        doc.shared.slice.axis = axis;
+        for clear in [[36.0, 36.0], [40.0, 90.0], [90.0, 20.0]] {
+            let view = ViewPort {
+                size: [400, 600],
+                clear: Clearance {
+                    top: clear[0],
+                    bottom: clear[1],
+                    corner: [0.0, 0.0],
+                },
+                ..port()
+            };
+            let [_, top, _, bottom] = p.slice_rect(&doc, &view).expect("a slice");
+            let (above, below) = (top - clear[0], 600.0 - clear[1] - bottom);
+            assert!(
+                above >= 0.0 && below >= 0.0,
+                "{axis:?}, {clear:?}: {top} to {bottom}"
+            );
+            // centred between the bands
+            assert!(
+                (above - below).abs() < 0.5,
+                "{axis:?}, {clear:?}: {above} above, {below} below"
+            );
+        }
+    }
+    // a panel too short to spare its bands: the slice fitted to all of it
+    let short = ViewPort {
+        size: [400, 100],
+        clear: Clearance {
+            top: 40.0,
+            bottom: 40.0,
+            corner: [0.0, 0.0],
+        },
+        ..port()
+    };
+    let [_, top, _, bottom] = p.slice_rect(&doc, &short).expect("a slice");
+    assert!(top < 40.0 && bottom > 60.0, "{top} to {bottom}");
+}
+
+#[test]
+fn a_fitted_slice_keeps_clear_of_the_legend_in_its_corner_not_of_its_height_everywhere() {
+    // 80 x 60 um across z
+    let (p, mut doc) = presenter([40, 30, 30]);
+    doc.shared.slice.axis = Axis::Z;
+    let slice = |clear: Clearance| {
+        let view = ViewPort {
+            size: [800, 450],
+            clear,
+            ..port()
+        };
+        p.slice_rect(&doc, &view).expect("a slice")
+    };
+    let apart = |[_, _, r, b]: [f32; 4], [cw, ch]: [f32; 2]| r <= 800.0 - cw || b <= 450.0 - ch;
+    let bands = Clearance {
+        top: 40.0,
+        bottom: 40.0,
+        corner: [0.0, 0.0],
+    };
+    let alone = slice(bands);
+    // a tall legend, narrow enough for the slice to keep clear of it beside it: the slice as
+    // tall as without it, at most narrowed to pass it
+    let corner = [190.0, 170.0];
+    let beside = slice(Clearance { corner, ..bands });
+    assert!(apart(beside, corner), "{beside:?}");
+    let height = |[_, t, _, b]: [f32; 4]| b - t;
+    let reserved = slice(Clearance {
+        bottom: 170.0,
+        ..bands
+    });
+    assert!(
+        height(beside) > 1.25 * height(reserved),
+        "beside {beside:?}, its height kept clear across the panel {reserved:?}"
+    );
+    assert!(height(beside) <= height(alone) + 0.01);
+    // a legend too wide to pass: kept clear of by its height
+    let corner = [390.0, 120.0];
+    let below = slice(Clearance { corner, ..bands });
+    assert!(apart(below, corner), "{below:?}");
+    assert!(below[3] <= 450.0 - 120.0 + 0.01, "{below:?}");
+    // no legend: as the bands alone
+    assert_eq!(
+        slice(Clearance {
+            corner: [0.0, 0.0],
+            ..bands
+        }),
+        alone
+    );
+}
+
+#[test]
+fn the_bounds_outline_is_drawn_where_no_opaque_data_fills_the_box() {
+    use voxstrata_render::{BoxFill, Clip, Side};
+    let (mut p, mut doc) = presenter([40, 30, 20]);
+    p.look.bounds = Some([0.5, 0.5, 0.5, 1.0]);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Cutaway);
+    let fill = |p: &mut Presenter, doc: &Document| {
+        let (scene, _, _) = p.frame(doc, &[port()]);
+        scene
+            .layers
+            .iter()
+            .find_map(|l| match l.kind {
+                LayerKind::Box(b) => Some(b.fill),
+                _ => None,
+            })
+            .expect("the bounds")
+    };
+    // the cutaway fills the box below the cut: the outline is drawn above it
+    let cut = Clip::across(voxstrata_render::Axis::Z, 20.0, Side::Below);
+    assert_eq!(fill(&mut p, &doc), BoxFill::Kept(cut));
+    // without a cut it fills all of it
+    doc.shared.clip = false;
+    assert_eq!(fill(&mut p, &doc), BoxFill::Whole);
+    doc.shared.clip = true;
+    // the data hidden: nothing fills it
+    doc.shared.data_shown = false;
+    assert_eq!(fill(&mut p, &doc), BoxFill::Nothing);
+    doc.shared.data_shown = true;
+    // a volume is seen through, and so is an iso-surface's boundary unless it is opaque
+    three_d(&mut doc, voxstrata_doc::Mode3d::Volume);
+    assert_eq!(fill(&mut p, &doc), BoxFill::Nothing);
+    three_d(&mut doc, voxstrata_doc::Mode3d::Iso);
+    doc.shared.tissue_opacity = 0.3;
+    assert_eq!(fill(&mut p, &doc), BoxFill::Nothing);
+    doc.shared.tissue_opacity = 1.0;
+    assert_eq!(fill(&mut p, &doc), BoxFill::Kept(cut));
 }

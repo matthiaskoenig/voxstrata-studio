@@ -3,7 +3,8 @@
 //! A slice's point is its plane's under the pixel, computed. The others are drawn again, each
 //! alone and opaque, into a target of the view's size cut to the one pixel, and their depths
 //! there read back: a volume's is that of its first opacity, a cutaway's that of its faces, a
-//! mesh's that of its triangles. The nearest depth wins.
+//! mesh's that of its triangles. A FEM surface writes the cell of its triangle under the pixel
+//! too, read back with the depths as the hit's item. The nearest depth wins.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,9 +25,18 @@ pub struct Hit {
     pub layer: LayerId,
     /// The point, world units.
     pub position: Vec3,
-    /// The part of the layer (0 but for layers of many parts).
+    /// The part of the layer: a FEM surface's cell, a piece of tubes; 0 for the others.
     pub item: u32,
+    /// How far the point may lie from the layer's surface by the pick's own error, world units:
+    /// of a point unprojected from the depth read back, that depth's float32 error carried
+    /// along the ray (which grows with the camera's distance); 0 for a point computed (a
+    /// slice's, a piece of tubes').
+    pub error: f32,
 }
+
+/// The float32 steps of a depth read back that a pick's point may be off by: its rasterizer's
+/// rounding of the depth it interpolates (measured at about 1.5 steps) with room to spare.
+const DEPTH_STEPS: f32 = 8.0;
 
 /// The format of the row of depths a pick reads back.
 const PROBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -231,20 +241,22 @@ impl PickFuture {
                             .slice(..)
                             .get_mapped_range()
                             .expect("the mapped range is readable");
+                        let n = self.drawn.len();
+                        let word = |at: usize| -> [u8; 4] {
+                            data[at..at + 4].try_into().expect("four bytes")
+                        };
                         for (i, &layer) in self.drawn.iter().enumerate() {
-                            let at = i * 4;
-                            let depth = f32::from_le_bytes(
-                                data[at..at + 4].try_into().expect("four bytes"),
-                            );
+                            let depth = f32::from_le_bytes(word(4 * i));
+                            let item = u32::from_le_bytes(word(4 * (n + i)));
                             if depth < 1.0 {
-                                let [x, y] = self.ndc;
-                                let p = self.inverse * Vec4::new(x, y, depth, 1.0);
+                                let (position, error) = unproject(self.inverse, self.ndc, depth);
                                 found.push((
                                     depth,
                                     Hit {
                                         layer,
-                                        position: p.truncate() / p.w,
-                                        item: 0,
+                                        position,
+                                        item,
+                                        error,
                                     },
                                 ));
                             }
@@ -288,6 +300,27 @@ impl Future for PickFuture {
             None => Poll::Pending,
         }
     }
+}
+
+/// The point at `depth` under the pixel at `ndc` of a view whose clip space `inverse` maps back
+/// to the world, and how far off it may lie by the depth's float32 error ([`DEPTH_STEPS`] of
+/// it either way along the ray, unprojected in float64).
+fn unproject(inverse: Mat4, ndc: [f32; 2], depth: f32) -> (Vec3, f32) {
+    let p = inverse * Vec4::new(ndc[0], ndc[1], depth, 1.0);
+    let position = p.truncate() / p.w;
+    let inverse = inverse.as_dmat4();
+    let at = |d: f64| {
+        let p = inverse * glam::DVec4::new(f64::from(ndc[0]), f64::from(ndc[1]), d, 1.0);
+        p.truncate() / p.w
+    };
+    let d = f64::from(depth);
+    let step = f64::from(DEPTH_STEPS) * f64::from(f32::EPSILON) * d.abs().max(f64::MIN_POSITIVE);
+    let here = at(d);
+    let error = at((d - step).max(0.0))
+        .distance(here)
+        .max(at(d + step).distance(here));
+    let error = if error.is_finite() { error as f32 } else { 0.0 };
+    (position, error)
 }
 
 /// The pixel's centre in normalized device coordinates, for a view of `size` px.
@@ -344,12 +377,18 @@ pub(crate) fn opaque(layer: &Layer) -> Option<Layer> {
             m.colour[3] = 1.0;
             LayerKind::Mesh(m)
         }
-        // a slice's and tubes' points are computed on the CPU
+        LayerKind::Fem(f) => LayerKind::Fem(crate::FemLayer {
+            opacity: 1.0,
+            ..f.clone()
+        }),
+        // a slice's and tubes' points are computed on the CPU; a slide is never picked
         LayerKind::Slice(_)
         | LayerKind::Box(_)
         | LayerKind::Tubes(_)
+        | LayerKind::Points(_)
         | LayerKind::Glyphs(_)
-        | LayerKind::Lines(_) => return None,
+        | LayerKind::Lines(_)
+        | LayerKind::Slide(_) => return None,
     };
     Some(Layer {
         id: layer.id,
@@ -372,7 +411,8 @@ pub(crate) fn map(buffer: &wgpu::Buffer) -> Arc<Mutex<Mapped>> {
     state
 }
 
-/// A pick of the layers `drawn`, read back into `buffer`, and the slices' points `computed`.
+/// A pick of the layers `drawn`, read back into `buffer` (their depths, then their items), and
+/// the slices' points `computed`.
 pub(crate) fn pending(
     gpu: &Gpu,
     buffer: wgpu::Buffer,

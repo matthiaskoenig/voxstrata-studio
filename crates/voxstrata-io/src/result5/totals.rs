@@ -8,6 +8,7 @@ use crate::zarr3::{Array, Store, metadata, metadata_if_any};
 
 /// The groups the totals are chosen from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TotalGroup {
     /// The amount of a field in the blood, the bile or the lumen.
     Amounts,
@@ -38,11 +39,12 @@ pub fn total_group(name: &str) -> TotalGroup {
 
 /// One time course.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TotalSeries {
     /// Its name (`ged.amount.blood`).
     pub name: String,
     /// What it is in plain English (`ged in the blood`); `None` in a store written before the
-    /// engine named them.
+    /// engine named them, and in a result/4 store, which does not name them.
     pub long_name: Option<String>,
     /// Its units.
     pub units: String,
@@ -56,6 +58,7 @@ pub struct TotalSeries {
 
 /// The time courses of a run.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Totals {
     /// The times in s.
     pub time: Vec<f64>,
@@ -64,7 +67,10 @@ pub struct Totals {
 }
 
 /// Every value of the one-dimensional array at `path`, with its metadata.
-async fn course(store: &dyn Store, path: &str) -> Result<(Vec<f64>, serde_json::Value), DataError> {
+pub(crate) async fn course(
+    store: &dyn Store,
+    path: &str,
+) -> Result<(Vec<f64>, serde_json::Value), DataError> {
     let meta = metadata(store, path).await?;
     let array = Array::from_metadata(path, &meta)?;
     let n = array.shape().first().copied().unwrap_or(0);

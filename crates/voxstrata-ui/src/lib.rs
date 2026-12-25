@@ -65,6 +65,20 @@ pub fn theme(ctx: &egui::Context) -> Theme {
         .unwrap_or_else(|| Theme::new(ThemeKind::default()))
 }
 
+/// The class of the content of an overlay ([`widgets::overlay`]).
+pub(crate) const ON_OVERLAY: &str = "voxstrata-overlay";
+
+/// The theme what `ui` draws takes: the installed one, or on an overlay its dark
+/// ([`Theme::on_overlay`]). Widgets take their colours from it.
+pub fn theme_in(ui: &egui::Ui) -> Theme {
+    let t = theme(ui.ctx());
+    if ui.stack().has_class(ON_OVERLAY) {
+        t.on_overlay()
+    } else {
+        t
+    }
+}
+
 /// `text` in the brand font at `weight` (see [`weight`]).
 pub fn text(text: impl Into<String>, weight: f32) -> egui::RichText {
     egui::RichText::new(text).variation(b"wght", weight)

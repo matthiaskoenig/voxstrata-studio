@@ -1,14 +1,19 @@
 //! The colour range of a layer, as voxstrata-viewer resolves it (`src/ui/range.ts`): the range of
 //! its mode (the time shown, all times written, or fixed), linear or log, and what the legend
 //! says of a log scale. A log scale needs a low end above 0: a range from 0 or below starts at
-//! the least value above 0 of the time shown ("Auto, this time"), else six decades below the high
+//! the least value above 0 of the time shown where that is known ("Auto, this time"), else at
+//! the low end of most values of an image a sample was taken of, else six decades below the high
 //! end, the same whatever times were shown before; never more than 30 decades below it, and a
 //! range nearer flat than 1.001 is drawn linear.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use voxstrata_kernels::LogHistogram;
+use voxstrata_data::DataError;
+use voxstrata_data::volume::BrickSource;
+pub use voxstrata_kernels::LogHistogram;
+use voxstrata_kernels::log_histogram;
 use voxstrata_render::Scale;
+use voxstrata_render::volume::{BrickKey, CORE};
 
 /// What the colour range spans.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -88,8 +93,8 @@ pub struct RangeStats {
     pub this_time: Option<[f64; 2]>,
     /// The least value above 0 of the time shown.
     pub least_positive_this_time: Option<f64>,
-    /// A histogram of a sample of the values (the time shown); its bulk's low end stands in for
-    /// the least value above 0 where that is not known.
+    /// A histogram of a sample of the values ([`Sample`]): the low end of most of them starts
+    /// a log scale of a range from 0, whichever time is shown.
     pub histogram: Option<LogHistogram>,
 }
 
@@ -98,8 +103,8 @@ pub struct RangeStats {
 pub struct Resolved {
     /// The scale.
     pub scale: Scale,
-    /// In log, how its low end was set (`log`, `log from the least value above 0`, `log over 6
-    /// decades`), or why it is drawn linear; none in linear.
+    /// In log, how its low end was set (`log`, `log from the least value above 0`, `log from the
+    /// low end of most values`, `log over 6 decades`), or why it is drawn linear; none in linear.
     pub note: Option<String>,
 }
 
@@ -131,19 +136,22 @@ pub fn resolve(mode: &RangeMode, log: bool, stats: &RangeStats) -> Resolved {
     if hi.is_nan() || hi <= 0.0 {
         return linear(Some("linear: no value above 0 for log"));
     }
-    let least = (*mode == RangeMode::ThisTime)
-        .then(|| {
-            stats.least_positive_this_time.or_else(|| {
-                let h = stats.histogram.as_ref()?;
-                (!h.counts.is_empty()).then(|| h.bulk_low(0.01))
-            })
-        })
-        .flatten()
-        .filter(|&l| l > 0.0 && l < hi);
+    let least = stats
+        .least_positive_this_time
+        .filter(|&l| *mode == RangeMode::ThisTime && l > 0.0 && l < hi);
+    // the 1st percentile of a sample's values above 0
+    let bulk = stats
+        .histogram
+        .as_ref()
+        .filter(|h| h.counts.iter().any(|&c| c > 0))
+        .map(|h| h.bulk_low(0.01))
+        .filter(|&l| l >= hi / 10f64.powi(LOG_RANGE_DECADES) && l < hi);
     let (low, mut note) = if lo > 0.0 {
         (lo, "log".to_owned())
     } else if let Some(least) = least {
         (least, "log from the least value above 0".to_owned())
+    } else if let Some(bulk) = bulk {
+        (bulk, "log from the low end of most values".to_owned())
     } else {
         (
             hi / 10f64.powi(LOG_RANGE_DECADES),
@@ -166,6 +174,62 @@ pub fn resolve(mode: &RangeMode, log: bool, stats: &RangeStats) -> Resolved {
             hi: hi as f32,
         },
         note: Some(note),
+    }
+}
+
+/// The bins per decade of a sample's histogram.
+const SAMPLE_BINS: u32 = 10;
+
+/// The bricks a sample reads at most.
+const SAMPLE_BRICKS: usize = 27;
+
+/// A sample of the values of an image being read: those of its coarsest level at the last time
+/// written (so the same whichever time is shown), of bricks spread evenly over the level where
+/// it has many. It keeps the bricks read, so that a read which failed goes on at its brick.
+#[derive(Clone, Debug, Default)]
+pub struct Sample {
+    values: Vec<f32>,
+    /// How many of its bricks were read.
+    read: usize,
+    /// The time sampled (none: nothing was read yet).
+    time: Option<u32>,
+}
+
+impl Sample {
+    /// How many of its bricks were read.
+    pub fn bricks_read(&self) -> usize {
+        self.read
+    }
+
+    /// Read the bricks of `source` left to read; the histogram of the sample's values. None
+    /// where nothing is written yet.
+    ///
+    /// # Errors
+    /// When a brick could not be read: read again, it goes on there.
+    pub async fn read(
+        &mut self,
+        source: &dyn BrickSource,
+    ) -> Result<Option<LogHistogram>, DataError> {
+        let grid = source.grid();
+        let last = source.written().checked_sub(1);
+        let (Some(time), Some(level)) = (self.time.or(last), grid.levels.checked_sub(1)) else {
+            return Ok(None);
+        };
+        self.time = Some(time);
+        let n = grid.level_dims(level).map(|d| d.div_ceil(CORE));
+        let count = n.iter().map(|&k| k as usize).product::<usize>();
+        let taken = count.min(SAMPLE_BRICKS);
+        while self.read < taken {
+            let at = (self.read * count / taken) as u32;
+            let key = BrickKey {
+                time,
+                level: level as u8,
+                brick: [at % n[0], at / n[0] % n[1], at / (n[0] * n[1])],
+            };
+            self.values.extend(source.brick_async(key).await?);
+            self.read += 1;
+        }
+        Ok(Some(log_histogram(&self.values, SAMPLE_BINS)))
     }
 }
 

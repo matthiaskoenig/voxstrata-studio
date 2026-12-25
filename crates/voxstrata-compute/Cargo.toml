@@ -11,19 +11,21 @@ repository.workspace = true
 testing = []
 
 [dependencies]
+voxstrata-data.workspace = true
 contracts.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 url.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster.workspace = true
 ureq.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response", "Window", "WorkerGlobalScope"] }
+web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "RequestRedirect", "Response", "ResponseType", "Window", "WorkerGlobalScope"] }
 
 [dev-dependencies]
 voxstrata-compute = { path = ".", features = ["testing"] }

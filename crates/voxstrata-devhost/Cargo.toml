@@ -1,0 +1,17 @@
+[package]
+name = "voxstrata-devhost"
+description = "A static host of a directory on 127.0.0.1, as the web build's hosts serve it (`cargo xtask web --serve`, the tests of HTTP stores)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+miniz_oxide.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

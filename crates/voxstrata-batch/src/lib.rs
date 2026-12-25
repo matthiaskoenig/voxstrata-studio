@@ -10,18 +10,23 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::FutureExt;
+use voxstrata_data::mesh::MeshSource;
 use voxstrata_data::volume::BrickSource;
 use voxstrata_doc::Document;
 use voxstrata_doc::present::{
-    FlowImages, IsoDrawn, IsoWant, Look, Presenter, Sources, VesselTrees, ViewPort,
+    Clearance, FlowImages, IsoDrawn, IsoWant, Look, MeshUpdate, Presenter, Sources, VesselTrees,
+    ViewPort, fem_refusal, mesh_images,
 };
+use voxstrata_io::Opened;
 use voxstrata_io::result5::ResultStore;
 use voxstrata_kernels::Kernels;
 use voxstrata_pipeline::iso::{IsoBuilder, triangle_limit};
-use voxstrata_render::volume::{BrickKey, VolumeGrid};
+use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
+use voxstrata_render::volume::{Brick, BrickKey, VolumeGrid, VolumeLimits};
 use voxstrata_render::{Gpu, MeshId, RenderScene, Renderer, Tube, VolumeId};
 
-pub use movie::{MovieOutput, movie, movie_of};
+pub use movie::{MovieOutput, frames_dir, movie, movie_of};
 
 /// The rounds of reading and drawing a frame may take before it counts as unable to settle.
 const MAX_ROUNDS: usize = 4096;
@@ -55,6 +60,10 @@ impl fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
+/// Why a document of a geometry store is not drawn here.
+pub const GEOMETRY_REFUSED: &str = "the store is a geometry store (geometry/1), which voxstrata-batch \
+     does not draw yet: open it in Voxstrata Studio, alone or over the result of its model";
+
 /// A document from its JSON (`view/1`); an error names the field at fault.
 pub fn parse_document(text: &str) -> Result<Document, BatchError> {
     let doc: Document =
@@ -74,36 +83,30 @@ pub fn read_document(path: &Path) -> Result<Document, BatchError> {
     parse_document(&text)
 }
 
-/// sRGB `0xrrggbb` as linear RGBA.
-fn linear(hex: u32) -> [f32; 4] {
-    let c = |v: u32| {
-        let s = f32::from((v & 0xff) as u8) / 255.0;
-        if s <= 0.04045 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    [c(hex >> 16), c(hex >> 8), c(hex), 1.0]
-}
+use voxstrata_doc::present::linear;
 
-/// The look of a picture made outside Studio: Studio's dark theme (its views' background and
-/// the bounds' grey).
-pub fn default_look(grid: &VolumeGrid) -> Look {
-    let mut look = Look {
+/// The look of a picture made outside Studio: Studio's dark theme (its views' background, the
+/// bounds' grey and the tags' colours).
+pub fn theme_look() -> Look {
+    Look {
         background: linear(0x0b0c0e),
         bounds: Some(linear(0x5a616a)),
         ..Look::default()
-    };
+    }
+}
+
+/// The look of a picture of a volume of `grid` made outside Studio ([`theme_look`]).
+pub fn default_look(grid: &VolumeGrid) -> Look {
+    let mut look = theme_look();
     look.volume.density = voxstrata_doc::present::volume_density(grid);
     look
 }
 
-/// Open the result store a document names (`source.store`: a path or a URL).
-pub async fn open_store(doc: &Document) -> Result<Arc<ResultStore>, BatchError> {
+/// Open the store a document names (`source.store`: a path or a URL), of either kind.
+pub async fn open_store(doc: &Document) -> Result<Opened, BatchError> {
     use voxstrata_doc::Source;
     let url = match &doc.source {
-        Some(Source::Store { url }) => url.clone(),
+        Some(Source::Store { url, .. }) => url.clone(),
         Some(Source::Server { .. }) => {
             return Err(BatchError::Document(
                 "source: a server is not a store; name one of its stores (source.store)".into(),
@@ -118,13 +121,12 @@ pub async fn open_store(doc: &Document) -> Result<Arc<ResultStore>, BatchError> 
             let path = url.strip_prefix("file://").unwrap_or(&url);
             Arc::new(voxstrata_io::zarr3::FsStore::new(Path::new(path)))
         };
-    ResultStore::open(store)
+    voxstrata_io::open_any(store)
         .await
-        .map(Arc::new)
         .map_err(|e| BatchError::Data(format!("{url}: {e}")))
 }
 
-/// The flow images of `store` (pressure, velocity, fluxes), opened (Studio's too).
+/// The flow images of `store` (pressure, velocity, fluxes, the tags and the domain), opened.
 pub async fn flow_images(store: &ResultStore) -> FlowImages {
     let names: Vec<String> = store.images().iter().map(|i| i.name.clone()).collect();
     let mut opened = HashMap::new();
@@ -133,11 +135,11 @@ pub async fn flow_images(store: &ResultStore) -> FlowImages {
             opened.insert(name.clone(), source);
         }
     }
-    FlowImages::of(&names, |n| opened.get(n).cloned())
+    FlowImages::of(&names, &store.tags(), |n| opened.get(n).cloned())
 }
 
-/// A brick read: its volume, key and texels.
-type Read = (VolumeId, BrickKey, Vec<f32>);
+/// A brick read: its volume, key, and texels with their guide.
+type Read = (VolumeId, BrickKey, Brick);
 
 /// A tile of a picture: the panel and where it is (x, y, width, height in pixels).
 pub type Tile = (usize, [u32; 4]);
@@ -181,6 +183,17 @@ pub struct Batch {
     lumen: HashMap<VolumeId, u32>,
     flow_opened: bool,
     levels: Vec<u8>,
+    /// The mesh store shown and its maker (none: a voxel store).
+    mesh: Option<(Arc<dyn MeshSource>, Arc<MeshMaker>)>,
+    /// The pieces of the mesh made which its wants name.
+    mesh_kept: voxstrata_doc::present::MeshKept,
+    /// The bands each panel's slice leaves clear (a window's overlays), points; none given:
+    /// [`ViewPort::CLEAR`].
+    clears: Vec<Clearance>,
+    /// Whether the samples of the images' values were taken (they say which are drawn in log).
+    sampled: bool,
+    /// The slide drawn under the data, whose tiles are read as the frames show them.
+    slide: Option<(voxstrata_render::SlideId, Arc<voxstrata_io::slide::Slide>)>,
 }
 
 /// Whether two surfaces wanted are the same.
@@ -189,10 +202,35 @@ fn same_iso(a: &IsoWant, b: &IsoWant) -> bool {
         == (&b.variable, b.time, b.lod, b.value.to_bits())
 }
 
+/// The pieces of the vessel trees `v` as tubes (their values not known yet).
+pub fn tubes_of(v: &voxstrata_io::result5::Vessels) -> Vec<Tube> {
+    (0..v.radius.len())
+        .map(|i| Tube {
+            a: glam::Vec3::from(v.start[i]),
+            b: glam::Vec3::from(v.end[i]),
+            radius: v.radius[i],
+            tree: v.tree[i],
+            value: f32::NAN,
+        })
+        .collect()
+}
+
 impl Batch {
     /// The document's data, from the store it names.
     pub async fn open(gpu: &Gpu, doc: &Document) -> Result<Batch, BatchError> {
-        let store = open_store(doc).await?;
+        let store = match open_store(doc).await? {
+            Opened::Voxels(store) => store,
+            Opened::Mesh(store) => {
+                let vessels = store.vessels().map(|v| (tubes_of(v), v.trees.clone()));
+                let mut batch = Batch::with_mesh(gpu, doc, store, None)?;
+                if let Some((tubes, trees)) = vessels {
+                    batch.set_mesh_tubes(&tubes, trees);
+                }
+                batch.set_look(theme_look());
+                return Ok(batch);
+            }
+            Opened::Geometry(_) => return Err(BatchError::Data(GEOMETRY_REFUSED.to_owned())),
+        };
         // the panels' variables by the store's images (none named: the first)
         let images: Vec<_> = store
             .images()
@@ -249,17 +287,20 @@ impl Batch {
         presenter.set_atlas_slots(renderer.atlas_slots());
         let limit = triangle_limit(&gpu.caps);
         presenter.set_triangle_limit(limit);
+        presenter.set_volume_limits(VolumeLimits::of(&gpu.caps.limits));
         let mut ids = HashMap::new();
         let mut by_name = HashMap::new();
         for (i, (name, source)) in sources.into_iter().enumerate() {
             let id = i as VolumeId;
-            renderer.add_volume(gpu, id, source.grid());
+            // a grid beyond the device draws nothing: its panels say why
+            let _ = renderer.add_volume(gpu, id, source.grid());
             presenter.insert_source(&name, source.clone(), id);
             ids.insert(name.clone(), id);
             by_name.insert(name, source);
         }
+        // (a panel of no variable shows a geometry alone: [`Batch::set_geometry`])
         for panel in &doc.panels {
-            if !ids.contains_key(&panel.variable) {
+            if !panel.variable.is_empty() && !ids.contains_key(&panel.variable) {
                 return Err(BatchError::Document(format!(
                     "panels.variable `{}`: not among the sources",
                     panel.variable
@@ -268,15 +309,7 @@ impl Batch {
         }
         // the vessels, as tubes of each volume (their values: the volume's lumen)
         if let Some(v) = store.as_ref().and_then(|s| s.vessels()) {
-            let tubes: Vec<Tube> = (0..v.radius.len())
-                .map(|i| Tube {
-                    a: glam::Vec3::from(v.start[i]),
-                    b: glam::Vec3::from(v.end[i]),
-                    radius: v.radius[i],
-                    tree: v.tree[i],
-                    value: f32::NAN,
-                })
-                .collect();
+            let tubes = tubes_of(v);
             let mut not_drawn = 0;
             for &id in ids.values() {
                 not_drawn = renderer.add_tubes(gpu, id, &tubes);
@@ -284,6 +317,7 @@ impl Batch {
             presenter.set_vessels(Some(VesselTrees {
                 trees: v.trees.clone(),
                 not_drawn,
+                lumen: true,
             }));
         }
         Ok(Batch {
@@ -301,7 +335,177 @@ impl Batch {
             lumen: HashMap::new(),
             flow_opened: false,
             levels: Vec::new(),
+            mesh: None,
+            mesh_kept: voxstrata_doc::present::MeshKept::new(),
+            clears: Vec::new(),
+            sampled: false,
+            slide: None,
         })
+    }
+
+    /// The document's data from the mesh store `source` (Studio's exports, or one opened):
+    /// the panels' variables are its images ([`mesh_images`]). Its pieces are made by `maker`
+    /// (Studio's window's), else by a maker of its own.
+    pub fn with_mesh(
+        gpu: &Gpu,
+        doc: &Document,
+        source: Arc<dyn MeshSource>,
+        maker: Option<Arc<MeshMaker>>,
+    ) -> Result<Batch, BatchError> {
+        let images = mesh_images(&source.variables());
+        if let Some(unknown) = doc
+            .panels
+            .iter()
+            .find(|p| voxstrata_doc::resolve_var(&p.variable, &images).is_none())
+        {
+            return Err(BatchError::Document(format!(
+                "panels.variable `{}`: the store has no such variable",
+                unknown.variable
+            )));
+        }
+        let mut doc = doc.clone();
+        doc.resolve_vars(&images);
+        let renderer = Renderer::new(gpu);
+        let mut presenter = Presenter::new(&doc, Sources::new());
+        presenter.set_atlas_slots(renderer.atlas_slots());
+        presenter.set_mesh(Some(source.clone()));
+        let maker = maker
+            .unwrap_or_else(|| Arc::new(MeshMaker::new(Arc::new(MeshInput::new(&source.mesh())))));
+        let limit = triangle_limit(&gpu.caps);
+        Ok(Batch {
+            gpu: gpu.clone(),
+            doc,
+            store: None,
+            renderer,
+            presenter,
+            iso: IsoBuilder::new(gpu.clone(), Arc::new(Kernels::new(gpu))),
+            triangle_limit: limit,
+            ids: HashMap::new(),
+            sources: HashMap::new(),
+            iso_meshes: Vec::new(),
+            next_mesh: 0,
+            lumen: HashMap::new(),
+            flow_opened: true,
+            levels: Vec::new(),
+            mesh: Some((source, maker)),
+            mesh_kept: voxstrata_doc::present::MeshKept::new(),
+            clears: Vec::new(),
+            sampled: false,
+            slide: None,
+        })
+    }
+
+    /// The vessel trees `trees` of the mesh store shown, their pieces `tubes` (a mesh store keeps
+    /// no concentrations in their lumen: they are coloured by tree).
+    pub fn set_mesh_tubes(&mut self, tubes: &[Tube], trees: Vec<String>) {
+        let not_drawn =
+            self.renderer
+                .add_tubes(&self.gpu, voxstrata_doc::present::MESH_TUBES, tubes);
+        self.presenter.set_vessels(Some(VesselTrees {
+            trees,
+            not_drawn,
+            lumen: false,
+        }));
+    }
+
+    /// Draw the geometry store of `pieces` over the data, or alone in the panels of no
+    /// variable (Studio's exports: the pieces its window made).
+    ///
+    /// # Errors
+    /// Where the device does not take its areas ([`BatchError::Data`], in the renderer's
+    /// words).
+    pub fn set_geometry(
+        &mut self,
+        pieces: &voxstrata_doc::present::GeometryPieces,
+    ) -> Result<(), BatchError> {
+        if !pieces.tubes.is_empty() {
+            let not_drawn = self.renderer.add_tubes(
+                &self.gpu,
+                voxstrata_doc::present::GEOMETRY_TUBES,
+                &pieces.tubes,
+            );
+            debug_assert!(
+                pieces
+                    .shown
+                    .trees
+                    .as_ref()
+                    .is_none_or(|t| t.not_drawn == not_drawn)
+            );
+        }
+        for (id, points) in &pieces.points {
+            self.renderer.add_points(&self.gpu, *id, points);
+        }
+        let refused = |e: voxstrata_render::FemError| {
+            BatchError::Data(format!("the geometry's areas are not drawn: {e}"))
+        };
+        for (id, geometry, cells) in &pieces.fems {
+            self.renderer
+                .add_fem(&self.gpu, *id, geometry)
+                .map_err(refused)?;
+            // no values: each area in its tag's colour
+            let none = vec![f32::NAN; *cells];
+            self.renderer
+                .set_fem_values(&self.gpu, *id, voxstrata_render::FemValues::PerCell(&none))
+                .map_err(refused)?;
+        }
+        self.presenter.set_geometry(Some(pieces.shown.clone()));
+        Ok(())
+    }
+
+    /// Draw the slide `slide` under the data as `layer` says (its brightness and contrast; the
+    /// document says whether it shows and how opaque it is): its tiles are read as the frames
+    /// show them.
+    pub fn set_slide(
+        &mut self,
+        slide: Arc<voxstrata_io::slide::Slide>,
+        layer: voxstrata_render::SlideLayer,
+    ) {
+        self.renderer.add_slide(layer.slide, slide.pyramid());
+        self.presenter.set_slide(Some(layer));
+        self.slide = Some((layer.slide, slide));
+    }
+
+    /// Read the tiles of the slide the views of `scene` show and do not have yet; whether any
+    /// were asked for.
+    async fn update_slide(
+        &mut self,
+        scene: &voxstrata_render::RenderScene,
+        tiles: &[Tile],
+    ) -> Result<bool, BatchError> {
+        let Some((id, slide)) = self.slide.clone() else {
+            return Ok(false);
+        };
+        let mut wanted = Vec::new();
+        for &(panel, [_, _, w, h]) in tiles {
+            let view = Presenter::view_id(panel);
+            for wish in self
+                .renderer
+                .slide_requests(scene, view, (w.max(1), h.max(1)))
+            {
+                if wish.0 == id && !wanted.contains(&wish.1) {
+                    wanted.push(wish.1);
+                }
+            }
+        }
+        for key in &wanted {
+            let tile = slide
+                .tile(key.level, key.tile)
+                .await
+                .map_err(|e| BatchError::Data(format!("the slide {}: {e}", slide.name)))?;
+            if !self.renderer.upload_slide_tile(&self.gpu, id, *key, &tile) {
+                return Err(BatchError::Data(format!(
+                    "the slide {}: a tile of level {} is not of its size",
+                    slide.name, key.level
+                )));
+            }
+        }
+        Ok(!wanted.is_empty())
+    }
+
+    /// Start from the pieces of the mesh another presenter made (Studio's window's): what it
+    /// made is not made again.
+    pub fn seed_mesh(&mut self, pieces: voxstrata_doc::present::MeshPieces) {
+        self.presenter.seed_mesh(pieces);
     }
 
     /// Draw with `look` (Studio's exports: the window's).
@@ -309,8 +513,17 @@ impl Batch {
         self.presenter.look = look;
     }
 
+    /// Keep each panel's slice clear of `clears` (by panel), as a window does for its
+    /// overlays: its frames show the slices where the window does.
+    pub fn set_clears(&mut self, clears: Vec<Clearance>) {
+        self.clears = clears;
+    }
+
     /// The output times of the document's first panel's variable.
     pub fn times(&self) -> Vec<f64> {
+        if let Some((source, _)) = &self.mesh {
+            return source.times();
+        }
         self.doc
             .panels
             .first()
@@ -351,13 +564,18 @@ impl Batch {
                 panel,
                 size: [w.max(1), h.max(1)],
                 scale: 1.0,
+                clear: self.clears.get(panel).copied().unwrap_or(ViewPort::CLEAR),
             })
             .collect();
+        self.sample().await?;
         let gpu = self.gpu.clone();
         for _ in 0..MAX_ROUNDS {
-            let asked =
-                self.update_flow().await? | self.update_iso().await? | self.update_lumen().await;
+            let asked = self.update_flow().await?
+                | self.update_iso().await?
+                | self.update_lumen().await
+                | self.update_mesh().await?;
             let (scene, requests, _) = self.presenter.frame(&self.doc, &ports);
+            self.apply_mesh_updates()?;
             let mut missing = false;
             self.levels.clear();
             for &(panel, [_, _, w, h]) in &tiles {
@@ -381,12 +599,51 @@ impl Batch {
                 ));
             }
             let wanted = self.unread(wanted);
-            if wanted.is_empty() && !missing && !asked && self.renderer.settled() {
+            let missing = missing | self.update_slide(&scene, &tiles).await?;
+            if wanted.is_empty()
+                && !missing
+                && !asked
+                && self.presenter.mesh_settled()
+                && self.renderer.settled()
+            {
                 return self.capture(&scene, &tiles, size).await;
             }
             self.read(&wanted)?;
         }
         Err(BatchError::NotSettled(self.renderer.settle_report()))
+    }
+
+    /// Take the samples which say whether the images are drawn in log, and where a log range
+    /// from 0 starts, once: of the images a panel draws in anything but linear.
+    ///
+    /// # Errors
+    /// When one could not be read: without it the picture could be in another scale than
+    /// Studio's. The next frame takes them again.
+    async fn sample(&mut self) -> Result<(), BatchError> {
+        if self.sampled {
+            return Ok(());
+        }
+        for (name, source) in &self.sources {
+            let used = self
+                .doc
+                .panels
+                .iter()
+                .any(|p| p.variable == *name && p.settings.log != Some(false));
+            if source.resampled() || !used {
+                continue;
+            }
+            let sample = voxstrata_pipeline::range::Sample::default()
+                .read(source.as_ref())
+                .await
+                .map_err(|e| {
+                    BatchError::Data(format!("the sample of `{name}` for its colour range: {e}"))
+                })?;
+            if let Some(sample) = sample {
+                self.presenter.set_sample(name, sample);
+            }
+        }
+        self.sampled = true;
+        Ok(())
     }
 
     /// The bricks of `wanted` not resident, once each, of times written.
@@ -425,7 +682,8 @@ impl Batch {
                             .map(|&(v, k)| {
                                 by_id[&v]
                                     .brick(k)
-                                    .map(|texels| (v, k, texels))
+                                    // its guide made here, on the reading thread
+                                    .map(|texels| (v, k, Brick::new(texels)))
                                     .map_err(|e| BatchError::Data(format!("brick {k:?}: {e}")))
                             })
                             .collect::<Result<Vec<_>, _>>()
@@ -441,8 +699,8 @@ impl Batch {
                 .collect()
         });
         for part in read {
-            for (v, k, texels) in part? {
-                self.renderer.upload_brick(&self.gpu, v, k, &texels);
+            for (v, k, brick) in part? {
+                self.renderer.upload_brick(&self.gpu, v, k, &brick);
             }
         }
         Ok(())
@@ -497,6 +755,70 @@ impl Batch {
         }
         self.iso_meshes = keep;
         Ok(built)
+    }
+
+    /// Make what the mesh panels want; whether they wanted any. What cannot be made is an
+    /// error: a picture without it would not be the document's.
+    async fn update_mesh(&mut self) -> Result<bool, BatchError> {
+        let Some((source, maker)) = &self.mesh else {
+            return Ok(false);
+        };
+        let wants = self.presenter.take_mesh_wants();
+        for want in &wants {
+            let making =
+                voxstrata_doc::present::make(maker, source.as_ref(), &self.mesh_kept, want);
+            // a fault in making a piece is the document's error, not a hang or a crash
+            let made = std::panic::AssertUnwindSafe(making)
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|panic| {
+                    let why = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "an unknown fault".to_owned());
+                    Err(format!("A piece of the mesh could not be made: {why}"))
+                });
+            if let Err(why) = &made {
+                return Err(BatchError::Data(why.clone()));
+            }
+            self.presenter.set_mesh_made(want, made);
+        }
+        Ok(!wants.is_empty())
+    }
+
+    /// Put on the renderer what the mesh panels drew this frame. A surface the GPU refuses is
+    /// an error (what Studio's panel would say).
+    fn apply_mesh_updates(&mut self) -> Result<(), BatchError> {
+        let gpu = &self.gpu;
+        for update in self.presenter.take_mesh_updates() {
+            match update {
+                MeshUpdate::AddFem { id, shape } => {
+                    if let Err(e) = self.renderer.add_fem(gpu, id, &shape.geometry) {
+                        return Err(BatchError::Gpu(fem_refusal(&e)));
+                    }
+                }
+                MeshUpdate::FemValues {
+                    id,
+                    values,
+                    per_cell,
+                } => {
+                    let values: &[f32] = &values;
+                    let values = if per_cell {
+                        voxstrata_render::FemValues::PerCell(values)
+                    } else {
+                        voxstrata_render::FemValues::Nodal(values)
+                    };
+                    if let Err(e) = self.renderer.set_fem_values(gpu, id, values) {
+                        return Err(BatchError::Gpu(fem_refusal(&e)));
+                    }
+                }
+                MeshUpdate::RemoveFem(id) => self.renderer.remove_fem(gpu, id),
+                MeshUpdate::AddMesh { id, mesh } => self.renderer.add_mesh(gpu, id, &mesh),
+                MeshUpdate::RemoveMesh(id) => self.renderer.remove_mesh(id),
+            }
+        }
+        Ok(())
     }
 
     /// Give the presenter the flow it asks for; whether it asked for any.

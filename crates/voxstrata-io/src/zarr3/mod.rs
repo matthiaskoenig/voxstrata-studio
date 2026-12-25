@@ -1,19 +1,26 @@
 //! A Zarr v3 reader in pure Rust for native and wasm alike (spike c): the regular chunk grid,
 //! the default and v2 chunk key encodings, `sharding_indexed` (index at the end or the start,
-//! checked with `crc32c`), `bytes`, `zstd` (ruzstd) and `crc32c`, for numeric data read as `f32`.
+//! checked with `crc32c`), `bytes`, `zstd` (ruzstd), `blosc` and `gzip` ([`crate::zarr2`]'s) and
+//! `crc32c`, for numeric data read as `f32`.
 //!
 //! It reads through a [`Store`] that answers byte ranges: the files of a directory
-//! ([`FsStore`], native) or HTTP with `Range` requests ([`HttpStore`], ureq natively, `fetch` in the browser), so the web
-//! viewer and the desktop read a store the same way. Shard indices are read once and kept.
+//! ([`FsStore`], native), HTTP with `Range` requests ([`HttpStore`], ureq natively, `fetch` in the
+//! browser) or keys in memory ([`MemoryStore`], a run in the browser), so the web viewer and the
+//! desktop read a store the same way. Shard indices are read once and kept.
 
+#[cfg(target_arch = "wasm32")]
+pub mod folder;
 #[cfg(not(target_arch = "wasm32"))]
 mod fs;
 #[cfg(target_arch = "wasm32")]
 mod http;
 #[cfg(not(target_arch = "wasm32"))]
 mod http_native;
+mod memory;
+mod ranges;
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -24,6 +31,7 @@ pub use fs::FsStore;
 pub use http::HttpStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use http_native::HttpStore;
+pub use memory::MemoryStore;
 pub use voxstrata_data::BoxFuture;
 use voxstrata_data::DataError;
 
@@ -56,19 +64,93 @@ pub trait Store: Send + Sync {
     fn local_dir(&self) -> Option<&std::path::Path> {
         None
     }
+
+    /// Where the store is, as a message names it: its URL, or its directory (`None`: nowhere to
+    /// name, as a store in memory).
+    fn place(&self) -> Option<String> {
+        self.local_dir().map(|d| d.display().to_string())
+    }
+
+    /// When `key` was last written, s since 1970-01-01 UTC; `None` where the key does not exist
+    /// or the store does not tell.
+    fn modified<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<f64>, DataError>> {
+        let _ = key;
+        Box::pin(std::future::ready(Ok(None)))
+    }
+}
+
+/// The store at `address`: a URL, read with `credential` where that was given for it; a
+/// directory of this machine; in the browser, a folder the reader chose (`folder::keep`).
+pub fn store_at(address: &str, credential: Option<voxstrata_data::Credential>) -> Arc<dyn Store> {
+    #[cfg(target_arch = "wasm32")]
+    if folder::is_folder(address) {
+        return Arc::new(folder::FolderStore::new(address));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if !(address.starts_with("http://") || address.starts_with("https://")) {
+        return Arc::new(FsStore::new(std::path::Path::new(address)));
+    }
+    Arc::new(HttpStore::new(address, credential))
+}
+
+/// The days from 1970-01-01 to the date `y`-`m`-`d` of the proleptic Gregorian calendar.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The time an HTTP date (`Sat, 12 Dec 2026 12:10:31 GMT`, as `Last-Modified` gives it) says, s
+/// since 1970-01-01 UTC; `None` where it is no such date.
+pub fn http_date_seconds(text: &str) -> Option<f64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (_, rest) = text.trim().split_once(", ")?;
+    let mut words = rest.split(' ');
+    let d: i64 = words.next()?.parse().ok()?;
+    let month = words.next()?;
+    let m = MONTHS.iter().position(|&m| m == month)? as i64 + 1;
+    let y: i64 = words.next()?.parse().ok()?;
+    let mut clock = words.next()?.split(':').map(|n| n.parse::<i64>().ok());
+    let (h, mi, s) = (clock.next()??, clock.next()??, clock.next()??);
+    if words.next()? != "GMT" || words.next().is_some() || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((days_from_civil(y, m, d) * 86_400 + h * 3600 + mi * 60 + s) as f64)
+}
+
+/// The URL of `key` of the store at `base`: below its path, with the store's own query after it
+/// (a store whose address holds one, as a presigned or a shared-access URL does, asks each of
+/// its files with it).
+pub fn key_url(base: &str, key: &str) -> String {
+    let (path, query) = base.split_once('?').unwrap_or((base, ""));
+    let path = path.trim_end_matches('/');
+    if query.is_empty() {
+        format!("{path}/{key}")
+    } else {
+        format!("{path}/{key}?{query}")
+    }
 }
 
 fn meta_error(what: &str, message: impl std::fmt::Display) -> DataError {
     DataError::Metadata(format!("{what}: {message}"))
 }
 
-/// Read and parse `<path>/zarr.json`.
+/// Read and parse `<path>/zarr.json`; without that of the root (`path` empty) there is no store
+/// ([`DataError::NoStore`]).
 pub async fn metadata(store: &dyn Store, path: &str) -> Result<Value, DataError> {
     let key = join(path, "zarr.json");
     let bytes = store
         .get(&key, ByteRange::All)
         .await?
-        .ok_or_else(|| DataError::Metadata(format!("{key} does not exist")))?;
+        .ok_or_else(|| match store.place() {
+            Some(at) if key == "zarr.json" => DataError::NoStore { at },
+            _ => DataError::Metadata(format!("{key} does not exist")),
+        })?;
     serde_json::from_slice(&bytes).map_err(|e| meta_error(&key, e))
 }
 
@@ -99,6 +181,8 @@ enum DataType {
     F64,
     U8,
     U16,
+    U32,
+    U64,
     I16,
     I32,
 }
@@ -110,6 +194,8 @@ impl DataType {
             "float64" => DataType::F64,
             "uint8" => DataType::U8,
             "uint16" => DataType::U16,
+            "uint32" => DataType::U32,
+            "uint64" => DataType::U64,
             "int16" => DataType::I16,
             "int32" => DataType::I32,
             _ => return None,
@@ -120,12 +206,12 @@ impl DataType {
         match self {
             DataType::U8 => 1,
             DataType::U16 | DataType::I16 => 2,
-            DataType::F32 | DataType::I32 => 4,
-            DataType::F64 => 8,
+            DataType::F32 | DataType::U32 | DataType::I32 => 4,
+            DataType::F64 | DataType::U64 => 8,
         }
     }
 
-    /// Every element of `bytes` as `f64`, exactly.
+    /// Every element of `bytes` as `f64`, exactly (but a `uint64` beyond 2^53).
     fn to_f64(self, bytes: &[u8], little: bool) -> Vec<f64> {
         let size = self.size();
         bytes
@@ -141,6 +227,8 @@ impl DataType {
                     DataType::F64 => f64::from_le_bytes(e),
                     DataType::U8 => f64::from(e[0]),
                     DataType::U16 => f64::from(u16::from_le_bytes(e[..2].try_into().expect("2"))),
+                    DataType::U32 => f64::from(u32::from_le_bytes(e[..4].try_into().expect("4"))),
+                    DataType::U64 => u64::from_le_bytes(e) as f64,
                     DataType::I16 => f64::from(i16::from_le_bytes(e[..2].try_into().expect("2"))),
                     DataType::I32 => f64::from(i32::from_le_bytes(e[..4].try_into().expect("4"))),
                 }
@@ -171,9 +259,35 @@ impl DataType {
             DataType::F64 => each!(f64, 8, |v: f64| v as f32),
             DataType::U8 => bytes.iter().map(|&v| f32::from(v)).collect(),
             DataType::U16 => each!(u16, 2, f32::from),
+            DataType::U32 => each!(u32, 4, |v: u32| v as f32),
+            DataType::U64 => each!(u64, 8, |v: u64| v as f32),
             DataType::I16 => each!(i16, 2, f32::from),
             DataType::I32 => each!(i32, 4, |v: i32| v as f32),
         }
+    }
+
+    /// Every element of `bytes` as `u64`, exactly; `None` for a type of no unsigned integers.
+    fn to_u64(self, bytes: &[u8], little: bool) -> Option<Vec<u64>> {
+        let size = self.size();
+        if !matches!(
+            self,
+            DataType::U8 | DataType::U16 | DataType::U32 | DataType::U64
+        ) {
+            return None;
+        }
+        Some(
+            bytes
+                .chunks_exact(size)
+                .map(|b| {
+                    let mut e = [0u8; 8];
+                    e[..size].copy_from_slice(b);
+                    if !little {
+                        e[..size].reverse();
+                    }
+                    u64::from_le_bytes(e)
+                })
+                .collect(),
+        )
     }
 }
 
@@ -182,6 +296,8 @@ impl DataType {
 enum BytesCodec {
     Zstd,
     Crc32c,
+    /// `blosc` and `gzip`, decoded as Zarr v2's compressors are ([`crate::zarr2`]).
+    Compressor(crate::zarr2::Compressor),
 }
 
 /// The codec chain of a chunk: `bytes` (with its endianness) and the bytes-to-bytes codecs after it.
@@ -191,20 +307,33 @@ struct Chain {
     after: Vec<BytesCodec>,
 }
 
+thread_local! {
+    /// The chunks decoded on this thread.
+    static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The chunks decoded on the calling thread so far: a host's tests see that its window's
+/// thread decodes none.
+pub fn chunks_decoded_here() -> u64 {
+    DECODED.with(std::cell::Cell::get)
+}
+
+/// Count a chunk decoded on the calling thread ([`chunks_decoded_here`]).
+pub(crate) fn count_decoded() {
+    DECODED.with(|d| d.set(d.get() + 1));
+}
+
 impl Chain {
     /// Undo the bytes-to-bytes codecs, last first; `size` is the decoded size when known.
     fn decode(&self, mut bytes: Vec<u8>, size: usize, what: &str) -> Result<Vec<u8>, DataError> {
+        count_decoded();
         for codec in self.after.iter().rev() {
             bytes = match codec {
                 BytesCodec::Crc32c => checked(bytes, what)?,
                 BytesCodec::Zstd => {
-                    let mut out = vec![0u8; size];
-                    let n = ruzstd::decoding::FrameDecoder::new()
-                        .decode_all(&bytes, &mut out)
-                        .map_err(|e| meta_error(what, format!("zstd: {e}")))?;
-                    out.truncate(n);
-                    out
+                    crate::zarr2::unzstd(&bytes, size).map_err(|e| meta_error(what, e))?
                 }
+                BytesCodec::Compressor(c) => c.decode(bytes, size, what)?,
             };
         }
         Ok(bytes)
@@ -237,6 +366,8 @@ fn parse_chain(codecs: &[Value], what: &str) -> Result<Chain, DataError> {
             }
             "zstd" => after.push(BytesCodec::Zstd),
             "crc32c" => after.push(BytesCodec::Crc32c),
+            "blosc" => after.push(BytesCodec::Compressor(crate::zarr2::Compressor::Blosc)),
+            "gzip" => after.push(BytesCodec::Compressor(crate::zarr2::Compressor::Gzip)),
             other => return Err(meta_error(what, format!("the codec {other} is not read"))),
         }
     }
@@ -264,6 +395,8 @@ pub struct Array {
     chunk: Vec<u64>,
     dtype: DataType,
     fill: f32,
+    /// The fill value of an array of unsigned integers.
+    fill_u64: u64,
     /// The key of chunk (0, 0): `c/0/0` (default) or `0.0` (v2), with its separator.
     prefix: bool,
     separator: char,
@@ -278,19 +411,26 @@ pub struct Array {
     decoded: Mutex<ChunkCache>,
     /// The chunks and shard indices being read: a second reader of one waits for the first
     /// instead of fetching and decoding it again (neighbouring bricks are asked for at once).
-    reading: Gates,
+    reading: Gates<ReadKey>,
 }
 
 /// A key being read: (a shard index rather than a chunk, its coordinates).
 type ReadKey = (bool, Vec<u64>);
 
-/// One async lock per key being read.
-#[derive(Debug, Default)]
-struct Gates(Mutex<HashMap<ReadKey, Arc<futures_util::lock::Mutex<()>>>>);
+/// One async lock per key being read: a second reader of a key waits for the first instead of
+/// reading it again.
+#[derive(Debug)]
+pub(crate) struct Gates<K>(Mutex<HashMap<K, Arc<futures_util::lock::Mutex<()>>>>);
 
-impl Gates {
+impl<K> Default for Gates<K> {
+    fn default() -> Self {
+        Gates(Mutex::new(HashMap::new()))
+    }
+}
+
+impl<K: Clone + Eq + Hash> Gates<K> {
     /// Wait until no one else reads `key`; the guard lets the next one in.
-    async fn enter(&self, key: ReadKey) -> Gate<'_> {
+    pub(crate) async fn enter(&self, key: K) -> Gate<'_, K> {
         let gate = self
             .0
             .lock()
@@ -308,13 +448,13 @@ impl Gates {
 }
 
 /// Held while reading one key.
-struct Gate<'a> {
-    gates: &'a Gates,
-    key: ReadKey,
+pub(crate) struct Gate<'a, K: Clone + Eq + Hash> {
+    gates: &'a Gates<K>,
+    key: K,
     _guard: futures_util::lock::OwnedMutexGuard<()>,
 }
 
-impl Drop for Gate<'_> {
+impl<K: Clone + Eq + Hash> Drop for Gate<'_, K> {
     fn drop(&mut self) {
         // whoever waits holds the lock's Arc; the next reader of the key finds it cached
         self.gates.0.lock().expect("the gates").remove(&self.key);
@@ -454,6 +594,72 @@ pub const DEFAULT_INDEX_CACHE: usize = 16 << 20;
 /// The decoded chunks an array keeps by default (in bytes of `f32`).
 pub const DEFAULT_CHUNK_CACHE: usize = 128 << 20;
 
+/// The most bytes of one chunk as it is decoded: a chunk which claims more is refused before
+/// room is made for it (its size is only what its metadata says).
+pub const MAX_CHUNK_BYTES: u64 = 1 << 30;
+
+/// The most elements of one region read at once.
+pub const MAX_REGION_ELEMENTS: u64 = 1 << 28;
+
+/// The most chunks one region is read from at once.
+pub const MAX_REGION_CHUNKS: u64 = 1 << 20;
+
+/// The most inner chunks of one shard (its index has 16 bytes for each).
+pub const MAX_SHARD_CHUNKS: u64 = 1 << 22;
+
+/// What a store which claims more than is read at once is told.
+fn too_much(what: &str, of: impl std::fmt::Display) -> DataError {
+    meta_error(
+        what,
+        format!(
+            "{of}, more than is read at once. Its metadata is wrong, or it has to be written \
+             in smaller chunks"
+        ),
+    )
+}
+
+/// The product of `sizes`; none where it overflows.
+pub(crate) fn product(sizes: impl IntoIterator<Item = u64>) -> Option<u64> {
+    sizes.into_iter().try_fold(1u64, u64::checked_mul)
+}
+
+/// The chunks of an array of `shape` have the shape `chunk`: of its rank, none of no extent,
+/// and one of at most [`MAX_CHUNK_BYTES`] of elements of `size` bytes (`read`: the chunks read
+/// one at a time, a shard's inner chunks).
+pub(crate) fn check_chunks(
+    what: &str,
+    shape: &[u64],
+    chunk: &[u64],
+    read: &[u64],
+    size: usize,
+) -> Result<(), DataError> {
+    if chunk.len() != shape.len() || chunk.contains(&0) {
+        return Err(meta_error(what, "its chunks do not match its shape"));
+    }
+    let bytes = product(read.iter().copied()).and_then(|n| n.checked_mul(size as u64));
+    match bytes {
+        Some(bytes) if bytes <= MAX_CHUNK_BYTES => Ok(()),
+        _ => Err(too_much(
+            what,
+            format_args!("a chunk of {read:?} elements of {size} bytes"),
+        )),
+    }
+}
+
+/// Room for the `extent` of a region, each element `fill`; an error in words where the machine
+/// has not that much (never an abort).
+pub(crate) fn room<T: Copy>(extent: &[u64], fill: T, what: &str) -> Result<Vec<T>, DataError> {
+    let total = product(extent.iter().copied())
+        .filter(|n| *n <= MAX_REGION_ELEMENTS)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| too_much(what, format_args!("a region of {extent:?} elements")))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| too_much(what, format_args!("a region of {extent:?} elements")))?;
+    out.resize(total, fill);
+    Ok(out)
+}
+
 fn shape(v: &Value, what: &str, key: &str) -> Result<Vec<u64>, DataError> {
     v.as_array()
         .and_then(|a| a.iter().map(Value::as_u64).collect::<Option<Vec<u64>>>())
@@ -507,6 +713,9 @@ impl Array {
         let codecs = meta["codecs"]
             .as_array()
             .ok_or_else(|| meta_error(what, "no codecs"))?;
+        if chunk.len() != shape_.len() || chunk.contains(&0) {
+            return Err(meta_error(what, "its chunks do not match its shape"));
+        }
         let (chain, sharding) = match codecs.first() {
             Some(c) if c["name"].as_str() == Some("sharding_indexed") => {
                 if codecs.len() > 1 {
@@ -522,6 +731,13 @@ impl Array {
                 {
                     return Err(meta_error(what, "inner chunks must tile the shard"));
                 }
+                let inner_chunks = product(chunk.iter().zip(&inner).map(|(c, i)| c / i));
+                if inner_chunks.is_none_or(|n| n > MAX_SHARD_CHUNKS) {
+                    return Err(too_much(
+                        what,
+                        format_args!("a shard of {chunk:?} in chunks of {inner:?}"),
+                    ));
+                }
                 let empty = Vec::new();
                 let sharding = Sharding {
                     inner,
@@ -532,19 +748,27 @@ impl Array {
                     )?,
                     index_at_end: conf["index_location"].as_str() != Some("start"),
                 };
-                if sharding.index_chain.after.contains(&BytesCodec::Zstd) {
+                if sharding
+                    .index_chain
+                    .after
+                    .iter()
+                    .any(|c| *c != BytesCodec::Crc32c)
+                {
                     return Err(meta_error(what, "a compressed shard index is not read"));
                 }
                 (sharding.chain.clone(), Some(sharding))
             }
             _ => (parse_chain(codecs, what)?, None),
         };
+        let read = sharding.as_ref().map_or(&chunk, |s| &s.inner);
+        check_chunks(what, &shape_, &chunk, read, dtype.size())?;
         Ok(Array {
             path: path.trim_matches('/').to_owned(),
             shape: shape_,
             chunk,
             dtype,
             fill: fill_value(&meta["fill_value"]),
+            fill_u64: meta["fill_value"].as_u64().unwrap_or(0),
             prefix,
             separator,
             chain,
@@ -581,6 +805,16 @@ impl Array {
     /// The array's shape.
     pub fn shape(&self) -> &[u64] {
         &self.shape
+    }
+
+    /// The largest value of its elements where they are 8- or 16-bit unsigned integers (an
+    /// image's full scale); `None` for other types.
+    pub fn unsigned_max(&self) -> Option<f32> {
+        match self.dtype {
+            DataType::U8 => Some(255.0),
+            DataType::U16 => Some(65535.0),
+            _ => None,
+        }
     }
 
     /// The shape of the chunks read one at a time (inner chunks when sharded).
@@ -782,8 +1016,7 @@ impl Array {
             futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_cached(store, c)))
                 .await;
         let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
-        let total: u64 = extent.iter().product();
-        let mut out = vec![self.fill; total as usize];
+        let mut out = room(&extent, self.fill, &self.path)?;
         let cs = self.read_chunk_shape();
         for (chunk, values) in chunks.iter().zip(decoded) {
             let Some(values) = values? else {
@@ -802,19 +1035,53 @@ impl Array {
         lo: &[u64],
         hi: &[u64],
     ) -> Result<Vec<f64>, DataError> {
+        let dtype = self.dtype;
+        self.read_region_as(store, lo, hi, f64::from(self.fill), |bytes, little| {
+            Ok(dtype.to_f64(bytes, little))
+        })
+        .await
+    }
+
+    /// The elements in `[lo, hi)` per axis of an array of unsigned integers, exactly (indices,
+    /// ids), C order; not kept in the chunk cache.
+    pub async fn read_region_u64(
+        &self,
+        store: &dyn Store,
+        lo: &[u64],
+        hi: &[u64],
+    ) -> Result<Vec<u64>, DataError> {
+        let dtype = self.dtype;
+        let path = &self.path;
+        self.read_region_as(store, lo, hi, self.fill_u64, |bytes, little| {
+            dtype
+                .to_u64(bytes, little)
+                .ok_or_else(|| meta_error(path, "not an array of unsigned integers"))
+        })
+        .await
+    }
+
+    /// The elements in `[lo, hi)` per axis, each chunk's bytes converted with `convert`; `fill`
+    /// for chunks never written.
+    async fn read_region_as<T: Copy>(
+        &self,
+        store: &dyn Store,
+        lo: &[u64],
+        hi: &[u64],
+        fill: T,
+        convert: impl Fn(&[u8], bool) -> Result<Vec<T>, DataError>,
+    ) -> Result<Vec<T>, DataError> {
         let chunks = self.chunks_of(lo, hi)?;
         let decoded =
             futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_bytes(store, c)))
                 .await;
         let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
-        let total: u64 = extent.iter().product();
-        let mut out = vec![f64::from(self.fill); total as usize];
+        let mut out = room(&extent, fill, &self.path)?;
         let cs = self.read_chunk_shape();
         for (chunk, values) in chunks.iter().zip(decoded) {
             let Some((bytes, little)) = values? else {
                 continue;
             };
-            let values = self.dtype.to_f64(&bytes, little);
+            let values = convert(&bytes, little)?;
             copy_overlap(&values, cs, chunk, &mut out, lo, &extent);
         }
         Ok(out)
@@ -822,47 +1089,72 @@ impl Array {
 
     /// The read chunks the region `[lo, hi)` touches, last axis fastest.
     fn chunks_of(&self, lo: &[u64], hi: &[u64]) -> Result<Vec<Vec<u64>>, DataError> {
-        let nd = self.shape.len();
-        if lo.len() != nd
-            || hi.len() != nd
-            || (0..nd).any(|a| lo[a] >= hi[a] || hi[a] > self.shape[a])
-        {
-            return Err(meta_error(
-                &self.path,
-                format!("the region {lo:?}..{hi:?} is outside {:?}", self.shape),
-            ));
-        }
-        let cs = self.read_chunk_shape().to_vec();
-        let first: Vec<u64> = (0..nd).map(|a| lo[a] / cs[a]).collect();
-        let last: Vec<u64> = (0..nd).map(|a| (hi[a] - 1) / cs[a]).collect();
-        let mut chunks = Vec::new();
-        let mut c = first.clone();
+        chunks_in(&self.shape, self.read_chunk_shape(), lo, hi, &self.path)
+    }
+}
+
+/// The chunks (of shape `cs`) of an array of `shape` (at `path`) the region `[lo, hi)` touches,
+/// last axis fastest.
+pub(crate) fn chunks_in(
+    shape: &[u64],
+    cs: &[u64],
+    lo: &[u64],
+    hi: &[u64],
+    path: &str,
+) -> Result<Vec<Vec<u64>>, DataError> {
+    let nd = shape.len();
+    if lo.len() != nd || hi.len() != nd || (0..nd).any(|a| lo[a] >= hi[a] || hi[a] > shape[a]) {
+        return Err(meta_error(
+            path,
+            format!("the region {lo:?}..{hi:?} is outside {shape:?}"),
+        ));
+    }
+    if cs.len() != nd || cs.contains(&0) {
+        return Err(meta_error(path, "its chunks do not match its shape"));
+    }
+    let elements = product((0..nd).map(|a| hi[a] - lo[a]));
+    if elements.is_none_or(|n| n > MAX_REGION_ELEMENTS) {
+        return Err(too_much(
+            path,
+            format_args!("a region of {lo:?}..{hi:?} elements"),
+        ));
+    }
+    let first: Vec<u64> = (0..nd).map(|a| lo[a] / cs[a]).collect();
+    let last: Vec<u64> = (0..nd).map(|a| (hi[a] - 1) / cs[a]).collect();
+    let count = product((0..nd).map(|a| last[a] - first[a] + 1));
+    if count.is_none_or(|n| n > MAX_REGION_CHUNKS) {
+        return Err(too_much(
+            path,
+            format_args!("a region of {lo:?}..{hi:?} in chunks of {cs:?}"),
+        ));
+    }
+    let mut chunks = Vec::new();
+    let mut c = first.clone();
+    loop {
+        chunks.push(c.clone());
+        // the next chunk coordinate, last axis fastest
+        let mut a = nd;
         loop {
-            chunks.push(c.clone());
-            // the next chunk coordinate, last axis fastest
-            let mut a = nd;
-            loop {
-                if a == 0 {
-                    break;
-                }
-                a -= 1;
-                if c[a] < last[a] {
-                    c[a] += 1;
-                    break;
-                }
-                c[a] = first[a];
-            }
-            if c == first {
+            if a == 0 {
                 break;
             }
+            a -= 1;
+            if c[a] < last[a] {
+                c[a] += 1;
+                break;
+            }
+            c[a] = first[a];
         }
-        Ok(chunks)
+        if c == first {
+            break;
+        }
     }
+    Ok(chunks)
 }
 
 /// Copy the part of chunk `chunk` (of shape `cs`, values `values`) inside the region at `lo` of
 /// `extent` into `out`, row by row along the last axis.
-fn copy_overlap<T: Copy>(
+pub(crate) fn copy_overlap<T: Copy>(
     values: &[T],
     cs: &[u64],
     chunk: &[u64],
@@ -897,6 +1189,36 @@ fn copy_overlap<T: Copy>(
                 break;
             }
             p[a] = start[a];
+        }
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    #[test]
+    fn http_dates_read_as_utc_seconds() {
+        assert_eq!(
+            http_date_seconds("Sat, 12 Dec 2026 12:10:31 GMT"),
+            Some(1_797_077_431.0)
+        );
+        assert_eq!(
+            http_date_seconds("Thu, 01 Jan 1970 00:00:00 GMT"),
+            Some(0.0)
+        );
+        assert_eq!(
+            http_date_seconds("Tue, 29 Feb 2028 23:59:59 GMT"),
+            Some(1_835_481_599.0)
+        );
+        for bad in [
+            "",
+            "Sat, 12 Dec 2026 12:10:31",
+            "Sat, 12 Dek 2026 12:10:31 GMT",
+            "Saturday, 12-Dec-26 12:10:31 GMT",
+            "Sat, 12 Dec 2026 12:10 GMT",
+        ] {
+            assert_eq!(http_date_seconds(bad), None, "{bad}");
         }
     }
 }

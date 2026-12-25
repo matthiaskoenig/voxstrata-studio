@@ -2,7 +2,8 @@ name: pages
 
 # The web app on GitHub Pages: https://matthiaskoenig.github.io/voxstrata-studio/
 # (the synthetic field without a store; ?store=<url>#token=<token> opens a store of
-# `voxstrata serve --cors https://matthiaskoenig.github.io`).
+# `voxstrata serve --cors https://matthiaskoenig.github.io`; ?scene=lobule2d runs the lobule
+# demo in the browser, voxstrata's @voxstrata/wasm bundle beside the page under voxstrata/).
 
 on:
   push:
@@ -32,7 +33,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+      # the @voxstrata/wasm bundle of the pinned voxstrata tag, fetched once and checked against
+      # xtask/wasm-bundle.sha256 by `cargo xtask web`
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/voxstrata-wasm
+          key: voxstrata-wasm-${{ hashFiles('xtask/wasm-bundle.sha256', 'Cargo.toml') }}
       - run: cargo xtask web
+        env:
+          VOXSTRATA_WASM_CACHE: ${{ runner.temp }}/voxstrata-wasm
       - uses: actions/upload-pages-artifact@v4
         with:
           path: target/web

@@ -1,0 +1,24 @@
+{
+  "zarr_format": 3,
+  "node_type": "group",
+  "attributes": {
+    "source": "cyp2e1",
+    "origin_um": [
+      6135.218667867113,
+      2322.1510841480313
+    ],
+    "spacing_um": [
+      1.7685842225042125,
+      1.7685842225042125
+    ],
+    "attributes": {
+      "provenance": {
+        "source": "$SLIDEVIZ_DATA/predictions/mouse_apap_281mg_m1_cyp2e1_readout.npz",
+        "sha256": "b11d32060af5d8291eb38d2cf3b24c779a22b5143c32d094eda7365a7cc0734a",
+        "values": "cyp2e1_readout.py position / 250: the DAB between its window's low (0) and high (1)",
+        "fill": "nearest",
+        "filled_share": 0.09760802469135803
+      }
+    }
+  }
+}

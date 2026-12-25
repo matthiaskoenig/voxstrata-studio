@@ -1,13 +1,11 @@
-//! A 2D panel's input: a drag pans, the wheel zooms about the pointer, a click focuses the
-//! canvas (and later pins a point), a double click fits; on the focused canvas the arrows pan a
-//! tenth of the smaller side, + and - zoom about the centre, Home or 0 fits. The framing goes
-//! into the document's shared [`View2d`], so every 2D panel shows the same.
+//! A 2D panel's input: a drag (of any button, or of one finger) pans, the wheel and a pinch zoom
+//! about the pointer, two fingers pan, a click focuses the canvas (and later pins a point), a
+//! double click fits; the view's keys ([`crate::input::view_keys`]): the arrows pan a tenth of
+//! the smaller side, + and - zoom about the centre, Home or 0 fits. The framing goes into the
+//! document's shared [`View2d`], so every 2D panel shows the same.
 
-use egui::{Key, Modifiers, Rect, Response, Sense, Ui};
+use egui::{Rect, Response, Sense, Ui};
 use voxstrata_doc::{Axis, Shared, View2d};
-
-/// The factor + and - zoom by.
-const ZOOM_STEP: f64 = 1.25;
 
 /// Where the pointer is on a panel's picture and where it clicked, in device px from the top
 /// left.
@@ -56,25 +54,32 @@ pub fn interact(
     // the picture's second axis points down on a slice across z (y), up across x or y (z)
     let down = if view.axis == Axis::Z { 1.0 } else { -1.0 };
     let mut changed = false;
-    let mut fit = false;
-    if response.clicked() || response.drag_started() {
-        response.request_focus();
+    let keys = crate::input::view_keys(ui, response);
+    let mut fit = keys.fit;
+    // two fingers pinch and pan (the first one's drag is theirs then)
+    let two = crate::input::two_fingers(ui, response);
+    let pan = match two {
+        Some((_, by)) => by,
+        None if response.dragged() => response.drag_delta(),
+        None => egui::Vec2::ZERO,
+    };
+    if pan != egui::Vec2::ZERO {
+        view.centre_um[0] -= f64::from(pan.x) * view.um_per_point;
+        view.centre_um[1] -= down * f64::from(pan.y) * view.um_per_point;
+        changed = true;
     }
-    if response.dragged() {
-        let d = response.drag_delta();
-        if d != egui::Vec2::ZERO {
-            view.centre_um[0] -= f64::from(d.x) * view.um_per_point;
-            view.centre_um[1] -= down * f64::from(d.y) * view.um_per_point;
-            changed = true;
-        }
-    }
-    if response.hovered() {
+    if response.hovered() || two.is_some() {
+        // the wheel, and a pinch (or the wheel with Ctrl or Cmd held, which egui reads as one)
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         let factor = (-f64::from(scroll) * 0.002).exp() / f64::from(pinch);
+        let about = match two {
+            Some(_) => ui.input(|i| i.multi_touch().map(|g| g.center_pos)),
+            None => response.hover_pos(),
+        };
         if factor != 1.0
-            && let Some(pos) = response.hover_pos()
+            && let Some(pos) = about
         {
-            // the point under the pointer stays there
+            // the point under the pointer (or between the fingers) stays there
             let o = pos - rect.center();
             let under = [
                 view.centre_um[0] + f64::from(o.x) * view.um_per_point,
@@ -91,55 +96,16 @@ pub fn interact(
     if response.double_clicked() {
         fit = true;
     }
-    if response.gained_focus() {
-        // egui keeps the arrows for the canvas from its second frame with the focus: draw that
-        // frame now, before the next key
-        ui.ctx().request_repaint();
-    }
-    if response.has_focus() {
-        // the arrows are the canvas's, not the focus's
-        ui.memory_mut(|m| {
-            m.set_focus_lock_filter(
-                response.id,
-                egui::EventFilter {
-                    horizontal_arrows: true,
-                    vertical_arrows: true,
-                    ..Default::default()
-                },
-            )
-        });
+    // the arrows pan a tenth of the smaller side, + and - zoom about the middle
+    if keys.arrows != egui::Vec2::ZERO {
         let step = 0.1 * f64::from(rect.width().min(rect.height())) * view.um_per_point;
-        let key = |k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        let mut pan = [0.0, 0.0];
-        if key(Key::ArrowRight) {
-            pan[0] += step;
-        }
-        if key(Key::ArrowLeft) {
-            pan[0] -= step;
-        }
-        if key(Key::ArrowDown) {
-            pan[1] += down * step;
-        }
-        if key(Key::ArrowUp) {
-            pan[1] -= down * step;
-        }
-        if pan != [0.0, 0.0] {
-            view.centre_um[0] += pan[0];
-            view.centre_um[1] += pan[1];
-            changed = true;
-        }
-        let shifted = |k| ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, k));
-        if key(Key::Plus) || key(Key::Equals) || shifted(Key::Equals) {
-            view.um_per_point /= ZOOM_STEP;
-            changed = true;
-        }
-        if key(Key::Minus) {
-            view.um_per_point *= ZOOM_STEP;
-            changed = true;
-        }
-        if key(Key::Home) || key(Key::Num0) {
-            fit = true;
-        }
+        view.centre_um[0] += f64::from(keys.arrows.x) * step;
+        view.centre_um[1] += down * f64::from(keys.arrows.y) * step;
+        changed = true;
+    }
+    if keys.zoom != 0 {
+        view.um_per_point /= f64::from(crate::input::ZOOM_STEP).powi(keys.zoom);
+        changed = true;
     }
     if fit {
         shared.view2d = None;

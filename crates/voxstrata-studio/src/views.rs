@@ -24,8 +24,13 @@ pub struct ViewState {
     spin: Vec2,
     /// Whether the camera moved this frame (the volume is drawn at half resolution meanwhile).
     pub moving: bool,
-    /// The texture egui shows and the size it was registered at.
-    pub texture: Option<(TextureId, (u32, u32))>,
+    /// Whether the camera is where the user (or a link) put it, not where it was fitted: a
+    /// link holds it then.
+    touched: bool,
+    /// The camera of a link, taken once the view is fitted (its home stays the fitted one).
+    restored: Option<voxstrata_doc::CameraState>,
+    /// The texture egui shows and the target's view it was registered from.
+    pub texture: Option<(TextureId, wgpu::TextureView)>,
     /// The view's rect in the last frame.
     pub rect: Rect,
 }
@@ -47,6 +52,8 @@ impl ViewState {
             fitted: None,
             spin: Vec2::ZERO,
             moving: false,
+            touched: false,
+            restored: None,
             texture: None,
             rect: Rect::NOTHING,
         }
@@ -68,16 +75,48 @@ impl ViewState {
         self.home = other.home;
         self.fitted = other.fitted;
         self.moving = other.moving;
+        self.touched = other.touched;
+        self.restored = other.restored;
     }
 
-    /// The camera as the document keeps it: the target in um, the angles in degrees.
+    /// The camera as the document keeps it: the target in um, the angles in degrees (the yaw
+    /// within (-180, 180]).
     pub fn state(&self) -> voxstrata_doc::CameraState {
+        let mut yaw = f64::from(self.yaw.to_degrees()).rem_euclid(360.0);
+        if yaw > 180.0 {
+            yaw -= 360.0;
+        }
         voxstrata_doc::CameraState {
             target: self.target.to_array().map(f64::from),
-            yaw: f64::from(self.yaw.to_degrees()),
+            yaw,
             pitch: f64::from(self.pitch.to_degrees()),
             distance: f64::from(self.distance),
         }
+    }
+
+    /// Take the camera `state` (a link's): at once where the view is fitted, else once it is.
+    pub fn restore(&mut self, state: voxstrata_doc::CameraState) {
+        self.restored = Some(state);
+        if self.fitted.is_some() {
+            self.take_restored();
+        }
+    }
+
+    fn take_restored(&mut self) {
+        if let Some(c) = self.restored.take() {
+            self.target = Vec3::from(c.target.map(|v| v as f32));
+            self.distance = (c.distance as f32).max(1e-3);
+            self.yaw = (c.yaw as f32).to_radians();
+            self.pitch = (c.pitch as f32).to_radians().clamp(-1.54, 1.54);
+            self.spin = Vec2::ZERO;
+            self.touched = true;
+        }
+    }
+
+    /// Whether the camera is where the user or a link put it (else it is the fitted one, which
+    /// a link leaves out).
+    pub fn touched(&self) -> bool {
+        self.touched
     }
 
     /// Screen points per world unit at the target, for a view `height` points tall.
@@ -93,10 +132,12 @@ impl ViewState {
     /// Back to where it started.
     pub fn reset(&mut self) {
         (self.target, self.distance, self.yaw, self.pitch) = self.home;
+        self.restored = None;
         if let Some(aspect) = self.fitted {
             self.fit(aspect);
         }
         self.spin = Vec2::ZERO;
+        self.touched = false;
     }
 
     /// Move to the distance at which the box fills [`FIT`] of a view of `aspect` (width / height)
@@ -138,16 +179,29 @@ impl ViewState {
         self.distance = far;
         self.home.1 = far;
         self.fitted = Some(aspect);
+        self.take_restored();
     }
 
-    /// Whether the view still needs fitting to its first size.
-    pub fn needs_fit(&self) -> bool {
-        self.fitted.is_none()
+    /// Fit the view to `aspect` (width / height) where it is not fitted to it: at first, and
+    /// whenever its shape changes. A camera nobody moved is then the fitted one of that shape,
+    /// whatever shapes the view had before (a link leaves such a camera out, and a window of
+    /// the same size opened on the link shows the same picture); a camera the user or a link
+    /// put stays where it is, and its home is the fit of the new shape.
+    pub fn fit_to(&mut self, aspect: f32) {
+        match self.fitted {
+            Some(at) if (at - aspect).abs() <= 1e-5 * aspect.abs() => {}
+            Some(_) if self.touched => {
+                let put = (self.target, self.distance, self.yaw, self.pitch);
+                (self.target, self.distance, self.yaw, self.pitch) = self.home;
+                self.fit(aspect);
+                (self.target, self.distance, self.yaw, self.pitch) = put;
+            }
+            _ => self.fit(aspect),
+        }
     }
 
     /// Keep turning about the vertical at `rate` radians a second (as after a release, without
     /// slowing down): the benchmark's interaction.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn keep_turning(&mut self, rate: f32) {
         self.spin = Vec2::new(rate, 0.0);
     }
@@ -157,27 +211,56 @@ impl ViewState {
         self.spin.length() > 0.02
     }
 
-    /// Mouse and touch: a drag turns, the secondary button pans,
-    /// the wheel zooms; a release keeps the turn going and lets it slow down.
+    /// Turn as a drag by `d` points does on a view `size` points tall; the rate, radians each
+    /// point.
+    fn turn_by(&mut self, d: Vec2, size: f32) -> Vec2 {
+        let rate = Vec2::new(-d.x, d.y) * (3.0 / size);
+        self.yaw += rate.x;
+        self.pitch = (self.pitch + rate.y).clamp(-1.54, 1.54);
+        rate
+    }
+
+    /// Pan as a drag by `d` points does on a view `size` points tall: the target follows the
+    /// pointer.
+    fn pan_by(&mut self, d: Vec2, size: f32) {
+        let cam = self.camera();
+        let forward = (cam.target - cam.eye).normalize();
+        let right = forward.cross(Vec3::Z).normalize_or(Vec3::X);
+        let up = right.cross(forward);
+        let scale = 1.0 / self.points_per_unit(size);
+        self.target += (-right * d.x + up * d.y) * scale;
+    }
+
+    /// The mouse, touch and the view's keys ([`crate::input::view_keys`]): a drag (of one
+    /// finger) turns, a drag with Shift held or of the secondary button pans, two fingers pan
+    /// and pinch, the wheel zooms, a double click (or tap) resets; a release keeps the turn going
+    /// and lets it slow down. The arrows turn as a drag of [`crate::input::KEY_POINTS`], with
+    /// Shift they pan as far, + and - zoom, Home or 0 resets.
     pub fn interact(&mut self, ui: &Ui, response: &Response) {
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         let size = response.rect.height().max(1.0);
+        let keys = crate::input::view_keys(ui, response);
+        let two = crate::input::two_fingers(ui, response);
+        let shift = ui.input(|i| i.modifiers.shift);
         let mut moved = false;
-        if response.dragged_by(egui::PointerButton::Primary) {
+        if let Some((_, by)) = two {
+            // two fingers: the first one's drag turns nothing
+            self.spin = Vec2::ZERO;
+            if by != Vec2::ZERO {
+                self.pan_by(by, size);
+                moved = true;
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) && !shift {
             let d = response.drag_delta();
-            let rate = Vec2::new(-d.x, d.y) * (3.0 / size);
-            self.yaw += rate.x;
-            self.pitch = (self.pitch + rate.y).clamp(-1.54, 1.54);
+            let rate = self.turn_by(d, size);
             self.spin = rate / dt.max(1e-3);
             moved = d != Vec2::ZERO;
-        } else if response.dragged_by(egui::PointerButton::Secondary) {
+        } else if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Primary)
+        {
             let d = response.drag_delta();
-            let cam = self.camera();
-            let forward = (cam.target - cam.eye).normalize();
-            let right = forward.cross(Vec3::Z).normalize_or(Vec3::X);
-            let up = right.cross(forward);
-            let scale = 1.0 / self.points_per_unit(size);
-            self.target += (-right * d.x + up * d.y) * scale;
+            self.spin = Vec2::ZERO;
+            self.pan_by(d, size);
             moved = d != Vec2::ZERO;
         } else if !response.dragged() && self.spinning() {
             self.yaw += self.spin.x * dt;
@@ -192,16 +275,33 @@ impl ViewState {
         if response.drag_stopped() && ui.input(|i| i.pointer.velocity().length()) < 20.0 {
             self.spin = Vec2::ZERO;
         }
-        if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                self.distance = (self.distance * (-scroll * 0.002).exp()).max(1e-3);
+        if response.hovered() || two.is_some() {
+            // the wheel, and a pinch (or the wheel with Ctrl or Cmd held, which egui reads as one)
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if scroll != 0.0 || pinch != 1.0 {
+                self.distance = (self.distance * (-scroll * 0.002).exp() / pinch).max(1e-3);
                 moved = true;
             }
         }
-        if response.double_clicked() {
+        if keys.arrows != Vec2::ZERO {
+            let d = keys.arrows * crate::input::KEY_POINTS;
+            self.spin = Vec2::ZERO;
+            if keys.shift {
+                self.pan_by(d, size);
+            } else {
+                self.turn_by(d, size);
+            }
+            moved = true;
+        }
+        if keys.zoom != 0 {
+            self.distance = (self.distance / crate::input::ZOOM_STEP.powi(keys.zoom)).max(1e-3);
+            moved = true;
+        }
+        if response.double_clicked() || keys.fit {
             self.reset();
             moved = true;
+        } else if moved {
+            self.touched = true;
         }
         self.moving = moved;
     }
@@ -290,6 +390,40 @@ mod tests {
                 (p.x / p.w).abs().max((p.y / p.w).abs())
             })
             .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_view_of_another_shape_is_fitted_again_where_nobody_moved_it() {
+        let (lo, hi) = (Vec3::ZERO, Vec3::new(100.0, 100.0, 20.0));
+        let fresh = |aspect: f32| {
+            let mut v = ViewState::new(lo, hi);
+            v.fit_to(aspect);
+            v
+        };
+        // fitted to its first shape, then of another: as a view which starts with that one
+        let mut v = fresh(1.6);
+        v.fit_to(0.7);
+        assert_eq!(v.state(), fresh(0.7).state());
+        assert!(!v.touched());
+        // moved by the user it stays where it was put, and its home is the fit of its shape
+        let mut v = fresh(1.6);
+        v.restore(voxstrata_doc::CameraState {
+            target: [10.0, 20.0, 5.0],
+            yaw: 30.0,
+            pitch: 20.0,
+            distance: 400.0,
+        });
+        let put = v.state();
+        v.fit_to(0.7);
+        assert_eq!(v.state(), put);
+        assert!(v.touched());
+        v.reset();
+        assert_eq!(v.state(), fresh(0.7).state());
+        // the same shape again changes nothing
+        let mut v = fresh(1.6);
+        v.distance *= 2.0;
+        v.fit_to(1.6);
+        assert!((extent(&v, 1.6) - FIT).abs() > 0.1);
     }
 
     #[test]

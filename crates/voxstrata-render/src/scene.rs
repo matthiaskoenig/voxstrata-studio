@@ -17,6 +17,9 @@ pub struct RenderScene {
     pub views: Vec<View>,
     /// The layers, shared by the views that list them.
     pub layers: Vec<Layer>,
+    /// The bricks of the atlas the rays of each volume may ask for: past them they draw it from
+    /// coarser levels ([`crate::Renderer::volumes_coarser`]). None: as many as the atlas holds.
+    pub volume_bricks: Option<u32>,
 }
 
 /// One view: a camera, a background and the layers it shows.
@@ -68,6 +71,83 @@ pub enum LayerKind {
     Glyphs(GlyphLayer),
     /// Segments of a given width in pixels (pressure lines, flow lines).
     Lines(LinesLayer),
+    /// The surface of a mesh or a cut of it, coloured by its values (FEM results).
+    Fem(FemLayer),
+    /// Points as spheres of a size on the screen (the terminals of vessel trees).
+    Points(PointsLayer),
+    /// The tiles of a slide's pyramid on the plane z = 0, under what else is drawn.
+    Slide(SlideLayer),
+}
+
+/// A slide ([`crate::Renderer::add_slide`]) as one layer: its tiles on the plane z = 0 of the
+/// world, the level whose pixel is about a device pixel, under everything else in a 2D view
+/// (an orthographic camera along z) and a plane behind what lies on z = 0 in others. Its
+/// colours as stored are changed by `brightness` (added) and `contrast` (about the middle
+/// grey), then drawn at `opacity`. Never picked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SlideLayer {
+    /// The slide.
+    pub slide: crate::SlideId,
+    /// Added to its colours, -1 to 1 (0: as stored).
+    pub brightness: f32,
+    /// Its colours' distance from the middle grey scaled, 0 up (1: as stored).
+    pub contrast: f32,
+    /// Its opacity, 0 to 1.
+    pub opacity: f32,
+}
+
+/// The id of a set of points the host added to the renderer.
+pub type PointsId = u64;
+
+/// A point of a set: where it is, its label and its value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Point {
+    /// Where it is.
+    pub at: Vec3,
+    /// Its label: an index into the colours of [`PointColour::Label`].
+    pub label: u32,
+    /// Its value (NaN: none), which [`PointColour::Value`] colours it by.
+    pub value: f32,
+}
+
+/// What colours points.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PointColour {
+    /// The colour of their label (linear RGBA, by label; a label past the list, or past 32, is
+    /// grey).
+    Label(Vec<[f32; 4]>),
+    /// Their value in a colour map; a point without a value is grey.
+    Value {
+        /// The scale of the values.
+        scale: Scale,
+        /// The colour map.
+        colormap: Colormap,
+    },
+    /// One colour (linear RGBA).
+    One([f32; 4]),
+}
+
+/// Points ([`crate::Renderer::add_points`]) as one layer: sphere impostors `radius_px` pixels in
+/// radius at any distance, lit by the light at the camera, depth tested as spheres; those on the
+/// side a clip cuts away are not drawn. See-through below an opacity of 1.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PointsLayer {
+    /// The points.
+    pub points: PointsId,
+    /// Their radius on the screen, px.
+    pub radius_px: f32,
+    /// What colours them.
+    pub colour: PointColour,
+    /// The labels whose points are drawn, a bit each (a label past 31 is always drawn).
+    pub labels_shown: u32,
+    /// Their opacity, 0 to 1.
+    pub opacity: f32,
+    /// The cut; none draws them all.
+    pub clip: Option<Clip>,
 }
 
 /// An arrow of a vector field: centred on `at`, along `dir` (of length 1), `length` world units
@@ -84,14 +164,16 @@ pub struct Arrow {
     pub length: f32,
     /// The speed it is coloured by.
     pub speed: f32,
+    /// The normal of the plane it lies on (its head opens in it).
+    pub normal: Vec3,
 }
 
 impl Arrow {
-    /// The arrow's strokes on the plane of normal `normal`: its shaft and the two of its head.
-    pub fn strokes(&self, normal: Vec3) -> [[Vec3; 2]; 3] {
+    /// The arrow's strokes: its shaft and the two of its head.
+    pub fn strokes(&self) -> [[Vec3; 2]; 3] {
         let half = self.dir * (0.5 * self.length);
         let (tail, tip) = (self.at - half, self.at + half);
-        let side = normal.cross(self.dir).normalize_or_zero();
+        let side = self.normal.cross(self.dir).normalize_or_zero();
         let back = tip - self.dir * (0.35 * self.length);
         let aside = side * (0.2 * self.length);
         [[tail, tip], [tip, back + aside], [tip, back - aside]]
@@ -114,8 +196,6 @@ pub struct GlyphLayer {
     pub from: f32,
     /// Their opacity, 0 to 1 (0 draws none).
     pub opacity: f32,
-    /// The normal of the plane they lie on (their heads open in it).
-    pub normal: Vec3,
 }
 
 /// A segment with a value (what colours it by value; never NaN, which would make a scene unequal
@@ -129,6 +209,9 @@ pub struct Segment {
     pub b: Vec3,
     /// Its value (its colour by value).
     pub value: f32,
+    /// The normal of the surface it lies on (0: on none): it is drawn over that surface over its
+    /// whole width, also where the surface is seen at an angle.
+    pub normal: Vec3,
 }
 
 /// What colours lines.
@@ -272,6 +355,100 @@ pub struct MeshLayer {
     pub clip: Option<Clip>,
     /// Whether the light at the camera shades it (else flat).
     pub lit: bool,
+}
+
+/// The id of a FEM surface the host added to the renderer.
+pub type FemId = u64;
+
+/// The tags a triangle of a FEM surface carries, as the bits of a u32.
+pub const FEM_TAGS: u32 = 32;
+
+/// The triangles of a FEM surface: a mesh's boundary with its walls inside, or a cut of it.
+/// Its fields are those of the kernels' surfaces and cuts, so that either converts as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FemGeometry {
+    /// The points the triangles span (a mesh's vertices, or a cut's points), world units.
+    pub positions: Vec<[f32; 3]>,
+    /// The triangles, indices into `positions`, wound counterclockwise seen from the side they
+    /// face.
+    pub triangles: Vec<[u32; 3]>,
+    /// The mesh cell of each triangle: what its cell value is and what a pick names.
+    pub cell_of: Vec<u32>,
+    /// The tags of each triangle: bit `k` for the wall of tag `k` (below [`FEM_TAGS`]).
+    pub tags: Vec<u32>,
+    /// The triangles of the boundary: the first `boundary` of `triangles`, always drawn. Those
+    /// after it are walls inside the mesh, each face twice (wound out of the cell on each of its
+    /// sides): drawn from the side each faces, and only while one of its tags is shown. A cut is
+    /// all boundary.
+    pub boundary: u32,
+    /// The edges [`EdgeStyle::Boundary`] draws, each a pair of indices into `positions` which
+    /// is a side of a triangle: a surface's feature edges, a cut's outline.
+    pub edges: Vec<[u32; 2]>,
+}
+
+/// The values of a FEM surface at one time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FemValues<'a> {
+    /// One value per position of the geometry (a P1 field; for a cut, interpolated to its
+    /// points), interpolated linearly across each triangle.
+    Nodal(&'a [f32]),
+    /// One value per cell of the mesh, indexed by the triangles' `cell_of`: each triangle flat.
+    PerCell(&'a [f32]),
+}
+
+/// Which edges of a FEM surface are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum EdgeStyle {
+    /// None.
+    #[default]
+    Off,
+    /// The geometry's `edges`: a surface's feature edges, a cut's outline.
+    Boundary,
+    /// Every side of every triangle.
+    All,
+}
+
+/// A FEM surface ([`crate::Renderer::add_fem`]) coloured by its values
+/// ([`crate::Renderer::set_fem_values`]): P1 values interpolated per pixel, cell values flat,
+/// the scale (log too) applied per pixel. A value which is not finite is missing: drawn in
+/// `missing`, or not at all where its alpha is 0; a triangle with a missing P1 value at a
+/// corner is missing whole. Edges are drawn in the same pass from the triangles' barycentric
+/// coordinates, a pixel wide and 0.3 black over the colours, their width fading out below
+/// about 9 px of length (so a dense mesh is not dark). The clip keeps a point exactly on its
+/// plane above it (as a cut of the mesh at the plane does), so that a face on the plane is
+/// either the cut's or the boundary's, never both; a wall on the plane is the cut's on either
+/// side.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FemLayer {
+    /// The surface.
+    pub fem: FemId,
+    /// How values map to the colour map.
+    pub scale: Scale,
+    /// The colour map.
+    pub colormap: Colormap,
+    /// The edges drawn.
+    pub edges: EdgeStyle,
+    /// The tags shown, a bit per tag: a wall inside is drawn while one of its tags is.
+    pub tags_shown: u32,
+    /// Whether the faces of a tag shown are tinted: half its colour over the field.
+    pub tag_tint: bool,
+    /// The tags' colours (linear RGBA, by tag; a tag past the list is grey).
+    pub tag_colours: Vec<[f32; 4]>,
+    /// Whether the light at the camera shades it (else flat).
+    pub lit: bool,
+    /// Its opacity, 0 to 1 (below 1 see-through).
+    pub opacity: f32,
+    /// The cut; none draws it whole.
+    pub clip: Option<Clip>,
+    /// The colour of a missing value (linear RGBA, not premultiplied; alpha 0 draws nothing).
+    pub missing: [f32; 4],
+    /// Whether it lies on a surface drawn under it (a geometry's areas on a raster's plane or a
+    /// result's surface): drawn just in front of it, as lines on a surface are, never through
+    /// it; nothing moves it.
+    pub on_surface: bool,
 }
 
 /// An axis of the grid: a slice's normal.
@@ -461,7 +638,9 @@ pub const EDGE_MIN_PX: f32 = 4.0;
 pub type VolumeId = u64;
 
 /// The colour maps of the renderer: 256-entry sRGB tables (those of voxstrata-viewer), sampled
-/// linearly between their entries by every pass.
+/// linearly between their entries by every pass. The categorical map is [`CATEGORIES`] blocks of
+/// one colour each: value `k` of an image of categories falls in block `k` over the range
+/// `[-0.5, CATEGORIES - 0.5]` ([`Colormap::categorical_range`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Colormap {
@@ -476,7 +655,25 @@ pub enum Colormap {
     Diverging,
     /// grey, black to white
     Grey,
+    /// a colour for each category of an image of states, [`CATEGORIES`] of them
+    Categorical,
 }
+
+/// The categories the categorical map tells apart: its blocks.
+pub const CATEGORIES: usize = 8;
+
+/// The colours of the categorical map's blocks, sRGB: hues told apart by most readers (Okabe
+/// and Ito's), on light and dark grounds alike, the first a quiet one for the ground state.
+pub const CATEGORY_COLOURS: [[u8; 3]; CATEGORIES] = [
+    [0x9a, 0x8b, 0x7a],
+    [0xe6, 0x9f, 0x00],
+    [0x00, 0x72, 0xb2],
+    [0xcc, 0x79, 0xa7],
+    [0x56, 0xb4, 0xe9],
+    [0x00, 0x9e, 0x73],
+    [0xf0, 0xe4, 0x42],
+    [0x6b, 0x6b, 0x6b],
+];
 
 /// A colour table: 256 sRGB entries.
 type Table = [[u8; 3]; 256];
@@ -492,8 +689,8 @@ fn decode(hex: &str) -> Table {
 }
 
 /// The tables of the maps, in the order of [`Colormap::ALL`].
-fn tables() -> &'static [Table; 5] {
-    static TABLES: std::sync::OnceLock<[Table; 5]> = std::sync::OnceLock::new();
+fn tables() -> &'static [Table; 6] {
+    static TABLES: std::sync::OnceLock<[Table; 6]> = std::sync::OnceLock::new();
     TABLES.get_or_init(|| {
         use crate::colormap_tables::{CIVIDIS, DIVERGING, MAGMA, VIRIDIS};
         [
@@ -502,19 +699,32 @@ fn tables() -> &'static [Table; 5] {
             decode(MAGMA),
             decode(DIVERGING),
             std::array::from_fn(|k| [k as u8; 3]),
+            std::array::from_fn(|k| CATEGORY_COLOURS[k * CATEGORIES / 256]),
         ]
     })
 }
 
 impl Colormap {
     /// Every colour map, in the order of their rows in the colour texture.
-    pub const ALL: [Colormap; 5] = [
+    pub const ALL: [Colormap; 6] = [
         Colormap::Viridis,
         Colormap::Cividis,
         Colormap::Magma,
         Colormap::Diverging,
         Colormap::Grey,
+        Colormap::Categorical,
     ];
+
+    /// The range of values over which category `k` takes block `k` of the categorical map: the
+    /// middle of each block a whole number.
+    pub fn categorical_range() -> [f32; 2] {
+        [-0.5, CATEGORIES as f32 - 0.5]
+    }
+
+    /// The colour of category `k` (the last block's past it), sRGB in 0..1.
+    pub fn category(k: usize) -> [f32; 3] {
+        CATEGORY_COLOURS[k.min(CATEGORIES - 1)].map(|c| f32::from(c) / 255.0)
+    }
 
     /// The row of the map in the colour texture.
     pub fn row(self) -> usize {
@@ -550,6 +760,7 @@ impl Colormap {
             Colormap::Magma => "magma",
             Colormap::Diverging => "diverging",
             Colormap::Grey => "grey",
+            Colormap::Categorical => "categorical",
         }
     }
 }
@@ -595,26 +806,26 @@ impl Scale {
         matches!(self, Scale::Log { .. })
     }
 
-    /// The place of `v` in the colour map, 0 to 1; none for NaN (no value).
+    /// The place of `v` in the colour map, 0 to 1; none for NaN (no value). On a range of no
+    /// width, linear or log, a value below it is at 0, one at it at 0.5, one above it at 1.
     pub fn map(self, v: f32) -> Option<f32> {
         if v.is_nan() {
             return None;
         }
+        let [lo, hi] = self.ends();
+        if lo == hi {
+            // a range of no width (an auto range of a constant field), linear or log: its
+            // value in the middle
+            return Some(if v > lo {
+                1.0
+            } else if v < lo {
+                0.0
+            } else {
+                0.5
+            });
+        }
         let t = match self {
-            Scale::Linear { lo, hi } => {
-                let width = hi - lo;
-                if width == 0.0 {
-                    if v > lo {
-                        1.0
-                    } else if v < lo {
-                        0.0
-                    } else {
-                        0.5
-                    }
-                } else {
-                    (v - lo) / width
-                }
-            }
+            Scale::Linear { lo, hi } => (v - lo) / (hi - lo),
             Scale::Log { lo, hi } => {
                 if v <= lo {
                     0.0
@@ -676,4 +887,22 @@ pub struct BoxLayer {
     pub max: Vec3,
     /// The line colour (linear RGBA).
     pub color: [f32; 4],
+    /// What fills the box: along it the outline is not drawn.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fill: BoxFill,
+}
+
+/// What fills a box an outline is drawn of, opaque: the edges of the box are the edges of what
+/// fills it there, and the outline is drawn where they are not (a line along an edge of a body
+/// shows by turns, pixel by pixel, and as dots beside it).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BoxFill {
+    /// Nothing: all of the outline is drawn.
+    #[default]
+    Nothing,
+    /// All of it: none of the outline is drawn.
+    Whole,
+    /// The side a clip keeps: the outline is drawn on the side it cuts away.
+    Kept(Clip),
 }

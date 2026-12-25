@@ -15,7 +15,18 @@ fn store(path: &str, written: u32) -> StoreEntry {
 }
 
 fn client(fake: &FakeServe, token: Option<&str>) -> ServeClient {
-    ServeClient::new(fake.base().clone(), token.map(str::to_owned))
+    match token {
+        Some(token) => ServeClient::with_token(fake.base().clone(), token),
+        None => ServeClient::new(fake.base().clone(), None),
+    }
+}
+
+/// The stream open with `stores` and no runs.
+fn open(stores: Vec<StoreEntry>) -> StreamEvent {
+    StreamEvent::Open {
+        stores,
+        runs: Vec::new(),
+    }
 }
 
 /// The events within `wait`, until `done` says enough.
@@ -58,7 +69,7 @@ fn the_list_updates_from_events_and_reconnects_after_a_drop() {
     assert_eq!(
         first,
         vec![
-            StreamEvent::Open,
+            open(vec![store("runs/a", 1)]),
             StreamEvent::Message(ServeMessage::Store(store("runs/a", 1)))
         ]
     );
@@ -80,7 +91,7 @@ fn the_list_updates_from_events_and_reconnects_after_a_drop() {
         &again[0],
         StreamEvent::Dropped { retry_in: Some(d), .. } if *d == Duration::from_secs(1)
     ));
-    assert_eq!(again[1], StreamEvent::Open);
+    assert_eq!(again[1], open(vec![store("runs/a", 3)]));
     assert!(dropped.elapsed() >= Duration::from_millis(900));
     assert_eq!(
         again[2],
@@ -108,42 +119,99 @@ fn a_server_needing_a_token_asks_once() {
         }]
     );
     std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(fake.connections(), 1);
+    // (its info and once its lists)
+    assert_eq!(fake.refused(), 2);
     let with = client(&fake, Some("s3cret"));
     assert_eq!(pollster::block_on(with.stores()).unwrap().len(), 1);
 }
 
-#[test]
-fn an_address_that_is_no_server_says_so_once() {
-    // nothing listens
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let nobody = ServeClient::new(
-        Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap(),
-        None,
-    );
-    assert_eq!(pollster::block_on(nobody.info()), Err(ServeError::NoServer));
-    // something else listens: a web page
+/// A server which answers every request with `answer`.
+fn answering(answer: String) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut buffer = [0u8; 2048];
             let _ = stream.read(&mut buffer);
-            let body = "<html>hello</html>";
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let _ = write!(stream, "{answer}");
         }
     });
-    let page = ServeClient::new(Url::parse(&format!("http://{addr}/")).unwrap(), None);
-    assert_eq!(pollster::block_on(page.info()), Err(ServeError::NoServer));
+    Url::parse(&format!("http://{addr}/")).unwrap()
+}
+
+/// An answer of status `status` holding `body`.
+fn http(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[test]
+fn an_address_that_is_no_server_says_so_once() {
+    // something else answers: a web page, a host without such a file, object storage, another
+    // format of the API
+    let other = r#"{"type":"info","format":"serve-9","voxstrata":"9.0.0","formats":[],"runs":false,"max_runs":0}"#;
+    for answer in [
+        http("200 OK", "<html>hello</html>"),
+        http("404 Not Found", "<html>none</html>"),
+        http("403 Forbidden", "<Error><Code>AccessDenied</Code></Error>"),
+        http("200 OK", other),
+    ] {
+        let page = ServeClient::new(answering(answer.clone()), None);
+        assert_eq!(
+            pollster::block_on(page.info()),
+            Err(ServeError::NoServer),
+            "{answer}"
+        );
+    }
+    // a server which answers with its own words is one
+    let words = r#"{"type":"error","message":"the host h is not served"}"#;
+    let refusing = ServeClient::new(answering(http("403 Forbidden", words)), None);
+    assert_eq!(
+        pollster::block_on(refusing.info()),
+        Err(ServeError::Refused {
+            status: 403,
+            message: "the host h is not served".to_owned()
+        })
+    );
+}
+
+#[test]
+fn an_address_nothing_answers_at_is_not_reached() {
+    // nothing listens on the port, or the connection closes without an answer
+    let down = FakeServe::start(Vec::new(), None);
+    down.set_down(true);
+    for base in [
+        Url::parse("http://127.0.0.1:1/").unwrap(),
+        down.base().clone(),
+    ] {
+        let e = pollster::block_on(ServeClient::new(base.clone(), None).info()).unwrap_err();
+        assert!(matches!(e, ServeError::Unreachable(_)), "{base}: {e:?}");
+    }
+    // up again it answers
+    down.set_down(false);
+    assert!(pollster::block_on(client(&down, None).info()).is_ok());
+}
+
+#[test]
+fn a_store_made_again_is_found_at_its_new_address() {
+    let fake = FakeServe::start(vec![store("runs/a", 3), store("runs/b", 1)], None);
+    let client = client(&fake, None);
+    let old = client.store_url(&store("runs/a", 3));
+    let now = testing::made_again(store("runs/a", 1), "ba9876543210");
+    fake.set_stores(vec![now, store("runs/b", 1)]);
+    let current = |url: &str| pollster::block_on(client.current_url(url)).unwrap();
+    let expected = format!("{}g/ba9876543210/stores/runs/a/result.zarr", fake.base());
+    assert_eq!(current(&old), Some(expected.clone()));
+    assert_eq!(
+        current(&format!("{}stores/runs/a/result.zarr", fake.base())),
+        Some(expected)
+    );
+    // a store no longer listed, or of another server
+    assert_eq!(current(&old.replace("runs/a", "runs/c")), None);
+    assert_eq!(current("http://h/g/0123456789ab/stores/runs/a"), None);
 }
 
 #[test]
@@ -181,4 +249,24 @@ fn a_started_run_streams_and_stop_says_so() {
     assert_eq!(stopped.state, RunState::Stopped);
     let got = collect(&stream, Duration::from_secs(5), |got| !got.is_empty());
     assert_eq!(got, vec![StreamEvent::Message(ServeMessage::Run(stopped))]);
+}
+
+#[test]
+fn a_client_asks_with_a_token_only_the_server_it_was_given_for() {
+    use voxstrata_compute::serve::Credential;
+    let locked = FakeServe::start(vec![store("runs/a", 3)], Some("s3cret"));
+    let other = FakeServe::start(vec![store("runs/b", 3)], Some("s3cret"));
+    let given = Credential::new(locked.base().as_str(), "s3cret");
+    // its own server takes it
+    let own = ServeClient::new(locked.base().clone(), given.clone());
+    assert!(own.credential().is_some());
+    assert!(pollster::block_on(own.stores()).is_ok());
+    // a client of another server is not given it: that server, which would take the very same
+    // token, is asked without one
+    let foreign = ServeClient::new(other.base().clone(), given);
+    assert!(foreign.credential().is_none());
+    assert_eq!(
+        pollster::block_on(foreign.stores()).unwrap_err(),
+        ServeError::Unauthorized
+    );
 }

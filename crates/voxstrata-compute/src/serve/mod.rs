@@ -23,6 +23,7 @@ pub use contracts::serve::{
 };
 pub use sse::SseParser;
 pub use url::Url;
+pub use voxstrata_data::Credential;
 
 #[cfg(not(target_arch = "wasm32"))]
 use native as transport;
@@ -32,10 +33,13 @@ use web as transport;
 /// Why a request to a server failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ServeError {
-    /// Nothing at the address answers as `voxstrata serve` (nothing listens, or something else
-    /// does).
-    #[error("no voxstrata server answers at this address")]
+    /// What answers at the address is not `voxstrata serve`.
+    #[error("what answers at this address is not voxstrata serve")]
     NoServer,
+    /// Nothing answers at the address, or a browser does not let the page read what does: why,
+    /// as far as it is known.
+    #[error("{0}")]
+    Unreachable(String),
     /// The server needs its token (none given, or another).
     #[error("the server needs its token")]
     Unauthorized,
@@ -55,8 +59,15 @@ pub enum ServeError {
 /// What an event stream brings.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
-    /// The stream (re)connected: the stores and runs follow, then their changes.
-    Open,
+    /// The stream (re)connected: the stores and runs of the server, asked for just before (what
+    /// serve-1 sends of them at the connection has no end to wait for). Each comes again as a
+    /// message, then their changes.
+    Open {
+        /// The stores listed.
+        stores: Vec<StoreEntry>,
+        /// The runs listed.
+        runs: Vec<RunRecord>,
+    },
     /// A message of the server.
     Message(ServeMessage),
     /// The stream dropped; it connects again after `retry_in`, none: not again (the token is
@@ -138,7 +149,7 @@ impl Sink {
 #[derive(Debug, Clone)]
 pub struct ServeClient {
     base: Url,
-    token: Option<String>,
+    credential: Option<Credential>,
 }
 
 /// The message of an error answer: the server's own words where it gave them.
@@ -153,17 +164,40 @@ fn refusal(status: u16, body: &str) -> ServeError {
     ServeError::Refused { status, message }
 }
 
+/// The store the address `href` below a server's root serves (`g/<generation>/stores/<store>`, or
+/// `stores/<store>`), without its generation.
+pub fn store_below(href: &str) -> Option<&str> {
+    let href = href.trim_matches('/');
+    let store = match href.strip_prefix("g/") {
+        Some(rest) => rest.split_once('/')?.1.strip_prefix("stores/")?,
+        None => href.strip_prefix("stores/")?,
+    };
+    (!store.is_empty()).then_some(store)
+}
+
 impl ServeClient {
-    /// The client of the server at `base` (its root, where `/api` is), sending `token` as a
-    /// bearer token.
-    pub fn new(mut base: Url, token: Option<String>) -> ServeClient {
+    /// The client of the server at `base` (its root, where `/api` is), asked with `credential`
+    /// where that was given for this server (one given for another is not kept).
+    pub fn new(mut base: Url, credential: Option<Credential>) -> ServeClient {
         if !base.path().ends_with('/') {
             let path = format!("{}/", base.path());
             base.set_path(&path);
         }
         base.set_query(None);
         base.set_fragment(None);
-        ServeClient { base, token }
+        let credential = credential.filter(|c| c.covers(base.as_str()));
+        ServeClient { base, credential }
+    }
+
+    /// The client of the server at `base`, asked with `token`: a token typed for this server,
+    /// or one its own address held.
+    pub fn with_token(base: Url, token: &str) -> ServeClient {
+        let client = ServeClient::new(base, None);
+        let credential = Credential::new(client.base.as_str(), token);
+        ServeClient {
+            credential,
+            ..client
+        }
     }
 
     /// The server's root.
@@ -171,9 +205,9 @@ impl ServeClient {
         &self.base
     }
 
-    /// The token sent.
-    pub fn token(&self) -> Option<&str> {
-        self.token.as_deref()
+    /// The token the server is asked with, and that it is this server's.
+    pub fn credential(&self) -> Option<&Credential> {
+        self.credential.as_ref()
     }
 
     /// The URL of `path` below the root (`api/stores`).
@@ -190,6 +224,16 @@ impl ServeClient {
             .to_owned()
     }
 
+    /// The status and text answered to `method` on `path` (with `body`).
+    async fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), ServeError> {
+        transport::request(method, &self.url(path), self.credential.as_ref(), body).await
+    }
+
     /// The message answered to `method` on `path` (with `body`), or why there is none.
     async fn call(
         &self,
@@ -197,21 +241,45 @@ impl ServeClient {
         path: &str,
         body: Option<String>,
     ) -> Result<ServeMessage, ServeError> {
-        let (status, text) =
-            transport::request(method, &self.url(path), self.token.as_deref(), body).await?;
+        let (status, text) = self.ask(method, path, body).await?;
         if !(200..300).contains(&status) {
             return Err(refusal(status, &text));
         }
         serde_json::from_str(&text).map_err(|_| ServeError::NoServer)
     }
 
-    /// What the server is; [`ServeError::NoServer`] where it is none (another format too).
+    /// What the server is; [`ServeError::NoServer`] where what answers is none (another format
+    /// of its API too): a page, a bucket, a host without such a file.
     pub async fn info(&self) -> Result<ServeInfo, ServeError> {
-        match self.call("GET", "api", None).await {
+        let (status, text) = self.ask("GET", "api", None).await?;
+        match serde_json::from_str::<ServeMessage>(&text) {
             Ok(ServeMessage::Info(info)) if info.format == SERVE_FORMAT => Ok(info),
-            Ok(_) | Err(ServeError::Refused { status: 404, .. }) => Err(ServeError::NoServer),
-            Err(e) => Err(e),
+            // the server's own refusal, in its words
+            Ok(ServeMessage::Error { .. }) if status != 404 => Err(refusal(status, &text)),
+            _ if status == 401 || status >= 500 => Err(refusal(status, &text)),
+            _ => Err(ServeError::NoServer),
         }
+    }
+
+    /// The store at `url` of this server, whatever its generation (none: `url` is no address of
+    /// a store of this server).
+    pub fn store_of<'a>(&self, url: &'a str) -> Option<&'a str> {
+        let url = url.split(['?', '#']).next()?;
+        store_below(url.strip_prefix(self.base.as_str())?)
+    }
+
+    /// The address now of the store at `url`, which its server served there
+    /// (`g/<generation>/stores/<store>`, or `stores/<store>`): its current generation's, where
+    /// the server still lists it (none: it does not, or `url` is of no such address).
+    pub async fn current_url(&self, url: &str) -> Result<Option<String>, ServeError> {
+        let Some(wanted) = self.store_of(url) else {
+            return Ok(None);
+        };
+        let stores = self.stores().await?;
+        Ok(stores
+            .iter()
+            .find(|s| store_below(&s.href) == Some(wanted))
+            .map(|s| self.store_url(s)))
     }
 
     /// The stores found below the served directory.
@@ -228,6 +296,15 @@ impl ServeClient {
             ServeMessage::Runs { runs } => Ok(runs),
             _ => Err(ServeError::NoServer),
         }
+    }
+
+    /// The stores and runs an event stream opens with, asked for before it is: what changes
+    /// after them is among its events, so none of these is older than what they say.
+    async fn opening(&self) -> Result<StreamEvent, ServeError> {
+        Ok(StreamEvent::Open {
+            stores: self.stores().await?,
+            runs: self.runs().await?,
+        })
     }
 
     /// Start a run.
@@ -257,7 +334,7 @@ impl ServeClient {
             wake: Arc::new(wake),
             stop: stop.clone(),
         };
-        transport::follow(self.url("api/events"), self.token.clone(), sink);
+        transport::follow(self.clone(), sink);
         EventStream { events, stop }
     }
 }

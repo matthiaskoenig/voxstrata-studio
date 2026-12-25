@@ -161,6 +161,9 @@ decided, why, and what it costs if wrong. `Task N` is the task of
 
 ## Deferred minors
 
+All of these were done in M2: the legends' and panels' minors (level marks, the image's info)
+with the legends, the others with opening and errors.
+
 - eight panels: the coarse-note path is untested with a store that does not fit at level 0; no per-panel bound on 3D ray requests
 - a failed open of a variable is not retried (no Retry over HTTP)
 - exports go to the working directory, which is $HOME or / from a launcher

@@ -8,7 +8,7 @@ mod synthetic;
 
 pub use synthetic::Synthetic;
 
-use voxstrata_render::volume::{BRICK, BrickKey, CORE, VolumeGrid};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey, CORE, VolumeGrid};
 
 use crate::{BoxFuture, DataError};
 
@@ -48,6 +48,12 @@ pub trait BrickSource: Send + Sync {
     fn units(&self) -> String {
         String::new()
     }
+    /// Whether the bricks are the field resampled from another discretization (a mesh's): a
+    /// value read of them is a picture's, not the store's own, and the probe says so. Default
+    /// false.
+    fn resampled(&self) -> bool {
+        false
+    }
     /// The values the field takes (for the default colour range).
     fn value_range(&self) -> [f32; 2];
     /// Brick `key`: [`BRICK`]^3 texels, x fastest, core plus apron.
@@ -56,6 +62,26 @@ pub trait BrickSource: Send + Sync {
     /// [`BrickSource::brick`].
     fn brick_async(&self, key: BrickKey) -> BoxFuture<'_, Result<Vec<f32>, DataError>> {
         Box::pin(std::future::ready(self.brick(key)))
+    }
+    /// Brick `key` as the atlas takes it, with its guide ([`Brick::new`]), without blocking:
+    /// made where the read runs (a loader's thread, a worker), never on the thread drawing the
+    /// frames. By default [`BrickSource::brick_async`]'s texels, their guide made here; a source
+    /// whose bricks are made elsewhere (a mesh worker) brings the guide made there.
+    fn brick_made(&self, key: BrickKey) -> BoxFuture<'_, Result<Brick, DataError>> {
+        Box::pin(async move { self.brick_async(key).await.map(Brick::new) })
+    }
+    /// The value at point `point` (um), in voxel `voxel` of `level`, at time index `time`: by
+    /// default the voxel's ([`BrickSource::sample`]); a source whose bricks are resampled from
+    /// another discretization reads that at the point itself.
+    fn sample_at(
+        &self,
+        time: u32,
+        level: u8,
+        voxel: [u32; 3],
+        point: [f64; 3],
+    ) -> BoxFuture<'_, Result<Option<f32>, DataError>> {
+        let _ = point;
+        self.sample(time, level, voxel)
     }
     /// The value of voxel `voxel` (x, y, z) of `level` at time index `time`, as stored (float32);
     /// `None` where it has none (NaN: outside the field's phase, a lumen). By default read from

@@ -11,6 +11,7 @@
 pub(crate) mod gpu;
 mod residency;
 
+pub use gpu::{Brick, BrickGuide, guides_built_here};
 pub use residency::{Allocation, SlotAllocator, select_bricks};
 
 use glam::Vec3;
@@ -60,6 +61,67 @@ impl BrickKey {
             brick: self.brick.map(|b| b / 2),
         }
     }
+}
+
+/// The most levels the volume passes address (their uniforms hold a row per level).
+pub const MAX_LEVELS: u32 = 16;
+
+/// The bytes of a page in the largest of a volume's page tables (its bricks' value ranges).
+const PAGE_BYTES: u64 = 8;
+
+/// What a device holds of a volume's grid: the pages its tables may have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VolumeLimits {
+    /// The most pages (bricks over all levels) a page table holds: those a storage buffer
+    /// binds.
+    pub max_pages: u64,
+    /// The bytes a storage buffer binds.
+    pub binding_bytes: u64,
+}
+
+impl VolumeLimits {
+    /// The limits of a device of `limits`.
+    pub fn of(limits: &wgpu::Limits) -> VolumeLimits {
+        let binding_bytes = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        VolumeLimits {
+            max_pages: binding_bytes / PAGE_BYTES,
+            binding_bytes,
+        }
+    }
+}
+
+impl Default for VolumeLimits {
+    /// The limits every WebGPU device has.
+    fn default() -> VolumeLimits {
+        VolumeLimits::of(&wgpu::Limits::default())
+    }
+}
+
+/// Why a grid is not drawn (as a clause: "it has 21 levels, ...").
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum VolumeRefused {
+    /// More levels than the volume passes address ([`MAX_LEVELS`], a limit of the passes, not
+    /// of the device).
+    #[error("it has {levels} levels, and the volume passes address at most {MAX_LEVELS}")]
+    Levels {
+        /// The grid's levels.
+        levels: u32,
+    },
+    /// More bricks than a page table on this device holds.
+    #[error(
+        "its {pages} bricks need page tables of more than the {} MiB a buffer of this device binds",
+        binding_bytes >> 20
+    )]
+    Pages {
+        /// The bricks over all levels.
+        pages: u64,
+        /// The bytes a buffer binds.
+        binding_bytes: u64,
+    },
 }
 
 /// The largest finite half float.
@@ -138,6 +200,29 @@ impl VolumeGrid {
     /// NaN, no value).
     pub fn texel(&self, v: f32) -> f32 {
         ((v - self.value_offset) * self.value_scale).clamp(-HALF_MAX, HALF_MAX)
+    }
+
+    /// Why a device of `limits` cannot draw the grid; none where it can.
+    pub fn refusal(&self, limits: &VolumeLimits) -> Option<VolumeRefused> {
+        if self.levels > MAX_LEVELS {
+            return Some(VolumeRefused::Levels {
+                levels: self.levels,
+            });
+        }
+        let pages: u128 = (0..self.levels)
+            .map(|l| {
+                self.bricks(l)
+                    .iter()
+                    .map(|&b| u128::from(b))
+                    .product::<u128>()
+            })
+            .sum();
+        (pages > u128::from(limits.max_pages) || pages > u128::from(u32::MAX)).then(|| {
+            VolumeRefused::Pages {
+                pages: u64::try_from(pages).unwrap_or(u64::MAX),
+                binding_bytes: limits.binding_bytes,
+            }
+        })
     }
 
     /// Voxels per axis at `level`.

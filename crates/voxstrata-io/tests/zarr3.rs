@@ -162,3 +162,240 @@ fn a_region_outside_the_array_is_an_error() {
     assert!(pollster::block_on(array.read_region(&store, &[0, 0, 0, 0], &[1, 14, 1, 1])).is_err());
     assert!(FsStore::new(dir.path()).get_blocking("../x").is_err());
 }
+
+/// 2026-12-12T12:10:31Z, s since 1970-01-01 UTC.
+const LAST_OUTPUT: u64 = 1_797_077_431;
+
+#[test]
+fn a_file_store_tells_when_a_key_was_last_written() {
+    use voxstrata_io::zarr3::Store;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("zarr.json");
+    std::fs::write(&file, "{}").unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(LAST_OUTPUT);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    let store = FsStore::new(dir.path());
+    let modified = pollster::block_on(store.modified("zarr.json")).unwrap();
+    assert_eq!(modified, Some(LAST_OUTPUT as f64));
+    assert_eq!(pollster::block_on(store.modified("absent")).unwrap(), None);
+    assert!(pollster::block_on(store.modified("../zarr.json")).is_err());
+}
+
+#[test]
+fn a_memory_store_tells_when_a_key_was_set() {
+    use voxstrata_io::zarr3::{MemoryStore, Store};
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    let store = MemoryStore::new();
+    let before = now();
+    store.insert("zarr.json", b"{}".to_vec());
+    let after = now();
+    let modified = pollster::block_on(store.modified("zarr.json"))
+        .unwrap()
+        .expect("a time");
+    assert!(before <= modified && modified <= after, "{modified}");
+    assert_eq!(pollster::block_on(store.modified("absent")).unwrap(), None);
+}
+
+/// A server on a port of its own answering each request with `answer`, the requests it got
+/// sent on the channel.
+fn server(answer: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let _ = sent.send(String::from_utf8_lossy(&request).into_owned());
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    (base, got)
+}
+
+#[test]
+fn an_http_store_tells_when_a_key_was_last_written_by_its_last_modified() {
+    use voxstrata_io::zarr3::{HttpStore, Store};
+    let (base, got) = server(
+        "HTTP/1.1 200 OK\r\nLast-Modified: Sat, 12 Dec 2026 12:10:31 GMT\r\nContent-Length: 2\r\n\
+         Connection: close\r\n\r\n",
+    );
+    let store = HttpStore::new(&base, voxstrata_data::Credential::new(&base, "t0ken"));
+    let modified = pollster::block_on(store.modified("zarr.json")).unwrap();
+    assert_eq!(modified, Some(LAST_OUTPUT as f64));
+    let request = got.recv().unwrap();
+    assert!(request.starts_with("HEAD /zarr.json "), "{request}");
+    assert!(request.contains("Bearer t0ken"), "{request}");
+    // a server which does not tell, or has no such file
+    let (base, _got) = server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n");
+    let store = HttpStore::new(&base, None);
+    assert_eq!(
+        pollster::block_on(store.modified("zarr.json")).unwrap(),
+        None
+    );
+    let (base, _got) =
+        server("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let store = HttpStore::new(&base, None);
+    assert_eq!(
+        pollster::block_on(store.modified("zarr.json")).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_store_whose_address_holds_a_query_asks_each_file_with_it() {
+    use voxstrata_io::zarr3::{HttpStore, Store, key_url};
+    assert_eq!(
+        key_url("http://h/s.zarr?sig=a%2Fb&e=1", "fields/g/zarr.json"),
+        "http://h/s.zarr/fields/g/zarr.json?sig=a%2Fb&e=1"
+    );
+    assert_eq!(
+        key_url("http://h/s.zarr/", "zarr.json"),
+        "http://h/s.zarr/zarr.json"
+    );
+    let (base, got) = server(
+        "HTTP/1.1 200 OK\r\nLast-Modified: Sat, 12 Dec 2026 12:10:31 GMT\r\nContent-Length: 2\r\n\
+         Connection: close\r\n\r\n",
+    );
+    let store = HttpStore::new(&format!("{base}/s.zarr?sig=abc"), None);
+    pollster::block_on(store.modified("zarr.json")).unwrap();
+    let request = got.recv().unwrap();
+    assert!(
+        request.starts_with("HEAD /s.zarr/zarr.json?sig=abc "),
+        "{request}"
+    );
+}
+
+#[test]
+fn an_http_store_sends_a_token_only_to_the_server_it_was_given_for() {
+    use voxstrata_data::Credential;
+    use voxstrata_io::zarr3::{ByteRange, HttpStore, Store};
+    let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    // its own server: sent, with a read and with the question when a key was written
+    let (base, got) = server(ok);
+    let own = HttpStore::new(&base, Credential::new(&base, "t0ken"));
+    pollster::block_on(own.get("zarr.json", ByteRange::All)).unwrap();
+    assert!(got.recv().unwrap().contains("Bearer t0ken"));
+    // another server's (another port of this host): never
+    let (other, got) = server(ok);
+    let foreign = HttpStore::new(&other, Credential::new(&base, "t0ken"));
+    pollster::block_on(foreign.get("zarr.json", ByteRange::All)).unwrap();
+    let request = got.recv().unwrap();
+    assert!(request.starts_with("GET /zarr.json "), "{request}");
+    assert!(
+        !request.to_ascii_lowercase().contains("authorization"),
+        "{request}"
+    );
+    assert!(!request.contains("t0ken"), "{request}");
+    let (other, got) = server(ok);
+    let foreign = HttpStore::new(&other, Credential::new(&base, "t0ken"));
+    pollster::block_on(foreign.modified("zarr.json")).unwrap();
+    let request = got.recv().unwrap();
+    assert!(
+        !request.to_ascii_lowercase().contains("authorization"),
+        "{request}"
+    );
+    // a store whose address leaves its server's path
+    let (other, got) = server(ok);
+    let inner = Credential::new(&format!("{other}/serve/"), "t0ken");
+    let outside = HttpStore::new(&format!("{other}/elsewhere/a.zarr"), inner);
+    pollster::block_on(outside.get("zarr.json", ByteRange::All)).unwrap();
+    let request = got.recv().unwrap();
+    assert!(
+        !request.to_ascii_lowercase().contains("authorization"),
+        "{request}"
+    );
+}
+
+/// The metadata of a plain `float32` array of `shape` in chunks of `chunk`.
+fn plain(shape: Value, chunk: Value) -> Value {
+    json!({
+        "zarr_format": 3, "node_type": "array", "shape": shape, "data_type": "float32",
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": chunk}},
+        "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+        "fill_value": 0.0,
+        "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+    })
+}
+
+/// What reading the whole of the array `meta` describes says, from a store which holds nothing
+/// else: it must be words, never a panic.
+fn read_whole(meta: &Value) -> Result<usize, String> {
+    use voxstrata_io::zarr3::MemoryStore;
+    let array = Array::from_metadata("a", meta).map_err(|e| e.to_string())?;
+    let store = MemoryStore::new();
+    let hi = array.shape().to_vec();
+    let lo = vec![0; hi.len()];
+    pollster::block_on(array.read_region(&store, &lo, &hi))
+        .map(|values| values.len())
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn an_array_whose_chunks_do_not_match_its_shape_is_refused_in_words() {
+    // a chunk of no extent along an axis (a division by zero where it is read)
+    let why = read_whole(&plain(json!([4, 4]), json!([4, 0]))).unwrap_err();
+    assert!(why.contains("its chunks do not match its shape"), "{why}");
+    // chunks of another rank than the shape (an index past the end where it is read)
+    let why = read_whole(&plain(json!([4, 4]), json!([4]))).unwrap_err();
+    assert!(why.contains("its chunks do not match its shape"), "{why}");
+    let why = read_whole(&plain(json!([4]), json!([4, 4]))).unwrap_err();
+    assert!(why.contains("its chunks do not match its shape"), "{why}");
+    // inner chunks of a shard, the same
+    let mut sharded = plain(json!([8, 8]), json!([8, 8]));
+    sharded["codecs"] = json!([{"name": "sharding_indexed", "configuration": {
+        "chunk_shape": [8],
+        "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+        "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+    }}]);
+    let why = read_whole(&sharded).unwrap_err();
+    assert!(why.contains("inner chunks must tile the shard"), "{why}");
+}
+
+#[test]
+fn an_array_which_claims_more_than_can_be_read_at_once_is_refused_in_words() {
+    // a chunk of more elements than fit a machine's memory (or a 32-bit size)
+    let huge = 1u64 << 40;
+    let why = read_whole(&plain(json!([huge, huge]), json!([huge, huge]))).unwrap_err();
+    assert!(why.contains("more than is read at once"), "{why}");
+    // a product of sizes which overflows 64 bits
+    let most = u64::MAX;
+    let why = read_whole(&plain(json!([most, most, most]), json!([most, most, most]))).unwrap_err();
+    assert!(why.contains("more than is read at once"), "{why}");
+    // small chunks, but a region of more elements than are read at once
+    let why = read_whole(&plain(json!([huge, huge]), json!([64, 64]))).unwrap_err();
+    assert!(why.contains("more than is read at once"), "{why}");
+    // a shard of more inner chunks than an index is read for
+    let mut sharded = plain(json!([huge, huge]), json!([huge, huge]));
+    sharded["codecs"] = json!([{"name": "sharding_indexed", "configuration": {
+        "chunk_shape": [1, 1],
+        "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+        "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+    }}]);
+    let why = read_whole(&sharded).unwrap_err();
+    assert!(why.contains("more than is read at once"), "{why}");
+    // what is read at once still is: an array of a common size
+    assert_eq!(
+        read_whole(&plain(json!([300, 300]), json!([64, 64]))),
+        Ok(90_000)
+    );
+}

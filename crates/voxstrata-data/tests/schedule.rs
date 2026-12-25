@@ -167,7 +167,11 @@ fn a_failing_brick_comes_back_after_half_a_second_one_and_two_then_is_named() {
     let failed = s.failed();
     assert_eq!(failed.len(), 1);
     assert_eq!((failed[0].0, failed[0].1), (7, key(0, 0)));
-    assert!(failed[0].2.contains("HTTP 503"), "{}", failed[0].2);
+    assert!(
+        failed[0].2.to_string().contains("HTTP 503"),
+        "{}",
+        failed[0].2
+    );
     // asked to try again (the store grew, the user asked): it is read again
     s.retry_failed();
     s.submit(4, vec![request(0, 0, Priority::Visible)]);
@@ -188,4 +192,32 @@ fn a_brick_read_is_not_asked_for_again_before_it_was_delivered() {
     s.delivered(7, key(0, 0));
     s.submit(3, vec![request(0, 0, Priority::Visible)]);
     assert_eq!(drain(&mut s), [key(0, 0)]);
+}
+
+#[test]
+fn a_scheduler_of_reads_not_bricks_has_its_slots_as_given() {
+    // the slides' tiles: so many reads at once, whatever a read's size
+    let s = Scheduler::with_slots(6, Duration::from_secs(1));
+    assert_eq!(s.slots(), 6);
+    assert_eq!(Scheduler::with_slots(0, Duration::from_secs(1)).slots(), 1);
+}
+
+#[test]
+fn a_brick_refused_fails_for_good_at_once_and_is_not_read_again() {
+    let clock = Manual::default();
+    let mut s = Scheduler::with_clock(bytes(4), Duration::from_secs(10), clock.clock());
+    s.submit(1, vec![request(0, 1, Priority::Visible)]);
+    assert_eq!(drain(&mut s), vec![key(0, 1)]);
+    s.done(7, key(0, 1), Ok(()));
+    s.delivered(7, key(0, 1));
+    // read, but not of its size: refused, not asked for again
+    s.refuse(7, key(0, 1), failure());
+    assert_eq!(s.failed().len(), 1);
+    clock.advance(10.0);
+    s.submit(2, vec![request(0, 1, Priority::Visible)]);
+    assert!(drain(&mut s).is_empty());
+    // asked for again once the failed are
+    s.retry_failed();
+    s.submit(3, vec![request(0, 1, Priority::Visible)]);
+    assert_eq!(drain(&mut s), vec![key(0, 1)]);
 }

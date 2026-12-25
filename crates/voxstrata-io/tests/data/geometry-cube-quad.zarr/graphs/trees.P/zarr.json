@@ -1,0 +1,10 @@
+{
+  "zarr_format": 3,
+  "node_type": "group",
+  "attributes": {
+    "source": "trees",
+    "tree": "P",
+    "inflow": true,
+    "root": 0
+  }
+}

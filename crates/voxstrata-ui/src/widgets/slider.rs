@@ -6,7 +6,7 @@ use egui::{
 };
 use std::ops::RangeInclusive;
 
-use crate::theme;
+use crate::theme_in;
 use crate::tokens::with_alpha;
 
 /// A slider over `range` followed by the value as an editable number with its unit.
@@ -72,21 +72,30 @@ impl<'a> ValueSlider<'a> {
         .clamp(0.0, 1.0)
     }
 
+    /// The value at the share `t` of the track: of a linear slider the one its box shows there
+    /// (to its decimals), so that what is shown is what is held and a link written from it
+    /// reads back the same value.
     fn value_at(&self, t: f32) -> f32 {
         let (lo, hi) = (*self.range.start(), *self.range.end());
         if self.logarithmic {
             (lo.ln() + t * (hi.ln() - lo.ln())).exp()
         } else {
-            lo + t * (hi - lo)
+            let unit = 10f64.powi(self.decimals as i32);
+            let shown = (f64::from(lo + t * (hi - lo)) * unit).round() / unit;
+            (shown as f32).clamp(lo, hi)
         }
     }
 
     /// Draw the slider across the available width.
     pub fn show(self, ui: &mut Ui) -> Response {
-        let th = theme(ui.ctx());
+        let th = theme_in(ui);
         let p = th.palette;
         let box_width = self.box_width;
-        ui.horizontal(|ui| {
+        // a row of the track's height, so that the slider sits on the middle of a row it is
+        // put in (a row of egui's begins lower, by half the room a control has over a button)
+        let row = vec2(ui.available_width(), th.sizes.control);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(row, layout, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let track_width = (ui.available_width() - box_width - 8.0).max(40.0);
             let (rect, mut response) = ui
@@ -153,8 +162,9 @@ impl<'a> ValueSlider<'a> {
             }
             let value = f64::from(*self.value);
             let name = self.name;
+            let enabled = ui.is_enabled();
             response.widget_info(|| {
-                let mut info = WidgetInfo::labeled(Role::Slider, true, name);
+                let mut info = WidgetInfo::labeled(Role::Slider, enabled, name);
                 info.value = Some(value);
                 info
             });
@@ -196,7 +206,13 @@ impl<'a> ValueSlider<'a> {
                 with_alpha(p.shadow, 0.6),
                 Stroke::NONE,
             );
-            painter.circle_filled(pos2(x, cy), 7.0, egui::Color32::WHITE);
+            // white, edged where the panel is light (else it is lost on it)
+            let edge = if th.is_dark() {
+                Stroke::NONE
+            } else {
+                Stroke::new(1.0, p.muted)
+            };
+            painter.circle(pos2(x, cy), 7.0, egui::Color32::WHITE, edge);
             if response.has_focus() {
                 painter.circle_stroke(pos2(x, cy), 9.0, Stroke::new(1.5, p.accent));
             }
@@ -232,5 +248,44 @@ impl<'a> ValueSlider<'a> {
             response
         })
         .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    /// The value of a slider from 0 to 1 at 0.6 after `keys` (its box shows two decimals).
+    fn after(keys: &[egui::Key]) -> f32 {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([300.0, 60.0])
+            .with_context_setup(|ctx| crate::install(ctx, crate::ThemeKind::GraphiteDark))
+            .build_ui_state(
+                |ui, value: &mut f32| {
+                    ValueSlider::new("Opacity", value, 0.0..=1.0)
+                        .decimals(2)
+                        .show(ui);
+                },
+                0.6_f32,
+            );
+        h.run();
+        h.get_by_label("Opacity").focus();
+        h.run();
+        for key in keys {
+            h.key_press(*key);
+            h.run();
+        }
+        *h.state()
+    }
+
+    #[test]
+    fn a_slider_holds_the_value_its_box_shows() {
+        use egui::Key::{ArrowLeft, ArrowRight, PageDown};
+        // two hundredths down is 0.58 as it is written, not a value beside it: what the
+        // window shows is what a link of it says
+        assert_eq!(after(&[ArrowLeft, ArrowLeft]), 0.58);
+        assert_eq!(after(&[ArrowRight; 7]), 0.67);
+        assert_eq!(after(&[PageDown, ArrowLeft]), 0.49);
     }
 }

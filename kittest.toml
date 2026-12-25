@@ -1,4 +1,0 @@
-# Snapshot comparison of the egui_kittest tests. The snapshots are made on lavapipe (llvmpipe);
-# the Mesa of a CI runner rasterises a few antialiased edge pixels of the 3D views and plots
-# differently from a newer local one, so a handful of pixels (0.01 % of a window) may differ.
-max_failed_pixels = 100

@@ -3,12 +3,10 @@
 //! version must match the crate's; then wasm-opt where it is installed), and serve it on
 //! 127.0.0.1.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-fn target_dir() -> PathBuf {
+pub(crate) fn target_dir() -> PathBuf {
     let out = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .output()
@@ -36,8 +34,18 @@ fn run(command: &mut Command) -> bool {
     }
 }
 
-/// The page and the workers' scripts, beside the wasm.
-const PAGE_FILES: [&str; 3] = ["index.html", "render-worker.js", "decode-worker.js"];
+/// The page, the `<voxstrata-studio>` element (which another page loads with
+/// `<script type="module" src=".../element.js">`) and the workers' scripts, beside the wasm.
+const PAGE_FILES: [&str; 7] = [
+    "index.html",
+    "element.js",
+    "render-worker.js",
+    "decode-worker.js",
+    "mesh-worker.js",
+    // a run in the browser: its worker, and the service worker which isolates its page
+    "run-worker.js",
+    "coi.js",
+];
 
 /// The features the wasm uses (Rust's defaults for wasm32 and SIMD): what wasm-opt may keep.
 const WASM_FEATURES: [&str; 7] = [
@@ -100,24 +108,23 @@ pub fn build() -> Option<PathBuf> {
             return None;
         }
     }
+    // voxstrata's live API, which the run worker loads from voxstrata/
+    match crate::bundle::put(&target, &out) {
+        Ok(how) => println!("voxstrata/: {how}"),
+        Err(why) => {
+            eprintln!("voxstrata/: {why}");
+            return None;
+        }
+    }
     let size = std::fs::metadata(&bg).map_or(0, |m| m.len());
     println!("built {} (wasm {:.1} MB)", out.display(), size as f64 / 1e6);
     Some(out)
 }
 
-/// Serve `out` on 127.0.0.1 (`port`, 0: any free one) in the background; the port.
+/// Serve `out` on 127.0.0.1 (`port`, 0: any free one) in the background
+/// ([`voxstrata_devhost::serve`]); the port.
 pub fn serve_in_background(out: PathBuf, port: u16) -> std::io::Result<u16> {
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
-    let port = listener.local_addr()?.port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let out = out.clone();
-            std::thread::spawn(move || {
-                let _ = answer(stream, &out);
-            });
-        }
-    });
-    Ok(port)
+    voxstrata_devhost::serve(out, port).map(|served| served.port)
 }
 
 pub fn web(args: &[String]) -> ExitCode {
@@ -141,44 +148,4 @@ pub fn web(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// Answer one GET with a file of `root` (no listing, nothing outside it).
-fn answer(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
-    let mut line = String::new();
-    let mut reader = BufReader::new(stream.try_clone()?);
-    reader.read_line(&mut line)?;
-    loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 || header == "\r\n" {
-            break;
-        }
-    }
-    let path = line.split_whitespace().nth(1).unwrap_or("/");
-    let path = path.split(['?', '#']).next().unwrap_or("/");
-    let name = if path == "/" {
-        "index.html"
-    } else {
-        path.trim_start_matches('/')
-    };
-    let file = root.join(name);
-    let inside = !name.split('/').any(|c| c == ".." || c.is_empty());
-    let (status, body, kind) = match (inside, std::fs::read(&file)) {
-        (true, Ok(body)) => {
-            let kind = match file.extension().and_then(|e| e.to_str()) {
-                Some("html") => "text/html; charset=utf-8",
-                Some("js") => "text/javascript",
-                Some("wasm") => "application/wasm",
-                _ => "application/octet-stream",
-            };
-            ("200 OK", body, kind)
-        }
-        _ => ("404 Not Found", b"not found".to_vec(), "text/plain"),
-    };
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        body.len()
-    )?;
-    stream.write_all(&body)
 }

@@ -2,6 +2,8 @@
 //! the finest level, "no value" in a lumen, "Off the grid" beside it; at most eight points,
 //! numbered for good; their courses loaded a few times at once, nearest the time shown first.
 
+mod common;
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,7 +37,7 @@ fn store() -> (tempfile::TempDir, Arc<dyn BrickSource>) {
         .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
         .write(&path);
     let dataset = Dataset::open(&path, Some("glucose")).unwrap();
-    (dir, dataset.source)
+    (dir, dataset.bricks().expect("bricks"))
 }
 
 /// The world point at the centre of voxel `v` of `grid`.
@@ -48,6 +50,7 @@ fn hit(position: Vec3) -> Option<Hit> {
         layer: 1,
         position,
         item: 0,
+        error: 0.0,
     })
 }
 
@@ -84,24 +87,30 @@ fn the_probe_reads_the_stored_value_and_its_level() {
             per_panel,
             level,
             position_um,
+            flow,
         } => {
             assert_eq!(
                 per_panel,
-                vec![("glucose".to_owned(), Some(code(1, 3, 5, 2)))]
+                vec![("glucose".to_owned(), Ok(Some(f64::from(code(1, 3, 5, 2)))))]
             );
-            assert_eq!(level, 0);
+            assert_eq!(level, Some(0));
+            assert_eq!(flow, None, "the store has no perfusion");
             assert_eq!(position_um, at.to_array().map(f64::from));
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(ProbeReading::level_text(0), "level 0");
+    assert_eq!(ProbeReading::level_text(0, false), "level 0");
+    assert_eq!(
+        ProbeReading::level_text(0, true),
+        "level 0 \u{00b7} resampled"
+    );
     // another time empties the value until its own arrives
     let next = probe
         .at(hit(at), Aim::Solid, &sources, 2)
         .expect("a reading");
     if let ProbeReading::Value { per_panel, .. } = next {
         assert!(probe.loading());
-        assert_eq!(per_panel, vec![("glucose".to_owned(), None)]);
+        assert_eq!(per_panel, vec![("glucose".to_owned(), Ok(None))]);
     }
 }
 
@@ -113,7 +122,10 @@ fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
         .level0_every(2)
         .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
         .write(&path);
-    let source = Dataset::open(&path, Some("glucose")).unwrap().source;
+    let source = Dataset::open(&path, Some("glucose"))
+        .unwrap()
+        .bricks()
+        .expect("bricks");
     let grid = source.grid();
     let sources = vec![("glucose".to_owned(), source)];
     let mut probe = Probe::new();
@@ -123,10 +135,10 @@ fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
         ProbeReading::Value {
             per_panel, level, ..
         } => {
-            assert_eq!(level, 1);
+            assert_eq!(level, Some(1));
             assert_eq!(
                 per_panel,
-                vec![("glucose".to_owned(), Some(2.5 + 450.0 + 25_000.0 + 0.5))]
+                vec![("glucose".to_owned(), Ok(Some(2.5 + 450.0 + 25_000.0 + 0.5)))]
             );
         }
         other => panic!("{other:?}"),
@@ -135,10 +147,10 @@ fn at_a_time_without_level_0_the_probe_reads_the_finest_level_written() {
         ProbeReading::Value {
             per_panel, level, ..
         } => {
-            assert_eq!(level, 0);
+            assert_eq!(level, Some(0));
             assert_eq!(
                 per_panel,
-                vec![("glucose".to_owned(), Some(code(2, 3, 5, 2)))]
+                vec![("glucose".to_owned(), Ok(Some(f64::from(code(2, 3, 5, 2)))))]
             );
         }
         other => panic!("{other:?}"),
@@ -175,8 +187,8 @@ fn a_voxel_without_a_value_reads_no_value() {
     let mut probe = Probe::new();
     match settled(&mut probe, hit(centre(&grid, [0, 0, 0])), &sources, 0) {
         ProbeReading::Value { per_panel, .. } => {
-            assert_eq!(per_panel[0].1, None);
-            assert_eq!(value_text(per_panel[0].1, "mM"), "no value");
+            assert_eq!(per_panel[0].1, Ok(None));
+            assert_eq!(value_text(None, "mM"), "no value");
         }
         other => panic!("{other:?}"),
     }
@@ -230,7 +242,7 @@ fn the_ninth_click_is_refused() {
     assert_eq!(pins.add([500.0, 1.0, 1.0]), Err(PinRefused::OffTheGrid));
     assert_eq!(
         PinRefused::OffTheGrid.text(),
-        "The pinned point is off the grid."
+        "That click is not on the grid, so no point was pinned: click inside the grid."
     );
     assert_eq!(
         PinRefused::NoSurface.text(),
@@ -238,7 +250,7 @@ fn the_ninth_click_is_refused() {
     );
     assert_eq!(
         PinRefused::OffTheMesh.text(),
-        "The pinned point is off the mesh."
+        "That click is not on the mesh, so no point was pinned: click the mesh's surface."
     );
     // the box's faces are of the grid
     assert_eq!(pins.add([200.0, 120.0, 45.0]), Ok(3));
@@ -364,7 +376,7 @@ fn a_pins_course_loads_progressively_and_names_its_level() {
     let lanes = poll_until(&mut courses, &pins, &sources, shown, |l| loaded(l) == 6);
     assert_eq!(
         lanes[0].lines[0].values,
-        (0..6).map(|t| Some(t as f32)).collect::<Vec<_>>()
+        (0..6).map(|t| Some(f64::from(t))).collect::<Vec<_>>()
     );
     assert_eq!(courses.status(), None);
     assert_eq!(courses.level_text().as_deref(), Some("Values from level 0"));
@@ -372,27 +384,30 @@ fn a_pins_course_loads_progressively_and_names_its_level() {
 
 #[test]
 fn a_pin_off_the_slice_is_drawn_hollow() {
-    let mut harness = Harness::builder().with_size([120.0, 40.0]).build_ui(|ui| {
-        voxstrata_ui::install(ui.ctx(), voxstrata_ui::ThemeKind::GraphiteDark);
-        let painter = ui.painter();
-        painter.rect_filled(ui.max_rect(), 0.0, egui::Color32::from_gray(20));
-        voxstrata_studio::pins::marker(
-            painter,
-            egui::pos2(30.0, 20.0),
-            1,
-            Pins::colour(1, true),
-            false,
-        );
-        voxstrata_studio::pins::marker(
-            painter,
-            egui::pos2(80.0, 20.0),
-            2,
-            Pins::colour(2, true),
-            true,
-        );
-    });
+    let mut harness = Harness::builder()
+        .with_size([120.0, 40.0])
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_ui(|ui| {
+            voxstrata_ui::install(ui.ctx(), voxstrata_ui::ThemeKind::GraphiteDark);
+            let painter = ui.painter();
+            painter.rect_filled(ui.max_rect(), 0.0, egui::Color32::from_gray(20));
+            voxstrata_studio::pins::marker(
+                painter,
+                egui::pos2(30.0, 20.0),
+                1,
+                Pins::colour(1, true),
+                false,
+            );
+            voxstrata_studio::pins::marker(
+                painter,
+                egui::pos2(80.0, 20.0),
+                2,
+                Pins::colour(2, true),
+                true,
+            );
+        });
     harness.run();
-    harness.snapshot("pin_markers");
+    common::try_snapshot(&mut harness, "pin_markers").unwrap();
 }
 
 #[test]
@@ -402,13 +417,16 @@ fn the_legend_by_keyboard() {
     for x in [10.0, 20.0, 30.0] {
         pins.add([x, 1.0, 1.0]).unwrap();
     }
-    let mut harness = Harness::builder().with_size([320.0, 160.0]).build_ui_state(
-        |ui, pins: &mut Pins| {
-            voxstrata_ui::install(ui.ctx(), voxstrata_ui::ThemeKind::GraphiteDark);
-            voxstrata_studio::pins::legend(ui, pins);
-        },
-        pins,
-    );
+    let mut harness = Harness::builder()
+        .with_size([320.0, 160.0])
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_ui_state(
+            |ui, pins: &mut Pins| {
+                voxstrata_ui::install(ui.ctx(), voxstrata_ui::ThemeKind::GraphiteDark);
+                voxstrata_studio::pins::legend(ui, pins);
+            },
+            pins,
+        );
     harness.run();
     // Tab reaches each entry in turn
     harness.key_press(Key::Tab);
@@ -434,7 +452,10 @@ fn a_course_over_times_without_level_0_reads_a_level_held_at_every_time() {
         .level0_every(2)
         .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
         .write(&path);
-    let source = Dataset::open(&path, Some("glucose")).unwrap().source;
+    let source = Dataset::open(&path, Some("glucose"))
+        .unwrap()
+        .bricks()
+        .expect("bricks");
     let grid = source.grid();
     let sources = vec![("glucose".to_owned(), source)];
     let mut pins = Pins::default();
@@ -451,7 +472,26 @@ fn a_course_over_times_without_level_0_reads_a_level_held_at_every_time() {
     assert_eq!(
         lanes[0].lines[0].values,
         (0..4)
-            .map(|t| Some(2.5 + 450.0 + 25_000.0 + 0.5 * t as f32))
+            .map(|t| Some(2.5 + 450.0 + 25_000.0 + 0.5 * f64::from(t)))
             .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_point_picked_just_past_the_grid_s_face_is_pinned_on_it() {
+    // a grid of 16 voxels of 1 um: its box 0 to 16 um
+    let grid = VolumeGrid::new([16, 16, 16], 1, 1.0, Vec3::ZERO);
+    let mut pins = Pins::default();
+    pins.set_grid(Some(([0.0; 3], [16.0; 3])));
+    // a pick 0.3 um past the top face, its error 0.5 um: pinned on the face, in a voxel the
+    // course reads
+    assert_eq!(pins.add_picked([8.0, 8.0, 16.3], 0.5), Ok(1));
+    let pin = *pins.iter().next().unwrap();
+    assert_eq!(pin.at, [8.0, 8.0, 16.0]);
+    assert!(voxstrata_studio::probe::voxel_at(&grid, 0, pin.at).is_some());
+    // farther than its error: off the grid
+    assert_eq!(
+        pins.add_picked([8.0, 8.0, 16.6], 0.5),
+        Err(PinRefused::OffTheGrid)
     );
 }

@@ -1,20 +1,57 @@
 //! The web entry of Voxstrata Studio: wasm on WebGPU, reading result stores from
 //! `voxstrata serve` (or any server that answers `Range` requests).
 //!
-//! The page's URL says what to open: `?store=<url of the store>&field=<name>&time=<index>`, the
-//! token of `voxstrata serve` in the fragment (`#token=<token>`, never sent to a server). A
-//! `store` that is the address of the server itself (`?store=http://host:port/`) lists its stores
-//! and runs. Without a store it shows the synthetic field.
+//! The page's URL is the view (`docs/url.md`): `?store=<url of the store>&p1.var=<name>&time=<s>`
+//! and the rest of Studio's link, the token of `voxstrata serve` in the fragment
+//! (`#token=<token>`, never sent to a server, kept for the tab in `history.state`). A `store` that
+//! is the address of the server itself (`?store=http://host:port/`, or `?server=`) lists its
+//! stores and runs; a `geometry` without a store shows that geometry alone; without either it
+//! shows the form to open one (with `synthetic=<edge>`, a synthetic field). The page rewrites its address as the view
+//! changes (`history.replaceState`, the token kept), so that a reload shows the same view.
 //!
 //! The panels are drawn in a render worker ([`worker`]) into canvases under egui's, and the
 //! bricks are decoded in a pool of decode workers ([`pool`]); where the browser cannot draw in a
 //! worker (no WebGPU or no OffscreenCanvas there), or with `?render=main`, the page draws them
-//! itself, still decoding in the pool, and the status bar says so.
+//! itself, still decoding in the pool, and the status bar says so. A mesh store is held by a
+//! mesh worker ([`mesh`]), which reads it and makes its pieces. The workers stop as the page
+//! goes into the browser's back/forward cache ([`leaving`]).
+//!
+//! A query with `scene` (`?scene=lobule2d|slab3d|slab3d150`) runs the lobule demo in the browser,
+//! `?scene=hcc` the HCC demo's tumour in voxels ([`run`]): voxstrata's live API in a run worker,
+//! its store shown as it is written; the page's
+//! service worker (`coi.js`) isolates it for the run's kernel workers (`coi=0`: not, one core).
+//!
+//! The `<voxstrata-studio>` element ([`element`], `element.js`) shows Studio in another page,
+//! its attributes the link's names; it never touches that page's address.
 
 #[cfg(target_arch = "wasm32")]
 pub mod bridge;
 #[cfg(target_arch = "wasm32")]
+pub mod browser_keys;
+#[cfg(target_arch = "wasm32")]
+pub mod device_pixels;
+#[cfg(target_arch = "wasm32")]
+pub mod download;
+#[cfg(target_arch = "wasm32")]
+pub mod element;
+#[cfg(target_arch = "wasm32")]
+pub mod embed;
+#[cfg(target_arch = "wasm32")]
+pub mod errors;
+#[cfg(target_arch = "wasm32")]
+mod folder;
+#[cfg(target_arch = "wasm32")]
+pub mod leaving;
+#[cfg(target_arch = "wasm32")]
+pub mod mesh;
+#[cfg(target_arch = "wasm32")]
+pub mod mesh_port;
+#[cfg(target_arch = "wasm32")]
+mod page;
+#[cfg(target_arch = "wasm32")]
 pub mod pool;
+#[cfg(target_arch = "wasm32")]
+pub mod run;
 #[cfg(target_arch = "wasm32")]
 pub mod worker;
 
@@ -22,222 +59,4 @@ pub mod worker;
 pub const ON_THE_MAIN_THREAD: &str = "rendering on the main thread";
 
 #[cfg(target_arch = "wasm32")]
-mod web {
-    use std::rc::Rc;
-    use std::sync::Arc;
-
-    use voxstrata_render::Gpu;
-    use voxstrata_studio::stage::Link;
-    use voxstrata_studio::{Dataset, StudioApp};
-    use wasm_bindgen::prelude::*;
-
-    use crate::bridge::{Ticks, WorkerLink, has_offscreen_canvas};
-    use crate::pool;
-
-    /// The running app, kept by the page.
-    #[wasm_bindgen]
-    pub struct WebHandle {
-        runner: eframe::WebRunner,
-        ticks: Option<Ticks>,
-    }
-
-    #[wasm_bindgen]
-    impl WebHandle {
-        /// What the window shows, as JSON (for the page's tests): [`StudioApp::report`] and
-        /// the render worker's frame clock.
-        pub fn stats(&self) -> String {
-            let mut report = self
-                .runner
-                .app_mut::<StudioApp>()
-                .map_or(serde_json::Value::Null, |app| app.report());
-            if let (Some(ticks), Some(map)) = (&self.ticks, report.as_object_mut()) {
-                let seconds: Vec<serde_json::Value> = ticks
-                    .borrow()
-                    .iter()
-                    .map(|t| {
-                        serde_json::json!({
-                            "at_ms": t.at_ms,
-                            "max_gap_ms": t.max_gap_ms,
-                            "ticks": t.ticks,
-                        })
-                    })
-                    .collect();
-                map.insert("worker_ticks".into(), seconds.into());
-            }
-            report.to_string()
-        }
-
-        /// Lose the render worker's device, as the browser does where a tab is put away or the
-        /// driver resets (for the page's tests): the worker comes back on a new one.
-        pub fn lose_device(&self) {
-            if let Some(mut app) = self.runner.app_mut::<StudioApp>() {
-                app.lose_worker_device();
-            }
-        }
-    }
-
-    /// The directory the page is served from.
-    fn base_url(window: &web_sys::Window) -> String {
-        let href = window.location().href().unwrap_or_default();
-        let href = href.split(['?', '#']).next().unwrap_or_default();
-        href.rsplit_once('/')
-            .map_or(href.to_owned(), |(dir, _)| dir.to_owned())
-    }
-
-    /// The machine's hardware threads.
-    fn threads(window: &web_sys::Window) -> f64 {
-        window.navigator().hardware_concurrency()
-    }
-
-    fn show_error(message: &str) {
-        if let Some(element) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.get_element_by_id("status"))
-        {
-            element.set_text_content(Some(message));
-        }
-    }
-
-    /// What the page opens.
-    enum Opening {
-        /// A store, or the synthetic field.
-        Dataset(Dataset),
-        /// A server, its stores and runs.
-        Server(voxstrata_studio::Url),
-    }
-
-    async fn opening(
-        params: &web_sys::UrlSearchParams,
-        token: Option<String>,
-    ) -> Result<Opening, String> {
-        match params.get("store") {
-            Some(url) if !voxstrata_studio::server_view::is_store_url(&url) => {
-                voxstrata_studio::Url::parse(&url)
-                    .map(Opening::Server)
-                    .map_err(|e| format!("{url}: {e}"))
-            }
-            Some(url) => Dataset::open_url(&url, token, params.get("field"))
-                .await
-                .map(Opening::Dataset),
-            None => {
-                let edge = params
-                    .get("synthetic")
-                    .and_then(|e| e.parse().ok())
-                    .unwrap_or(256);
-                Ok(Opening::Dataset(Dataset::synthetic(edge, 3, 16)))
-            }
-        }
-    }
-
-    /// Measure the reader in this browser: every brick of `level` at time index `time` of field
-    /// `field` of the store at `url`, read as the window reads; the bricks per second (each
-    /// 1 MiB). From the console: `await window.studio_bench(url, token, "ged", 0, 60)`.
-    #[wasm_bindgen]
-    pub async fn bench_bricks(
-        url: String,
-        token: Option<String>,
-        field: String,
-        level: u8,
-        time: u32,
-    ) -> Result<f64, JsValue> {
-        voxstrata_studio::bench_bricks(&url, token, &field, level, time)
-            .await
-            .map_err(|e| JsValue::from_str(&e))
-    }
-
-    /// Start Studio on the canvas `canvas_id`; the wasm `module` (compiled once by the page)
-    /// starts the workers.
-    #[wasm_bindgen]
-    pub async fn start(canvas_id: &str, module: JsValue) -> Result<WebHandle, JsValue> {
-        let window = web_sys::window().ok_or("no window")?;
-        let location = window.location();
-        let params = web_sys::UrlSearchParams::new_with_str(&location.search()?)?;
-        let token = location
-            .hash()
-            .ok()
-            .and_then(|h| h.strip_prefix("#token=").map(str::to_owned));
-        if token.is_some() {
-            // the token leaves the address bar and the history: it is a password
-            let path = format!("{}{}", location.pathname()?, location.search()?);
-            window
-                .history()?
-                .replace_state_with_url(&JsValue::NULL, "", Some(&path))?;
-        }
-        let time: usize = params.get("time").and_then(|t| t.parse().ok()).unwrap_or(0);
-        let opened = match opening(&params, token.clone()).await {
-            Ok(d) => d,
-            Err(e) => {
-                show_error(&format!("The store could not be opened: {e}"));
-                return Err(JsValue::from_str(&e));
-            }
-        };
-        let canvas = window
-            .document()
-            .and_then(|d| d.get_element_by_id(canvas_id))
-            .ok_or("no canvas")?
-            .dyn_into::<web_sys::HtmlCanvasElement>()?;
-        // the panels drawn in a render worker, or here where it cannot draw
-        let base = base_url(&window);
-        let size = pool::pool_size(threads(&window));
-        let on_main = params.get("render").as_deref() == Some("main");
-        let link = if on_main || !has_offscreen_canvas() {
-            None
-        } else {
-            let script = format!("{base}/render-worker.js");
-            match WorkerLink::start(&script, &module, size).await {
-                Ok(link) => Some(Rc::new(link)),
-                Err(why) => {
-                    web_sys::console::warn_1(
-                        &format!("The panels are drawn on the page: {why}").into(),
-                    );
-                    None
-                }
-            }
-        };
-        if link.is_none() {
-            pool::start(&module, size, &format!("{base}/decode-worker.js"))?;
-        }
-        let ticks = link.as_ref().map(|l| l.ticks());
-        let mut options = eframe::WebOptions::default();
-        if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-            setup.device_descriptor = Arc::new(Gpu::device_descriptor);
-            setup.instance_descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
-        }
-        let runner = eframe::WebRunner::new();
-        let started = runner
-            .start(
-                canvas,
-                options,
-                Box::new(move |cc| {
-                    let app = match link {
-                        Some(link) => {
-                            link.attach(&cc.egui_ctx, cc.embedded_views().container().ok());
-                            let link: Rc<dyn Link> = link;
-                            match opened {
-                                Opening::Dataset(dataset) => {
-                                    StudioApp::with_link(cc, dataset, link)?
-                                }
-                                // the token is the tab's: in its memory, never on disk
-                                Opening::Server(url) => {
-                                    StudioApp::server_with_link(cc, url, token, link)?
-                                }
-                            }
-                        }
-                        None => match opened {
-                            Opening::Dataset(dataset) => StudioApp::new(cc, dataset)?,
-                            Opening::Server(url) => StudioApp::server(cc, url, token)?,
-                        }
-                        .with_render_note(crate::ON_THE_MAIN_THREAD),
-                    };
-                    Ok(Box::new(app.with_time(time)))
-                }),
-            )
-            .await;
-        if let Err(e) = started {
-            show_error(&format!("Studio could not start: {e:?}"));
-            return Err(e);
-        }
-        show_error("");
-        Ok(WebHandle { runner, ticks })
-    }
-}
+pub use page::start;

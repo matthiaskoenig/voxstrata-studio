@@ -29,6 +29,7 @@ fn down_z() -> Camera {
 
 fn scene(layers: Vec<Layer>) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: down_z(),

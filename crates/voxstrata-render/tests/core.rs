@@ -66,6 +66,7 @@ fn the_camera_target_projects_to_the_centre_of_the_view() {
 
 fn scene_with_box(background: [f32; 4]) -> RenderScene {
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera {
@@ -87,6 +88,7 @@ fn scene_with_box(background: [f32; 4]) -> RenderScene {
                 min: Vec3::splat(-1.0),
                 max: Vec3::splat(1.0),
                 color: [0.9, 0.9, 0.9, 1.0],
+                fill: Default::default(),
             }),
         }],
     }
@@ -119,7 +121,7 @@ fn a_box_outline_matches_its_golden_image() {
     ));
     let lit = img.pixels().filter(|p| p.0[0] > 128).count();
     assert!(lit > 500, "the box's edges are drawn: {lit} bright pixels");
-    common::assert_golden(&gpu, "box_outline", &img, 2, 0.002);
+    common::assert_golden(&gpu, "box_outline", &img);
 }
 
 #[test]
@@ -139,6 +141,10 @@ fn colormaps_run_from_dark_to_light() {
     use voxstrata_render::Colormap;
     let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     for map in Colormap::ALL {
+        if map == Colormap::Categorical {
+            // of categories, not a ramp: its own test (colour.rs)
+            continue;
+        }
         if map == Colormap::Diverging {
             // light in the middle, darker to either end
             let mid = lum(map.sample(0.5));

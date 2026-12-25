@@ -19,7 +19,7 @@ use std::sync::Arc;
 use voxstrata_data::volume::{BrickSource, Synthetic};
 use voxstrata_io::result5::ResultStore;
 use voxstrata_io::zarr3::FsStore;
-use voxstrata_render::volume::{BRICK, BrickKey};
+use voxstrata_render::volume::{BRICK, Brick, BrickKey};
 use voxstrata_render::{
     Camera, Colormap, Gpu, Layer, LayerKind, RenderScene, Renderer, Scale, View, VolumeLayer,
     VolumeMode,
@@ -75,6 +75,7 @@ fn scene(source: &dyn BrickSource, yaw: f32, time: u32, volume_scale: f32) -> Re
     let centre = (lo + hi) * 0.5;
     let radius = (hi - lo).length() * 0.5;
     RenderScene {
+        volume_bricks: None,
         views: vec![View {
             id: 1,
             camera: Camera::orbit(centre, radius * 2.2, yaw, 0.45),
@@ -112,13 +113,18 @@ fn load(
     keys: &[(u64, BrickKey)],
 ) -> Duration {
     let start = Instant::now();
-    let bricks: Vec<(BrickKey, Vec<f32>)> = keys
+    let bricks: Vec<(BrickKey, Brick)> = keys
         .par_iter()
-        .map(|(_, key)| (*key, source.brick(*key).expect("the brick reads")))
+        .map(|(_, key)| {
+            (
+                *key,
+                Brick::new(source.brick(*key).expect("the brick reads")),
+            )
+        })
         .collect();
     let fetched = start.elapsed();
-    for (key, texels) in &bricks {
-        renderer.upload_brick(gpu, VOLUME, *key, texels);
+    for (key, brick) in &bricks {
+        renderer.upload_brick(gpu, VOLUME, *key, brick);
     }
     fetched
 }
@@ -154,7 +160,9 @@ fn main() {
     let gpu = pollster::block_on(Gpu::headless()).expect("a GPU");
     let mut renderer = Renderer::new(&gpu);
     let grid = o.source.grid().with_values(o.source.value_range());
-    renderer.add_volume(&gpu, VOLUME, grid);
+    renderer
+        .add_volume(&gpu, VOLUME, grid)
+        .expect("a grid the device holds");
     let voxels: u64 = grid.dims.iter().map(|&d| u64::from(d)).product();
     let b = renderer.budgets();
     println!(

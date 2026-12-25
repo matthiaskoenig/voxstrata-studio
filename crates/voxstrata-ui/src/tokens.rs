@@ -70,6 +70,8 @@ pub struct Palette {
     pub overlay_text: Color32,
     /// Secondary text on overlays.
     pub overlay_muted: Color32,
+    /// Fields and buttons on overlays (dark, as the views beneath them, in every theme).
+    pub overlay_control: Color32,
     /// Success, live.
     pub success: Color32,
     /// Warning, refining.
@@ -145,6 +147,8 @@ pub struct Theme {
     pub sizes: Sizes,
     /// Motion.
     pub motion: Motion,
+    /// Whether it is the theme of an overlay's content ([`Theme::on_overlay`]).
+    pub on_overlay: bool,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -179,6 +183,7 @@ impl Theme {
                 overlay_line: with_alpha(Color32::WHITE, 0.08),
                 overlay_text: rgb(0xe9ecf0),
                 overlay_muted: rgb(0x9aa3ad),
+                overlay_control: rgb(0x2a2e34),
                 success: rgb(0x5ec962),
                 warning: rgb(0xe8b931),
                 error: rgb(0xe5484d),
@@ -201,6 +206,7 @@ impl Theme {
                 overlay_line: with_alpha(Color32::WHITE, 0.10),
                 overlay_text: rgb(0xe9ecf0),
                 overlay_muted: rgb(0x9aa3ad),
+                overlay_control: rgb(0x2a2e34),
                 success: rgb(0x2f9e44),
                 warning: rgb(0xb7791f),
                 error: rgb(0xd12f35),
@@ -223,6 +229,7 @@ impl Theme {
                 overlay_line: with_alpha(Color32::WHITE, 0.45),
                 overlay_text: rgb(0xffffff),
                 overlay_muted: rgb(0xc9ced5),
+                overlay_control: rgb(0x16171a),
                 success: rgb(0x7ee787),
                 warning: rgb(0xffd33d),
                 error: rgb(0xff7b72),
@@ -255,12 +262,47 @@ impl Theme {
                 fast: 0.12,
                 normal: 0.18,
             },
+            on_overlay: false,
         }
     }
 
-    /// Whether the chrome is dark.
+    /// Whether the chrome is dark (an overlay's in every theme).
     pub fn is_dark(&self) -> bool {
-        self.kind != ThemeKind::GraphiteLight
+        self.on_overlay || self.kind != ThemeKind::GraphiteLight
+    }
+
+    /// The theme of what sits on an overlay, dark as the views beneath it in every theme: the
+    /// dark chrome's surfaces (the light theme's are Graphite dark's) with the overlay's text,
+    /// lines and controls.
+    pub fn on_overlay(&self) -> Theme {
+        if self.on_overlay {
+            return *self;
+        }
+        let p = self.palette;
+        let dark = if self.kind == ThemeKind::GraphiteLight {
+            Theme::new(ThemeKind::GraphiteDark).palette
+        } else {
+            p
+        };
+        Theme {
+            palette: Palette {
+                text: p.overlay_text,
+                muted: p.overlay_muted,
+                line: p.overlay_line,
+                control: p.overlay_control,
+                accent: p.accent,
+                accent_soft: p.accent_soft,
+                on_accent: p.on_accent,
+                overlay: p.overlay,
+                overlay_line: p.overlay_line,
+                overlay_text: p.overlay_text,
+                overlay_muted: p.overlay_muted,
+                overlay_control: p.overlay_control,
+                ..dark
+            },
+            on_overlay: true,
+            ..*self
+        }
     }
 }
 
@@ -317,6 +359,34 @@ pub const PIN_INKS: [(Color32, Color32); 8] = {
         (DARK, DARK),
     ]
 };
+
+/// The ink of a letter written on each of [`TOTAL_COLOURS`], (light, dark).
+pub const TOTAL_INKS: (Color32, Color32) = (Color32::WHITE, Color32::from_rgb(11, 11, 11));
+
+/// The outline of the data's bounds in a 3D view, on the views' dark background (in either
+/// theme).
+pub const VIEW_BOUNDS: Color32 = rgb(0x5a616a);
+
+/// The dark line around a mark drawn over a view (a pinned point's marker, the ring where the
+/// probe reads), which keeps it apart from bright data under it.
+pub const MARK_HALO: Color32 = Color32::from_black_alpha(160);
+
+/// What fills a hollow marker (a pinned point behind the data), so that its number reads on
+/// the data.
+pub const MARK_SCRIM: Color32 = Color32::from_black_alpha(140);
+
+/// The colours of a mesh's tags (their outlines on a slice and their walls in 3D), by tag in
+/// the store's order: bright, on the views' dark background (in either theme).
+pub const TAG_COLOURS: [Color32; 8] = [
+    Color32::from_rgb(242, 242, 242),
+    Color32::from_rgb(255, 120, 200),
+    Color32::from_rgb(80, 220, 255),
+    Color32::from_rgb(255, 200, 60),
+    Color32::from_rgb(180, 140, 255),
+    Color32::from_rgb(120, 255, 120),
+    Color32::from_rgb(255, 110, 80),
+    Color32::from_rgb(190, 190, 190),
+];
 
 /// The totals' colours by letter (a categorical set apart from the points'), (light, dark).
 pub const TOTAL_COLOURS: [(Color32, Color32); 8] = [

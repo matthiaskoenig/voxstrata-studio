@@ -62,6 +62,11 @@ pub struct Playback {
     pub time: u32,
     /// The time is being dragged: playback waits.
     pub hold: bool,
+    /// The window is hidden (minimised or occluded, or its page hidden): playback waits, and
+    /// goes on from where it held once shown. (eframe runs no ui pass for such a window, so
+    /// playback waits there anyway; this holds it in a pass run all the same, as for a
+    /// screenshot natively, or in a test.)
+    pub hidden: bool,
     /// The output times there are (written).
     pub count: u32,
     clock: Option<Clock>,
@@ -98,6 +103,7 @@ impl Playback {
             speed: DEFAULT_SPEED,
             time: 0,
             hold: false,
+            hidden: false,
             count,
             clock: None,
             clock_speed: DEFAULT_SPEED,
@@ -156,7 +162,7 @@ impl Playback {
             self.clock = None;
             return Step::Hold;
         }
-        if self.hold {
+        if self.hold || self.hidden {
             self.clock = None;
             return Step::Hold;
         }
@@ -224,6 +230,11 @@ impl Playback {
         }
         let waiting = self.waited && self.seen - clock.last > (1.0 + LATE) * self.interval();
         waiting.then(|| format!("{cannot}: waiting for the next time."))
+    }
+
+    /// The time playback shows next (none: it ends at the one shown).
+    pub fn next(&self) -> Option<u32> {
+        self.after(self.time)
     }
 
     /// The times to load ahead of the one shown, nearest first: a second's worth at the speed,

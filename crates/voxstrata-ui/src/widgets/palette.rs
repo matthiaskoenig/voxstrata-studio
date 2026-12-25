@@ -244,7 +244,8 @@ impl CommandPalette {
                 });
         });
         if chosen.is_some() || response.should_close() {
-            self.open = false;
+            // (opened again, by a button too, it starts afresh)
+            *self = CommandPalette::default();
         }
         chosen
     }
