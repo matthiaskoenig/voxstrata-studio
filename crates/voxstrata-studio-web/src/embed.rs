@@ -259,9 +259,12 @@ pub struct Embedding {
     /// Where the draft of a study is kept (none: nowhere, as in the page of another).
     pub drafts: Option<Rc<dyn voxstrata_studio::builder::draft::Drafts>>,
     /// What the page or the element gives the window as it starts: where its address,
-    /// its view or a token typed goes.
-    pub hooks: Box<dyn FnOnce(StudioApp) -> StudioApp>,
+    /// its view or a token typed goes, and what the page shows beside the views.
+    pub hooks: Hooks,
 }
+
+/// What is given to the window as it starts ([`Embedding::hooks`]).
+pub type Hooks = Box<dyn FnOnce(StudioApp, &eframe::CreationContext<'_>) -> StudioApp>;
 
 /// Start Studio as `embedding` says: its store opened (a mesh's in the mesh worker), the
 /// panels drawn in a render worker (or on the page's thread where none can draw), the
@@ -377,7 +380,7 @@ pub async fn run(embedding: Embedding) -> Result<WebHandle, JsValue> {
                         crate::download::save(name, "application/octet-stream", &[part])
                     }));
                 let app = app.with_page_studies(crate::studies::studies(drafts));
-                let app = hooks(app.with_page_runs(studies_run));
+                let app = hooks(app.with_page_runs(studies_run), cc);
                 // the view of the link; its geometry and slide are read with the token only where
                 // they are on the token's own server
                 Ok(Box::new(app.with_view(page, view_token)))

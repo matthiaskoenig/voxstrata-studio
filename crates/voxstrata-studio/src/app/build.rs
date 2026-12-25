@@ -25,7 +25,7 @@ use super::model_editor::Offered;
 use super::page_runs::PagePart;
 use super::page_studies::{self, Several};
 use super::start::FolderFor;
-use super::{NARROW, StudioApp};
+use super::{NARROW, StudioApp, editor_pane};
 use crate::builder::checks::{Checks, ThreadChecks};
 use crate::builder::demos::{self, Demo, OfDemo, Wish};
 use crate::builder::draft::Draft;
@@ -1622,7 +1622,6 @@ impl StudioApp {
         let Some(builder) = &mut self.builder else {
             return;
         };
-        let p = theme(&ctx).palette;
         let mut asks = title_bar(ui, builder, saving, &run, goes, editor);
         let opening = self.opening.as_ref().map(|opening| &opening.address);
         let mut asked = None;
@@ -1640,10 +1639,12 @@ impl StudioApp {
         if views {
             let opening = opening.map(String::as_str);
             let (scene, base) = (&mut self.build.scene, &self.base);
-            let shown = egui::CentralPanel::default()
-                .frame(Frame::new().fill(p.bg).inner_margin(6))
-                .show(ui, |ui| scene.show(ui, base, builder, opening));
-            asks.extend(shown.inner);
+            let editor = self.editor_pane.as_deref_mut();
+            let (asked, by_editor) = editor_pane::central(ui, editor, Margin::same(6), |ui| {
+                scene.show(ui, base, builder, opening)
+            });
+            asks.extend(asked.flatten());
+            asks.extend(by_editor);
         }
         self.toasts.show(&ctx);
         for ask in asks {

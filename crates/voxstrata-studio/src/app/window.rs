@@ -6,12 +6,12 @@ use voxstrata_doc::present::Presenter;
 use voxstrata_ui::theme;
 use voxstrata_ui::widgets::ToastKind;
 
-use super::panes::Panes;
+use super::panes::{Middle, Panes};
 #[cfg(not(target_arch = "wasm32"))]
 use super::settings;
 use super::{
     DOCK_TABBED, Dock, DrawnFlow, NARROW, Pane, STATS, Studio, StudioApp, VIEWS_TABBED, build,
-    layout, link,
+    editor_pane, layout, link,
 };
 use crate::builder::Builder;
 use crate::dataset::Dataset;
@@ -85,6 +85,7 @@ impl eframe::App for StudioApp {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.begin_editor_pane();
         self.follow_theme(&ctx);
         self.follow_server(&ctx);
         self.follow_link_store(&ctx);
@@ -126,6 +127,7 @@ impl eframe::App for StudioApp {
             self.ask_remove_meshes(&ctx);
         }
         self.build_dialogs(&ctx);
+        self.place_editor_pane(&ctx);
         self.keep_turning(&ctx);
         if std::mem::take(&mut self.copy_asked) {
             self.copy_link(&ctx);
@@ -308,17 +310,27 @@ impl StudioApp {
         }
         // the dock's panes as tabs where the room left for them is too narrow for two, and
         // beside the views' own tab where it is too low for the views over the dock
+        let stands =
+            (self.editor_pane.as_ref()).map(|_| editor_pane::Stands::of(ui.available_width()));
+        let share = match stands {
+            Some(editor_pane::Stands::Beside) => 0.5,
+            _ => 1.0,
+        };
         let dock = if ui.available_height() < VIEWS_TABBED {
             Dock::WithViews
-        } else if ui.available_width() < DOCK_TABBED {
+        } else if ui.available_width() * share < DOCK_TABBED {
             Dock::Tabbed
         } else {
             Dock::Beside
         };
-        if s.has_totals() != self.tree_totals || dock != self.tree_dock {
+        if s.has_totals() != self.tree_totals
+            || dock != self.tree_dock
+            || stands != self.tree_editor
+        {
             self.tree_totals = s.has_totals();
-            self.tree_dock = dock;
-            self.tree = layout(self.tree_totals, dock);
+            (self.tree_dock, self.tree_editor) = (dock, stands);
+            let editor = self.editor_pane.as_deref().zip(stands);
+            self.tree = layout(self.tree_totals, dock, editor);
         }
         // a geometry of no rasters has no values to follow over time: no time courses
         let courses = !s.dataset.fields.is_empty();
@@ -339,7 +351,17 @@ impl StudioApp {
                         self.build.scene.switch(ui, builder);
                     }
                     s.dock_tabs.clear();
-                    self.tree.ui(&mut Panes { s, p }, ui);
+                    let mut panes = Panes {
+                        middle: Middle::Store(s),
+                        editor: self.editor_pane.as_deref_mut(),
+                        ask: None,
+                        p,
+                    };
+                    self.tree.ui(&mut panes, ui);
+                    asks.extend(panes.ask);
+                    if let Some(editor) = &mut self.editor_pane {
+                        editor.remember(&self.tree);
+                    }
                 });
         }
         let can_save = self.save_file.is_some()
@@ -442,23 +464,24 @@ impl StudioApp {
     /// The window of the server: its stores and runs.
     fn server_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let t = theme(&ctx);
-        let p = t.palette;
         self.bare_title_bar(ui);
         let back = self.studio.is_some();
         let folders = self.pick_folder.is_some();
         let mut action = crate::server_view::ServerAction::None;
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(24))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(view) = &mut self.server {
-                            action = view.ui(ui, back, folders);
-                        }
-                    });
-            });
+        let editor = self.editor_pane.as_deref_mut();
+        let margin = egui::Margin::same(24);
+        let (_, ask) = editor_pane::central(ui, editor, margin, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if let Some(view) = &mut self.server {
+                        action = view.ui(ui, back, folders);
+                    }
+                });
+        });
+        if let Some(ask) = ask {
+            self.do_build(ask);
+        }
         match action {
             crate::server_view::ServerAction::None => {}
             crate::server_view::ServerAction::Back => self.showing_server = false,
@@ -571,7 +594,8 @@ impl StudioApp {
             .map(|i| studio.doc.panels[i].variable.clone())
             .collect();
         self.tree_totals = studio.has_totals();
-        self.tree = layout(self.tree_totals, self.tree_dock);
+        let editor = self.editor_pane.as_deref().zip(self.tree_editor);
+        self.tree = layout(self.tree_totals, self.tree_dock, editor);
         self.studio = Some(Box::new(studio));
         self.open_path = path;
         self.showing_server = false;

@@ -205,7 +205,8 @@ pub async fn start(
     crate::leaving::on_the_page(&window)?;
     load_again_from_the_cache(&window)?;
     let location = window.location();
-    let page = PageLink::read(&location.search()?);
+    let mut page = PageLink::read(&location.search()?);
+    let editor = page.take_editor(&location.href()?);
     let token = page_token(&window, &page)?;
     let canvas = window
         .document()
@@ -215,6 +216,7 @@ pub async fn start(
     // a link of the view opens this page
     let link_base = format!("{}{}", location.origin()?, location.pathname()?);
     let options = page.clone();
+    let under = canvas.clone();
     let handle = run(Embedding {
         canvas,
         module,
@@ -233,7 +235,18 @@ pub async fn start(
         drafts: Some(std::rc::Rc::new(crate::drafts::Browser::new(
             &location.pathname()?,
         ))),
-        hooks: Box::new(move |app| {
+        hooks: Box::new(move |app, cc| {
+            let app = match editor {
+                Some(Ok(address)) => match crate::editor::Frame::new(address.clone(), under, cc) {
+                    Ok(frame) => app.with_editor_pane(address, Box::new(frame)),
+                    Err(why) => {
+                        web_sys::console::warn_1(&why);
+                        app
+                    }
+                },
+                Some(Err(why)) => app.with_warning(why),
+                None => app,
+            };
             let app = match crate::folder::picker() {
                 Some(pick) => app.with_folder_picker(pick),
                 None => app,

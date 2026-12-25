@@ -30,6 +30,16 @@ use native as transport;
 #[cfg(target_arch = "wasm32")]
 use web as transport;
 
+/// Whether only this machine reaches `address`.
+pub fn is_loopback(address: &Url) -> bool {
+    match address.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    }
+}
+
 /// Why a request to a server failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ServeError {

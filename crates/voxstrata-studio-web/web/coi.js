@@ -9,7 +9,9 @@
 // pages of the folder (a store, a server) are left as they are too, and their requests pass by.
 //
 // Each resource of an isolated page must be of its origin or opt in: Cross-Origin-Embedder-Policy
-// require-corp blocks a resource of another origin which sends neither CORP nor CORS.
+// require-corp blocks a resource of another origin which sends neither CORP nor CORS. The frame of a
+// model editor (`editor`) is of another origin and sends neither: it is `credentialless`
+// (src/editor.rs), which such a page may show.
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));

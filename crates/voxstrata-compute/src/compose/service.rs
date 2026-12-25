@@ -18,7 +18,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use url::{Host, Url};
+use url::Url;
+
+use crate::serve::is_loopback;
 
 use super::upstream::{HttpUpstream, Method, Page, Upstream, UpstreamError};
 use crate::find::plain;
@@ -482,16 +484,6 @@ fn address_in(line: &str) -> Option<Url> {
     let address = Url::parse(address.split_whitespace().next()?).ok()?;
     // (the host and the port, and nothing else it may hold)
     Url::parse(&address.origin().ascii_serialization()).ok()
-}
-
-/// Whether only this machine reaches `address`.
-fn is_loopback(address: &Url) -> bool {
-    match address.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(Host::Domain(name)) => name == "localhost",
-        None => false,
-    }
 }
 
 /// Ask the service at `address` for its compositions: what it is.

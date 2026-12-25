@@ -24,6 +24,9 @@
 //! A query with `builder` opens the study at that address to edit it ([`studies`]); what of it is not
 //! saved is kept as a draft in the browser ([`drafts`]).
 //!
+//! A page with `editor` shows the model editor at that address in a pane beside the views
+//! ([`editor`]).
+//!
 //! The `<voxstrata-studio>` element ([`element`], `element.js`) shows Studio in another page,
 //! its attributes the link's names; it never touches that page's address.
 
@@ -37,6 +40,8 @@ pub mod device_pixels;
 pub mod download;
 #[cfg(target_arch = "wasm32")]
 mod drafts;
+#[cfg(target_arch = "wasm32")]
+mod editor;
 #[cfg(target_arch = "wasm32")]
 pub mod element;
 #[cfg(target_arch = "wasm32")]

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use voxstrata_compute::serve::{Url, is_loopback};
 use voxstrata_data::Credential;
 use voxstrata_doc::query::{Given, MAX_PANELS, NAMES, PANEL_NAMES, is_name, pairs_of, query_of};
 use voxstrata_doc::{
@@ -31,8 +32,9 @@ const WRITE_EVERY: f64 = 0.25;
 pub const PAGE_OPTIONS: &[&str] = &["render", "synthetic"];
 
 /// The options of Studio's own page alone, which an element does not take: `coi=0` (a run in
-/// the browser without cross-origin isolation, on one core).
-pub const PAGE_ONLY_OPTIONS: &[&str] = &["coi"];
+/// the browser without cross-origin isolation, on one core) and `editor=<url>` (the model editor
+/// beside the views: the author of another page cannot place one there).
+pub const PAGE_ONLY_OPTIONS: &[&str] = &["coi", "editor"];
 
 /// Whether `name` is an option of a page ([`PAGE_OPTIONS`], [`PAGE_ONLY_OPTIONS`]).
 fn is_page_option(name: &str) -> bool {
@@ -214,6 +216,21 @@ impl PageLink {
             .map(|(_, v)| v.as_str())
     }
 
+    /// The address of the model editor that the page at `page` is to show beside its views (its
+    /// option `editor`), or why it does not show that one; none: none is given. The option of one
+    /// that is refused is dropped, for the page's address is written again with what is kept.
+    pub fn take_editor(&mut self, page: &str) -> Option<Result<EditorAddress, String>> {
+        let given = self.option("editor")?.trim();
+        if given.is_empty() {
+            return None;
+        }
+        let read = EditorAddress::read(given, page);
+        if read.is_err() {
+            self.page.retain(|(name, _)| name.trim() != "editor");
+        }
+        Some(read)
+    }
+
     /// The page's query of a window's link `query` (its [`StudioApp::address`]): the view's,
     /// then the page's own options (without its `?`).
     pub fn page_query(&self, query: &str) -> String {
@@ -245,6 +262,54 @@ impl PageLink {
             }
         }
         out
+    }
+}
+
+/// The address of a model editor that a page may show beside its views.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorAddress(Url);
+
+impl EditorAddress {
+    /// The address `given`, where the page at `page` may show it; else why not, in a sentence that
+    /// does not repeat it (it may hold a password).
+    fn read(given: &str, page: &str) -> Result<EditorAddress, String> {
+        let why = |why: &str| Err(format!("The model editor of the link is left out: {why}"));
+        let url = Url::parse(given)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"));
+        let Some(url) = url else {
+            return why("its address has to be a whole one, with http:// or https://.");
+        };
+        if !url.username().is_empty() || url.password().is_some() {
+            return why("its address holds a user name or a password. Give it without them.");
+        }
+        let page = Url::parse(page).ok();
+        // (a frame of Studio's own origin could take off its sandbox)
+        if page.as_ref().is_none_or(|p| p.origin() == url.origin()) {
+            return why("its address is on Studio's own host. Give one on another host or port.");
+        }
+        let secure = page.is_some_and(|p| p.scheme() == "https");
+        if secure && url.scheme() == "http" && !is_loopback(&url) {
+            return why(
+                "this page is read over https, and shows an editor read over http only from this \
+                 machine (localhost). Give an https address.",
+            );
+        }
+        Ok(EditorAddress(url))
+    }
+
+    /// The address.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Its host, with the port where it names one.
+    pub fn host(&self) -> String {
+        let host = self.0.host_str().unwrap_or_default();
+        match self.0.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        }
     }
 }
 
@@ -610,6 +675,12 @@ impl StudioApp {
     /// natively [`STUDIO_PAGE`].
     pub fn with_link_base(mut self, base: &str) -> StudioApp {
         self.link_base = base.to_owned();
+        self
+    }
+
+    /// The window, which says `why` as it opens: something its page was asked for is left out.
+    pub fn with_warning(mut self, why: String) -> StudioApp {
+        self.note(&self.base.ctx.clone(), ToastKind::Warning, why);
         self
     }
 

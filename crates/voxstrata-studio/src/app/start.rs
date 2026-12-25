@@ -11,7 +11,7 @@ use voxstrata_ui::widgets::{Command, ToastKind};
 use voxstrata_ui::{ThemeKind, icons, text, theme, weight};
 
 use super::link::{self, PageLink};
-use super::{Base, StudioApp, build, page_studies};
+use super::{Base, StudioApp, build, editor_pane, page_studies};
 use crate::dataset::{Dataset, OpenError};
 use crate::open_form::OpenAction;
 use crate::server_view::{ServerView, server_to_ask};
@@ -591,44 +591,47 @@ impl StudioApp {
         let folders = self.pick_folder.is_some();
         let busy = self.opening.as_ref().map(|o| o.address.clone());
         let (mut action, mut ask) = (None, None);
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(24))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(560.0));
-                        ui.label(text("Open a store", weight::SEMIBOLD).size(t.text.title));
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(
-                                "A result (voxels or a mesh) or a geometry, by its address or in a \
+        // (the pane is taken out while the rest of the window is asked)
+        let mut editor = self.editor_pane.take();
+        let margin = egui::Margin::same(24);
+        let (_, by_editor) = editor_pane::central(ui, editor.as_deref_mut(), margin, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width().min(560.0));
+                    ui.label(text("Open a store", weight::SEMIBOLD).size(t.text.title));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "A result (voxels or a mesh) or a geometry, by its address or in a \
                                  folder of this machine; or a server started with voxstrata serve.",
-                            )
-                            .color(p.muted),
-                        );
-                        ui.add_space(16.0);
-                        action = self.form.show(ui, folders, busy.is_none());
-                        if let Some(address) = &busy {
-                            ui.add_space(12.0);
-                            ui.horizontal(|ui| {
-                                ui.add(egui::Spinner::new().size(14.0));
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("Opening {address}\u{2026}"))
-                                            .color(p.muted),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        }
-                        ui.add_space(32.0);
-                        ask = self.start_study(ui);
-                        ask = self.start_demos(ui).or(ask);
-                        #[cfg(not(target_arch = "wasm32"))]
-                        self.recent_studies(ui);
-                    });
-            });
+                        )
+                        .color(p.muted),
+                    );
+                    ui.add_space(16.0);
+                    action = self.form.show(ui, folders, busy.is_none());
+                    if let Some(address) = &busy {
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Opening {address}\u{2026}"))
+                                        .color(p.muted),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+                    ui.add_space(32.0);
+                    ask = self.start_study(ui);
+                    ask = self.start_demos(ui).or(ask);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.recent_studies(ui);
+                });
+        });
+        self.editor_pane = editor;
+        ask = ask.or(by_editor);
         self.take_open_action(&ctx, action);
         if let Some(ask) = ask {
             self.do_build(ask);

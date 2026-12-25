@@ -44,6 +44,7 @@ impl StudioApp {
             return serde_json::json!({
                 "store": null,
                 "study": self.study_report(),
+                "editor": self.editor_report(),
                 "run": run,
                 "places": { "timeline": page(timeline) },
                 "written": 0,
@@ -275,6 +276,7 @@ impl StudioApp {
         });
         // what the layers show, and whether somebody moved the first panel's camera
         report["study"] = self.study_report();
+        report["editor"] = self.editor_report();
         report["shown"] = serde_json::json!({
             "data": s.doc.shared.data_shown,
             "bounds": s.doc.shared.bounds_shown,

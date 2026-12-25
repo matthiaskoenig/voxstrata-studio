@@ -40,6 +40,7 @@ mod build_scene;
 mod closing;
 mod data;
 mod data_panel;
+mod editor_pane;
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
 mod host;
@@ -57,12 +58,13 @@ mod panes;
 mod points;
 mod scene_label;
 pub use build::FilePicker;
+pub use editor_pane::{EditorFrame, EditorLoads};
 pub use host::Told;
 pub use legends::PanelChrome;
 pub use link::{
-    Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, TOKEN_ATTRIBUTES, credential_of_element,
-    credential_of_link, element_attributes, is_link, token_server_first_named,
-    token_server_of_element,
+    EditorAddress, Opens, PAGE_OPTIONS, PageLink, STUDIO_PAGE, TOKEN_ATTRIBUTES,
+    credential_of_element, credential_of_link, element_attributes, is_link,
+    token_server_first_named, token_server_of_element,
 };
 pub use page_runs::{MakePageRunner, PageRuns};
 pub use page_studies::{ArchivePicker, ArchiveSaver, PageStudies, PickedArchive};
@@ -110,6 +112,8 @@ enum Pane {
     Courses,
     /// The run's totals over time.
     Totals,
+    /// The model editor of a page.
+    Editor,
 }
 
 /// A field opened for the window, or why it could not be.
@@ -429,6 +433,8 @@ pub struct StudioApp {
     tree_totals: bool,
     /// How the tree's dock stands ([`DOCK_TABBED`], [`VIEWS_TABBED`]).
     tree_dock: Dock,
+    /// How the model editor's pane stands in the tree (none: the window has none).
+    tree_editor: Option<editor_pane::Stands>,
     base: Base,
     /// The store open (none: a server's list only, so far). It is boxed, as the window is handed on
     /// by value while it is made: without optimisation each time takes its size of the stack.
@@ -521,6 +527,8 @@ pub struct StudioApp {
     page: Option<page_studies::PagePart>,
     #[cfg(not(target_arch = "wasm32"))]
     recent: recent::RecentPart,
+    /// The pane of a page that shows a model editor.
+    editor_pane: Option<Box<editor_pane::EditorPane>>,
     /// The runs of studies from Build mode.
     running: running::RunPart,
     /// The study archive on its way into a folder.
@@ -684,9 +692,10 @@ impl StudioApp {
         let studio = studio.map(Box::new);
         let totals = studio.as_deref().is_some_and(Studio::has_totals);
         StudioApp {
-            tree: layout(totals, Dock::Beside),
+            tree: layout(totals, Dock::Beside, None),
             tree_totals: totals,
             tree_dock: Dock::Beside,
+            tree_editor: None,
             base,
             showing_server: studio.is_none(),
             studio,
@@ -734,6 +743,7 @@ impl StudioApp {
             builder: None,
             build: Default::default(),
             page: None,
+            editor_pane: None,
             #[cfg(not(target_arch = "wasm32"))]
             recent: Default::default(),
             running: Default::default(),
@@ -899,8 +909,22 @@ impl Studio {
 /// totals where the store has them, the frame times) are side by side, or tabs where the
 /// window is too narrow for them (the totals' tab shown first); or, where the window is too
 /// low for the views over the dock, the views and the dock's panes as tabs (the views' shown).
-fn layout(totals: bool, dock: Dock) -> Tree<Pane> {
+/// The model editor's pane `editor` stands beside all of these, or in a tab behind them.
+fn layout(
+    totals: bool,
+    dock: Dock,
+    editor: Option<(&editor_pane::EditorPane, editor_pane::Stands)>,
+) -> Tree<Pane> {
     let mut tiles = Tiles::default();
+    let mut root = views_and_dock(&mut tiles, totals, dock);
+    if let Some((pane, stands)) = editor {
+        root = editor_pane::join(&mut tiles, root, pane, stands);
+    }
+    Tree::new(egui::Id::unique("studio-tiles"), root, tiles)
+}
+
+/// The tiles of [`layout`] but the model editor's; the one that holds them all.
+fn views_and_dock(tiles: &mut Tiles<Pane>, totals: bool, dock: Dock) -> TileId {
     let views = tiles.insert_pane(Pane::Views);
     let courses = tiles.insert_pane(Pane::Courses);
     let performance = tiles.insert_pane(Pane::Performance);
@@ -908,8 +932,7 @@ fn layout(totals: bool, dock: Dock) -> Tree<Pane> {
         let mut panes = vec![views, courses];
         panes.extend(totals.then(|| tiles.insert_pane(Pane::Totals)));
         panes.push(performance);
-        let root = tiles.insert_tab_tile(panes);
-        return Tree::new(egui::Id::unique("studio-tiles"), root, tiles);
+        return tiles.insert_tab_tile(panes);
     }
     let tabbed = dock == Dock::Tabbed;
     let dock = if tabbed {
@@ -928,11 +951,11 @@ fn layout(totals: bool, dock: Dock) -> Tree<Pane> {
         let totals = tiles.insert_pane(Pane::Totals);
         let tabs = tiles.insert_tab_tile(vec![totals, performance]);
         let dock = tiles.insert_horizontal_tile(vec![courses, tabs]);
-        set_shares(&mut tiles, dock, &[(courses, 1.0), (tabs, 1.5)]);
+        set_shares(tiles, dock, &[(courses, 1.0), (tabs, 1.5)]);
         dock
     } else {
         let dock = tiles.insert_horizontal_tile(vec![courses, performance]);
-        set_shares(&mut tiles, dock, &[(courses, 2.0), (performance, 1.0)]);
+        set_shares(tiles, dock, &[(courses, 2.0), (performance, 1.0)]);
         dock
     };
     let root = tiles.insert_vertical_tile(vec![views, dock]);
@@ -942,8 +965,8 @@ fn layout(totals: bool, dock: Dock) -> Tree<Pane> {
         (true, false) => 1.55,
         (false, _) => 1.0,
     };
-    set_shares(&mut tiles, root, &[(views, 3.0), (dock, below)]);
-    Tree::new(egui::Id::unique("studio-tiles"), root, tiles)
+    set_shares(tiles, root, &[(views, 3.0), (dock, below)]);
+    root
 }
 
 fn set_shares(tiles: &mut Tiles<Pane>, container: TileId, shares: &[(TileId, f32)]) {

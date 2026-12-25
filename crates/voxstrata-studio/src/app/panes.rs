@@ -1,24 +1,55 @@
 //! The panes of the window's tiles: what each draws, and the look of their tabs.
 
 use egui::{Color32, Stroke, Ui};
-use egui_tiles::{Behavior, SimplificationOptions, TileId, Tiles, UiResponse};
+use egui_tiles::{Behavior, SimplificationOptions, Tile, TileId, Tiles, UiResponse};
 use voxstrata_ui::theme_in;
 
+use super::build::Ask;
+use super::editor_pane::EditorPane;
 use super::{Pane, Studio};
 
+/// What the views' pane and the dock's are drawn by.
+pub(super) enum Middle<'a> {
+    /// The store open.
+    Store(&'a mut Studio),
+    /// What a window without a store shows, in the place of the views.
+    Other(&'a mut dyn FnMut(&mut Ui)),
+}
+
 pub(super) struct Panes<'a> {
-    pub(super) s: &'a mut Studio,
+    pub(super) middle: Middle<'a>,
+    /// The model editor's pane, where the window has one.
+    pub(super) editor: Option<&'a mut EditorPane>,
+    /// What the model editor's pane asked.
+    pub(super) ask: Option<Ask>,
     /// The theme's colours (the tab bars').
     pub(super) p: voxstrata_ui::tokens::Palette,
 }
 
+/// Whether the views are in the tile `id` of `tiles`.
+fn holds_views(tiles: &Tiles<Pane>, id: TileId) -> bool {
+    match tiles.get(id) {
+        Some(Tile::Pane(pane)) => *pane == Pane::Views,
+        Some(Tile::Container(container)) => {
+            container.children().any(|child| holds_views(tiles, *child))
+        }
+        None => false,
+    }
+}
+
 impl Behavior<Pane> for Panes<'_> {
     fn pane_ui(&mut self, ui: &mut Ui, _tile_id: TileId, pane: &mut Pane) -> UiResponse {
-        match *pane {
-            Pane::Views => self.s.views_ui(ui),
-            Pane::Performance => self.s.performance_ui(ui),
-            Pane::Courses => self.s.courses_ui(ui),
-            Pane::Totals => self.s.totals_ui(ui),
+        match (&mut self.middle, *pane) {
+            (_, Pane::Editor) => {
+                if let Some(editor) = &mut self.editor {
+                    self.ask = editor.ui(ui);
+                }
+            }
+            (Middle::Other(draw), _) => draw(ui),
+            (Middle::Store(s), Pane::Views) => s.views_ui(ui),
+            (Middle::Store(s), Pane::Performance) => s.performance_ui(ui),
+            (Middle::Store(s), Pane::Courses) => s.courses_ui(ui),
+            (Middle::Store(s), Pane::Totals) => s.totals_ui(ui),
         }
         UiResponse::None
     }
@@ -29,6 +60,17 @@ impl Behavior<Pane> for Panes<'_> {
             Pane::Performance => "Performance".into(),
             Pane::Courses => "Time courses".into(),
             Pane::Totals => "Totals over time".into(),
+            Pane::Editor => "Model editor".into(),
+        }
+    }
+
+    fn tab_title_for_tile(&mut self, tiles: &Tiles<Pane>, tile_id: TileId) -> egui::WidgetText {
+        match tiles.get(tile_id) {
+            Some(Tile::Pane(pane)) => self.tab_title_for_pane(pane),
+            // (the views over the dock, in a tab beside the model editor's)
+            Some(Tile::Container(_)) if holds_views(tiles, tile_id) => "Views".into(),
+            Some(Tile::Container(container)) => format!("{:?}", container.kind()).into(),
+            None => "".into(),
         }
     }
 
@@ -38,9 +80,13 @@ impl Behavior<Pane> for Panes<'_> {
         tile_id: TileId,
         button_response: egui::Response,
     ) -> egui::Response {
-        if let Some(egui_tiles::Tile::Pane(pane)) = tiles.get(tile_id) {
-            let title = self.tab_title_for_pane(pane).text().to_owned();
-            self.s.dock_tabs.push((title, button_response.rect));
+        let title = self.tab_title_for_tile(tiles, tile_id).text().to_owned();
+        let tab = (title, button_response.rect);
+        if let Some(editor) = &mut self.editor {
+            editor.tabs.push(tab.clone());
+        }
+        if let (Middle::Store(s), Some(Tile::Pane(_))) = (&mut self.middle, tiles.get(tile_id)) {
+            s.dock_tabs.push(tab);
         }
         button_response
     }

@@ -220,6 +220,22 @@ These names belong to the page, not to the view. They are kept in its address be
   element without a store shows one of 256.)
 - `coi=0` leaves the page of a run in the browser, or of a study, as the server sends it, not
   cross-origin isolated: a run is on one core. It is Studio's page's alone: an element does not take it.
+- `editor=https://…/` shows the page of a model editor in a pane beside the views, or in a tab
+  where the window is too narrow for both. It is Studio's page's alone, as `coi` is, and stays
+  in the page's address (percent-encode an `&` or `#` in it):
+  - **Which addresses.** `http` and `https`, without a user name or password. On an `https` page
+    an `http` address only of this machine (`localhost`, `127.0.0.1`, `[::1]`). Not one of
+    Studio's own origin, whose page could undo its sandbox. A refused address is said, and left
+    out of the page's address.
+  - **A study comes as its ZIP.** The editor downloads the Study ZIP, and "Open a ZIP" in the pane
+    opens it in the builder. Studio sends the editor nothing and reads no message of it.
+  - **The frame** is in a sandbox and gets no referrer. It is loaded once, when the pane is first in
+    sight, and hidden while a dialog, a menu or the palette is open. An editor that has not loaded
+    after 20 seconds is said, with its address and "Open in a new tab". One whose server forbids
+    frames (`X-Frame-Options`, `frame-ancestors`) shows the browser's own error in the pane.
+  - **With a study or a run** the page is isolated, and the frame is `credentialless`: the editor
+    starts without the cookies and the storage the browser keeps for its host, so a sign-in there
+    is not known here. A browser without such frames says so and offers the new tab.
 
 ## A study
 

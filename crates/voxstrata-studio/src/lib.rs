@@ -69,9 +69,9 @@ mod web;
 pub mod zip;
 
 pub use app::{
-    ArchivePicker, ArchiveSaver, FilePicker, FileSaver, FolderPicker, MakePageRunner, Marker,
-    Opens, PAGE_OPTIONS, PageLink, PageRuns, PageStudies, PanelChrome, PickedArchive, STUDIO_PAGE,
-    StudioApp, Told, element_attributes, is_link,
+    ArchivePicker, ArchiveSaver, EditorAddress, EditorFrame, EditorLoads, FilePicker, FileSaver,
+    FolderPicker, MakePageRunner, Marker, Opens, PAGE_OPTIONS, PageLink, PageRuns, PageStudies,
+    PanelChrome, PickedArchive, STUDIO_PAGE, StudioApp, Told, element_attributes, is_link,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{MakeRunner, native_options};

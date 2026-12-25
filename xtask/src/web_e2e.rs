@@ -16,6 +16,7 @@
 //! Chrome gets WebGPU flags unless `CHROME_DEVTOOLS_AXI_CHROME_ARGS` says otherwise.
 
 mod builder;
+mod editor;
 mod element;
 mod hcc;
 mod opening;

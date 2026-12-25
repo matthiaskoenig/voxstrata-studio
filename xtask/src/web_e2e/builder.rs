@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::editor;
 use super::hcc::{Scratch, downloaded, zip_names};
 use super::{address_once, axi, centre, check, console_errors, eval, open, point, rect, reload};
 use super::{settled, stats, wait_for};
@@ -15,7 +16,7 @@ use super::{settled, stats, wait_for};
 #[path = "../../../crates/voxstrata-studio/tests/common/study.rs"]
 mod study;
 
-const SOON: Duration = Duration::from_secs(60);
+pub(super) const SOON: Duration = Duration::from_secs(60);
 
 /// Run the checks of studies whose name holds `only` (all: none).
 pub fn checks(
@@ -95,6 +96,22 @@ pub fn checks(
     });
     run("a_page_that_cannot_be_isolated_is_loaded_once", &|| {
         not_isolated(base, &study, out)
+    });
+    run(
+        "the_editor_stands_in_its_pane_and_makes_way_for_a_dialog",
+        &|| editor::makes_way(base, out),
+    );
+    run("the_editor_loads_on_an_isolated_page", &|| {
+        editor::isolated(base, &study, out)
+    });
+    run("a_message_of_the_editor_is_not_read", &|| {
+        editor::not_read(base, out)
+    });
+    run("an_editor_that_does_not_load_says_so", &|| {
+        editor::silent(base, out)
+    });
+    run("an_editor_of_studios_origin_is_left_out", &|| {
+        editor::refused(base, out)
     });
     Ok(())
 }
@@ -697,7 +714,7 @@ fn until_kept(want: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn picture(out: &Path, name: &str) {
+pub(super) fn picture(out: &Path, name: &str) {
     let _ = axi(&["screenshot", &out.join(name).to_string_lossy()]);
 }
 
@@ -716,7 +733,7 @@ fn unsaved(s: &Value) -> bool {
 }
 
 /// Does `command` by its words in the palette.
-fn palette(command: &str) -> Result<(), String> {
+pub(super) fn palette(command: &str) -> Result<(), String> {
     axi(&["press", "Control+k"])?;
     std::thread::sleep(Duration::from_millis(500));
     axi(&["type", command])?;
@@ -736,7 +753,7 @@ fn type_at(pointer: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn no_errors() -> Result<(), String> {
+pub(super) fn no_errors() -> Result<(), String> {
     let errors = console_errors()?;
     match errors.is_empty() {
         true => Ok(()),

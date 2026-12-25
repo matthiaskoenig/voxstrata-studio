@@ -10,15 +10,16 @@
 //! the bearer token [`LOCKED_TOKEN`] (as `voxstrata serve` answers), else 401, and `/locked/open/`
 //! so to a page of another host too. A path under
 //! `/to/<port>/` is answered with a redirect to the rest of it on that port of 127.0.0.1 (a
-//! server which sends its reader to another host). A path of no file whose `.json` is one is answered with
-//! that, and whose `.events` is one with its server-sent events, the stream then held open: a
-//! static stand-in of a server's API (`api.json`, `api/events.events`). The requests are told
-//! as they come ([`Served::asked`]).
+//! server which sends its reader to another host); one under `/silent/` is never answered. A path
+//! of no file whose `.json` is one is answered with that, and whose `.events` is one with its
+//! server-sent events, the stream then held open: a static stand-in of a server's API
+//! (`api.json`, `api/events.events`). The requests are told as they come ([`Served::asked`]).
 //!
-//! Beside the host, for tests: stand-ins of the programs Studio starts ([`fakes`]) and of the
-//! model editor's service ([`compose`]).
+//! Beside the host, for tests: stand-ins of the programs Studio starts ([`fakes`]), of the
+//! model editor's service ([`compose`]) and of the page of an editor ([`editor`]).
 
 pub mod compose;
+pub mod editor;
 pub mod fakes;
 
 use std::io::{BufRead, BufReader, Write};
@@ -171,6 +172,11 @@ fn answer(mut stream: TcpStream, root: &Path, told: &Sender<String>) -> std::io:
             );
         }
         asked.path = format!("/{rest}");
+    }
+    if asked.path.starts_with("/silent/") {
+        // (until the client goes)
+        let mut rest = Vec::new();
+        return std::io::Read::read_to_end(&mut reader, &mut rest).map(|_| ());
     }
     if let Some((port, rest)) = asked
         .path
