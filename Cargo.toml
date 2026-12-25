@@ -60,6 +60,8 @@ postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 # HTTP of the native client of voxstrata serve (the browser uses fetch).
 ureq = "3.6"
 url = "2"
+# The archives in the answers of the model editor's service.
+base64 = "0.23"
 # The process groups of the programs Studio starts: signals and waiting without `unsafe` (Unix).
 rustix = { version = "1.1", features = ["process"] }
 # The signals that end Studio, handled on a thread of its own without unsafe code; Ctrl+C on Windows.

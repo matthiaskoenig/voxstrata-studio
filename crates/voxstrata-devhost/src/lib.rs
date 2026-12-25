@@ -15,8 +15,10 @@
 //! static stand-in of a server's API (`api.json`, `api/events.events`). The requests are told
 //! as they come ([`Served::asked`]).
 //!
-//! Beside the host, for tests: stand-ins of the programs Studio starts ([`fakes`]).
+//! Beside the host, for tests: stand-ins of the programs Studio starts ([`fakes`]) and of the
+//! model editor's service ([`compose`]).
 
+pub mod compose;
 pub mod fakes;
 
 use std::io::{BufRead, BufReader, Write};

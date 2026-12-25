@@ -237,3 +237,78 @@ fn a_version_is_slow_another_programs_or_an_error_as_the_script_says() {
     assert_eq!(text(&ran.stdout), "");
     assert_eq!(text(&ran.stderr), "no library\nat all\n");
 }
+
+/// Ends its program when the test does, however that ends.
+struct Ends(std::process::Child);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_service_says_where_it_listens_and_answers_there() {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = json!({"lines": ["starting"], "record": "asked.txt",
+        "results": {"composition.list": [{"path": "channel.composition.json", "id": "channel"}]}});
+    let program = fakes::compose_binary(&script, dir.path());
+    let args = [
+        "serve",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--root",
+        "a root",
+    ];
+    let child = Command::new(&program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = Ends(child);
+    let mut said = BufReader::new(child.0.stdout.take().unwrap()).lines();
+    assert_eq!(said.next().unwrap().unwrap(), "starting");
+    let line = said.next().unwrap().unwrap();
+    let address = line
+        .strip_prefix("Serving a root on http://")
+        .unwrap_or_else(|| panic!("{line}"));
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(BOUND)).unwrap();
+    let call = r#"{"jsonrpc": "2.0", "id": 1, "method": "composition.list"}"#;
+    write!(
+        stream,
+        "POST /rpc HTTP/1.1\r\nContent-Length: {}\r\n\r\n{call}",
+        call.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["result"], script["results"]["composition.list"]);
+    let asked = read(dir.path().join("asked.txt"));
+    assert_eq!(serde_json::from_str::<Value>(&asked).unwrap(), json!(args));
+}
+
+#[test]
+fn a_service_ends_as_its_script_says_and_refuses_what_the_real_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = fakes::compose_binary(&json!({"stderr": "no vessels", "exit": 3}), dir.path());
+    let ended = run(&program, &["serve"]);
+    assert_eq!(ended.status.code(), Some(3));
+    assert_eq!(text(&ended.stderr), "no vessels\n");
+    for args in [
+        &["run"][..],
+        &["serve", "--token", "x"],
+        &["serve", "--port"],
+        &[],
+    ] {
+        assert_eq!(run(&program, args).status.code(), Some(2), "{args:?}");
+    }
+}

@@ -4542,6 +4542,7 @@ dependencies = [
 name = "voxstrata-compute"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "contracts",
  "js-sys",
  "pollster 0.4.0",

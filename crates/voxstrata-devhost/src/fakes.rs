@@ -27,8 +27,22 @@
 //!
 //! In a line `{pid}` is the number of its process and `{child}` that of its child. The child ends
 //! by itself after [`CHILD_LIVES`], so a test that fails leaves nothing for long.
+//!
+//! # The script of the model editor's service
+//!
+//! `fake-compose` ([`compose_binary`]) stands in for `python -m voxstrata_models.compose`. It
+//! takes the arguments of its `serve`, prints the line of the real one (`Serving <root> on
+//! http://<host>:<port>`) and answers until it is ended. Its script has the keys `lines`,
+//! `stderr`, `child`, `record` and `pids` of the simulator's, those of the answers
+//! ([`crate::compose`]) and these:
+//!
+//! | Key | Meaning |
+//! | --- | --- |
+//! | `exit` | the code it ends with at once, without listening |
+//! | `silent` | whether it neither listens nor prints its line, and does not end (for [`CHILD_LIVES`] at the most) |
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -46,6 +60,12 @@ pub const CHILD_LIVES: Duration = Duration::from_secs(120);
 /// path.
 pub fn simulator(script: &Value, dir: &Path) -> PathBuf {
     binary("fake-voxstrata", script, dir)
+}
+
+/// A fake of the model editor's service in the folder `dir`, led by `script` (the module says what
+/// it holds): its path.
+pub fn compose_binary(script: &Value, dir: &Path) -> PathBuf {
+    binary("fake-compose", script, dir)
 }
 
 /// The binary `name` of this crate in the folder `dir`, with `script` beside it: its path. A
@@ -137,4 +157,91 @@ fn built(name: &str, again: bool) -> PathBuf {
             String::from_utf8_lossy(&out.stderr)
         ),
     }
+}
+
+// What the binaries of the fakes share.
+
+/// Set for the child of a fake: it only lives.
+const CHILD: &str = "VOXSTRATA_FAKE_CHILD";
+
+/// Whether this process is the child of a fake; it has lived its time then.
+pub fn lived_as_child() -> bool {
+    let child = std::env::var_os(CHILD).is_some();
+    if child {
+        std::thread::sleep(CHILD_LIVES);
+    }
+    child
+}
+
+/// The script at `path`, which has none but `keys`.
+pub fn script(path: &Path, keys: &[&str]) -> Result<Value, String> {
+    let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let text = std::fs::read_to_string(path).map_err(|e| said(&e))?;
+    let script: Value = serde_json::from_str(&text).map_err(|e| said(&e))?;
+    let has = script.as_object().ok_or_else(|| said(&"not an object"))?;
+    match has.keys().find(|key| !keys.contains(&key.as_str())) {
+        Some(key) => Err(said(&format!("does not know {key:?}"))),
+        None => Ok(script),
+    }
+}
+
+/// The arguments of this process, noted with its number in the files of `dir` that `record` and
+/// `pids` of `script` name.
+pub fn noted_start(script: &Value, dir: &Path) -> Result<Vec<String>, String> {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    for (key, line) in [
+        ("record", Value::from(&args[..]).to_string()),
+        ("pids", std::process::id().to_string()),
+    ] {
+        if let Some(file) = script[key].as_str() {
+            append(&dir.join(file), &line).map_err(|e| format!("{file}: {e}"))?;
+        }
+    }
+    Ok(args)
+}
+
+/// Write `line` at the end of the file at `path`.
+fn append(path: &Path, line: &str) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.write_all(format!("{line}\n").as_bytes())
+}
+
+/// Start the child `script` asks for, this `program` again, and write the script's lines to stdout.
+pub fn say_lines(script: &Value, program: &Path) -> Result<(), String> {
+    let child = if script["child"] == true {
+        let child = Command::new(program)
+            .env(CHILD, "1")
+            .stdin(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("its child: {e}"))?;
+        child.id().to_string()
+    } else {
+        String::new()
+    };
+    let pid = std::process::id().to_string();
+    let mut stdout = std::io::stdout().lock();
+    for line in script["lines"].as_array().into_iter().flatten() {
+        let line = line.as_str().ok_or("\"lines\" holds texts")?;
+        let line = line.replace("{pid}", &pid).replace("{child}", &child);
+        writeln!(stdout, "{line}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Wait until the file at `path` is there. (Not for ever: a test that failed makes none.)
+pub fn wait_for(path: &Path) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    while !path.exists() {
+        if started.elapsed() > CHILD_LIVES {
+            return Err(format!("{} did not come", path.display()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(())
 }

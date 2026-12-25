@@ -1,13 +1,12 @@
 //! A stand-in of `voxstrata` for tests, led by the script beside it (`voxstrata_devhost::fakes`
 //! says what that holds).
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use serde_json::Value;
-use voxstrata_devhost::fakes::{CHILD_LIVES, SCRIPT};
+use voxstrata_devhost::fakes::{self, SCRIPT};
 
 /// The keys a script may have.
 const KEYS: [&str; 15] = [
@@ -28,16 +27,12 @@ const KEYS: [&str; 15] = [
     "pids",
 ];
 
-/// Set for the fake's child: it only lives.
-const CHILD: &str = "FAKE_VOXSTRATA_CHILD";
-
 /// Set once SIGTERM is ignored.
 #[cfg(unix)]
 const DEAF: &str = "FAKE_VOXSTRATA_DEAF";
 
 fn main() -> ExitCode {
-    if std::env::var_os(CHILD).is_some() {
-        std::thread::sleep(CHILD_LIVES);
+    if fakes::lived_as_child() {
         return ExitCode::SUCCESS;
     }
     match play() {
@@ -53,45 +48,16 @@ fn main() -> ExitCode {
 fn play() -> Result<u8, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = program.parent().unwrap_or(Path::new("."));
-    let script = script(&dir.join(SCRIPT))?;
+    let script = fakes::script(&dir.join(SCRIPT), &KEYS)?;
     #[cfg(unix)]
     if script["ignore_sigterm"] == true && std::env::var_os(DEAF).is_none() {
         return Err(ignoring_sigterm(&program));
     }
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    let pid = std::process::id().to_string();
-    for (key, line) in [
-        ("record", Value::from(&args[..]).to_string()),
-        ("pids", pid.clone()),
-    ] {
-        if let Some(file) = script[key].as_str() {
-            append(&dir.join(file), &line).map_err(|e| format!("{file}: {e}"))?;
-        }
-    }
+    let args = fakes::noted_start(&script, dir)?;
     if args.iter().any(|a| a == "--version") {
         return Ok(version(&script));
     }
-    let child = if script["child"] == true {
-        let child = Command::new(&program)
-            .env(CHILD, "1")
-            .stdin(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("its child: {e}"))?;
-        child.id().to_string()
-    } else {
-        String::new()
-    };
-    {
-        let mut stdout = std::io::stdout().lock();
-        for line in script["lines"].as_array().into_iter().flatten() {
-            let line = line.as_str().ok_or("\"lines\" holds texts")?;
-            let line = line.replace("{pid}", &pid).replace("{child}", &child);
-            writeln!(stdout, "{line}").map_err(|e| e.to_string())?;
-        }
-    }
+    fakes::say_lines(&script, &program)?;
     let step = Duration::from_millis(script["step_ms"].as_u64().unwrap_or(0));
     std::thread::sleep(step);
     if let Some(frames) = script["frames"].as_str() {
@@ -105,7 +71,7 @@ fn play() -> Result<u8, String> {
                 }
                 for i in 0.. {
                     if let Some(gates) = script["gates"].as_str() {
-                        wait_for(&dir.join(format!("{gates}{i}")))?;
+                        fakes::wait_for(&dir.join(format!("{gates}{i}")))?;
                     }
                     let frame = frames.join(i.to_string());
                     if !frame.is_dir() {
@@ -146,32 +112,12 @@ fn version(script: &Value) -> u8 {
     0
 }
 
-/// Write `line` at the end of the file at `path`.
-fn append(path: &Path, line: &str) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    file.write_all(format!("{line}\n").as_bytes())
-}
-
-/// The script at `path`, its keys known.
-fn script(path: &Path) -> Result<Value, String> {
-    let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let text = std::fs::read_to_string(path).map_err(|e| said(&e))?;
-    let script: Value = serde_json::from_str(&text).map_err(|e| said(&e))?;
-    let keys = script.as_object().ok_or_else(|| said(&"not an object"))?;
-    match keys.keys().find(|key| !KEYS.contains(&key.as_str())) {
-        Some(key) => Err(said(&format!("does not know {key:?}"))),
-        None => Ok(script),
-    }
-}
-
 /// Start this program again in this process with SIGTERM ignored, which a program started keeps
 /// (a shell sets it: Rust has no safe call for it). Returns only when that failed: why.
 #[cfg(unix)]
 fn ignoring_sigterm(program: &Path) -> String {
     use std::os::unix::process::CommandExt;
+    use std::process::Command;
     let failed = Command::new("sh")
         .args(["-c", "trap '' TERM; exec \"$0\" \"$@\""])
         .arg(program)
@@ -197,19 +143,7 @@ fn half(from: &Path, to: &Path, name: &str, whole: &Path) -> Result<(), String> 
     std::fs::create_dir_all(to)
         .and_then(|()| std::fs::write(to.join(name), &root[..root.len() / 2]))
         .map_err(|e| format!("{}: {e}", to.display()))?;
-    wait_for(whole)
-}
-
-/// Wait until the file at `path` is there. (Not for ever: a test that failed makes none.)
-fn wait_for(path: &Path) -> Result<(), String> {
-    let started = std::time::Instant::now();
-    while !path.exists() {
-        if started.elapsed() > CHILD_LIVES {
-            return Err(format!("{} did not come", path.display()));
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    Ok(())
+    fakes::wait_for(whole)
 }
 
 /// Copy the content of the folder `from` into `to`, over what is there. The folders in it come
