@@ -278,11 +278,8 @@ impl StudioApp {
             return;
         };
         let ctx = self.base.ctx.clone();
-        self.folders.spawn(async move {
-            let folder = asked.await;
-            ctx.request_repaint();
-            (purpose, folder)
-        });
+        self.folders
+            .spawn_waking(&ctx, async move { (purpose, asked.await) });
     }
 
     /// Do what the folders chosen were asked for.

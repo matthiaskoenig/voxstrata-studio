@@ -954,9 +954,9 @@ fn link_geometries(out: &Path) -> Result<(), String> {
     for name in ["geometry-cube-quad.zarr", "geometry-slide-field.zarr"] {
         let link = out.join(name);
         let _ = std::fs::remove_file(&link);
-        let at = Path::new(GEOMETRY).join(name);
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&at, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+        std::os::unix::fs::symlink(Path::new(GEOMETRY).join(name), &link)
+            .map_err(|e| format!("{}: {e}", link.display()))?;
     }
     Ok(())
 }
@@ -1389,12 +1389,12 @@ fn served(base: &str, out: &Path) -> Result<String, String> {
         "api.json",
         r#"{"type":"info","format":"serve-1","voxstrata":"0.3.0","formats":["geometry/1"],"runs":false,"max_runs":0}"#,
     )?;
-    // as serve-1 sends them: a `store` event per store at the connection; a geometry store's
-    // entry of no output times, its files under `g/<generation>/stores/<store>`
-    write(
-        "api/events.events",
+    // a geometry store's entry of no output times, its files under
+    // `g/<generation>/stores/<store>`
+    lists(
+        &served,
         &format!(
-            "data: {{\"type\":\"store\",\"path\":\"cube\",\"format\":\"geometry/1\",\"written\":0,\"times\":0,\"state\":\"done\",\"generation\":\"{GENERATION}\",\"href\":\"g/{GENERATION}/stores/cube\"}}\n\n"
+            r#""path":"cube","format":"geometry/1","written":0,"times":0,"state":"done","generation":"{GENERATION}","href":"g/{GENERATION}/stores/cube""#
         ),
     )?;
     let stores = served.join("g").join(GENERATION).join("stores");
@@ -1405,6 +1405,26 @@ fn served(base: &str, out: &Path) -> Result<String, String> {
     std::os::unix::fs::symlink(Path::new(GEOMETRY).join("geometry-cube-quad.zarr"), &cube)
         .map_err(|e| format!("{}: {e}", cube.display()))?;
     Ok(format!("{base}locked/served/"))
+}
+
+/// The lists of a stand-in of `voxstrata serve` in the directory `server`, as serve-1 has them:
+/// its one store, of the fields `store`, in `/api/stores` and as the `store` event at the
+/// connection of `/api/events`, and no runs.
+fn lists(server: &Path, store: &str) -> Result<(), String> {
+    for (name, text) in [
+        (
+            "api/stores.json",
+            format!(r#"{{"type":"stores","stores":[{{{store}}}]}}"#),
+        ),
+        ("api/runs.json", r#"{"type":"runs","runs":[]}"#.to_owned()),
+        (
+            "api/events.events",
+            format!("data: {{\"type\":\"store\",{store}}}\n\n"),
+        ),
+    ] {
+        std::fs::write(server.join(name), text).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// A server's list under the host's `/locked/served/` (a static stand-in of `voxstrata serve`'s

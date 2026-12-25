@@ -79,6 +79,7 @@ mod settings;
 mod start;
 #[cfg(not(target_arch = "wasm32"))]
 mod taking_in;
+mod work;
 
 pub use points::Marker;
 #[cfg(not(target_arch = "wasm32"))]
@@ -161,8 +162,8 @@ struct Studio {
     opening: Vec<String>,
     /// Fields opened for the window (switching field).
     opened: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
-    /// Exports finished: the file written, or why none was.
-    exports: (mpsc::Sender<Exported>, mpsc::Receiver<Exported>),
+    /// The exports being made, each to end as the file written, or why none was.
+    exports: crate::reads::Reads<Exported>,
     /// An export asked for, its folder not known yet (true: the movie).
     #[cfg(not(target_arch = "wasm32"))]
     export_asked: Option<bool>,
@@ -744,28 +745,6 @@ impl StudioApp {
 }
 
 impl Studio {
-    /// Whether every brick the views asked for has arrived and nothing moves.
-    fn settled(&self) -> bool {
-        self.requests == 0
-            && self.opening.is_empty()
-            && self.stage.settled()
-            && !self.playback.playing
-            && !self.views.iter().any(ViewState::spinning)
-            && !self.iso_jobs.busy()
-            && !self.points.busy()
-            && self.lumen_reads.in_flight() == 0
-            && self.samples.pending() == 0
-            && !self.flow.busy()
-            && !self.totals.busy()
-            && !self.record.busy()
-            && self.input_reads.in_flight() == 0
-            && !self.refresh.busy()
-            && self.mesh_jobs.as_ref().is_none_or(|j| !j.busy())
-            && self.presenter.mesh_settled()
-            && self.geometry_adding == 0
-            && self.slide_adding == 0
-    }
-
     /// The store `dataset` on the window's device, in `theme_kind`; `back_label`: the server it
     /// came from.
     fn new(
@@ -803,7 +782,7 @@ impl Studio {
             wanted: Vec::new(),
             opening: Vec::new(),
             opened: mpsc::channel(),
-            exports: mpsc::channel(),
+            exports: crate::reads::Reads::default(),
             #[cfg(not(target_arch = "wasm32"))]
             export_asked: None,
             input_asked: None,

@@ -23,7 +23,10 @@ impl Studio {
         if let Some(due) = self.samples.next_due() {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
         }
-        while let Ok(exported) = self.exports.1.try_recv() {
+        let mut exported = self.exports.take();
+        let panics = self.exports.panics().into_iter();
+        exported.extend(panics.map(|why| Err(format!("Studio failed while it made it: {why}"))));
+        for exported in exported {
             match exported {
                 Ok((path, name)) => {
                     let said = inputs::saved_at(&path, &name);

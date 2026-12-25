@@ -63,8 +63,10 @@ struct State {
     runs: Vec<RunRecord>,
     token: Option<String>,
     files: Option<PathBuf>,
-    /// The event connections asked for.
+    /// The event connections made.
     connections: usize,
+    /// The requests refused for want of the token.
+    refused: usize,
     /// The requests for files.
     file_requests: usize,
     /// The open event connections.
@@ -176,9 +178,14 @@ impl FakeServe {
         }
     }
 
-    /// The event connections asked for so far.
+    /// The event connections made so far.
     pub fn connections(&self) -> usize {
         self.state.lock().expect("the fake").connections
+    }
+
+    /// The requests refused so far for want of the token.
+    pub fn refused(&self) -> usize {
+        self.state.lock().expect("the fake").refused
     }
 
     /// The requests for files so far.
@@ -276,9 +283,7 @@ fn serve(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
     if let Some(token) = token
         && request.header("authorization") != Some(&format!("Bearer {token}"))
     {
-        if request.path == "/api/events" {
-            state.lock().expect("the fake").connections += 1;
-        }
+        state.lock().expect("the fake").refused += 1;
         error(&mut stream, 401, "the token is missing or wrong");
         return;
     }

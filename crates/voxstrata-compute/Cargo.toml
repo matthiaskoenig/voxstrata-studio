@@ -19,6 +19,7 @@ thiserror.workspace = true
 url.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster.workspace = true
 ureq.workspace = true
 
 [target.'cfg(unix)'.dependencies]

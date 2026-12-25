@@ -57,22 +57,64 @@ impl<T: 'static> Reads<T> {
     where
         T: Send,
     {
+        self.run(read, || {});
+    }
+
+    /// Run `read` (the browser's reads are not `Send`: they run on its one thread).
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn(&mut self, read: impl Future<Output = T> + 'static) {
+        self.run(read, || {});
+    }
+
+    /// Run `read`, and draw `ctx`'s window again once its result is there to take (asked for by
+    /// the read itself, that frame could come before the result, and none after it), also where
+    /// it panicked.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn spawn_waking(
+        &mut self,
+        ctx: &egui::Context,
+        read: impl Future<Output = T> + Send + 'static,
+    ) where
+        T: Send,
+    {
+        let ctx = ctx.clone();
+        self.run(read, move || ctx.request_repaint());
+    }
+
+    /// Run `read`, and draw `ctx`'s window again once its result is there to take.
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn_waking(&mut self, ctx: &egui::Context, read: impl Future<Output = T> + 'static) {
+        let ctx = ctx.clone();
+        self.run(read, move || ctx.request_repaint());
+    }
+
+    /// Run `read`, and `then` once its result is there to take.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run(
+        &mut self,
+        read: impl Future<Output = T> + Send + 'static,
+        then: impl FnOnce() + Send + 'static,
+    ) where
+        T: Send,
+    {
         self.in_flight += 1;
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             // (nothing of the read is used after it panicked)
             let read = std::panic::AssertUnwindSafe(|| pollster::block_on(read));
             let _ = sender.send(std::panic::catch_unwind(read).map_err(|why| said(&*why)));
+            then();
         });
     }
 
-    /// Run `read` (the browser's reads are not `Send`: they run on its one thread).
+    /// Run `read`, and `then` once its result is there to take.
     #[cfg(target_arch = "wasm32")]
-    pub fn spawn(&mut self, read: impl Future<Output = T> + 'static) {
+    fn run(&mut self, read: impl Future<Output = T> + 'static, then: impl FnOnce() + 'static) {
         self.in_flight += 1;
         let sender = self.sender.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let _ = sender.send(Ok(read.await));
+            then();
         });
     }
 
@@ -162,5 +204,46 @@ impl<T: Send + 'static> InOrder<T> {
     /// The reads whose results were not handed back yet.
     pub fn in_flight(&self) -> usize {
         (self.asked - self.next) as usize
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_woken_once_the_result_is_there() {
+        let mut reads = Reads::default();
+        for n in 0..100 {
+            // (one tells of a repaint asked for once until it draws)
+            let ctx = egui::Context::default();
+            let (told, woken) = channel();
+            ctx.set_request_repaint_callback(move |_| {
+                let _ = told.send(());
+            });
+            reads.spawn_waking(&ctx, async move { n });
+            woken
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("a wake");
+            assert_eq!(reads.take(), [n]);
+            assert_eq!(reads.in_flight(), 0);
+        }
+    }
+
+    #[test]
+    fn a_read_that_panicked_wakes_the_window_too() {
+        let ctx = egui::Context::default();
+        let (told, woken) = channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = told.send(());
+        });
+        let mut reads = Reads::<u8>::default();
+        reads.spawn_waking(&ctx, async { panic!("no result") });
+        woken
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("a wake");
+        assert!(reads.take().is_empty());
+        assert_eq!(reads.panics(), ["no result"]);
+        assert_eq!(reads.in_flight(), 0);
     }
 }

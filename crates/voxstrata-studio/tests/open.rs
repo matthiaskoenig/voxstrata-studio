@@ -6,7 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::settle;
+use common::{in_a_link, settle};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotResults};
@@ -63,7 +63,7 @@ fn until(
             "waited {seconds} s for {what}: {}",
             h.state().unsettled()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -77,7 +77,7 @@ fn until_said(h: &mut Harness<'static, StudioApp>, text: &str) {
             "nothing said {text:?}: {:?}",
             words(h)
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -259,13 +259,6 @@ fn a_store_of_a_server_which_does_not_open_says_why_beside_the_address() {
     let base = fake.base().to_string();
     let mut h = launched(Some(&base));
     settle(&mut h);
-    // (the events that list the stores come one by one after the server is connected)
-    let start = std::time::Instant::now();
-    while h.query_by_role_and_label(Role::Link, "runs/b").is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", words(&h));
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
     h.get_by_role_and_label(Role::Link, "runs/a").click();
     settle(&mut h);
     until(&mut h, 10, "the answer", StudioApp::settled);
@@ -588,10 +581,10 @@ fn a_voxel_store_opens_at_the_time_its_first_variable_shows_the_most() {
         .field("glucose", "mM", move |t, _, _, x| most(t) * x as f32 / 15.0)
         .field("lactate", "mM", |t, _, _, x| (9 - t) as f32 * x as f32)
         .write(&path);
-    let store = path.display().to_string();
-    let mut h = launched(Some(&store));
+    let mut h = launched(Some(&path.display().to_string()));
     settle(&mut h);
     assert_eq!(h.state().time(), 2);
+    let store = in_a_link(&path);
     // what is shown by default is not in the link; a time chosen is, also the first
     assert_eq!(h.state().address(), format!("store={store}"));
     h.state_mut().set_time(0);
@@ -656,6 +649,46 @@ fn the_token_field_keeps_its_place() {
     settle(&mut h);
     assert!(!h.state().server_view().unwrap().asks_token());
     assert_eq!(h.state().server_view().unwrap().stores().len(), 1);
+}
+
+#[test]
+fn a_server_is_connected_once_its_lists_are_there() {
+    const NONE: &str = "No stores below the served directory yet.";
+    let fake = FakeServe::start(vec![testing::store("runs/a", 3, 3)], None);
+    let listed = |h: &Harness<'static, StudioApp>| -> Vec<String> {
+        let view = h.state().server_view().unwrap();
+        view.stores().iter().map(|s| s.path.clone()).collect()
+    };
+    // the server says what it is, and is slow to list what it has
+    for part in ["/api/stores", "/api/runs", "/api/events"] {
+        fake.hold(Some(part));
+        let mut h = launched(Some(fake.base().as_str()));
+        until(&mut h, 20, "what the server is", |a| {
+            a.server_view().is_some_and(|v| v.connected())
+        });
+        for _ in 0..20 {
+            common::step(&mut h);
+            assert!(!h.state().settled(), "{part} is waited for");
+            assert!(!says(&h, NONE), "{part}: not known yet");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fake.hold(None);
+        settle(&mut h);
+        assert_eq!(listed(&h), ["runs/a"], "{part}");
+    }
+    // connected again after a drop, it shows what the server has now
+    let mut h = launched(Some(fake.base().as_str()));
+    settle(&mut h);
+    fake.set_stores(vec![testing::store("runs/b", 3, 3)]);
+    fake.drop_streams();
+    let state = |a: &StudioApp| a.server_view().unwrap().connection().clone();
+    until(&mut h, 20, "the drop", |a| {
+        matches!(state(a), voxstrata_studio::server_view::Connection::Lost(_))
+    });
+    until(&mut h, 20, "the connection again", |a| {
+        state(a) == voxstrata_studio::server_view::Connection::Open
+    });
+    assert_eq!(listed(&h), ["runs/b"]);
 }
 
 #[test]
@@ -925,6 +958,7 @@ fn two_exports_started_at_once_are_two_files() {
     // the second is asked for before the first is drawn: each has a name of its own
     h.state_mut().export_to(false, to.clone());
     h.state_mut().export_to(false, to.clone());
+    assert!(!h.state().settled(), "the exports are waited for");
     let (first, next) = (to.join("run-t0.png"), to.join("run-t0-1.png"));
     let start = Instant::now();
     let both = |h: &Harness<'static, StudioApp>| {
@@ -940,7 +974,8 @@ fn two_exports_started_at_once_are_two_files() {
             "both exports should be said, each with its own file: {:?}",
             words(&h)
         );
-        h.step();
+        // (while an export runs the clock stands nearly still: the first message stays)
+        common::step(&mut h);
         std::thread::sleep(Duration::from_millis(10));
     }
     for file in [&first, &next] {

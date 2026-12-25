@@ -447,6 +447,7 @@ impl Builder {
             && self.stale_since.is_none()
             && self.word_due.is_none()
             && self.reveal.is_none()
+            && self.wanted.is_none()
             && self.drawing.settled()
             && self.maps.settled()
             && self.mesh.settled()

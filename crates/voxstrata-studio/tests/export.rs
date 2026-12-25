@@ -100,7 +100,7 @@ fn until(h: &mut Harness<'static, StudioApp>, what: &str, done: impl Fn(&StudioA
     let start = std::time::Instant::now();
     while !done(h.state()) {
         assert!(start.elapsed().as_secs() < 30, "never: {what}");
-        h.step();
+        common::step(h);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     settle(h);

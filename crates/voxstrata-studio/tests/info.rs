@@ -607,7 +607,7 @@ fn until(
             start.elapsed() < std::time::Duration::from_secs(60),
             "{what}"
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -624,7 +624,10 @@ fn about_this_run_follows_a_voxel_run_to_its_end() {
     until(&mut h, "the record shows", |h| {
         has_text(h, "no end recorded")
     });
-    assert!(has_text(&h, "2026-12-09 13:59:32 UTC"), "the last output");
+    // (the store holds its record, when its root was written is read)
+    until(&mut h, "the last output", |h| {
+        has_text(h, "2026-12-09 13:59:32 UTC")
+    });
     assert!(has_text(&h, "2 min 00 s up to the last output"));
     // the engine records the end in the root after its last output
     rewrite_root(&path, |v| {

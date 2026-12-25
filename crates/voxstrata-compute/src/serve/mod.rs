@@ -59,8 +59,15 @@ pub enum ServeError {
 /// What an event stream brings.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
-    /// The stream (re)connected: the stores and runs follow, then their changes.
-    Open,
+    /// The stream (re)connected: the stores and runs of the server, asked for just before (what
+    /// serve-1 sends of them at the connection has no end to wait for). Each comes again as a
+    /// message, then their changes.
+    Open {
+        /// The stores listed.
+        stores: Vec<StoreEntry>,
+        /// The runs listed.
+        runs: Vec<RunRecord>,
+    },
     /// A message of the server.
     Message(ServeMessage),
     /// The stream dropped; it connects again after `retry_in`, none: not again (the token is
@@ -291,6 +298,15 @@ impl ServeClient {
         }
     }
 
+    /// The stores and runs an event stream opens with, asked for before it is: what changes
+    /// after them is among its events, so none of these is older than what they say.
+    async fn opening(&self) -> Result<StreamEvent, ServeError> {
+        Ok(StreamEvent::Open {
+            stores: self.stores().await?,
+            runs: self.runs().await?,
+        })
+    }
+
     /// Start a run.
     pub async fn start(&self, request: RunRequest) -> Result<RunRecord, ServeError> {
         let body = serde_json::to_string(&ServeMessage::RunRequest(request))
@@ -318,7 +334,7 @@ impl ServeClient {
             wake: Arc::new(wake),
             stop: stop.clone(),
         };
-        transport::follow(self.url("api/events"), self.credential.clone(), sink);
+        transport::follow(self.clone(), sink);
         EventStream { events, stop }
     }
 }

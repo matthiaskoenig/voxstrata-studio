@@ -21,6 +21,14 @@ fn client(fake: &FakeServe, token: Option<&str>) -> ServeClient {
     }
 }
 
+/// The stream open with `stores` and no runs.
+fn open(stores: Vec<StoreEntry>) -> StreamEvent {
+    StreamEvent::Open {
+        stores,
+        runs: Vec::new(),
+    }
+}
+
 /// The events within `wait`, until `done` says enough.
 fn collect(
     stream: &voxstrata_compute::serve::EventStream,
@@ -61,7 +69,7 @@ fn the_list_updates_from_events_and_reconnects_after_a_drop() {
     assert_eq!(
         first,
         vec![
-            StreamEvent::Open,
+            open(vec![store("runs/a", 1)]),
             StreamEvent::Message(ServeMessage::Store(store("runs/a", 1)))
         ]
     );
@@ -83,7 +91,7 @@ fn the_list_updates_from_events_and_reconnects_after_a_drop() {
         &again[0],
         StreamEvent::Dropped { retry_in: Some(d), .. } if *d == Duration::from_secs(1)
     ));
-    assert_eq!(again[1], StreamEvent::Open);
+    assert_eq!(again[1], open(vec![store("runs/a", 3)]));
     assert!(dropped.elapsed() >= Duration::from_millis(900));
     assert_eq!(
         again[2],
@@ -111,7 +119,8 @@ fn a_server_needing_a_token_asks_once() {
         }]
     );
     std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(fake.connections(), 1);
+    // (its info and once its lists)
+    assert_eq!(fake.refused(), 2);
     let with = client(&fake, Some("s3cret"));
     assert_eq!(pollster::block_on(with.stores()).unwrap().len(), 1);
 }

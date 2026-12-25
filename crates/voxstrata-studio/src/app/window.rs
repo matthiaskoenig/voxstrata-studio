@@ -398,22 +398,7 @@ impl StudioApp {
         while s.stats.len() > STATS {
             s.stats.pop_front();
         }
-        let busy = s.requests > 0
-            || !s.stage.settled()
-            || s.playback.playing
-            || s.iso_jobs.busy()
-            || s.points.busy()
-            || s.lumen_reads.in_flight() > 0
-            || s.samples.pending() > 0
-            || s.flow.busy()
-            || s.totals.busy()
-            || s.record.busy()
-            || s.refresh.busy()
-            || s.mesh_jobs
-                .as_ref()
-                .is_some_and(crate::mesh::MeshJobs::needs_frame)
-            || s.presenter.mesh_needs_frame()
-            || s.views.iter().any(|v| v.moving || v.spinning());
+        let busy = s.work().iter().any(|w| w.frames);
         if busy {
             ctx.request_repaint();
         }

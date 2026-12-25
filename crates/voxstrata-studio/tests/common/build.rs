@@ -11,6 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub use super::common::settle;
+use super::common::step;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -146,7 +147,7 @@ pub fn until(h: &mut Window, what: &str, done: impl Fn(&Window) -> bool) {
             "waited for {what}: {:#?}",
             words(h)
         );
-        h.step();
+        step(h);
         std::thread::sleep(Duration::from_millis(5));
     }
 }

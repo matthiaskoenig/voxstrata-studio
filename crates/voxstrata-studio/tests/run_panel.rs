@@ -2,6 +2,8 @@
 //! run's worker posts are given by the test, the chunks those of a small result/4 store written
 //! as a run writes it, an output time after the other.
 
+mod common;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -230,7 +232,7 @@ fn until(
             "waited {seconds} s for {what}: {}",
             h.state().unsettled()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -550,7 +552,7 @@ fn a_page_not_isolated_says_why_its_run_is_on_one_core() {
 fn drawn(h: &mut Harness<'static, StudioApp>) {
     until(h, 60, "the views drawn", |a| a.settled());
     for _ in 0..3 {
-        h.step();
+        common::step(h);
     }
     until(h, 60, "the views drawn", |a| a.settled());
 }

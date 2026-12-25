@@ -81,6 +81,8 @@ pub(super) struct SceneUi {
     /// Whether the scene is drawn over the result that is open.
     pub(super) over_result: bool,
     renderer: Option<Renderer>,
+    /// Whether what the renderer was given is not all drawn yet, in the view that is drawn.
+    behind: bool,
     texture: Option<(egui::TextureId, wgpu::TextureView)>,
     /// The document that is shown.
     document: u64,
@@ -101,11 +103,12 @@ pub(super) struct SceneUi {
 impl SceneUi {
     /// Whether all that is to be drawn is.
     pub(super) fn settled(&self) -> bool {
-        self.maps.settled()
+        !self.behind && self.maps.settled()
     }
 
     /// Begins a pass of the window, which may not draw the scene.
     pub(super) fn begin_pass(&mut self) {
+        self.behind = false;
         self.maps.begin_pass();
     }
 
@@ -537,7 +540,8 @@ impl SceneUi {
                 r.slide_requests(&scene, 1, size)
             });
         let drawn = renderer.render_view(&base.gpu, &scene, 1, size);
-        if !renderer.settled() {
+        self.behind = !renderer.settled();
+        if self.behind {
             // (the GPU is behind: it is asked again)
             ui.ctx().request_repaint();
         }

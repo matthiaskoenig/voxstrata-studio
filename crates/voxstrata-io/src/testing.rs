@@ -28,7 +28,8 @@ static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
 /// it (copy it first).
 pub fn geometry_fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data")
+        .join("tests")
+        .join("data")
         .join(name)
 }
 

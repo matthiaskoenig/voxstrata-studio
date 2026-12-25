@@ -8,7 +8,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use common::settle;
+use common::{in_a_link, settle};
 use egui_kittest::Harness;
 use voxstrata_io::testing::Result5Builder;
 use voxstrata_studio::{Dataset, PageLink, StudioApp, Told};
@@ -111,6 +111,7 @@ fn the_window_tells_its_element_of_the_view_the_store_and_what_it_says() {
     let shown = views(&t);
     assert_eq!(shown.len(), 1, "{shown:?}");
     let (query, document) = &shown[0];
+    let store = in_a_link(&path);
     assert_eq!(*query, format!("store={store}&p1.var=oxygen"));
     assert_eq!(document.panels.len(), 1);
     assert_eq!(document.panels[0].variable, "oxygen");

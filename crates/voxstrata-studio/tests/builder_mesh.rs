@@ -908,7 +908,7 @@ fn a_window_that_closes_asks_about_a_mesh_that_is_built() {
         output.commands.contains(&ViewportCommand::Close)
     };
     while !closes(&h) {
-        h.step();
+        common::step(&mut h);
         assert!(started.elapsed() < Duration::from_secs(20), "it stays open");
         std::thread::sleep(Duration::from_millis(5));
     }

@@ -61,7 +61,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      # The tests on Windows draw on WARP, the software rasterizer: Microsoft's newer release of
+      # it, as the one of Windows dies in the mesh kernels (ci/windows/warp.ps1).
+      - name: The test executables
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --workspace --locked --no-run --message-format=json-render-diagnostics |
+            ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ } |
+            Set-Content target/test-executables.txt
+          exit $LASTEXITCODE
+      - name: WARP as Microsoft releases it
+        if: runner.os == 'Windows'
+        run: ci/windows/warp.ps1
+      # every failure of a system in one run
+      - run: cargo test --workspace --locked --no-fail-fast
         env:
           VOXSTRATA_GOLDEN: skip
 

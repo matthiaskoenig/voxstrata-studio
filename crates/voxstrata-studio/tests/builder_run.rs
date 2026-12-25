@@ -189,7 +189,7 @@ fn until_closed(h: &mut Window) {
     };
     // (it may have done so in the pass of the last click)
     while !closes(h) {
-        h.step();
+        common::step(h);
         assert!(started.elapsed() < Duration::from_secs(20), "it stays open");
         std::thread::sleep(Duration::from_millis(5));
     }

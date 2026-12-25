@@ -176,7 +176,7 @@ fn until(
             "{what}: {}",
             h.state().report()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(5));
     }
 }

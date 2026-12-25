@@ -12,11 +12,10 @@ use voxstrata_render::{LayerKind, VolumeId};
 use super::legends::PanelChrome;
 #[cfg(not(target_arch = "wasm32"))]
 use super::{Bench, GAVE_UP};
-use super::{Studio, StudioApp, Turning};
+use super::{StudioApp, Turning};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::dataset::Dataset;
 use crate::legend::LegendShown;
-use crate::views::ViewState;
 
 impl StudioApp {
     /// The window for the result store at `path` (field `field`, or its first).
@@ -249,68 +248,6 @@ impl StudioApp {
         (0..1024)
             .filter(|id| renderer.texture(&egui::TextureId::User(*id)).is_some())
             .count()
-    }
-
-    /// Whether every brick the views asked for has arrived and nothing moves (for tests and
-    /// screenshots).
-    pub fn settled(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if !self.settings.settled() || !self.recent.settled() || !self.taking_in.settled() {
-            return false;
-        }
-        self.opening.is_none()
-            && self.folders.in_flight() == 0
-            && self.build.settled()
-            && self.page.as_ref().is_none_or(|page| page.settled())
-            && self.running.settled()
-            && self
-                .builder
-                .as_ref()
-                .is_none_or(crate::builder::Builder::settled)
-            && self.server.as_ref().is_none_or(|v| !v.busy())
-            && self.studio.as_ref().is_none_or(Studio::settled)
-    }
-
-    /// What keeps the window from settling, for a test that waited too long.
-    pub fn unsettled(&self) -> String {
-        if self.studio.is_none() {
-            return format!(
-                "no store open; opening {}, server busy {}, study being read or saved {}, checked {}",
-                self.opening.is_some(),
-                self.server.as_ref().is_some_and(|v| v.busy()),
-                !self.build.settled(),
-                self.builder.as_ref().is_none_or(|b| b.errors().is_some())
-            );
-        }
-        format!(
-            "requests {}, opening {:?}, {}, atlas {}/{}, \
-             playing {}, spinning {}, iso busy {}, points ({}), lumen reads {}, samples {}, flow busy {}, \
-             totals busy {}, adapter {}",
-            self.st().requests,
-            self.st().opening,
-            self.st().stage.report(),
-            self.st().stage.atlas_used(),
-            self.st().stage.atlas_slots(),
-            self.st().playback.playing,
-            self.st().views.iter().any(ViewState::spinning),
-            self.st().iso_jobs.busy(),
-            self.st().points.report(),
-            self.st().lumen_reads.in_flight(),
-            self.st().samples.pending(),
-            self.st().flow.busy(),
-            self.st().totals.busy(),
-            self.st().adapter,
-        ) + &format!(
-            ", mesh busy {}, mesh settled {}, refresh busy {}, opening {}, server busy {}",
-            self.st()
-                .mesh_jobs
-                .as_ref()
-                .is_some_and(crate::mesh::MeshJobs::busy),
-            self.st().presenter.mesh_settled(),
-            self.st().refresh.busy(),
-            self.opening.is_some(),
-            self.server.as_ref().is_some_and(|v| v.busy())
-        )
     }
 
     /// The variable of the first panel.

@@ -4,7 +4,7 @@
 use std::io::Read;
 use std::time::Duration;
 
-use super::{Ended, ServeError, Sink, SseParser, StreamEvent, after};
+use super::{Ended, ServeClient, ServeError, Sink, SseParser, StreamEvent, after};
 use voxstrata_data::Credential;
 
 /// The longest a request may take.
@@ -81,12 +81,12 @@ pub(super) async fn request(
     Ok((status, text))
 }
 
-/// Read the events at `url` into `sink` on a thread, connecting again after each drop.
-pub(super) fn follow(url: String, credential: Option<Credential>, sink: Sink) {
+/// Read the events of `client`'s server into `sink` on a thread, connecting again after each drop.
+pub(super) fn follow(client: ServeClient, sink: Sink) {
     std::thread::spawn(move || {
         let mut drops = 0;
         while !sink.stopped() {
-            let ended = connect(&url, credential.as_ref(), &sink);
+            let ended = connect(&client, &sink);
             if sink.stopped() {
                 return;
             }
@@ -112,9 +112,19 @@ pub(super) fn follow(url: String, credential: Option<Credential>, sink: Sink) {
 }
 
 /// One connection of an event stream, until it ends.
-fn connect(url: &str, credential: Option<&Credential>, sink: &Sink) -> Ended {
-    let mut r = agent(None).get(url).header("Accept", "text/event-stream");
-    if let Some(bearer) = credential.and_then(|c| c.bearer_for(url)) {
+fn connect(client: &ServeClient, sink: &Sink) -> Ended {
+    let opening = match pollster::block_on(client.opening()) {
+        Ok(o) => o,
+        Err(error) => {
+            return Ended {
+                opened: false,
+                error,
+            };
+        }
+    };
+    let url = client.url("api/events");
+    let mut r = agent(None).get(&url).header("Accept", "text/event-stream");
+    if let Some(bearer) = client.credential().and_then(|c| c.bearer_for(&url)) {
         r = r.header("Authorization", bearer);
     }
     let answer = match r.call() {
@@ -135,7 +145,7 @@ fn connect(url: &str, credential: Option<&Credential>, sink: &Sink) -> Ended {
             error: super::refusal(status, &text),
         };
     }
-    if !sink.send(StreamEvent::Open) {
+    if !sink.send(opening) {
         return Ended {
             opened: true,
             error: ServeError::Network("closed".into()),

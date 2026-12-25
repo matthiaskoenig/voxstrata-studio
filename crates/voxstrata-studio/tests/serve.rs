@@ -80,7 +80,7 @@ fn until(
             "waited {seconds} s for {what}: {}",
             h.state().unsettled()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -128,7 +128,7 @@ fn compare(results: SnapshotResults) {
 fn a_growing_store_is_followed_at_its_last_time() {
     let (_dir, path) = store_of(&builder().written(2));
     // (the window's clock: a test step is a quarter of a second)
-    let mut h = harness_of(&path, Duration::from_secs(1));
+    let mut h = harness_of(&path, voxstrata_studio::refresh::EVERY);
     settle(&mut h);
     // a store still being written opens at its last time written
     assert_eq!(h.state().time(), 1);
@@ -363,7 +363,7 @@ fn a_followed_store_draws_its_new_times_as_a_store_opened_afresh() {
         )
     };
     let (_dir, path) = store_of(&grow().written(2));
-    let mut h = harness_of(&path, Duration::from_secs(1));
+    let mut h = harness_of(&path, voxstrata_studio::refresh::EVERY);
     settle(&mut h);
     grow().write(&path);
     until(&mut h, 20, "the next time", |a| a.time() == 2);
@@ -385,7 +385,7 @@ fn a_followed_store_draws_its_new_times_as_a_store_opened_afresh() {
 fn a_note_leaves_the_fitted_slice_where_it_is() {
     let (_dir, path) = store_of(&builder().written(2));
     // a narrow window: the note does not fit beside the panel's title
-    let mut h = harness_sized(&path, Duration::from_secs(1), [400.0, 800.0]);
+    let mut h = harness_sized(&path, voxstrata_studio::refresh::EVERY, [400.0, 800.0]);
     settle(&mut h);
     let slice = |h: &Harness<'static, StudioApp>| {
         h.state()

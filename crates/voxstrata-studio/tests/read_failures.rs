@@ -3,6 +3,8 @@
 //! message past its cap) says so once with the one thing to do, reload the page, in the probe's
 //! readout and in the panels alike.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -106,7 +108,7 @@ fn until(
             "{what}: {}",
             h.state().report()
         );
-        h.step();
+        common::step(h);
         std::thread::sleep(Duration::from_millis(5));
     }
 }

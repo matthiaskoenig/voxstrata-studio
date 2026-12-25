@@ -80,9 +80,8 @@ impl Studio {
                 return;
             }
         };
-        let (sender, ctx) = (self.exports.0.clone(), ctx.clone());
         self.toasts.add(
-            &ctx,
+            ctx,
             ToastKind::Info,
             if movie {
                 "Exporting the movie\u{2026}"
@@ -91,7 +90,7 @@ impl Studio {
             },
             3.0,
         );
-        std::thread::spawn(move || {
+        self.exports.spawn_waking(ctx, async move {
             // a mesh's batch is made here: its presenter starts from the window's pieces
             let result = made().map_err(|e| e.to_string()).and_then(|mut batch| {
                 if movie {
@@ -123,8 +122,7 @@ impl Studio {
                 // nothing was exported: the name reserved is free again
                 let _ = std::fs::remove_file(&path);
             }
-            let _ = sender.send(result.map(|path| (path, file)));
-            ctx.request_repaint();
+            result.map(|path| (path, file))
         });
     }
 

@@ -378,7 +378,8 @@ mod tests {
 
     #[test]
     fn a_build_runs_the_scripts_of_its_checkout_by_their_absolute_paths() {
-        let src = Path::new("/cache/src/voxstrata-v1");
+        // absolute as `build` makes it: on Windows a path is only with its drive
+        let src = &std::path::absolute("/cache/src/voxstrata-v1").unwrap();
         let steps = steps(src);
         let scripts: Vec<&Path> = steps
             .iter()

@@ -659,7 +659,7 @@ fn a_study_past_the_limit_is_told_of_before_the_window_closes() {
             "{:#?}",
             words(&h)
         );
-        h.step();
+        common::step(&mut h);
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!commands(&h).contains(&egui::ViewportCommand::Close));
