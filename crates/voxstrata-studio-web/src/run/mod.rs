@@ -67,6 +67,12 @@ pub fn fail_next_pool() {
     FAIL_POOL.with(|f| f.set(true));
 }
 
+/// Whether the kernel workers of the run that starts now are to fail as they start; the next run's
+/// are not.
+fn pool_fails() -> bool {
+    FAIL_POOL.with(|f| f.replace(false))
+}
+
 /// Whether this page (or the worker) is cross-origin isolated.
 pub fn isolated() -> bool {
     Reflect::get(&js_sys::global(), &"crossOriginIsolated".into())
@@ -230,7 +236,7 @@ fn post_run(
     if let Some(modules) = &posted.borrow().modules {
         let _ = Reflect::set(&message, &"modules".into(), modules);
     }
-    if FAIL_POOL.with(|f| f.replace(false)) {
+    if pool_fails() {
         let _ = Reflect::set(&message, &"failPool".into(), &true.into());
     }
     if let Err(e) = running.worker.post_message(&message) {

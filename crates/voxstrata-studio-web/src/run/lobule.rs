@@ -3,22 +3,11 @@
 //! demo study with its end and an output time each minute, and the bundle's cell model.
 
 use js_sys::Reflect;
+use voxstrata_studio::builder::demos::lobule::{OUTPUT_EVERY_S, TAGS};
 use voxstrata_studio::run_panel::{RunRequest, Scene};
 use wasm_bindgen::prelude::*;
 
 use super::object;
-
-/// The time between two output times of the demo, s.
-pub const OUTPUT_EVERY_S: f64 = 60.0;
-
-/// The names of the lobule's tags and its zonation map, as the demo study names them.
-const TAGS: [(&str, &str); 5] = [
-    ("centre", "central_wall"),
-    ("corner", "portal_wall"),
-    ("outer", "field_cut"),
-    ("area", "tissue"),
-    ("zonation", "zonation"),
-];
 
 /// The message which asks the run worker for the run `request`, voxstrata's bundle at
 /// `bundle`.

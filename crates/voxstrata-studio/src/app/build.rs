@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use egui::{Frame, Key, Margin, Modifiers, Panel, RichText, Ui, vec2};
 use voxstrata_data::BoxFuture;
+use voxstrata_doc::BrowserRun;
 use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::command::Command as Edit;
+use voxstrata_doc::lobule::LobuleRun;
 use voxstrata_ui::widgets::{
     Command, ToastKind, dialog, icon_button, off_because, pill, primary_button, scroll_bar_room,
     secondary_button, segmented,
@@ -18,10 +20,12 @@ use voxstrata_ui::{icons, text, theme, theme_in, weight};
 use super::build_scene::SceneUi;
 #[cfg(not(target_arch = "wasm32"))]
 use super::closing::Writes;
+use super::page_runs::PagePart;
 use super::page_studies::{self, Several};
 use super::start::FolderFor;
 use super::{NARROW, StudioApp};
 use crate::builder::checks::{Checks, ThreadChecks};
+use crate::builder::demos::{self, Demo, OfDemo, Wish};
 use crate::builder::draft::Draft;
 use crate::builder::editors::written;
 use crate::builder::files::{Disk, Files, SaveError, file_name};
@@ -38,6 +42,8 @@ pub type FilePicker = Box<dyn Fn(Option<PathBuf>) -> BoxFuture<'static, Option<P
 pub(super) enum Ask {
     /// Choose a study and open it.
     Open,
+    /// Open a demo of the page.
+    Demo(Demo),
     /// Begin a new one.
     New,
     Save,
@@ -82,6 +88,8 @@ pub(super) enum Where {
         shelf: Arc<dyn Shelf>,
         study: Option<String>,
     },
+    /// The live inputs of a page: a demo.
+    Demo(Box<demos::Asked>),
 }
 
 impl Where {
@@ -91,6 +99,7 @@ impl Where {
             Where::File(path) => study_name(path),
             Where::Address(address) => page_studies::name_at(address),
             Where::Archive { name, .. } | Where::Shelf { name, .. } => name.clone(),
+            Where::Demo(asked) => asked.demo.title().to_owned(),
         }
     }
 
@@ -100,6 +109,7 @@ impl Where {
             Where::File(path) => path.display().to_string(),
             Where::Address(address) => address.clone(),
             Where::Archive { name, .. } | Where::Shelf { name, .. } => name.clone(),
+            Where::Demo(asked) => asked.demo.title().to_owned(),
         }
     }
 
@@ -107,7 +117,7 @@ impl Where {
     pub(super) fn link(&self) -> Option<String> {
         match self {
             Where::File(_) | Where::Address(_) => Some(self.words()),
-            Where::Archive { .. } | Where::Shelf { .. } => None,
+            Where::Archive { .. } | Where::Shelf { .. } | Where::Demo(_) => None,
         }
     }
 
@@ -125,6 +135,8 @@ impl Where {
 pub(super) enum Got {
     /// A study, and where it is kept.
     Study(Box<StudyDoc>, Place),
+    /// A demo.
+    Demo(Box<demos::Read>),
     /// Several, of which one is to be chosen.
     Several(Several),
 }
@@ -136,6 +148,8 @@ pub(super) enum Next {
     Open(Where),
     /// This one, which was read from there, is opened.
     Show(Where, Box<StudyDoc>, Place),
+    /// This demo, which was read, is opened.
+    ShowDemo(Box<demos::Asked>, Box<demos::Read>),
     /// This draft is opened.
     Restore(Box<Draft>),
     /// A new one is begun.
@@ -187,6 +201,8 @@ pub(super) struct BuildMode {
     pub(super) several: Option<Several>,
     /// Where the study is that was asked for last, as a link names it, while it is not open.
     pub(super) asked: Option<String>,
+    /// The demo that was asked for last, while it did not open.
+    pub(super) asked_demo: Option<Box<demos::Asked>>,
     /// The archive chosen in a page, and those on their way to its downloads.
     pub(super) archives_picked: Reads<Option<page_studies::PickedArchive>>,
     pub(super) archives: Reads<(ArchiveJob, Result<(), String>)>,
@@ -228,6 +244,7 @@ impl Default for BuildMode {
             opened: Reads::default(),
             several: None,
             asked: None,
+            asked_demo: None,
             archives_picked: Reads::default(),
             archives: Reads::default(),
             failed: None,
@@ -446,12 +463,14 @@ pub(super) fn mode_switch(ui: &mut Ui, building: bool) -> Option<Ask> {
     other.then_some(if chosen == 1 { Ask::Build } else { Ask::View })
 }
 
-/// Draws the title bar of Build mode; what its buttons ask. `run`: whether Run is on, else why not.
+/// Draws the title bar of Build mode; what its buttons ask. `run`: whether Run is on, else why not;
+/// `goes`: whether a run goes.
 pub(super) fn title_bar(
     ui: &mut Ui,
     builder: &Builder,
     saving: bool,
     run: &Result<(), String>,
+    goes: bool,
 ) -> Vec<Ask> {
     let t = theme_in(ui);
     let p = t.palette;
@@ -484,27 +503,11 @@ pub(super) fn title_bar(
                     if search.clicked() {
                         asks.push(Ask::Search);
                     }
-                    let button = ui.add_enabled_ui(run.is_ok(), |ui| {
-                        let button = match narrow {
-                            // (the study's name needs the room)
-                            true => primary_button(ui, icons::PLAY),
-                            false => primary_button(ui, &format!("{}  Run", icons::PLAY)),
-                        };
-                        let on = ui.is_enabled();
-                        button.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, on, "Run")
-                        });
-                        button
-                    });
-                    let button = match run {
-                        Ok(()) => button.inner.on_hover_text(match builder.place {
-                            Place::Memory { .. } => "Run the study in this browser",
-                            _ => "Save the study and run it",
-                        }),
-                        Err(why) => off_because(button.inner, why),
-                    };
-                    if button.clicked() {
-                        asks.push(Ask::Run);
+                    // (the panel of the run is on another tab of a narrow window)
+                    let stops = goes && narrow;
+                    match stops {
+                        true => stop_button(ui, &mut asks),
+                        false => run_button(ui, builder, run, narrow, &mut asks),
                     }
                     if !builder.doc.read_only() {
                         edit_buttons(ui, builder, saving, &mut asks);
@@ -516,6 +519,59 @@ pub(super) fn title_bar(
             });
         });
     asks
+}
+
+/// Where the window keeps the place of its Run button, for its tests.
+pub(super) fn run_place() -> egui::Id {
+    egui::Id::unique("build-run-button")
+}
+
+/// Where the window keeps the place of Stop in its bar, for its tests.
+pub(super) fn stop_place() -> egui::Id {
+    egui::Id::unique("build-stop-button")
+}
+
+/// Run, or why it is off.
+fn run_button(
+    ui: &mut Ui,
+    builder: &Builder,
+    run: &Result<(), String>,
+    narrow: bool,
+    asks: &mut Vec<Ask>,
+) {
+    let button = ui.add_enabled_ui(run.is_ok(), |ui| {
+        let button = match narrow {
+            // (the study's name needs the room)
+            true => primary_button(ui, icons::PLAY),
+            false => primary_button(ui, &format!("{}  Run", icons::PLAY)),
+        };
+        let on = ui.is_enabled();
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, "Run"));
+        button
+    });
+    ui.data_mut(|d| d.insert_temp(run_place(), button.inner.rect));
+    let button = match run {
+        Ok(()) => button.inner.on_hover_text(match builder.place {
+            Place::Memory { .. } => "Run the study in this browser",
+            _ => "Save the study and run it",
+        }),
+        Err(why) => off_because(button.inner, why),
+    };
+    if button.clicked() {
+        asks.push(Ask::Run);
+    }
+}
+
+/// Stop, in the room of Run.
+fn stop_button(ui: &mut Ui, asks: &mut Vec<Ask>) {
+    let size = ui.data(|d| d.get_temp::<egui::Rect>(run_place()));
+    let size = size.map_or(egui::Vec2::ZERO, |run| run.size());
+    let button = ui.add(egui::Button::new(icons::STOP).min_size(size));
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
+    ui.data_mut(|d| d.insert_temp(stop_place(), button.rect));
+    if button.on_hover_text("Stop the run").clicked() {
+        asks.push(Ask::Stop);
+    }
 }
 
 /// Save, Redo and Undo, from the right.
@@ -824,6 +880,26 @@ impl StudioApp {
         self.leave(Next::Open(Where::File(path)));
     }
 
+    /// Opens `demo` with the `inputs` of a link, once the study open is saved or given up; `named`
+    /// are those an element's attributes named last.
+    pub(super) fn open_demo(&mut self, demo: Demo, inputs: LobuleRun, named: LobuleRun) {
+        let live = self.running.page.as_ref().and_then(PagePart::demos);
+        let Some(live) = live.cloned() else {
+            return;
+        };
+        let run = BrowserRun {
+            lobule: inputs,
+            ..BrowserRun::default()
+        };
+        let asked = demos::Asked {
+            demo,
+            run,
+            named,
+            live,
+        };
+        self.leave(Next::Open(Where::Demo(Box::new(asked))));
+    }
+
     /// The study on its way.
     pub(super) fn study_opening(&self) -> Option<&Where> {
         self.build.opening.as_ref()
@@ -872,8 +948,10 @@ impl StudioApp {
                 }
             }
             Next::Show(_, doc, place) => self.show_study(*doc, place),
+            Next::ShowDemo(asked, read) => self.show_demo(&asked, *read),
             Next::Open(from) => {
                 self.build.failed = None;
+                self.build.asked_demo = None;
                 self.build.opening = Some(from.clone());
                 self.build.openings += 1;
                 let number = self.build.openings;
@@ -883,6 +961,10 @@ impl StudioApp {
                         Where::File(path) => {
                             let opened = disk.open(path.clone()).await;
                             opened.map(|doc| Got::Study(Box::new(doc), Place::Disk(path)))
+                        }
+                        Where::Demo(asked) => {
+                            let read = demos::read(&asked).await;
+                            read.map(|read| Got::Demo(Box::new(read)))
                         }
                         from => page_studies::read(from).await,
                     };
@@ -911,8 +993,12 @@ impl StudioApp {
             _ => None,
         };
         self.build.documents += 1;
+        if self.build.documents > 1 {
+            self.forget_link_view();
+        }
         self.build.failed = None;
         self.build.asked = None;
+        self.build.asked_demo = None;
         self.build.replace = None;
         self.build.warned = None;
         self.build.shown = true;
@@ -928,6 +1014,21 @@ impl StudioApp {
                 self.remember(&path);
             }
         }
+    }
+
+    /// Shows the demo `asked`, which was `read`.
+    fn show_demo(&mut self, asked: &demos::Asked, read: demos::Read) {
+        let place = Place::Memory {
+            name: asked.demo.title().to_owned(),
+            files: read.files,
+            address: None,
+        };
+        // (the view of the page's link is that of a run of any of its demos)
+        let view = self.link_store.take();
+        self.show_study(read.doc, place);
+        self.link_store = view;
+        let builder = self.builder.take();
+        self.builder = builder.map(|b| b.with_demo(OfDemo::new(asked, read.base)));
     }
 
     /// Where a dialog for a file or a folder of a study starts.
@@ -1229,6 +1330,7 @@ impl StudioApp {
         let worker = checks.word();
         let word = builder.take_saved_word();
         let refused = builder.take_refused();
+        let wish = builder.take_wish();
         if !builder.settled() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -1244,6 +1346,15 @@ impl StudioApp {
         }
         for why in refused {
             self.note(ctx, ToastKind::Error, why);
+        }
+        match wish {
+            Some(Wish::Save) => self.save_study_as(),
+            Some(Wish::Open {
+                demo,
+                inputs,
+                named,
+            }) => self.open_demo(demo, *inputs, *named),
+            None => {}
         }
     }
 
@@ -1262,9 +1373,17 @@ impl StudioApp {
             let present = present.map(|b| (b.document(), b.doc.revision()));
             let discarded = self.build.discarded.take();
             match opened {
-                Ok(Got::Several(several)) => self.build.several = Some(several),
-                Ok(Got::Study(doc, place)) => {
-                    let next = Next::Show(from, doc, place);
+                Ok(got) => {
+                    let next = match (got, from) {
+                        (Got::Several(several), _) => {
+                            self.build.several = Some(several);
+                            continue;
+                        }
+                        (Got::Study(doc, place), from) => Next::Show(from, doc, place),
+                        (Got::Demo(read), Where::Demo(asked)) => Next::ShowDemo(asked, read),
+                        // (a demo is read of a demo alone)
+                        (Got::Demo(_), _) => continue,
+                    };
                     if discarded.is_some() && discarded == present {
                         self.go(next);
                     } else {
@@ -1273,6 +1392,11 @@ impl StudioApp {
                 }
                 Err(why) => {
                     self.build.asked = from.link();
+                    if let Where::Demo(asked) = from {
+                        self.build.asked_demo = Some(asked);
+                        self.study_failed(ctx, "The demo could not be opened", why);
+                        continue;
+                    }
                     self.open_study_failed(ctx, why);
                 }
             }
@@ -1370,6 +1494,7 @@ impl StudioApp {
             (Ask::Open, _) => self.pick_study(),
             (Ask::TakeIn, _) if page => self.pick_archive(),
             (Ask::New, _) => self.leave(Next::New),
+            (Ask::Demo(demo), _) => self.open_demo(demo, <_>::default(), <_>::default()),
             (Ask::Save, _) => self.save_study(),
             (Ask::SaveAs, _) => self.save_study_as(),
             (Ask::View, _) => {
@@ -1421,11 +1546,12 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         self.bare_palette(&ctx);
         let (saving, run) = (self.saving(), self.running.state());
+        let goes = self.running.goes();
         let Some(builder) = &mut self.builder else {
             return;
         };
         let p = theme(&ctx).palette;
-        let mut asks = title_bar(ui, builder, saving, &run);
+        let mut asks = title_bar(ui, builder, saving, &run, goes);
         let opening = self.opening.as_ref().map(|opening| &opening.address);
         let mut asked = None;
         let running = &mut self.running;
@@ -1515,6 +1641,9 @@ impl StudioApp {
             }
             Next::Open(from) | Next::Show(from, ..) => {
                 format!("{} is opened in its place.", from.name())
+            }
+            Next::ShowDemo(asked, _) => {
+                format!("{} is opened in its place.", asked.demo.title())
             }
             Next::Restore(draft) => format!("The draft of {} is opened in its place.", draft.name),
             Next::New => "A new study is begun in its place.".to_owned(),

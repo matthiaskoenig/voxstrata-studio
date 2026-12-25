@@ -138,9 +138,9 @@ impl SceneUi {
             ui.add_enabled_ui(drawn, |ui| switch(ui, &mut self.over_result, name));
             ui.label(name);
             let says = match view {
-                Some(view) if !drawn => view.nothing(),
-                None => Some("The scene has errors."),
-                Some(_) if self.over_result && builder.scene_stale() => Some(LAST_VALID),
+                Some(view) if !drawn => view.nothing().map(|why| builder.without_mesh(why)),
+                None => Some("The scene has errors.".to_owned()),
+                Some(_) if self.over_result && builder.scene_stale() => Some(LAST_VALID.to_owned()),
                 _ => None,
             };
             if let Some(says) = says {

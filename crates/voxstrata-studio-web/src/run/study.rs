@@ -15,6 +15,7 @@ use std::sync::Arc;
 use js_sys::{Array, Float32Array, Function, Object, Reflect, Uint8Array, Uint32Array};
 use serde_json::Value;
 use voxstrata_studio::PageRuns;
+use voxstrata_studio::builder::gather::{Shelf, Web};
 use voxstrata_studio::compute::run::browser::{
     self, Broken, ImageRead, Isolation, KEEP_BYTES, Meshed, Progress, VoxelFrame, VoxelPlan,
     VoxelSetup, WASM32_PAGES, voxel_plan,
@@ -45,11 +46,15 @@ const CHUNKS_BYTES: f64 = (KEEP_BYTES + (256 << 20)) as f64;
 /// `isolation`, on a machine of `threads`.
 pub fn page_runs(base: &str, isolation: Isolation, threads: f64) -> PageRuns {
     let (script, bundle) = (format!("{base}/run-worker.js"), format!("{base}/voxstrata"));
+    // (read as any study by its address: without a token, no further than its bounds)
+    let demos = Web::new(&format!("{bundle}/live/demo.study.json"));
+    let demos = demos.ok().map(|(live, _)| Arc::new(live) as Arc<dyn Shelf>);
     PageRuns {
         make: Box::new(move |ctx| Box::new(StudyRun::new(ctx, script, bundle, isolation))),
         threads: threads.max(1.0) as u32,
         keep_bytes: KEEP_BYTES,
         pick_mesh: Box::new(crate::studies::pick_mesh),
+        demos,
     }
 }
 
@@ -247,6 +252,9 @@ impl Shared {
     fn asked(self: &Rc<Self>, number: u32, ask: &Object) -> Result<Working, JsValue> {
         if let Some(modules) = self.modules.borrow().as_ref() {
             Reflect::set(ask, &"modules".into(), modules)?;
+        }
+        if super::pool_fails() {
+            Reflect::set(ask, &"failPool".into(), &true.into())?;
         }
         let options = web_sys::WorkerOptions::new();
         options.set_type(web_sys::WorkerType::Module);

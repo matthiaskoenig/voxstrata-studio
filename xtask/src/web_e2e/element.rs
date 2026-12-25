@@ -2291,6 +2291,18 @@ fn run_workers() -> Result<(u64, u64), String> {
     Ok((w[0].as_u64().unwrap_or(0), w[1].as_u64().unwrap_or(0)))
 }
 
+/// How far the run of the study in an element of the stats `s` is.
+fn study_state(s: &Value) -> &str {
+    super::run::state(s)
+}
+
+/// A click on the button `name` (`run_at`) of the study's run in the element `id`.
+fn click_run(id: &str, s: &Value, name: &str) -> Result<(), String> {
+    let [x0, y0, x1, y1] =
+        rect(&s["study"]["run"][name]).ok_or_else(|| format!("no button {name}: {s}"))?;
+    click_in(id, 0.5 * (x0 + x1), 0.5 * (y0 + y1))
+}
+
 /// The run panel of the element `id`'s stats.
 fn run_phase(s: &Value) -> &str {
     s["run"]["phase"].as_str().unwrap_or_default()
@@ -2318,33 +2330,39 @@ fn run_in_the_element(page: &str) -> Result<(), String> {
         "r",
         "the element ready to run",
         Duration::from_secs(120),
-        |s| run_phase(s) == "ready",
+        super::run::may_run,
     )?;
     if eval("() => self.crossOriginIsolated")? == true {
         return Err("the element's page should not be isolated".to_owned());
     }
-    let why = "1 core: the page this view is in is not cross-origin isolated";
-    if s["run"]["scene"] != "lobule2d" || s["run"]["mode"] != why {
+    let why = "the page this view is in is not cross-origin isolated";
+    if s["study"]["open"]["demo"]["id"] != "lobule2d" || s["study"]["run"]["alone"] != why {
         return Err(format!(
-            "the element should be the lobule's run, saying: {why}; {}",
-            s["run"]
+            "the element should be the lobule's study, saying: {why}; {}",
+            s["study"]
         ));
     }
-    let changes = wait_until(|| events("r", "change"), |c| !c.is_empty())?;
-    let query = changes[0]["query"].as_str().unwrap_or_default();
+    let named = |c: &Vec<Value>| {
+        let last = c.last().and_then(|c| c["query"].as_str());
+        last.is_some_and(|query| query.contains("scene=lobule2d"))
+    };
+    let changes = wait_until(|| events("r", "change"), named)?;
+    let query = changes[changes.len() - 1]["query"]
+        .as_str()
+        .unwrap_or_default();
     if !query.contains("scene=lobule2d") || !query.contains("workers=3") {
         return Err(format!(
             "the element's link should keep its scene and workers: {query}"
         ));
     }
-    press_in("r", &s, "run")?;
+    click_run("r", &s, "run_at")?;
     let done = wait_on("r", "the element's run", Duration::from_secs(300), |s| {
-        matches!(run_phase(s), "done" | "failed")
+        super::run::ended(s) && (study_state(s) != "done" || s["written"] == 31)
     })?;
-    if run_phase(&done) != "done" || done["run"]["mode"] != why || done["written"] != 31 {
+    if study_state(&done) != "done" || done["study"]["run"]["cores"] != 1 {
         return Err(format!(
             "the element's run should end on one core, its 31 output times shown: {}",
-            done["run"]
+            done["study"]["run"]
         ));
     }
     let (made, ended) = run_workers()?;
@@ -2370,6 +2388,16 @@ fn run_in_the_element(page: &str) -> Result<(), String> {
 /// the_hcc_run_worker_of_an_element_taken_out_ends: an element of `attributes` taken out while
 /// its run goes ends its run worker with its other workers.
 fn run_taken_out(page: &str, attributes: &str) -> Result<(), String> {
+    // (the lobule is a study of the builder, and HCC has a panel of its own)
+    let is_hcc = attributes.contains("hcc");
+    let is_ready = |s: &Value| match is_hcc {
+        true => run_phase(s) == "ready",
+        false => super::run::may_run(s),
+    };
+    let goes = |s: &Value| {
+        let state = if is_hcc { run_phase(s) } else { study_state(s) };
+        matches!(state, "meshing" | "setting up" | "setting-up" | "running")
+    };
     open(page)?;
     put(&format!(
         r#"<voxstrata-studio id="r" {attributes}></voxstrata-studio>"#
@@ -2378,32 +2406,31 @@ fn run_taken_out(page: &str, attributes: &str) -> Result<(), String> {
         "r",
         "the element ready to run",
         Duration::from_secs(120),
-        |s| run_phase(s) == "ready",
+        is_ready,
     )?;
-    press_in("r", &s, "run")?;
+    match is_hcc {
+        true => press_in("r", &s, "run")?,
+        false => click_run("r", &s, "run_at")?,
+    }
     let going = wait_on(
         "r",
         "the element's run going",
         Duration::from_secs(60),
-        |s| matches!(run_phase(s), "meshing" | "setting up" | "running"),
+        goes,
     )?;
     // taken out as it runs: in one go, so that the run cannot end in between
     let out = eval(
         "() => { const r = e2e.workers.filter(w => w.url.includes('run-worker.js')); \
-         const phase = JSON.parse(document.getElementById('r').stats()).run.phase; \
+         const stats = document.getElementById('r').stats(); \
          const alive = r.filter(w => !w.terminated).length; \
          document.getElementById('r').remove(); \
-         return JSON.stringify({ phase, alive }) }",
+         return JSON.stringify({ stats, alive }) }",
     )?;
-    if out["alive"] != 1
-        || !matches!(
-            out["phase"].as_str(),
-            Some("meshing" | "setting up" | "running")
-        )
-    {
+    let at_the_end = out["stats"].as_str().unwrap_or_default();
+    let at_the_end: Value = serde_json::from_str(at_the_end).unwrap_or_default();
+    if out["alive"] != 1 || !goes(&at_the_end) {
         return Err(format!(
-            "the element's run should go on with its worker as it is taken out: {out}; {}",
-            going["run"]
+            "the element's run should go on with its worker as it is taken out: {out}; {going}"
         ));
     }
     let (made, ended) = wait_until(run_workers, |(made, ended)| made == ended)?;

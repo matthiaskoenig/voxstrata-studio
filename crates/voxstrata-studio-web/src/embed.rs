@@ -10,7 +10,7 @@ use std::sync::Arc;
 use voxstrata_studio::Credential;
 
 use voxstrata_render::Gpu;
-use voxstrata_studio::run_panel::RunPanel;
+use voxstrata_studio::run_panel::{RunPanel, Scene};
 use voxstrata_studio::stage::Link;
 use voxstrata_studio::{Dataset, OpenError, Opens, PageLink, StudioApp};
 use wasm_bindgen::prelude::*;
@@ -204,7 +204,11 @@ async fn opening(
             Err(why) if form => Ok(Opening::Start(Some((url, why.to_string())))),
             Err(why) => Err(why.to_string()),
         },
-        Opens::Run(_) => Ok(Opening::Run(Box::new(run_panel()))),
+        Opens::Run(scene) if Scene::of(&scene) == Some(Scene::Hcc) => {
+            Ok(Opening::Run(Box::new(run_panel())))
+        }
+        // (a study: the window opens it with the view)
+        Opens::Run(_) => Ok(Opening::Start(None)),
         // (a study alone: the window opens it with the view)
         Opens::Nothing if form || link.view.builder.is_some() => Ok(Opening::Start(None)),
         Opens::Synthetic | Opens::Nothing => {

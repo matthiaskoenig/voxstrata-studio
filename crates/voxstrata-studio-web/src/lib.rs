@@ -16,10 +16,10 @@
 //! mesh worker ([`mesh`]), which reads it and makes its pieces. The workers stop as the page
 //! goes into the browser's back/forward cache ([`leaving`]).
 //!
-//! A query with `scene` (`?scene=lobule2d|slab3d|slab3d150`) runs the lobule demo in the browser,
-//! `?scene=hcc` the HCC demo's tumour in voxels ([`run`]): voxstrata's live API in a run worker,
-//! its store shown as it is written; the page's
-//! service worker (`coi.js`) isolates it for the run's kernel workers (`coi=0`: not, one core).
+//! A query with `scene` (`?scene=lobule2d|slab3d|slab3d150`) opens the lobule demo as a study to run
+//! in the browser, `?scene=hcc` the HCC demo's tumour in voxels ([`run`]): voxstrata's live API in a
+//! run worker, its store shown as it is written; the page's service worker (`coi.js`)
+//! isolates it for the run's kernel workers (`coi=0`: not, one core).
 //!
 //! A query with `builder` opens the study at that address to edit it ([`studies`]); what of it is not
 //! saved is kept as a draft in the browser ([`drafts`]).

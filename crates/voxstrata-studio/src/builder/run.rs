@@ -19,7 +19,7 @@ use super::log::{keep_line, log_ui};
 use super::messages::place_name;
 use super::run_page::Live;
 use crate::dataset::Dataset;
-use crate::run_panel::clause;
+use crate::run_panel::{clause, inflow_text, meshed_text, timings_text};
 
 /// Where a study runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +149,8 @@ pub struct BuilderRun {
     widest: f32,
     /// Where the log needs its panel to end, on the window, for some of its lines.
     pub(crate) log_ends: Option<f32>,
+    /// Where Stop is, while a run goes.
+    pub(crate) stop_at: Option<egui::Rect>,
 }
 
 impl BuilderRun {
@@ -168,6 +170,7 @@ impl BuilderRun {
             number: 0,
             widest: 0.0,
             log_ends: None,
+            stop_at: None,
         }
     }
 
@@ -223,14 +226,17 @@ impl BuilderRun {
         let Some(live) = self.live.as_mut().filter(|live| live.ends.is_none()) else {
             return;
         };
-        let before = live.written;
         match live.take(event) {
-            Ok(()) if live.written > before => {
-                self.store = Some(StoreAt::Page(live.number));
-                self.progress = Some(Progress::of_page(&live.times, live.written));
-            }
-            Ok(()) => {}
+            Ok(()) => self.wrote(),
             Err(end) => self.stop(Some(end)),
+        }
+    }
+
+    /// Notes how far the result of a run in the page is written.
+    fn wrote(&mut self) {
+        if let Some(live) = self.live.as_ref().filter(|live| live.written > 0) {
+            self.store = Some(StoreAt::Page(live.number));
+            self.progress = Some(Progress::of_page(&live.times, live.written));
         }
     }
 
@@ -240,7 +246,15 @@ impl BuilderRun {
             return end;
         };
         live.waits = false;
+        let is_sound = live.ends.is_none();
         let end = live.ends.take().unwrap_or(end);
+        if is_sound && !matches!(end, RunEnd::Done { .. }) {
+            live.settle();
+            self.wrote();
+        }
+        let Some(live) = &mut self.live else {
+            return end;
+        };
         match end {
             RunEnd::Done { seconds } => match live.finish(seconds) {
                 Ok(()) => RunEnd::Done { seconds },
@@ -353,6 +367,7 @@ impl BuilderRun {
         let mut stop = false;
         let (icon, color, word) = self.word(ui);
         let goes = self.goes();
+        self.stop_at = None;
         ui.horizontal(|ui| {
             ui.set_min_height(t.sizes.control);
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -364,6 +379,7 @@ impl BuilderRun {
                     let button = ui.add_enabled(!stopping, egui::Button::new(label));
                     button.widget_info(|| WidgetInfo::labeled(Role::Button, !stopping, "Stop"));
                     stop = button.clicked();
+                    self.stop_at = Some(button.rect);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(word).wrap());
@@ -388,8 +404,8 @@ impl BuilderRun {
             let why = broken_says(broken);
             line_under(ui, (icons::WARNING_CIRCLE, p.error), &why, p.text);
         }
-        if let Some(mode) = self.live.as_ref().and_then(|live| live.mode.as_ref()) {
-            line_under(ui, (icons::CPU, p.muted), &mode.line(), p.muted);
+        if let Some(live) = &self.live {
+            show_live(ui, live);
         }
         if let (Some(folder), Some(name)) = (&self.folder, self.folder_name()) {
             let whole = folder.display().to_string();
@@ -422,6 +438,36 @@ impl BuilderRun {
         }
         stop
     }
+}
+
+/// What the page knows of its run beside how far it is: its mesh, its cores, the time it took so far,
+/// and what flows into the tissue.
+fn show_live(ui: &mut Ui, live: &Live) {
+    let p = theme_in(ui).palette;
+    for (icon, line) in live_lines(live) {
+        line_under(ui, (icon, p.muted), &line, p.muted);
+    }
+}
+
+/// The lines of [`show_live`], each with its icon.
+pub(crate) fn live_lines(live: &Live) -> Vec<(&'static str, String)> {
+    let mut lines = Vec::new();
+    if let Some(meshed) = &live.meshed {
+        lines.push((icons::POLYGON, meshed_text(meshed)));
+    }
+    if let Some(mode) = &live.mode {
+        lines.push((icons::CPU, mode.line()));
+    }
+    let Some(last) = &live.last else {
+        return lines;
+    };
+    let times = [last.cells_s, last.transport_s, last.seconds];
+    lines.push((icons::CLOCK, timings_text(times)));
+    if let Some(inflow) = last.portal_inflow {
+        let dimension = live.meshed.as_ref().map_or(2, |meshed| meshed.dimension);
+        lines.push((icons::DROP, inflow_text(inflow, dimension)));
+    }
+    lines
 }
 
 /// Whether `message` is the engine's for a memory that was too small.

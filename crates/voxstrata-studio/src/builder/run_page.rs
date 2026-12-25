@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::Value;
-use voxstrata_compute::run::browser::{Broken, Mode, VoxelPlan, grid, mesh_keep_refusal};
+use voxstrata_compute::run::browser::{
+    Broken, Meshed, Mode, Progress, VoxelPlan, grid, mesh_keep_refusal,
+};
 use voxstrata_compute::run::{RunEnd, RunEvent, RunRequest};
 use voxstrata_io::zarr3::MemoryStore;
 
@@ -30,6 +32,12 @@ pub(crate) struct Live {
     pub(crate) times: Vec<f64>,
     /// The cores it is on, once that is known.
     pub(crate) mode: Option<Mode>,
+    /// Its mesh, once that is made.
+    pub(crate) meshed: Option<Meshed>,
+    /// What it told of the last output time written.
+    pub(crate) last: Option<Progress>,
+    /// What it told of one that is not written yet.
+    next: Option<Progress>,
     /// Whether it told its plan and waits to go on.
     pub(crate) waits: bool,
     /// How it ends, whatever is told yet: it was stopped for that.
@@ -43,7 +51,6 @@ pub(crate) struct Live {
     started: f64,
     plan: Option<Arc<VoxelPlan>>,
     writer: Option<VoxelStore>,
-    is_meshed: bool,
     /// The bytes of a chunk of each array of a store that comes in chunks.
     arrays: HashMap<String, u64>,
 }
@@ -91,6 +98,9 @@ impl Live {
             written: 0,
             times: times.collect(),
             mode: None,
+            meshed: None,
+            last: None,
+            next: None,
             waits: false,
             ends: None,
             in_3d: request.scene["dimension"] == 3,
@@ -100,7 +110,6 @@ impl Live {
             started: now_s(),
             plan: None,
             writer: None,
-            is_meshed: false,
             arrays: HashMap::new(),
         }
     }
@@ -126,20 +135,25 @@ impl Live {
                         at: Some(refused.at),
                     });
                 }
-                self.is_meshed = true;
-                self.mode = Some(meshed.mode);
+                self.mode = Some(meshed.mode.clone());
+                self.meshed = Some(meshed);
             }
-            RunEvent::Progress(progress) => self.mode = Some(progress.mode),
+            RunEvent::Progress(progress) => {
+                self.mode = Some(progress.mode.clone());
+                self.next = Some(progress);
+            }
             RunEvent::Chunks(chunks) => self.take_chunks(chunks).map_err(broken)?,
             RunEvent::Written(written) => {
                 let is_next = written == self.written + 1 || written == 0 && self.written == 0;
-                if !self.is_meshed || !is_next || written as usize > self.times.len() {
+                if self.meshed.is_none() || !is_next || written as usize > self.times.len() {
                     return Err(broken("it left out an output time"));
                 }
                 self.written = written;
+                // (nothing is claimed of a time before the store holds it)
+                self.last = self.next.take().or(self.last.take());
             }
             RunEvent::Planned(plan) => {
-                if !self.is_planned() || self.is_meshed {
+                if !self.is_planned() || self.meshed.is_some() {
                     return Err(broken("it planned voxels, and the study is on a mesh"));
                 }
                 self.waits = self.plan.is_none();
@@ -170,7 +184,7 @@ impl Live {
     }
 
     fn take_chunks(&mut self, chunks: Vec<(String, Vec<u8>)>) -> Result<(), String> {
-        if !self.is_meshed {
+        if self.meshed.is_none() {
             return Err("it sent a result before its mesh was made".to_owned());
         }
         for (key, bytes) in chunks {
@@ -198,6 +212,17 @@ impl Live {
             return Err("it sent more than the page keeps".to_owned());
         }
         Ok(())
+    }
+
+    /// Takes an output time that is in the store and was not told any more, as the run was stopped in
+    /// between: the store says itself how far it is written.
+    pub(crate) fn settle(&mut self) {
+        let root = self.store.bytes("zarr.json");
+        let root: Option<Value> = root.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let written = root.and_then(|root| root["attributes"]["written"].as_u64());
+        if self.writer.is_none() && written == Some(u64::from(self.written) + 1) {
+            let _ = self.take(RunEvent::Written(self.written + 1));
+        }
     }
 
     /// Notes that the run reached its end after `seconds`; or how it ends, where it did not.

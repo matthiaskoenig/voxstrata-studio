@@ -12,6 +12,8 @@ mod build;
 mod common;
 #[path = "builder_run/page.rs"]
 mod page;
+#[path = "common/plain_store.rs"]
+mod plain_store;
 #[path = "../../voxstrata-compute/tests/supervised/mod.rs"]
 mod supervised;
 

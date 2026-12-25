@@ -74,7 +74,7 @@ attributes.
 | `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |
 | `theme` | `light`, `dark` or `contrast`. | the system's |
 | `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |
-| `scene` | A run in the browser (see [A run in the browser](#a-run-in-the-browser)) of the lobule demo: `lobule2d` (the lobule in 2D, of the run panel's parameters), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high); or of the HCC demo: `hcc` (a tumour in a box of liver voxels, see [The HCC demo](#the-hcc-demo)). Without a store. | none |
+| `scene` | A run in the browser (see [A run in the browser](#a-run-in-the-browser)) of the lobule demo: `lobule2d` (the lobule in 2D, of the `lobule.*`), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high); or of the HCC demo: `hcc` (a tumour in a box of liver voxels, see [The HCC demo](#the-hcc-demo)). Without a store; beside a `builder` it is said and left out. | none |
 | `workers` | For a run in the browser: the kernel workers of its pool, 0 to 256; the run is on one core more (its own worker computes too), so `workers=0` runs on one core. | the machine's cores, less one |
 | `lobule.*` | The lobule demo's inputs (`scene=lobule2d`; a slab's lobule is fixed, so a slab takes `lobule.minutes` alone): see [A run in the browser](#a-run-in-the-browser). On another page they are said and left out. | the demo's |
 | `hcc.*` | The HCC demo's inputs (`scene=hcc`): see [The HCC demo](#the-hcc-demo). On another page they are said and left out. | the demo's |
@@ -264,17 +264,19 @@ Studio's in a browser as well: the browser does not do what it does with them el
 
 ## A run in the browser
 
-`?scene=lobule2d` (or `slab3d`, `slab3d150`) runs the lobule demo in the browser: voxstrata's
-live API (`@voxstrata/wasm`, of the voxstrata tag the workspace pins) in a worker of the page.
-The run panel, where the data panel is, holds the scene, the lobule's parameters (radius, rings,
-jitter, seed, the central and portal veins' radii), the mesh's sizes at the walls and inside, the
-duration in minutes and the cores; Run and Stop; and where the run is: `settling`, `ready`,
-`loading`, `meshing`, `running`, `done`, `stopped` or `failed`, with its progress, the cores it
-is on and the time its cells and its transport took. A slab's lobule is fixed.
+`?scene=lobule2d` (or `slab3d`, `slab3d150`) opens the lobule demo: a study of voxstrata's live
+inputs, which the page holds beside its engine, edited as any [study](#a-study) is. The start page
+lists the demos too. Run computes it in the browser: voxstrata's live API (`@voxstrata/wasm`, of the
+voxstrata tag the workspace pins) in a worker of the page. The demo's form is shown first. It holds
+the scene, the lobule's values (radius, rings, jitter, seed, the central and portal veins' radii),
+the mesh's sizes at the walls and inside, and the duration in minutes, with an output each minute.
+These are values of the study and of its scene: an edit is undone as any other, and shows in the
+forms of the study's parts too. A slab's lobule is fixed. The cores are chosen under Run, where the
+run says how far it is, its mesh, the cores it is on, and the time its cells and its transport took.
 
-Each input of the panel is a name of the link, written in the page's address while it is away
-from the demo's default, so that a reload (or the link copied) runs the same; a value out of
-bounds is said, and the default used:
+Each input of the form is a name of the link, written in the page's address while it is away
+from the demo's default, so that a reload (or the link copied) runs the same; a value of a link out
+of bounds is said, and the default used:
 
 | Name | Value | Default |
 |---|---|---|
@@ -291,7 +293,11 @@ bounds is said, and the default used:
 The lobule's own (all but `lobule.minutes`) are the 2D lobule's: a slab's page says them and
 leaves them out.
 
-The run's store opens once its mesh is made, and the view follows it as its output times come:
+The study takes more than these names hold: a radius of 250.5 um, an output every 30 s, another
+diffusion. The link then says so ("The link does not hold every change made here", and as it is
+copied): it names the inputs it can, and "Save the study" downloads the whole.
+
+The run's store opens with its first output time, and the view follows it as its output times come:
 the time bar fills, the newest time is shown (until the reader goes back to an earlier one), and
 a pinned point's course grows. Stop ends the run and keeps the times computed; a stop while
 voxstrata loads ends it with nothing. An error of voxstrata is shown with its message, and a new

@@ -154,6 +154,7 @@ impl Page {
                 make: Box::new(move |_| Box::new(kept)),
                 threads: 8,
                 keep_bytes,
+                demos: None,
                 pick_mesh: Box::new(move || {
                     let picked = picks.lock().unwrap().pop_front().map(Ok);
                     let reads = reads.clone();
@@ -267,47 +268,12 @@ fn planned(h: &mut Window, page: &Page) -> Arc<VoxelPlan> {
 
 /// The keys of a store of triangles with its first `written` times of `times`.
 fn triangles(times: &[f64], written: u32) -> Vec<(String, Vec<u8>)> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(root, &path, out);
-            } else {
-                let key = path
-                    .strip_prefix(root)
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .to_owned();
-                out.push((key, std::fs::read(&path).unwrap()));
-            }
-        }
-    }
     let dir = tempfile::tempdir().unwrap();
     Result4Builder::squares([6, 4], 10.0, times)
         .field("D", |t, [x, ..]| f64::from(t) + x / 60.0)
         .written(written)
         .write(dir.path());
-    let mut out = Vec::new();
-    walk(dir.path(), dir.path(), &mut out);
-    // (the worker packs nothing)
-    for (key, bytes) in &mut out {
-        if key.contains("/c/") {
-            let mut from = ruzstd::decoding::StreamingDecoder::new(&bytes[..]).unwrap();
-            let mut plain = Vec::new();
-            std::io::Read::read_to_end(&mut from, &mut plain).unwrap();
-            *bytes = plain;
-        } else {
-            let mut meta: Value = serde_json::from_slice(bytes).unwrap();
-            if let Some(codecs) = meta["codecs"].as_array_mut() {
-                codecs.truncate(1);
-            }
-            *bytes = meta.to_string().into_bytes();
-        }
-    }
-    // (the metadata come first)
-    out.sort_by_key(|(key, _)| key.contains("/c/"));
-    out
+    plain_store::unpacked(dir.path())
 }
 
 fn meshed(times: u32, bytes_per_time: u64) -> RunEvent {

@@ -7,6 +7,8 @@
 //! then. A run that told its plan goes on once the store of the one before is out of the way, and
 //! only while its study is open.
 
+use std::sync::Arc;
+
 use egui::{Context, ScrollArea, Ui, WidgetInfo};
 use serde_json::json;
 use voxstrata_compute::run::browser::{self, browser_refusal, keep_refusal};
@@ -27,7 +29,8 @@ use super::link::PageLink;
 use super::page_studies::{ArchivePicker, PickedArchive};
 use crate::builder::checks::CheckId;
 use crate::builder::files::with_stop;
-use crate::builder::run::{BuilderRun, Phase, RunOf, Target, pick, row, show_failure};
+use crate::builder::gather::Shelf;
+use crate::builder::run::{BuilderRun, Phase, RunOf, Target, live_lines, pick, row, show_failure};
 use crate::builder::supplied::SupplyState;
 use crate::builder::{Builder, Place, archive_name, named};
 use crate::dataset::Dataset;
@@ -47,6 +50,9 @@ pub struct PageRuns {
     pub keep_bytes: u64,
     /// Asks for the `mesh.json` of a scene.
     pub pick_mesh: ArchivePicker,
+    /// The folder of the demos' studies and scenes, voxstrata's live inputs; none: the page has no
+    /// demos.
+    pub demos: Option<Arc<dyn Shelf>>,
 }
 
 /// Why Run is off.
@@ -122,6 +128,9 @@ pub(super) struct PagePart {
     pick_mesh: ArchivePicker,
     /// The cores and the memory (MiB) that were chosen, where they were.
     cores: Option<u32>,
+    /// The most cores that can be chosen: the machine's, or those a link asked for.
+    most_cores: u32,
+    demos: Option<Arc<dyn Shelf>>,
     memory: Option<u32>,
     /// Why the browser does not run the study of this check, with its mesh or without.
     judged: Option<((CheckId, bool), Vec<Message>)>,
@@ -151,6 +160,8 @@ impl PagePart {
             keep_bytes: gives.keep_bytes,
             pick_mesh: gives.pick_mesh,
             cores: None,
+            most_cores: gives.threads.max(1),
+            demos: gives.demos,
             memory: None,
             judged: None,
             off: None,
@@ -205,8 +216,26 @@ impl PagePart {
     fn cores(&self) -> u32 {
         match self.alone() {
             Some(_) => 1,
-            None => self.cores.unwrap_or(self.threads).min(self.threads),
+            None => self.cores.unwrap_or(self.threads).min(self.most_cores),
         }
+    }
+
+    /// The folder of the demos; none: the page has none.
+    pub(super) fn demos(&self) -> Option<&Arc<dyn Shelf>> {
+        self.demos.as_ref()
+    }
+
+    /// The kernel workers of a run, one less than its cores, as a link names them; none where it is
+    /// on all the machine has.
+    pub(super) fn workers(&self) -> Option<u32> {
+        let cores = self.cores.filter(|cores| *cores != self.threads);
+        cores.map(|cores| cores - 1)
+    }
+
+    /// Takes the workers a link asks for, more than the machine has threads too; none: all it has.
+    pub(super) fn take_workers(&mut self, workers: Option<u32>) {
+        self.cores = workers.map(|workers| workers.saturating_add(1));
+        self.most_cores = self.threads.max(self.cores.unwrap_or(1));
     }
 
     /// Looks at the study as it is now, where that is not done yet.
@@ -288,8 +317,8 @@ impl PagePart {
         if let Some(why) = self.alone() {
             let why = format!("1 core: {why}");
             line_under(ui, (icons::INFO, p.muted), &why, p.muted);
-        } else if self.threads > 1 {
-            let names: Vec<String> = (1..=self.threads).map(|n| n.to_string()).collect();
+        } else if self.most_cores > 1 {
+            let names: Vec<String> = (1..=self.most_cores).map(|n| n.to_string()).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             if let Some(picked) = pick(ui, "Cores", cores as usize - 1, &names) {
                 self.cores = Some(picked as u32 + 1);
@@ -467,6 +496,10 @@ impl StudioApp {
             return;
         };
         let ended = page.run.follow();
+        let goes = page.run.goes();
+        if let Some(builder) = &mut self.builder {
+            builder.hold_inputs(goes);
+        }
         let document = self.builder.as_ref().map(Builder::document);
         // what was planned goes on, or its study is gone
         if page.run.live.as_ref().is_some_and(|live| live.waits) {
@@ -573,7 +606,12 @@ impl StudioApp {
                 (shown.as_ref() == Some(&dataset.name)).then(|| self.link_query())
             });
             let link = same.flatten().map(|query| PageLink::read(&query));
+            // (the first is looked at as the page's link says)
+            let link = link.or_else(|| self.link_view());
             self.open_dataset(dataset, None, link);
+            if let Some(builder) = &mut self.builder {
+                builder.show_views();
+            }
             if let Some(before) = before.filter(|before| *before != number) {
                 live_voxels::release(before);
             }
@@ -646,6 +684,11 @@ impl StudioApp {
             _ => None,
         };
         let refused = page.refused().iter();
+        let in_bar = || {
+            self.base
+                .ctx
+                .data(|d| d.get_temp(super::build::stop_place()))
+        };
         json!({
             "state": state,
             "why": why,
@@ -660,6 +703,15 @@ impl StudioApp {
             "supply_refused": self.builder.as_ref().and_then(Builder::supply_refused),
             "download_at": page.download_at.map(css),
             "number": live.map(|live| live.number),
+            // the lines under its state, and where its buttons are
+            "alone": page.alone(),
+            "lines": live.map(|live| {
+                let lines = live_lines(live).into_iter();
+                lines.map(|(_, line)| line).collect::<Vec<_>>()
+            }),
+            "run_at": self.base.ctx.data(|d| d.get_temp(super::build::run_place())).map(css),
+            // (that of the panel, or of the bar of a narrow window)
+            "stop_at": run.stop_at.or_else(in_bar).filter(|_| run.goes()).map(css),
         })
     }
 }

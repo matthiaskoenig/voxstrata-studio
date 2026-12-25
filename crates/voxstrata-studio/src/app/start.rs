@@ -613,6 +613,7 @@ impl StudioApp {
                         }
                         ui.add_space(32.0);
                         ask = self.start_study(ui);
+                        ask = self.start_demos(ui).or(ask);
                         #[cfg(not(target_arch = "wasm32"))]
                         self.recent_studies(ui);
                     });
@@ -697,6 +698,33 @@ impl StudioApp {
                 ui.add(egui::Label::new(RichText::new(opening).color(p.muted)).truncate());
             });
         }
+        ask
+    }
+
+    /// The demos of a page, under the way to a study; the one that was chosen.
+    fn start_demos(&self, ui: &mut Ui) -> Option<build::Ask> {
+        self.running.page.as_ref()?.demos()?;
+        let t = theme(ui.ctx());
+        let mut ask = None;
+        ui.add_space(32.0);
+        ui.label(text("Demos", weight::SEMIBOLD).size(t.text.title));
+        ui.add_space(4.0);
+        let about = "A liver lobule whose cells take up a drug from the blood that flows through \
+                     it, in the plane or as a slab. Each opens as a study, and runs in this browser.";
+        ui.label(RichText::new(about).color(t.palette.muted));
+        ui.add_space(12.0);
+        ui.add_enabled_ui(self.study_opening().is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                for demo in crate::builder::demos::Demo::ALL {
+                    let button = egui::Button::new(demo.title());
+                    let button = button.min_size(egui::vec2(0.0, t.sizes.control_large));
+                    if ui.add(button).clicked() {
+                        ask = Some(build::Ask::Demo(demo));
+                    }
+                }
+            });
+        });
         ask
     }
 

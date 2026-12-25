@@ -251,6 +251,11 @@ impl Builder {
     /// Draws what is to be said of the study as a whole: its files, and the messages that are on
     /// none of its sections.
     fn whole(&mut self, ui: &mut Ui) {
+        let is_demo = self.demo.is_some();
+        if is_demo {
+            self.demo_form(ui);
+            ui.add_space(8.0);
+        }
         let muted = theme_in(ui).palette.muted;
         let line = |ui: &mut Ui, name: &str, value: String| {
             ui.label(RichText::new(name).color(muted));
@@ -264,6 +269,7 @@ impl Builder {
                 line(ui, "Folder", folder);
             }
             Place::New => line(ui, "Study", "Not saved yet: it asks for its folder.".into()),
+            Place::Memory { .. } if is_demo => {}
             Place::Memory { name, address, .. } => {
                 line(ui, "Study", name.clone());
                 if let Some(address) = address {
@@ -285,7 +291,11 @@ impl Builder {
             };
             message_row(ui, kind, "", &message.text);
         }
-        ui.label(RichText::new("Select a part in the outline to see its form.").color(muted));
+        let more = match is_demo {
+            true => "Select a part in the outline to see all of the study.",
+            false => "Select a part in the outline to see its form.",
+        };
+        ui.add(egui::Label::new(RichText::new(more).color(muted)).wrap());
     }
 }
 

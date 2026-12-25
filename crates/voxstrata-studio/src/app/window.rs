@@ -145,7 +145,7 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         let page = self.page_folders();
         let (building, saving) = (self.building(), self.saving());
-        let run = self.running.state();
+        let (run, goes) = (self.running.state(), self.running.goes());
         let mut asks = Vec::new();
         let Some(s) = self.studio.as_mut() else {
             return;
@@ -199,7 +199,7 @@ impl StudioApp {
         // (the study's, while it is shown)
         let study = builder.filter(|_| building);
         if let Some(builder) = &study {
-            asks.extend(build::title_bar(ui, builder, saving, &run));
+            asks.extend(build::title_bar(ui, builder, saving, &run, goes));
         } else {
             Panel::top("title-bar")
                 .exact_size(40.0)

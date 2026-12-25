@@ -7,6 +7,7 @@
 
 mod archive;
 pub mod checks;
+pub mod demos;
 pub mod draft;
 mod drawing;
 pub mod editors;
@@ -173,6 +174,8 @@ pub struct Builder {
     supplied: supplied::Supplied,
     /// A file that is to be asked for.
     wanted: Option<WantedFile>,
+    /// What it is known by as the study of a demo, where it is one.
+    demo: Option<demos::OfDemo>,
     pub(crate) outline_shown: bool,
     pub(crate) form_shown: bool,
     /// Whether the list of messages is open under the views.
@@ -364,6 +367,7 @@ impl Builder {
             mesh: mesh::SceneMesh::default(),
             supplied: supplied::Supplied::default(),
             wanted: None,
+            demo: None,
             outline_shown: true,
             form_shown: true,
             messages_shown: false,
@@ -378,6 +382,14 @@ impl Builder {
             Place::New => {}
         }
         builder
+    }
+
+    /// The study of a demo, which `of` tells: its form is what is shown first.
+    pub(crate) fn with_demo(mut self, of: demos::OfDemo) -> Builder {
+        self.demo = Some(of);
+        self.selected = At::new(Part::Study, "");
+        self.tab = Tab::Form;
+        self
     }
 
     /// What the study is called.
@@ -403,10 +415,11 @@ impl Builder {
     }
 
     /// Whether something the user did is lost where the study is left: not so for a new one that
-    /// was not touched.
+    /// was not touched, nor for a demo whose link holds what was changed.
     pub(crate) fn loses_work(&self) -> bool {
         let new = self.doc.on_disk(Part::Study).is_none();
-        self.unsaved() && !(new && self.doc.revision() == 0)
+        let is_linked = || self.demo_link().is_some_and(|(.., holds)| holds);
+        self.unsaved() && !(new && self.doc.revision() == 0) && !is_linked()
     }
 
     pub(crate) fn document(&self) -> u64 {
@@ -497,6 +510,9 @@ impl Builder {
             return;
         };
         self.shown.moved(&self.doc, &patch.touched);
+        if self.demo_shows(&patch.touched) {
+            return;
+        }
         // the first place; of a table and a place in it, the one that was changed last: the other
         // may be another point's now
         let place = patch.touched.into_iter().reduce(|place, at| {

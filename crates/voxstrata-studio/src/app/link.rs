@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use voxstrata_data::Credential;
 use voxstrata_doc::query::{Given, MAX_PANELS, NAMES, PANEL_NAMES, is_name, pairs_of, query_of};
-use voxstrata_doc::{Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var};
+use voxstrata_doc::{
+    BrowserRun, Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var,
+};
 use voxstrata_ui::ThemeKind;
 use voxstrata_ui::widgets::ToastKind;
 
@@ -533,6 +535,13 @@ impl StudioApp {
         self.theme_choice = link.view.shared.theme;
         if let Some(builder) = &link.view.builder {
             self.take_builder(builder, link.given.of());
+            if link.view.run.scene.is_some() && self.run.is_none() {
+                let of = link.given.of();
+                let said = format!("{of} scene is left out: its builder names the study.");
+                self.note(&self.base.ctx.clone(), ToastKind::Warning, said);
+            }
+        } else if self.run.is_none() {
+            self.take_demo(&link.view.run, link.given.of());
         }
         let reduced = self.reduced_motion;
         let ctx = self.base.ctx.clone();
@@ -669,7 +678,27 @@ impl StudioApp {
     pub(super) fn link_document(&self) -> Document {
         let mut d = self.view_document();
         d.builder = self.builder_link();
+        // (a store's link keeps what it held of a run)
+        let page = self.running.page.as_ref();
+        if self.run.is_none() && page.is_some_and(|page| page.demos().is_some()) {
+            match self.demo_run() {
+                Some(run) => d.run = run,
+                None if d.source.is_none() => d.run = BrowserRun::default(),
+                None => {}
+            }
+        }
         d
+    }
+
+    /// The view of the link of a page that opened no store, for the first there is.
+    pub(super) fn link_view(&mut self) -> Option<PageLink> {
+        let is_view = |waiting: &mut LinkStore| waiting.store.is_empty();
+        self.link_store.take_if(is_view).map(|waiting| waiting.link)
+    }
+
+    /// The page's link is not that of the study any more: neither is its view.
+    pub(super) fn forget_link_view(&mut self) {
+        self.link_view();
     }
 
     /// The same without the study.

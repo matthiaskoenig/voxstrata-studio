@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use egui::{Frame, Label, Margin, Panel, RichText, ScrollArea, Ui};
 use voxstrata_data::BoxFuture;
+use voxstrata_doc::BrowserRun;
 use voxstrata_doc::builder::StudyDoc;
 use voxstrata_ui::widgets::{ToastKind, dialog, primary_button, secondary_button};
 use voxstrata_ui::{text, theme, theme_in, weight};
 
 use super::StudioApp;
 use super::build::{Got, Next, Where};
+use crate::builder::demos::Demo;
 use crate::builder::draft::{Drafts, Keeper};
 use crate::builder::gather::{Shelf, Web, Zipped, candidates, gather};
 use crate::builder::{ArchiveJob, Builder, Place, study_name};
@@ -153,6 +155,10 @@ pub(super) async fn read(from: Where) -> Result<Got, String> {
             of_shelf(name, Arc::new(shelf), None).await
         }
         Where::Shelf { name, shelf, study } => of_shelf(name, shelf, study).await,
+        Where::Demo(asked) => {
+            let read = crate::builder::demos::read(&asked).await;
+            read.map(|read| Got::Demo(Box::new(read)))
+        }
     }
 }
 
@@ -437,6 +443,10 @@ impl StudioApp {
                 "unsaved": b.unsaved(),
                 "errors": b.errors(),
                 "study": value(voxstrata_doc::command::Part::Study),
+                "scene": value(voxstrata_doc::command::Part::Scene),
+                "demo": b.demo_link().map(|(demo, _, holds)| serde_json::json!({
+                    "id": demo.id(), "linked": holds,
+                })),
                 "files": files,
                 "panels": [b.outline_shown, b.form_shown, b.messages_shown],
             })
@@ -459,6 +469,57 @@ impl StudioApp {
     }
 
     // --- the link -------------------------------------------------------------------------------
+
+    /// The demo as the window's link names it; none where none is open or on its way.
+    pub(super) fn demo_run(&self) -> Option<BrowserRun> {
+        let asked = match self.study_opening() {
+            Some(Where::Demo(asked)) => Some(asked),
+            Some(_) => return None,
+            None => self.build.asked_demo.as_ref(),
+        };
+        let (demo, lobule) = match asked {
+            // (a slab has the duration alone)
+            Some(asked) if asked.demo.is_slab() => (asked.demo, asked.run.lobule.of_slab()),
+            Some(asked) => (asked.demo, asked.run.lobule.clone()),
+            None => {
+                let (demo, lobule, _) = self.builder.as_ref()?.demo_link()?;
+                (demo, lobule)
+            }
+        };
+        Some(BrowserRun {
+            scene: Some(demo.id().to_owned()),
+            workers: self.running.page.as_ref().and_then(|page| page.workers()),
+            lobule,
+            ..BrowserRun::default()
+        })
+    }
+
+    /// Opens the demo a link names in `run`, or gives the one that is open its inputs. `of` is whose
+    /// they are.
+    pub(super) fn take_demo(&mut self, run: &BrowserRun, of: &str) {
+        let page = self.running.page.as_mut();
+        let Some(page) = page.filter(|page| page.demos().is_some()) else {
+            return;
+        };
+        let Some(scene) = &run.scene else {
+            return;
+        };
+        let demo = Demo::of(scene).unwrap_or(Demo::Lobule2d);
+        let open = self.builder.as_mut();
+        if let Some(builder) = open.filter(|b| b.demo_link().is_some_and(|(of, ..)| of == demo)) {
+            return builder.take_inputs(run.lobule.clone());
+        }
+        page.take_workers(run.workers);
+        if Demo::of(scene).is_none() {
+            let ctx = self.base.ctx.clone();
+            let said = format!(
+                "{of} scene={scene} is not lobule2d, slab3d, slab3d150 or hcc, so the 2D lobule is \
+                 shown."
+            );
+            self.note(&ctx, ToastKind::Warning, said);
+        }
+        self.open_demo(demo, run.lobule.clone(), run.lobule.clone());
+    }
 
     /// The study as the window's link names it; none where no link can.
     pub(super) fn builder_link(&self) -> Option<String> {
@@ -502,6 +563,11 @@ impl StudioApp {
     /// What Copy link says of the study open, where its link does not hold all of it.
     pub(super) fn study_said(&self) -> Option<&'static str> {
         let builder = self.builder.as_ref()?;
+        if let Some((.., holds)) = builder.demo_link() {
+            let more = "Not every change made to the study is in it: save it, and hand on the ZIP \
+                        archive.";
+            return (!holds).then_some(more);
+        }
         match &builder.place {
             Place::New => Some("The study is not in it: it is not saved yet."),
             Place::Memory { address: None, .. } => {

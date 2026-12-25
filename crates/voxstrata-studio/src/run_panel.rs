@@ -585,6 +585,36 @@ fn held_by_the_page(
     held
 }
 
+/// What a run says of its mesh, a sentence.
+pub(crate) fn meshed_text(meshed: &Meshed) -> String {
+    let (shape, angle) = match meshed.dimension {
+        2 => ("triangles", "the smallest angle"),
+        _ => ("tetrahedra", "the smallest dihedral angle"),
+    };
+    format!(
+        "Meshed in {:.1} s: {} {shape}, {angle} {:.1}°.",
+        meshed.seconds,
+        grouped(meshed.elements),
+        meshed.quality_deg
+    )
+}
+
+/// The wall times of a run in its cells, in the transport and in all, s.
+pub(crate) fn timings_text([cells, transport, total]: [f64; 3]) -> String {
+    if transport.is_nan() {
+        // a voxel run's steps, cells and transport together
+        return format!("Simulation {cells:.1} s · Total {total:.1} s");
+    }
+    format!("Cells {cells:.1} s · Transport {transport:.1} s · Total {total:.1} s")
+}
+
+/// What flows in through the portal veins of a run in `dimension` dimensions, in um^2/s or um^3/s.
+pub(crate) fn inflow_text(inflow: f64, dimension: u8) -> String {
+    let units = if dimension == 3 { "um^3/s" } else { "um^2/s" };
+    let inflow = voxstrata_doc::format::format_quantity(inflow, units, 3);
+    format!("Portal inflow {inflow}")
+}
+
 /// `message` as the end of a sentence: no stop of its own.
 pub(crate) fn clause(message: &str) -> &str {
     message.trim().trim_end_matches('.')
@@ -739,29 +769,14 @@ impl RunPanel {
     /// The wall time of the run in the cells, in the transport and in all; empty before the
     /// first output time.
     pub fn timings_line(&self) -> String {
-        self.timings
-            .map_or(String::new(), |[cells, transport, total]| {
-                if transport.is_nan() {
-                    // a voxel run's steps, cells and transport together
-                    format!("Simulation {cells:.1} s · Total {total:.1} s")
-                } else {
-                    format!("Cells {cells:.1} s · Transport {transport:.1} s · Total {total:.1} s")
-                }
-            })
+        self.timings.map_or(String::new(), timings_text)
     }
 
     /// What flows into the lobule through its portal veins; empty before the first output time.
     pub fn inflow_line(&self) -> String {
-        self.portal_inflow.map_or(String::new(), |inflow| {
-            let units = match self.meshed.as_ref().map(|m| m.dimension) {
-                Some(3) => "um^3/s",
-                _ => "um^2/s",
-            };
-            format!(
-                "Portal inflow {}",
-                voxstrata_doc::format::format_quantity(inflow, units, 3)
-            )
-        })
+        let dimension = self.meshed.as_ref().map_or(2, |m| m.dimension);
+        let inflow = self.portal_inflow;
+        inflow.map_or(String::new(), |inflow| inflow_text(inflow, dimension))
     }
 
     /// What the link held that the panel does not know, once: to say in the window.
@@ -1030,17 +1045,7 @@ impl RunPanel {
                     ));
                     return;
                 }
-                let (shape, angle) = if meshed.dimension == 2 {
-                    ("triangles", "the smallest angle")
-                } else {
-                    ("tetrahedra", "the smallest dihedral angle")
-                };
-                self.status = format!(
-                    "Meshed in {:.1} s: {} {shape}, {angle} {:.1}°. Running…",
-                    meshed.seconds,
-                    grouped(meshed.elements),
-                    meshed.quality_deg
-                );
+                self.status = format!("{} Running…", meshed_text(&meshed));
                 self.phase = Phase::Running;
                 self.progress = Some((0, meshed.times));
                 self.mode = self.why_kept(meshed.mode.clone());
