@@ -990,7 +990,10 @@ fn a_log_makes_no_room_for_a_bar_it_does_not_have() {
         let mut h = window(&bench);
         built(&mut h);
         let last = h.get_by_label_contains(last).rect().bottom();
-        let next = h.get_by_label("Target").rect().top();
+        let next = h
+            .get_by_role_and_label(Role::ComboBox, "Target")
+            .rect()
+            .top();
         drop(h);
         nothing_is_left(&bench);
         next - last

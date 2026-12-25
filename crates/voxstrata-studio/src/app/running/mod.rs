@@ -10,12 +10,10 @@ mod closing;
 mod lookup;
 mod meshing;
 mod options;
-mod store;
 mod wish;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use egui::Ui;
 use voxstrata_compute::find::{self, FindError, Simulator, Stop, VERSION_WITHIN};
@@ -30,27 +28,27 @@ use self::closing::Closing;
 use self::lookup::Lookup;
 use self::meshing::{Kept, Meshing};
 use self::options::{Judged, Options, judge, show_options};
-use self::store::Opens;
 use self::wish::Wish;
 use super::StudioApp;
 use super::build::Ask;
 use super::page_runs::{Off, PagePart, study_off};
+use super::run_store::{LOOK_AGAIN, Opens};
+use super::server_runs::{ServerPart, target_row};
 use crate::builder::Builder;
 use crate::builder::mesh_build::MeshAsk;
-use crate::builder::run::{BuilderRun, Phase, Target, row};
+use crate::builder::run::{BuilderRun, Phase, Target};
 use crate::settings::Environment;
 
 /// Makes what runs studies; it is given what wakes the window.
 pub type MakeRunner = Box<dyn FnOnce(Wake) -> Box<dyn Runner>>;
-
-/// How soon the window looks again at what no thread wakes it for.
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// The runs of the window.
 #[derive(Default)]
 pub(super) struct RunPart {
     /// The runs of a page, which has those alone.
     pub(super) page: Option<PagePart>,
+    /// Those on a server, for a window and for a page.
+    pub(super) server: ServerPart,
     make: Option<MakeRunner>,
     /// The run, once Build mode was shown.
     run: Option<BuilderRun>,
@@ -77,6 +75,9 @@ pub(super) struct RunPart {
 impl RunPart {
     /// Whether nothing is looked for, saved or opened. A run that goes does not count.
     pub(super) fn settled(&self) -> bool {
+        if !self.server.settled() {
+            return false;
+        }
         if let Some(page) = &self.page {
             return page.settled();
         }
@@ -90,12 +91,16 @@ impl RunPart {
     /// Whether a question waits for its answer, or the window waits to close.
     pub(super) fn asks(&self) -> bool {
         self.closing != Closing::No
+            || self.server.asks()
             || self.mesh.asks()
             || matches!(self.wish, Some((_, Wish::Runs { picking: false })))
     }
 
     /// Whether nothing was run yet: its panel is then as small as what it says.
     pub(super) fn idle(&self) -> bool {
+        if self.server.chosen {
+            return self.server.idle();
+        }
         let idle = |run: &BuilderRun| run.state == Phase::Idle;
         self.page
             .as_ref()
@@ -104,11 +109,53 @@ impl RunPart {
 
     /// The height its panel needs, points.
     pub(super) fn height(&self) -> Option<f32> {
+        if self.server.chosen {
+            return Some(self.server.height());
+        }
         Some(self.page.as_ref().map_or(self.height, PagePart::height))
+    }
+
+    /// Whether its panel scrolls by itself.
+    pub(super) fn scrolls(&self) -> bool {
+        self.page.is_some() || self.server.chosen
+    }
+
+    /// The run whose store is followed: that on the server where that is the target, else that on
+    /// this machine.
+    pub(super) fn watched(&self) -> Option<&BuilderRun> {
+        match self.server.chosen {
+            true => self.server.run(),
+            false => self.run.as_ref(),
+        }
+    }
+
+    pub(super) fn watched_mut(&mut self) -> Option<&mut BuilderRun> {
+        match self.server.chosen {
+            true => self.server.run_mut(),
+            false => self.run.as_mut(),
+        }
+    }
+
+    /// The store of [`RunPart::watched`] on its way into the views.
+    pub(super) fn opens(&self) -> &Opens {
+        match self.server.chosen {
+            true => &self.server.opens,
+            false => &self.opens,
+        }
+    }
+
+    pub(super) fn opens_mut(&mut self) -> &mut Opens {
+        match self.server.chosen {
+            true => &mut self.server.opens,
+            false => &mut self.opens,
+        }
     }
 
     /// Whether a run goes.
     pub(super) fn goes(&self) -> bool {
+        if self.server.chosen {
+            return self.server.goes();
+        }
         let run = self.page.as_ref().map(PagePart::run);
         run.or(self.run.as_ref()).is_some_and(BuilderRun::goes)
     }
@@ -123,9 +170,15 @@ impl RunPart {
         &mut self.mesh.kept
     }
 
-    /// Whether anything works here that a window which closes would end.
+    /// Whether anything works here that a window which closes would end. A run on a server goes on
+    /// there.
     fn works(&self) -> bool {
-        self.goes() || self.meshes()
+        self.runs_here() || self.meshes()
+    }
+
+    /// Whether a run goes on this machine.
+    fn runs_here(&self) -> bool {
+        self.run.as_ref().is_some_and(BuilderRun::goes)
     }
 
     /// Whether studies are run here.
@@ -135,6 +188,9 @@ impl RunPart {
 
     /// Whether Run is on; else why not.
     pub(super) fn state(&self) -> Result<(), String> {
+        if self.server.chosen {
+            return self.server.state();
+        }
         if let Some(page) = &self.page {
             return page.state();
         }
@@ -146,16 +202,33 @@ impl RunPart {
 
     /// Draws the panel of the run; what its button asks.
     pub(super) fn panel(&mut self, ui: &mut Ui, builder: &mut Builder) -> Option<Ask> {
+        if self.server.chosen {
+            return self.server_panel(ui, builder);
+        }
         if let Some(page) = &mut self.page {
-            return page.panel(ui, builder);
+            return page.panel(ui, builder, &mut self.server);
         }
         self.run.as_ref()?;
         let top = ui.max_rect().top();
-        let mesh = self.mesh_panel(ui, builder).map(|ask| match ask {
-            MeshAsk::Build => Ask::Mesh,
-            MeshAsk::Stop => Ask::StopMesh,
-        });
+        let mesh = self.mesh_panel(ui, builder, false).map(asks);
         mesh.or(self.run_panel(ui, builder, top))
+    }
+
+    /// Draws the panel of a run on a server, on this machine under that of the mesh.
+    fn server_panel(&mut self, ui: &mut Ui, builder: &mut Builder) -> Option<Ask> {
+        let mut server = std::mem::take(&mut self.server);
+        let own = match self.page {
+            Some(_) => Target::Browser,
+            None => Target::ThisMachine,
+        };
+        let mut mesh = None;
+        let asked = server.panel(ui, builder, own, |ui, builder| {
+            if self.page.is_none() {
+                mesh = self.mesh_panel(ui, builder, true).map(asks);
+            }
+        });
+        self.server = server;
+        mesh.or(asked)
     }
 
     /// Draws the run under what begins at `top`.
@@ -165,6 +238,8 @@ impl RunPart {
             options,
             judged,
             height,
+            server,
+            wish,
             ..
         } = self;
         let run = run.as_mut()?;
@@ -172,9 +247,7 @@ impl RunPart {
         section(ui, "Run");
         ui.add_space(2.0);
         ui.spacing_mut().item_spacing.y = 4.0;
-        row(ui, "Target", |ui| {
-            ui.label(run.target.label());
-        });
+        target_row(ui, run.target, server, run.goes() || wish.is_some());
         // (they are of the next run)
         ui.add_enabled_ui(!run.goes(), |ui| {
             if let Some(judged) = judged {
@@ -244,6 +317,14 @@ impl RunPart {
     }
 }
 
+/// What the panel of the mesh asks of the window.
+fn asks(ask: MeshAsk) -> Ask {
+    match ask {
+        MeshAsk::Build => Ask::Mesh,
+        MeshAsk::Stop => Ask::StopMesh,
+    }
+}
+
 /// What a lookup that failed says.
 fn said(error: FindError) -> String {
     error.to_string()
@@ -259,6 +340,9 @@ impl StudioApp {
 
     /// The run of the window, once a study was open: the one that goes, or the last.
     pub fn study_run(&self) -> Option<&BuilderRun> {
+        if self.running.server.chosen {
+            return self.running.server.run();
+        }
         let page = self.running.page.as_ref().map(PagePart::run);
         page.or(self.running.run.as_ref())
     }
@@ -268,14 +352,19 @@ impl StudioApp {
     /// Follows the run and a click on Run, whether the window is drawn or not.
     pub(super) fn follow_runs(&mut self, ctx: &egui::Context) {
         if self.running.page.is_some() {
+            self.follow_server_runs(ctx);
             return self.follow_page_runs(ctx);
         }
         if self.builder.is_none() {
             return self.follow_meshes_kept(ctx);
         }
         self.make_runner(ctx);
-        let ended = self.running.run.as_mut().is_some_and(BuilderRun::follow);
-        self.follow_run_store(ctx, ended);
+        if self.running.server.chosen {
+            self.follow_server_runs(ctx);
+        } else {
+            let ended = self.running.run.as_mut().is_some_and(BuilderRun::follow);
+            self.follow_run_store(ctx, ended);
+        }
         self.look(ctx);
         self.follow_meshing(ctx);
         self.follow_wish(ctx);

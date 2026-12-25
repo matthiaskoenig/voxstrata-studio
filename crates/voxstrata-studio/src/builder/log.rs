@@ -25,10 +25,24 @@ pub(crate) fn keep_line(log: &mut VecDeque<String>, mut line: String) {
     log.push_back(line);
 }
 
+/// How high a log is drawn.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LogHeight {
+    /// As many lines as fit in the height that is left.
+    Left,
+    /// At most so many, and no more than fit.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
+    AtMost(usize),
+    /// At most so many, whatever is left: what is around it scrolls.
+    Scrolled(usize),
+}
+
 /// Draws the `log` called `name`: lines of one height, of which those in sight are laid out. Their
 /// text can be selected. It shows its end as that comes, unless it was scrolled away from there. It
-/// takes the height of at most `most` lines, or all there is. `widest` is how long the longest line
-/// drawn so far is, points: where all fit, there is no room left for a bar under them. Returns
+/// is as high as `most` says. `widest` is how long the longest line drawn so far is, points: where all fit, there is no room left for a bar under them. Returns
 /// where [`LOG_SHOWN`] of the lines end.
 pub(crate) fn log_ui(
     ui: &mut Ui,
@@ -36,7 +50,7 @@ pub(crate) fn log_ui(
     widest: &mut f32,
     id: (&'static str, u64),
     name: &str,
-    most: Option<usize>,
+    most: LogHeight,
 ) -> f32 {
     let t = theme_in(ui);
     let p = t.palette;
@@ -55,13 +69,16 @@ pub(crate) fn log_ui(
     let top = ui.cursor().top();
     // as many lines as fit whole
     let lines = match most {
-        Some(most) => count.min(most) as f32,
-        None => ((ui.available_height() - bar) / height).floor().max(1.0),
+        LogHeight::AtMost(most) | LogHeight::Scrolled(most) => count.min(most) as f32,
+        LogHeight::Left => ((ui.available_height() - bar) / height).floor().max(1.0),
     };
     let area = egui::ScrollArea::both()
         .id_salt(id)
         .max_height(lines * height + bar)
-        .min_scrolled_height(0.0)
+        .min_scrolled_height(match most {
+            LogHeight::Scrolled(_) => lines * height + bar,
+            LogHeight::Left | LogHeight::AtMost(_) => 0.0,
+        })
         .auto_shrink([false, false])
         .stick_to_bottom(true);
     let shown = area.show_viewport(ui, |ui, view| {

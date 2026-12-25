@@ -42,7 +42,7 @@ use crate::find::{self, plain};
 use crate::process::{
     Ended, KEPT_LINES, KILL_AFTER, Launch, Process, ProcessEvent, StartError, Stream, Wake,
 };
-use crate::said::Said;
+use crate::said::{Said, how};
 
 /// The most bytes of the name of a run in that of its folder.
 pub const LONGEST_NAME: usize = 100;
@@ -413,7 +413,7 @@ fn is_whole(path: &Path) -> bool {
 fn failure(said: &Said, ended: &Ended, request: &RunRequest, runs: &Path) -> RunEnd {
     let error = said.error.as_ref();
     RunEnd::Failed {
-        message: said.why(ended),
+        message: said.why(&how(ended)),
         at: error.and_then(|error| named(error, &request.study, &request.scene, runs)),
     }
 }

@@ -10,6 +10,5 @@ pub mod mesh;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 pub mod run;
-#[cfg(not(target_arch = "wasm32"))]
 mod said;
 pub mod serve;

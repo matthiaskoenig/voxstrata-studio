@@ -1,5 +1,6 @@
 //! Running a study: what a run is asked for, what it tells, and the [`Runner`] each target has.
-//! This machine is [`local`] (native only), the page's own engine is [`browser`].
+//! This machine is [`local`] (native only), the page's own engine is [`browser`], a
+//! `voxstrata serve` is [`server`].
 //!
 //! A runner has one run at a time. It tells `State(Starting)` first and one [`RunEvent::Ended`]
 //! last, whatever happens in between.
@@ -7,11 +8,13 @@
 pub mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod local;
+pub mod server;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
+use voxstrata_data::Credential;
 use voxstrata_doc::builder::check::Engine;
 use voxstrata_doc::builder::check::place::place;
 use voxstrata_doc::command::{At, Part};
@@ -50,6 +53,28 @@ pub enum TargetOptions {
     Local(LocalOptions),
     /// In the page, by its own engine.
     Browser(BrowserOptions),
+    /// On a `voxstrata serve`, which runs a file of its own.
+    Server(ServerOptions),
+}
+
+/// How a server runs a study: one that lies in the directory it serves. What is `None` is left to
+/// the study and the server. It is all the server is told ([`ServerOptions::request`]).
+#[derive(Clone, Debug)]
+pub struct ServerOptions {
+    /// The address of the server (`http://host:8787/`).
+    pub address: String,
+    /// The token given for that server; one given for another is not sent.
+    pub token: Option<Credential>,
+    /// The study's file, as a path in the served directory.
+    pub study: String,
+    /// The folder that gets the result, as a path in the served directory. It is not there yet.
+    pub out: String,
+    /// The engine, where it is not the study's own.
+    pub engine: Option<Engine>,
+    /// The voxel edge in um a lobule study is mapped to; with [`Engine::Voxel`] alone.
+    pub voxel_um: Option<f64>,
+    /// The number of threads.
+    pub threads: Option<u32>,
 }
 
 /// How a study runs in the page.

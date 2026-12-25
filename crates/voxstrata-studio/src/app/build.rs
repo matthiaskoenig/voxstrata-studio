@@ -1566,7 +1566,7 @@ impl StudioApp {
         let opening = self.opening.as_ref().map(|opening| &opening.address);
         let mut asked = None;
         let running = &mut self.running;
-        let (idle, height, scrolls) = (running.idle(), running.height(), running.page.is_some());
+        let (idle, height, scrolls) = (running.idle(), running.height(), running.scrolls());
         let mut show = |ui: &mut Ui, builder: &mut Builder| asked = running.panel(ui, builder);
         let under = Under {
             idle,
@@ -1602,6 +1602,9 @@ impl StudioApp {
         self.ask_leave(ctx);
         self.ask_warned(ctx);
         self.ask_which(ctx);
+        if !self.build.asks() {
+            self.server_token_dialog(ctx);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             // (one question at a time: what is not saved first)

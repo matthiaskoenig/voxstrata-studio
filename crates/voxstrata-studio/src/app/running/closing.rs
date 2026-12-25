@@ -49,7 +49,7 @@ impl StudioApp {
             Closing::No => self.ask_runs_folder(ctx),
             Closing::Asked => self.ask_stop(ctx),
             Closing::Stopping => {
-                let title = match self.running.goes() {
+                let title = match self.running.runs_here() {
                     true => "Stopping the run\u{2026}",
                     false => "Stopping the mesh\u{2026}",
                 };
@@ -63,7 +63,7 @@ impl StudioApp {
         let of = self.running.run.as_ref().and_then(|run| run.of.as_ref());
         let name = of.map_or("A study", |of| of.name.as_str());
         let mut body = Vec::new();
-        let (runs, meshes) = (self.running.goes(), self.running.meshes());
+        let (runs, meshes) = (self.running.runs_here(), self.running.meshes());
         if runs {
             body.push(format!(
                 "{name} is running on this machine. What is written of its result by then stays in \

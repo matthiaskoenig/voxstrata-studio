@@ -58,7 +58,7 @@ fn click(s: &Value, name: &str) -> Result<(), String> {
 
 /// The page at `url` with its demo open, checked and ready to run (its isolation settled: a first
 /// visit registers the service worker and loads once more).
-fn demo(url: &str) -> Result<Value, String> {
+pub(super) fn demo(url: &str) -> Result<Value, String> {
     open(url)?;
     wait("the demo may run", Duration::from_secs(120), may_run)
 }
@@ -215,6 +215,11 @@ pub fn checks(
     run("the_run_page_holds_at_390_and_1280_px", &|| {
         holds(base, out)
     });
+    // (it looks at the console itself: its store has no totals and no vessels)
+    let name = "a_page_runs_a_study_on_a_server_of_another_origin";
+    if wanted(name) {
+        check(name, super::server::runs_there(base, out), failed);
+    }
     super::hcc::checks(base, out, failed, only)?;
     let _ = axi(&["emulate", "--viewport", "1280x900x1"]);
     Ok(())
@@ -267,7 +272,7 @@ fn inputs(base: &str, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn picture(out: &Path, name: &str) {
+pub(super) fn picture(out: &Path, name: &str) {
     let _ = axi(&["screenshot", &out.join(name).to_string_lossy()]);
 }
 

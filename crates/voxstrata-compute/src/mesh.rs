@@ -36,7 +36,7 @@ use serde_json::Value;
 use crate::find::plain;
 use crate::process::{Ended, KEPT_LINES, Launch, Process, ProcessEvent, StartError, Stream, Wake};
 use crate::run::local::write;
-use crate::said::Said;
+use crate::said::{Said, how};
 
 /// The name of the store of meshes in the folder of runs.
 pub const MESHES: &str = "meshes";
@@ -408,7 +408,7 @@ fn run(
             "The simulator ended without an error, but it wrote no mesh.".to_owned(),
         )),
         Ended::Code(0) => Some(Ok(())),
-        ended => Some(Err(said.why(&ended))),
+        ended => Some(Err(said.why(&how(&ended)))),
     }
 }
 

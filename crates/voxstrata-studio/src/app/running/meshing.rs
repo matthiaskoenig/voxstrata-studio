@@ -126,12 +126,13 @@ impl RunPart {
         &mut self,
         ui: &mut Ui,
         builder: &Builder,
+        scrolls: bool,
     ) -> Option<crate::builder::mesh_build::MeshAsk> {
         if !self.mesh.build.is_shown(builder) {
             return None;
         }
         let on = self.mesh.state();
-        self.mesh.build.show(ui, builder, &on)
+        self.mesh.build.show(ui, builder, &on, scrolls)
     }
 }
 

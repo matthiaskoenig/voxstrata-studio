@@ -7,9 +7,9 @@ use voxstrata_ui::widgets::ToastKind;
 
 use super::closing::Closing;
 use super::meshing::MeshWish;
-use super::store::Opens;
 use crate::app::StudioApp;
 use crate::app::build::Question;
+use crate::app::run_store::Opens;
 use crate::app::start::FolderFor;
 use crate::builder::run::RunOf;
 use crate::builder::{Builder, Place};
@@ -29,6 +29,9 @@ pub(super) enum Wish {
 impl StudioApp {
     /// Runs the study as it is now, once it is checked and saved.
     pub(in crate::app) fn ask_run(&mut self) {
+        if self.running.server.chosen {
+            return self.ask_server_run();
+        }
         if self.running.page.is_some() {
             return self.ask_page_run();
         }
@@ -46,6 +49,9 @@ impl StudioApp {
 
     /// Stops the run.
     pub(in crate::app) fn stop_run(&mut self) {
+        if self.running.server.chosen {
+            return self.running.server.stop();
+        }
         if let Some(page) = &mut self.running.page {
             return page.stop();
         }
@@ -56,11 +62,12 @@ impl StudioApp {
 
     /// Forgets that Run was asked for: the study is left, or was not saved.
     pub(in crate::app) fn drop_wish(&mut self) -> bool {
+        let on_server = self.running.server.drop_wish();
         if let Some(page) = &mut self.running.page {
-            return page.drop_wish();
+            return page.drop_wish() || on_server;
         }
         self.running.mesh.wish = None;
-        self.running.wish.take().is_some()
+        self.running.wish.take().is_some() || on_server
     }
 
     fn no_run(&mut self, ctx: &egui::Context, why: &str) {
@@ -161,10 +168,7 @@ impl StudioApp {
             return;
         };
         run.start(request, of);
-        self.running.opens = Opens {
-            number: run.number,
-            ..Opens::default()
-        };
+        self.running.opens = Opens::of(run);
         // (its panel is where it is stopped)
         if let Some(builder) = &mut self.builder {
             builder.outline_shown = true;

@@ -11,7 +11,7 @@ use voxstrata_ui::widgets::{off_because, section};
 use voxstrata_ui::{icons, theme_in};
 
 use super::Builder;
-use super::log::{LOG_SHOWN, keep_line, log_ui};
+use super::log::{LOG_SHOWN, LogHeight, keep_line, log_ui};
 use super::mesh::{KeyOf, MeshState};
 use super::run::took;
 
@@ -193,12 +193,14 @@ impl MeshBuild {
     }
 
     /// Draws what is known of the mesh of `builder`; what its button asks. `on`: whether a mesh can
-    /// be built, else why not.
+    /// be built, else why not; `scrolls`: whether what is around it does, so that it takes the height
+    /// it needs.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         builder: &Builder,
         on: &Result<(), String>,
+        scrolls: bool,
     ) -> Option<MeshAsk> {
         let t = theme_in(ui);
         let p = t.palette;
@@ -283,7 +285,11 @@ impl MeshBuild {
         if logged && !self.log.is_empty() {
             ui.add_space(4.0);
             let id = ("mesh-log", self.number);
-            let (name, most) = ("Log of the mesh", Some(LOG_SHOWN));
+            let name = "Log of the mesh";
+            let most = match scrolls {
+                true => LogHeight::Scrolled(LOG_SHOWN),
+                false => LogHeight::AtMost(LOG_SHOWN),
+            };
             ui.scope(|ui| log_ui(ui, &self.log, &mut self.widest, id, name, most));
         }
         ui.add_space(8.0);

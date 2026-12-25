@@ -214,7 +214,7 @@ impl StudioApp {
             });
         let mut asked = None;
         let running = &mut self.running;
-        let (idle, height, scrolls) = (running.idle(), running.height(), running.page.is_some());
+        let (idle, height, scrolls) = (running.idle(), running.height(), running.scrolls());
         let mut show = |ui: &mut Ui, b: &mut Builder| asked = running.panel(ui, b);
         let under = build::Under {
             idle,

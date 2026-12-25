@@ -15,7 +15,7 @@ use voxstrata_ui::{icons, theme_in};
 use super::Builder;
 use super::files::file_name;
 pub use super::log::LOG_LINES;
-use super::log::{keep_line, log_ui};
+use super::log::{LogHeight, keep_line, log_ui};
 use super::messages::place_name;
 use super::run_page::Live;
 use crate::dataset::Dataset;
@@ -426,9 +426,15 @@ impl BuilderRun {
                 }
             });
         }
-        if self.is_of_another(builder)
-            && let Some(of) = &self.of
-        {
+        let is_of_another = match self.target {
+            // (a server runs its own file, which its panel says: that is never the one open here)
+            Target::Server => {
+                let of = self.of.as_ref().map(|of| of.document);
+                of.is_some_and(|of| of != builder.document())
+            }
+            _ => self.is_of_another(builder),
+        };
+        if is_of_another && let Some(of) = &self.of {
             let word = match of.document == builder.document() {
                 true => "The result is of the study as it was at Run.".to_owned(),
                 false => format!("The result is of {}, which is not open now.", of.name),
@@ -439,7 +445,12 @@ impl BuilderRun {
         if !self.log.is_empty() {
             ui.add_space(4.0);
             let id = ("run-log", self.number);
-            let ends = log_ui(ui, &self.log, &mut self.widest, id, "Log of the run", None);
+            // (the panel of a run on a server scrolls: there is no height that is left)
+            let most = match self.target {
+                Target::Server => LogHeight::Scrolled(SCROLLED_LINES),
+                _ => LogHeight::Left,
+            };
+            let ends = log_ui(ui, &self.log, &mut self.widest, id, "Log of the run", most);
             self.log_ends = Some(ends);
         }
         stop
@@ -511,6 +522,9 @@ pub(crate) fn row(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
         content(ui);
     });
 }
+
+/// The most lines of a log that are in sight in a panel that scrolls.
+const SCROLLED_LINES: usize = 12;
 
 /// The width of the names of the options, points.
 const NAMES: f32 = 76.0;

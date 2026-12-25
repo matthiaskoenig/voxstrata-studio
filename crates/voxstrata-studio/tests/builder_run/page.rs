@@ -76,10 +76,10 @@ impl Drafts for OneDraft {
 }
 
 /// A page whose studies are those of the cases of the browser, served.
-struct Page {
+pub(super) struct Page {
     host: Served,
     _root: tempfile::TempDir,
-    kept: Kept,
+    pub(super) kept: Kept,
     /// The files that are chosen, one after another.
     picks: Files,
     /// Held while the file chosen is being read.
@@ -96,7 +96,7 @@ fn cases() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../voxstrata-compute/tests/browser_cases")
 }
 
-fn page() -> Page {
+pub(super) fn page() -> Page {
     let root = tempfile::tempdir().unwrap();
     for case in std::fs::read_dir(cases()).unwrap() {
         let case = case.unwrap();
@@ -123,7 +123,7 @@ fn page() -> Page {
 
 impl Page {
     /// The window of the case `name`, checked.
-    fn opens(&self, name: &str) -> Window {
+    pub(super) fn opens(&self, name: &str) -> Window {
         let mut h = self.window();
         self.open(&mut h, name);
         h

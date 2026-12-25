@@ -22,6 +22,10 @@ repository; the plans are `docs/plans/`, the results of each milestone `docs/res
 `voxstrata-studio <study.json>` opens a study to be edited: its outline, a form for each section, the
 messages of its check, undo and save. "New study" in the start window begins one.
 
+"Run" runs the study on this machine, or in a page in the browser itself, or on a
+`voxstrata serve` server. A server runs the file it has: Studio sends it the path of the study in
+its served directory, and never the study.
+
 ## Headless
 
 `voxstrata-batch render doc.json -o out.png` and `voxstrata-batch movie doc.json -o out.mp4` draw

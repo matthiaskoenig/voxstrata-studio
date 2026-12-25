@@ -69,11 +69,13 @@ mod readable;
 #[cfg(not(target_arch = "wasm32"))]
 mod recent;
 mod run;
+mod run_store;
 #[cfg(not(target_arch = "wasm32"))]
 mod running;
 #[cfg(target_arch = "wasm32")]
 #[path = "app/no_runs.rs"]
 mod running;
+mod server_runs;
 #[cfg(not(target_arch = "wasm32"))]
 mod settings;
 mod start;

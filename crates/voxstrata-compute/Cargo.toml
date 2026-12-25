@@ -29,7 +29,7 @@ rustix.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "RequestRedirect", "Response", "ResponseType", "Window", "WorkerGlobalScope"] }
+web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "ResponseType", "Window", "WorkerGlobalScope"] }
 
 [dev-dependencies]
 voxstrata-io.workspace = true
@@ -38,6 +38,10 @@ voxstrata-devhost.workspace = true
 pollster.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[[example]]
+name = "fake_serve"
+required-features = ["testing"]
 
 [lints]
 workspace = true

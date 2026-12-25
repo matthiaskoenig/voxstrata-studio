@@ -6,13 +6,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{ReadableStreamDefaultReader, Request, RequestInit, Response};
 
-use super::{Ended, ServeClient, ServeError, Sink, SseParser, StreamEvent, after};
+use super::{Ended, SENT_ON, ServeClient, ServeError, Sink, SseParser, StreamEvent, after};
 use voxstrata_data::Credential;
-
-/// What a request with a token says where the server answers with a redirect.
-const REDIRECT_WITH_TOKEN: &str = "the server sends its reader on to another address (a \
-     redirect). A request with a token follows none, so that the token reaches no other \
-     server. Give the address the server is at now.";
 
 /// The origin of the page.
 fn origin() -> String {
@@ -55,11 +50,10 @@ fn new_request(
     let init = RequestInit::new();
     init.set_method(method);
     let bearer = credential.and_then(|c| c.bearer_for(url));
-    // with the token no redirect is followed: a page cannot see where one leads, and the token
-    // goes to no other host
-    if bearer.is_some() {
-        init.set_redirect(web_sys::RequestRedirect::Manual);
-    }
+    // no redirect is followed: a page cannot see where one leads, and what is asked goes to no
+    // other host; the token is all that says who asks
+    init.set_redirect(web_sys::RequestRedirect::Manual);
+    init.set_credentials(web_sys::RequestCredentials::Omit);
     if let Some(body) = body {
         init.set_body(&JsValue::from_str(body));
     }
@@ -88,7 +82,7 @@ pub(super) async fn request(
         .map_err(lost)?
         .unchecked_into();
     if answer.type_() == web_sys::ResponseType::Opaqueredirect {
-        return Err(ServeError::Network(REDIRECT_WITH_TOKEN.to_owned()));
+        return Err(ServeError::Network(SENT_ON.to_owned()));
     }
     let status = answer.status();
     let text = JsFuture::from(answer.text().map_err(lost)?)
@@ -165,7 +159,7 @@ async fn connect(client: &ServeClient, sink: &Sink) -> Ended {
         Err(e) => return failed(lost(e)),
     };
     if answer.type_() == web_sys::ResponseType::Opaqueredirect {
-        return failed(ServeError::Network(REDIRECT_WITH_TOKEN.to_owned()));
+        return failed(ServeError::Network(SENT_ON.to_owned()));
     }
     let status = answer.status();
     if !(200..300).contains(&status) {

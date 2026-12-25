@@ -21,6 +21,7 @@ mod hcc;
 mod opening;
 mod png;
 mod run;
+mod server;
 mod session;
 mod token;
 

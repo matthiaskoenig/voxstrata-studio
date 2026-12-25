@@ -56,6 +56,10 @@ pub enum ServeError {
     Network(String),
 }
 
+/// What is said of a server that answers with a redirect.
+const SENT_ON: &str = "it sends the reader on to another address (a redirect), and Studio follows \
+     none, so that the token and the run reach no other server. Give the address it is at now";
+
 /// What an event stream brings.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {

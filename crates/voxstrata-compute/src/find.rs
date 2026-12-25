@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use voxstrata_doc::builder::check::Engine;
 
 use crate::process::{Ended, Launch, Process, ProcessEvent, Stream};
+use crate::said::cut_at;
 
 /// Gives the value of a variable of the environment. Studio gives `std::env::var_os`.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
@@ -442,15 +443,6 @@ pub(crate) fn plain(line: &str) -> String {
 /// `line` without the space around it, cut where it is longer than anyone reads.
 fn cut(line: &str) -> String {
     cut_at(line, MOST_SAID)
-}
-
-/// `line` without the space around it, cut after `most` characters.
-pub(crate) fn cut_at(line: &str, most: usize) -> String {
-    let line = line.trim();
-    match line.char_indices().nth(most) {
-        Some((end, _)) => format!("{}\u{2026}", &line[..end]),
-        None => line.to_owned(),
-    }
 }
 
 #[cfg(test)]

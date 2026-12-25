@@ -27,10 +27,11 @@ use super::StudioApp;
 use super::build::Ask;
 use super::link::PageLink;
 use super::page_studies::{ArchivePicker, PickedArchive};
+use super::server_runs::{ServerPart, target_row};
 use crate::builder::checks::CheckId;
 use crate::builder::files::with_stop;
 use crate::builder::gather::Shelf;
-use crate::builder::run::{BuilderRun, Phase, RunOf, Target, live_lines, pick, row, show_failure};
+use crate::builder::run::{BuilderRun, Phase, RunOf, Target, live_lines, pick, show_failure};
 use crate::builder::supplied::SupplyState;
 use crate::builder::{Builder, Place, archive_name, named};
 use crate::dataset::Dataset;
@@ -276,7 +277,12 @@ impl PagePart {
     }
 
     /// Draws the panel of the run; what its button asks.
-    pub(super) fn panel(&mut self, ui: &mut Ui, builder: &mut Builder) -> Option<Ask> {
+    pub(super) fn panel(
+        &mut self,
+        ui: &mut Ui,
+        builder: &mut Builder,
+        server: &mut ServerPart,
+    ) -> Option<Ask> {
         let mut stops = false;
         self.supply_at = None;
         self.download_at = None;
@@ -290,10 +296,8 @@ impl PagePart {
             }
             section(ui, "Run");
             ui.add_space(2.0);
-            row(ui, "Target", |ui| {
-                ui.label(self.run.target.label());
-            });
             let goes = self.run.goes();
+            target_row(ui, self.run.target, server, goes || self.wish.is_some());
             ui.add_enabled_ui(!goes, |ui| self.options_ui(ui));
             if !goes {
                 self.refused_ui(ui, builder);
@@ -469,6 +473,22 @@ impl PagePart {
             name: builder.name(),
         };
         Ok((request, of))
+    }
+}
+
+/// How far a run is, in the word the tests of a page know it by.
+pub(super) fn state_word(state: &Phase) -> &'static str {
+    match state {
+        Phase::Idle => "idle",
+        Phase::Going(RunState::Starting) => "starting",
+        Phase::Going(RunState::Meshing) => "meshing",
+        Phase::Going(RunState::SettingUp) => "setting-up",
+        Phase::Going(RunState::Running) => "running",
+        Phase::Going(RunState::Stopping) => "stopping",
+        Phase::Ended(RunEnd::Done { .. }) => "done",
+        Phase::Ended(RunEnd::Stopped) => "stopped",
+        Phase::Ended(RunEnd::Failed { .. }) => "failed",
+        Phase::Ended(RunEnd::Broken(_)) => "broken",
     }
 }
 
@@ -662,18 +682,7 @@ impl StudioApp {
             return serde_json::Value::Null;
         };
         let run = &page.run;
-        let state = match &run.state {
-            Phase::Idle => "idle",
-            Phase::Going(RunState::Starting) => "starting",
-            Phase::Going(RunState::Meshing) => "meshing",
-            Phase::Going(RunState::SettingUp) => "setting-up",
-            Phase::Going(RunState::Running) => "running",
-            Phase::Going(RunState::Stopping) => "stopping",
-            Phase::Ended(RunEnd::Done { .. }) => "done",
-            Phase::Ended(RunEnd::Stopped) => "stopped",
-            Phase::Ended(RunEnd::Failed { .. }) => "failed",
-            Phase::Ended(RunEnd::Broken(_)) => "broken",
-        };
+        let state = state_word(&run.state);
         let live = run.live.as_ref();
         let why = match &run.state {
             Phase::Ended(RunEnd::Failed { message, .. }) => Some(message.clone()),
@@ -695,6 +704,7 @@ impl StudioApp {
             "why": why,
             "at": at.map(|at| json!([at.part, at.pointer])),
             "off": page.state().err(),
+            "server": self.running.server.report(css),
             "refused": refused.map(|m| json!([m.at.pointer, m.text])).collect::<Vec<_>>(),
             "written": live.map(|live| live.written),
             "times": live.map(|live| live.times.len()),
