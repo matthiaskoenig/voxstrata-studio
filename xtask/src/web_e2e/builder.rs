@@ -281,7 +281,7 @@ fn lobule_fills(out: &Path) -> Result<(), String> {
 
 /// The result shown is downloaded as a store.
 fn result_saved(out: &Path) -> Result<(), String> {
-    let scratch = Scratch::new(out.with_file_name("web-e2e-study-run"));
+    let scratch = Scratch::new(out, "study-run");
     let file = downloaded(&scratch.dir().join("downloads"), || {
         let s = stats()?;
         let at = rect(&run_of(&s)["download_at"]).ok_or("no download is offered")?;
@@ -408,7 +408,7 @@ fn supplied_kept(base: &str, out: &Path) -> Result<(), String> {
         may_run(s) && unsaved(s)
     })?;
 
-    let scratch = Scratch::new(out.with_file_name("web-e2e-supplied"));
+    let scratch = Scratch::new(out, "supplied");
     let file = downloaded(&scratch.dir().join("downloads"), || {
         axi(&["press", "Control+s"]).map(|_| ())
     })?;
@@ -828,7 +828,7 @@ fn edited_restored_saved(base: &str, link: &str, out: &Path) -> Result<(), Strin
     picture(out, "e2e-builder-restored.png");
 
     // saved: the outputs end where the time does (the archive holds the study as it is)
-    let scratch = Scratch::new(out.with_file_name("web-e2e-studies"));
+    let scratch = Scratch::new(out, "studies");
     let dir: PathBuf = scratch.dir().join("downloads");
     let file = downloaded(&dir, || axi(&["press", "Control+s"]).map(|_| ()))?;
     if file.file_name().is_none_or(|n| n != "channel.zip") {

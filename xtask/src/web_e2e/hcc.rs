@@ -303,7 +303,9 @@ process.exit(0);
 pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
-    pub(super) fn new(dir: PathBuf) -> Scratch {
+    /// The folder `name` in `out`, what the run serves: no other run has it.
+    pub(super) fn new(out: &Path, name: &str) -> Scratch {
+        let dir = out.join("scratch").join(name);
         let _ = std::fs::remove_dir_all(&dir);
         Scratch(dir)
     }
@@ -460,7 +462,7 @@ fn states(base: &str, out: &Path) -> Result<(), String> {
     // page's address and history as they were
     let before = eval("() => [location.href, history.length]")?;
     // (a scratch folder beside the served one, emptied first and taken away after)
-    let scratch = Scratch::new(out.with_file_name("web-e2e-downloads"));
+    let scratch = Scratch::new(out, "downloads");
     let dir = scratch.0.clone();
     let file = downloaded(&dir, || press(&drawn, "download"))?;
     let saved = wait("the archive saved", Duration::from_secs(60), |s| {

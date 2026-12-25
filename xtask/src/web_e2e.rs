@@ -21,13 +21,16 @@ mod hcc;
 mod opening;
 mod png;
 mod run;
+mod session;
 mod token;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+use session::{Ends, Session};
 
 /// The worst gap allowed between two of the render worker's frames, ms.
 const MAX_GAP_MS: f64 = 50.0;
@@ -59,8 +62,6 @@ const SYNTHETIC: (u32, u32, u32) = (256, 3, 16);
 const CHROME_ARGS: &str =
     "--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-features=Vulkan --use-angle=vulkan";
 
-const SESSION: &str = "voxstrata-web-e2e";
-
 /// The port of the session's browser for the DevTools protocol: the checks which need what
 /// chrome-devtools-axi does not say (where downloads go) speak to the browser there. The one
 /// `CHROME_DEVTOOLS_AXI_CHROME_ARGS` names (`--remote-debugging-port=`), else a free one,
@@ -74,15 +75,11 @@ fn debugging_port() -> u16 {
                 args.split_whitespace()
                     .find_map(|a| a.strip_prefix("--remote-debugging-port=")?.parse().ok())
             });
-        named.unwrap_or_else(|| {
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .and_then(|l| l.local_addr())
-                .map_or(9333, |a| a.port())
-        })
+        named.unwrap_or_else(|| session::free_port().unwrap_or(9333))
     })
 }
 
-/// The browser's arguments of this E2E's session: the environment's
+/// The browser's arguments of this run's session: the environment's
 /// (`CHROME_DEVTOOLS_AXI_CHROME_ARGS`) or [`CHROME_ARGS`], with the DevTools protocol's port
 /// ([`debugging_port`]) where they name none.
 fn chrome_args() -> String {
@@ -121,15 +118,11 @@ mod tests {
     }
 }
 
-/// Runs chrome-devtools-axi in this E2E's own session.
+/// Runs chrome-devtools-axi in this run's own session ([`Session`]).
 fn axi(args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("npx");
-    command
-        .args(["-y", "chrome-devtools-axi"])
-        .args(args)
-        .env("CHROME_DEVTOOLS_AXI_SESSION", SESSION)
-        .env("CHROME_DEVTOOLS_AXI_CHROME_ARGS", chrome_args());
-    let out = command
+    let out = Session::own()
+        .axi(args)
+        .env("CHROME_DEVTOOLS_AXI_CHROME_ARGS", chrome_args())
         .output()
         .map_err(|e| format!("chrome-devtools-axi could not start (npx: {e})"))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -359,15 +352,36 @@ fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
     }
 }
 
+/// What a run serves, a directory of its own: it is gone with the run, but for the pictures, which
+/// go to `web-e2e` in the target directory (those of the run that ended last).
+struct Served(PathBuf);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let pictures = std::fs::read_dir(&self.0).into_iter().flatten().flatten();
+        for picture in pictures.filter(|file| file.path().extension() == Some("png".as_ref())) {
+            if let Some(kept) = self.0.parent() {
+                let _ = std::fs::rename(picture.path(), kept.join(picture.file_name()));
+            }
+        }
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("{}: {e}", self.0.display());
+        }
+    }
+}
+
 /// `cargo xtask web-e2e [element [<name>] | run | builder [<name>] | hcc [<name>]]`: every check, or the element's,
 /// the runs' or the HCC demo's alone (those whose name holds `<name>`, where it is given).
 pub fn web_e2e(args: &[String]) -> ExitCode {
     let only_element = args.iter().any(|a| a == "element");
     let only_runs = args.iter().any(|a| a == "run");
     let only_hcc = args.iter().any(|a| a == "hcc");
-    let Some(out) = crate::web::build() else {
+    // (the checks write into what is served: each run has that of its own too)
+    let own = format!("web-e2e/{}", Session::own().name());
+    let Some(out) = crate::web::build_into(&own) else {
         return ExitCode::FAILURE;
     };
+    let _served = Served(out.clone());
     let port = match crate::web::serve_in_background(out.clone(), 0) {
         Ok(port) => port,
         Err(e) => {
@@ -378,8 +392,7 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     let base = format!("http://127.0.0.1:{port}/");
     let mut m = Measured::default();
     let mut failed = Vec::new();
-    // a browser of this run's own (its debugging port this run's)
-    let _ = axi(&["stop"]);
+    let _browser = Ends(Session::own());
     if only_hcc {
         // `hcc <part of a check's name>`: that check alone
         let only = args
@@ -388,7 +401,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
             .nth(1)
             .map(String::as_str);
         let result = hcc::checks(&base, &out, &mut failed, only);
-        let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");
             failed.push("hcc".to_owned());
@@ -403,7 +415,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
             .nth(1)
             .map(String::as_str);
         let result = opening::checks(&base, &out, &mut failed, only);
-        let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");
             failed.push("opening".to_owned());
@@ -414,7 +425,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         // `builder <part of a check's name>`: those checks alone
         let only = args.iter().skip_while(|a| *a != "builder").nth(1);
         let result = builder::checks(&base, &out, &mut failed, only.map(String::as_str));
-        let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");
             failed.push("builder".to_owned());
@@ -429,7 +439,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
             .nth(1)
             .map(String::as_str);
         let result = run::checks(&base, &out, &mut failed, only);
-        let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");
             failed.push("run".to_owned());
@@ -450,7 +459,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         );
     }
     let result = if only_element {
-        let _ = axi(&["stop"]);
         Ok(())
     } else {
         drive(&base, &out, &mut m, &mut failed)
@@ -459,7 +467,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
             .and_then(|()| run::checks(&base, &out, &mut failed, None))
     };
     let result = result.and_then(|()| element::checks(&base, &out, &mut failed, only));
-    let _ = axi(&["stop"]);
     if let Err(why) = result {
         println!("FAIL the run stopped: {why}");
         failed.push("run".to_owned());
@@ -640,7 +647,6 @@ fn chromedriver() -> Result<String, String> {
 }
 
 fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> Result<(), String> {
-    let _ = axi(&["stop"]);
     open(&format!("{base}?synthetic={}", SYNTHETIC.0))?;
     let start = Instant::now();
 
