@@ -180,6 +180,11 @@ impl StudioApp {
         self.page.is_some()
     }
 
+    /// Whether the window can open the model editor: one of a machine, which can start its service.
+    pub(super) fn has_model_editor(&self) -> bool {
+        cfg!(not(target_arch = "wasm32")) && !self.in_page()
+    }
+
     /// Opens the study at the http address `address`, once the one open is saved or given up.
     pub fn open_study_at(&mut self, address: &str) {
         match Web::new(address) {

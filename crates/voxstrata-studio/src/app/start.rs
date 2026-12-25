@@ -780,6 +780,9 @@ impl StudioApp {
                         if search.clicked() {
                             self.palette.open = true;
                         }
+                        if self.has_model_editor() {
+                            ask = ask.take().or(build::model_editor_button(ui));
+                        }
                     });
                 });
             });

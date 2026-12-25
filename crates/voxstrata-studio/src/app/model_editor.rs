@@ -1,16 +1,19 @@
-//! The model editor's service in the window: started when it is asked for, from what the settings
-//! name, its state in the status bar and in a dialog, and stopped as the window closes. The work is
-//! that of [`voxstrata_compute::compose::service`].
+//! The model editor in the window: its service, started when it is asked for from what the settings
+//! name, its state in the status bar and in a dialog, and stopped as the window closes; and its
+//! page, which a host of Studio's serves to the user's browser. The work is that of
+//! [`voxstrata_compute::compose`].
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Color32, Context, FontId, Frame, Margin, Panel, RichText, Role, Sense, TextStyle, Ui,
-    WidgetInfo, vec2,
+    Align2, Color32, Context, FontId, Frame, Margin, OpenUrl, Panel, RichText, Role, Sense,
+    TextStyle, Ui, WidgetInfo, vec2,
 };
+use voxstrata_compute::compose::host::Host;
+use voxstrata_compute::compose::rpc::Core;
 use voxstrata_compute::compose::service::{Service, ServiceLaunch, ServiceState};
 use voxstrata_compute::find::{self, Stop};
 use voxstrata_ui::widgets::{ToastKind, dialog, icon_button, primary_button, secondary_button};
@@ -45,6 +48,13 @@ pub(super) struct ModelEditorPart {
     /// What the settings name, looked for on the disk.
     looking: Reads<Result<Plan, String>>,
     service: Option<Service>,
+    /// What serves the editor's page before the service, from when that listens until the next is
+    /// started: until then a page left open is told what is wrong.
+    host: Option<Host>,
+    /// Why there is no such host.
+    no_host: Option<String>,
+    /// Whether the page is to be opened, once the service is there.
+    opens: bool,
     /// Why there was nothing to start.
     failed: Option<String>,
     /// Whether the end of the service was seen.
@@ -86,15 +96,18 @@ enum Act {
     Start,
     Stop,
     Settings,
+    Open,
+    Copy,
 }
 
 impl ModelEditorPart {
-    /// Whether nothing is looked for and nothing is being stopped. A service that starts or runs
-    /// does not count, as a run does not: it wakes the window itself.
+    /// Whether nothing is looked for or asked again and nothing is being stopped. A service that
+    /// starts or runs does not count, as a run does not: it wakes the window itself.
     pub(super) fn settled(&self) -> bool {
         !self.wanted
             && self.looking.in_flight() == 0
             && !self.service.as_ref().is_some_and(Service::stopping)
+            && !self.service.as_ref().is_some_and(Service::asking)
     }
 
     /// Whether its dialog is open.
@@ -140,6 +153,43 @@ impl ModelEditorPart {
     fn start(&mut self) {
         self.stop();
         self.wanted = true;
+    }
+
+    /// Has the service that was named say again whether it is there.
+    fn ask(&mut self) {
+        let named = self.service.as_ref().filter(|service| !service.is_own());
+        match named.map(Service::state) {
+            Some(ServiceState::Listening(_)) => self.service.iter().for_each(Service::ask),
+            Some(ServiceState::Ended { .. }) => self.start(),
+            _ => {}
+        }
+    }
+
+    /// Puts a host before the service once that listens, and opens the page there where that is
+    /// asked for.
+    fn follow_host(&mut self, ctx: &Context) {
+        let Some(service) = &self.service else {
+            return;
+        };
+        if self.wanted || service.asking() || service.stopping() {
+            return;
+        }
+        let Some(upstream) = service.upstream() else {
+            return;
+        };
+        if self.host.is_none() && self.no_host.is_none() {
+            // (the window shows nothing yet of what comes by the editor)
+            let core = Core::new(upstream, Arc::new(|_| {}));
+            match Host::start(Arc::new(core), Arc::new(Instant::now)) {
+                Ok(host) => self.host = Some(host),
+                Err(e) => self.no_host = Some(e.to_string()),
+            }
+        }
+        if std::mem::take(&mut self.opens)
+            && let Some(host) = &self.host
+        {
+            ctx.open_url(OpenUrl::new_tab(host.address(None)));
+        }
     }
 
     /// Whether the status bar has something to say of it.
@@ -202,15 +252,27 @@ impl ModelEditorPart {
         line(ui, (icon, color), RichText::new(word));
         if let Status::Running(_) = status {
             let about = match own {
-                true => "Studio started it, and stops it when this window closes.",
+                true => {
+                    "Studio started it, and stops it when this window closes. Changed settings \
+                     reach it only with \"Start again\"."
+                }
                 false => {
-                    "The settings name it. It was started elsewhere, and Studio leaves it running."
+                    "The settings name it. It was started elsewhere, and Studio leaves it running. \
+                     Changed settings count only with \"Ask again\"."
                 }
             };
             line(
                 ui,
                 (icons::INFO, p.muted),
                 RichText::new(about).color(p.muted),
+            );
+        }
+        if matches!(status, Status::Starting) && self.opens {
+            let then = "The editor opens in your browser once it runs.";
+            line(
+                ui,
+                (icons::INFO, p.muted),
+                RichText::new(then).color(p.muted),
             );
         }
         if let (Some(why), false) = (&self.no_simulator, matches!(status, Status::Off)) {
@@ -222,6 +284,10 @@ impl ModelEditorPart {
                 (icons::WARNING, p.warning),
                 RichText::new(why).color(p.warning),
             );
+        }
+        let mut act = None;
+        if let Status::Running(_) = status {
+            act = self.page_ui(ui);
         }
         if !self.log.is_empty() {
             ui.add_space(8.0);
@@ -239,7 +305,6 @@ impl ModelEditorPart {
             ui.scope(|ui| log_ui(ui, log, widest, id, "Log of the service", most));
         }
         ui.add_space(14.0);
-        let mut act = None;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let start = match (&status, own) {
@@ -271,6 +336,35 @@ impl ModelEditorPart {
             }
             if secondary_button(ui, "Settings", 72.0).clicked() {
                 act = Some(Act::Settings);
+            }
+        });
+        act
+    }
+
+    /// Draws the ways to the editor's page while its service runs; what is asked. (An address opens
+    /// the editor for whoever has it, so none is shown.)
+    fn page_ui(&self, ui: &mut Ui) -> Option<Act> {
+        let p = theme_in(ui).palette;
+        if let Some(why) = &self.no_host {
+            let why = RichText::new(why).color(p.error);
+            line(ui, (icons::WARNING_CIRCLE, p.error), why);
+            return None;
+        }
+        let about = "The editor is a page in your browser. Where none opens, copy the address into \
+                     one: it works once, within a minute.";
+        let about = RichText::new(about).color(p.muted);
+        line(ui, (icons::BROWSER, p.muted), about);
+        ui.add_space(4.0);
+        let mut act = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            // (beside the words above it)
+            ui.add_space(20.0);
+            if primary_button(ui, "Open in the browser").clicked() {
+                act = Some(Act::Open);
+            }
+            if secondary_button(ui, "Copy the address", 72.0).clicked() {
+                act = Some(Act::Copy);
             }
         });
         act
@@ -355,16 +449,31 @@ impl StudioApp {
         self.model_editor.service.as_ref().map(Service::state)
     }
 
-    /// Shows how the service is, and starts one where none runs.
+    /// Opens the editor in the browser, after its service was started where none runs. The dialog
+    /// tells how far that is.
     pub(super) fn open_model_editor(&mut self) {
+        self.show_model_editor();
+        let part = &mut self.model_editor;
+        if part.closing.is_some() {
+            return;
+        }
+        part.opens = true;
+        // (one that did not come to be is tried again)
+        part.no_host = None;
+        if matches!(part.status(), Status::Off | Status::Ended(_)) {
+            part.start();
+        }
+    }
+
+    /// Shows how the service is. One that was named is asked again, as nothing else tells whether it
+    /// is still there.
+    pub(super) fn show_model_editor(&mut self) {
         let part = &mut self.model_editor;
         if part.closing.is_some() {
             return;
         }
         part.shown = true;
-        if matches!(part.status(), Status::Off) {
-            part.start();
-        }
+        part.ask();
         self.base.ctx.request_repaint();
     }
 
@@ -378,6 +487,8 @@ impl StudioApp {
             part.failed = None;
             part.no_simulator = None;
             part.service = None;
+            part.host = None;
+            part.no_host = None;
             part.log.clear();
             part.widest = 0.0;
             let compose = self.settings.compose().clone();
@@ -421,6 +532,7 @@ impl StudioApp {
                 told = Some(why);
             }
         }
+        part.follow_host(ctx);
         // (its dialog says it, where that is open)
         if let Some(why) = told
             && !self.model_editor.shown
@@ -446,7 +558,7 @@ impl StudioApp {
                 .inner
         });
         if shown.inner {
-            self.open_model_editor();
+            self.show_model_editor();
         }
     }
 
@@ -479,7 +591,21 @@ impl StudioApp {
         };
         match act {
             Act::Start => part.start(),
-            Act::Stop => part.stop(),
+            Act::Stop => {
+                part.stop();
+                part.opens = false;
+            }
+            Act::Open => {
+                part.opens = true;
+                part.ask();
+            }
+            Act::Copy => {
+                if let Some(host) = &part.host {
+                    ctx.copy_text(host.address(None));
+                    let said = "The address is copied. It works once, within a minute.";
+                    self.note(ctx, ToastKind::Success, said.to_owned());
+                }
+            }
             Act::Settings => {
                 part.shown = false;
                 self.settings.ask();
@@ -495,6 +621,7 @@ impl StudioApp {
     pub(super) fn service_holds(&mut self) -> bool {
         let part = &mut self.model_editor;
         part.stop();
+        part.opens = false;
         part.shown = false;
         if part.lives() && part.closing.is_none() {
             part.closing = Some(self.base.ctx.input(|i| i.time));

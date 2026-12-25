@@ -4,7 +4,9 @@
 //! One that Studio starts is a process of its own ([`crate::process`]): it ends with what it started
 //! (a simulation), and with Studio. It listens on a free port of this machine, which it says in a
 //! line; one that listens where other machines reach it is stopped. It is not started again by
-//! itself. A service that was named is asked once whether it is one, and is never stopped.
+//! itself. A service that was named is never stopped. It is asked whether it is one, and asked again
+//! where a call to it fails ([`Service::upstream`]) or whoever uses it wants to know
+//! ([`Service::ask`]).
 //!
 //! No function here waits: each service has a thread that does.
 
@@ -12,13 +14,13 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use url::{Host, Url};
 
-use super::upstream::{HttpUpstream, Upstream};
+use super::upstream::{HttpUpstream, Method, Page, Upstream, UpstreamError};
 use crate::find::plain;
 use crate::process::{
     Ended, KEPT_LINES, KILL_AFTER, Launch, Process, ProcessEvent, StartError, Stream, Wake,
@@ -111,6 +113,35 @@ pub struct Service {
     own: bool,
 }
 
+/// A service as calls are passed to it. Where one that was named gives no answer, it is asked
+/// whether it is still there. (Studio sees the end of its own.)
+struct Watched {
+    http: HttpUpstream,
+    /// The one that was named, while it is used.
+    named: Weak<Shared>,
+}
+
+impl Watched {
+    fn seen<T>(&self, answer: Result<T, UpstreamError>) -> Result<T, UpstreamError> {
+        if matches!(answer, Err(UpstreamError::Gone))
+            && let Some(shared) = self.named.upgrade()
+        {
+            shared.ask();
+        }
+        answer
+    }
+}
+
+impl Upstream for Watched {
+    fn post(&self, body: &[u8]) -> Result<(u16, Vec<u8>), UpstreamError> {
+        self.seen(self.http.post(body))
+    }
+
+    fn page(&self, method: Method, path: &str) -> Result<Page, UpstreamError> {
+        self.seen(self.http.page(method, path))
+    }
+}
+
 struct Shared {
     inner: Mutex<Inner>,
     /// Told when the thread of the service is to look again.
@@ -124,6 +155,8 @@ struct Inner {
     /// Whether the process said something since the thread looked.
     said: bool,
     stopping: bool,
+    /// Whether one that listens is asked again.
+    asking: bool,
     /// Its process, once it is started and until it ended.
     process: Option<Arc<Process>>,
 }
@@ -158,6 +191,7 @@ impl Service {
                 log: VecDeque::new(),
                 said: false,
                 stopping: false,
+                asking: false,
                 process: None,
             }),
             changed: Condvar::new(),
@@ -184,6 +218,34 @@ impl Service {
     /// ([`Service::stopping`]).
     pub fn state(&self) -> ServiceState {
         self.shared.lock().state.clone()
+    }
+
+    /// What passes calls to it; none where it does not listen. It knows no more of a service that was
+    /// dropped.
+    pub fn upstream(&self) -> Option<Arc<dyn Upstream>> {
+        let ServiceState::Listening(address) = self.state() else {
+            return None;
+        };
+        Some(Arc::new(Watched {
+            http: HttpUpstream::new(address),
+            named: match self.own {
+                true => Weak::new(),
+                false => Arc::downgrade(&self.shared),
+            },
+        }))
+    }
+
+    /// Ask one that was named and listens whether it is still there, and return at once. It listens
+    /// meanwhile; where it does not answer, it has ended.
+    pub fn ask(&self) {
+        if !self.own {
+            self.shared.ask();
+        }
+    }
+
+    /// Whether it is asked again and did not answer yet.
+    pub fn asking(&self) -> bool {
+        self.shared.lock().asking
     }
 
     /// The lines it said since the last call, as text alone, at most [`KEPT_LINES`]. Those before a
@@ -281,6 +343,36 @@ impl Shared {
         inner.log.drain(..over);
         drop(inner);
         (self.wake)();
+    }
+
+    /// Ask it again, on a thread of its own, where it listens and is not asked already.
+    fn ask(self: &Arc<Shared>) {
+        let address = {
+            let mut inner = self.lock();
+            let ServiceState::Listening(address) = &inner.state else {
+                return;
+            };
+            let address = address.clone();
+            if std::mem::replace(&mut inner.asking, true) {
+                return;
+            }
+            address
+        };
+        let of = self.clone();
+        let thread = std::thread::Builder::new().name("model editor".to_owned());
+        let asked = thread.spawn(move || {
+            let found = catch_unwind(AssertUnwindSafe(|| probe(address)));
+            if let Ok(left @ ServiceState::Ended { .. }) = found {
+                of.leave(left);
+            }
+            // (after its end: who waits for this sees that)
+            of.lock().asking = false;
+            (of.wake)();
+        });
+        if asked.is_err() {
+            // (there is no thread for it now: the next call asks again)
+            self.lock().asking = false;
+        }
     }
 
     fn listens(&self, address: Url) {

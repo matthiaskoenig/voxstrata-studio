@@ -13,9 +13,14 @@ use super::{Marks, Studio, build, link, ranges};
 use crate::slice_bar;
 
 impl Studio {
-    /// The title bar. Where a study is open beside the store (`study`), its tabs lead there:
-    /// returns that they were pressed.
-    pub(super) fn title_bar(&mut self, ui: &mut Ui, study: bool) -> Option<build::Ask> {
+    /// The title bar; what is asked there. Where a study is open beside the store (`study`), its
+    /// tabs lead there; `editor`: whether the window opens the model editor.
+    pub(super) fn title_bar(
+        &mut self,
+        ui: &mut Ui,
+        study: bool,
+        editor: bool,
+    ) -> Option<build::Ask> {
         let mut ask = None;
         let t = theme_in(ui);
         let p = t.palette;
@@ -144,6 +149,9 @@ impl Studio {
                 self.marks.copy_link = copy.rect;
                 if copy.clicked() {
                     self.copy_asked = true;
+                }
+                if editor {
+                    ask = ask.take().or(build::model_editor_button(ui));
                 }
                 egui::Popup::menu(&gear).show(|ui| {
                     ui.set_min_width(260.0);

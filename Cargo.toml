@@ -31,7 +31,7 @@ naga = { version = "30", features = ["wgsl-in"] }
 # (a path as Windows writes it, where the standard library gives `\\?\C:\...`)
 dunce = "1"
 egui = "0.38.1"
-eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "default_fonts", "wayland", "x11", "persistence"] }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "default_fonts", "wayland", "x11", "persistence", "links"] }
 egui-wgpu = "0.38.1"
 egui_tiles = "0.19"
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
@@ -62,6 +62,13 @@ ureq = "3.6"
 url = "2"
 # The archives in the answers of the model editor's service.
 base64 = "0.23"
+# The host of the model editor's page on the loopback (native only). hyper and hyper-util are what
+# axum serves with: used directly, a connection has a limit on its head, its time and its number.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+getrandom = "0.4"
 # The process groups of the programs Studio starts: signals and waiting without `unsafe` (Unix).
 rustix = { version = "1.1", features = ["process"] }
 # The signals that end Studio, handled on a thread of its own without unsafe code; Ctrl+C on Windows.

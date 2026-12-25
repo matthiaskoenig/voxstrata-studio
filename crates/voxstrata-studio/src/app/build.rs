@@ -468,13 +468,14 @@ pub(super) fn mode_switch(ui: &mut Ui, building: bool) -> Option<Ask> {
 }
 
 /// Draws the title bar of Build mode; what its buttons ask. `run`: whether Run is on, else why not;
-/// `goes`: whether a run goes.
+/// `goes`: whether a run goes; `editor`: whether the window opens the model editor.
 pub(super) fn title_bar(
     ui: &mut Ui,
     builder: &Builder,
     saving: bool,
     run: &Result<(), String>,
     goes: bool,
+    editor: bool,
 ) -> Vec<Ask> {
     let t = theme_in(ui);
     let p = t.palette;
@@ -507,6 +508,10 @@ pub(super) fn title_bar(
                     if search.clicked() {
                         asks.push(Ask::Search);
                     }
+                    // (a narrow window has it among its commands)
+                    if editor && !narrow {
+                        asks.extend(model_editor_button(ui));
+                    }
                     // (the panel of the run is on another tab of a narrow window)
                     let stops = goes && narrow;
                     match stops {
@@ -523,6 +528,12 @@ pub(super) fn title_bar(
             });
         });
     asks
+}
+
+/// The button of the title bars that opens the model editor; what it asks.
+pub(super) fn model_editor_button(ui: &mut Ui) -> Option<Ask> {
+    let button = icon_button(ui, icons::GRAPH, "Model editor", None);
+    button.clicked().then_some(Ask::ModelEditor)
 }
 
 /// Where the window keeps the place of its Run button, for its tests.
@@ -1564,11 +1575,12 @@ impl StudioApp {
         self.bare_palette(&ctx);
         let (saving, run) = (self.saving(), self.running.state());
         let goes = self.running.goes();
+        let editor = self.has_model_editor();
         let Some(builder) = &mut self.builder else {
             return;
         };
         let p = theme(&ctx).palette;
-        let mut asks = title_bar(ui, builder, saving, &run, goes);
+        let mut asks = title_bar(ui, builder, saving, &run, goes, editor);
         let opening = self.opening.as_ref().map(|opening| &opening.address);
         let mut asked = None;
         let running = &mut self.running;

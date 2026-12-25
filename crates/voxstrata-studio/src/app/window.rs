@@ -152,6 +152,9 @@ impl StudioApp {
         let (building, saving) = (self.building(), self.saving());
         let (run, goes) = (self.running.state(), self.running.goes());
         let mut asks = Vec::new();
+        let editor = self.has_model_editor();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut shows_service = false;
         let Some(s) = self.studio.as_mut() else {
             return;
         };
@@ -204,12 +207,12 @@ impl StudioApp {
         // (the study's, while it is shown)
         let study = builder.filter(|_| building);
         if let Some(builder) = &study {
-            asks.extend(build::title_bar(ui, builder, saving, &run, goes));
+            asks.extend(build::title_bar(ui, builder, saving, &run, goes, editor));
         } else {
             Panel::top("title-bar")
                 .exact_size(40.0)
                 .frame(bar(p.panel, 12.0))
-                .show(ui, |ui| asks.extend(s.title_bar(ui, has_study)));
+                .show(ui, |ui| asks.extend(s.title_bar(ui, has_study, editor)));
         }
         Panel::bottom("status-bar")
             .exact_size(24.0)
@@ -218,8 +221,8 @@ impl StudioApp {
                 let cpu_ms = frame.info().cpu_usage.map(|c| c * 1000.0);
                 s.status_bar(ui, cpu_ms, |_ui| {
                     #[cfg(not(target_arch = "wasm32"))]
-                    if self.model_editor.status_ui(_ui) {
-                        asks.push(build::Ask::ModelEditor);
+                    {
+                        shows_service = self.model_editor.status_ui(_ui);
                     }
                 });
             });
@@ -419,6 +422,10 @@ impl StudioApp {
         }
         if std::mem::take(&mut s.copy_asked) {
             self.copy_asked = true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if shows_service {
+            self.show_model_editor();
         }
         for ask in asks {
             self.do_build(ask);

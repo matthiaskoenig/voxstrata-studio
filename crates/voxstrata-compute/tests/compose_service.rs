@@ -7,6 +7,7 @@ mod supervised;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use supervised::BOUND;
 use supervised::nothing_is_left_of;
 use tempfile::TempDir;
 use voxstrata_compute::compose::service::{START_LIMIT, Service, ServiceLaunch, ServiceState};
+use voxstrata_compute::compose::upstream::{HttpUpstream, Method, Upstream, UpstreamError};
 use voxstrata_compute::process::Wake;
 use voxstrata_compute::serve::Url;
 use voxstrata_devhost::compose::FakeCompose;
@@ -128,7 +130,6 @@ fn launch<const N: usize>(command: [&str; N]) -> ServiceLaunch {
 
 /// What the service at `address` answers to the call `method`.
 fn call(address: &Url, method: &str) -> Value {
-    use voxstrata_compute::compose::upstream::{HttpUpstream, Upstream};
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}});
     let upstream = HttpUpstream::new(address.clone());
     let (status, body) = upstream.post(request.to_string().as_bytes()).unwrap();
@@ -321,6 +322,99 @@ fn a_named_service_is_not_stopped() {
     drop(bench);
     // it goes on
     assert_eq!(call(&address, "composition.list")["result"], json!([]));
+}
+
+/// What should not happen has this long to happen.
+const QUIET: Duration = Duration::from_millis(300);
+
+#[test]
+fn a_named_service_that_is_gone_is_seen_when_it_is_asked() {
+    // a listener of the test, which can end
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    let (answers, count) = (
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (still, asked) = (answers.clone(), count.clone());
+    let serves = std::thread::spawn(move || {
+        while still.load(Ordering::SeqCst) {
+            let (mut stream, _) = listener.accept().unwrap();
+            if !still.load(Ordering::SeqCst) {
+                return;
+            }
+            asked.fetch_add(1, Ordering::SeqCst);
+            answer_a_list(&mut stream);
+        }
+    });
+    let address = Url::parse(&format!("http://{at}")).unwrap();
+    let mut bench = Bench::of(|wake| Service::named(address.clone(), wake));
+    assert_eq!(bench.address(), address);
+    let upstream = bench.service.upstream().unwrap();
+    let call = br#"{"jsonrpc": "2.0", "id": 1, "method": "composition.list", "params": {}}"#;
+    assert_eq!(upstream.post(call).unwrap().0, 200);
+    // asked again it is as before, and stays so while it is asked
+    bench.service.ask();
+    assert!(!bench.service.state().is_over());
+    let end = Instant::now() + BOUND;
+    while bench.service.asking() {
+        assert!(Instant::now() < end, "it is asked without an end");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(bench.service.state(), ServiceState::Listening(address));
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    // it ends, and nobody knows until a call comes there
+    answers.store(false, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(at);
+    serves.join().unwrap();
+    std::thread::sleep(QUIET);
+    assert!(!bench.service.state().is_over());
+    assert_eq!(upstream.page(Method::Get, "/"), Err(UpstreamError::Gone));
+    assert_eq!(
+        bench.end().unwrap(),
+        format!("No service answers at http://{at}/.")
+    );
+    // one that is over has nothing to pass to, and is not asked
+    assert!(bench.service.upstream().is_none());
+    bench.service.ask();
+    assert!(!bench.service.asking());
+}
+
+/// Answers the request of `stream` with an empty list.
+fn answer_a_list(stream: &mut std::net::TcpStream) {
+    use std::io::{Read, Write};
+    let mut request = Vec::new();
+    while !request.ends_with(b"}}") {
+        let mut some = [0; 1024];
+        match stream.read(&mut some).unwrap() {
+            0 => return,
+            n => request.extend(&some[..n]),
+        }
+    }
+    let body = r#"{"jsonrpc": "2.0", "id": 1, "result": []}"#;
+    let length = body.len();
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
+    write!(stream, "{head}\r\nContent-Length: {length}\r\n\r\n{body}").unwrap();
+}
+
+#[test]
+fn a_call_that_fails_does_not_end_a_service_of_studios_own() {
+    // (it says that it listens, and nobody is there: only its process tells of its end)
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let line = format!("Serving /a on http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let fake = Fake::new(json!({"lines": [line], "silent": true}));
+    let mut bench = fake.start();
+    bench.address();
+    let upstream = bench.service.upstream().unwrap();
+    assert_eq!(upstream.page(Method::Get, "/"), Err(UpstreamError::Gone));
+    assert!(!bench.service.asking());
+    std::thread::sleep(QUIET);
+    assert!(!bench.service.state().is_over());
+    // the upstream does not keep the service
+    drop(bench);
+    fake.nothing_is_left(1);
+    assert_eq!(upstream.page(Method::Get, "/"), Err(UpstreamError::Gone));
 }
 
 #[test]
