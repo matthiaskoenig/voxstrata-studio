@@ -469,30 +469,52 @@ pub(super) fn refused(base: &str, out: &Path) -> Result<(), String> {
     wait_for("the editor shows", SOON, shows)?;
     editor.until("GET /told?runs ")?;
     no_errors()?;
+    // one at a host that no policy can name is shown
+    let mut named = Editor::start(out)?;
+    let address = format!(
+        "http://my_host.localhost:{}/",
+        port_of(&named.host.url("/"))
+    );
+    open(&format!("{base}?theme=light&editor={address}"))?;
+    let s = wait_for("the editor loads or not", SOON, |s| {
+        settled(s) && of(s)["loads"].is_string() && of(s)["loads"] != "Waiting"
+    })?;
+    if of(&s)["loads"] != "Loaded" {
+        return Err(format!("{address} should be shown: {}", of(&s)));
+    }
+    named.until("GET /told?runs ")?;
+    no_errors()?;
     // one that leads on to Studio's is not: that page is not even asked for
     let page = "<!DOCTYPE html><p>Nothing<script>top.ran = 1</script>";
     std::fs::write(out.join("e2e-nothing.html"), page).map_err(|e| e.to_string())?;
-    let address = editor
-        .host
-        .url(&format!("/to/{}/e2e-nothing.html", port_of(base)));
-    open(&format!("{base}?theme=light&editor={address}"))?;
-    let s = wait_for("it is taken away", SOON, |s| {
-        matches!(of(s)["loads"].as_str(), Some("Elsewhere" | "OwnOrigin"))
-    })?;
-    std::thread::sleep(Duration::from_millis(500));
-    picture(out, "e2e-editor-elsewhere.png");
-    if eval("() => window.ran ?? 0")? != 0 {
-        return Err("a page of Studio's own origin ran in the frame".to_owned());
+    let to = port_of(base);
+    let studio = base.trim_end_matches('/');
+    for address in [
+        // by a redirect, and by a link followed in the editor
+        editor.host.url(&format!("/to/{to}/e2e-nothing.html")),
+        editor
+            .host
+            .url(&format!("/%23leads={studio}/e2e-nothing.html")),
+    ] {
+        open(&format!("{base}?theme=light&editor={address}"))?;
+        let s = wait_for("it is taken away", SOON, |s| {
+            matches!(of(s)["loads"].as_str(), Some("Elsewhere" | "OwnOrigin"))
+        })?;
+        std::thread::sleep(Duration::from_millis(500));
+        picture(out, "e2e-editor-elsewhere.png");
+        if eval("() => window.ran ?? 0")? != 0 {
+            return Err("a page of Studio's own origin ran in the frame".to_owned());
+        }
+        if frame()? != 0 || of(&s)["loads"] != "Elsewhere" {
+            return Err(format!("the frame should be gone: {}", of(&s)));
+        }
+        // (the browser itself says what it kept out)
+        let errors = console_errors()?;
+        if !errors.iter().all(|e| e.contains("frame-src")) {
+            return Err(errors.join("; "));
+        }
     }
-    if frame()? != 0 || of(&s)["loads"] != "Elsewhere" {
-        return Err(format!("the frame should be gone: {}", of(&s)));
-    }
-    // (the browser itself says what it kept out)
-    let errors = console_errors()?;
-    match errors.iter().all(|e| e.contains("frame-src")) {
-        true => Ok(()),
-        false => Err(errors.join("; ")),
-    }
+    editor.until("GET /told?leads ")
 }
 
 /// Whether a message of the window says `part`.

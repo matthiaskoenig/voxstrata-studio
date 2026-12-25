@@ -4,7 +4,10 @@
 //! builder as its archive. (A window of a machine opens its own editor in the browser instead:
 //! [`super::model_editor`].)
 
-use egui::{Context, CornerRadius, Frame, Label, Margin, Rect, RichText, Stroke, StrokeKind, Ui};
+use egui::{
+    Context, CornerRadius, Frame, Label, Margin, Rect, RichText, Stroke, StrokeKind, TextWrapMode,
+    Ui, WidgetText, vec2,
+};
 use egui_tiles::{Container, Tile, TileId, Tiles, Tree};
 use voxstrata_ui::{icons, text, theme_in, weight};
 
@@ -21,6 +24,10 @@ const BESIDE: f32 = 880.0;
 /// own, points.
 const ONE_ROW: f32 = 480.0;
 
+/// The names of the pane's buttons.
+const OPEN_TAB: &str = "Open in a new tab";
+const OPEN_ZIP: &str = "Open a ZIP";
+
 /// The margin around the tiles of a window, points.
 pub(super) const TILES: i8 = 6;
 
@@ -36,7 +43,8 @@ pub enum EditorLoads {
     Loaded,
     /// This browser cannot show another host's page in this one, which is isolated.
     Unsupported,
-    /// Its address leads on to another origin than its own: the browser kept that page out.
+    /// It leads on to another origin than its address's own, by a redirect or by a link followed in
+    /// it: the browser kept that page out.
     Elsewhere,
     /// Its address led to a page of Studio's own origin, which no policy kept out
     /// ([`EditorAddress::frame_policy`]): it is taken away.
@@ -255,7 +263,10 @@ impl EditorPane {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if one_row {
-                    ask = self.buttons(ui);
+                    // (from the left in here too: the keyboard goes in the order they are laid in)
+                    let size = vec2(self.buttons_width(ui), ui.spacing().interact_size.y);
+                    let from_left = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(size, from_left, |ui| ask = self.buttons(ui));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(text("Model editor", weight::MEDIUM));
@@ -275,23 +286,49 @@ impl EditorPane {
         ask
     }
 
-    /// Opens a ZIP, and the editor in a tab: always there but for a page of Studio's own, for
-    /// the browser does not tell an editor from its own page which says that none answered.
+    /// The names of the pane's buttons, in their order. The tab is always there but for a page of
+    /// Studio's own, for the browser does not tell an editor from its own page which says that none
+    /// answered.
+    fn button_names(&self) -> &'static [&'static str] {
+        match self.frame.loads() {
+            EditorLoads::OwnOrigin => &[OPEN_ZIP],
+            _ => &[OPEN_TAB, OPEN_ZIP],
+        }
+    }
+
+    /// The width of the pane's buttons in a row, points.
+    fn buttons_width(&self, ui: &Ui) -> f32 {
+        let names = self.button_names();
+        let room = 2.0 * ui.spacing().button_padding.x;
+        let width = |name: &&str| {
+            let name = WidgetText::from(*name);
+            let extend = Some(TextWrapMode::Extend);
+            let laid = name.into_galley(ui, extend, f32::INFINITY, egui::TextStyle::Button);
+            laid.size().x + room
+        };
+        let between = ui.spacing().item_spacing.x * (names.len() - 1) as f32;
+        names.iter().map(width).sum::<f32>() + between
+    }
+
+    /// Opens the editor in a tab, and a ZIP.
     fn buttons(&mut self, ui: &mut Ui) -> Option<Ask> {
-        let zip = ui
-            .button("Open a ZIP")
-            .on_hover_text("Open the Study ZIP that the model editor downloaded");
-        self.buttons[0] = Some(zip.rect);
-        if self.frame.loads() != EditorLoads::OwnOrigin {
-            let tab = ui
-                .button("Open in a new tab")
-                .on_hover_text("Where nothing shows here, the tab may say why");
-            self.buttons[1] = Some(tab.rect);
-            if tab.clicked() {
-                self.frame.open_in_tab();
+        let mut ask = None;
+        for &name in self.button_names() {
+            let button = ui.button(name);
+            if name == OPEN_TAB {
+                let button = button.on_hover_text("Where nothing shows here, the tab may say why");
+                self.buttons[1] = Some(button.rect);
+                if button.clicked() {
+                    self.frame.open_in_tab();
+                }
+            } else {
+                let button =
+                    button.on_hover_text("Open the Study ZIP that the model editor downloaded");
+                self.buttons[0] = Some(button.rect);
+                ask = button.clicked().then_some(Ask::TakeIn);
             }
         }
-        zip.clicked().then_some(Ask::TakeIn)
+        ask
     }
 
     /// The frame's place at `rect`, or what there is to say in it.
@@ -344,8 +381,8 @@ impl EditorPane {
             EditorLoads::Elsewhere => say(
                 ui,
                 "The model editor is not shown",
-                "Its address leads on to another host, which is not shown here. Give the address \
-                 it leads to, or open it in a new tab.",
+                "It leads on to a page of another host or port, which is not shown here. Open the \
+                 editor in a new tab instead.",
             ),
             EditorLoads::OwnOrigin => say(
                 ui,

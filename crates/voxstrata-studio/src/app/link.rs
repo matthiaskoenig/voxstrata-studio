@@ -305,11 +305,13 @@ impl EditorAddress {
 
     /// The Content-Security-Policy by which a page lets its frames show pages of this address's
     /// origin alone, also where the address leads on by a redirect; none: such a policy cannot name
-    /// the host (an IPv6 address).
+    /// the host. By its grammar (`host-part`) that is labels of letters, digits and `-` between
+    /// single dots, with or without one more dot at the end: no IPv6 address, and no `my_host`.
     pub fn frame_policy(&self) -> Option<String> {
         let host = self.0.host_str()?;
-        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
-        let named = host.chars().all(plain);
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let mut labels = host.strip_suffix('.').unwrap_or(host).split('.');
+        let named = labels.all(|label| !label.is_empty() && label.chars().all(plain));
         named.then(|| format!("frame-src {}", self.0.origin().ascii_serialization()))
     }
 

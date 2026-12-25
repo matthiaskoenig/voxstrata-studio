@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::Value;
 use voxstrata_studio::{
     Dataset, EditorFrame, EditorLoads, PageLink, PageStudies, StudioApp, builder::gather::Shelf,
@@ -390,7 +390,11 @@ fn the_way_to_a_tab_is_there_but_for_studios_own_page() {
             "This browser does not show the model editor here",
             true,
         ),
-        (EditorLoads::Elsewhere, "leads on to another host", true),
+        (
+            EditorLoads::Elsewhere,
+            "leads on to a page of another host or port",
+            true,
+        ),
         (EditorLoads::OwnOrigin, "a page of Studio's own host", false),
     ] {
         let shown = loads == EditorLoads::Loaded;
@@ -422,6 +426,38 @@ fn a_window_without_an_editor_has_no_pane() {
         h.query_by_role_and_label(Role::Button, "Open a ZIP")
             .is_none()
     );
+}
+
+#[test]
+fn the_buttons_keep_their_order_at_any_width() {
+    for size in [[1280.0, 800.0], [390.0, 700.0]] {
+        let frame = Fake::new(EditorLoads::Loaded);
+        let (mut h, _) = window(Opens::Start, size, &frame);
+        if frame.asked.borrow().is_empty() {
+            h.get_by_label("Model editor").click();
+            h.run_steps(2);
+        }
+        let names = ["Open in a new tab", "Open a ZIP"];
+        let [tab, zip] = names.map(|n| h.get_by_role_and_label(Role::Button, n).rect());
+        assert!(tab.max.x < zip.min.x, "{tab:?} {zip:?}");
+        assert!((tab.center().y - zip.center().y).abs() < 0.01);
+        if size[0] > 1000.0 {
+            // at the right edge, 12 pt within the pane
+            let [x, _, w, _] = placed(&h, &frame);
+            assert!((x + w + 1.0 - 12.0 - zip.max.x).abs() < 1.0, "{zip:?}");
+        }
+        // the keyboard goes from the one to the other as the eye does
+        let mut focused = Vec::new();
+        for _ in 0..40 {
+            h.key_press(egui::Key::Tab);
+            h.step();
+            focused.extend(names.into_iter().filter(|n| {
+                let button = h.get_by_role_and_label(Role::Button, n);
+                button.accesskit_node().is_focused()
+            }));
+        }
+        assert_eq!(focused.get(..2), Some(&names[..]), "at {size:?}");
+    }
 }
 
 #[test]

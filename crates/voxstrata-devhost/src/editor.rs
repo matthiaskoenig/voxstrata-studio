@@ -8,6 +8,7 @@
 //! | `GET /told?runs` | its script runs |
 //! | `GET /told?typed=<text>` | something was typed in its field |
 //! | `GET /told?heard` | a message came to it from a page |
+//! | `GET /told?leads` | it leads itself to `<address>`, with `#leads=<address>` in its own |
 //! | `GET /told?spoke` | it sent its messages to the page that holds it |
 
 use std::path::Path;
@@ -45,6 +46,10 @@ pub const PAGE: &str = r##"<!DOCTYPE html>
     };
     if (location.hash === "#speaks") setInterval(speak, 500);
     tell("runs");
+    // (a link followed)
+    if (location.hash.startsWith("#leads=")) {
+      tell("leads").then(() => location.assign(location.hash.slice("#leads=".length)));
+    }
   </script>
 </body>
 </html>

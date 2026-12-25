@@ -106,26 +106,68 @@ fn an_editor_address_is_kept_as_it_is_and_names_its_host() {
     }
 }
 
+/// The policy of the page for a frame of the editor at `address`.
+fn policy(address: &str) -> Option<String> {
+    let given = address.replace('%', "%25").replace('#', "%23");
+    let given = given
+        .replace(';', "%3B")
+        .replace('&', "%26")
+        .replace('+', "%2B");
+    let mut link = PageLink::read(&format!("editor={given}"));
+    let editor = link.take_editor("http://studio.example/").unwrap();
+    let editor = editor.unwrap_or_else(|why| panic!("{address}: {why}"));
+    editor.frame_policy()
+}
+
 #[test]
 fn the_policy_of_the_frame_names_the_editors_origin_alone() {
-    for (address, policy) in [
+    // the hosts of CSP's grammar: labels of letters, digits and "-" between single dots, and
+    // one dot more at the end
+    for (address, origin) in [
         (
             "https://models.example/edit?a=b;c#d",
-            Some("frame-src https://models.example"),
+            "https://models.example",
+        ),
+        ("https://MODELS.example:443/", "https://models.example"),
+        (
+            "https://a-b.models-2.example:8443/",
+            "https://a-b.models-2.example:8443",
         ),
         (
-            "http://127.0.0.1:8000/",
-            Some("frame-src http://127.0.0.1:8000"),
+            "https://m\u{fc}ller.example/",
+            "https://xn--mller-kva.example",
         ),
-        // (a policy cannot name these)
-        ("http://[::1]:8000/", None),
-        ("http://a;b.example/", None),
+        ("http://models.example./", "http://models.example."),
+        ("http://localhost:8000/", "http://localhost:8000"),
+        ("http://127.0.0.1:8000/", "http://127.0.0.1:8000"),
+        ("http://192.168.0.7/", "http://192.168.0.7"),
     ] {
-        let mut link = PageLink::read(&format!(
-            "editor={}",
-            address.replace('#', "%23").replace(';', "%3B")
-        ));
-        let editor = link.take_editor("http://studio.example/").unwrap().unwrap();
-        assert_eq!(editor.frame_policy().as_deref(), policy, "{address}");
+        let want = format!("frame-src {origin}");
+        assert_eq!(policy(address), Some(want), "{address}");
+    }
+    // the hosts an address may have and a policy cannot name
+    for address in [
+        "http://[::1]:8000/",
+        "http://[2001:db8::7]/",
+        "http://my_host:8000/",
+        "http://_models.example/",
+        "http://a;b.example/",
+        "http://a,b.example/",
+        "http://a'b.example/",
+        "http://a+b.example/",
+        "http://a&b.example/",
+        "http://a~b.example/",
+        "http://a!b.example/",
+        "http://a$b.example/",
+        "http://a(b).example/",
+        "http://a=b.example/",
+        "http://a*b.example/",
+        "http://*.example/",
+        "http://*/",
+        "http://a..example/",
+        "http://.example/",
+        "http://models.example../",
+    ] {
+        assert_eq!(policy(address), None, "{address}");
     }
 }

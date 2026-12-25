@@ -250,6 +250,8 @@ fn the_service_is_started_from_the_settings_when_it_is_asked_for() {
     settle(&mut h);
     click(&mut h, "Stop");
     until_said(&mut h, "The service does not run.");
+    // (the bar is drawn before the dialog: a service that ends between the two is still in it)
+    h.step();
     assert!(!says(&h, "Model editor: "));
     editor.nothing_is_left(1);
     settle(&mut h);
