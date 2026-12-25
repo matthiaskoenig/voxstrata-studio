@@ -63,12 +63,17 @@ pub struct HttpUpstream {
 
 impl HttpUpstream {
     /// The service at `base`, `http://127.0.0.1:<port>`.
-    pub fn new(mut base: Url) -> HttpUpstream {
+    pub fn new(base: Url) -> HttpUpstream {
+        HttpUpstream::within(base, CALL_TIMEOUT)
+    }
+
+    /// The service at `base`, whose answers each come `within` that time or not at all.
+    pub fn within(mut base: Url, within: Duration) -> HttpUpstream {
         base.set_query(None);
         base.set_fragment(None);
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(CALL_TIMEOUT))
+            .timeout_global(Some(within))
             .timeout_connect(Some(CONNECT))
             // (followed, or through a proxy, another host would have a composition)
             .max_redirects(0)

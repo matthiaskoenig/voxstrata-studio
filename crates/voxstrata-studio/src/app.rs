@@ -48,6 +48,8 @@ mod inspector;
 mod legends;
 mod link;
 mod link_pins;
+#[cfg(not(target_arch = "wasm32"))]
+mod model_editor;
 mod occlusion;
 mod page_runs;
 mod page_studies;
@@ -428,8 +430,9 @@ pub struct StudioApp {
     /// How the tree's dock stands ([`DOCK_TABBED`], [`VIEWS_TABBED`]).
     tree_dock: Dock,
     base: Base,
-    /// The store open (none: a server's list only, so far).
-    studio: Option<Studio>,
+    /// The store open (none: a server's list only, so far). It is boxed, as the window is handed on
+    /// by value while it is made: without optimisation each time takes its size of the stack.
+    studio: Option<Box<Studio>>,
     /// The server the window follows.
     server: Option<crate::server_view::ServerView>,
     /// Whether the window shows the server rather than the store open.
@@ -523,6 +526,9 @@ pub struct StudioApp {
     /// The study archive on its way into a folder.
     #[cfg(not(target_arch = "wasm32"))]
     taking_in: taking_in::TakingIn,
+    /// The service of the model editor.
+    #[cfg(not(target_arch = "wasm32"))]
+    model_editor: model_editor::ModelEditorPart,
     /// The settings and their dialog. (A page has no programs and no folders to set.)
     #[cfg(not(target_arch = "wasm32"))]
     settings: settings::SettingsPart,
@@ -675,7 +681,8 @@ impl StudioApp {
         studio: Option<Studio>,
         server: Option<crate::server_view::ServerView>,
     ) -> StudioApp {
-        let totals = studio.as_ref().is_some_and(Studio::has_totals);
+        let studio = studio.map(Box::new);
+        let totals = studio.as_deref().is_some_and(Studio::has_totals);
         StudioApp {
             tree: layout(totals, Dock::Beside),
             tree_totals: totals,
@@ -732,6 +739,8 @@ impl StudioApp {
             running: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             taking_in: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            model_editor: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             settings: Default::default(),
         }
@@ -2210,6 +2219,14 @@ mod tests {
         assert_eq!(level_text(178.0), "178");
         assert_eq!(level_text(5.62), "5.62");
         assert_eq!(level_text(1234.0), "1234");
+    }
+
+    /// (36 KiB overflowed the 2 MiB of a test's thread: the functions that make the window hold some
+    /// twenty of it each without optimisation.)
+    #[test]
+    fn the_window_is_small_enough_to_be_handed_on() {
+        let size = std::mem::size_of::<super::StudioApp>();
+        assert!(size <= 32 << 10, "{size} bytes: box a large part of it");
     }
 
     #[test]

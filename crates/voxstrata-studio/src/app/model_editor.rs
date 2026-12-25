@@ -1,0 +1,533 @@
+//! The model editor's service in the window: started when it is asked for, from what the settings
+//! name, its state in the status bar and in a dialog, and stopped as the window closes. The work is
+//! that of [`voxstrata_compute::compose::service`].
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::{
+    Align2, Color32, Context, FontId, Frame, Margin, Panel, RichText, Role, Sense, TextStyle, Ui,
+    WidgetInfo, vec2,
+};
+use voxstrata_compute::compose::service::{Service, ServiceLaunch, ServiceState};
+use voxstrata_compute::find::{self, Stop};
+use voxstrata_ui::widgets::{ToastKind, dialog, icon_button, primary_button, secondary_button};
+use voxstrata_ui::{icons, text, theme, theme_in, weight};
+
+use super::StudioApp;
+use super::closing::waiting;
+use super::settings::named;
+use crate::Url;
+use crate::builder::log::{LOG_LINES, LogHeight, log_ui};
+use crate::reads::Reads;
+use crate::settings::{Asked, ComposeSettings, Environment, Grade, Item, check};
+
+/// What it is called over its dialog and in the status bar.
+const TITLE: &str = "Model editor";
+
+/// How many lines of its log the dialog shows at once.
+const LINES: usize = 10;
+
+/// How long the window that closes waits for the service before it says so (s): it mostly ends at
+/// once, and a dialog would only flash.
+const SAY_STOPPING_AFTER: f64 = 0.5;
+
+/// How soon a window that closes looks again whether the service ended.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
+
+/// The service of the window.
+#[derive(Default)]
+pub(super) struct ModelEditorPart {
+    /// Whether it is to be started, once the settings are there and the one before it ended.
+    wanted: bool,
+    /// What the settings name, looked for on the disk.
+    looking: Reads<Result<Plan, String>>,
+    service: Option<Service>,
+    /// Why there was nothing to start.
+    failed: Option<String>,
+    /// Whether the end of the service was seen.
+    end_seen: bool,
+    /// Why the editor cannot run a study.
+    no_simulator: Option<String>,
+    log: VecDeque<String>,
+    /// How long the longest line of the log drawn so far is, points.
+    widest: f32,
+    /// How many were started: the number of the last.
+    started: u64,
+    /// Whether its dialog is open.
+    shown: bool,
+    /// Since when the window waits for its end, to close then (the window's clock, s).
+    closing: Option<f64>,
+}
+
+/// What the settings ask for.
+enum Plan {
+    /// A service of Studio's own, and why it gets no simulator.
+    Own(ServiceLaunch, Option<String>),
+    /// The one there.
+    Named(Url),
+}
+
+/// How the service is, as the window says it.
+enum Status {
+    /// None was asked for, or it was stopped.
+    Off,
+    Starting,
+    Running(Url),
+    Stopping,
+    Ended(String),
+}
+
+/// What is asked in the dialog.
+#[derive(Clone, Copy)]
+enum Act {
+    Start,
+    Stop,
+    Settings,
+}
+
+impl ModelEditorPart {
+    /// Whether nothing is looked for and nothing is being stopped. A service that starts or runs
+    /// does not count, as a run does not: it wakes the window itself.
+    pub(super) fn settled(&self) -> bool {
+        !self.wanted
+            && self.looking.in_flight() == 0
+            && !self.service.as_ref().is_some_and(Service::stopping)
+    }
+
+    /// Whether its dialog is open.
+    pub(super) fn shown(&self) -> bool {
+        self.shown
+    }
+
+    fn status(&self) -> Status {
+        let state = self.service.as_ref().map(Service::state);
+        if self.service.as_ref().is_some_and(Service::stopping) {
+            return Status::Stopping;
+        }
+        if self.wanted || self.looking.in_flight() > 0 {
+            return Status::Starting;
+        }
+        if let Some(why) = &self.failed {
+            return Status::Ended(why.clone());
+        }
+        match state {
+            None | Some(ServiceState::Stopped) => Status::Off,
+            Some(ServiceState::Starting) => Status::Starting,
+            Some(ServiceState::Listening(address)) => Status::Running(address),
+            Some(ServiceState::Ended { why }) => Status::Ended(why),
+        }
+    }
+
+    /// Whether a service is there that did not end: one that was only named leaves nothing.
+    fn lives(&self) -> bool {
+        let service = self.service.as_ref();
+        service.is_some_and(|service| service.is_own() && !service.state().is_over())
+    }
+
+    /// Starts none that is not started yet, and stops the one there is.
+    fn stop(&mut self) {
+        self.wanted = false;
+        self.looking = Reads::default();
+        if let Some(service) = &self.service {
+            service.stop();
+        }
+    }
+
+    /// Starts one, after the one there is.
+    fn start(&mut self) {
+        self.stop();
+        self.wanted = true;
+    }
+
+    /// Whether the status bar has something to say of it.
+    pub(super) fn has_status(&self) -> bool {
+        !matches!(self.status(), Status::Off)
+    }
+
+    /// Says in the status bar how it is; whether it was pressed.
+    pub(super) fn status_ui(&self, ui: &mut Ui) -> bool {
+        let t = theme_in(ui);
+        let p = t.palette;
+        let (dot, word) = match self.status() {
+            Status::Off => return false,
+            Status::Starting => (p.warning, "starting"),
+            Status::Running(_) => (p.success, "running"),
+            Status::Stopping => (p.warning, "stopping"),
+            Status::Ended(_) => (p.error, "ended"),
+        };
+        let said = format!("{TITLE}: {word}");
+        let shown = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 3.0, dot);
+            let mono = RichText::new(&said).monospace().size(t.text.small);
+            let label = egui::Label::new(mono.color(p.muted)).selectable(false);
+            ui.add(label.extend().sense(Sense::click()))
+        });
+        let label = shown.inner;
+        label.widget_info(|| WidgetInfo::labeled(Role::Button, true, &said));
+        if label.hovered() || label.has_focus() {
+            let line = egui::Stroke::new(1.0, p.muted);
+            let under = label.rect.bottom() - 1.0;
+            ui.painter().hline(label.rect.x_range(), under, line);
+        }
+        label
+            .on_hover_text("Show the service of the model editor")
+            .clicked()
+    }
+
+    /// Draws what is known of it in its dialog; what is asked.
+    fn body(&mut self, ui: &mut Ui) -> Option<Act> {
+        let t = theme_in(ui);
+        let p = t.palette;
+        let own = self.service.as_ref().is_none_or(Service::is_own);
+        let status = self.status();
+        let going = |word: &str| (icons::CIRCLE_NOTCH, p.accent, word.to_owned());
+        let (icon, color, word) = match &status {
+            Status::Off => {
+                let word = "The service does not run.".to_owned();
+                (icons::CIRCLE_DASHED, p.muted, word)
+            }
+            Status::Starting => going("Starting the service\u{2026}"),
+            Status::Stopping => going("Stopping the service\u{2026}"),
+            Status::Running(address) => {
+                let word = format!("The service runs at {address}");
+                (icons::CHECK_CIRCLE, p.success, word)
+            }
+            Status::Ended(why) => (icons::WARNING_CIRCLE, p.error, why.clone()),
+        };
+        line(ui, (icon, color), RichText::new(word));
+        if let Status::Running(_) = status {
+            let about = match own {
+                true => "Studio started it, and stops it when this window closes.",
+                false => {
+                    "The settings name it. It was started elsewhere, and Studio leaves it running."
+                }
+            };
+            line(
+                ui,
+                (icons::INFO, p.muted),
+                RichText::new(about).color(p.muted),
+            );
+        }
+        if let (Some(why), false) = (&self.no_simulator, matches!(status, Status::Off)) {
+            let why = format!(
+                "The model editor cannot run a study. {why} Name the simulator in the Settings."
+            );
+            line(
+                ui,
+                (icons::WARNING, p.warning),
+                RichText::new(why).color(p.warning),
+            );
+        }
+        if !self.log.is_empty() {
+            ui.add_space(8.0);
+            let ended = matches!(status, Status::Ended(_));
+            let heading = if ended {
+                "Its last lines"
+            } else {
+                "What it says"
+            };
+            ui.label(RichText::new(heading).color(p.muted).size(t.text.small));
+            ui.add_space(2.0);
+            let (log, widest) = (&self.log, &mut self.widest);
+            let id = ("service-log", self.started);
+            let most = LogHeight::Scrolled(LINES);
+            ui.scope(|ui| log_ui(ui, log, widest, id, "Log of the service", most));
+        }
+        ui.add_space(14.0);
+        let mut act = None;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let start = match (&status, own) {
+                (Status::Ended(_), _) | (Status::Running(_), true) => "Start again",
+                (Status::Running(_), false) => "Ask again",
+                _ => "Start",
+            };
+            match status {
+                Status::Off | Status::Ended(_) => {
+                    if primary_button(ui, start).clicked() {
+                        act = Some(Act::Start);
+                    }
+                }
+                Status::Running(_) => {
+                    if own && secondary_button(ui, "Stop", 72.0).clicked() {
+                        act = Some(Act::Stop);
+                    }
+                    if secondary_button(ui, start, 72.0).clicked() {
+                        act = Some(Act::Start);
+                    }
+                }
+                Status::Starting | Status::Stopping => {
+                    let on = matches!(status, Status::Starting);
+                    let stop = ui.add_enabled_ui(on, |ui| secondary_button(ui, "Stop", 72.0));
+                    if stop.inner.clicked() {
+                        act = Some(Act::Stop);
+                    }
+                }
+            }
+            if secondary_button(ui, "Settings", 72.0).clicked() {
+                act = Some(Act::Settings);
+            }
+        });
+        act
+    }
+}
+
+/// Says `words` in the dialog after an `icon` in a colour of its own, on as many lines as it takes.
+/// The words of all its lines begin at one place.
+fn line(ui: &mut Ui, (icon, color): (&str, Color32), words: RichText) {
+    let height = ui.text_style_height(&TextStyle::Body);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (at, _) = ui.allocate_exact_size(vec2(20.0, height), Sense::hover());
+        let font = FontId::proportional(14.0);
+        let painter = ui.painter();
+        painter.text(at.left_center(), Align2::LEFT_CENTER, icon, font, color);
+        ui.add(egui::Label::new(words).wrap());
+    });
+    ui.add_space(2.0);
+}
+
+/// What `compose` and the setting of the `simulator` ask for, looked for on this machine; or why
+/// nothing can be started. This waits for the disk.
+fn plan(
+    compose: ComposeSettings,
+    simulator: Option<PathBuf>,
+    env: Environment,
+) -> Result<Plan, String> {
+    let change =
+        |item: Item, why: String| format!("{why} Change \"{}\" in the Settings.", named(item).0);
+    let texts = crate::settings::Settings {
+        compose: compose.clone(),
+        ..Default::default()
+    };
+    let wrong = |item: Item| {
+        let asked = Asked {
+            text: &item.text(&texts),
+            meant: true,
+            env: &*env,
+            stop: &Stop::default(),
+        };
+        let found = check(item, &asked).into_iter();
+        let error = found.into_iter().find(|f| f.grade == Grade::Error);
+        error.map(|found| change(item, found.text))
+    };
+    if let Some(address) = &compose.address {
+        if let Some(why) = wrong(Item::Address) {
+            return Err(why);
+        }
+        let address = Url::parse(address).map_err(|e| change(Item::Address, format!("{e}.")))?;
+        return Ok(Plan::Named(address));
+    }
+    let mut command = compose.command;
+    let first = command.first().map(PathBuf::from).unwrap_or_default();
+    let program = find::program(&first, &*env).map_err(|why| change(Item::Command, why))?;
+    command[0] = program.display().to_string();
+    let folders = [Item::Dir, Item::Root, Item::Results, Item::Vessels];
+    if let Some(why) = folders.into_iter().find_map(wrong) {
+        return Err(why);
+    }
+    let studio = std::env::current_exe()
+        .map_err(|e| format!("Studio does not find its own program: {e}."))?;
+    let (simulator, none) = match find::simulator_file(simulator.as_deref(), &*env) {
+        Ok((path, _)) => (Some(path), None),
+        Err(why) => (None, Some(why.to_string())),
+    };
+    let launch = ServiceLaunch {
+        command,
+        dir: compose.dir,
+        root: compose.root,
+        results: compose.results,
+        vessels: compose.vessels,
+        studio,
+        simulator,
+    };
+    Ok(Plan::Own(launch, none))
+}
+
+impl StudioApp {
+    /// How the model editor's service is; none: none was started.
+    pub fn model_editor(&self) -> Option<ServiceState> {
+        self.model_editor.service.as_ref().map(Service::state)
+    }
+
+    /// Shows how the service is, and starts one where none runs.
+    pub(super) fn open_model_editor(&mut self) {
+        let part = &mut self.model_editor;
+        if part.closing.is_some() {
+            return;
+        }
+        part.shown = true;
+        if matches!(part.status(), Status::Off) {
+            part.start();
+        }
+        self.base.ctx.request_repaint();
+    }
+
+    /// Follows the service, whether the window is drawn or not.
+    pub(super) fn follow_model_editor(&mut self, ctx: &Context) {
+        let part = &mut self.model_editor;
+        // (a program is started for what is meant, not for a name that is still being typed)
+        let ready = self.settings.is_read() && !self.settings.shown();
+        if part.wanted && ready && !part.lives() {
+            part.wanted = false;
+            part.failed = None;
+            part.no_simulator = None;
+            part.service = None;
+            part.log.clear();
+            part.widest = 0.0;
+            let compose = self.settings.compose().clone();
+            let simulator = self.settings.simulator();
+            let env = self.settings.environment();
+            part.looking
+                .spawn_waking(ctx, async move { plan(compose, simulator, env) });
+        }
+        let mut plans = part.looking.take();
+        let panics = part.looking.panics().into_iter();
+        plans.extend(panics.map(|why| Err(format!("Studio failed while it looked: {why}."))));
+        let mut told = None;
+        if let Some(found) = plans.pop() {
+            part.started += 1;
+            part.end_seen = false;
+            let wake = {
+                let ctx = ctx.clone();
+                Arc::new(move || ctx.request_repaint())
+            };
+            match found {
+                Ok(Plan::Own(launch, none)) => {
+                    part.no_simulator = none;
+                    part.service = Some(Service::start(launch, wake));
+                }
+                Ok(Plan::Named(address)) => part.service = Some(Service::named(address, wake)),
+                Err(why) => {
+                    part.failed = Some(why.clone());
+                    told = Some(why);
+                }
+            }
+        }
+        if let Some(service) = &part.service {
+            let state = service.state();
+            // (what it said before its end is there once that is)
+            part.log.extend(service.take_log());
+            let over = part.log.len().saturating_sub(LOG_LINES);
+            part.log.drain(..over);
+            if let ServiceState::Ended { why } = state
+                && !std::mem::replace(&mut part.end_seen, true)
+            {
+                told = Some(why);
+            }
+        }
+        // (its dialog says it, where that is open)
+        if let Some(why) = told
+            && !self.model_editor.shown
+        {
+            self.note(ctx, ToastKind::Error, why);
+        }
+        self.follow_service_closing(ctx);
+    }
+
+    /// Draws the status bar of a window that shows no store, which has none else, while there is a
+    /// service.
+    pub(super) fn model_editor_bar(&mut self, ui: &mut Ui) {
+        if !self.model_editor.has_status() {
+            return;
+        }
+        let p = theme_in(ui).palette;
+        let frame = Frame::new()
+            .fill(p.panel)
+            .inner_margin(Margin::symmetric(12, 0));
+        let bar = Panel::bottom("status-bar").exact_size(24.0).frame(frame);
+        let shown = bar.show(ui, |ui| {
+            ui.horizontal_centered(|ui| self.model_editor.status_ui(ui))
+                .inner
+        });
+        if shown.inner {
+            self.open_model_editor();
+        }
+    }
+
+    /// Draws the dialog of the service while it is open.
+    pub(super) fn model_editor_dialog(&mut self, ctx: &Context) {
+        let part = &mut self.model_editor;
+        if !part.shown {
+            return;
+        }
+        let t = theme(ctx);
+        let (mut closes, mut act) = (false, None);
+        let shown = dialog(ctx, egui::Id::unique("model-editor")).show(ctx, |ui| {
+            ui.set_width(520.0f32.min(ctx.content_rect().width() - 64.0));
+            ui.horizontal(|ui| {
+                ui.set_min_height(t.sizes.control_large);
+                ui.label(text(TITLE, weight::SEMIBOLD).size(t.text.title));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    closes = icon_button(ui, icons::X, "Close", Some("Esc")).clicked();
+                });
+            });
+            ui.add_space(4.0);
+            act = part.body(ui);
+        });
+        if closes || shown.should_close() {
+            part.shown = false;
+            ctx.request_repaint();
+        }
+        let Some(act) = act else {
+            return;
+        };
+        match act {
+            Act::Start => part.start(),
+            Act::Stop => part.stop(),
+            Act::Settings => {
+                part.shown = false;
+                self.settings.ask();
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    // --- closing --------------------------------------------------------------------------------
+
+    /// Whether the service keeps the window open that is to close: it is stopped without a question,
+    /// and the window closes once nothing of it is left.
+    pub(super) fn service_holds(&mut self) -> bool {
+        let part = &mut self.model_editor;
+        part.stop();
+        part.shown = false;
+        if part.lives() && part.closing.is_none() {
+            part.closing = Some(self.base.ctx.input(|i| i.time));
+        }
+        part.closing.is_some()
+    }
+
+    /// Whether the window waits for the end of the service, to close then.
+    pub(super) fn service_stops(&self) -> bool {
+        self.model_editor.closing.is_some()
+    }
+
+    fn follow_service_closing(&mut self, ctx: &Context) {
+        if self.model_editor.closing.is_none() {
+            return;
+        }
+        if self.model_editor.lives() {
+            ctx.request_repaint_after(LOOK_AGAIN);
+            return;
+        }
+        self.model_editor.closing = None;
+        ctx.request_repaint();
+        self.close_now();
+    }
+
+    /// Says over the window that it waits for the service, where that takes a moment.
+    pub(super) fn service_dialog(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.time);
+        let since = self.model_editor.closing;
+        if since.is_some_and(|since| now - since >= SAY_STOPPING_AFTER) {
+            let title = "Stopping the model editor\u{2026}";
+            let body = "Studio closes as soon as its service has ended.";
+            waiting(ctx, "stopping-the-service", title, body, None);
+        }
+    }
+}

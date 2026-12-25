@@ -11,7 +11,9 @@ use voxstrata_ui::widgets::{
 use voxstrata_ui::{icons, text, theme, theme_in, weight};
 
 use super::StudioApp;
-use crate::settings::{Check, Checking, Environment, Grade, Item, Keeper, Known, Settings, Word};
+use crate::settings::{
+    Check, Checking, ComposeSettings, Environment, Grade, Item, Keeper, Known, Settings, Word,
+};
 
 /// The title of the dialog, and of its command.
 const TITLE: &str = "Settings";
@@ -71,6 +73,11 @@ impl SettingsPart {
         self.keeper.settings().simulator.clone()
     }
 
+    /// How the model editor's service is started, or where it runs.
+    pub(super) fn compose(&self) -> &ComposeSettings {
+        &self.keeper.settings().compose
+    }
+
     /// The folder of runs.
     pub(super) fn runs(&self) -> Option<&PathBuf> {
         self.keeper.settings().runs.as_ref()
@@ -94,7 +101,7 @@ struct Form {
 }
 
 /// The name of `item`, and what its field shows while it is empty: what is taken then.
-fn named(item: Item) -> (&'static str, &'static str) {
+pub(super) fn named(item: Item) -> (&'static str, &'static str) {
     match item {
         Item::Simulator => ("Simulator", "From VOXSTRATA_BIN or PATH"),
         Item::Runs => ("Folder of runs", "Each run gets a folder of its own in it"),

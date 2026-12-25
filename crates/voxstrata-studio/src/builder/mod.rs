@@ -15,7 +15,7 @@ pub mod files;
 pub mod gather;
 mod inspect;
 mod list;
-mod log;
+pub(crate) mod log;
 pub(crate) mod maps;
 mod memory;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]

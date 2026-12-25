@@ -1,5 +1,6 @@
 //! What stands in a page for `running`: a page runs studies in its own engine or on a server, and
-//! none where it was given nothing to run them with. It takes no run in, and meshes nothing.
+//! none where it was given nothing to run them with. It takes no run in, meshes nothing and has no
+//! service of the model editor.
 
 use egui::{Context, Ui};
 
@@ -145,6 +146,16 @@ impl StudioApp {
     }
 
     pub(super) fn closes_soon(&self) -> bool {
+        false
+    }
+
+    pub(super) fn model_editor_bar(&mut self, _ui: &mut Ui) {}
+
+    pub(super) fn service_holds(&mut self) -> bool {
+        false
+    }
+
+    pub(super) fn service_stops(&self) -> bool {
         false
     }
 }

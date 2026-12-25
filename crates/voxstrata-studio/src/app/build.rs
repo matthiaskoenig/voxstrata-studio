@@ -65,6 +65,8 @@ pub(super) enum Ask {
     Result,
     /// Take in a study archive of the model editor; in a page open the archive of a study.
     TakeIn,
+    /// Show the service of the model editor, started where none runs.
+    ModelEditor,
     /// Run the study, or stop its run.
     Run,
     Stop,
@@ -379,6 +381,7 @@ pub(super) fn commands(
             new("build.open", "Open a study"),
             new("build.new", "New study"),
             new("build.take_in", "Take in a study archive"),
+            new("build.model_editor", "Model editor"),
         ],
         Some(folders) => {
             let folder = folders.then(|| new("build.open", "Open a study folder"));
@@ -441,6 +444,7 @@ pub(super) fn asked_by(id: &str) -> Option<Ask> {
         "build.form" => Ask::Form,
         "build.messages" => Ask::Messages,
         "build.take_in" => Ask::TakeIn,
+        "build.model_editor" => Ask::ModelEditor,
         "build.run" => Ask::Run,
         "build.stop" => Ask::Stop,
         "build.mesh" => Ask::Mesh,
@@ -949,7 +953,7 @@ impl StudioApp {
             }
             Next::Restore(draft) => self.restore(*draft),
             Next::Close => {
-                if !self.writes_hold() && !self.run_holds() {
+                if !self.writes_hold() && !self.run_holds() && !self.service_holds() {
                     self.build.given_up = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -981,8 +985,8 @@ impl StudioApp {
         }
     }
 
-    /// Closes the window now that its run ended, or its files are written. What was edited since it
-    /// was given up is asked about.
+    /// Closes the window now that its run or its service ended, or its files are written. What was
+    /// edited since it was given up is asked about.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn close_now(&mut self) {
         let open = self.builder.as_ref();
@@ -1316,9 +1320,9 @@ impl StudioApp {
             self.take_opened(ctx);
         }
         self.follow_saves(ctx);
-        // (a dialog of the window has fields of its own, with an undo of theirs)
+        // (a dialog of the window has fields of its own, with an undo of theirs, or hides the study)
         #[cfg(not(target_arch = "wasm32"))]
-        let beside = self.settings.shown();
+        let beside = self.settings.shown() || self.model_editor.shown();
         #[cfg(target_arch = "wasm32")]
         let beside = false;
         if self.building() && !self.asks_of_build() && !beside {
@@ -1438,26 +1442,26 @@ impl StudioApp {
         if self.taking_in.asks() {
             return true;
         }
-        self.build.asks() || self.running.asks() || self.awaits_writes()
+        self.build.asks() || self.running.asks() || self.awaits_writes() || self.service_stops()
     }
 
     /// Keeps the window open over what is being written, and over what is not saved and a run, and
-    /// asks about these. It is asked for in every pass, also in those of a window that is not drawn:
-    /// such a one is shown for it.
+    /// asks about these; and until the service of the model editor is stopped. It is asked for in
+    /// every pass, also in those of a window that is not drawn: such a one is shown for it.
     pub(super) fn hold_close(&mut self, ctx: &egui::Context) {
         let closes = ctx.input(|i| i.viewport().close_requested());
         if !closes || self.build.given_up {
             return;
         }
         self.drop_wish();
-        // (what is being written is written first; the window waits for that and for a run that is
-        // being stopped however often it is asked)
-        let waits = self.writes_hold() || self.closes_soon();
+        // (what is being written is written first; the window waits for that, for a run that is
+        // being stopped and for the service, however often it is asked)
+        let waits = self.writes_hold() || self.closes_soon() || self.service_stops();
         let loses = self.builder.as_ref().is_some_and(Builder::loses_work);
         if !waits && loses {
             self.sort_points_left();
             self.build.leaving = Some(Next::Close);
-        } else if !waits && !self.run_holds() {
+        } else if !waits && !self.run_holds() && !self.service_holds() {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1515,6 +1519,8 @@ impl StudioApp {
             (Ask::Build, _) => self.build.shown = true,
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::TakeIn, _) => self.pick_study_archive(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::ModelEditor, _) => self.open_model_editor(),
             (Ask::Run, _) => self.ask_run(),
             (Ask::Stop, _) => self.stop_run(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1522,7 +1528,7 @@ impl StudioApp {
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::StopMesh, _) => self.stop_mesh(),
             #[cfg(target_arch = "wasm32")]
-            (Ask::TakeIn | Ask::Mesh | Ask::StopMesh, _) => {}
+            (Ask::TakeIn | Ask::ModelEditor | Ask::Mesh | Ask::StopMesh, _) => {}
             (Ask::Result, _) => self.ask_folder(FolderFor::Open),
             (Ask::Search, _) => match &mut self.studio {
                 Some(s) => s.palette.open = true,
@@ -1612,6 +1618,7 @@ impl StudioApp {
                 self.run_dialogs(ctx);
             }
             self.take_in_dialogs(ctx);
+            self.service_dialog(ctx);
         }
     }
 

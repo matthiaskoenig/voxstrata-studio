@@ -173,7 +173,13 @@ impl Studio {
         ask
     }
 
-    pub(super) fn status_bar(&self, ui: &mut Ui, cpu_ms: Option<f32>) {
+    /// The status bar. What the window says `beside` the store follows what is said of that.
+    pub(super) fn status_bar(
+        &self,
+        ui: &mut Ui,
+        cpu_ms: Option<f32>,
+        beside: impl FnOnce(&mut Ui),
+    ) {
         let t = theme_in(ui);
         let p = t.palette;
         let mono = |s: String| {
@@ -205,21 +211,23 @@ impl Studio {
                 ui.painter().circle_filled(r.center(), 3.0, dot);
                 ui.label(mono(state));
             });
+            // (words that find no room are left out, rather than drawn over others)
+            let fits = |ui: &Ui, words: &RichText| {
+                let words = egui::WidgetText::from(words.clone()).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Monospace,
+                );
+                words.size().x <= ui.available_width()
+            };
             // on a phone, what is held where it fits beside the state, and no more
             let held = mono(crate::mesh::held(&self.stage, &self.dataset));
             if self.narrow {
-                let width = egui::WidgetText::from(held.clone())
-                    .into_galley(
-                        ui,
-                        Some(egui::TextWrapMode::Extend),
-                        f32::INFINITY,
-                        egui::TextStyle::Monospace,
-                    )
-                    .size()
-                    .x;
-                if width <= ui.available_width() {
+                if fits(ui, &held) {
                     ui.label(held);
                 }
+                beside(ui);
                 return;
             }
             ui.label(held);
@@ -243,14 +251,17 @@ impl Studio {
                 ),
             };
             ui.label(mono(what));
+            beside(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let adapter = self.stage.worker_adapter().unwrap_or(&self.adapter);
-                ui.label(mono(adapter.to_owned()));
-                if let Some(note) = &self.render_note {
-                    ui.label(mono(note.clone()));
-                }
-                if let Some(ms) = cpu_ms {
-                    ui.label(mono(format!("{ms:.1} ms cpu")));
+                let note = self.render_note.clone();
+                let ms = cpu_ms.map(|ms| format!("{ms:.1} ms cpu"));
+                let words = [Some(adapter.to_owned()), note, ms];
+                for words in words.into_iter().flatten().map(mono) {
+                    if !fits(ui, &words) {
+                        break;
+                    }
+                    ui.label(words);
                 }
             });
         });

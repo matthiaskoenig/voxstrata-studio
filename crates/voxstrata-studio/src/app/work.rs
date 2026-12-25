@@ -64,6 +64,7 @@ impl StudioApp {
                 ("the settings", !self.settings.settled()),
                 ("the recent studies", !self.recent.settled()),
                 ("an archive taken in", !self.taking_in.settled()),
+                ("the model editor's service", !self.model_editor.settled()),
             ];
             waits.extend(machine.iter().filter(|(_, on)| *on).map(|(w, _)| *w));
         }

@@ -821,7 +821,7 @@ impl StudioApp {
     /// is under way (its store, points, geometry and slide opened, its session's ranges read),
     /// nor while a pointer drags, nor more often than [`WRITE_EVERY`].
     pub(super) fn follow_address(&mut self, ctx: &egui::Context) {
-        if self.opening.is_some() || self.studio.as_ref().is_some_and(Studio::link_pending) {
+        if self.opening.is_some() || self.studio.as_deref().is_some_and(Studio::link_pending) {
             return;
         }
         let query = self.link_query();

@@ -70,6 +70,7 @@ impl eframe::App for StudioApp {
         {
             self.follow_taking_in(ctx);
             self.follow_writes(ctx);
+            self.follow_model_editor(ctx);
         }
         self.hold_close(ctx);
     }
@@ -100,13 +101,16 @@ impl eframe::App for StudioApp {
         if self.building() && self.studio.is_some() {
             self.store_ui(ui, frame);
         } else if self.building() {
+            self.model_editor_bar(ui);
             self.build_ui(ui);
         } else if self.studio.is_none() && self.run.is_some() {
             self.run_ui(ui);
         } else if self.studio.is_none() && self.server.is_none() {
+            self.model_editor_bar(ui);
             self.start_ui(ui);
             self.bare_palette(&ctx);
         } else if self.studio.is_none() || (self.server.is_some() && self.showing_server) {
+            self.model_editor_bar(ui);
             self.server_ui(ui);
             self.bare_palette(&ctx);
         } else {
@@ -117,6 +121,7 @@ impl eframe::App for StudioApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.model_editor_dialog(&ctx);
             self.settings_dialog(&ctx);
             self.ask_remove_meshes(&ctx);
         }
@@ -210,7 +215,13 @@ impl StudioApp {
             .exact_size(24.0)
             .frame(bar(p.panel, 12.0))
             .show(ui, |ui| {
-                s.status_bar(ui, frame.info().cpu_usage.map(|c| c * 1000.0))
+                let cpu_ms = frame.info().cpu_usage.map(|c| c * 1000.0);
+                s.status_bar(ui, cpu_ms, |_ui| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if self.model_editor.status_ui(_ui) {
+                        asks.push(build::Ask::ModelEditor);
+                    }
+                });
             });
         let mut asked = None;
         let running = &mut self.running;
@@ -547,7 +558,7 @@ impl StudioApp {
             .collect();
         self.tree_totals = studio.has_totals();
         self.tree = layout(self.tree_totals, self.tree_dock);
-        self.studio = Some(studio);
+        self.studio = Some(Box::new(studio));
         self.open_path = path;
         self.showing_server = false;
     }
