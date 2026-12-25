@@ -14,7 +14,7 @@ use super::files::{MAX_SCENE, MAX_STUDY, file_name, larger};
 use super::memory::{
     Files, Inner, MAX_MODEL_HELD, below, folder_of, is_absolute, join, last_name, resolve,
 };
-use super::supplied;
+use super::supplied::{self, MAX_MESH_HELD};
 use crate::Url;
 use crate::reads::pause;
 use crate::unzip::{Limits, is_name, unzip_in_pieces};
@@ -32,6 +32,10 @@ pub const MAX_FILES: usize = 1000;
 pub struct Most {
     /// Of the bytes of a cell model.
     pub model: u64,
+    /// Of the bytes of a mesh that was supplied.
+    pub mesh: u64,
+    /// Of the bytes of the scene it was supplied for.
+    pub scene: u64,
     /// Of the bytes of the files it names, all together.
     pub together: u64,
     /// Of files, with itself and its scene.
@@ -41,6 +45,8 @@ pub struct Most {
 /// What a page holds of one.
 const MOST: Most = Most {
     model: MAX_MODEL_HELD,
+    mesh: MAX_MESH_HELD,
+    scene: MAX_SCENE,
     together: MAX_SIDE_FILES,
     files: MAX_FILES,
 };
@@ -381,24 +387,34 @@ pub async fn gather_within(
                 Ok(there) if shelf.root().is_none() => there,
                 _ => continue,
             };
-            let _ = hold(shelf, &mut files, file.role, &there, &mut held).await;
+            let own = held.own(file.role);
+            let _ = hold(shelf, &mut files, file.role, own, &there, &mut held).await;
             continue;
         }
         if resolve("", &path, shelf.root()).is_err() || files.holds(&path) {
             continue;
         }
-        let done = hold(shelf, &mut files, file.role, &path, &mut held).await;
+        let own = held.own(file.role);
+        let done = hold(shelf, &mut files, file.role, own, &path, &mut held).await;
         if let Err(why) = done {
             files.refuse(path, why);
         }
     }
     // (a server is asked for what the study names, and lists nothing else)
-    if shelf.root().is_none() {
-        let of_mesh = [supplied::MESH, supplied::SCENE].map(|name| join(folder_of(study), name));
-        for path in &of_mesh {
-            let done = hold(shelf, &mut files, Role::Mesh, path, &mut held).await;
+    if shelf.root().is_none() && supplied::is_meshed_elsewhere(&doc) {
+        for (name, own) in [
+            (supplied::MESH, (most.mesh, "a mesh in a page")),
+            (supplied::SCENE, (most.scene, "a scene")),
+        ] {
+            let path = join(folder_of(study), name);
+            let done = hold(shelf, &mut files, Role::Mesh, Some(own), &path, &mut held).await;
+            let is_held = done.is_ok() && files.holds(&path);
             if let Err(why) = done {
-                files.refuse(of_mesh[0].clone(), why);
+                files.refuse(path, why);
+            }
+            // (the scene is of no use without the mesh)
+            if !is_held {
+                break;
             }
         }
     }
@@ -413,13 +429,23 @@ struct Held<'a> {
     count: usize,
 }
 
+/// The most bytes of one file, and what it is called where it has more.
+type Own = (u64, &'static str);
+
+impl Held<'_> {
+    /// The limit that a `role` has of its own.
+    fn own(&self, role: Role) -> Option<Own> {
+        (role == Role::CellModel).then_some((self.most.model, "a cell model in a page"))
+    }
+}
+
 /// Why a file is not held, as words that follow a colon; nothing where there is none.
-fn unheld(why: Unread, limit: Option<u64>, most: &Most) -> Option<String> {
+fn unheld(why: Unread, limit: Option<Own>, most: &Most) -> Option<String> {
     Some(match why {
         Unread::Missing => return None,
         Unread::Locked => "it needs a sign-in. Download the study and open it as a ZIP".into(),
         Unread::NoRoom => match limit {
-            Some(limit) => format!("it is {}", larger(limit, "a cell model in a page")),
+            Some((limit, what)) => format!("it is {}", larger(limit, what)),
             None => format!(
                 "with it the files of the study are more than {} MiB, the most Studio holds",
                 most.together >> 20
@@ -430,12 +456,13 @@ fn unheld(why: Unread, limit: Option<u64>, most: &Most) -> Option<String> {
     })
 }
 
-/// Holds the file or the folder at `path`, a `role`, as far as there is room `left`; or says why
-/// not. One that is not there is none, which is no error here.
+/// Holds the file or the folder at `path`, a `role`, as far as there is room `left` and within its
+/// `limit`; or says why not. One that is not there is none, which is no error here.
 async fn hold(
     shelf: &dyn Shelf,
     files: &mut Inner,
     role: Role,
+    limit: Option<Own>,
     path: &str,
     so_far: &mut Held<'_>,
 ) -> Result<(), String> {
@@ -451,9 +478,7 @@ async fn hold(
     if *count + named.len() > most.files {
         return Err(too_many(most));
     }
-    // (a cell model has a limit of its own)
-    let limit = (role == Role::CellModel).then_some(most.model);
-    let own = Left::new(limit.unwrap_or(u64::MAX));
+    let own = Left::new(limit.map_or(u64::MAX, |(limit, _)| limit));
     let over_own = std::sync::atomic::AtomicBool::new(false);
     let taken = AtomicU64::new(0);
     let room = |bytes: u64| {

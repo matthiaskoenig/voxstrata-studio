@@ -820,6 +820,55 @@ fn a_supplied_mesh_outlives_a_reload_and_a_save() {
     assert!(sent.files.iter().any(|f| *f.bytes == *mesh));
 }
 
+/// A mesh in an archive is of no use without the scene it was given for: that is said, once.
+#[test]
+fn a_mesh_whose_scene_does_not_read_is_said_to_be_left_out() {
+    let page = page();
+    let of = |name: &str| std::fs::read(cases().join("mesh_supplied").join(name)).unwrap();
+    let large = [of("scene.json"), vec![b' '; 32 << 20]].concat();
+    let long = "x".repeat(300);
+    for (scene, why) in [
+        (None, "it is not there."),
+        (
+            Some(b"{\"dimension\": 2".to_vec()),
+            "it is not the JSON of a scene.",
+        ),
+        (Some(b"[[], []]".to_vec()), "it is not the JSON of a scene."),
+        (Some(long.into_bytes()), "it is not the JSON of a scene."),
+        (
+            Some(large),
+            "it is larger than 32 MiB, the most Studio reads of a scene.",
+        ),
+    ] {
+        let mut files = vec![
+            ("supplied-mesh/mesh.json".to_owned(), of("mesh.json").into()),
+            ("lobule.msh".to_owned(), b"$".to_vec().into()),
+        ];
+        for name in ["study.json", "scene.json", "cells.xml"] {
+            files.push((name.into(), of(name).into()));
+        }
+        if let Some(scene) = scene {
+            files.push(("supplied-mesh/scene.json".into(), scene.into()));
+        }
+        let archive = voxstrata_studio::zip::archive(&files, 0.0).unwrap();
+        let archive = ("a.zip".to_owned(), archive.concat());
+        page.archives.lock().unwrap().push_back(archive);
+        let mut h = page.window();
+        click(&mut h, "Open study ZIP");
+        until(&mut h, "the study", |h| h.state().builder().is_some());
+        settle(&mut h);
+        let said = "mesh.json is not used, as its supplied-mesh/scene.json is not: ";
+        assert_says(&h, &format!("{said}{why}"));
+        assert!(run_is_on(&h).is_err());
+        assert!(!unsaved(&h), "nothing was done yet");
+        // it is supplied again as any
+        page.supplies("mesh.json", &of("mesh.json"));
+        click(&mut h, "Supply its mesh.json");
+        until(&mut h, "Run to be on", |h| run_is_on(h).is_ok());
+        assert!(!says(&h, "is not used"));
+    }
+}
+
 /// What does not fit is left out of the draft and said, and the study is kept without it.
 #[test]
 fn a_mesh_past_the_room_of_a_draft_is_said_and_the_study_is_kept() {

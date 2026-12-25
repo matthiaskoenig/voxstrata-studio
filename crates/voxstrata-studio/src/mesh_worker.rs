@@ -278,8 +278,9 @@ pub enum ToMesh {
         /// Its bytes.
         #[serde(with = "crate::bridge::whole")]
         bytes: Arc<[u8]>,
-        /// The dimension of the scene.
-        dimension: u64,
+        /// The scene, as JSON.
+        #[serde(with = "crate::bridge::whole")]
+        of: Arc<[u8]>,
     },
 }
 
@@ -1284,8 +1285,8 @@ impl MeshServer {
                 FromMesh::Done
             }
             ToMesh::Check(ask) => FromMesh::Checked(crate::builder::checks::answer(&ask)),
-            ToMesh::Supplied { bytes, dimension } => {
-                FromMesh::Supplied(crate::builder::supplied::answer(&bytes, dimension).await)
+            ToMesh::Supplied { bytes, of } => {
+                FromMesh::Supplied(crate::builder::supplied::answer(&bytes, &of).await)
             }
             // read on the CPU: no device to lose
             ToMesh::Points(want) => FromMesh::Points(self.volumes.read_points(&want).await),

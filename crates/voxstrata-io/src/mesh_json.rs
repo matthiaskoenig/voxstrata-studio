@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::{Deserialize, Deserializer, Error as _, SeqAccess, Visitor};
+use serde::de::{Deserialize, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use voxstrata_data::mesh::{FemMesh, NO_INDEX};
 
 use crate::IoError;
@@ -96,7 +96,79 @@ struct Tag {
     name: String,
     dim: u8,
     /// The number of its label. (It is for the simulator alone.)
-    value: Option<serde_json::Value>,
+    value: Option<Whole>,
+}
+
+/// What stands for the number of a label: that, where it is a whole number of 32 bits. Another
+/// number, or anything else, is passed over as it is read.
+struct Whole(Option<i32>);
+
+impl<'de> Deserialize<'de> for Whole {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Any;
+        impl<'de> Visitor<'de> for Any {
+            type Value = Whole;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a value")
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Whole, E> {
+                Ok(Whole(value.try_into().ok()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Whole, E> {
+                Ok(Whole(value.try_into().ok()))
+            }
+            // (1.0 is 1 to the simulator in a browser, which gets what JavaScript made of it)
+            fn visit_f64<E>(self, value: f64) -> Result<Whole, E> {
+                let whole = value as i32;
+                Ok(Whole((f64::from(whole) == value).then_some(whole)))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Whole, E> {
+                Ok(Whole(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Whole, E> {
+                Ok(Whole(None))
+            }
+            fn visit_unit<E>(self) -> Result<Whole, E> {
+                Ok(Whole(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Whole, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Whole(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Whole, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Whole(None))
+            }
+        }
+        from.deserialize_any(Any)
+    }
+}
+
+/// A list whose items are read, each let go again.
+struct Passed<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Passed<T> {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Items<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Items<T> {
+            type Value = Passed<T>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a list")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Passed<T>, A::Error> {
+                while seq.next_element::<T>()?.is_some() {}
+                Ok(Passed(PhantomData))
+            }
+        }
+        from.deserialize_seq(Items(PhantomData))
+    }
+}
+
+/// The fields over the cells of a file for the simulator: names, each with its numbers.
+#[derive(serde::Deserialize)]
+struct CellFields {
+    #[serde(rename = "cell_fields")]
+    _fields: Passed<(String, Passed<f64>)>,
 }
 
 /// The file, of either dimension.
@@ -360,10 +432,17 @@ const FIELDS_3D: Fields = (
 
 /// Whether the fields of the file are those of the simulator's mesh of the dimension `dim`.
 fn known_fields(bytes: &[u8], dim: u64, (needed, more): &Fields) -> Result<(), String> {
-    let has: BTreeMap<String, serde::de::IgnoredAny> = serde_json::from_slice(bytes)
+    let has: BTreeMap<String, IgnoredAny> = serde_json::from_slice(bytes)
         .map_err(|e| format!("It is not the JSON of a mesh: {}.", quoted(&e.to_string())))?;
     if let Some(lacks) = needed.iter().find(|name| !has.contains_key(**name)) {
         return Err(format!("It lacks the field '{lacks}'."));
+    }
+    if more.iter().any(|name| has.contains_key(*name))
+        && serde_json::from_slice::<CellFields>(bytes).is_err()
+    {
+        return Err(
+            "Its field 'cell_fields' is not a list of names, each with its numbers.".into(),
+        );
     }
     let known = |name: &str| needed.contains(&name) || more.contains(&name);
     match has.keys().find(|name| !known(name)) {
@@ -398,8 +477,7 @@ fn labels(tag: &Tag) -> Result<(), String> {
             "The simulator keeps the name '{name}' for itself, so no tag has it."
         ));
     }
-    let value = tag.value.as_ref().and_then(serde_json::Value::as_i64);
-    match value.is_some_and(|value| i32::try_from(value).is_ok()) {
+    match matches!(tag.value, Some(Whole(Some(_)))) {
         true => Ok(()),
         false => Err(format!(
             "The tag '{name}' has no whole number as its value."

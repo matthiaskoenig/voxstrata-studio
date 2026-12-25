@@ -1397,6 +1397,8 @@ fn a_file_past_a_limit_leaves_its_room_to_the_others() {
     let mesh = |bytes: u64| std::fs::write(dir.join("mesh.msh"), vec![b' '; bytes as usize]);
     let all = Most {
         model: 1 << 30,
+        mesh: 1 << 30,
+        scene: 1 << 30,
         together: 4 << 20,
         files: 10,
     };
@@ -1422,6 +1424,84 @@ fn a_file_past_a_limit_leaves_its_room_to_the_others() {
         let why = unreadable(&doc, &files, "cell.xml");
         assert!(why.contains("a cell model in a page"), "{why}");
     }
+}
+
+/// A folder that is read in pieces of 1000 bytes; what was taken of each file it was asked for.
+struct Pieces(Folder, Mutex<Vec<(String, u64)>>);
+
+impl Shelf for Pieces {
+    fn read<'a>(
+        &'a self,
+        path: &'a str,
+        room: Room<'a>,
+    ) -> voxstrata_data::BoxFuture<'a, Result<Bytes, Unread>> {
+        let length = std::fs::metadata(self.0.0.join(path)).map_or(0, |file| file.len());
+        let mut taken = 0;
+        while taken < length && room((length - taken).min(1000)) {
+            taken += (length - taken).min(1000);
+        }
+        self.1.lock().unwrap().push((path.to_owned(), taken));
+        match taken < length {
+            true => Box::pin(std::future::ready(Err(Unread::NoRoom))),
+            false => self.0.read(path, &|_| true),
+        }
+    }
+
+    fn list<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> voxstrata_data::BoxFuture<'a, Result<Option<Vec<Entry>>, Unread>> {
+        self.0.list(path)
+    }
+}
+
+/// The scene of a supplied mesh is looked for where a mesh needs it, and is bounded as a scene is.
+#[test]
+fn what_was_supplied_is_read_within_its_own_limits_and_where_it_is_needed() {
+    use voxstrata_studio::builder::gather::{Most, gather_within};
+    const MESH: &str = "supplied-mesh/mesh.json";
+    const SCENE: &str = "supplied-mesh/scene.json";
+    let (root, _host) = served();
+    let dir = root.path().join("channel");
+    std::fs::create_dir(dir.join("supplied-mesh")).unwrap();
+    let most = Most {
+        model: 1 << 20,
+        mesh: 8000,
+        scene: 5000,
+        together: 4 << 20,
+        files: 10,
+    };
+    let write = |path: &str, bytes: usize| std::fs::write(dir.join(path), vec![b' '; bytes]);
+    let read = || {
+        let shelf = Pieces(Folder(dir.clone()), Mutex::default());
+        let (_, files) = block_on(gather_within(&shelf, "study.json", &most)).unwrap();
+        let asked = shelf.1.into_inner().unwrap().into_iter();
+        let asked = asked.filter(|(path, _)| path.starts_with("supplied-mesh/"));
+        let held = [MESH, SCENE].map(|path| files.get(path).is_some());
+        (asked.collect::<Vec<_>>(), held)
+    };
+    let of = |path: &str, taken| (path.to_owned(), taken);
+    let own = std::fs::read(dir.join("scene.json")).unwrap();
+    change(&dir.join("scene.json"), |s| {
+        s["mesh"] = json!({"format": "gmsh", "path": "mesh.msh"});
+    });
+    write(MESH, 8000).unwrap();
+    write(SCENE, 5000).unwrap();
+    assert_eq!(read(), (vec![of(MESH, 8000), of(SCENE, 5000)], [true; 2]));
+    // each past its limit: no more is taken, and the scene of no mesh is not looked for
+    write(SCENE, 2 << 20).unwrap();
+    let (asked, held) = read();
+    assert_eq!(asked, [of(MESH, 8000), of(SCENE, 5000)]);
+    assert!(!held[1], "{held:?}");
+    write(MESH, 2 << 20).unwrap();
+    assert_eq!(read(), (vec![of(MESH, 8000)], [false; 2]));
+    std::fs::remove_file(dir.join(MESH)).unwrap();
+    assert_eq!(read(), (vec![of(MESH, 0)], [false; 2]));
+    // a scene that Studio meshes itself needs neither
+    write(MESH, 8000).unwrap();
+    write(SCENE, 5000).unwrap();
+    std::fs::write(dir.join("scene.json"), own).unwrap();
+    assert_eq!(read(), (vec![], [false; 2]));
 }
 
 /// The bytes of the draft of a study that was edited.

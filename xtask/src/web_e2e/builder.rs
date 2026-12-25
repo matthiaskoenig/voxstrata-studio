@@ -454,24 +454,28 @@ fn supplied_large(base: &str, out: &Path) -> Result<(), String> {
     }
     no_errors()?;
     // (the machine may hold the page up as well: one of three is not)
-    let mut held = f64::MAX;
+    let mut tries = Vec::new();
     for _ in 0..3 {
         opens_unmeshed(base, out, "dark")?;
-        held = held.min(held_by_a_sheet()?);
-        println!("    the page was held for {held:.0} ms at most");
-        if held <= MOST_HELD_MS {
-            return no_errors();
+        let (held, parsed) = held_by_a_sheet()?;
+        println!("    the page was held for {held:.0} ms at most, and by its JSON for {parsed:.0}");
+        no_errors()?;
+        if held < parsed {
+            return Ok(());
         }
+        tries.push(format!("{held:.0} ms of {parsed:.0}"));
     }
-    Err(format!("the page was held for {held:.0} ms"))
+    Err(format!(
+        "the page was held for longer than it takes to parse the file: {}",
+        tries.join(", ")
+    ))
 }
 
-/// The most the page is held up while it takes a large mesh, ms.
-const MOST_HELD_MS: f64 = 200.0;
-
-/// Supplies a sheet of 1.6 million triangles between the walls that the study names, of 45 MiB; the
-/// longest the page did nothing else meanwhile, ms.
-fn held_by_a_sheet() -> Result<f64, String> {
+/// Supplies a sheet of 1.6 million triangles between the walls that the study names, of 45 MiB: the
+/// longest the page did nothing else meanwhile, and what it takes this page now to parse the JSON
+/// of the file once, which is the least a page does that reads it itself, both in ms. It is an error
+/// where the file did not go to a worker.
+fn held_by_a_sheet() -> Result<(f64, f64), String> {
     chosen(
         "async () => { const n = 900, vertices = [], triangles = [], edges = [], edge_tags = []; \
          for (let y = 0; y <= n; y++) for (let x = 0; x <= n; x++) vertices.push([x, y]); \
@@ -485,10 +489,16 @@ fn held_by_a_sheet() -> Result<f64, String> {
            .map(([name, value, dim]) => ({ name, value, dim })); \
          const triangle_tags = triangles.map(() => 2); \
          const text = JSON.stringify({ tags, vertices, triangles, triangle_tags, edges, edge_tags }); \
-         return new File([text], 'sheet.json'); }",
+         window.e2e_sheet = text; return new File([text], 'sheet.json'); }",
     )?;
     eval(
-        "() => { let last = performance.now(); window.e2e_held = 0; \
+        "() => { window.e2e_sent = 0; const post = Worker.prototype.postMessage; \
+         Worker.prototype.postMessage = function (message, ...of) { \
+           const parts = [message, ...Object.values(message ?? {})]; \
+           for (const part of parts) window.e2e_sent = \
+             Math.max(window.e2e_sent, part?.byteLength ?? 0); \
+           return post.call(this, message, ...of); }; \
+         let last = performance.now(); window.e2e_held = 0; \
          const channel = new MessageChannel(); \
          channel.port1.onmessage = () => { const now = performance.now(); \
            window.e2e_held = Math.max(window.e2e_held, now - last); last = now; \
@@ -497,9 +507,19 @@ fn held_by_a_sheet() -> Result<f64, String> {
     )?;
     supply(&stats()?)?;
     wait_for("Run is on with the large mesh", SOON, may_run)?;
-    eval("() => window.e2e_held")?
-        .as_f64()
-        .ok_or_else(|| "nothing was measured".to_owned())
+    let seen = eval(
+        "() => { const held = window.e2e_held, start = performance.now(); \
+         JSON.parse(window.e2e_sheet); \
+         return [held, performance.now() - start, window.e2e_sent, window.e2e_sheet.length] }",
+    )?;
+    let of = |k: usize| seen[k].as_f64().ok_or("nothing was measured");
+    let (held, parsed, sent, length) = (of(0)?, of(1)?, of(2)?, of(3)?);
+    match sent >= length {
+        true => Ok((held, parsed)),
+        false => Err(format!(
+            "a worker should get the {length} bytes of the file: it got {sent} at most"
+        )),
+    }
 }
 
 /// What the engine alone refuses, as it runs, is shown at its field in its own words.

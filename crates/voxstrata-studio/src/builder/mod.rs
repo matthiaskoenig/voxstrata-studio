@@ -371,7 +371,10 @@ impl Builder {
         };
         match &builder.place {
             Place::Disk(path) => builder.scene_at = builder.scene_beside(path),
-            Place::Memory { files, .. } => builder.supplied = supplied::Supplied::of(files),
+            Place::Memory { files, .. } if builder.needs_mesh_json() => {
+                builder.supplied = supplied::Supplied::of(files);
+            }
+            Place::Memory { .. } => {}
             Place::New => {}
         }
         builder

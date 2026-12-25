@@ -4,21 +4,22 @@
 //!
 //! It is read in the page's worker, as it takes a good part of a second where it is large. The draft
 //! of the study and the archive it is saved in have it beside the study with the scene it was given
-//! for ([`MESH`], [`SCENE`]), so what opens again knows whether it is of the scene there is.
+//! for ([`MESH`], [`SCENE`]), so what opens again knows whether it is of the scene there is. Both
+//! came with a study that anyone may have written: each has a limit of its own, and both are read
+//! in the worker.
 
 use std::sync::Arc;
 
 use egui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use voxstrata_doc::builder::Role;
 use voxstrata_doc::builder::facts::FileFact;
+use voxstrata_doc::builder::{Role, StudyDoc};
 use voxstrata_doc::command::Part;
 use voxstrata_io::mesh_json;
 
-use super::files::larger;
+use super::files::{MAX_SCENE, larger};
 use super::memory::{Files, folder_of, join};
-use super::mesh::without_maps;
 use super::mesh_view::MeshView;
 use super::{Builder, Place};
 use crate::bridge::{decode, encode};
@@ -49,43 +50,86 @@ struct Mesh {
 /// A file that is given as a mesh.
 #[derive(Clone)]
 struct File {
-    /// The scene it is given for, without its maps.
-    of: Value,
+    /// The scene it is given for ([`plain`]). One that came with the study is as it came until it is
+    /// read.
+    of: Bytes,
     name: String,
     bytes: Bytes,
     /// Whether an archive has it.
     is_saved: bool,
 }
 
-/// What a file that was read held: the mesh, or why it is none.
-type Read = (File, Result<MeshView, String>);
+/// What a file that was read held: the mesh and the scene it is of ([`plain`]).
+#[derive(Serialize, Deserialize)]
+struct Made {
+    mesh: MeshView,
+    #[serde(with = "crate::bridge::whole")]
+    of: Bytes,
+}
+
+/// Why a file is not used: what is wrong with it, or that the scene it was given for does not read.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum Unfit {
+    Mesh(String),
+    Scene,
+}
+
+type Read = (File, Result<Made, Unfit>);
+
+/// Whether a page does not mesh the scene of `doc` itself.
+pub(super) fn is_meshed_elsewhere(doc: &StudyDoc) -> bool {
+    let format = doc.value(Part::Scene)["mesh"]["format"].as_str();
+    matches!(format, Some("gmsh" | "polygons" | "vessels"))
+}
 
 /// Why the file `name` is not taken: it is too large.
 pub fn too_large(name: &str) -> String {
     format!("{name} is {}.", larger(MAX_MESH_HELD, "a mesh in a page"))
 }
 
-/// The mesh in `bytes`, for a scene of `dimension`.
-async fn read(bytes: &[u8], dimension: u64) -> Result<MeshView, String> {
-    let mesh = mesh_json::read_to_run(bytes, dimension).map_err(|why| why.to_string())?;
-    MeshView::new(&mesh).await
+/// Why a mesh is not used whose scene is not: `why` follows a colon.
+fn without_scene(why: &str) -> String {
+    format!("mesh.json is not used, as its {SCENE} is not: {why}.")
 }
 
-/// What the page's worker answers: the mesh, as [`asked`] reads it.
-pub async fn answer(bytes: &[u8], dimension: u64) -> Arc<[u8]> {
-    encode(&Answer(read(bytes, dimension).await)).into()
+/// `scene` without its maps, as bytes that are the same for the same scene, however it is written.
+fn plain(mut scene: Value) -> Bytes {
+    if let Some(entries) = scene.as_object_mut() {
+        entries.remove("maps");
+    }
+    scene.sort_all_objects();
+    serde_json::to_vec(&scene).unwrap_or_default().into()
+}
+
+/// The mesh in `bytes`, for the scene `of`.
+async fn read(bytes: &[u8], of: &[u8]) -> Result<Made, Unfit> {
+    let scene: Value = serde_json::from_slice(of).map_err(|_| Unfit::Scene)?;
+    if !scene.is_object() {
+        return Err(Unfit::Scene);
+    }
+    let dimension = scene["dimension"].as_u64().unwrap_or_default();
+    let of = plain(scene);
+    let mesh = mesh_json::read_to_run(bytes, dimension);
+    let mesh = mesh.map_err(|why| Unfit::Mesh(why.to_string()))?;
+    let mesh = MeshView::new(&mesh).await.map_err(Unfit::Mesh)?;
+    Ok(Made { mesh, of })
+}
+
+/// What the page's worker answers: the mesh in `bytes`, for the scene `of`, as [`asked`] reads it.
+pub async fn answer(bytes: &[u8], of: &[u8]) -> Arc<[u8]> {
+    encode(&Answer(read(bytes, of).await)).into()
 }
 
 #[derive(Serialize, Deserialize)]
-struct Answer(Result<MeshView, String>);
+struct Answer(Result<Made, Unfit>);
 
-/// The mesh in `bytes` as `worker` reads it; here, where it is gone: the page is held up then, and
-/// has said that its worker is gone where it checks the study.
-async fn asked(worker: Option<AskFn>, bytes: &Bytes, dimension: u64) -> Result<MeshView, String> {
+/// The mesh in `bytes`, for the scene `of`, as `worker` reads it; here, where it is gone: the page
+/// is held up then, and has said that its worker is gone where it checks the study.
+async fn asked(worker: Option<AskFn>, bytes: &Bytes, of: &Bytes) -> Result<Made, Unfit> {
     if let Some(worker) = worker {
         let ask = ToMesh::Supplied {
             bytes: bytes.clone(),
-            dimension,
+            of: of.clone(),
         };
         let answered = worker(encode(&ask)).await;
         if let Ok(FromMesh::Supplied(answer)) = answered.and_then(|bytes| decode(&bytes))
@@ -94,7 +138,7 @@ async fn asked(worker: Option<AskFn>, bytes: &Bytes, dimension: u64) -> Result<M
             return made;
         }
     }
-    read(bytes, dimension).await
+    read(bytes, of).await
 }
 
 /// The worker that reads a mesh; none where a thread does.
@@ -133,27 +177,46 @@ pub(crate) enum SupplyState {
 }
 
 impl Supplied {
-    /// The mesh among `files` of a study, where it was saved or kept with one.
+    /// The mesh among `files` of a study, where it was saved or kept with one; or why it is not
+    /// used. Nothing is read of it yet.
     pub(super) fn of(files: &Files) -> Supplied {
         let at = |path| join(folder_of(files.study()), path);
-        let scene = files.get(&at(SCENE));
-        let scene = scene.and_then(|bytes| serde_json::from_slice(bytes).ok());
-        let refused = files.refused(&at(MESH));
-        let refused = refused.map(|why| format!("mesh.json is not used: {why}."));
-        let bytes = files.get(&at(MESH));
-        let is_large = bytes.is_some_and(|bytes| bytes.len() as u64 > MAX_MESH_HELD);
-        let file = bytes
-            .filter(|_| !is_large)
-            .zip(scene)
-            .map(|(bytes, of)| File {
-                of,
-                name: "mesh.json".into(),
-                bytes: bytes.clone(),
-                is_saved: true,
-            });
+        let held = |path, most| match (files.refused(&at(path)), files.get(&at(path))) {
+            (Some(why), _) => Err(Some(why.to_owned())),
+            (None, None) => Err(None),
+            // (a draft is held whole, and the study may name the file as another of its own)
+            (None, Some(bytes)) if bytes.len() as u64 > most => {
+                let what = if path == MESH {
+                    "a mesh in a page"
+                } else {
+                    "a scene"
+                };
+                Err(Some(format!("it is {}", larger(most, what))))
+            }
+            (None, Some(bytes)) => Ok(bytes.clone()),
+        };
+        let (came, refused) = match (held(MESH, MAX_MESH_HELD), held(SCENE, MAX_SCENE)) {
+            (Err(why), _) => (
+                None,
+                why.map(|why| format!("mesh.json is not used: {why}.")),
+            ),
+            (Ok(_), Err(why)) => {
+                let why = why.unwrap_or_else(|| "it is not there".into());
+                (None, Some(without_scene(&why)))
+            }
+            (Ok(bytes), Ok(of)) => {
+                let file = File {
+                    of,
+                    name: "mesh.json".into(),
+                    bytes,
+                    is_saved: true,
+                };
+                (Some(file), None)
+            }
+        };
         Supplied {
-            came: file,
-            refused: refused.or_else(|| is_large.then(|| too_large("mesh.json"))),
+            came,
+            refused,
             ..Supplied::default()
         }
     }
@@ -165,9 +228,8 @@ impl Supplied {
     /// Reads `file`.
     fn read(&mut self, ctx: &Context, file: File) {
         let ctx = ctx.clone();
-        let dimension = file.of["dimension"].as_u64().unwrap_or_default();
         self.reading.spawn(async move {
-            let made = asked(worker(), &file.bytes, dimension).await;
+            let made = asked(worker(), &file.bytes, &file.of).await;
             ctx.request_repaint();
             (file, made)
         });
@@ -181,9 +243,7 @@ impl Supplied {
 impl Builder {
     /// Whether the scene is meshed elsewhere, and the study is in a page.
     pub(crate) fn needs_mesh_json(&self) -> bool {
-        let format = self.doc.value(Part::Scene)["mesh"]["format"].as_str();
-        matches!(self.place, Place::Memory { .. })
-            && matches!(format, Some("gmsh" | "polygons" | "vessels"))
+        matches!(self.place, Place::Memory { .. }) && is_meshed_elsewhere(&self.doc)
     }
 
     /// `text` of a scene without its mesh as it holds here: a page builds none.
@@ -255,9 +315,8 @@ impl Builder {
         let Some(file) = self.mesh_file() else {
             return Vec::new();
         };
-        let scene = serde_json::to_vec(&file.of).unwrap_or_default();
         let at = |path| join(folder_of(study), path);
-        vec![(at(MESH), file.bytes.clone()), (at(SCENE), scene.into())]
+        vec![(at(MESH), file.bytes.clone()), (at(SCENE), file.of.clone())]
     }
 
     /// How that is.
@@ -291,7 +350,7 @@ impl Builder {
             return;
         }
         let file = File {
-            of: without_maps(self.doc.value(Part::Scene)),
+            of: plain(self.doc.value(Part::Scene).clone()),
             name,
             bytes: bytes.into(),
             is_saved: false,
@@ -309,10 +368,11 @@ impl Builder {
             part.came_reads = true;
             part.read(ctx, came);
         }
-        for (file, made) in part.reading.take() {
+        for (mut file, made) in part.reading.take() {
             part.came = None;
             match made {
-                Ok(mesh) => {
+                Ok(Made { mesh, of }) => {
+                    file.of = of;
                     part.held = Some(Mesh {
                         file,
                         number: mesh.number,
@@ -320,7 +380,12 @@ impl Builder {
                     });
                     part.of = None;
                 }
-                Err(why) => part.refused = Some(format!("{} is not used. {why}", file.name)),
+                Err(Unfit::Mesh(why)) => {
+                    part.refused = Some(format!("{} is not used. {why}", file.name));
+                }
+                Err(Unfit::Scene) => {
+                    part.refused = Some(without_scene("it is not the JSON of a scene"));
+                }
             }
         }
         if let Some(why) = part.reading.panics().pop() {
@@ -330,8 +395,8 @@ impl Builder {
         if part.of != Some(self.doc.revision()) {
             part.of = Some(self.doc.revision());
             let scene = self.doc.value(Part::Scene);
-            let is_of = |mesh: &Mesh| is_wanted && mesh.file.of == without_maps(scene);
-            part.is_current = part.held.as_ref().is_some_and(is_of);
+            let held = part.held.as_ref().filter(|_| is_wanted);
+            part.is_current = held.is_some_and(|mesh| mesh.file.of == plain(scene.clone()));
         }
         if part.is_current != was {
             // (what it is made of is not needed any more, or is again)
@@ -391,10 +456,10 @@ mod tests {
     fn worker(request: Vec<u8>) -> Answered {
         ASKED.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            let Ok(ToMesh::Supplied { bytes, dimension }) = decode(&request) else {
+            let Ok(ToMesh::Supplied { bytes, of }) = decode(&request) else {
                 return Err("another message".into());
             };
-            Ok(encode(&FromMesh::Supplied(answer(&bytes, dimension).await)))
+            Ok(encode(&FromMesh::Supplied(answer(&bytes, &of).await)))
         })
     }
 
@@ -409,19 +474,33 @@ mod tests {
     #[test]
     fn a_mesh_crosses_from_the_worker_as_it_is_drawn() {
         let bytes = Bytes::from(SQUARE);
-        let reads = |worker, dimension| pollster::block_on(asked(worker, &bytes, dimension));
-        let here = reads(None, 2).unwrap();
+        let reads = |worker, scene: &str| {
+            let made = pollster::block_on(asked(worker, &bytes, &scene.as_bytes().into()));
+            made.map(|made| (made.mesh, made.of))
+        };
+        let flat = r#"{"maps": [], "mesh": {"b": 1.0, "a": 2}, "dimension": 2}"#;
+        let (here, of) = reads(None, flat).unwrap();
+        // (the order of what is written does not make another scene, nor do its maps)
+        assert_eq!(&*of, br#"{"dimension":2,"mesh":{"a":2,"b":1.0}}"#);
+        assert_eq!(plain(serde_json::from_slice(&of).unwrap()), of);
         // (one that is gone, or answers what does not read, leaves it to the page)
         for of in [worker as AskFn, gone, garbled] {
-            let there = reads(Some(of), 2).unwrap();
+            let there = reads(Some(of), flat).unwrap().0;
             assert_ne!(there.number, here.number, "each mesh has a number");
             assert_eq!(there.geometry, here.geometry);
             assert_eq!((&there.tags, &there.lines), (&here.tags, &here.lines));
             assert_eq!(there.says(), here.says());
         }
         assert_eq!(ASKED.load(Ordering::SeqCst), 1);
-        let why = reads(Some(worker), 3).err().unwrap();
-        assert!(why.contains("a mesh in 2D"), "{why}");
-        assert_eq!(why, reads(None, 3).err().unwrap());
+        let refused = |worker, scene: &str| reads(worker, scene).err().unwrap();
+        let space = r#"{"dimension": 3}"#;
+        let why = refused(Some(worker), space);
+        assert!(
+            matches!(&why, Unfit::Mesh(why) if why.contains("a mesh in 2D")),
+            "{why:?}"
+        );
+        assert_eq!(why, refused(None, space));
+        assert_eq!(refused(Some(worker), "[]"), Unfit::Scene);
+        assert_eq!(refused(None, ""), Unfit::Scene);
     }
 }

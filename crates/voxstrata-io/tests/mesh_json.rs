@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use voxstrata_data::mesh::NO_INDEX;
-use voxstrata_io::mesh_json::read;
+use voxstrata_io::mesh_json::{read, read_to_run};
 
 /// Two triangles of two tags, one side tagged twice.
 fn plane() -> Value {
@@ -48,6 +48,78 @@ fn refusal(value: &Value) -> String {
 fn with(mut value: Value, pointer: &str, new: Value) -> Value {
     *value.pointer_mut(pointer).unwrap() = new;
     value
+}
+
+/// The simulator reads what a browser made of the file, where 1.0 is 1.
+#[test]
+fn a_tag_has_any_number_that_is_whole() {
+    let of = |value: &str| {
+        let text = plane().to_string();
+        let text = text.replacen("\"value\":1", &format!("\"value\":{value}"), 1);
+        read_to_run(text.as_bytes(), 2).map_err(|why| why.to_string())
+    };
+    for value in ["1.0", "-3", "2e3", "-0.0", "2147483647.0", "-2147483648"] {
+        assert!(of(value).is_ok(), "{value}: {:?}", of(value).err());
+    }
+    let deep = format!("{}{}", "[".repeat(50), "]".repeat(50));
+    for value in [
+        "1.5",
+        "2147483648.0",
+        "2147483648",
+        "1e300",
+        "\"1\"",
+        "null",
+        "true",
+        "{\"a\": 1}",
+        &deep,
+    ] {
+        let why = of(value).unwrap_err();
+        assert!(
+            why.ends_with("has no whole number as its value."),
+            "{value}: {why}"
+        );
+    }
+}
+
+/// The fields over the cells are the simulator's: their shape is held against what it reads.
+#[test]
+fn the_fields_of_the_cells_are_names_with_numbers() {
+    let of = |fields: Value| {
+        let text = with(space(), "/cell_fields", fields).to_string();
+        // (this one is not turned as the simulator has them: what is said of that is past the fields)
+        read_to_run(text.as_bytes(), 3).unwrap_err().to_string()
+    };
+    let odd = "Its field 'cell_fields' is not a list of names, each with its numbers.";
+    for fields in [
+        json!([]),
+        json!([["size", []]]),
+        json!([["a", [1, 2.5]], ["b", [0.0]]]),
+    ] {
+        assert!(!of(fields.clone()).contains(odd), "{fields}");
+    }
+    for fields in [
+        json!(null),
+        json!({"size": [1.0]}),
+        json!(["size"]),
+        json!([["size"]]),
+        json!([["size", 1.0]]),
+        json!([[1, [1.0]]]),
+        json!([["size", ["1"]]]),
+        json!([["size", [null]]]),
+        json!([["size", [1.0], 2]]),
+    ] {
+        let why = of(fields.clone());
+        assert!(why.ends_with(odd), "{fields}: {why}");
+    }
+    // (for drawing they are passed over)
+    assert!(
+        read(
+            with(space(), "/cell_fields", json!(1))
+                .to_string()
+                .as_bytes()
+        )
+        .is_ok()
+    );
 }
 
 #[test]
