@@ -181,11 +181,13 @@ impl Studio {
         ask
     }
 
-    /// The status bar. What the window says `beside` the store follows what is said of that.
+    /// The status bar. What the window says `beside` the store follows what is said of that, and has
+    /// the room it `needs` (points) before the words on the store.
     pub(super) fn status_bar(
         &self,
         ui: &mut Ui,
         cpu_ms: Option<f32>,
+        needs: f32,
         beside: impl FnOnce(&mut Ui),
     ) {
         let t = theme_in(ui);
@@ -220,25 +222,32 @@ impl Studio {
                 ui.label(mono(state));
             });
             // (words that find no room are left out, rather than drawn over others)
-            let fits = |ui: &Ui, words: &RichText| {
+            let fits = |ui: &Ui, words: &RichText, needs: f32| {
                 let words = egui::WidgetText::from(words.clone()).into_galley(
                     ui,
                     Some(egui::TextWrapMode::Extend),
                     f32::INFINITY,
                     egui::TextStyle::Monospace,
                 );
-                words.size().x <= ui.available_width()
+                let after = match needs {
+                    0.0 => 0.0,
+                    needs => needs + ui.spacing().item_spacing.x,
+                };
+                words.size().x + after <= ui.available_width()
             };
             // on a phone, what is held where it fits beside the state, and no more
             let held = mono(crate::mesh::held(&self.stage, &self.dataset));
             if self.narrow {
-                if fits(ui, &held) {
+                if fits(ui, &held, needs) {
                     ui.label(held);
                 }
                 beside(ui);
                 return;
             }
-            ui.label(held);
+            let holds = fits(ui, &held, needs);
+            if holds {
+                ui.label(held);
+            }
             let g = &self.grid;
             let what = match (self.presenter.mesh_source(), &self.dataset.geometry) {
                 (Some(mesh), _) => crate::mesh::describe(&mesh.summary()),
@@ -258,7 +267,10 @@ impl Studio {
                     format_value(g.voxel_size)
                 ),
             };
-            ui.label(mono(what));
+            let what = mono(what);
+            if holds && fits(ui, &what, needs) {
+                ui.label(what);
+            }
             beside(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let adapter = self.stage.worker_adapter().unwrap_or(&self.adapter);
@@ -266,7 +278,7 @@ impl Studio {
                 let ms = cpu_ms.map(|ms| format!("{ms:.1} ms cpu"));
                 let words = [Some(adapter.to_owned()), note, ms];
                 for words in words.into_iter().flatten().map(mono) {
-                    if !fits(ui, &words) {
+                    if !fits(ui, &words, 0.0) {
                         break;
                     }
                     ui.label(words);

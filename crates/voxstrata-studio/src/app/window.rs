@@ -154,7 +154,7 @@ impl StudioApp {
         let mut asks = Vec::new();
         let editor = self.has_model_editor();
         #[cfg(not(target_arch = "wasm32"))]
-        let mut shows_service = false;
+        let mut pressed = None;
         let Some(s) = self.studio.as_mut() else {
             return;
         };
@@ -189,7 +189,10 @@ impl StudioApp {
             page,
         ));
         #[cfg(not(target_arch = "wasm32"))]
-        commands.push(settings::command());
+        {
+            commands.extend(self.model_editor.commands(building));
+            commands.push(settings::command());
+        }
         if let Some(id) = s.palette.show(&ctx, &commands) {
             match build::asked_by(&id) {
                 Some(ask) => asks.push(ask),
@@ -219,10 +222,14 @@ impl StudioApp {
             .frame(bar(p.panel, 12.0))
             .show(ui, |ui| {
                 let cpu_ms = frame.info().cpu_usage.map(|c| c * 1000.0);
-                s.status_bar(ui, cpu_ms, |_ui| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let needs = self.model_editor.bar_needs(ui);
+                #[cfg(target_arch = "wasm32")]
+                let needs = 0.0;
+                s.status_bar(ui, cpu_ms, needs, |_ui| {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        shows_service = self.model_editor.status_ui(_ui);
+                        pressed = self.model_editor.bar_ui(_ui);
                     }
                 });
             });
@@ -424,8 +431,8 @@ impl StudioApp {
             self.copy_asked = true;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if shows_service {
-            self.show_model_editor();
+        if let Some(pressed) = pressed {
+            self.do_in_bar(pressed);
         }
         for ask in asks {
             self.do_build(ask);

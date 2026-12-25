@@ -356,6 +356,8 @@ impl StudioApp {
             return self.follow_page_runs(ctx);
         }
         if self.builder.is_none() {
+            // (a simulation of the model editor goes without a study)
+            self.follow_closing(ctx);
             return self.follow_meshes_kept(ctx);
         }
         self.make_runner(ctx);

@@ -130,14 +130,18 @@ impl Toasts {
                             color: p.shadow,
                         })
                         .show(ui, |ui| {
-                            ui.set_max_width(320.0);
+                            // (with its margins and those of the window)
+                            let room = ui.ctx().content_rect().width() - 56.0;
+                            ui.set_max_width(room.clamp(0.0, 480.0));
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(icon)
                                         .font(FontId::proportional(16.0))
                                         .color(color),
                                 );
-                                ui.label(egui::RichText::new(&toast.text).color(p.text));
+                                // (words in a row do not wrap by themselves)
+                                let text = egui::RichText::new(&toast.text).color(p.text);
+                                ui.add(egui::Label::new(text).wrap());
                             });
                         });
                 }
@@ -166,6 +170,27 @@ impl Toasts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_message_stays_in_a_narrow_window() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+        let mut toasts = Toasts::default();
+        let long = format!("It is not in /{} any more.", "a-folder/".repeat(30));
+        toasts.add(&ctx, ToastKind::Error, long, 5.0);
+        // (its place is known from the second pass on)
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| toasts.show(ui.ctx()));
+            output.textures_delta.clear();
+        }
+        let shown = ctx.memory(|m| m.area_rect(Id::unique("voxstrata-ui-toasts")));
+        let shown = shown.expect("it is shown");
+        assert!(screen.contains_rect(shown), "{shown:?}");
+    }
 
     #[test]
     fn toasts_merge_repeats_and_keep_at_most_four() {

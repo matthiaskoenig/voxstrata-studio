@@ -1,5 +1,5 @@
-//! A window that closes over a run or the build of a mesh: it asks, stops them, and waits for
-//! their end.
+//! A window that closes over a run, the build of a mesh or a simulation of the model editor: it
+//! asks, stops them, and waits for their end.
 
 use crate::app::StudioApp;
 use crate::app::build::Question;
@@ -17,10 +17,11 @@ pub(super) enum Closing {
 }
 
 impl StudioApp {
-    /// Whether a run or a mesh that is built keeps the window open that is to close: then the user
-    /// is asked, or was.
+    /// Whether a run, a mesh that is built or a simulation of the model editor keeps the window open
+    /// that is to close: then the user is asked, or was.
     pub(in crate::app) fn run_holds(&mut self) -> bool {
-        if self.running.closing == Closing::No && self.running.works() {
+        let works = self.running.works() || self.model_editor.simulates();
+        if self.running.closing == Closing::No && works {
             self.running.closing = Closing::Asked;
         }
         self.running.closing != Closing::No
@@ -32,7 +33,8 @@ impl StudioApp {
     }
 
     pub(super) fn follow_closing(&mut self, ctx: &egui::Context) {
-        if self.running.closing == Closing::No || self.running.works() {
+        let works = self.running.works() || self.model_editor.simulates();
+        if self.running.closing == Closing::No || works {
             return;
         }
         let stopped = std::mem::take(&mut self.running.closing) == Closing::Stopping;
@@ -77,14 +79,28 @@ impl StudioApp {
                 "The mesh of {name} is being built. Nothing of it is kept."
             ));
         }
-        let title = match (runs, meshes) {
-            (true, true) => "Stop the run and the mesh, and close?",
-            (false, true) => "Stop the mesh and close?",
-            _ => "Stop the run and close?",
+        let simulates = self.model_editor.simulates();
+        if simulates {
+            let what =
+                "A simulation of the model editor is running. Nothing of its result is kept.";
+            body.push(what.into());
+        }
+        let all = [
+            (runs, "the run"),
+            (meshes, "the mesh"),
+            (simulates, "the simulation"),
+        ];
+        let all: Vec<_> = all.iter().filter(|(on, _)| *on).map(|(_, w)| *w).collect();
+        let title = match all.as_slice() {
+            [first @ .., last] if !first.is_empty() => {
+                format!("Stop {} and {last}, and close?", first.join(", "))
+            }
+            // (one that ended just now is still asked about in this pass)
+            all => format!("Stop {} and close?", all.first().unwrap_or(&"the run")),
         };
         let question = Question {
             id: "stop-and-close",
-            title: title.into(),
+            title,
             body,
             buttons: &["Stop and close", "Cancel"],
             focus: 1,
@@ -95,6 +111,10 @@ impl StudioApp {
                 self.running.closing = Closing::Stopping;
                 self.stop_run();
                 self.stop_mesh();
+                // (together with these, while the window still draws)
+                if self.model_editor.simulates() {
+                    self.model_editor.stop();
+                }
                 ctx.request_repaint();
             }
             Some(_) => {

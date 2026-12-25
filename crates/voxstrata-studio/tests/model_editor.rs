@@ -1,13 +1,18 @@
 //! The service of the model editor in the window: started from what the settings name, how it is
 //! said in the status bar and in its dialog, and stopped as the window closes. The service is a
-//! fake; each test checks that nothing is left of what it started.
+//! fake; each test checks that nothing is left of what it started. What the editor gives to the
+//! window, and the way back to it, are in `model_editor/studio.rs`.
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "common/archive.rs"]
+mod archive;
 #[path = "common/bench.rs"]
 mod bench;
 #[path = "common/build.rs"]
 mod build;
 mod common;
+#[path = "model_editor/studio.rs"]
+mod studio;
 #[path = "../../voxstrata-compute/tests/supervised/mod.rs"]
 mod supervised;
 
@@ -35,7 +40,10 @@ struct Editor {
 
 impl Editor {
     fn new(script: Value) -> Editor {
-        let bench = Bench::new(json!({}));
+        Editor::of(Bench::new(json!({})), script)
+    }
+
+    fn of(bench: Bench, script: Value) -> Editor {
         let dir = bench.dir.path().join("service");
         std::fs::create_dir(&dir).unwrap();
         let editor = Editor {

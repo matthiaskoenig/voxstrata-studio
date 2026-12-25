@@ -66,6 +66,9 @@ pub(super) struct Opening {
     pub(super) path: Option<String>,
     /// Whether it is the store shown, made again since.
     pub(super) again: bool,
+    /// The view it is to open in, where it is a result of the model editor.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) of_editor: Option<Box<PageLink>>,
     /// The store, or why it did not open.
     pub(super) answer: mpsc::Receiver<Result<Dataset, OpenError>>,
 }
@@ -415,6 +418,8 @@ impl StudioApp {
             address,
             path,
             again,
+            #[cfg(not(target_arch = "wasm32"))]
+            of_editor: None,
             answer,
         });
     }
@@ -435,6 +440,8 @@ impl StudioApp {
             address,
             path,
             again,
+            #[cfg(not(target_arch = "wasm32"))]
+            of_editor,
             ..
         }) = self.opening.take()
         else {
@@ -442,6 +449,10 @@ impl StudioApp {
         };
         if let Some(view) = &mut self.server {
             view.set_opening(None);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(view) = of_editor {
+            return self.show_editor_result(ctx, answer, *view);
         }
         match (answer, again) {
             (Ok(dataset), true) => {
@@ -831,7 +842,10 @@ impl StudioApp {
             self.page_folders(),
         ));
         #[cfg(not(target_arch = "wasm32"))]
-        out.push(super::settings::command());
+        {
+            out.extend(self.model_editor.commands(self.building()));
+            out.push(super::settings::command());
+        }
         out.extend(ThemeKind::ALL.map(|kind| {
             Command::new(
                 &format!("theme.{kind:?}"),

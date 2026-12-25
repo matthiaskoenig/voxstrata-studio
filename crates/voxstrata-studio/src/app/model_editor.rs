@@ -1,7 +1,11 @@
 //! The model editor in the window: its service, started when it is asked for from what the settings
 //! name, its state in the status bar and in a dialog, and stopped as the window closes; and its
 //! page, which a host of Studio's serves to the user's browser. The work is that of
-//! [`voxstrata_compute::compose`].
+//! [`voxstrata_compute::compose`]. What the editor gives to the window is in [`told`], the way back
+//! from a study to its composition in [`edit`].
+
+mod edit;
+mod told;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -9,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Color32, Context, FontId, Frame, Margin, OpenUrl, Panel, RichText, Role, Sense,
-    TextStyle, Ui, WidgetInfo, vec2,
+    Align2, Color32, Context, FontId, Frame, Margin, OpenUrl, Panel, RichText, Sense, TextStyle,
+    Ui, vec2,
 };
 use voxstrata_compute::compose::host::Host;
 use voxstrata_compute::compose::rpc::Core;
@@ -19,11 +23,15 @@ use voxstrata_compute::find::{self, Stop};
 use voxstrata_ui::widgets::{ToastKind, dialog, icon_button, primary_button, secondary_button};
 use voxstrata_ui::{icons, text, theme, theme_in, weight};
 
+use self::edit::Editing;
+pub(super) use self::told::{Entry, Offered};
+use self::told::{Inbox, Simulated};
 use super::StudioApp;
 use super::closing::waiting;
 use super::settings::named;
 use crate::Url;
 use crate::builder::log::{LOG_LINES, LogHeight, log_ui};
+use crate::builder::take_in::OriginService;
 use crate::reads::Reads;
 use crate::settings::{Asked, ComposeSettings, Environment, Grade, Item, check};
 
@@ -46,8 +54,20 @@ pub(super) struct ModelEditorPart {
     /// Whether it is to be started, once the settings are there and the one before it ended.
     wanted: bool,
     /// What the settings name, looked for on the disk.
-    looking: Reads<Result<Plan, String>>,
+    looking: Reads<Result<(Plan, OriginService), String>>,
     service: Option<Service>,
+    /// Which service it is, as a study says it that is taken in from there.
+    origin: Option<OriginService>,
+    /// What decides on the calls to it.
+    core: Option<Arc<Core>>,
+    /// What the editor asked for since the last pass.
+    inbox: Inbox,
+    /// The last study of the editor, until it is taken in or dismissed.
+    offered: Option<Offered>,
+    /// The last simulation that ended, until its result is opened or it is dismissed.
+    simulated: Option<Simulated>,
+    /// The way back from the study open to its composition.
+    editing: Editing,
     /// What serves the editor's page before the service, from when that listens until the next is
     /// started: until then a page left open is told what is wrong.
     host: Option<Host>,
@@ -108,6 +128,20 @@ impl ModelEditorPart {
             && self.looking.in_flight() == 0
             && !self.service.as_ref().is_some_and(Service::stopping)
             && !self.service.as_ref().is_some_and(Service::asking)
+            && self.inbox.is_empty()
+            && self.editing.settled()
+    }
+
+    /// Whether a question waits for its answer.
+    pub(super) fn asks(&self) -> bool {
+        self.editing.asks()
+    }
+
+    /// Whether the editor waits for a simulation of a service that ends with Studio. One that is
+    /// stopped already is given up.
+    pub(super) fn simulates(&self) -> bool {
+        let stops = self.service.as_ref().is_some_and(Service::stopping);
+        self.lives() && !stops && self.core.as_ref().is_some_and(|core| core.simulating())
     }
 
     /// Whether its dialog is open.
@@ -141,7 +175,7 @@ impl ModelEditorPart {
     }
 
     /// Starts none that is not started yet, and stops the one there is.
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.wanted = false;
         self.looking = Reads::default();
         if let Some(service) = &self.service {
@@ -178,9 +212,12 @@ impl ModelEditorPart {
             return;
         };
         if self.host.is_none() && self.no_host.is_none() {
-            // (the window shows nothing yet of what comes by the editor)
-            let core = Core::new(upstream, Arc::new(|_| {}));
-            match Host::start(Arc::new(core), Arc::new(Instant::now)) {
+            let core = Arc::new(Core::new(
+                upstream,
+                self.inbox.told(ctx, self.origin.clone()),
+            ));
+            self.core = Some(core.clone());
+            match Host::start(core, Arc::new(Instant::now)) {
                 Ok(host) => self.host = Some(host),
                 Err(e) => self.no_host = Some(e.to_string()),
             }
@@ -190,43 +227,6 @@ impl ModelEditorPart {
         {
             ctx.open_url(OpenUrl::new_tab(host.address(None)));
         }
-    }
-
-    /// Whether the status bar has something to say of it.
-    pub(super) fn has_status(&self) -> bool {
-        !matches!(self.status(), Status::Off)
-    }
-
-    /// Says in the status bar how it is; whether it was pressed.
-    pub(super) fn status_ui(&self, ui: &mut Ui) -> bool {
-        let t = theme_in(ui);
-        let p = t.palette;
-        let (dot, word) = match self.status() {
-            Status::Off => return false,
-            Status::Starting => (p.warning, "starting"),
-            Status::Running(_) => (p.success, "running"),
-            Status::Stopping => (p.warning, "stopping"),
-            Status::Ended(_) => (p.error, "ended"),
-        };
-        let said = format!("{TITLE}: {word}");
-        let shown = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 3.0, dot);
-            let mono = RichText::new(&said).monospace().size(t.text.small);
-            let label = egui::Label::new(mono.color(p.muted)).selectable(false);
-            ui.add(label.extend().sense(Sense::click()))
-        });
-        let label = shown.inner;
-        label.widget_info(|| WidgetInfo::labeled(Role::Button, true, &said));
-        if label.hovered() || label.has_focus() {
-            let line = egui::Stroke::new(1.0, p.muted);
-            let under = label.rect.bottom() - 1.0;
-            ui.painter().hline(label.rect.x_range(), under, line);
-        }
-        label
-            .on_hover_text("Show the service of the model editor")
-            .clicked()
     }
 
     /// Draws what is known of it in its dialog; what is asked.
@@ -386,13 +386,26 @@ fn line(ui: &mut Ui, (icon, color): (&str, Color32), words: RichText) {
     ui.add_space(2.0);
 }
 
+/// The service that `compose` names, as an origin names it. This waits for the disk.
+fn service_of(compose: &ComposeSettings) -> OriginService {
+    edit::as_known(match &compose.address {
+        Some(address) => OriginService::Named {
+            address: address.clone(),
+        },
+        None => OriginService::Started {
+            root: compose.root.clone(),
+        },
+    })
+}
+
 /// What `compose` and the setting of the `simulator` ask for, looked for on this machine; or why
 /// nothing can be started. This waits for the disk.
 fn plan(
     compose: ComposeSettings,
     simulator: Option<PathBuf>,
     env: Environment,
-) -> Result<Plan, String> {
+) -> Result<(Plan, OriginService), String> {
+    let service = service_of(&compose);
     let change =
         |item: Item, why: String| format!("{why} Change \"{}\" in the Settings.", named(item).0);
     let texts = crate::settings::Settings {
@@ -415,7 +428,7 @@ fn plan(
             return Err(why);
         }
         let address = Url::parse(address).map_err(|e| change(Item::Address, format!("{e}.")))?;
-        return Ok(Plan::Named(address));
+        return Ok((Plan::Named(address), service));
     }
     let mut command = compose.command;
     let first = command.first().map(PathBuf::from).unwrap_or_default();
@@ -440,7 +453,7 @@ fn plan(
         studio,
         simulator,
     };
-    Ok(Plan::Own(launch, none))
+    Ok((Plan::Own(launch, none), service))
 }
 
 impl StudioApp {
@@ -487,6 +500,8 @@ impl StudioApp {
             part.failed = None;
             part.no_simulator = None;
             part.service = None;
+            part.origin = None;
+            part.core = None;
             part.host = None;
             part.no_host = None;
             part.log.clear();
@@ -509,11 +524,16 @@ impl StudioApp {
                 Arc::new(move || ctx.request_repaint())
             };
             match found {
-                Ok(Plan::Own(launch, none)) => {
-                    part.no_simulator = none;
-                    part.service = Some(Service::start(launch, wake));
+                Ok((plan, origin)) => {
+                    part.origin = Some(origin);
+                    part.service = Some(match plan {
+                        Plan::Own(launch, none) => {
+                            part.no_simulator = none;
+                            Service::start(launch, wake)
+                        }
+                        Plan::Named(address) => Service::named(address, wake),
+                    });
                 }
-                Ok(Plan::Named(address)) => part.service = Some(Service::named(address, wake)),
                 Err(why) => {
                     part.failed = Some(why.clone());
                     told = Some(why);
@@ -539,13 +559,15 @@ impl StudioApp {
         {
             self.note(ctx, ToastKind::Error, why);
         }
+        self.follow_told(ctx);
+        self.follow_editing(ctx);
         self.follow_service_closing(ctx);
     }
 
     /// Draws the status bar of a window that shows no store, which has none else, while there is a
-    /// service.
+    /// service, or something of the editor's.
     pub(super) fn model_editor_bar(&mut self, ui: &mut Ui) {
-        if !self.model_editor.has_status() {
+        if !self.model_editor.has_bar() {
             return;
         }
         let p = theme_in(ui).palette;
@@ -554,11 +576,11 @@ impl StudioApp {
             .inner_margin(Margin::symmetric(12, 0));
         let bar = Panel::bottom("status-bar").exact_size(24.0).frame(frame);
         let shown = bar.show(ui, |ui| {
-            ui.horizontal_centered(|ui| self.model_editor.status_ui(ui))
+            ui.horizontal_centered(|ui| self.model_editor.bar_ui(ui))
                 .inner
         });
-        if shown.inner {
-            self.show_model_editor();
+        if let Some(asked) = shown.inner {
+            self.do_in_bar(asked);
         }
     }
 
@@ -594,6 +616,7 @@ impl StudioApp {
             Act::Stop => {
                 part.stop();
                 part.opens = false;
+                part.editing.give_up();
             }
             Act::Open => {
                 part.opens = true;
@@ -622,6 +645,7 @@ impl StudioApp {
         let part = &mut self.model_editor;
         part.stop();
         part.opens = false;
+        part.editing.give_up();
         part.shown = false;
         if part.lives() && part.closing.is_none() {
             part.closing = Some(self.base.ctx.input(|i| i.time));

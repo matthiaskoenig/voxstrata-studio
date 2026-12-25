@@ -553,6 +553,12 @@ impl StudioApp {
         self.studio.as_ref()?.dataset.remote_mesh.clone()
     }
 
+    /// Whether the model editor waits for a simulation of the service that Studio started.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn model_editor_simulates(&self) -> bool {
+        self.model_editor.simulates()
+    }
+
     /// The number of messages (toasts) the window has shown so far: its store's, or the
     /// window's before a store opens (a run's page).
     pub fn messages_shown(&self) -> usize {

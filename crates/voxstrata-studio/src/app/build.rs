@@ -20,6 +20,8 @@ use voxstrata_ui::{icons, text, theme, theme_in, weight};
 use super::build_scene::SceneUi;
 #[cfg(not(target_arch = "wasm32"))]
 use super::closing::Writes;
+#[cfg(not(target_arch = "wasm32"))]
+use super::model_editor::Offered;
 use super::page_runs::PagePart;
 use super::page_studies::{self, Several};
 use super::start::FolderFor;
@@ -67,6 +69,12 @@ pub(super) enum Ask {
     TakeIn,
     /// Show the service of the model editor, started where none runs.
     ModelEditor,
+    /// Take in the study the model editor has.
+    TakeStudy,
+    /// Open the composition in the model editor that the study came from.
+    EditModel,
+    /// Open the result of the simulation that ended in the model editor.
+    OpenSimulated,
     /// Run the study, or stop its run.
     Run,
     Stop,
@@ -154,6 +162,9 @@ pub(super) enum Next {
     ShowDemo(Box<demos::Asked>, Box<demos::Read>),
     /// This draft is opened.
     Restore(Box<Draft>),
+    /// This study of the model editor is taken in, and opened then.
+    #[cfg(not(target_arch = "wasm32"))]
+    TakeIn(Box<Offered>),
     /// A new one is begun.
     New,
     /// The window closes.
@@ -296,6 +307,12 @@ impl BuildMode {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn saves_go(&self) -> bool {
         self.saving() || self.replace.is_some()
+    }
+
+    /// What was given up for a study that does not come is not given up.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn give_nothing_up(&mut self) {
+        self.discarded = None;
     }
 
     /// The window stays open: what was given up as it was to close is not given up.
@@ -445,6 +462,9 @@ pub(super) fn asked_by(id: &str) -> Option<Ask> {
         "build.messages" => Ask::Messages,
         "build.take_in" => Ask::TakeIn,
         "build.model_editor" => Ask::ModelEditor,
+        "build.take_study" => Ask::TakeStudy,
+        "build.edit_model" => Ask::EditModel,
+        "build.open_simulated" => Ask::OpenSimulated,
         "build.run" => Ask::Run,
         "build.stop" => Ask::Stop,
         "build.mesh" => Ask::Mesh,
@@ -954,7 +974,7 @@ impl StudioApp {
         }
     }
 
-    fn go(&mut self, next: Next) {
+    pub(super) fn go(&mut self, next: Next) {
         let ctx = self.base.ctx.clone();
         ctx.request_repaint();
         match next {
@@ -963,6 +983,8 @@ impl StudioApp {
                 self.show_study(doc, place);
             }
             Next::Restore(draft) => self.restore(*draft),
+            #[cfg(not(target_arch = "wasm32"))]
+            Next::TakeIn(offered) => self.take_in_entry(offered.entry, offered.service),
             Next::Close => {
                 if !self.writes_hold() && !self.run_holds() && !self.service_holds() {
                     self.build.given_up = true;
@@ -996,13 +1018,19 @@ impl StudioApp {
         }
     }
 
+    /// Whether the user gave up what is not saved of the study open, as it is now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn given_up(&self) -> bool {
+        let open = self.builder.as_ref();
+        let present = open.map(|b| (b.document(), b.doc.revision()));
+        self.build.discarded.is_some() && self.build.discarded == present
+    }
+
     /// Closes the window now that its run or its service ended, or its files are written. What was
     /// edited since it was given up is asked about.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn close_now(&mut self) {
-        let open = self.builder.as_ref();
-        let present = open.map(|b| (b.document(), b.doc.revision()));
-        match self.build.discarded.is_some() && self.build.discarded == present {
+        match self.given_up() {
             true => self.go(Next::Close),
             false => self.leave(Next::Close),
         }
@@ -1450,7 +1478,7 @@ impl StudioApp {
     /// Whether a question about studies and their runs waits for its answer.
     fn asks_of_build(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.taking_in.asks() {
+        if self.taking_in.asks() || self.model_editor.asks() {
             return true;
         }
         self.build.asks() || self.running.asks() || self.awaits_writes() || self.service_stops()
@@ -1532,6 +1560,12 @@ impl StudioApp {
             (Ask::TakeIn, _) => self.pick_study_archive(),
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::ModelEditor, _) => self.open_model_editor(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::TakeStudy, _) => self.take_study(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::EditModel, _) => self.edit_model(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Ask::OpenSimulated, _) => self.open_simulated(),
             (Ask::Run, _) => self.ask_run(),
             (Ask::Stop, _) => self.stop_run(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1539,7 +1573,16 @@ impl StudioApp {
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::StopMesh, _) => self.stop_mesh(),
             #[cfg(target_arch = "wasm32")]
-            (Ask::TakeIn | Ask::ModelEditor | Ask::Mesh | Ask::StopMesh, _) => {}
+            (
+                Ask::TakeIn
+                | Ask::ModelEditor
+                | Ask::TakeStudy
+                | Ask::EditModel
+                | Ask::OpenSimulated
+                | Ask::Mesh
+                | Ask::StopMesh,
+                _,
+            ) => {}
             (Ask::Result, _) => self.ask_folder(FolderFor::Open),
             (Ask::Search, _) => match &mut self.studio {
                 Some(s) => s.palette.open = true,
@@ -1631,6 +1674,7 @@ impl StudioApp {
             }
             self.take_in_dialogs(ctx);
             self.service_dialog(ctx);
+            self.other_service_dialog(ctx);
         }
     }
 
@@ -1679,6 +1723,11 @@ impl StudioApp {
                 format!("{} is opened in its place.", asked.demo.title())
             }
             Next::Restore(draft) => format!("The draft of {} is opened in its place.", draft.name),
+            #[cfg(not(target_arch = "wasm32"))]
+            Next::TakeIn(offered) => {
+                let id = offered.entry.name();
+                format!("The study {id} of the model editor is taken in and opened in its place.")
+            }
             Next::New => "A new study is begun in its place.".to_owned(),
             Next::Close => "Studio closes.".to_owned(),
         };

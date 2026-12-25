@@ -53,6 +53,7 @@ js-sys.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
+base64.workspace = true
 image.workspace = true
 voxstrata-io = { workspace = true, features = ["testing"] }
 voxstrata-compute = { workspace = true, features = ["testing"] }

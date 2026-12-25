@@ -10,10 +10,11 @@ use voxstrata_data::BoxFuture;
 use voxstrata_doc::command::{At, Command, Edit, Part};
 
 use super::StudioApp;
-use super::build::{FilePicker, Question};
+use super::build::{FilePicker, Next, Question, Where};
+use super::model_editor::Entry;
 use super::start::FolderFor;
 use crate::builder::Builder;
-use crate::builder::take_in::{Left, TakeInError, left_in};
+use crate::builder::take_in::{Left, Origin, OriginService, TakeInError, left_in};
 use crate::reads::Reads;
 use crate::unzip::Limits;
 
@@ -24,11 +25,14 @@ const VESSELS: &str = "Rectangle_quad_10";
 /// The most names of files that a question lists.
 const NAMED: usize = 6;
 
-/// An archive as it was read, and its path.
+/// An archive on its way.
 #[derive(Clone)]
 struct Archive {
-    path: PathBuf,
+    /// Its file; none for one that the model editor gave.
+    path: Option<PathBuf>,
     bytes: Arc<[u8]>,
+    /// Where its study came from. (That is known of a model editor that runs, not of a file.)
+    origin: Option<Origin>,
 }
 
 /// What came of an archive and a folder, and what was left there before.
@@ -106,7 +110,11 @@ fn read(path: PathBuf) -> Result<Archive, String> {
         ));
     }
     let bytes = std::fs::read(&path).map_err(failed)?.into();
-    Ok(Archive { path, bytes })
+    Ok(Archive {
+        path: Some(path),
+        bytes,
+        origin: None,
+    })
 }
 
 /// Says what is `left` of a taking in that nobody ended, and what to do with it.
@@ -153,10 +161,40 @@ impl StudioApp {
             .spawn_waking(&ctx, async move { asked.await.map(read) });
     }
 
-    /// The folder the archive lies in, where the dialog for the study's own starts.
+    /// Asks for a folder for the study `entry` of the model editor's `service`, and takes it in
+    /// there.
+    pub(super) fn take_in_entry(&mut self, entry: Entry, service: OriginService) {
+        let ctx = self.base.ctx.clone();
+        if self.taking_in.busy() {
+            let why = "An archive is being taken in already. Finish or cancel that first.";
+            return self.not_taken_in(&ctx, why.to_owned());
+        }
+        let origin = Origin {
+            composition: entry.composition,
+            service,
+        };
+        let archive = Archive {
+            path: None,
+            bytes: entry.archive,
+            origin: Some(origin),
+        };
+        self.ask_folder_of(&ctx, archive);
+    }
+
+    fn ask_folder_of(&mut self, ctx: &egui::Context, archive: Archive) {
+        if self.folders.in_flight() > 0 {
+            let why = "A folder is being chosen already. Finish or cancel that first.";
+            return self.not_taken_in(ctx, why.to_owned());
+        }
+        self.taking_in.archive = Some(archive);
+        self.ask_folder(FolderFor::TakeIn);
+    }
+
+    /// Where the dialog for the study's folder starts: where the archive lies, else where the study
+    /// open does.
     pub(super) fn archive_folder(&self) -> Option<PathBuf> {
-        let archive = self.taking_in.archive.as_ref()?;
-        archive.path.parent().map(Path::to_owned)
+        let path = self.taking_in.archive.as_ref()?.path.as_ref();
+        path.map_or_else(|| self.study_folder(), |path| Some(path.parent()?.into()))
     }
 
     /// Takes what came of the archive, whether the window is drawn or not.
@@ -164,14 +202,7 @@ impl StudioApp {
         for archive in self.taking_in.picked.take().into_iter().flatten() {
             match archive {
                 Err(why) => self.not_taken_in(ctx, why),
-                Ok(_) if self.folders.in_flight() > 0 => {
-                    let why = "A folder is being chosen already. Finish or cancel that first.";
-                    self.not_taken_in(ctx, why.to_owned());
-                }
-                Ok(archive) => {
-                    self.taking_in.archive = Some(archive);
-                    self.ask_folder(FolderFor::TakeIn);
-                }
+                Ok(archive) => self.ask_folder_of(ctx, archive),
             }
         }
         for (archive, folder, left, taken) in self.taking_in.taken.take() {
@@ -181,7 +212,12 @@ impl StudioApp {
                 Ok(study) => {
                     self.taking_in.opens = Some(study.clone());
                     self.taking_in.left = left;
-                    self.open_study(study);
+                    self.model_editor.taken_in(&archive.bytes);
+                    // (what was given up for this one was asked about before the folder was)
+                    match self.given_up() {
+                        true => self.go(Next::Open(Where::File(study))),
+                        false => self.open_study(study),
+                    }
                 }
                 Err(TakeInError::Exists(names)) => {
                     self.taking_in.exists = Some(Exists {
@@ -207,22 +243,24 @@ impl StudioApp {
     }
 
     fn not_taken_in(&mut self, ctx: &egui::Context, why: String) {
-        self.stay_open();
+        // (the study that was given up for it stays, and is asked about again)
+        self.build.keep_open();
         self.study_failed(ctx, "The archive could not be taken in", why);
     }
 
     /// Takes the archive into the folder chosen for it; none was: it is forgotten.
     pub(super) fn take_in_to(&mut self, folder: Option<PathBuf>) {
-        if let (Some(archive), Some(folder)) = (self.taking_in.archive.take(), folder) {
-            self.take_archive_in(archive, folder, false);
+        match (self.taking_in.archive.take(), folder) {
+            (Some(archive), Some(folder)) => self.take_archive_in(archive, folder, false),
+            // (the study that was given up for it stays)
+            _ => self.build.give_nothing_up(),
         }
     }
 
     fn take_archive_in(&mut self, archive: Archive, folder: PathBuf, overwrite: bool) {
         let ctx = self.base.ctx.clone();
-        // (what is known of where it came from is told by a model editor that runs, not by a file)
-        let disk = &self.build.disk;
-        let taken = disk.take_in(archive.bytes.clone(), folder.clone(), overwrite, None);
+        let (disk, origin) = (&self.build.disk, archive.origin.clone());
+        let taken = disk.take_in(archive.bytes.clone(), folder.clone(), overwrite, origin);
         self.taking_in.taken.spawn_waking(&ctx, async move {
             // (it was told with the question whether files are replaced)
             let left = match overwrite {
@@ -337,7 +375,10 @@ impl StudioApp {
                         self.take_archive_in(exists.archive, exists.folder, true);
                     }
                 }
-                Some(_) => self.taking_in.exists = None,
+                Some(_) => {
+                    self.taking_in.exists = None;
+                    self.build.give_nothing_up();
+                }
             }
             return;
         }

@@ -13,10 +13,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use voxstrata_data::BoxFuture;
 
 use super::STUDY_FILE;
-use super::files::{MAX_MODEL, MAX_SCENE, MAX_STUDY, larger};
+use super::files::{self, MAX_MODEL, MAX_SCENE, MAX_STUDY, larger};
 use crate::ending::{self, Writing};
 use crate::unzip::{Limits, unzip};
 
@@ -54,6 +55,28 @@ pub enum OriginService {
         /// Its address.
         address: String,
     },
+}
+
+/// The most bytes read of [`ORIGIN_FILE`]. What Studio writes is far below that.
+const MAX_ORIGIN: u64 = 1 << 20;
+
+/// What the [`ORIGIN_FILE`] in `folder` says; none where there is none. Or why it cannot be read, in
+/// a sentence. This waits for the disk.
+pub fn origin_in(folder: &Path) -> Option<Result<Origin, String>> {
+    let bytes = match files::read(&folder.join(ORIGIN_FILE), MAX_ORIGIN, "it") {
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        bytes => bytes.map_err(|e| e.to_string()),
+    };
+    let origin = bytes.and_then(|bytes| {
+        let file: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if file["version"] != ORIGIN_VERSION {
+            return Err(format!("it is not of the version {ORIGIN_VERSION}"));
+        }
+        serde_json::from_value(file).map_err(|e| e.to_string())
+    });
+    Some(origin.map_err(|why| {
+        format!("{ORIGIN_FILE}, which says where the study came from, cannot be read: {why}.")
+    }))
 }
 
 /// The origin as its file has it.
