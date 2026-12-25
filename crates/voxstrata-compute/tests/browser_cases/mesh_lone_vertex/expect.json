@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "Vertex 6 is on no triangle.",
+    "says": "perfusion: perfusion solve failed: KSP DIVERGED_PC_FAILED (pressure on level 0)"
+  }
+}

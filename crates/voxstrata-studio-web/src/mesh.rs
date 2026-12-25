@@ -776,6 +776,10 @@ async fn answer(request: ToMesh) -> FromMesh {
     if let ToMesh::Check(ask) = &request {
         return FromMesh::Checked(voxstrata_studio::builder::checks::answer(ask));
     }
+    if let ToMesh::Supplied { bytes, dimension } = &request {
+        let answer = voxstrata_studio::builder::supplied::answer(bytes, *dimension).await;
+        return FromMesh::Supplied(answer);
+    }
     let opening = match &request {
         ToMesh::Open { url, token } => {
             let (url, token) = (url.clone(), token.clone());

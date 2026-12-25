@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "Tetrahedron 0 does not begin with the lowest of its vertices, followed by the next lowest.",
+    "says": "cannot load the mesh: PETSc error 62: invalid mesh: tetrahedron 0 [1, 0, 7, 3] is not in its canonical rotation"
+  }
+}

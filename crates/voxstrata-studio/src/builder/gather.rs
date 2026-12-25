@@ -14,6 +14,7 @@ use super::files::{MAX_SCENE, MAX_STUDY, file_name, larger};
 use super::memory::{
     Files, Inner, MAX_MODEL_HELD, below, folder_of, is_absolute, join, last_name, resolve,
 };
+use super::supplied;
 use crate::Url;
 use crate::reads::pause;
 use crate::unzip::{Limits, is_name, unzip_in_pieces};
@@ -389,6 +390,16 @@ pub async fn gather_within(
         let done = hold(shelf, &mut files, file.role, &path, &mut held).await;
         if let Err(why) = done {
             files.refuse(path, why);
+        }
+    }
+    // (a server is asked for what the study names, and lists nothing else)
+    if shelf.root().is_none() {
+        let of_mesh = [supplied::MESH, supplied::SCENE].map(|name| join(folder_of(study), name));
+        for path in &of_mesh {
+            let done = hold(shelf, &mut files, Role::Mesh, path, &mut held).await;
+            if let Err(why) = done {
+                files.refuse(of_mesh[0].clone(), why);
+            }
         }
     }
     Ok((doc, files.into()))

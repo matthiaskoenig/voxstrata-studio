@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "field 'D': PETSc error 86: Unknown type. Check for miss-spelling or missing package: https://petsc.org/release/install/install/#external-packages: Unknown TS type: foo",
+    "part": "study",
+    "pointer": "/solver/petsc_options"
+  }
+}

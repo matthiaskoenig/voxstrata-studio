@@ -271,6 +271,11 @@ impl Files {
         self.0.held.get(path)
     }
 
+    /// Why the file at `path` is not held, though it was looked for.
+    pub(crate) fn refused(&self, path: &str) -> Option<&str> {
+        self.0.refused.get(path).map(String::as_str)
+    }
+
     /// The paths of the files; the study and its scene are not among them.
     pub fn paths(&self) -> Vec<&str> {
         self.0.held.keys().map(String::as_str).collect()

@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "Tetrahedron 0 is turned inside out.",
+    "says": "cannot load the mesh: PETSc error 62: invalid mesh: tetrahedron 0 [0, 3, 1, 7] is not positively oriented (6 V = -1000000)"
+  }
+}

@@ -254,7 +254,10 @@ fn a_run_gets_its_own_folder_and_a_copy_of_the_study() {
         [["run", &path("study.json"), "--out", &path("out")]]
     );
     let log = std::fs::read_to_string(sub.join("run.log")).unwrap();
-    assert!(log.contains("one\ntwo\n") && log.contains("x\n"), "{log}");
+    // (what it says of errors comes by another pipe: it may stand between the two)
+    let line = |what: &str| log.lines().position(|line| line == what);
+    let (one, two) = (line("one"), line("two"));
+    assert!(one.is_some() && one < two && line("x").is_some(), "{log}");
     assert_eq!(bench.states(), [RunState::Starting, RunState::Running]);
     assert_eq!(bench.events[0], RunEvent::State(RunState::Starting));
     // where it is, once and before the simulator runs

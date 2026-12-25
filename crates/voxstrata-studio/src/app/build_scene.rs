@@ -775,12 +775,16 @@ fn give_mesh(
     renderer.remove_fem(gpu, FEM);
     renderer.set_atlas_budget(gpu, Some(1));
     *has = mesh.map(|mesh| {
-        let mut taken = renderer.add_fem(gpu, FEM, &mesh.geometry);
+        let give = |renderer: &mut Renderer| match &mesh.layout {
+            Some(layout) => renderer.add_fem_laid_out(gpu, FEM, &mesh.geometry, layout),
+            None => renderer.add_fem(gpu, FEM, &mesh.geometry),
+        };
+        let mut taken = give(renderer);
         if let Err(FemError::OverBudget { bytes, .. }) = taken {
             // (the renderer keeps a part of its budget for bricks, and at least one, of which
             // there are none here)
             renderer.set_atlas_budget(gpu, Some(bytes.saturating_mul(2).saturating_add(1 << 20)));
-            taken = renderer.add_fem(gpu, FEM, &mesh.geometry);
+            taken = give(renderer);
         }
         let taken = taken.map_err(|why| match why {
             FemError::NoVertexStorage { .. } => {

@@ -406,6 +406,9 @@ impl StudioApp {
         match draft.open() {
             Ok((doc, place)) => {
                 self.show_study(doc, place);
+                if let Some(builder) = &mut self.builder {
+                    builder.mesh_from_draft();
+                }
                 self.draft_restored(id);
             }
             Err(why) => {

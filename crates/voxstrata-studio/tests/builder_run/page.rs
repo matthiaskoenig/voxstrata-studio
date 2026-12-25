@@ -13,6 +13,7 @@ use voxstrata_compute::run::browser::{
 use voxstrata_compute::run::{BrowserOptions, StoreAt};
 use voxstrata_devhost::{Served, serve};
 use voxstrata_io::testing::Result4Builder;
+use voxstrata_studio::builder::draft::{Draft, Drafts, Unfit};
 use voxstrata_studio::builder::gather::{Entry, Room, Shelf, Unread};
 use voxstrata_studio::{PageRuns, PageStudies};
 
@@ -40,6 +41,40 @@ impl Shelf for Nowhere {
 
 type Files = Arc<Mutex<VecDeque<(String, Vec<u8>)>>>;
 
+/// A draft: its number and its bytes.
+type Drafted = (u64, Vec<u8>);
+
+/// The one draft a page keeps.
+#[derive(Clone, Default)]
+struct OneDraft(Arc<Mutex<Option<Drafted>>>);
+
+impl Drafts for OneDraft {
+    fn put(&self, draft: Draft) -> voxstrata_data::BoxFuture<'static, Result<(), String>> {
+        assert!(draft.is_whole());
+        *self.0.lock().unwrap() = Some((draft.id, draft.parts().concat()));
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn newest(
+        &self,
+        skip: Vec<u64>,
+    ) -> voxstrata_data::BoxFuture<'static, Result<Option<Draft>, Unfit>> {
+        let kept = self.0.lock().unwrap().clone();
+        let kept = kept.filter(|(id, _)| !skip.contains(id));
+        let kept = kept.map(|(_, bytes)| Draft::read(&bytes).unwrap());
+        Box::pin(std::future::ready(Ok(kept)))
+    }
+
+    fn clear(&self, id: u64) -> voxstrata_data::BoxFuture<'static, Result<(), String>> {
+        self.0.lock().unwrap().take_if(|(of, _)| *of == id);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn note(&self, _: &Draft) -> bool {
+        false
+    }
+}
+
 /// A page whose studies are those of the cases of the browser, served.
 struct Page {
     host: Served,
@@ -47,6 +82,10 @@ struct Page {
     kept: Kept,
     /// The files that are chosen, one after another.
     picks: Files,
+    /// The archives that are chosen, and those that were saved.
+    archives: Files,
+    saved: Files,
+    draft: OneDraft,
     keep_bytes: u64,
     size: [f32; 2],
 }
@@ -71,6 +110,9 @@ fn page() -> Page {
         _root: root,
         kept: Kept::default(),
         picks: Files::default(),
+        archives: Files::default(),
+        saved: Files::default(),
+        draft: OneDraft::default(),
         keep_bytes: KEEP_BYTES,
         size: [1440.0, 900.0],
     }
@@ -79,14 +121,29 @@ fn page() -> Page {
 impl Page {
     /// The window of the case `name`, checked.
     fn opens(&self, name: &str) -> Window {
+        let mut h = self.window();
+        self.open(&mut h, name);
+        h
+    }
+
+    /// The window, with no study.
+    fn window(&self) -> Window {
+        let (archives, saved) = (self.archives.clone(), self.saved.clone());
+        let draft = self.draft.clone();
         let (kept, picks) = (self.kept.clone(), self.picks.clone());
         let keep_bytes = self.keep_bytes;
         let mut h = harness(self.size, move |cc| {
             let studies = PageStudies {
-                pick_archive: Box::new(|| Box::pin(std::future::ready(None))),
+                pick_archive: Box::new(move || {
+                    let picked = archives.lock().unwrap().pop_front().map(Ok);
+                    Box::pin(std::future::ready(picked))
+                }),
                 folder: Box::new(|_| Arc::new(Nowhere)),
-                save_archive: Arc::new(|_, _| Box::pin(std::future::ready(Ok(())))),
-                drafts: None,
+                save_archive: Arc::new(move |name, parts| {
+                    saved.lock().unwrap().push_back((name, parts.concat()));
+                    Box::pin(std::future::ready(Ok(())))
+                }),
+                drafts: Some(Rc::new(draft)),
                 when: |_| String::new(),
             };
             let runs = PageRuns {
@@ -102,7 +159,6 @@ impl Page {
             app.with_page_studies(studies).with_page_runs(runs)
         });
         settle(&mut h);
-        self.open(&mut h, name);
         h
     }
 
@@ -463,7 +519,7 @@ fn a_lobule_fills_as_its_times_come() {
 #[test]
 fn what_a_worker_tells_is_held_against_the_plan() {
     type Bad = fn(&Arc<VoxelPlan>, usize) -> Vec<RunEvent>;
-    let bad: [(&str, Bad); 7] = [
+    let bad: [(&str, Bad); 8] = [
         ("a frame before the setup", |plan, n| {
             vec![a_frame(frame(plan, 0, n))]
         }),
@@ -489,6 +545,15 @@ fn what_a_worker_tells_is_held_against_the_plan() {
             let mut frame = frame(plan, 0, n);
             frame.images.pop();
             vec![setup(plan), a_frame(frame)]
+        }),
+        ("a mesh, in a box of voxels", |plan, _| {
+            let times = plan.times.len() as u32;
+            let chunks = triangles(&plan.times, 1);
+            vec![
+                meshed(times, 1000),
+                RunEvent::Chunks(chunks),
+                RunEvent::Written(1),
+            ]
         }),
         ("chunks of another run", |_, _| {
             vec![RunEvent::Chunks(vec![("zarr.json".into(), b"{".to_vec())])]
@@ -671,4 +736,153 @@ fn the_cores_and_the_memory_are_chosen() {
     run(&mut h);
     settle(&mut h);
     assert_eq!(options(&page).workers, 0);
+}
+
+/// What the engine holds a mesh against is held against it as it is supplied, not once it runs.
+#[test]
+fn a_mesh_the_engine_refuses_is_refused_as_it_is_supplied() {
+    let page = page();
+    for name in [
+        "mesh_flat_for_space",
+        "mesh_space_for_flat",
+        "mesh_no_cells",
+        "mesh_units",
+        "mesh_tag_reserved",
+        "mesh_clockwise",
+    ] {
+        let mut h = page.opens(name);
+        let bytes = |file: &str| std::fs::read(cases().join(name).join(file)).unwrap();
+        let expect: Value = serde_json::from_slice(&bytes("expect.json")).unwrap();
+        page.supplies("mesh.json", &bytes("mesh.json"));
+        click(&mut h, "Supply its mesh.json");
+        settle(&mut h);
+        let why = expect["mesh_refused"]["studio"].as_str().unwrap();
+        assert_says(&h, "mesh.json is not used.");
+        assert_says(&h, why);
+        assert!(run_is_on(&h).is_err(), "{name}");
+    }
+    // tags that the study names and the mesh lacks are said at the study's fields
+    let mut h = page.opens("mesh_tag_missing");
+    let mesh = std::fs::read(cases().join("mesh_tag_missing/mesh.json")).unwrap();
+    page.supplies("mesh.json", &mesh);
+    click(&mut h, "Supply its mesh.json");
+    settle(&mut h);
+    let why = run_is_on(&h).unwrap_err();
+    assert!(why.contains("portal"), "{why}");
+}
+
+/// The mesh is of the work that is not saved: it is there after a reload and in what is saved.
+#[test]
+fn a_supplied_mesh_outlives_a_reload_and_a_save() {
+    let page = page();
+    let mesh = std::fs::read(cases().join("mesh_supplied/mesh.json")).unwrap();
+    let mut h = page.opens("mesh_supplied");
+    assert!(!unsaved(&h));
+    page.supplies("lobule.json", &mesh);
+    click(&mut h, "Supply its mesh.json");
+    until(&mut h, "Run to be on", |h| run_is_on(h).is_ok());
+    assert!(unsaved(&h), "nothing has it but the page");
+    let is_kept = |page: &Page| page.draft.0.lock().unwrap().is_some();
+    until(&mut h, "the draft", |_| is_kept(&page));
+    drop(h);
+
+    // the page is loaded again
+    let mut h = page.window();
+    h.get_by(|node| {
+        node.label()
+            .is_some_and(|l| l.starts_with("Restore the study"))
+    })
+    .click();
+    settle(&mut h);
+    until(&mut h, "Run to be on again", |h| {
+        h.state().builder().is_some() && run_is_on(h).is_ok()
+    });
+    assert!(unsaved(&h));
+
+    // and saved
+    click(&mut h, "Save");
+    until(&mut h, "the save", |h| !unsaved(h));
+    until(&mut h, "no draft", |_| !is_kept(&page));
+    let (name, archive) = page.saved.lock().unwrap().pop_front().unwrap();
+    let there = String::from_utf8_lossy(&archive).contains("supplied-mesh/mesh.json");
+    assert!(there, "the archive has it");
+    drop(h);
+    page.archives.lock().unwrap().push_back((name, archive));
+    let mut h = page.window();
+    click(&mut h, "Open study ZIP");
+    until(&mut h, "Run to be on from the archive", |h| {
+        h.state().builder().is_some() && run_is_on(h).is_ok()
+    });
+    assert!(!unsaved(&h), "the archive has it");
+    run(&mut h);
+    settle(&mut h);
+    let sent = page.sent();
+    assert!(sent.files.iter().any(|f| *f.bytes == *mesh));
+}
+
+/// What does not fit is left out of the draft and said, and the study is kept without it.
+#[test]
+fn a_mesh_past_the_room_of_a_draft_is_said_and_the_study_is_kept() {
+    let page = page();
+    let mut mesh = std::fs::read(cases().join("mesh_supplied/mesh.json")).unwrap();
+    // (blanks after it are JSON too)
+    mesh.resize((64 << 20) - 1024, b' ');
+    let mut h = page.opens("mesh_supplied");
+    page.supplies("large.json", &mesh);
+    click(&mut h, "Supply its mesh.json");
+    until(&mut h, "Run to be on", |h| run_is_on(h).is_ok());
+    until(&mut h, "what is left out", |h| {
+        says(h, "without its mesh.json")
+    });
+    until(&mut h, "the draft", |_| {
+        page.draft.0.lock().unwrap().is_some()
+    });
+    let (_, bytes) = page.draft.0.lock().unwrap().clone().unwrap();
+    assert!(bytes.len() < 1 << 20, "{}", bytes.len());
+}
+
+/// A store that cannot be opened at its first time is opened at a later one.
+#[test]
+fn a_result_that_does_not_open_at_first_is_opened_as_it_grows() {
+    let page = page();
+    let mut h = page.opens("lobule");
+    let times = [0.0, 10.0, 20.0, 30.0];
+    let unread = |written| {
+        let mut chunks = triangles(&times, written);
+        let root = chunks.iter_mut().find(|(key, _)| key == "zarr.json");
+        root.unwrap().1 = br#"{"node_type": "group", "zarr_format": 3}"#.to_vec();
+        [RunEvent::Chunks(chunks), RunEvent::Written(written)]
+    };
+    run(&mut h);
+    settle(&mut h);
+    told(&mut h, &page, [meshed(4, 1000)]);
+    told(&mut h, &page, unread(1));
+    wait(&mut h);
+    assert_eq!(h.state().times_written(), None);
+    assert!(!says(&h, "could not be opened"), "it is tried again");
+    told(
+        &mut h,
+        &page,
+        [RunEvent::Chunks(triangles(&times, 2)), RunEvent::Written(2)],
+    );
+    until(&mut h, "its store", |h| {
+        h.state().times_written() == Some(2)
+    });
+    told(&mut h, &page, [RunEvent::Ended(RunEnd::Stopped)]);
+
+    // one that never opens is said once, and not tried for ever
+    run(&mut h);
+    settle(&mut h);
+    told(&mut h, &page, [meshed(4, 1000)]);
+    for written in 1..=4 {
+        told(&mut h, &page, unread(written));
+        assert!(!says(&h, "could not be opened"), "it is tried again");
+    }
+    // (looked for at once: a message goes after a while)
+    let done = RunEvent::Ended(RunEnd::Done { seconds: 1.0 });
+    page.kept.tell(done);
+    until(&mut h, "why", |h| {
+        says(h, "The result could not be opened.")
+    });
+    until(&mut h, "it to rest", |h| h.state().settled());
 }

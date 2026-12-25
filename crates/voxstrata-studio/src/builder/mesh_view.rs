@@ -5,12 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::Color32;
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 use voxstrata_data::mesh::FemMesh;
 use voxstrata_doc::builder::facts::MeshTag;
 use voxstrata_doc::format::format_count;
 use voxstrata_pipeline::mesh::{MeshInput, MeshMaker};
 use voxstrata_render::{
-    Colormap, EdgeStyle, FEM_TAGS, FemGeometry, FemId, FemLayer, LayerKind, Scale, Segment,
+    Colormap, EdgeStyle, FEM_TAGS, FemGeometry, FemId, FemLayer, FemLayout, LayerKind, Scale,
+    Segment,
 };
 use voxstrata_ui::tokens::{AREA_COLOURS, MESH_BODY, TAG_COLOURS};
 
@@ -46,6 +48,7 @@ pub(crate) fn too_many(count: usize, colours: usize, what: &str) -> Option<Strin
 }
 
 /// The areas of a mesh, in 3D its volumes, where it has more than one.
+#[derive(Serialize, Deserialize)]
 struct Areas {
     names: Vec<String>,
     /// How many of them have a colour, the first ones.
@@ -95,17 +98,28 @@ fn areas(mesh: &FemMesh, geometry: &mut FemGeometry) -> Option<Areas> {
 }
 
 /// Triangles that lie close to each other: the box around them.
+#[derive(Serialize, Deserialize)]
 struct Pile {
     low: Vec3,
     high: Vec3,
     triangles: Vec<u32>,
 }
 
-/// A mesh as it is drawn.
+/// The number of the next mesh.
+fn next_number() -> u64 {
+    static NUMBER: AtomicU64 = AtomicU64::new(1);
+    NUMBER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A mesh as it is drawn. (It crosses from the page's worker as it is, but for its number.)
+#[derive(Serialize, Deserialize)]
 pub(crate) struct MeshView {
     /// Another one for each mesh.
+    #[serde(skip, default = "next_number")]
     pub(crate) number: u64,
     pub(crate) geometry: FemGeometry,
+    /// How that is laid out for the renderer: made here, away from the window's thread.
+    pub(crate) layout: Option<FemLayout>,
     pub(crate) is_flat: bool,
     /// All tags, those of the walls first.
     pub(crate) tags: Vec<MeshTag>,
@@ -123,7 +137,6 @@ pub(crate) struct MeshView {
 impl MeshView {
     /// `mesh`, ready to be drawn; or why it cannot be, as a sentence.
     pub(crate) async fn new(mesh: &FemMesh) -> Result<MeshView, String> {
-        static NUMBER: AtomicU64 = AtomicU64::new(1);
         let is_flat = mesh.dim == 2;
         let maker = MeshMaker::new(Arc::new(MeshInput::new(mesh)));
         let shape = maker.surface().await;
@@ -172,7 +185,7 @@ impl MeshView {
         .chain(mesh.cell_tags.iter().map(|(name, _)| of(1, name, mesh.dim)));
         let [low, high] = mesh.bounds().map(|p| Vec3::from(p.map(|x| x as f32)));
         Ok(MeshView {
-            number: NUMBER.fetch_add(1, Ordering::Relaxed),
+            number: next_number(),
             is_flat,
             tags: tags.collect(),
             lines,
@@ -185,6 +198,7 @@ impl MeshView {
                 piles(&geometry)
             },
             cells: mesh.cells.len(),
+            layout: FemLayout::of(&geometry),
             geometry,
         })
     }

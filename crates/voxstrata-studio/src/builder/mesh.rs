@@ -418,7 +418,7 @@ impl Builder {
     /// Takes what was found of the mesh and asks for what is out of date.
     pub(super) fn follow_mesh(&mut self, ctx: &Context) {
         self.look_at_mesh(ctx);
-        self.follow_supplied();
+        self.follow_supplied(ctx);
         let supplied = self.supplied_view();
         let tags = match &supplied {
             Some((mesh, old)) => (!old).then(|| mesh.tags.clone()),

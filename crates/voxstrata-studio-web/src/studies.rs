@@ -9,6 +9,7 @@ use js_sys::{Promise, Uint8Array};
 use voxstrata_studio::BoxFuture;
 use voxstrata_studio::builder::draft::Drafts;
 use voxstrata_studio::builder::gather::{ARCHIVE, Entry, Room, Shelf, Unread};
+use voxstrata_studio::builder::supplied::{MAX_MESH_HELD, too_large};
 use voxstrata_studio::folder::FolderStore;
 use voxstrata_studio::reads::{PIECE, pause};
 use voxstrata_studio::zip::Part;
@@ -62,16 +63,25 @@ impl Shelf for Folder {
 
 /// Asks the reader for an archive.
 fn pick_archive() -> BoxFuture<'static, Option<PickedArchive>> {
-    pick(".zip,application/zip")
+    let too_large = |name: &str| {
+        let most = ARCHIVE.bytes >> 20;
+        format!("{name} is larger than {most} MiB, the most Studio opens.")
+    };
+    pick(".zip,application/zip", ARCHIVE.bytes as f64, too_large)
 }
 
 /// Asks the reader for the `mesh.json` of a scene.
 pub fn pick_mesh() -> BoxFuture<'static, Option<PickedArchive>> {
-    pick(".json,application/json")
+    pick(".json,application/json", MAX_MESH_HELD as f64, too_large)
 }
 
-/// Asks the reader for a file that the browser takes for `accept`.
-fn pick(accept: &str) -> BoxFuture<'static, Option<PickedArchive>> {
+/// Asks the reader for a file that the browser takes for `accept`, of at most `most` bytes: why a
+/// larger one is not read is `too_large` of its name.
+fn pick(
+    accept: &str,
+    most: f64,
+    too_large: fn(&str) -> String,
+) -> BoxFuture<'static, Option<PickedArchive>> {
     // (asked at once: the browser wants the reader's click)
     let asked = ask_for_file(accept);
     Box::pin(async move {
@@ -80,7 +90,7 @@ fn pick(accept: &str) -> BoxFuture<'static, Option<PickedArchive>> {
             Err(why) => Err(why),
         };
         match file {
-            Ok(file) => read(file.dyn_into().ok()?).await.into(),
+            Ok(file) => read(file.dyn_into().ok()?, most, too_large).await.into(),
             Err(why) => {
                 web_sys::console::warn_1(&why);
                 Some(Err("The browser gave no file.".into()))
@@ -120,15 +130,12 @@ fn ask_for_file(accept: &str) -> Result<Promise, JsValue> {
     Ok(answer)
 }
 
-/// The name and the bytes of `file`, read a piece at a time.
-async fn read(file: web_sys::File) -> PickedArchive {
-    let most = ARCHIVE.bytes as f64;
+/// The name and the bytes of `file`, read a piece at a time; nothing is read of one of more than
+/// `most` bytes.
+async fn read(file: web_sys::File, most: f64, too_large: fn(&str) -> String) -> PickedArchive {
     let (name, size) = (file.name(), file.size());
     if size > most {
-        let most = ARCHIVE.bytes >> 20;
-        return Err(format!(
-            "{name} is larger than {most} MiB, the most Studio opens."
-        ));
+        return Err(too_large(&name));
     }
     let refused = |why: JsValue| {
         web_sys::console::warn_1(&why);

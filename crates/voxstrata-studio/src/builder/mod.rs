@@ -32,7 +32,7 @@ mod outline;
 pub mod run;
 pub(crate) mod run_page;
 pub mod scene_view;
-pub(crate) mod supplied;
+pub mod supplied;
 pub mod take_in;
 mod voxel_store;
 
@@ -369,8 +369,10 @@ impl Builder {
             messages_shown: false,
             tab: Tab::default(),
         };
-        if let Place::Disk(path) = &builder.place {
-            builder.scene_at = builder.scene_beside(path);
+        match &builder.place {
+            Place::Disk(path) => builder.scene_at = builder.scene_beside(path),
+            Place::Memory { files, .. } => builder.supplied = supplied::Supplied::of(files),
+            Place::New => {}
         }
         builder
     }
@@ -384,9 +386,11 @@ impl Builder {
         }
     }
 
-    /// Whether the study or its scene differs from what is on disk.
+    /// Whether the study or its scene differs from what is on disk, or what was supplied for it is
+    /// nowhere but here.
     pub fn unsaved(&self) -> bool {
-        self.doc.changed(Part::Study) || self.doc.changed(Part::Scene)
+        let is_changed = |part| self.doc.changed(part);
+        is_changed(Part::Study) || is_changed(Part::Scene) || self.mesh_unsaved()
     }
 
     /// Whether the study or its scene is another than as it was opened, saved since or not.

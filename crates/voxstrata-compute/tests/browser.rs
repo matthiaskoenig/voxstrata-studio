@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use voxstrata_compute::run::browser::{
-    ImageRead, KEEP_BYTES, VoxelPlan, browser_refusal, grid, keep_refusal, kept_bytes, named,
-    voxel_plan,
+    ImageRead, KEEP_BYTES, VoxelPlan, browser_refusal, first_line, grid, keep_refusal, kept_bytes,
+    named, voxel_plan,
 };
 use voxstrata_compute::run::{BrowserOptions, RunFile, RunRequest, TargetOptions};
 use voxstrata_doc::builder::check::{Checked, Checker, Layer, Level, Message, engine};
-use voxstrata_doc::builder::facts::Facts;
+use voxstrata_doc::builder::facts::{Facts, MeshTag};
 use voxstrata_doc::command::{At, Part};
 
 /// One folder of `browser_cases`.
@@ -55,8 +55,30 @@ impl Case {
     fn facts(&self) -> Facts {
         Facts {
             model: Some(Arc::new(voxstrata_io::sbml::read(&self.model).unwrap())),
+            // (of a mesh that is refused nothing is known)
+            mesh_tags: self.expect["mesh_refused"]
+                .is_null()
+                .then(|| self.mesh_tags())
+                .flatten(),
             ..Facts::default()
         }
+    }
+
+    /// The tags of its mesh, where it has one that is taken.
+    fn mesh_tags(&self) -> Option<Vec<MeshTag>> {
+        let dimension = self.scene["dimension"].as_u64().unwrap();
+        let bytes = std::fs::read(folder().join(&self.name).join("mesh.json")).ok()?;
+        let mesh = voxstrata_io::mesh_json::read_to_run(&bytes, dimension).ok()?;
+        let tag = |name: &String, dim| MeshTag {
+            name: name.clone(),
+            dim,
+        };
+        let walls = mesh
+            .facet_tags
+            .iter()
+            .map(|(name, _)| tag(name, mesh.dim - 1));
+        let areas = mesh.cell_tags.iter().map(|(name, _)| tag(name, mesh.dim));
+        Some(walls.chain(areas).collect())
     }
 
     fn checked(&self) -> Checked {
@@ -118,28 +140,41 @@ fn the_refusal_is_the_expected_one_for_every_case() {
         let messages = case.refusal();
         let mut found = places(&messages);
         found.sort();
-        let mut expected: Vec<String> = case.expect["refused"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|at| {
-                let [part, pointer] = ["part", "pointer"].map(|key| at[key].as_str().unwrap());
-                format!("{part} {pointer}")
-            })
-            .collect();
-        expected.sort();
-        assert_eq!(found, expected, "{}: {}", case.name, texts(&messages));
+        let expected = |key: &str| {
+            let places = case.expect[key].as_array().into_iter().flatten();
+            let mut places: Vec<String> = places
+                .map(|at| {
+                    let [part, pointer] = ["part", "pointer"].map(|key| at[key].as_str().unwrap());
+                    format!("{part} {pointer}")
+                })
+                .collect();
+            places.sort();
+            places
+        };
         assert_eq!(
-            case.expect["runs"] == true,
+            found,
+            expected("refused"),
+            "{}: {}",
+            case.name,
+            texts(&messages)
+        );
+        // (what only the engine finds, what the check of every study says, and a mesh that is not
+        // taken at all, are no reasons of the browser's)
+        let elsewhere = ["late", "check", "mesh_refused"].map(|key| !case.expect[key].is_null());
+        assert_eq!(
+            case.expect["runs"] == true || elsewhere.contains(&true),
             found.is_empty(),
             "{}",
             case.name
         );
         if found.is_empty() {
             let checked = case.checked();
+            let errors = checked.messages.iter().filter(|m| m.level == Level::Error);
+            let mut errors: Vec<String> = errors.map(|m| place(&m.at)).collect();
+            errors.sort();
             assert_eq!(
-                checked.errors(),
-                0,
+                errors,
+                expected("check"),
                 "{}: {}",
                 case.name,
                 texts(&checked.messages)
@@ -380,33 +415,108 @@ fn what_a_run_keeps_is_known_before_it_starts() {
     assert!(keep_refusal(&wide.study, &wide.scene, KEEP_BYTES).is_some());
 }
 
-/// The engine's message leads to the field it names, and is one line.
+/// What is left to the run is refused by the engine in its own words (`late.says`, which web-e2e
+/// holds against the engine itself), and these lead to the field they are about.
 #[test]
-fn a_message_of_the_engine_is_shown_at_its_field() {
-    let case = case("avascular");
-    let named = |message: &str| named(message, &case.study, &case.scene).map(|at| place(&at));
-    let at = |pointer: &str| Some(format!("study {pointer}"));
+fn what_only_the_engine_refuses_is_shown_at_its_field() {
+    let mut wrong = Vec::new();
+    let mut seen = 0;
+    for case in cases() {
+        let late = &case.expect["late"];
+        let Some(says) = late["says"].as_str() else {
+            continue;
+        };
+        seen += 1;
+        assert_eq!(first_line(says), says, "{}", case.name);
+        let found = place(&named(says, &case.study, &case.scene));
+        let [part, pointer] = ["part", "pointer"].map(|key| late[key].as_str().unwrap());
+        let expected = format!("{part} {pointer}");
+        if found != expected {
+            wrong.push(format!(
+                "{}: \"{says}\" leads to \"{found}\", not \"{expected}\"",
+                case.name
+            ));
+        }
+        // (whatever the study is: no place of it is taken for granted)
+        let _ = named(says, &json!({}), &json!([]));
+    }
+    assert!(seen > 15, "{seen}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the engine says of a mesh that Studio would have refused leads to the mesh, or to the flow
+/// that is worked out on it.
+#[test]
+fn what_the_engine_says_of_a_mesh_is_shown_there() {
+    let mut seen = 0;
+    for case in cases() {
+        let Some(says) = case.expect["mesh_refused"]["says"].as_str() else {
+            continue;
+        };
+        seen += 1;
+        let at = place(&named(says, &case.study, &case.scene));
+        let of_flow = says.contains("perfusion solve failed");
+        let expected = if of_flow {
+            "study /perfusion"
+        } else {
+            "scene /mesh"
+        };
+        assert_eq!(at, expected, "{}: {says}", case.name);
+    }
+    assert!(seen > 10, "{seen}");
+}
+
+#[test]
+fn a_message_that_names_no_field_is_shown_at_the_study_as_a_whole() {
+    let case = case("lobule");
+    let named = |message: &str| place(&named(message, &case.study, &case.scene));
+    for message in [
+        "unreachable executed",
+        "memory access out of bounds",
+        "driving something is not supported (nobody)",
+        "PETSc error 55: Out of memory",
+        "",
+    ] {
+        assert_eq!(named(message), "study ", "{message}");
+    }
+    // the words of the contracts name their field, whatever stands before them
     assert_eq!(
         named("cannot load the study: field 'D': decay must be >= 0, got -1"),
-        at("/fields/0/decay")
+        "study /fields/0/decay"
     );
-    assert_eq!(
-        named("cells.parameters: 'k_dead' must be a settable SBML parameter"),
-        at("/cells/parameters/0")
-    );
-    assert_eq!(
-        named("initial share of V_blood (0.3) disagrees with field porosity (0.2)"),
-        at("/fields/0/porosity")
-    );
+    // (refused before the run by what the cell model says: the engine asks again as it runs)
     assert_eq!(
         named("browser channels require a passive extracellular solute without uptake or release"),
-        at("/cells/species/0/species")
+        "study /cells/species/0/species"
     );
-    assert_eq!(
-        named("no seeded tumor voxels at this grid resolution"),
-        at("/voxel/exclusive")
-    );
-    assert_eq!(named("unreachable executed"), None);
+    assert_eq!(first_line("\n  one \n two"), "one");
+    assert_eq!(first_line(" \n"), "The engine stopped without a word.");
+}
+
+/// A supplied mesh is refused for what the engine holds it against, before a run is started.
+#[test]
+fn a_mesh_the_engine_refuses_is_not_taken() {
+    let (mut taken, mut refused) = (0, 0);
+    for case in cases() {
+        let Some(file) = case.expect["mesh"].as_str() else {
+            continue;
+        };
+        let bytes = std::fs::read(folder().join(&case.name).join(file)).unwrap();
+        let dimension = case.scene["dimension"].as_u64().unwrap();
+        let read = voxstrata_io::mesh_json::read_to_run(&bytes, dimension);
+        match case.expect["mesh_refused"]["studio"].as_str() {
+            None => {
+                taken += 1;
+                assert!(read.is_ok(), "{}: {:?}", case.name, read.err());
+            }
+            Some(why) => {
+                refused += 1;
+                let error = read.map(|_| ()).unwrap_err().to_string();
+                assert!(error.ends_with(why), "{}: {error}", case.name);
+            }
+        }
+    }
+    assert!(taken >= 4 && refused > 10, "{taken} {refused}");
 }
 
 #[test]

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Level 3 version 1, written for these cases: one cell a voxel, whose clocks run by its state. -->
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <model id="cells" substanceUnits="mmole" timeUnits="min" volumeUnits="litre" extentUnits="mmole">
+    <listOfUnitDefinitions>
+      <unitDefinition id="mmole"><listOfUnits><unit kind="mole" exponent="1" scale="-3" multiplier="1"/></listOfUnits></unitDefinition>
+      <unitDefinition id="min"><listOfUnits><unit kind="second" exponent="1" scale="0" multiplier="60"/></listOfUnits></unitDefinition>
+      <unitDefinition id="per_min"><listOfUnits><unit kind="second" exponent="-1" scale="0" multiplier="60"/></listOfUnits></unitDefinition>
+    </listOfUnitDefinitions>
+    <listOfCompartments>
+      <compartment id="V_blood" spatialDimensions="3" size="2e-10" units="litre" constant="true"/>
+      <compartment id="V_cells" spatialDimensions="3" size="8e-10" units="litre" constant="true"/>
+      <compartment id="V_voxel" spatialDimensions="3" size="1e-09" units="litre" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="D_blood" compartment="V_blood" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="state_code" value="0" units="dimensionless" constant="true"/>
+      <parameter id="k_event" value="0.002" units="per_min" constant="true"/>
+      <parameter id="is_tumor" units="dimensionless" constant="false"/>
+      <parameter id="integral_hazard_sensitive_divide" value="0" units="dimensionless" constant="false"/>
+      <parameter id="integral_hazard_sensitive_death" value="0" units="dimensionless" constant="false"/>
+      <parameter id="integral_hazard_sensitive_resistance" value="0" units="dimensionless" constant="false"/>
+      <parameter id="integral_hazard_resistant_divide" value="0" units="dimensionless" constant="false"/>
+      <parameter id="integral_hazard_resistant_death" value="0" units="dimensionless" constant="false"/>
+      <parameter id="integral_hazard_clear_dead" value="0" units="dimensionless" constant="false"/>
+    </listOfParameters>
+    <listOfRules>
+      <assignmentRule variable="is_tumor"><math xmlns="http://www.w3.org/1998/Math/MathML"><piecewise><piece><cn>1</cn><apply><or/><apply><eq/><ci>state_code</ci><cn>1</cn></apply><apply><eq/><ci>state_code</ci><cn>2</cn></apply></apply></piece><otherwise><cn>0</cn></otherwise></piecewise></math></assignmentRule>
+      <rateRule variable="integral_hazard_sensitive_divide"><math xmlns="http://www.w3.org/1998/Math/MathML"><piecewise><piece><ci>k_event</ci><apply><eq/><ci>state_code</ci><cn>1</cn></apply></piece><otherwise><cn>0</cn></otherwise></piecewise></math></rateRule>
+      <rateRule variable="integral_hazard_sensitive_death"><math xmlns="http://www.w3.org/1998/Math/MathML"><piecewise><piece><ci>k_event</ci><apply><eq/><ci>state_code</ci><cn>1</cn></apply></piece><otherwise><cn>0</cn></otherwise></piecewise></math></rateRule>
+      <rateRule variable="integral_hazard_sensitive_resistance"><math xmlns="http://www.w3.org/1998/Math/MathML"><piecewise><piece><ci>k_event</ci><apply><eq/><ci>state_code</ci><cn>1</cn></apply></piece><otherwise><cn>0</cn></otherwise></piecewise></math></rateRule>
+      <rateRule variable="integral_hazard_resistant_divide"><math xmlns="http://www.w3.org/1998/Math/MathML"><piecewise><piece><ci>k_event</ci><apply><eq/><ci>state_code</ci><cn>2</cn></apply></piece><otherwise><cn>0</cn></otherwise></piecewise></math></rateRule>
+      <rateRule variable="integral_hazard_resistant_death"><math xmlns="http://www.w3.org/1998/Math/MathML"><piecewise><piece><ci>k_event</ci><apply><eq/><ci>state_code</ci><cn>2</cn></apply></piece><otherwise><cn>0</cn></otherwise></piecewise></math></rateRule>
+      <rateRule variable="integral_hazard_clear_dead"><math xmlns="http://www.w3.org/1998/Math/MathML"><piecewise><piece><ci>k_event</ci><apply><eq/><ci>state_code</ci><cn>3</cn></apply></piece><otherwise><cn>0</cn></otherwise></piecewise></math></rateRule>
+    </listOfRules>
+  </model>
+</sbml>

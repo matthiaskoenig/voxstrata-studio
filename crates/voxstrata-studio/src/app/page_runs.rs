@@ -90,12 +90,18 @@ pub(super) fn study_off(builder: &Builder, goes: bool) -> Option<Off> {
     builder.first_error().map(Off::now)
 }
 
+/// How often the store of a run is opened that does not open.
+const MOST_OPENS: u32 = 5;
+
 /// The store of a run on its way into the views.
 #[derive(Default)]
 struct Opens {
     reads: Reads<(u32, Result<Dataset, String>)>,
     /// The run whose store was asked for last.
     asked: Option<u32>,
+    /// How often that of this run did not open, and the times written as it was asked for last.
+    failed: Option<(u32, u32)>,
+    written: u32,
     /// The run whose store the page holds for the views.
     held: Option<u32>,
 }
@@ -542,6 +548,14 @@ impl StudioApp {
                 Ok(dataset) => opened = Some((number, dataset)),
                 Err(why) => {
                     live_voxels::release(number);
+                    // (the next time may tell what the first did not, and a read may fail once)
+                    let before = page.opens.failed.filter(|(of, _)| *of == number);
+                    let failed = before.map_or(0, |(_, times)| times) + 1;
+                    page.opens.failed = Some((number, failed));
+                    if failed < MOST_OPENS {
+                        page.opens.asked = None;
+                        continue;
+                    }
                     let why = format!("The result could not be opened. {}", with_stop(&why));
                     self.note(ctx, ToastKind::Error, why);
                     return;
@@ -587,6 +601,12 @@ impl StudioApp {
         if live.written == 0 || page.opens.asked == Some(live.number) {
             return;
         }
+        // one that did not open is opened again once it holds more, or holds all it will
+        let has_failed = page.opens.failed.is_some_and(|(of, _)| of == live.number);
+        if has_failed && live.written == page.opens.written && page.run.goes() {
+            return;
+        }
+        page.opens.written = live.written;
         // from here the views may want it: an open that comes to nothing lets it go
         let (number, store, in_3d) = (live.number, live.store.clone(), live.in_3d);
         live_voxels::hold(number);
@@ -626,10 +646,15 @@ impl StudioApp {
             Phase::Ended(RunEnd::Broken(broken)) => Some(format!("{broken:?}")),
             _ => None,
         };
+        let at = match &run.state {
+            Phase::Ended(RunEnd::Failed { at, .. }) => at.as_ref(),
+            _ => None,
+        };
         let refused = page.refused().iter();
         json!({
             "state": state,
             "why": why,
+            "at": at.map(|at| json!([at.part, at.pointer])),
             "off": page.state().err(),
             "refused": refused.map(|m| json!([m.at.pointer, m.text])).collect::<Vec<_>>(),
             "written": live.map(|live| live.written),
@@ -637,6 +662,7 @@ impl StudioApp {
             "cores": live.and_then(|live| live.mode.as_ref()).map(|mode| mode.cores),
             "shown": self.studio.as_ref().and_then(|s| s.dataset.page_run),
             "supply_at": page.supply_at.map(css),
+            "supply_refused": self.builder.as_ref().and_then(Builder::supply_refused),
             "download_at": page.download_at.map(css),
             "number": live.map(|live| live.number),
         })

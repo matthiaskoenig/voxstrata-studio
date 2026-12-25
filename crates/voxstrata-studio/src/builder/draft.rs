@@ -94,6 +94,10 @@ impl Draft {
         };
         let doc = &builder.doc;
         let read = |of| doc.on_disk(of).map(Part::from);
+        // (a mesh the study came with may be another one by now)
+        let held = files.all().iter();
+        let held = held.filter(|(path, _)| !Builder::is_of_mesh(files.study(), path));
+        let held = held.map(|(path, bytes)| (path.clone(), bytes.clone()));
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         Some(Draft {
             id,
@@ -104,7 +108,7 @@ impl Draft {
             root: files.root().map(Url::to_string),
             read: read(Of::Study).zip(read(Of::Scene)).map(Into::into),
             now: [Of::Study, Of::Scene].map(|of| doc.bytes(of).into()),
-            files: files.all().clone(),
+            files: held.chain(builder.mesh_files(files.study())).collect(),
             since: false,
         })
     }
@@ -136,6 +140,15 @@ impl Draft {
             },
             false => self,
         }
+    }
+
+    /// The draft without the mesh that was supplied; none where it has none.
+    fn without_mesh(&self) -> Option<Draft> {
+        let mut draft = self.clone();
+        draft
+            .files
+            .retain(|path, _| !Builder::is_of_mesh(&self.path, path));
+        (draft.files.len() < self.files.len()).then_some(draft)
     }
 
     /// How many bytes it holds.
@@ -305,15 +318,23 @@ pub trait Drafts {
     fn note(&self, draft: &Draft) -> bool;
 }
 
+/// What of a document is kept: the document, its revision, and the number of the mesh supplied.
+type State = (u64, u64, u64);
+
+fn state_of(builder: &Builder) -> State {
+    let (document, revision) = (builder.document(), builder.doc.revision());
+    (document, revision, builder.mesh_number())
+}
+
 /// What there is to do with what is kept.
 enum Job {
-    /// Keeps the draft, of this revision of this document.
-    Put(Box<Draft>, (u64, u64)),
+    /// Keeps the draft of this.
+    Put(Box<Draft>, State),
     Clear(u64),
 }
 
-/// What was done: the draft put, by its document, its revision and its number; and how it went.
-type Done = (Option<(u64, u64, u64)>, Result<(), String>);
+/// What was done: the draft put, by what it is of and its number; and how it went.
+type Done = (Option<(State, u64)>, Result<(), String>);
 
 /// Keeps the draft of the study a window has open.
 pub(crate) struct Keeper {
@@ -327,16 +348,18 @@ pub(crate) struct Keeper {
     /// One at a time, in their order.
     doing: Reads<Done>,
     next: VecDeque<Job>,
-    /// The study that has something to keep: its document and the revision of that.
-    of: Option<(u64, u64)>,
+    /// The study that has something to keep.
+    of: Option<State>,
     /// When it is kept (the window's clock, s).
     due: Option<f64>,
     /// The number of the draft of that document.
     id: Option<(u64, u64)>,
-    /// What is kept: a document, its revision and the number of its draft.
-    kept: Option<(u64, u64, u64)>,
-    /// Whether it was said that a study is too large to be kept, and that one is not kept.
+    /// What is kept, and the number of its draft.
+    kept: Option<(State, u64)>,
+    /// Whether it was said that a study is too large to be kept, that its mesh is, and that one is
+    /// not kept.
     said_large: bool,
+    said_mesh: bool,
     said_failed: bool,
 }
 
@@ -354,6 +377,7 @@ impl Keeper {
             id: None,
             kept: None,
             said_large: false,
+            said_mesh: false,
             said_failed: false,
         };
         keeper.look(&ctx);
@@ -404,7 +428,7 @@ impl Keeper {
         self.next
             .retain(|job| !matches!(job, Job::Put(draft, _) if draft.id == id));
         self.next.push_back(Job::Clear(id));
-        self.kept.take_if(|(.., kept)| *kept == id);
+        self.kept.take_if(|(_, kept)| *kept == id);
     }
 
     /// Looks at the study open at the time `now`, and keeps what is due, with `at_once` whatever is
@@ -442,7 +466,7 @@ impl Keeper {
             }
         }
         let open = builder.filter(|b| b.loses_work());
-        let of = open.map(|b| (b.document(), b.doc.revision()));
+        let of = open.map(state_of);
         if of != self.of {
             self.of = of;
             self.due = open.map(|builder| match files_of(builder) {
@@ -450,7 +474,7 @@ impl Keeper {
                 _ => now + LARGE_KEPT_AFTER,
             });
             // (it is saved or as it was opened, or another took its place)
-            let document = of.map(|(document, _)| document);
+            let document = of.map(|(document, ..)| document);
             if let Some((_, id)) = self.id.take_if(|(of, _)| Some(*of) != document) {
                 self.clear(id);
             }
@@ -474,9 +498,9 @@ impl Keeper {
         let Some(builder) = builder.filter(|b| b.loses_work()) else {
             return true;
         };
-        let (document, revision) = (builder.document(), builder.doc.revision());
-        let id = self.number(document);
-        if self.kept == Some((document, revision, id)) {
+        let now = state_of(builder);
+        let id = self.number(now.0);
+        if self.kept == Some((now, id)) {
             return true;
         }
         let Some(draft) = Draft::of(builder, id) else {
@@ -484,7 +508,7 @@ impl Keeper {
         };
         let has_rest = self
             .kept
-            .is_some_and(|(of, _, kept)| (of, kept) == (document, id));
+            .is_some_and(|(of, kept)| (of.0, of.2, kept) == (now.0, now.2, id));
         let note = match draft.len() {
             0..=MAX_NOTE => draft,
             _ if has_rest => draft.since(),
@@ -508,15 +532,29 @@ impl Keeper {
 
     /// Has the study of `builder` kept; or what there is to say, once.
     fn keep(&mut self, builder: &Builder) -> Option<String> {
-        let document = builder.document();
-        let id = self.number(document);
-        let draft = Draft::of(builder, id)?;
+        let id = self.number(builder.document());
+        let mut draft = Draft::of(builder, id)?;
+        let mut said = None;
+        if draft.len() > MAX_DRAFT
+            && let Some(less) = draft.without_mesh().filter(|less| less.len() <= MAX_DRAFT)
+        {
+            draft = less;
+            let is_said = std::mem::replace(&mut self.said_mesh, true);
+            said = (!is_said).then(|| {
+                format!(
+                    "The browser keeps the draft of {} without its mesh.json, with which it is \
+                     larger than {} MiB: after a reload, supply it again.",
+                    draft.name,
+                    MAX_DRAFT >> 20
+                )
+            });
+        }
         if draft.len() > MAX_DRAFT {
             // (an older draft of it would be offered as if it were the newest)
             self.id = None;
             self.clear(id);
-            let said = std::mem::replace(&mut self.said_large, true);
-            return (!said).then(|| {
+            let is_said = std::mem::replace(&mut self.said_large, true);
+            return (!is_said).then(|| {
                 format!(
                     "{} is larger than {} MiB with its files, so the browser keeps no draft of \
                      it: a reload loses what is not saved.",
@@ -527,9 +565,9 @@ impl Keeper {
         }
         // (of those that wait only the newest is kept)
         self.next.retain(|job| !matches!(job, Job::Put(..)));
-        let of = (document, builder.doc.revision());
-        self.next.push_back(Job::Put(Box::new(draft), of));
-        None
+        self.next
+            .push_back(Job::Put(Box::new(draft), state_of(builder)));
+        said
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -538,8 +576,8 @@ impl Keeper {
         }
         let (put, doing) = match self.next.pop_front() {
             None => return,
-            Some(Job::Put(draft, (document, revision))) => {
-                let put = (document, revision, draft.id);
+            Some(Job::Put(draft, of)) => {
+                let put = (of, draft.id);
                 (Some(put), self.drafts.put(*draft))
             }
             Some(Job::Clear(id)) => (None, self.drafts.clear(id)),
@@ -556,7 +594,12 @@ impl Keeper {
 /// How many bytes the files of the study of `builder` are.
 fn files_of(builder: &Builder) -> u64 {
     match &builder.place {
-        Place::Memory { files, .. } => files.all().values().map(|b| b.len() as u64).sum(),
+        Place::Memory { files, .. } => {
+            let mesh = builder.mesh_files(files.study());
+            let mesh = mesh.iter().map(|(_, bytes)| bytes.len() as u64);
+            let held = files.all().values().map(|b| b.len() as u64);
+            held.chain(mesh).sum()
+        }
         _ => 0,
     }
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use voxstrata_doc::command::{Command, Edit, Part as Of};
 
-use super::gather::is_called_study;
+use super::gather::{MAX_FILES, MAX_SIDE_FILES, is_called_study};
 use super::memory::{Files, folder_of, is_absolute, join, last_name, relative, resolve};
 use super::{Builder, Place, STUDY_FILE};
 use crate::unzip::is_name;
@@ -22,6 +22,8 @@ pub(crate) struct ArchiveJob {
     study: Vec<u8>,
     scene: Vec<u8>,
     files: Vec<(String, Part)>,
+    /// The number of the mesh that is in it.
+    mesh: u64,
     /// What is to be said of it, in sentences.
     said: Vec<String>,
 }
@@ -110,6 +112,33 @@ impl Builder {
                 inside.insert(path.clone(), bytes.clone());
             }
         }
+        // the mesh that was supplied, as far as an archive that opens again holds it
+        let mut mesh = 0;
+        let supplied = self.mesh_files(&study_path);
+        if !supplied.is_empty() {
+            let of_files = inside.iter().filter(|(path, _)| {
+                // (the study and its scene have room of their own)
+                **path != study_path && **path != scene_path
+            });
+            let of_files = of_files.map(|(_, bytes)| bytes);
+            let bytes = of_files.chain(supplied.iter().map(|(_, bytes)| bytes));
+            let bytes: u64 = bytes.map(|b| b.len() as u64).sum();
+            if bytes > MAX_SIDE_FILES || inside.len() + supplied.len() > MAX_FILES {
+                said.push(format!(
+                    "The mesh.json that was supplied is not in it: with it the study is of more \
+                     than {} MiB or {MAX_FILES} files, the most Studio opens. Keep it beside the \
+                     archive.",
+                    MAX_SIDE_FILES >> 20
+                ));
+            } else {
+                mesh = self.mesh_number();
+                for (path, bytes) in supplied {
+                    if inside.insert(path.clone(), bytes).is_some() {
+                        return Err(twice(&path));
+                    }
+                }
+            }
+        }
         // (a file is no folder as well: such an archive does not open)
         let folders = |path: &str| {
             let ends: Vec<usize> = path.match_indices('/').map(|(at, _)| at).collect();
@@ -136,6 +165,7 @@ impl Builder {
             study,
             scene,
             files: inside.into_iter().collect(),
+            mesh,
             said,
         })
     }
@@ -223,6 +253,7 @@ impl Builder {
     pub(crate) fn archived(&mut self, job: ArchiveJob) {
         self.doc.saved(Of::Scene, job.scene);
         self.doc.saved(Of::Study, job.study);
+        self.mesh_saved(job.mesh);
         let saved = format!("Saved as {}", job.name);
         self.word_due = Some((job.of.1, saved, job.said));
     }

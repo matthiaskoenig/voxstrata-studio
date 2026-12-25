@@ -1,0 +1,1 @@
+{"tags":[{"name":"portal","value":1,"dim":1},{"name":"vein","value":2,"dim":1},{"name":"tissue","value":1,"dim":2}],"vertices":[[0,0],[100,0],[200,0],[0,100],[100,100],[200,100]],"triangles":[[0,1,4],[0,4,3],[1,2,5],[1,5,4]],"triangle_tags":[2,2,2,2],"edges":[[0,3],[2,5]],"edge_tags":[0,1]}

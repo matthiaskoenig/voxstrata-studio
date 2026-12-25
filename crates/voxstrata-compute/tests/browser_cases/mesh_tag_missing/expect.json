@@ -1,0 +1,14 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "check": [
+    {
+      "part": "study",
+      "pointer": "/perfusion/boundaries/0/tag"
+    },
+    {
+      "part": "study",
+      "pointer": "/fields/0/boundaries/0/tag"
+    }
+  ]
+}

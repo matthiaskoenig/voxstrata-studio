@@ -95,6 +95,8 @@ impl<'de> Deserialize<'de> for Vertex {
 struct Tag {
     name: String,
     dim: u8,
+    /// The number of its label. (It is for the simulator alone.)
+    value: Option<serde_json::Value>,
 }
 
 /// The file, of either dimension.
@@ -142,10 +144,22 @@ const FACE: Kind = Kind {
 /// dimension, a cell that names a vertex twice or is flat, a coordinate that is not finite or too
 /// far away to draw, and a mesh without a cell.
 pub fn read(bytes: &[u8]) -> Result<FemMesh, IoError> {
-    mesh(bytes).map_err(|why| IoError::Contract(format!("The mesh cannot be read. {why}")))
+    mesh(bytes, None).map_err(|why| IoError::Contract(format!("The mesh cannot be read. {why}")))
 }
 
-fn mesh(bytes: &[u8]) -> Result<FemMesh, String> {
+/// The mesh of the `mesh.json` in `bytes` for the simulator to run a scene of `dimension` on.
+///
+/// The simulator takes less than [`read`] does, and this refuses what it refuses, each in a
+/// sentence: a mesh of another dimension, a field it does not know or one that is not there, a tag
+/// it cannot label, a cell that is turned over, corners in another order than its own, a facet that
+/// is on no cell, and a vertex that no cell has.
+pub fn read_to_run(bytes: &[u8], dimension: u64) -> Result<FemMesh, IoError> {
+    let mesh = mesh(bytes, Some(dimension));
+    mesh.map_err(|why| IoError::Contract(format!("The simulator cannot run on it. {why}")))
+}
+
+/// The mesh, of any use or for the simulator to run a scene of the dimension `to_run` on.
+fn mesh(bytes: &[u8], to_run: Option<u64>) -> Result<FemMesh, String> {
     if bytes.len() > MAX_BYTES {
         return Err(format!(
             "It is larger than {} MiB, the most Studio reads of a mesh.",
@@ -154,6 +168,23 @@ fn mesh(bytes: &[u8]) -> Result<FemMesh, String> {
     }
     let file: File = serde_json::from_slice(bytes)
         .map_err(|e| format!("It is not the JSON of a mesh: {}.", quoted(&e.to_string())))?;
+    if let Some(dimension) = to_run {
+        let own = match (&file.triangles, &file.tetrahedra) {
+            (Some(_), None) => Some((2, FIELDS_2D)),
+            (None, Some(_)) => Some((3, FIELDS_3D)),
+            _ => None,
+        };
+        if let Some((own, fields)) = own {
+            if own != dimension {
+                return Err(format!(
+                    "It is a mesh in {own}D, and the scene is in {dimension}D."
+                ));
+            }
+            known_fields(bytes, own, &fields)?;
+        }
+        file.tags.0.iter().try_for_each(labels)?;
+    }
+    let strict = to_run.is_some();
     let (tags, vertices) = (file.tags.0, file.vertices.0);
     match (file.triangles, file.tetrahedra) {
         (Some(cells), None) => {
@@ -164,6 +195,7 @@ fn mesh(bytes: &[u8]) -> Result<FemMesh, String> {
                 vertices,
                 cells,
                 (&EDGE, file.edges, file.edge_tags),
+                strict,
             )
         }
         (None, Some(cells)) => {
@@ -174,6 +206,7 @@ fn mesh(bytes: &[u8]) -> Result<FemMesh, String> {
                 vertices,
                 cells,
                 (&FACE, file.faces, file.face_tags),
+                strict,
             )
         }
         (Some(_), Some(_)) => Err("It has both triangles and tetrahedra.".into()),
@@ -199,6 +232,7 @@ fn built<const C: usize, const F: usize>(
     vertices: Vec<Vertex>,
     (cell, cells, cell_tags): Cells<C>,
     (facet, facets, facet_tags): Facets<F>,
+    strict: bool,
 ) -> Result<FemMesh, String> {
     let items = |list: Option<List<u16, MAX_ITEMS>>| list.map_or_else(Vec::new, |l| l.0);
     let (cells, cell_tags) = (cells.0, items(cell_tags));
@@ -234,6 +268,10 @@ fn built<const C: usize, const F: usize>(
     if let Some(i) = cells.iter().position(|c| is_flat(c, &vertices)) {
         let on = if dim == 2 { "on a line" } else { "in a plane" };
         return Err(format!("{} {i} is flat: its corners are {on}.", cell.one));
+    }
+    if strict {
+        cells_run(cell, &cells, &vertices)?;
+        facets_run((cell, &cells), (facet, &facets, &facet_tags))?;
     }
     let of_cells = by_tag(tags, dim, &cell_tags, |i| i as u32);
     let of_facets = by_tag(tags, dim - 1, &facet_tags, |i| {
@@ -294,14 +332,174 @@ fn check<const N: usize>(
     Ok(())
 }
 
-/// Whether the cell of `corners` (each there) has no area or no volume.
-fn is_flat<const N: usize>(corners: &[u32; N], vertices: &[[f64; 3]]) -> bool {
+/// The fields a mesh of triangles has for the simulator, and may have.
+type Fields = (&'static [&'static str], &'static [&'static str]);
+const FIELDS_2D: Fields = (
+    &[
+        "tags",
+        "vertices",
+        "triangles",
+        "triangle_tags",
+        "edges",
+        "edge_tags",
+    ],
+    &[],
+);
+/// The same of one of tetrahedra.
+const FIELDS_3D: Fields = (
+    &[
+        "tags",
+        "vertices",
+        "tetrahedra",
+        "tetrahedron_tags",
+        "faces",
+        "face_tags",
+    ],
+    &["cell_fields"],
+);
+
+/// Whether the fields of the file are those of the simulator's mesh of the dimension `dim`.
+fn known_fields(bytes: &[u8], dim: u64, (needed, more): &Fields) -> Result<(), String> {
+    let has: BTreeMap<String, serde::de::IgnoredAny> = serde_json::from_slice(bytes)
+        .map_err(|e| format!("It is not the JSON of a mesh: {}.", quoted(&e.to_string())))?;
+    if let Some(lacks) = needed.iter().find(|name| !has.contains_key(**name)) {
+        return Err(format!("It lacks the field '{lacks}'."));
+    }
+    let known = |name: &str| needed.contains(&name) || more.contains(&name);
+    match has.keys().find(|name| !known(name)) {
+        None => Ok(()),
+        Some(name)
+            if [FIELDS_2D, FIELDS_3D]
+                .iter()
+                .any(|(needed, more)| needed.contains(&&**name) || more.contains(&&**name)) =>
+        {
+            Err(format!(
+                "It has the field '{name}', which no mesh in {dim}D has."
+            ))
+        }
+        Some(name) => Err(format!(
+            "It has the field '{}', which the simulator does not know.",
+            quoted(name)
+        )),
+    }
+}
+
+/// Whether the simulator can make a label of `tag`.
+fn labels(tag: &Tag) -> Result<(), String> {
+    let name = quoted(&tag.name);
+    if tag.name.is_empty() {
+        return Err("A tag has no name.".into());
+    }
+    if tag.name.contains('/') {
+        return Err(format!("The tag '{name}' has a / in its name."));
+    }
+    if contracts::check_tag_name(&tag.name).is_err() {
+        return Err(format!(
+            "The simulator keeps the name '{name}' for itself, so no tag has it."
+        ));
+    }
+    let value = tag.value.as_ref().and_then(serde_json::Value::as_i64);
+    match value.is_some_and(|value| i32::try_from(value).is_ok()) {
+        true => Ok(()),
+        false => Err(format!(
+            "The tag '{name}' has no whole number as its value."
+        )),
+    }
+}
+
+/// Whether the simulator can integrate over each of `cells`: it has them turned one way, in 3D from
+/// their lowest vertices on.
+fn cells_run<const N: usize>(
+    Kind { one, .. }: &Kind,
+    cells: &[[u32; N]],
+    vertices: &[[f64; 3]],
+) -> Result<(), String> {
+    for (i, corners) in cells.iter().enumerate() {
+        if content(corners, vertices) < 0.0 {
+            let how = match N {
+                4 => "inside out",
+                _ => "over: its corners go clockwise",
+            };
+            return Err(format!("{one} {i} is turned {how}."));
+        }
+        // (one of three corners may begin with any)
+        let lowest = |from: usize| corners[from..].iter().min() == corners.get(from);
+        if N == 4 && !(lowest(0) && lowest(1)) {
+            return Err(format!(
+                "{one} {i} does not begin with the lowest of its vertices, followed by the next \
+                 lowest."
+            ));
+        }
+    }
+    let mut on_none = vec![true; vertices.len()];
+    for &corner in cells.iter().flatten() {
+        on_none[corner as usize] = false;
+    }
+    match on_none.iter().position(|&on_none| on_none) {
+        Some(lone) => Err(format!(
+            "Vertex {lone} is on no {}.",
+            one.to_ascii_lowercase()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Whether the simulator finds each of `facets` on one of `cells`: it names their vertices in order,
+/// and has the faces themselves in order too.
+fn facets_run<const C: usize, const F: usize>(
+    (cell, cells): (&Kind, &[[u32; C]]),
+    (facet, facets, facet_tags): (&Kind, &[[u32; F]], &[u16]),
+) -> Result<(), String> {
+    let one = facet.one;
+    if let Some(i) = facets.iter().position(|f| !f.is_sorted()) {
+        return Err(format!(
+            "{one} {i} does not name its vertices from the lowest to the highest."
+        ));
+    }
+    let tagged = |i: usize| (facet_tags[i], facets[i]);
+    if F == 3
+        && let Some(i) = (1..facets.len()).find(|&i| tagged(i - 1) >= tagged(i))
+    {
+        return Err(format!(
+            "{one} {i} is out of order: they go by their tags and their vertices, each once."
+        ));
+    }
+    // each side of a cell is the cell without one of its corners
+    let mut sides: Vec<[u32; F]> = Vec::with_capacity(cells.len() * C);
+    for corners in cells {
+        let mut corners = *corners;
+        corners.sort_unstable();
+        for without in 0..C {
+            let mut rest = corners.iter().enumerate().filter(|(k, _)| *k != without);
+            sides.push(std::array::from_fn(|_| {
+                rest.next().map_or(NO_INDEX, |(_, &corner)| corner)
+            }));
+        }
+    }
+    sides.sort_unstable();
+    match facets.iter().position(|f| sides.binary_search(f).is_err()) {
+        Some(i) => Err(format!(
+            "{one} {i} is on no {}.",
+            cell.one.to_ascii_lowercase()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The area (of a triangle in the plane) or the volume of the cell of `corners`, times 2 or 6: less
+/// than 0 where it is turned over.
+fn content<const N: usize>(corners: &[u32; N], vertices: &[[f64; 3]]) -> f64 {
     let at = |k: usize| glam::DVec3::from(vertices[corners[k] as usize]);
     let across = (at(1) - at(0)).cross(at(2) - at(0));
     match N {
-        4 => across.dot(at(3) - at(0)) == 0.0,
-        _ => across.length_squared() == 0.0,
+        4 => across.dot(at(3) - at(0)),
+        _ => across.z,
     }
+}
+
+/// Whether the cell of `corners` (each there) has no area or no volume.
+fn is_flat<const N: usize>(corners: &[u32; N], vertices: &[[f64; 3]]) -> bool {
+    content(corners, vertices) == 0.0
 }
 
 /// The items of each tag of dimension `dim` that has any, each once and in order: `item(i)` for

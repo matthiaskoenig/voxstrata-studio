@@ -9,7 +9,7 @@ use wgpu::util::DeviceExt;
 
 use crate::budgets::Ledger;
 use crate::cutaway::{Cutaways, Faces};
-use crate::fem::{FemError, Fems};
+use crate::fem::{FemError, FemLayout, Fems};
 use crate::glyphs::Glyphs;
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
@@ -333,7 +333,31 @@ impl Renderer {
         id: FemId,
         geometry: &FemGeometry,
     ) -> Result<(), FemError> {
-        let prepared = Fems::prepare(gpu, geometry)?;
+        self.take_fem(gpu, id, geometry, None)
+    }
+
+    /// The same of one that was laid out before: `layout` is that of `geometry`.
+    ///
+    /// # Errors
+    /// Those of [`Renderer::add_fem`].
+    pub fn add_fem_laid_out(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        geometry: &FemGeometry,
+        layout: &FemLayout,
+    ) -> Result<(), FemError> {
+        self.take_fem(gpu, id, geometry, Some(layout))
+    }
+
+    fn take_fem(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        geometry: &FemGeometry,
+        layout: Option<&FemLayout>,
+    ) -> Result<(), FemError> {
+        let prepared = Fems::prepare(gpu, geometry, layout)?;
         let after = self.fems.bytes() - self.fems.bytes_of(id) + prepared.bytes();
         self.fem_budget(after)?;
         self.change_fems(gpu, after, |fems, ledger| {

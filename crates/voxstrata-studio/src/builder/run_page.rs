@@ -105,10 +105,18 @@ impl Live {
         }
     }
 
+    /// Whether it is one of voxels, which tells its plan and makes no mesh.
+    fn is_planned(&self) -> bool {
+        self.plan.is_some() || self.scene["mesh"]["format"] == "avascular"
+    }
+
     /// Takes what the run tells of its result; or how it ends, where it cannot go on.
     pub(crate) fn take(&mut self, event: RunEvent) -> Result<(), RunEnd> {
         match event {
             RunEvent::Meshed(meshed) => {
+                if self.is_planned() {
+                    return Err(broken("it made a mesh, and the study is a box of voxels"));
+                }
                 if meshed.times as usize != self.times.len() {
                     return Err(broken("it computes other output times than the study's"));
                 }
@@ -131,6 +139,9 @@ impl Live {
                 self.written = written;
             }
             RunEvent::Planned(plan) => {
+                if !self.is_planned() || self.is_meshed {
+                    return Err(broken("it planned voxels, and the study is on a mesh"));
+                }
                 self.waits = self.plan.is_none();
                 self.plan = Some(plan);
             }

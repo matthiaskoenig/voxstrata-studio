@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "time integration of field 'D' failed at t = 0 s: KSP DIVERGED_ITS; with backward Euler in 256 steps: KSP DIVERGED_ITS",
+    "part": "study",
+    "pointer": "/fields/0"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "It has the field 'units', which the simulator does not know.",
+    "says": "the mesh is not a mesh.json: unknown field `units`, expected one of `tags`, `vertices`, `triangles`, `triangle_tags`, `edges`, `edge_tags`, `tetrahedra`, `tetrahedron_tags`, `faces`, `face_tags`, `cell_fields`"
+  }
+}

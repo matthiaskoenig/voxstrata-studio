@@ -206,18 +206,14 @@ impl Shared {
 
     /// The end of a run that failed: by the engine's word, at the field it names.
     fn failed(&self, data: &JsValue) -> RunEnd {
-        // (PETSc writes all it knows after its first line)
-        let message = text(data, "message");
-        let message = message.lines().find(|line| !line.trim().is_empty());
-        let message = message.map(|line| line.trim().to_owned());
-        let message = message.unwrap_or_else(|| "The engine stopped without a word.".to_owned());
+        let message = browser::first_line(&text(data, "message")).to_owned();
         if text(data, "stage") == "bundle" {
             return RunEnd::Broken(Broken::Bundle(message));
         }
         let going = self.going.borrow();
         let at = going
             .as_ref()
-            .and_then(|going| browser::named(&message, &going.study, &going.scene));
+            .map(|going| browser::named(&message, &going.study, &going.scene));
         RunEnd::Failed { message, at }
     }
 

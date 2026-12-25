@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "perfusion: PETSc error 86: Unknown type. Check for miss-spelling or missing package: https://petsc.org/release/install/install/#external-packages: Unable to find requested KSP type nonsense",
+    "part": "study",
+    "pointer": "/solver/petsc_options"
+  }
+}

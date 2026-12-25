@@ -77,6 +77,15 @@ pub fn checks(
     run("a_supplied_mesh_json_is_drawn_and_run", &|| {
         supplied(base, out)
     });
+    run("a_supplied_mesh_json_is_kept_and_saved", &|| {
+        supplied_kept(base, out)
+    });
+    run("a_large_mesh_json_does_not_hold_the_page_up", &|| {
+        supplied_large(base, out)
+    });
+    run("what_the_engine_refuses_is_shown_at_its_field", &|| {
+        late_refusals(base, out)
+    });
     run(
         "a_study_the_browser_does_not_run_says_every_reason",
         &|| refused(base, out),
@@ -111,7 +120,9 @@ fn serve_case(out: &Path, name: &str) -> Result<Vec<String>, String> {
 }
 
 /// Every case is given to `@voxstrata/wasm` itself, as the page serves it: it starts where the case
-/// says that the browser runs it, and it refuses each other.
+/// says that the browser runs it, and it refuses each other. Where the case has the engine's words
+/// (of a run that only the engine refuses, or of a supplied mesh), it says these: the window finds
+/// the field by them.
 fn cases(base: &str, out: &Path) -> Result<(), String> {
     let mut names = Vec::new();
     for case in std::fs::read_dir(case_folder()).map_err(|e| e.to_string())? {
@@ -138,26 +149,37 @@ fn cases(base: &str, out: &Path) -> Result<(), String> {
            if (expect.mesh) ask.mesh = await json(expect.mesh); \
            const make = scene.mesh.format === 'avascular' \
              ? api.createVoxelSimulation : api.createSimulation; \
+           const says = (expect.late ?? expect.mesh_refused)?.says ?? null; \
+           const first = (e) => String(e?.message ?? e).split('\\n') \
+             .map((line) => line.trim()).find((line) => line) ?? ''; \
            let sim; \
-           try { sim = await make(ask); await sim.step(); return [expect.runs === true, null]; } \
-           catch (e) { return [expect.runs === true, String(e?.message ?? e)]; } \
+           try { sim = await make(ask); \
+             while (await sim.step() !== null && says !== null) {} \
+             return [expect.runs === true, null, says]; } \
+           catch (e) { return [expect.runs === true, first(e), says]; } \
            finally { sim?.free(); } }; return 1 }",
     )?;
     let mut wrong = Vec::new();
-    let mut run = 0;
+    let (mut run, mut worded) = (0, 0);
     for name in &names {
         let said = eval(&format!("async () => window.e2e_case('{name}')"))?;
         let runs = said[1].is_null();
         run += u32::from(runs);
-        if said[0] != runs {
+        let words = said[2].is_null() || said[1] == said[2];
+        worded += u32::from(!said[2].is_null());
+        if said[0] != runs || !words {
             wrong.push(format!("{name}: {said}"));
         }
     }
-    println!("    {} cases, {run} of them run", names.len());
-    match wrong.is_empty() && run > 0 {
+    println!(
+        "    {} cases, {run} of them run, {worded} with the engine's words",
+        names.len()
+    );
+    match wrong.is_empty() && run > 0 && worded > 0 {
         true => Ok(()),
         false => Err(format!(
-            "the engine does not agree (whether the case runs, what the engine says): {}",
+            "the engine does not agree (whether the case runs, what the engine says, what it \
+             should say): {}",
             wrong.join("; ")
         )),
     }
@@ -251,7 +273,14 @@ fn lobule_fills(out: &Path) -> Result<(), String> {
             }
         }
         no_errors()?;
+        result_saved(out)?;
+        stopped(out, theme)?;
     }
+    Ok(())
+}
+
+/// The result shown is downloaded as a store.
+fn result_saved(out: &Path) -> Result<(), String> {
     let scratch = Scratch::new(out.with_file_name("web-e2e-study-run"));
     let file = downloaded(&scratch.dir().join("downloads"), || {
         let s = stats()?;
@@ -260,10 +289,14 @@ fn lobule_fills(out: &Path) -> Result<(), String> {
         point(x, y, true)
     })?;
     let names = zip_names(&std::fs::read(&file).map_err(|e| e.to_string())?)?;
-    if !names.iter().any(|name| name.ends_with("zarr.json")) {
-        return Err(format!("the result holds {names:?}"));
+    match names.iter().any(|name| name.ends_with("zarr.json")) {
+        true => Ok(()),
+        false => Err(format!("the result holds {names:?}")),
     }
-    // the next one is stopped
+}
+
+/// The study runs again and is stopped: nothing runs on.
+fn stopped(out: &Path, theme: &str) -> Result<(), String> {
     palette("Run")?;
     wait_for("the second run", SOON, |s| {
         state(s) == "running" && run_of(s)["written"].as_u64() > Some(1)
@@ -276,7 +309,7 @@ fn lobule_fills(out: &Path) -> Result<(), String> {
     }
     std::thread::sleep(Duration::from_secs(2));
     let s = stats()?;
-    picture(out, "e2e-builder-run-stopped-dark.png");
+    picture(out, &format!("e2e-builder-run-stopped-{theme}.png"));
     match run_of(&s)["written"] == written && may_run(&s) {
         true => no_errors(),
         false => Err(format!("nothing should run on: {}", run_of(&s))),
@@ -301,35 +334,200 @@ fn voxels(base: &str, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A scene that is meshed elsewhere runs once its mesh.json is supplied, which is drawn.
-fn supplied(base: &str, out: &Path) -> Result<(), String> {
+/// Has the page's next question for a file answered with what the script `file` makes.
+fn chosen(file: &str) -> Result<(), String> {
+    eval(&format!(
+        "async () => {{ const file = await ({file})(); \
+         HTMLInputElement.prototype.click = function () {{ \
+           const t = new DataTransfer(); t.items.add(file); this.files = t.files; \
+           this.dispatchEvent(new Event('change')); }}; return 1 }}"
+    ))?;
+    Ok(())
+}
+
+/// The `mesh.json` of the case `mesh_supplied`, as a file of the reader's.
+const ITS_MESH: &str = "async () => new File([await (await fetch( \
+    '/studies/cases/mesh_supplied/mesh.json')).blob()], 'mesh.json')";
+
+/// Presses the button that asks for a mesh.json.
+fn supply(s: &Value) -> Result<(), String> {
+    let run = run_of(s);
+    let at = rect(&run["supply_at"]).ok_or_else(|| format!("no mesh is asked for: {run}"))?;
+    let (x, y) = centre(at);
+    point(x, y, true)
+}
+
+/// Opens the study that is meshed elsewhere.
+fn opens_unmeshed(base: &str, out: &Path, theme: &str) -> Result<Value, String> {
     serve_case(out, "mesh_supplied")?;
     // (the study's own file, which the page does not read)
     let source = out.join("studies/cases/mesh_supplied/lobule.msh");
     std::fs::write(source, "$MeshFormat\n").map_err(|e| e.to_string())?;
-    open(&case_link(base, "mesh_supplied", "light"))?;
+    open(&case_link(base, "mesh_supplied", theme))?;
     let s = wait_for("the study is checked", SOON, checked)?;
-    let run = run_of(&s);
-    let at = rect(&run["supply_at"]).ok_or_else(|| format!("no mesh is asked for: {run}"))?;
-    if run["off"].is_null() {
-        return Err(format!("Run should wait for the mesh: {run}"));
+    match run_of(&s)["off"].is_null() {
+        true => Err(format!("Run should wait for the mesh: {}", run_of(&s))),
+        false => Ok(s),
     }
-    picture(out, "e2e-builder-supply-light.png");
-    eval(
-        "async () => { const from = '/studies/cases/mesh_supplied/mesh.json'; \
-         const file = new File([await (await fetch(from)).blob()], 'mesh.json'); \
-         HTMLInputElement.prototype.click = function () { \
-           const t = new DataTransfer(); t.items.add(file); this.files = t.files; \
-           this.dispatchEvent(new Event('change')); }; return 1 }",
-    )?;
-    let (x, y) = centre(at);
+}
+
+/// A scene that is meshed elsewhere runs once its mesh.json is supplied, which is drawn.
+fn supplied(base: &str, out: &Path) -> Result<(), String> {
+    for theme in ["light", "dark"] {
+        let s = opens_unmeshed(base, out, theme)?;
+        picture(out, &format!("e2e-builder-supply-{theme}.png"));
+        chosen(ITS_MESH)?;
+        supply(&s)?;
+        wait_for("Run is on with the mesh", SOON, may_run)?;
+        picture(out, &format!("e2e-builder-supplied-{theme}.png"));
+        palette("Run")?;
+        all_of_it()?;
+        picture(out, &format!("e2e-builder-supplied-done-{theme}.png"));
+        no_errors()?;
+    }
+    Ok(())
+}
+
+/// A mesh that was supplied is part of what is not saved: it is there after a reload, and in the
+/// archive that is saved, which runs as it opens again.
+fn supplied_kept(base: &str, out: &Path) -> Result<(), String> {
+    open(base)?;
+    eval(FORGET)?;
+    let s = opens_unmeshed(base, out, "light")?;
+    chosen(ITS_MESH)?;
+    supply(&s)?;
+    let s = wait_for("Run is on with the mesh", SOON, may_run)?;
+    if !unsaved(&s) {
+        return Err(format!("the mesh is nowhere but here: {}", s["study"]));
+    }
+    until_kept(true)?;
+    let s = reload(|s| checked(s) && s["study"]["draft_at"].is_array())?;
+    let (x, y) = centre(rect(&s["study"]["draft_at"][0]).ok_or("no Restore")?);
     point(x, y, true)?;
-    wait_for("Run is on with the mesh", SOON, may_run)?;
-    picture(out, "e2e-builder-supplied-light.png");
+    wait_for("the mesh is there after a reload", SOON, |s| {
+        may_run(s) && unsaved(s)
+    })?;
+
+    let scratch = Scratch::new(out.with_file_name("web-e2e-supplied"));
+    let file = downloaded(&scratch.dir().join("downloads"), || {
+        axi(&["press", "Control+s"]).map(|_| ())
+    })?;
+    wait_for("the study is saved", SOON, |s| checked(s) && !unsaved(s))?;
+    until_kept(false)?;
+    let names = zip_names(&std::fs::read(&file).map_err(|e| e.to_string())?)?;
+    if !names.iter().any(|name| name == "supplied-mesh/mesh.json") {
+        return Err(format!("the archive holds no mesh: {names:?}"));
+    }
+    open(&format!("{base}?theme=light"))?;
+    wait_for("the form shows", SOON, |s| {
+        s["address_field"].is_array() && settled(s)
+    })?;
+    give(&file, out)?;
+    palette("Open a study ZIP")?;
+    let s = wait_for("Run is on from the archive", SOON, may_run)?;
+    if unsaved(&s) {
+        return Err(format!("the archive has all of it: {}", s["study"]));
+    }
     palette("Run")?;
     all_of_it()?;
-    picture(out, "e2e-builder-supplied-done-light.png");
     no_errors()
+}
+
+/// A mesh past the most that is taken is refused by its size, before any of it is read; a large one
+/// that is taken does not hold the page up while it is read.
+fn supplied_large(base: &str, out: &Path) -> Result<(), String> {
+    let s = opens_unmeshed(base, out, "dark")?;
+    eval(
+        "() => { window.e2e_read = 0; const slice = Blob.prototype.slice; \
+         Blob.prototype.slice = function (...of) { window.e2e_read += 1; \
+           return slice.apply(this, of); }; return 1 }",
+    )?;
+    chosen("async () => new File([new Uint8Array((64 << 20) + 1)], 'huge.json')")?;
+    supply(&s)?;
+    let s = wait_for("it is refused", SOON, |s| {
+        run_of(s)["supply_refused"].is_string()
+    })?;
+    let why = run_of(&s)["supply_refused"].as_str().unwrap_or_default();
+    let read = eval("() => window.e2e_read")?;
+    if !why.contains("huge.json is larger than 64 MiB") || read != 0 {
+        return Err(format!("it should be refused unread ({read} reads): {why}"));
+    }
+    no_errors()?;
+    // (the machine may hold the page up as well: one of three is not)
+    let mut held = f64::MAX;
+    for _ in 0..3 {
+        opens_unmeshed(base, out, "dark")?;
+        held = held.min(held_by_a_sheet()?);
+        println!("    the page was held for {held:.0} ms at most");
+        if held <= MOST_HELD_MS {
+            return no_errors();
+        }
+    }
+    Err(format!("the page was held for {held:.0} ms"))
+}
+
+/// The most the page is held up while it takes a large mesh, ms.
+const MOST_HELD_MS: f64 = 200.0;
+
+/// Supplies a sheet of 1.6 million triangles between the walls that the study names, of 45 MiB; the
+/// longest the page did nothing else meanwhile, ms.
+fn held_by_a_sheet() -> Result<f64, String> {
+    chosen(
+        "async () => { const n = 900, vertices = [], triangles = [], edges = [], edge_tags = []; \
+         for (let y = 0; y <= n; y++) for (let x = 0; x <= n; x++) vertices.push([x, y]); \
+         const at = (x, y) => y * (n + 1) + x; \
+         for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { \
+           triangles.push([at(x, y), at(x + 1, y), at(x + 1, y + 1)]); \
+           triangles.push([at(x, y), at(x + 1, y + 1), at(x, y + 1)]); } \
+         for (const [tag, x] of [[0, 0], [1, n]]) for (let y = 0; y < n; y++) { \
+           edges.push([at(x, y), at(x, y + 1)]); edge_tags.push(tag); } \
+         const tags = [['portal', 1, 1], ['vein', 2, 1], ['tissue', 1, 2]] \
+           .map(([name, value, dim]) => ({ name, value, dim })); \
+         const triangle_tags = triangles.map(() => 2); \
+         const text = JSON.stringify({ tags, vertices, triangles, triangle_tags, edges, edge_tags }); \
+         return new File([text], 'sheet.json'); }",
+    )?;
+    eval(
+        "() => { let last = performance.now(); window.e2e_held = 0; \
+         const channel = new MessageChannel(); \
+         channel.port1.onmessage = () => { const now = performance.now(); \
+           window.e2e_held = Math.max(window.e2e_held, now - last); last = now; \
+           channel.port2.postMessage(0); }; \
+         channel.port2.postMessage(0); return 1 }",
+    )?;
+    supply(&stats()?)?;
+    wait_for("Run is on with the large mesh", SOON, may_run)?;
+    eval("() => window.e2e_held")?
+        .as_f64()
+        .ok_or_else(|| "nothing was measured".to_owned())
+}
+
+/// What the engine alone refuses, as it runs, is shown at its field in its own words.
+fn late_refusals(base: &str, out: &Path) -> Result<(), String> {
+    for (name, theme) in [
+        ("late_petsc_type", "light"),
+        ("late_seed_outside", "dark"),
+        ("late_events", "light"),
+        ("late_event_on_species", "dark"),
+    ] {
+        serve_case(out, name)?;
+        let expect = std::fs::read(case_folder().join(name).join("expect.json"));
+        let expect: Value = serde_json::from_slice(&expect.map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let late = &expect["late"];
+        open(&case_link(base, name, theme))?;
+        wait_for("Run is on", SOON, may_run)?;
+        palette("Run")?;
+        let s = wait_for("the engine refuses it", SOON, ended)?;
+        let run = run_of(&s);
+        let found = &run["at"][1];
+        if state(&s) != "failed" || run["why"] != late["says"] || *found != late["pointer"] {
+            return Err(format!("{name} should fail as {late}: {run}"));
+        }
+        picture(out, &format!("e2e-builder-run-failed-{name}-{theme}.png"));
+        no_errors()?;
+    }
+    Ok(())
 }
 
 /// A study the browser does not run opens, and says each reason; Run starts no worker.
@@ -364,12 +562,9 @@ fn refused(base: &str, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A run whose worker is gone says so and the next one runs; the worker of a run whose page is left
-/// is ended.
-fn run_ends(base: &str, out: &Path) -> Result<(), String> {
-    long_lobule(out)?;
-    let link = case_link(base, "lobule", "light");
-    open(&link)?;
+/// A run whose worker is gone says so, and may be run again.
+fn broken(base: &str, out: &Path, theme: &str) -> Result<(), String> {
+    open(&case_link(base, "lobule", theme))?;
     wait_for("Run is on", SOON, may_run)?;
     eval(super::run::COUNT_RUN_WORKERS)?;
     eval(
@@ -387,7 +582,18 @@ fn run_ends(base: &str, out: &Path) -> Result<(), String> {
     if state(&s) != "broken" || !may_run(&s) {
         return Err(format!("the run should be broken: {}", run_of(&s)));
     }
-    picture(out, "e2e-builder-run-broken-light.png");
+    picture(out, &format!("e2e-builder-run-broken-{theme}.png"));
+    Ok(())
+}
+
+/// A run whose worker is gone says so and the next one runs; the worker of a run whose page is left
+/// is ended.
+fn run_ends(base: &str, out: &Path) -> Result<(), String> {
+    long_lobule(out)?;
+    for theme in ["light", "dark"] {
+        broken(base, out, theme)?;
+    }
+    let goes = |s: &Value| state(s) == "running" && run_of(s)["written"].as_u64() > Some(0);
     // (what counts them saw the end the test made, too)
     let before = super::run::run_workers()?;
     palette("Run")?;

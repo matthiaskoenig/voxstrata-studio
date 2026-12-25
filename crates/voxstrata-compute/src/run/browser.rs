@@ -947,24 +947,108 @@ fn of_names(study: &Value, model: &CellModel, reasons: &mut Reasons) {
     }
 }
 
-/// What the engine says of a study without naming its field, and the field.
-const SAID: [(&str, &str); 6] = [
-    ("disagrees with field porosity", "/fields/0/porosity"),
-    ("passive extracellular solute", "/cells/species/0/species"),
+/// What the engine says of a study without naming its field, and the field. (Its own words, as
+/// `tests/browser_cases` has them of it: web-e2e holds each against `@voxstrata/wasm`.)
+const SAID: [(&str, Part, &str); 13] = [
     (
-        "exclusive channels require passive",
+        "disagrees with field porosity",
+        Part::Study,
+        "/fields/0/porosity",
+    ),
+    (
+        "passive extracellular solute",
+        Part::Study,
         "/cells/species/0/species",
     ),
-    ("no seeded tumor voxels", "/voxel/exclusive"),
-    ("the seed is not face connected", "/voxel/exclusive"),
-    ("SBML hazard increment", "/cells/model"),
+    (
+        "exclusive channels require passive",
+        Part::Study,
+        "/cells/species/0/species",
+    ),
+    (
+        "the seed contains no voxel centers",
+        Part::Study,
+        "/voxel/exclusive",
+    ),
+    ("no seeded tumor voxels", Part::Study, "/voxel/exclusive"),
+    (
+        "the seed is not face connected",
+        Part::Study,
+        "/voxel/exclusive",
+    ),
+    ("SBML hazard increment", Part::Study, "/cells/model"),
+    (" in a kernel, which", Part::Study, "/cells/model"),
+    ("the cell model failed", Part::Study, "/cells/model"),
+    ("cannot load the mesh", Part::Scene, "/mesh"),
+    ("the mesh is not a mesh.json", Part::Scene, "/mesh"),
+    ("the mesh of the inputs is", Part::Scene, "/mesh"),
+    ("inverted element", Part::Scene, "/mesh"),
 ];
 
-/// The place that `message`, an error of the engine, is about; none where it names none.
-pub fn named(message: &str, study: &Value, scene: &Value) -> Option<At> {
-    let known = SAID.iter().find(|(said, _)| message.contains(said));
-    match known {
-        Some((_, pointer)) => Some(At::new(Part::Study, *pointer)),
-        None => place_named(message, study, scene),
+/// Where a study sets how PETSc solves it, which nothing else of it does.
+const PETSC_OPTIONS: &str = "/solver/petsc_options";
+
+/// What PETSc says of options it cannot follow, by its numbers: not supported, called in the wrong
+/// order, of a wrong size, a wrong argument, one out of its range, a wrong state, arguments that do
+/// not go together, the user's error, a type it does not know, and no solver of that kind. (Another
+/// one, such as no memory, is no fault of theirs.)
+const OPTION_ERRORS: [&str; 10] = ["56", "58", "60", "62", "63", "73", "75", "83", "86", "92"];
+
+/// Whether `message` is about the options of PETSc.
+fn is_of_options(message: &str) -> bool {
+    if message.starts_with("PETSc options of the study") {
+        return true;
     }
+    let error = message.split_once("PETSc error ");
+    let number = error.and_then(|(_, rest)| rest.split_once(':'));
+    number.is_some_and(|(number, _)| OPTION_ERRORS.contains(&number))
+}
+
+/// The link of the cells whose species `message` refuses to drive: `driving the target of an
+/// assignment rule is not supported (D_blood)`.
+fn undriven(message: &str, study: &Value) -> Option<At> {
+    let (_, what) = message.split_once("driving ")?;
+    let (_, id) = what.split_once("is not supported (")?;
+    let id = id.split_once(')')?.0;
+    let links = study.pointer("/cells/species")?.as_array()?;
+    let link = links.iter().position(|link| link["species"] == id)?;
+    let pointer = format!("/cells/species/{link}/species");
+    Some(At::new(Part::Study, pointer))
+}
+
+/// What the window shows of `message`, an error of the engine: its first line. (PETSc writes all it
+/// knows after that.)
+pub fn first_line(message: &str) -> &str {
+    let mut lines = message.lines().map(str::trim);
+    lines
+        .find(|line| !line.is_empty())
+        .unwrap_or("The engine stopped without a word.")
+}
+
+/// The place that `message`, an error of the engine, is about: the study as a whole where it names
+/// none that Studio knows.
+pub fn named(message: &str, study: &Value, scene: &Value) -> At {
+    let known = SAID
+        .iter()
+        .find(|(said, ..)| message.contains(said))
+        .map(|(_, part, pointer)| At::new(*part, *pointer))
+        .or_else(|| undriven(message, study))
+        .or_else(|| is_of_options(message).then(|| At::new(Part::Study, PETSC_OPTIONS)));
+    if let Some(mut at) = known {
+        let file = match at.part {
+            Part::Study => study,
+            Part::Scene => scene,
+        };
+        // (what is not written there is shown at what holds it)
+        while file.pointer(&at.pointer).is_none() {
+            let holds = at.pointer.rfind('/').unwrap_or(0);
+            at.pointer.truncate(holds);
+        }
+        return at;
+    }
+    // (that it is one of time is no word of the study's times)
+    let message = message
+        .strip_prefix("time integration of ")
+        .unwrap_or(message);
+    place_named(message, study, scene).unwrap_or_else(|| At::new(Part::Study, ""))
 }
