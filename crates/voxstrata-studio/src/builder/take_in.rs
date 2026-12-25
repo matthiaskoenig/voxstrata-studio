@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use voxstrata_data::BoxFuture;
 
 use super::STUDY_FILE;
@@ -49,12 +50,42 @@ pub enum OriginService {
         /// The folder of its compositions; none for the service's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         root: Option<PathBuf>,
+        /// Without a root: what tells which folder is its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<OwnFolder>,
     },
     /// One the user named.
     Named {
         /// Its address.
         address: String,
     },
+}
+
+/// What the own folder of a service that Studio starts goes by: it is where its program finds itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnFolder {
+    /// A digest of its command, SHA-256 in hex. (The command itself may hold what is not to lie
+    /// beside a study.)
+    pub command: String,
+    /// The folder it runs in.
+    pub dir: PathBuf,
+}
+
+impl OwnFolder {
+    /// That of the service that `command` starts in `dir`.
+    pub fn of(command: &[String], dir: PathBuf) -> OwnFolder {
+        let mut digest = Sha256::new();
+        for word in command {
+            // (no word holds this end: two commands are not one by where their words part)
+            digest.update(word.as_bytes());
+            digest.update([0]);
+        }
+        let command = digest.finalize().into_iter().map(|b| format!("{b:02x}"));
+        OwnFolder {
+            command: command.collect(),
+            dir,
+        }
+    }
 }
 
 /// The most bytes read of [`ORIGIN_FILE`]. What Studio writes is far below that.

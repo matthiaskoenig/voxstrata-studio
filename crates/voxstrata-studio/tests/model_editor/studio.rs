@@ -2,6 +2,7 @@
 //! taken in, the end of a simulation; and the way back from a study to its composition. The editor's
 //! page is played by calls to the host, as its script sends them.
 
+use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, channel};
 
 use base64::Engine;
@@ -170,20 +171,38 @@ impl Editor {
             .window(path, |app| with(app).with_folder_picker(Box::new(folders)))
     }
 
+    /// The same, where a folder dialog may be cancelled: none.
+    fn asked(&self, path: &Path, folders: &[Option<&Path>]) -> Window {
+        let with = self.bench.app();
+        let mut folders: Vec<_> = folders.iter().map(|f| f.map(Path::to_owned)).collect();
+        folders.reverse();
+        let folders = RefCell::new(folders);
+        self.bench.window(Some(path), |app| {
+            with(app).with_folder_picker(Box::new(move |_| {
+                Box::pin(std::future::ready(folders.borrow_mut().pop().flatten()))
+            }))
+        })
+    }
+
     /// Writes beside the study of the bench that it came from `composition` of `service`.
     fn came_from(&self, composition: Option<&str>, service: Value) {
-        let mut origin = json!({"version": "studio-origin/1", "service": service});
-        if let Some(composition) = composition {
-            origin["composition"] = composition.into();
-        }
-        let beside = self.bench.study.with_file_name("voxstrata-studio.json");
-        std::fs::write(beside, origin.to_string()).unwrap();
+        came_from(&self.bench.study, composition, service);
     }
 
     /// The same of its own service.
     fn came_from_here(&self, composition: Option<&str>) {
         self.came_from(composition, json!({"kind": "started", "root": self.root()}));
     }
+}
+
+/// Writes beside `study` that it came from `composition` of `service`.
+fn came_from(study: &Path, composition: Option<&str>, service: Value) {
+    let mut origin = json!({"version": "studio-origin/1", "service": service});
+    if let Some(composition) = composition {
+        origin["composition"] = composition.into();
+    }
+    let beside = study.with_file_name("voxstrata-studio.json");
+    std::fs::write(beside, origin.to_string()).unwrap();
 }
 
 fn is_at(h: &Window, path: &Path) -> bool {
@@ -207,6 +226,18 @@ fn has_command(h: &mut Window, title: &str) -> bool {
     let there = button(h, title);
     h.key_press(Key::Escape);
     settle(h);
+    there
+}
+
+/// Whether the palette has the command `title`. (Without waiting: a question may be on its way.)
+fn lists(h: &mut Window, title: &str) -> bool {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.step();
+    h.event(egui::Event::Text(title.into()));
+    h.step();
+    let there = button(h, title);
+    h.key_press(Key::Escape);
+    h.step();
     there
 }
 
@@ -307,7 +338,7 @@ fn the_next_study_replaces_the_entry_and_opens_nothing() {
     page.study("channel", Some(CHANNEL));
     until_said(&mut h, SAVED);
     settle(&mut h);
-    assert!(button(&h, "Take into the builder") && button(&h, "Dismiss"));
+    assert!(button(&h, "Take into the builder") && button(&h, "Dismiss the study"));
     // neither a dialog nor a message, and nothing is opened
     assert_eq!(h.query_all_by_role(Role::Dialog).count(), 0);
     assert_eq!(h.state().messages_shown(), 0);
@@ -316,8 +347,8 @@ fn the_next_study_replaces_the_entry_and_opens_nothing() {
     until_said(&mut h, "Study from the model editor: basin");
     settle(&mut h);
     assert!(!says(&h, SAVED));
-    assert_eq!(h.query_all_by_label("Dismiss").count(), 1);
-    click(&mut h, "Dismiss");
+    assert_eq!(h.query_all_by_label("Dismiss the study").count(), 1);
+    click(&mut h, "Dismiss the study");
     settle(&mut h);
     assert!(!says(&h, "Study from the model editor"));
     assert!(!has_command(&mut h, "Take the study into the builder"));
@@ -431,13 +462,13 @@ fn an_unsaved_study_is_not_lost_to_an_entry() {
     assert_says(&h, SAVED);
     drop(h);
 
-    // given up, but no folder is chosen: it is there as before, and is asked about again
+    // given up, but the folder fails: it is there as before, and is asked about again
     let mut h = editor.given(Some(&own), &[none, &taken]);
     let page = Page::open(&mut h);
     change(&mut h);
     page.study("channel", Some(CHANNEL));
     until_said(&mut h, SAVED);
-    // (the first folder is none that can be written in: it fails)
+    // (the first folder is an empty path, which nothing can be written in)
     take(&mut h);
     click(&mut h, "Discard");
     until_said(&mut h, "The archive could not be taken in");
@@ -468,6 +499,59 @@ fn an_unsaved_study_is_not_lost_to_an_entry() {
     assert_eq!(json_of(&own)["time"]["dt"], json!(0.5));
     drop(h);
     editor.nothing_is_left(3);
+}
+
+#[test]
+fn an_unsaved_study_stays_where_the_folder_is_cancelled() {
+    let editor = Editor::whole();
+    let (full, taken) = (editor.folder("full"), editor.folder("taken"));
+    std::fs::write(full.join("study.json"), "mine").unwrap();
+    let own = editor.bench.study.clone();
+    let mut h = editor.asked(&own, &[None, Some(&full), Some(&taken)]);
+    let page = Page::open(&mut h);
+    change(&mut h);
+    page.study("channel", Some(CHANNEL));
+    until_said(&mut h, SAVED);
+    settle(&mut h);
+    let give_up = |h: &mut Window| {
+        click(h, "Take into the builder");
+        settle(h);
+        assert_says(h, "Save the changes to channel?");
+        click(h, "Discard");
+        h.step();
+    };
+    let stays = |h: &mut Window| {
+        settle(h);
+        assert!(is_at(h, &own) && unsaved(h));
+        assert_eq!(value(h, "/time/dt"), json!(0.5));
+        assert_says(h, SAVED);
+        // closing asks about it still
+        assert_eq!(step(h, true), [ViewportCommand::CancelClose]);
+        settle(h);
+        assert_says(h, "Save the changes to channel?");
+        click(h, "Cancel");
+        settle(h);
+    };
+    // the dialog for the folder is cancelled
+    give_up(&mut h);
+    wait(&mut h);
+    stays(&mut h);
+    // a folder that holds a study already is not written in without a yes
+    give_up(&mut h);
+    until_said(&mut h, "Replace the file?");
+    settle(&mut h);
+    click(&mut h, "Cancel");
+    stays(&mut h);
+    let held = std::fs::read_to_string(full.join("study.json")).unwrap();
+    assert_eq!(
+        (held.as_str(), full.read_dir().unwrap().count()),
+        ("mine", 1)
+    );
+    // and the next one goes on as if nothing was
+    give_up(&mut h);
+    until(&mut h, "the study", |h| is_at(h, &taken.join("study.json")));
+    drop(h);
+    editor.nothing_is_left(1);
 }
 
 // --- simulations --------------------------------------------------------------------------------
@@ -812,6 +896,123 @@ fn the_path_goes_to_no_other_service_than_its_own() {
     editor.nothing_is_left(starts);
 }
 
+/// The list is asked for the first study, and answered when the second one is open: the path of that
+/// is not opened by the answer for the first.
+#[test]
+fn a_path_is_opened_only_by_the_answer_to_its_own_question() {
+    let elsewhere = json!({"kind": "started", "root": "/data/other/compositions"});
+    for (service, said) in [
+        (Some(elsewhere), "The model is somewhere else"),
+        (None, "secret.composition.json is not in"),
+    ] {
+        let editor = Editor::whole();
+        editor.came_from_here(Some(CHANNEL));
+        let service = service.unwrap_or(json!({"kind": "started", "root": editor.root()}));
+        let other = editor.folder("other").join("study.json");
+        for name in ["study.json", "scene.json", "cell.xml"] {
+            let from = editor.bench.study.with_file_name(name);
+            std::fs::copy(from, other.with_file_name(name)).unwrap();
+        }
+        came_from(&other, Some("secret.composition.json"), service);
+        let mut script = editor.answers();
+        let go = editor.bench.dir.path().join("list");
+        script["held"]["composition.list"] = json!(go);
+        editor.script(script);
+        let mut h = editor.window(Some(&editor.bench.study));
+        Page::open(&mut h);
+        palette(&mut h, "Edit the model");
+        wait(&mut h);
+        // that it is asked is shown, and it is not asked twice
+        assert_says(&h, "Model editor: asking");
+        assert!(!lists(&mut h, "Edit the model"));
+        h.state_mut().open_study(other.clone());
+        until(&mut h, "the other study", |h| is_at(h, &other));
+        wait(&mut h);
+        palette(&mut h, "Edit the model");
+        wait(&mut h);
+        std::fs::write(&go, "").unwrap();
+        let started = Instant::now();
+        while !says(&h, said) {
+            assert_eq!(
+                opened(&h),
+                Vec::<String>::new(),
+                "it opens what was not asked"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{:?}",
+                words(&h)
+            );
+            common::step(&mut h);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        opens_nothing(&mut h);
+        assert!(!says(&h, "Model editor: asking"));
+        drop(h);
+        editor.nothing_is_left(1);
+    }
+}
+
+/// Without a root the compositions are those of the service itself: which these are goes by its
+/// command and the folder it runs in.
+#[test]
+fn a_service_of_another_command_or_folder_is_another() {
+    let editor = Editor::whole();
+    let [here, there] = ["here", "there"].map(|name| editor.folder(name));
+    let taken = editor.folder("taken");
+    let runs_in = |dir: &Path| {
+        let dir = dir.canonicalize().unwrap();
+        editor.set(|compose| {
+            compose["root"] = Value::Null;
+            compose["dir"] = json!(dir);
+        });
+    };
+    runs_in(&here);
+    let mut h = editor.given(None, &[&taken]);
+    Page::open(&mut h).study("channel", Some(CHANNEL));
+    until_said(&mut h, SAVED);
+    settle(&mut h);
+    click(&mut h, "Take into the builder");
+    let study = taken.join("study.json");
+    until(&mut h, "the study", |h| is_at(h, &study));
+    drop(h);
+    // the command may hold what is not to lie beside a study
+    let beside = std::fs::read_to_string(taken.join("voxstrata-studio.json")).unwrap();
+    assert!(!beside.contains("fake-compose"), "{beside}");
+    let edit = |h: &mut Window| {
+        settle(h);
+        palette(h, "Edit the model");
+    };
+    // the same one
+    let mut h = editor.window(Some(&study));
+    edit(&mut h);
+    assert_eq!(composition_at(&opens(&mut h)).as_deref(), Some(CHANNEL));
+    drop(h);
+    // in another folder
+    runs_in(&there);
+    let mut h = editor.window(Some(&study));
+    edit(&mut h);
+    until_said(&mut h, "The model is somewhere else");
+    let named = here.canonicalize().unwrap().display().to_string();
+    assert_says(&h, &format!("\"Working folder\" to {named}"));
+    opens_nothing(&mut h);
+    drop(h);
+    // by another command
+    runs_in(&here);
+    editor.set(|compose| {
+        compose["command"]
+            .as_array_mut()
+            .unwrap()
+            .push("--more".into());
+    });
+    let mut h = editor.window(Some(&study));
+    edit(&mut h);
+    until_said(&mut h, "The model is somewhere else");
+    opens_nothing(&mut h);
+    drop(h);
+    editor.nothing_is_left(2);
+}
+
 // --- all of it ----------------------------------------------------------------------------------
 
 #[test]
@@ -933,7 +1134,7 @@ fn words_that_find_no_room_in_the_status_bar_are_left_out() {
     for width in widths {
         // the study can be taken in at every width: what else there is gives way
         let bar = check(&mut h, width);
-        for words in ["ready", SAVED, "Take into the builder", "Dismiss"] {
+        for words in ["ready", SAVED, "Take into the builder", "Dismiss the study"] {
             assert!(has(&bar, words), "{words} at {width}: {bar:?}");
         }
     }
@@ -941,6 +1142,100 @@ fn words_that_find_no_room_in_the_status_bar_are_left_out() {
     assert!(!has(&small, "Simulation ended") && !has(&small, "Model editor: running"));
     // what is left out there is still among the commands
     assert!(has_command(&mut h, "Open the result of the simulation"));
+    drop(h);
+    editor.nothing_is_left(1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ended_service_does_not_give_way_to_a_study() {
+    let editor = Editor::whole();
+    let mut h = editor.window(None);
+    Page::open(&mut h).study("channel", Some(CHANNEL));
+    until_said(&mut h, SAVED);
+    let pid = editor.lines("pids.txt").pop().unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid])
+        .status();
+    assert!(killed.unwrap().success());
+    until_said(&mut h, "Model editor: ended");
+    for width in [1440.0, 800.0, 480.0, 360.0] {
+        h.set_size(Vec2::new(width, 700.0));
+        settle(&mut h);
+        let bar = in_the_bar(&h);
+        for part in ["Model editor: ended", "Take into the builder"] {
+            // (the study keeps its place beside it as long as its buttons find any)
+            let there = bar.iter().any(|(words, _)| words.contains(part));
+            let must = width >= 480.0 || part.starts_with("Model");
+            assert!(there || !must, "{part} at {width}: {bar:?}");
+        }
+        let screen = h.ctx.content_rect();
+        assert!(
+            bar.iter().all(|(_, rect)| screen.contains_rect(*rect)),
+            "{bar:?}"
+        );
+    }
+    drop(h);
+    editor.nothing_is_left(1);
+}
+
+/// The contrast ratio of two colours (WCAG).
+fn contrast(a: [u8; 4], b: [u8; 4]) -> f32 {
+    let of = |[r, g, b, _]: [u8; 4]| {
+        let c = egui::Rgba::from(egui::Color32::from_rgb(r, g, b));
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+    };
+    let (a, b) = (of(a), of(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn the_actions_of_an_entry_are_read_well_and_are_no_errors() {
+    let editor = Editor::whole();
+    std::fs::write(editor.go(), "").unwrap();
+    let mut h = editor.window(None);
+    let page = Page::open(&mut h);
+    page.study("channel", Some(CHANNEL));
+    page.simulate();
+    until_said(&mut h, "Simulation ended");
+    for light in [false, true] {
+        if light {
+            h.state_mut().set_light();
+        }
+        settle(&mut h);
+        let picture = h.render().expect("the window is drawn");
+        let ink = |name: &str| {
+            let at = h.get_by_role_and_label(Role::Button, name).rect();
+            let ys = at.top().ceil() as u32..at.bottom() as u32;
+            let pixels =
+                ys.flat_map(|y| (at.left().ceil() as u32..at.right() as u32).map(move |x| (x, y)));
+            let pixels: Vec<_> = pixels.map(|(x, y)| picture.get_pixel(x, y).0).collect();
+            // what there is most of is behind the words
+            let count = |c: &[u8; 4]| pixels.iter().filter(|p| *p == c).count();
+            let behind = *pixels.iter().max_by_key(|c| count(c)).unwrap();
+            let of = |c: &[u8; 4]| contrast(*c, behind);
+            let ink = pixels
+                .iter()
+                .max_by(|a, b| of(a).total_cmp(&of(b)))
+                .unwrap();
+            assert!(
+                ink[0].abs_diff(ink[1]) < 40,
+                "{name} is red: {ink:?}, light {light}"
+            );
+            of(ink)
+        };
+        for (main, less) in [
+            ("Take into the builder", "Dismiss the study"),
+            ("Open the result", "Dismiss the result"),
+        ] {
+            let (main_is, less_is) = (ink(main), ink(less));
+            assert!(less_is >= 4.5, "{less}: {less_is}, light {light}");
+            assert!(
+                main_is > less_is,
+                "{main}: {main_is} and {less_is}, light {light}"
+            );
+        }
+    }
     drop(h);
     editor.nothing_is_left(1);
 }
@@ -980,6 +1275,22 @@ fn model_editor_entry() {
         if screen == "start" {
             let (mut h, _) = window(None);
             picture(&mut h, "entry_start");
+            // in a narrow window, beside a service that ended
+            #[cfg(unix)]
+            {
+                let pid = editor.lines("pids.txt").pop().unwrap();
+                let killed = std::process::Command::new("kill")
+                    .args(["-KILL", &pid])
+                    .status();
+                assert!(killed.unwrap().success());
+                let gone = "The model editor's service";
+                until_said(&mut h, "Model editor: ended");
+                until(&mut h, "no message", |h| !says(h, gone));
+                h.set_size(Vec2::new(480.0, 600.0));
+                settle(&mut h);
+                assert!(button(&h, "Take into the builder"));
+                picture(&mut h, "entry_ended");
+            }
             continue;
         }
         let (mut h, page) = window(Some(&store));
@@ -999,7 +1310,7 @@ fn model_editor_entry() {
         let service = json!({"kind": "started", "root": "/data/other/compositions"});
         editor.came_from(Some(CHANNEL), service);
         // (the folder of the test has another name each time)
-        editor.set(|compose| compose["root"] = Value::Null);
+        editor.set(|compose| compose["address"] = "http://127.0.0.1:8123/".into());
         let mut h = editor.window(Some(&editor.bench.study));
         if theme == "light" {
             h.state_mut().set_light();
@@ -1027,7 +1338,7 @@ fn model_editor_entry() {
         let name = format!("model_editor_never_saved_{theme}");
         results.add(common::window_snapshot(&mut h, &name));
         drop(h);
-        editor.set(|compose| compose["root"] = editor.root().display().to_string().into());
+        editor.set(|compose| compose["address"] = Value::Null);
     }
     editor.nothing_is_left(4);
     compare(results);

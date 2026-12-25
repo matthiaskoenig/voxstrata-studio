@@ -162,7 +162,7 @@ const ROWS_AROUND: usize = 2;
 /// or looks like a space. These are the control characters, the spaces but the common one, and what
 /// Unicode calls default ignorable or a format character of any text (the marks of zero width and
 /// of direction, the selectors of variants, the tags).
-fn unseen(c: char) -> bool {
+pub fn unseen(c: char) -> bool {
     c.is_control()
         || (c.is_whitespace() && c != ' ')
         || matches!(c,

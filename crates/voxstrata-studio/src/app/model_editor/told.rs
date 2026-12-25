@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use egui::{Color32, Context, FontId, Response, RichText, Role, Sense, Ui, WidgetInfo, vec2};
 use voxstrata_compute::compose::rpc::{Asked, Told};
 use voxstrata_ui::theme_in;
+use voxstrata_ui::widgets::form::unseen;
 use voxstrata_ui::widgets::{Command, ToastKind};
 
 use super::{ModelEditorPart, Status, TITLE};
@@ -23,6 +24,12 @@ const SHOWN: usize = 200;
 
 /// The room between two things in the status bar, points.
 const GAP: f32 = 16.0;
+
+/// The fewest characters that are left of words that are cut short.
+const AT_LEAST: usize = 8;
+
+/// The room at each side of the name in a button, points.
+const PADDING: f32 = 6.0;
 
 /// The room between the words of one and its buttons, points.
 const NEAR: f32 = 10.0;
@@ -148,11 +155,16 @@ impl Inbox {
     }
 }
 
-/// `text` of the editor or of a file as the window shows it: on one line, and not without end.
+/// `text` of the editor or of a file as the window shows it: on one line, not without end, and
+/// without what is not seen or turns the direction of the words beside it. (Nothing is escaped, as
+/// `one_line` does: a path of Windows is full of the sign that begins an escape.)
 pub(super) fn shown(text: &str) -> String {
-    let plain = |c: char| if c.is_control() { ' ' } else { c };
-    let mut out: String = text.chars().take(SHOWN).map(plain).collect();
-    if text.chars().nth(SHOWN).is_some() {
+    let mut seen = text.chars().filter_map(|c| match c {
+        c if c.is_whitespace() || c.is_control() => Some(' '),
+        c => (!unseen(c)).then_some(c),
+    });
+    let mut out: String = seen.by_ref().take(SHOWN).collect();
+    if seen.next().is_some() {
         out.push('\u{2026}');
     }
     out
@@ -191,8 +203,70 @@ struct Item {
     hover: String,
     /// What a press on the words asks.
     press: Option<BarAsk>,
-    /// Its buttons: what each is called, what it does, and what it asks.
-    buttons: Vec<(&'static str, &'static str, BarAsk)>,
+    /// Its buttons.
+    buttons: [Option<Action>; 2],
+    /// Whether its words are cut short before it is left out.
+    cuts: bool,
+}
+
+/// A button of one of them.
+#[derive(Clone, Copy)]
+struct Action {
+    shows: &'static str,
+    /// What it is called where it is not seen beside its words.
+    name: &'static str,
+    /// What it does.
+    does: &'static str,
+    asks: BarAsk,
+    /// Whether it is what the entry is for: the other is weaker.
+    is_main: bool,
+}
+
+impl Action {
+    fn main(name: &'static str, does: &'static str, asks: BarAsk) -> Option<Action> {
+        Some(Action {
+            shows: name,
+            name,
+            does,
+            asks,
+            is_main: true,
+        })
+    }
+
+    /// (What it does is its name.)
+    fn dismiss(name: &'static str, asks: BarAsk) -> Option<Action> {
+        Some(Action {
+            shows: "Dismiss",
+            name,
+            does: name,
+            asks,
+            is_main: false,
+        })
+    }
+
+    fn width(&self, ui: &Ui) -> f32 {
+        let around = if self.is_main { 2.0 * PADDING } else { 0.0 };
+        Item::width_of(ui, self.shows) + around
+    }
+
+    fn show(&self, ui: &mut Ui) -> Option<BarAsk> {
+        let t = theme_in(ui);
+        let text = RichText::new(self.shows).monospace().size(t.text.small);
+        let button = if self.is_main {
+            ui.spacing_mut().button_padding.x = PADDING;
+            let button = egui::Button::new(text.color(t.palette.text)).small();
+            ui.add(button.wrap_mode(egui::TextWrapMode::Extend))
+        } else {
+            let text = text.color(t.palette.muted);
+            let button = egui::Label::new(text).selectable(false).extend();
+            let button = ui.add(button.sense(Sense::click()));
+            underline(ui, &button, t.palette.muted);
+            button
+        };
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, self.name));
+        let pressed = button.on_hover_text(self.does).clicked();
+        pressed.then_some(self.asks)
+    }
 }
 
 impl Item {
@@ -206,13 +280,22 @@ impl Item {
 
     /// The width of all but its words, points.
     fn beside(&self, ui: &Ui) -> f32 {
-        let buttons = self.buttons.iter();
-        let buttons = buttons.map(|(name, ..)| Item::width_of(ui, name) + NEAR);
+        let buttons = self.buttons.iter().flatten();
+        let buttons = buttons.map(|button| button.width(ui) + NEAR);
         buttons.sum::<f32>() + if self.dot.is_some() { 12.0 } else { 0.0 }
     }
 
     fn width(&self, ui: &Ui) -> f32 {
         Item::width_of(ui, &self.words) + self.beside(ui)
+    }
+
+    /// The least room it is shown in.
+    fn at_least(&self, ui: &Ui) -> f32 {
+        let few: String = self.words.chars().take(AT_LEAST).collect();
+        match self.cuts {
+            true => Item::width_of(ui, &few) + self.beside(ui),
+            false => self.width(ui),
+        }
     }
 
     /// Draws it in the room `width`, its words cut short where they need more; what is asked.
@@ -253,16 +336,8 @@ impl Item {
         if label.clicked() {
             asked = self.press;
         }
-        for (name, does, asks) in &self.buttons {
-            let text = RichText::new(*name).monospace().size(t.text.small);
-            let text = text.color(p.accent);
-            let button = egui::Label::new(text).selectable(false).extend();
-            let button = ui.add(button.sense(Sense::click()));
-            button.widget_info(|| WidgetInfo::labeled(Role::Button, true, *name));
-            underline(ui, &button, p.accent);
-            if button.on_hover_text(*does).clicked() {
-                asked = Some(*asks);
-            }
+        for button in self.buttons.iter().flatten() {
+            asked = button.show(ui).or(asked);
         }
         asked
     }
@@ -278,8 +353,9 @@ fn underline(ui: &Ui, of: &Response, color: Color32) {
 }
 
 impl ModelEditorPart {
-    /// What there is for the status bar, that first which keeps its place where room is short. (The
-    /// study and the simulation are in the palette as well.)
+    /// What there is for the status bar, that first which keeps its place where room is short: a
+    /// service that ended, which only its message says else, then what the editor gave, which is in
+    /// the palette as well.
     fn items(&self, ui: &Ui) -> Vec<Item> {
         let p = theme_in(ui).palette;
         let mut items = Vec::new();
@@ -295,18 +371,15 @@ impl ModelEditorPart {
                     composition.unwrap_or_else(|| "that is not saved".to_owned()),
                 ),
                 press: None,
-                buttons: vec![
-                    (
+                buttons: [
+                    Action::main(
                         "Take into the builder",
                         "Choose a folder for the study, and open it there",
                         BarAsk::TakeStudy,
                     ),
-                    (
-                        "Dismiss",
-                        "Do not offer this study any more",
-                        BarAsk::DismissStudy,
-                    ),
+                    Action::dismiss("Dismiss the study", BarAsk::DismissStudy),
                 ],
+                cuts: true,
             });
         }
         if let Some(simulated) = &self.simulated {
@@ -315,34 +388,39 @@ impl ModelEditorPart {
                 words: "Simulation ended".to_owned(),
                 hover: format!("The run {} of the model editor", shown(&simulated.id)),
                 press: None,
-                buttons: vec![
-                    (
+                buttons: [
+                    Action::main(
                         "Open the result",
                         "Open the result of the simulation in the views",
                         BarAsk::OpenSimulated,
                     ),
-                    (
-                        "Dismiss",
-                        "Do not offer this result any more",
-                        BarAsk::DismissSimulated,
-                    ),
+                    Action::dismiss("Dismiss the result", BarAsk::DismissSimulated),
                 ],
+                cuts: false,
             });
         }
-        let status = match self.status() {
-            Status::Off => None,
-            Status::Starting => Some((p.warning, "starting")),
-            Status::Running(_) => Some((p.success, "running")),
-            Status::Stopping => Some((p.warning, "stopping")),
-            Status::Ended(_) => Some((p.error, "ended")),
+        let show = "Show the service of the model editor";
+        let (dot, word, hover) = match self.status() {
+            Status::Off => return items,
+            Status::Starting => (p.warning, "starting", show),
+            Status::Running(_) if self.editing.is_asking() => {
+                let asks = "Studio asks the service whether it still has the model";
+                (p.success, "asking", asks)
+            }
+            Status::Running(_) => (p.success, "running", show),
+            Status::Stopping => (p.warning, "stopping", show),
+            Status::Ended(_) => (p.error, "ended", show),
         };
-        items.extend(status.map(|(dot, word)| Item {
+        let first = matches!(self.status(), Status::Ended(_));
+        let status = Item {
             dot: Some(dot),
             words: format!("{TITLE}: {word}"),
-            hover: "Show the service of the model editor".to_owned(),
+            hover: hover.to_owned(),
             press: Some(BarAsk::Service),
-            buttons: Vec::new(),
-        }));
+            buttons: [None; 2],
+            cuts: first,
+        };
+        items.insert(if first { 0 } else { items.len() }, status);
         items
     }
 
@@ -366,8 +444,7 @@ impl ModelEditorPart {
         let mut fitting = Vec::new();
         for (i, item) in self.items(ui).into_iter().enumerate() {
             let width = item.width(ui);
-            // (the first is cut short rather than left out)
-            if i == 0 || width <= room {
+            if i == 0 || item.at_least(ui) <= room {
                 let width = width.min(room);
                 fitting.push((item, width));
                 room -= width + GAP;
@@ -380,9 +457,12 @@ impl ModelEditorPart {
             for (i, (item, width)) in fitting.iter().enumerate() {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if i > 0 {
-                    ui.add_space(GAP);
+                    // (each is a group of its own, with its buttons)
+                    let line = egui::Stroke::new(1.0, theme_in(ui).palette.line);
+                    let (between, _) = ui.allocate_exact_size(vec2(GAP, 12.0), Sense::hover());
+                    ui.painter()
+                        .vline(between.center().x, between.y_range(), line);
                 }
-                // (two of them have a button of one name)
                 let of = item.words.split(':').next().unwrap_or_default();
                 let shown = ui.push_id(of, |ui| ui.horizontal(|ui| item.show(ui, *width)));
                 asked = asked.or(shown.inner.inner);
@@ -545,7 +625,10 @@ mod tests {
     #[test]
     fn a_burst_leaves_one_of_each_kind_and_wakes_the_window() {
         let (inbox, ctx) = (Inbox::default(), Context::default());
-        let from = OriginService::Started { root: None };
+        let from = OriginService::Started {
+            root: None,
+            own: None,
+        };
         let told = inbox.told(&ctx, Some(from.clone()));
         let archives: Vec<_> = (0..100)
             .map(|i| {
@@ -592,6 +675,9 @@ mod tests {
     #[test]
     fn a_name_of_the_editor_is_shown_on_one_line_and_not_without_end() {
         assert_eq!(shown("a\nb\u{7}c"), "a b c");
+        // what turns the direction of the words beside it, or is not seen, is left out
+        assert_eq!(shown("a\u{202e}b\u{200b}c\u{2066}d\u{feff}"), "abcd");
+        assert_eq!(shown(r"C:\data"), r"C:\data");
         assert_eq!(shown(&"x".repeat(5000)).chars().count(), SHOWN + 1);
     }
 }

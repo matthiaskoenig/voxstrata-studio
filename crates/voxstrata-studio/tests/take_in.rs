@@ -483,7 +483,10 @@ fn where_a_study_came_from_is_written_beside_it_where_it_is_known() {
         (
             origin(
                 Some("liver/channel"),
-                OriginService::Started { root: Some(root) },
+                OriginService::Started {
+                    root: Some(root),
+                    own: None,
+                },
             ),
             json!({
                 "version": "studio-origin/1",
@@ -492,7 +495,13 @@ fn where_a_study_came_from_is_written_beside_it_where_it_is_known() {
             }),
         ),
         (
-            origin(None, OriginService::Started { root: None }),
+            origin(
+                None,
+                OriginService::Started {
+                    root: None,
+                    own: None,
+                },
+            ),
             json!({"version": "studio-origin/1", "service": {"kind": "started"}}),
         ),
         (

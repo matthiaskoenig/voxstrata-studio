@@ -23,7 +23,7 @@ use super::{galley, galley_within, icon_button};
 use crate::{icons, theme_in, weight};
 pub use list::start;
 use number::{Draft, info};
-pub use own::{Choice, ChoiceBox, NumberEdit, TextField, line_under, one_line};
+pub use own::{Choice, ChoiceBox, NumberEdit, TextField, line_under, one_line, unseen};
 use schema::{Group, Kind, Shape, alternative, called, fits, of_value, plain, prose, shape};
 
 /// A change of the value a form shows, at a JSON pointer (RFC 6901) of the whole value.

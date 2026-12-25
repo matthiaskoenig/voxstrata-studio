@@ -31,7 +31,7 @@ use super::closing::waiting;
 use super::settings::named;
 use crate::Url;
 use crate::builder::log::{LOG_LINES, LogHeight, log_ui};
-use crate::builder::take_in::OriginService;
+use crate::builder::take_in::{OriginService, OwnFolder};
 use crate::reads::Reads;
 use crate::settings::{Asked, ComposeSettings, Environment, Grade, Item, check};
 
@@ -394,6 +394,11 @@ fn service_of(compose: &ComposeSettings) -> OriginService {
         },
         None => OriginService::Started {
             root: compose.root.clone(),
+            own: compose.root.is_none().then(|| {
+                // (without a folder it runs in Studio's)
+                let here = || std::env::current_dir().unwrap_or_default();
+                OwnFolder::of(&compose.command, compose.dir.clone().unwrap_or_else(here))
+            }),
         },
     })
 }

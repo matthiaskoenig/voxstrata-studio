@@ -18,7 +18,7 @@ use crate::app::StudioApp;
 use crate::app::build::Question;
 use crate::app::settings::named;
 use crate::builder::Place;
-use crate::builder::take_in::{Origin, OriginService, origin_in};
+use crate::builder::take_in::{Origin, OriginService, OwnFolder, origin_in};
 use crate::reads::Reads;
 use crate::settings::Item;
 
@@ -38,12 +38,22 @@ struct Wanted {
     service: OriginService,
 }
 
+/// Whether a service has a composition for its editor to open.
+struct Answer {
+    /// The number of the service that was asked.
+    service: u64,
+    /// What it was asked for: it says nothing of any other.
+    wanted: Wanted,
+    /// Why not, in sentences.
+    has: Result<(), String>,
+}
+
 /// The way back to the composition of the study open.
 #[derive(Default)]
 pub(super) struct Editing {
     /// The study whose origin is known, or looked up.
     of: Option<Of>,
-    origins: Reads<(Of, Found)>,
+    origins: Reads<Found>,
     origin: Found,
     /// What is to be opened.
     wanted: Option<Wanted>,
@@ -51,8 +61,7 @@ pub(super) struct Editing {
     started: bool,
     /// The service that the settings name.
     named: Reads<OriginService>,
-    /// Whether the service has the composition, asked of the one with this number.
-    asked: Reads<(u64, Result<(), String>)>,
+    asked: Reads<Answer>,
     /// Told: the study is of the first of these, and the editor works with the second.
     other: Option<[OriginService; 2]>,
 }
@@ -66,25 +75,57 @@ impl Editing {
         self.other.is_some()
     }
 
-    /// Whether the study open says where it came from.
+    /// Whether the study open says where it came from, and is not being led back there already.
     pub(super) fn is_on(&self) -> bool {
-        self.origin.is_some()
+        self.origin.is_some() && self.wanted.is_none()
     }
 
-    /// Opens nothing any more.
+    /// Whether the service is being asked for the composition.
+    pub(super) fn is_asking(&self) -> bool {
+        self.asked.in_flight() > 0
+    }
+
+    /// Opens nothing any more. What is answered yet is nobody's.
     pub(super) fn give_up(&mut self) {
         self.wanted = None;
         self.started = false;
+        self.asked = Reads::default();
+        self.named = Reads::default();
     }
+
+    /// Takes what was found beside the study open; whether that is something new.
+    fn take_origin(&mut self) -> bool {
+        // (they are of this study alone: another one begins them anew)
+        let mut found = self.origins.take();
+        let panics = self.origins.panics().into_iter();
+        found.extend(panics.map(|why| {
+            Some(Err(format!(
+                "Studio failed at reading where the study came from: {why}."
+            )))
+        }));
+        let found = found.pop();
+        let is_new = found.is_some();
+        self.origin = found.unwrap_or(self.origin.take());
+        is_new
+    }
+}
+
+/// The folder `path` in the one way it is written in; one that is not there stays as it is. This
+/// waits for the disk.
+fn whole(path: PathBuf) -> PathBuf {
+    dunce::canonicalize(&path).unwrap_or(path)
 }
 
 /// `service` in the one way it is written in, so that two of them can be compared. This waits for
 /// the disk.
 pub(super) fn as_known(service: OriginService) -> OriginService {
     match service {
-        OriginService::Started { root } => OriginService::Started {
-            // (one that is not there stays as it is written)
-            root: root.map(|root| dunce::canonicalize(&root).unwrap_or(root)),
+        OriginService::Started { root, own } => OriginService::Started {
+            root: root.map(whole),
+            own: own.map(|own| OwnFolder {
+                dir: whole(own.dir),
+                ..own
+            }),
         },
         OriginService::Named { address } => OriginService::Named {
             address: Url::parse(&address).map_or(address, |mut url| {
@@ -102,21 +143,35 @@ pub(super) fn as_known(service: OriginService) -> OriginService {
 /// What `service` has its compositions in, in words.
 fn place_of(service: &OriginService) -> String {
     match service {
-        OriginService::Started { root: Some(root) } => shown(&root.display().to_string()),
-        OriginService::Started { root: None } => "the service's own folder".to_owned(),
+        OriginService::Started {
+            root: Some(root), ..
+        } => shown(&root.display().to_string()),
+        OriginService::Started { own: Some(own), .. } => {
+            let dir = shown(&own.dir.display().to_string());
+            format!("the own folder of a service started in {dir}")
+        }
+        OriginService::Started { .. } => "a service's own folder".to_owned(),
         OriginService::Named { address } => format!("the service at {}", shown(address)),
     }
 }
 
 /// How the settings name `service`, in words.
 fn setting_of(service: &OriginService) -> String {
-    let [root, address] = [Item::Root, Item::Address].map(|item| named(item).0);
+    let all = [Item::Root, Item::Address, Item::Dir, Item::Command];
+    let [root, address, dir, command] = all.map(|item| named(item).0);
     match service {
-        OriginService::Started { root: Some(folder) } => format!(
+        OriginService::Started {
+            root: Some(folder), ..
+        } => format!(
             "Set \"{root}\" to {} in the Settings, and leave \"{address}\" empty.",
             shown(&folder.display().to_string())
         ),
-        OriginService::Started { root: None } => {
+        OriginService::Started { own: Some(own), .. } => format!(
+            "Leave \"{root}\" and \"{address}\" empty in the Settings, set \"{dir}\" to {}, and \
+             \"{command}\" to what it was then.",
+            shown(&own.dir.display().to_string())
+        ),
+        OriginService::Started { .. } => {
             format!("Leave \"{root}\" and \"{address}\" empty in the Settings.")
         }
         OriginService::Named { address: at } => {
@@ -160,6 +215,9 @@ impl StudioApp {
     pub(in crate::app) fn edit_model(&mut self) {
         let ctx = self.base.ctx.clone();
         let editing = &mut self.model_editor.editing;
+        if !editing.is_on() {
+            return;
+        }
         let why = match &editing.origin {
             None => return,
             Some(Err(why)) => why.clone(),
@@ -201,27 +259,27 @@ impl StudioApp {
             .as_ref()
             .map(|(document, path)| (*document, path));
         if open != known {
+            // (what was asked for the study before is not opened over this one)
+            if open.map(|(document, _)| document) != known.map(|(document, _)| document) {
+                editing.give_up();
+            }
             editing.of = open.map(|(document, path)| (document, path.clone()));
             editing.origin = None;
-            if let Some(of) = editing.of.clone() {
+            editing.origins = Reads::default();
+            if let Some((_, path)) = editing.of.clone() {
                 editing.origins.spawn_waking(ctx, async move {
-                    let origin = of.1.parent().and_then(origin_in);
-                    let origin = origin.map(|origin| {
+                    let origin = path.parent().and_then(origin_in);
+                    origin.map(|origin| {
                         let origin = origin?;
                         let service = as_known(origin.service);
                         Ok(Origin { service, ..origin })
-                    });
-                    (of, origin)
+                    })
                 });
             }
         }
-        for (of, origin) in editing.origins.take() {
-            if editing.of.as_ref() == Some(&of) {
-                editing.origin = origin;
-                ctx.request_repaint();
-            }
+        if editing.take_origin() {
+            ctx.request_repaint();
         }
-        editing.origins.panics();
     }
 
     fn follow_wanted(&mut self, ctx: &Context) {
@@ -239,14 +297,15 @@ impl StudioApp {
         }
         // the service has it, or not: one that was started again since is asked again
         let number = part.started;
-        let answer = asked.into_iter().rfind(|(of, _)| *of == number);
-        match (answer, &part.host) {
-            (Some((_, Ok(()))), Some(host)) => {
+        let is_mine = |answer: &Answer| answer.service == number && answer.wanted == wanted;
+        let answer = asked.into_iter().rfind(is_mine);
+        match (answer.map(|answer| answer.has), &part.host) {
+            (Some(Ok(())), Some(host)) => {
                 let address = host.address(Some(&wanted.composition));
                 ctx.open_url(OpenUrl::new_tab(address));
                 return part.editing.give_up();
             }
-            (Some((_, Err(why))), _) => return self.model_not_opened(ctx, &why),
+            (Some(Err(why)), _) => return self.model_not_opened(ctx, &why),
             _ => {}
         }
         // the one that the settings name is started where it is the study's
@@ -279,7 +338,11 @@ impl StudioApp {
                 if let (Some(upstream), Some(_)) = (upstream, &part.host) {
                     part.editing.asked.spawn_waking(ctx, async move {
                         let upstream: Arc<dyn Upstream> = upstream;
-                        (number, has(&*upstream, &wanted))
+                        Answer {
+                            service: number,
+                            has: has(&*upstream, &wanted),
+                            wanted,
+                        }
                     });
                 }
             }
@@ -333,5 +396,27 @@ impl StudioApp {
                 self.settings.ask();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_at_reading_the_origin_is_the_answer_of_the_command() {
+        let mut editing = Editing::default();
+        let ctx = Context::default();
+        editing
+            .origins
+            .spawn_waking(&ctx, async { panic!("the disk is odd") });
+        let started = std::time::Instant::now();
+        while !editing.take_origin() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(editing.is_on(), "the command is missing");
+        let why = editing.origin.unwrap().unwrap_err();
+        assert!(why.contains("the disk is odd"), "{why}");
     }
 }
