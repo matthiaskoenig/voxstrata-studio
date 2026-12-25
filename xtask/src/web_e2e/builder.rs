@@ -110,6 +110,10 @@ pub fn checks(
     run("an_editor_that_does_not_load_says_so", &|| {
         editor::silent(base, out)
     });
+    run(
+        "an_editor_whose_service_is_down_has_the_way_to_a_tab",
+        &|| editor::down(base, out),
+    );
     run("an_editor_of_studios_origin_is_left_out", &|| {
         editor::refused(base, out)
     });
@@ -700,7 +704,7 @@ fn kept() -> Result<bool, String> {
     Ok(there.as_u64().is_some_and(|n| n > 0))
 }
 
-fn until_kept(want: bool) -> Result<(), String> {
+pub(super) fn until_kept(want: bool) -> Result<(), String> {
     let start = std::time::Instant::now();
     while kept()? != want {
         if start.elapsed() > SOON {
@@ -743,7 +747,7 @@ pub(super) fn palette(command: &str) -> Result<(), String> {
 }
 
 /// Shows the field at `pointer` of the study, and types `text` over what it holds.
-fn type_at(pointer: &str, text: &str) -> Result<(), String> {
+pub(super) fn type_at(pointer: &str, text: &str) -> Result<(), String> {
     eval(&format!(
         "() => {{ window.studio.show_in_study('{pointer}'); return 1 }}"
     ))?;

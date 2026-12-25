@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use voxstrata_devhost::Served;
 
-use super::builder::{SOON, no_errors, picture};
-use super::{address_once, axi, centre, eval, open, point, rect, settled, stats, wait_for};
+use super::builder::{SOON, no_errors, palette, picture, type_at, until_kept};
+use super::{
+    address_once, axi, centre, console_errors, eval, open, point, rect, settled, stats, wait_for,
+};
 
 /// Moves the mouse of the browser (its debugging port is `argv[1]`) in the page whose address begins
 /// with `argv[2]`, as a user's: `argv[3]` lists the events, each its kind, x and y, and `argv[4]` a
@@ -287,6 +289,26 @@ pub(super) fn isolated(base: &str, study: &str, out: &Path) -> Result<(), String
     stands(&s, true)?;
     std::thread::sleep(Duration::from_millis(500));
     picture(out, "e2e-editor-isolated.png");
+    // a dialog of Studio is drawn over it (the palette, which asked for it, is closed by then)
+    let was = at(&s);
+    let end = s["study"]["open"]["study"]["time"]["end"].to_string();
+    type_at("/time/end", "25")?;
+    let unsaved = |s: &Value| s["study"]["open"]["unsaved"] == true;
+    wait_for("the study is changed", SOON, |s| shows(s) && unsaved(s))?;
+    palette("New study")?;
+    std::thread::sleep(Duration::from_secs(1));
+    hidden("the study's changes are asked about")?;
+    picture(out, "e2e-editor-dialog.png");
+    axi(&["press", "Escape"])?;
+    let s = wait_for("the editor is back", SOON, |s| shows(s) && unsaved(s))?;
+    stands(&s, true)?;
+    if at(&s) != was {
+        return Err(format!("it should be back in its place: {}", of(&s)));
+    }
+    type_at("/time/end", &end)?;
+    axi(&["press", "Control+s"])?;
+    wait_for("the study is saved", SOON, |s| settled(s) && !unsaved(s))?;
+    until_kept(false)?;
     // its pane asks for the archive
     eval(
         "() => { window.asked = 0; \
@@ -370,18 +392,47 @@ pub(super) fn silent(base: &str, out: &Path) -> Result<(), String> {
     wait_for("it is asked", SOON, |s| of(s)["asked"] == true)?;
     std::thread::sleep(Duration::from_secs(5));
     picture(out, "e2e-editor-loading.png");
-    let s = wait_for("it is late", SOON, |s| of(s)["open_tab_at"].is_array())?;
+    let s = wait_for("it is late", SOON, |s| of(s)["late"] == true)?;
     if begun.elapsed() < Duration::from_secs(20) || at(&s).is_some() {
         return Err(format!("it should be late after 20 s: {}", of(&s)));
     }
     picture(out, "e2e-editor-late.png");
+    opens_a_tab(&s, &address)?;
+    no_errors()
+}
+
+/// "Open in a new tab" opens `address` in one that cannot reach back.
+fn opens_a_tab(s: &Value, address: &str) -> Result<(), String> {
     eval("() => { window.open = (...how) => { window.opened = how; return null }; return 1 }")?;
-    let (x, y) = centre(rect(&of(&s)["open_tab_at"]).ok_or("no Open in a new tab")?);
+    let at = rect(&of(s)["open_tab_at"]).ok_or_else(|| format!("no new tab: {}", of(s)))?;
+    let (x, y) = centre(at);
     point(x, y, true)?;
     std::thread::sleep(Duration::from_millis(500));
     let opened = eval("() => window.opened ?? null")?;
-    if opened != json!([address, "_blank", "noopener,noreferrer"]) {
-        return Err(format!("the tab should open the address: {opened}"));
+    match opened == json!([address, "_blank", "noopener,noreferrer"]) {
+        true => Ok(()),
+        false => Err(format!("the tab should open the address: {opened}")),
+    }
+}
+
+/// An editor whose service does not run: the browser shows its own page of that in the frame, which
+/// no page can tell from an editor, and the pane has the way to a tab above it.
+pub(super) fn down(base: &str, out: &Path) -> Result<(), String> {
+    // (a port that was free a moment ago)
+    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
+    let address = format!("http://{}/", free.map_err(|e| e.to_string())?);
+    for (size, theme) in [("1600x900x1", "light"), ("390x700x1", "dark")] {
+        blank(size)?;
+        open(&format!("{base}?theme={theme}&editor={address}"))?;
+        let there = |s: &Value| settled(s) && of(s)["host"].is_string();
+        let s = wait_for("the window", SOON, there)?;
+        if of(&s)["asked"] == false {
+            tab("Model editor")?;
+        }
+        let s = wait_for("the browser gave up", SOON, shows)?;
+        std::thread::sleep(Duration::from_millis(500));
+        picture(out, &format!("e2e-editor-down-{theme}.png"));
+        opens_a_tab(&s, &address)?;
     }
     no_errors()
 }
@@ -390,10 +441,16 @@ pub(super) fn silent(base: &str, out: &Path) -> Result<(), String> {
 /// them stays in the page's address. One that leads on to Studio's origin is taken away.
 pub(super) fn refused(base: &str, out: &Path) -> Result<(), String> {
     blank("1280x800x1")?;
-    for address in ["http://ann:secret@127.0.0.1:9/", base] {
+    for (address, why) in [
+        (
+            "http://ann:secret@127.0.0.1:9/",
+            "a user name or a password",
+        ),
+        (base, "on Studio's own host"),
+    ] {
         open(&format!("{base}?theme=light&editor={address}"))?;
         wait_for("the window", SOON, |s| {
-            settled(s) && s["address_field"].is_array() && of(s).is_null()
+            settled(s) && s["address_field"].is_array() && of(s).is_null() && says(s, why)
         })?;
         std::thread::sleep(Duration::from_millis(500));
         picture(out, "e2e-editor-refused.png");
@@ -404,15 +461,47 @@ pub(super) fn refused(base: &str, out: &Path) -> Result<(), String> {
             q.contains("theme=light") && !q.contains("editor") && !q.contains("secret")
         })?;
     }
-    let editor = Editor::start(out)?;
-    let port = base.trim_end_matches('/').rsplit(':').next().unwrap_or("");
-    let address = editor.host.url(&format!("/to/{port}/e2e-nothing.html"));
-    std::fs::write(out.join("e2e-nothing.html"), "<!DOCTYPE html><p>Nothing")
-        .map_err(|e| e.to_string())?;
+    // one that leads on to another page of its own host is shown
+    let mut editor = Editor::start(out)?;
+    let own = editor.host.url("/");
+    let address = editor.host.url(&format!("/to/{}/", port_of(&own)));
     open(&format!("{base}?theme=light&editor={address}"))?;
-    wait_for("it is taken away", SOON, |s| of(s)["loads"] == "OwnOrigin")?;
-    match frame()? == 0 {
-        true => no_errors(),
-        false => Err("the frame should be gone".to_owned()),
+    wait_for("the editor shows", SOON, shows)?;
+    editor.until("GET /told?runs ")?;
+    no_errors()?;
+    // one that leads on to Studio's is not: that page is not even asked for
+    let page = "<!DOCTYPE html><p>Nothing<script>top.ran = 1</script>";
+    std::fs::write(out.join("e2e-nothing.html"), page).map_err(|e| e.to_string())?;
+    let address = editor
+        .host
+        .url(&format!("/to/{}/e2e-nothing.html", port_of(base)));
+    open(&format!("{base}?theme=light&editor={address}"))?;
+    let s = wait_for("it is taken away", SOON, |s| {
+        matches!(of(s)["loads"].as_str(), Some("Elsewhere" | "OwnOrigin"))
+    })?;
+    std::thread::sleep(Duration::from_millis(500));
+    picture(out, "e2e-editor-elsewhere.png");
+    if eval("() => window.ran ?? 0")? != 0 {
+        return Err("a page of Studio's own origin ran in the frame".to_owned());
     }
+    if frame()? != 0 || of(&s)["loads"] != "Elsewhere" {
+        return Err(format!("the frame should be gone: {}", of(&s)));
+    }
+    // (the browser itself says what it kept out)
+    let errors = console_errors()?;
+    match errors.iter().all(|e| e.contains("frame-src")) {
+        true => Ok(()),
+        false => Err(errors.join("; ")),
+    }
+}
+
+/// Whether a message of the window says `part`.
+fn says(s: &Value, part: &str) -> bool {
+    let said = s["messages"].as_array().into_iter().flatten();
+    said.filter_map(Value::as_str).any(|m| m.contains(part))
+}
+
+fn port_of(address: &str) -> &str {
+    let host = address.trim_end_matches('/');
+    host.rsplit(':').next().unwrap_or_default()
 }

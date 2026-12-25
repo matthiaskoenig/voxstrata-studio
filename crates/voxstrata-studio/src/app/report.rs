@@ -45,6 +45,8 @@ impl StudioApp {
                 "store": null,
                 "study": self.study_report(),
                 "editor": self.editor_report(),
+                // what the messages over the window say
+                "messages": self.toasts.texts().collect::<Vec<_>>(),
                 "run": run,
                 "places": { "timeline": page(timeline) },
                 "written": 0,
@@ -277,6 +279,7 @@ impl StudioApp {
         // what the layers show, and whether somebody moved the first panel's camera
         report["study"] = self.study_report();
         report["editor"] = self.editor_report();
+        report["messages"] = s.toasts.texts().collect();
         report["shown"] = serde_json::json!({
             "data": s.doc.shared.data_shown,
             "bounds": s.doc.shared.bounds_shown,

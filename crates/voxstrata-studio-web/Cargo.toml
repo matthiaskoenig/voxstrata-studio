@@ -28,7 +28,7 @@ web-sys = { workspace = true, features = [
   "WorkerType", "MessageEvent", "OffscreenCanvas", "DedicatedWorkerGlobalScope", "WorkerGlobalScope",
   "WorkerLocation", "Performance", "ErrorEvent", "console", "MessageChannel", "MessagePort",
   "PageTransitionEvent", "MediaQueryList", "NamedNodeMap", "Attr", "ShadowRoot",
-  "Response", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlIFrameElement", "ResizeObserver",
+  "Response", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlIFrameElement", "SecurityPolicyViolationEvent", "ResizeObserver",
   "ResizeObserverEntry", "ResizeObserverSize", "KeyboardEvent", "EventTarget", "Event",
   "DomException", "File", "FileList", "HtmlInputElement", "IdbDatabase", "IdbFactory", "IdbKeyRange",
   "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "Node", "Storage",

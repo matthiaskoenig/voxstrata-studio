@@ -79,6 +79,11 @@ impl Toasts {
         std::mem::take(&mut self.told)
     }
 
+    /// What the toasts showing say, the oldest first.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.toasts.iter().map(|toast| toast.text.as_str())
+    }
+
     /// The number of toasts showing.
     pub fn len(&self) -> usize {
         self.toasts.len()

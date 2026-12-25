@@ -105,3 +105,27 @@ fn an_editor_address_is_kept_as_it_is_and_names_its_host() {
         assert!(PageLink::read(query).take_editor(PAGE).is_none(), "{query}");
     }
 }
+
+#[test]
+fn the_policy_of_the_frame_names_the_editors_origin_alone() {
+    for (address, policy) in [
+        (
+            "https://models.example/edit?a=b;c#d",
+            Some("frame-src https://models.example"),
+        ),
+        (
+            "http://127.0.0.1:8000/",
+            Some("frame-src http://127.0.0.1:8000"),
+        ),
+        // (a policy cannot name these)
+        ("http://[::1]:8000/", None),
+        ("http://a;b.example/", None),
+    ] {
+        let mut link = PageLink::read(&format!(
+            "editor={}",
+            address.replace('#', "%23").replace(';', "%3B")
+        ));
+        let editor = link.take_editor("http://studio.example/").unwrap().unwrap();
+        assert_eq!(editor.frame_policy().as_deref(), policy, "{address}");
+    }
+}

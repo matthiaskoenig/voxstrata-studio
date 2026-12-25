@@ -6,7 +6,6 @@
 
 use egui::{Context, CornerRadius, Frame, Label, Margin, Rect, RichText, Stroke, StrokeKind, Ui};
 use egui_tiles::{Container, Tile, TileId, Tiles, Tree};
-use voxstrata_ui::widgets::secondary_button;
 use voxstrata_ui::{icons, text, theme_in, weight};
 
 use super::build::Ask;
@@ -18,8 +17,12 @@ use super::{Pane, StudioApp, empty_state, set_shares};
 /// them in a tab, points: two panes of 440 pt.
 const BESIDE: f32 = 880.0;
 
+/// The least width of the pane in which its buttons stand beside its title, not in a row of their
+/// own, points.
+const ONE_ROW: f32 = 480.0;
+
 /// The margin around the tiles of a window, points.
-const TILES: i8 = 6;
+pub(super) const TILES: i8 = 6;
 
 /// How long the editor may take to load before the pane says that it did not, s.
 const LOAD_LIMIT: f64 = 20.0;
@@ -33,8 +36,10 @@ pub enum EditorLoads {
     Loaded,
     /// This browser cannot show another host's page in this one, which is isolated.
     Unsupported,
-    /// Its address led to a page of Studio's own origin, which the frame does not keep out: it is
-    /// taken away.
+    /// Its address leads on to another origin than its own: the browser kept that page out.
+    Elsewhere,
+    /// Its address led to a page of Studio's own origin, which no policy kept out
+    /// ([`EditorAddress::frame_policy`]): it is taken away.
     OwnOrigin,
 }
 
@@ -76,6 +81,8 @@ pub(super) struct EditorPane {
     bare: Option<(Stands, Tree<Pane>)>,
     /// The tabs drawn, by their titles.
     pub(super) tabs: Vec<(String, Rect)>,
+    /// Whether the pane says that it did not load in time.
+    late: bool,
     /// Where its buttons are, while they are drawn: Open a ZIP, and Open in a new tab.
     buttons: [Option<Rect>; 2],
 }
@@ -192,9 +199,19 @@ impl EditorPane {
         }
     }
 
+    /// The views' part of the width they share with it.
+    pub(super) fn views_share(&self) -> f32 {
+        1.0 - self.share
+    }
+
+    /// Whether the frame is laid in the pass under way.
+    fn is_laid(&self, ctx: &Context) -> bool {
+        self.frame.loads() == EditorLoads::Loaded && !covered(ctx)
+    }
+
     /// Begins a pass: it is hidden, unless it is drawn.
     fn begin(&mut self) {
-        (self.at, self.buttons) = (None, [None; 2]);
+        (self.at, self.late, self.buttons) = (None, false, [None; 2]);
         self.tabs.clear();
     }
 
@@ -204,13 +221,11 @@ impl EditorPane {
         let p = t.palette;
         let outer = ui.available_rect_before_wrap();
         let line = Stroke::new(1.0, p.line);
-        // (square below, where the frame has its corners)
-        let r = t.radii.control;
-        let corners = CornerRadius {
-            nw: r,
-            ne: r,
-            ..CornerRadius::ZERO
-        };
+        let mut corners = CornerRadius::from(t.radii.control);
+        if self.is_laid(ui.ctx()) {
+            // (square below, as the frame's are)
+            (corners.sw, corners.se) = (0, 0);
+        }
         ui.painter()
             .rect(outer, corners, p.panel, line, StrokeKind::Inside);
         let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
@@ -231,17 +246,17 @@ impl EditorPane {
         ask
     }
 
+    /// Names the editor, says how a study comes from it, and has the pane's buttons.
     fn header(&mut self, ui: &mut Ui) -> Option<Ask> {
         let t = theme_in(ui);
         let mut ask = None;
         ui.spacing_mut().item_spacing.y = 4.0;
+        let one_row = ui.available_width() >= ONE_ROW;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let open = ui
-                    .button("Open a ZIP")
-                    .on_hover_text("Open the Study ZIP that the model editor downloaded");
-                self.buttons[0] = Some(open.rect);
-                ask = open.clicked().then_some(Ask::TakeIn);
+                if one_row {
+                    ask = self.buttons(ui);
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(text("Model editor", weight::MEDIUM));
                     let host = RichText::new(self.address.host()).color(t.palette.muted);
@@ -253,7 +268,30 @@ impl EditorPane {
         let how = "A study made here comes into the builder as its Study ZIP.";
         let how = RichText::new(how).color(t.palette.muted).size(t.text.small);
         ui.add(Label::new(how).wrap());
+        if !one_row {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| ask = self.buttons(ui));
+        }
         ask
+    }
+
+    /// Opens a ZIP, and the editor in a tab: always there but for a page of Studio's own, for
+    /// the browser does not tell an editor from its own page which says that none answered.
+    fn buttons(&mut self, ui: &mut Ui) -> Option<Ask> {
+        let zip = ui
+            .button("Open a ZIP")
+            .on_hover_text("Open the Study ZIP that the model editor downloaded");
+        self.buttons[0] = Some(zip.rect);
+        if self.frame.loads() != EditorLoads::OwnOrigin {
+            let tab = ui
+                .button("Open in a new tab")
+                .on_hover_text("Where nothing shows here, the tab may say why");
+            self.buttons[1] = Some(tab.rect);
+            if tab.clicked() {
+                self.frame.open_in_tab();
+            }
+        }
+        zip.clicked().then_some(Ask::TakeIn)
     }
 
     /// The frame's place at `rect`, or what there is to say in it.
@@ -266,7 +304,7 @@ impl EditorPane {
         match self.frame.loads() {
             EditorLoads::Loaded => {
                 // (a dialog or a menu is drawn over it, and takes the keyboard from it)
-                if covered(ui.ctx()) {
+                if !self.is_laid(ui.ctx()) {
                     // (one that closes by itself draws no pass)
                     let soon = std::time::Duration::from_millis(100);
                     ui.ctx().request_repaint_after(soon);
@@ -289,48 +327,33 @@ impl EditorPane {
                 });
             }
             EditorLoads::Waiting => {
+                self.late = true;
                 let address = self.address.as_str();
                 let why = format!(
                     "{address} did not load within {LOAD_LIMIT} seconds. Its service may not be \
                      running, or may be slow to answer."
                 );
-                self.say(ui, "The model editor did not load", &why, true);
+                say(ui, "The model editor did not load", &why);
             }
-            EditorLoads::Unsupported => self.say(
+            EditorLoads::Unsupported => say(
                 ui,
                 "This browser does not show the model editor here",
                 "The page of a study or of a run is isolated from other hosts, and this browser \
-                 shows none of their pages in it. The editor works in a tab beside this one.",
-                true,
+                 shows none of their pages in it. The editor works in a new tab.",
             ),
-            EditorLoads::OwnOrigin => self.say(
+            EditorLoads::Elsewhere => say(
+                ui,
+                "The model editor is not shown",
+                "Its address leads on to another host, which is not shown here. Give the address \
+                 it leads to, or open it in a new tab.",
+            ),
+            EditorLoads::OwnOrigin => say(
                 ui,
                 "The model editor is not shown",
                 "Its address leads on to a page of Studio's own host. Give the address of one on \
                  another host or port.",
-                false,
             ),
         }
-    }
-
-    /// Says `title` and `why`; `tab`: with the way to the editor in a tab of its own.
-    fn say(&mut self, ui: &mut Ui, title: &str, why: &str, tab: bool) {
-        Frame::new()
-            .inner_margin(Margin::symmetric(24, 0))
-            .show(ui, |ui| {
-                empty_state(ui, icons::GRAPH, title, why);
-                ui.add_space(12.0);
-                ui.vertical_centered(|ui| {
-                    if !tab {
-                        return;
-                    }
-                    let open = secondary_button(ui, "Open in a new tab", 0.0);
-                    self.buttons[1] = Some(open.rect);
-                    if open.clicked() {
-                        self.frame.open_in_tab();
-                    }
-                });
-            });
     }
 
     /// What the pane shows, for a page's tests, in the page's CSS pixels.
@@ -345,12 +368,20 @@ impl EditorPane {
             "host": self.address.host(),
             "asked": self.began.is_some(),
             "loads": format!("{:?}", self.frame.loads()),
+            "late": self.late,
             "at": self.at.map(at),
             "open_zip_at": self.buttons[0].map(at),
             "open_tab_at": self.buttons[1].map(at),
             "tabs": tabs.collect::<serde_json::Map<_, _>>(),
         })
     }
+}
+
+/// Says `title` and `why` in the place of the frame.
+fn say(ui: &mut Ui, title: &str, why: &str) {
+    Frame::new()
+        .inner_margin(Margin::symmetric(24, 0))
+        .show(ui, |ui| empty_state(ui, icons::GRAPH, title, why));
 }
 
 /// Whether a dialog, a menu or the palette is open over the window.
@@ -382,6 +413,7 @@ impl StudioApp {
             chosen: false,
             bare: None,
             tabs: Vec::new(),
+            late: false,
             buttons: [None; 2],
         }));
         self

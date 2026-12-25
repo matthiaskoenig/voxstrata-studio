@@ -303,6 +303,16 @@ impl EditorAddress {
         self.0.as_str()
     }
 
+    /// The Content-Security-Policy by which a page lets its frames show pages of this address's
+    /// origin alone, also where the address leads on by a redirect; none: such a policy cannot name
+    /// the host (an IPv6 address).
+    pub fn frame_policy(&self) -> Option<String> {
+        let host = self.0.host_str()?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        let named = host.chars().all(plain);
+        named.then(|| format!("frame-src {}", self.0.origin().ascii_serialization()))
+    }
+
     /// Its host, with the port where it names one.
     pub fn host(&self) -> String {
         let host = self.0.host_str().unwrap_or_default();

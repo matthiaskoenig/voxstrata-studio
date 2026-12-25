@@ -313,10 +313,17 @@ impl StudioApp {
         let stands =
             (self.editor_pane.as_ref()).map(|_| editor_pane::Stands::of(ui.available_width()));
         let share = match stands {
-            Some(editor_pane::Stands::Beside) => 0.5,
+            Some(editor_pane::Stands::Beside) => {
+                (self.editor_pane.as_ref()).map_or(1.0, |pane| pane.views_share())
+            }
             _ => 1.0,
         };
-        let dock = if ui.available_height() < VIEWS_TABBED {
+        // (tiles laid again would drop the border that is dragged)
+        let held =
+            stands == self.tree_editor && stands.is_some() && ui.input(|i| i.pointer.any_down());
+        let dock = if held {
+            self.tree_dock
+        } else if ui.available_height() < VIEWS_TABBED {
             Dock::WithViews
         } else if ui.available_width() * share < DOCK_TABBED {
             Dock::Tabbed
@@ -345,7 +352,7 @@ impl StudioApp {
         }
         if views {
             egui::CentralPanel::default()
-                .frame(Frame::new().fill(p.bg).inner_margin(6))
+                .frame(Frame::new().fill(p.bg).inner_margin(editor_pane::TILES))
                 .show(ui, |ui| {
                     if let Some(builder) = self.builder.as_ref().filter(|_| building) {
                         self.build.scene.switch(ui, builder);

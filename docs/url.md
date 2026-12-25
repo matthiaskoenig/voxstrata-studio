@@ -230,9 +230,20 @@ These names belong to the page, not to the view. They are kept in its address be
   - **A study comes as its ZIP.** The editor downloads the Study ZIP, and "Open a ZIP" in the pane
     opens it in the builder. Studio sends the editor nothing and reads no message of it.
   - **The frame** is in a sandbox and gets no referrer. It is loaded once, when the pane is first in
-    sight, and hidden while a dialog, a menu or the palette is open. An editor that has not loaded
-    after 20 seconds is said, with its address and "Open in a new tab". One whose server forbids
-    frames (`X-Frame-Options`, `frame-ancestors`) shows the browser's own error in the pane.
+    sight, and hidden while a dialog, a menu or the palette is open. "Open in a new tab" is in the
+    pane's header. An editor that has not answered after 20 seconds is said, with its address. One
+    whose service does not run (a refused connection), or whose server forbids frames
+    (`X-Frame-Options`, `frame-ancestors`), shows the browser's own error in the pane: a page
+    cannot tell that from an editor, and the new tab is the way on.
+  - **One origin.** The page's policy (`Content-Security-Policy: frame-src`, set before the frame is
+    made) lets the frame show the address's own origin alone, http also led on to https. A redirect
+    or a link to any other host, Studio's own included, is not asked for: the pane says that the
+    address leads on, and offers the new tab. The policy matters for Studio's own origin, because
+    the sandbox does not protect there: with `allow-scripts` and `allow-same-origin` a page of that
+    origin could reach into Studio's page, take off its sandbox and read what the browser keeps
+    for Studio. A policy cannot name an IPv6 address (`[::1]`), so an editor given by one is not
+    held to it: if it leads on to Studio's origin, the frame is taken away only once that page has
+    loaded, and its scripts may have run. Use `localhost` or `127.0.0.1` instead.
   - **With a study or a run** the page is isolated, and the frame is `credentialless`: the editor
     starts without the cookies and the storage the browser keeps for its host, so a sign-in there
     is not known here. A browser without such frames says so and offers the new tab.

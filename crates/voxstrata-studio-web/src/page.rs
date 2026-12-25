@@ -241,7 +241,11 @@ pub async fn start(
                     Ok(frame) => app.with_editor_pane(address, Box::new(frame)),
                     Err(why) => {
                         web_sys::console::warn_1(&why);
-                        app
+                        app.with_warning(
+                            "The model editor of the link is not shown: this browser made no frame \
+                             for it. Its console says why."
+                                .to_owned(),
+                        )
                     }
                 },
                 Some(Err(why)) => app.with_warning(why),

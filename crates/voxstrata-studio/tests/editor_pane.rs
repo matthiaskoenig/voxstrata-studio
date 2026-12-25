@@ -215,6 +215,67 @@ fn a_dialog_a_menu_and_the_palette_hide_the_frame_and_it_stays_loaded() {
     build::until(&mut h, "the frame", |_| frame.at.get().is_some());
     assert_eq!(placed(&h, &frame), at);
     assert_eq!(frame.asked.borrow().len(), 1, "it is loaded once");
+
+    // a dialog: what is not saved is asked about
+    let (_root, study) = served();
+    let frame = Fake::new(EditorLoads::Loaded);
+    let (mut h, _) = window(Opens::Study(study), [1920.0, 900.0], &frame);
+    let at = placed(&h, &frame);
+    h.state_mut()
+        .edit_study(build::set("/time/end", 25.0.into()));
+    h.run_steps(2);
+    build::palette(&mut h, "New study");
+    build::until_said(&mut h, "Save the changes to channel?");
+    h.run_steps(2);
+    assert_eq!(frame.at.get(), None);
+    build::click(&mut h, "Cancel");
+    build::until(&mut h, "the frame", |_| frame.at.get().is_some());
+    assert_eq!(placed(&h, &frame), at);
+    assert_eq!(frame.asked.borrow().len(), 1, "it is loaded once");
+}
+
+#[test]
+fn an_editor_left_out_is_said_as_the_window_opens() {
+    let mut link = PageLink::read("editor=http://ann:secret@models.example/");
+    let why = link.take_editor("http://studio.example/").unwrap();
+    let why = why.unwrap_err();
+    let said = why.clone();
+    let h = build::harness([1280.0, 800.0], move |cc| {
+        StudioApp::start(cc, None)
+            .unwrap()
+            .with_warning(why.clone())
+    });
+    build::assert_says(&h, &said);
+    assert_eq!(h.state().report()["messages"], serde_json::json!([said]));
+}
+
+#[test]
+fn the_docks_panes_are_tabs_where_the_dragged_border_leaves_them_too_little() {
+    let frame = Fake::new(EditorLoads::Loaded);
+    let (mut h, _) = window(Opens::Store, [2000.0, 900.0], &frame);
+    // (the panes of the dock beside one another have no tabs)
+    let tabbed = |h: &build::Window| {
+        told(h)["tabs"]
+            .as_object()
+            .unwrap()
+            .contains_key("Performance")
+    };
+    assert!(!tabbed(&h), "{}", told(&h));
+    let [x, y, w, _] = placed(&h, &frame);
+    let from = egui::pos2(x - 4.0, y + 200.0);
+    h.drag_at(from);
+    h.step();
+    for step in 1..=10 {
+        h.hover_at(from - egui::vec2(30.0 * step as f32, 0.0));
+        h.step();
+        assert!(!tabbed(&h), "the tiles stay while the border is held");
+    }
+    h.drop_at(from - egui::vec2(300.0, 0.0));
+    h.run_steps(3);
+    assert!(tabbed(&h), "{}", told(&h));
+    let [.., wider, _] = placed(&h, &frame);
+    assert!((wider - w - 300.0).abs() < 4.0, "{w} {wider}");
+    assert_eq!(frame.asked.borrow().len(), 1);
 }
 
 #[test]
@@ -319,20 +380,35 @@ fn an_editor_that_does_not_load_in_time_says_so_and_shows_once_it_did() {
 }
 
 #[test]
-fn what_cannot_be_shown_is_said_with_what_to_do() {
+fn the_way_to_a_tab_is_there_but_for_studios_own_page() {
     for (loads, said, tab) in [
+        (EditorLoads::Waiting, "Loading the editor", true),
+        // (a page of the browser which says that the service is down is one loaded, too)
+        (EditorLoads::Loaded, "Model editor", true),
         (
             EditorLoads::Unsupported,
             "This browser does not show the model editor here",
             true,
         ),
+        (EditorLoads::Elsewhere, "leads on to another host", true),
         (EditorLoads::OwnOrigin, "a page of Studio's own host", false),
     ] {
-        let frame = Fake::new(loads);
-        let (h, _) = window(Opens::Start, [1280.0, 800.0], &frame);
-        build::assert_says(&h, said);
-        assert_eq!(build::button(&h, "Open in a new tab"), tab);
-        assert_eq!(frame.at.get(), None);
+        let shown = loads == EditorLoads::Loaded;
+        for size in [[1280.0, 800.0], [390.0, 700.0]] {
+            let frame = Fake::new(loads);
+            let (mut h, _) = window(Opens::Start, size, &frame);
+            if frame.asked.borrow().is_empty() {
+                h.get_by_label("Model editor").click();
+                h.run_steps(2);
+            }
+            build::assert_says(&h, said);
+            assert_eq!(frame.at.get().is_some(), shown);
+            assert_eq!(build::button(&h, "Open in a new tab"), tab);
+            if tab {
+                build::click(&mut h, "Open in a new tab");
+                assert_eq!(frame.tabs.get(), 1);
+            }
+        }
     }
 }
 

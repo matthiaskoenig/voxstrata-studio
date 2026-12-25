@@ -12,6 +12,9 @@ use wasm_bindgen::prelude::*;
 /// and download the study it made. It may not open tabs or lead Studio's page elsewhere.
 const SANDBOX: &str = "allow-scripts allow-same-origin allow-forms allow-modals allow-downloads";
 
+/// The event by which a document tells what its policy kept out.
+const VIOLATION: &str = "securitypolicyviolation";
+
 /// The frame of the editor at an address.
 pub struct Frame {
     address: EditorAddress,
@@ -24,6 +27,8 @@ pub struct Frame {
     frame: Option<web_sys::HtmlIFrameElement>,
     loads: Rc<Cell<EditorLoads>>,
     heard: Option<Closure<dyn FnMut()>>,
+    /// Hears that the browser kept a page out of the frame.
+    kept_out: Option<Closure<dyn FnMut(web_sys::SecurityPolicyViolationEvent)>>,
 }
 
 impl Frame {
@@ -41,6 +46,7 @@ impl Frame {
             frame: None,
             loads: Rc::new(Cell::new(EditorLoads::Waiting)),
             heard: None,
+            kept_out: None,
         })
     }
 
@@ -60,9 +66,11 @@ impl Frame {
         frame.set_title("Model editor");
         frame.set_attribute("sandbox", SANDBOX)?;
         frame.set_referrer_policy("no-referrer");
+        self.keep_to_its_origin(&document, &frame)?;
         let (of, loads, ctx) = (frame.clone(), self.loads.clone(), self.ctx.clone());
         let heard = Closure::<dyn FnMut()>::new(move || {
-            // (the browser gives the document of a frame of the page's own origin alone)
+            // (the browser gives the document of a frame of the page's own origin alone: where no
+            // policy kept that out)
             let own = of.content_document().is_some();
             if own {
                 of.remove();
@@ -77,6 +85,37 @@ impl Frame {
         self.heard = Some(heard);
         frame.set_src(self.address.as_str());
         Ok(Some(frame))
+    }
+
+    /// Lets the frames of the page show the editor's origin alone, before anything is asked for:
+    /// a page of Studio's own origin, to which the address may lead on, would be free of its
+    /// sandbox, and one of a third host would stand under the name of the first.
+    fn keep_to_its_origin(
+        &mut self,
+        document: &web_sys::Document,
+        frame: &web_sys::HtmlIFrameElement,
+    ) -> Result<(), JsValue> {
+        let Some(policy) = self.address.frame_policy() else {
+            return Ok(());
+        };
+        let (of, loads, ctx) = (frame.clone(), self.loads.clone(), self.ctx.clone());
+        let kept_out = Closure::<dyn FnMut(_)>::new(
+            move |violation: web_sys::SecurityPolicyViolationEvent| {
+                if violation.effective_directive() == "frame-src" {
+                    of.remove();
+                    loads.set(EditorLoads::Elsewhere);
+                    ctx.request_repaint();
+                }
+            },
+        );
+        document.add_event_listener_with_callback(VIOLATION, kept_out.as_ref().unchecked_ref())?;
+        self.kept_out = Some(kept_out);
+        let meta = document.create_element("meta")?;
+        meta.set_attribute("http-equiv", "Content-Security-Policy")?;
+        meta.set_attribute("content", &policy)?;
+        let head = document.query_selector("head")?.ok_or("no head")?;
+        head.append_child(&meta)?;
+        Ok(())
     }
 
     fn style(&self, styles: &[(&str, String)]) {
@@ -155,6 +194,10 @@ impl Drop for Frame {
         if let Some(frame) = &self.frame {
             frame.set_onload(None);
             frame.remove();
+        }
+        if let (Some(document), Some(kept_out)) = (self.canvas.owner_document(), &self.kept_out) {
+            let kept_out = kept_out.as_ref().unchecked_ref();
+            let _ = document.remove_event_listener_with_callback(VIOLATION, kept_out);
         }
     }
 }
