@@ -551,7 +551,8 @@ impl StudioApp {
         page.wish = None;
         match request {
             Ok((request, of)) => {
-                page.run.start_in_page(request, of, page.keep_bytes);
+                let less = builder.demo_link().map(|(demo, ..)| demo.less());
+                page.run.start_in_page(request, of, page.keep_bytes, less);
                 (page.seen, page.not_saved) = (0, None);
                 // (its panel is where it is stopped)
                 builder.outline_shown = true;

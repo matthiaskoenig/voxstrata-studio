@@ -537,12 +537,19 @@ fn late_refusals(base: &str, out: &Path) -> Result<(), String> {
         let late = &expect["late"];
         open(&case_link(base, name, theme))?;
         wait_for("Run is on", SOON, may_run)?;
+        eval(super::run::COUNT_RUN_WORKERS)?;
         palette("Run")?;
         let s = wait_for("the engine refuses it", SOON, ended)?;
         let run = run_of(&s);
         let found = &run["at"][1];
         if state(&s) != "failed" || run["why"] != late["says"] || *found != late["pointer"] {
             return Err(format!("{name} should fail as {late}: {run}"));
+        }
+        let workers = super::run::run_workers()?;
+        if workers != (1, 1) {
+            return Err(format!(
+                "a run failed should end its worker (made, ended): {workers:?}"
+            ));
         }
         picture(out, &format!("e2e-builder-run-failed-{name}-{theme}.png"));
         no_errors()?;
@@ -591,16 +598,22 @@ fn broken(base: &str, out: &Path, theme: &str) -> Result<(), String> {
         "() => { const Made = window.Worker; \
          window.Worker = class extends Made { constructor(...of) { super(...of); \
            if (String(of[0]).includes('run-worker')) window.e2e_worker = this; } }; \
-         window.e2e_end = Made.prototype.terminate; return 1 }",
+         return 1 }",
     )?;
     let goes = |s: &Value| state(s) == "running" && run_of(s)["written"].as_u64() > Some(0);
     palette("Run")?;
     wait_for("it runs", SOON, goes)?;
-    // (as a browser ends one: nothing is said of it)
-    eval("() => { window.e2e_end.call(window.e2e_worker); return 1 }")?;
+    // (as a browser ends one: nothing is said of it, and what counts them does not see it)
+    eval("() => { window.e2e_terminate.call(window.e2e_worker); return 1 }")?;
     let s = wait_for("its end is told", Duration::from_secs(20), ended)?;
     if state(&s) != "broken" || !may_run(&s) {
         return Err(format!("the run should be broken: {}", run_of(&s)));
+    }
+    let workers = super::run::run_workers()?;
+    if workers != (1, 1) {
+        return Err(format!(
+            "a run broken should end its worker (made, ended): {workers:?}"
+        ));
     }
     picture(out, &format!("e2e-builder-run-broken-{theme}.png"));
     Ok(())
@@ -614,7 +627,6 @@ fn run_ends(base: &str, out: &Path) -> Result<(), String> {
         broken(base, out, theme)?;
     }
     let goes = |s: &Value| state(s) == "running" && run_of(s)["written"].as_u64() > Some(0);
-    // (what counts them saw the end the test made, too)
     let before = super::run::run_workers()?;
     palette("Run")?;
     wait_for("the next runs", SOON, goes)?;

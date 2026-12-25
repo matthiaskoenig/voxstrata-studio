@@ -74,7 +74,7 @@ attributes.
 | `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |
 | `theme` | `light`, `dark` or `contrast`. | the system's |
 | `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |
-| `scene` | A run in the browser (see [A run in the browser](#a-run-in-the-browser)) of the lobule demo: `lobule2d` (the lobule in 2D, of the `lobule.*`), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high); or of the HCC demo: `hcc` (a tumour in a box of liver voxels, see [The HCC demo](#the-hcc-demo)). Without a store; beside a `builder` it is said and left out. | none |
+| `scene` | A run in the browser (see [A run in the browser](#a-run-in-the-browser)) of the lobule demo: `lobule2d` (the lobule in 2D, of the `lobule.*`), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high); or of the HCC demo: `hcc` (a tumour in a box of liver voxels, see [The HCC demo](#the-hcc-demo)). Beside a store or a server, which opens alone, and beside a `builder` it is said and left out. | none |
 | `workers` | For a run in the browser: the kernel workers of its pool, 0 to 256; the run is on one core more (its own worker computes too), so `workers=0` runs on one core. | the machine's cores, less one |
 | `lobule.*` | The lobule demo's inputs (`scene=lobule2d`; a slab's lobule is fixed, so a slab takes `lobule.minutes` alone): see [A run in the browser](#a-run-in-the-browser). On another page they are said and left out. | the demo's |
 | `hcc.*` | The HCC demo's inputs (`scene=hcc`): see [The HCC demo](#the-hcc-demo). On another page they are said and left out. | the demo's |
@@ -296,6 +296,9 @@ leaves them out.
 The study takes more than these names hold: a radius of 250.5 um, an output every 30 s, another
 diffusion. The link then says so ("The link does not hold every change made here", and as it is
 copied): it names the inputs it can, and "Save the study" downloads the whole.
+
+A demo that was edited is a study with changes that are not saved, also where its link holds them all:
+what would replace it asks first, and the browser keeps its draft, which restores as the demo.
 
 The run's store opens with its first output time, and the view follows it as its output times come:
 the time bar fills, the newest time is shown (until the reader goes back to an earlier one), and

@@ -334,9 +334,9 @@ fn a_half_typed_number_is_dropped_by_a_switch() {
     let (_root, path) = tissue(lobules(), |_| {});
     let mut h = show(&path, "oxygen");
     let not_yet = "This is not a number yet";
-    type_into(&mut h, "decay", "1e");
+    type_into(&mut h, "decay", "-");
     choose(&mut h, HOW, "From a map");
-    type_into(&mut h, "decay points 1 2", "2e");
+    type_into(&mut h, "decay points 1 2", "-");
     choose(&mut h, HOW, "Constant");
     assert_eq!(value(&h, DECAY), json!(0.1));
     assert_eq!(field(&h, "decay"), "0.1");
@@ -345,10 +345,10 @@ fn a_half_typed_number_is_dropped_by_a_switch() {
     assert_eq!(field(&h, "decay points 1 2"), "0.1");
     assert!(!says(&h, not_yet));
 
-    type_into(&mut h, "boundaries 1 fixed concentration", "1e");
+    type_into(&mut h, "boundaries 1 fixed concentration", "-");
     tab(&mut h, "Flux");
     assert_eq!(field(&h, "boundaries 1 flux"), "0.1");
-    type_into(&mut h, "boundaries 1 flux", "2e");
+    type_into(&mut h, "boundaries 1 flux", "-");
     tab(&mut h, FIXED);
     assert_eq!(field(&h, "boundaries 1 fixed concentration"), "0.1");
     tab(&mut h, "Flux");
@@ -1150,7 +1150,7 @@ fn the_box_that_mends_an_unknown_format_is_marked_and_the_reason_said_once() {
 fn a_number_half_typed_in_a_mesh_is_dropped_by_a_switch() {
     let (_root, path) = a_channel();
     let mut h = show(&path, "Scene");
-    type_into(&mut h, "voxel_um", "1e");
+    type_into(&mut h, "voxel_um", "-");
     choose(&mut h, "format", "voxels");
     assert_eq!(field(&h, "voxel_um"), "100");
     assert!(!says(&h, "This is not a number yet"));
@@ -1236,9 +1236,9 @@ fn a_start_of_two_shapes_says_what_is_there() {
 fn a_radius_half_typed_is_dropped_by_a_switch() {
     let (_root, path) = started(|_| {});
     let mut h = show(&path, "Voxel");
-    type_into(&mut h, "initial_states 1 radius_um", "4e");
+    type_into(&mut h, "initial_states 1 radius_um", "-");
     tab(&mut h, "Ellipsoid");
-    type_into(&mut h, "initial_states 1 semiaxes_um 2", "4e");
+    type_into(&mut h, "initial_states 1 semiaxes_um 2", "-");
     tab(&mut h, "Sphere");
     assert_eq!(field(&h, "initial_states 1 radius_um"), "40");
     tab(&mut h, "Ellipsoid");
@@ -2041,4 +2041,50 @@ fn the_rarer_states_of_the_editors_in_pictures() {
     open_box(&mut h, "boundaries 1 tag");
     snapshot(&mut h, &mut results, "builder_tags_long");
     compare(results);
+}
+
+/// A key typed into a field may bring a line above it (what is wrong, or a row more), which may not
+/// take the focus: two keys, each drawn before the next, are both in every field of every form.
+#[test]
+fn every_field_of_the_forms_takes_every_key_that_is_typed() {
+    let mut typed = std::collections::BTreeSet::new();
+    let (_a, channel) = a_channel();
+    let (_b, tissue) = tissue(lobules(), |_| {});
+    let (_c, started) = started(|_| {});
+    for path in [channel, tissue, started] {
+        let h = opened(&path);
+        let rows = h.query_all_by_role(Role::ListItem);
+        let rows: Vec<String> = rows.filter_map(|n| n.accesskit_node().label()).collect();
+        assert!(rows.len() > 5, "{rows:?}");
+        for row in rows {
+            let mut h = show(&path, &row);
+            let fields = h.query_all_by_role(Role::TextInput);
+            let fields = fields.filter(|n| !n.accesskit_node().is_read_only_or_disabled());
+            let names: Vec<String> = fields.filter_map(|n| n.accesskit_node().label()).collect();
+            for name in names {
+                let is_one = h
+                    .query_all_by_role_and_label(Role::TextInput, &name)
+                    .count()
+                    == 1;
+                if !is_one || !typed.insert((row.clone(), name.clone())) {
+                    continue;
+                }
+                type_into(&mut h, &name, "7");
+                settle(&mut h);
+                h.event(egui::Event::Text("5".into()));
+                h.step();
+                h.step();
+                let there = h.query_by_role_and_label(Role::TextInput, &name);
+                let there = there.unwrap_or_else(|| panic!("{row}: {name} is gone"));
+                assert!(there.accesskit_node().is_focused(), "{row}: {name}");
+                assert_eq!(field(&h, &name), "75", "{row}: {name}");
+                // (as it was, for the next)
+                while h.state().builder().unwrap().doc.can_undo().is_some() {
+                    build::palette(&mut h, "Undo");
+                    settle(&mut h);
+                }
+            }
+        }
+    }
+    assert!(typed.len() > 60, "{} fields", typed.len());
 }

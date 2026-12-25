@@ -5,8 +5,10 @@
 pub mod lobule;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use voxstrata_data::BoxFuture;
 use voxstrata_doc::BrowserRun;
@@ -98,6 +100,17 @@ impl Demo {
                 "One lobule 150 µm high: 63,974 tetrahedra. Its run takes about 3.6 GiB of \
                  memory, which some phones and tablets refuse.",
             ),
+        }
+    }
+}
+
+impl Demo {
+    /// What its form can change for a run that keeps less, in a sentence.
+    pub(crate) fn less(self) -> &'static str {
+        match self {
+            Demo::Lobule2d => "Give a shorter duration, fewer rings or a coarser mesh.",
+            Demo::Slab3d => "Give a shorter duration.",
+            Demo::Slab3d150 => "Take the 75 µm slab, or give a shorter duration.",
         }
     }
 }
@@ -283,6 +296,8 @@ pub(crate) struct OfDemo {
     /// Whether a run goes: the inputs are held.
     pub(crate) is_held: bool,
     pub(crate) wish: Option<Wish>,
+    /// Where the numbers of its form are, by the names of a link; for its tests.
+    pub(crate) fields_at: Vec<(&'static str, egui::Rect)>,
     /// What a link holds of the study of a revision ([`OfDemo::link`]).
     link: RefCell<Option<(u64, LobuleRun, bool)>>,
 }
@@ -302,6 +317,15 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// The inputs of a demo that are not in its study.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    /// Those of the lobule in the plane, while a slab is open.
+    kept: LobuleRun,
+    /// Those an element's attributes named last.
+    named: LobuleRun,
+}
+
 impl OfDemo {
     /// The study of `asked`, which was `read`.
     pub(crate) fn new(asked: &Asked, base: StudyDoc) -> OfDemo {
@@ -313,8 +337,34 @@ impl OfDemo {
             waiting: None,
             is_held: false,
             wish: None,
+            fields_at: Vec::new(),
             link: RefCell::default(),
         }
+    }
+
+    /// The same of a draft, which kept `base` and `inputs` ([`OfDemo::kept`]).
+    pub(crate) fn restored(demo: Demo, base: StudyDoc, inputs: Kept) -> OfDemo {
+        OfDemo {
+            demo,
+            base,
+            kept: inputs.kept,
+            named: inputs.named,
+            waiting: None,
+            is_held: false,
+            wish: None,
+            fields_at: Vec::new(),
+            link: RefCell::default(),
+        }
+    }
+
+    /// What a draft of it keeps beside the study: its inputs that are not in it, and the study
+    /// without those of a link.
+    pub(crate) fn kept(&self) -> (Kept, &StudyDoc) {
+        let inputs = Kept {
+            kept: self.kept.clone(),
+            named: self.named.clone(),
+        };
+        (inputs, &self.base)
     }
 
     /// The inputs of `doc` that a link names, and whether they are all that `doc` differs in from the
@@ -359,6 +409,15 @@ impl OfDemo {
 }
 
 impl super::Builder {
+    /// Where the numbers of the demo's form are, by the names of a link, for a page's tests.
+    pub(crate) fn demo_fields_at(
+        &self,
+        css: &dyn Fn(egui::Rect) -> [f32; 4],
+    ) -> BTreeMap<&'static str, [f32; 4]> {
+        let fields = self.demo.iter().flat_map(|of| &of.fields_at);
+        fields.map(|(name, at)| (*name, css(*at))).collect()
+    }
+
     /// The demo it is, and what a link holds of it: the inputs, and whether they are all.
     pub(crate) fn demo_link(&self) -> Option<(Demo, LobuleRun, bool)> {
         let of = self.demo.as_ref()?;

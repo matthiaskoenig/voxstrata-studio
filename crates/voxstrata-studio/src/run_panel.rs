@@ -599,13 +599,17 @@ pub(crate) fn meshed_text(meshed: &Meshed) -> String {
     )
 }
 
-/// The wall times of a run in its cells, in the transport and in all, s.
+/// The wall times of a run in its cells, in the transport and in all, s: a line of them breaks
+/// between two and never within one.
 pub(crate) fn timings_text([cells, transport, total]: [f64; 3]) -> String {
     if transport.is_nan() {
         // a voxel run's steps, cells and transport together
-        return format!("Simulation {cells:.1} s · Total {total:.1} s");
+        return format!("Simulation\u{a0}{cells:.1}\u{a0}s · Total\u{a0}{total:.1}\u{a0}s");
     }
-    format!("Cells {cells:.1} s · Transport {transport:.1} s · Total {total:.1} s")
+    format!(
+        "Cells\u{a0}{cells:.1}\u{a0}s · Transport\u{a0}{transport:.1}\u{a0}s · \
+         Total\u{a0}{total:.1}\u{a0}s"
+    )
 }
 
 /// What flows in through the portal veins of a run in `dimension` dimensions, in um^2/s or um^3/s.

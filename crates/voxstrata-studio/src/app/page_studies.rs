@@ -405,8 +405,11 @@ impl StudioApp {
     pub(super) fn restore(&mut self, draft: crate::builder::draft::Draft) {
         let id = draft.id;
         match draft.open() {
-            Ok((doc, place)) => {
-                self.show_study(doc, place);
+            Ok((doc, place, demo)) => {
+                match demo {
+                    Some(demo) => self.show_study_of(doc, place, demo),
+                    None => self.show_study(doc, place),
+                }
                 if let Some(builder) = &mut self.builder {
                     builder.mesh_from_draft();
                 }
@@ -445,7 +448,7 @@ impl StudioApp {
                 "study": value(voxstrata_doc::command::Part::Study),
                 "scene": value(voxstrata_doc::command::Part::Scene),
                 "demo": b.demo_link().map(|(demo, _, holds)| serde_json::json!({
-                    "id": demo.id(), "linked": holds,
+                    "id": demo.id(), "linked": holds, "fields_at": b.demo_fields_at(&css),
                 })),
                 "files": files,
                 "panels": [b.outline_shown, b.form_shown, b.messages_shown],
@@ -564,6 +567,9 @@ impl StudioApp {
     pub(super) fn study_said(&self) -> Option<&'static str> {
         let builder = self.builder.as_ref()?;
         if let Some((.., holds)) = builder.demo_link() {
+            if self.view_document().source.is_some() {
+                return Some("The demo is not in it: the link of a store opens the store alone.");
+            }
             let more = "Not every change made to the study is in it: save it, and hand on the ZIP \
                         archive.";
             return (!holds).then_some(more);

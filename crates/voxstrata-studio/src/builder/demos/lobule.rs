@@ -122,6 +122,11 @@ impl Input {
         }
     }
 
+    /// Its name in a link.
+    fn in_link(self) -> &'static str {
+        bounds::NAMES[self as usize]
+    }
+
     /// Where its value is.
     fn at(self) -> At {
         let pointer = match self {
@@ -270,13 +275,14 @@ fn outputs(end: f64) -> Vec<Value> {
     times
 }
 
-/// A row of `input`, which holds `value` (none: there is none); the value it was given.
-fn number(ui: &mut Ui, of: Input, value: Option<f64>) -> Option<f64> {
+/// A row of `input`, which holds `value` (none: there is none); the value it was given, and where
+/// its number is.
+fn number(ui: &mut Ui, of: Input, value: Option<f64>) -> (Option<f64>, egui::Rect) {
     let mut given = value.unwrap_or(of.default());
     let (least, most) = of.bounds();
     let step = 10f64.powi(-(of.decimals() as i32));
     let mut is_given = false;
-    input(ui, of.label(), |ui| {
+    let field = input(ui, of.label(), |ui| {
         // (a step of the keys and of a screen reader; a field that is held takes none)
         let id = ui.next_auto_id();
         let enabled = ui.is_enabled();
@@ -356,7 +362,7 @@ fn number(ui: &mut Ui, of: Input, value: Option<f64>) -> Option<f64> {
         }
         response
     });
-    is_given.then_some(given)
+    (is_given.then_some(given), field.rect)
 }
 
 impl Builder {
@@ -398,8 +404,11 @@ impl Builder {
         }
         let is_lobule = self.doc.value(Part::Scene)["mesh"]["format"] == "lobules";
         let mut given = None;
+        let mut fields_at = Vec::new();
         let mut row = |ui: &mut Ui, input: Input| {
-            if let Some(value) = number(ui, input, input.read(&self.doc)) {
+            let (value, at) = number(ui, input, input.read(&self.doc));
+            fields_at.push((input.in_link(), at));
+            if let Some(value) = value {
                 given = Some((input, value));
             }
             self.notes_of(ui, input);
@@ -437,10 +446,9 @@ impl Builder {
         if let Some((input, value)) = given {
             self.set_input(input, value);
         }
-        if let Some(of) = &mut self.demo
-            && wish.is_some()
-        {
-            of.wish = wish;
+        if let Some(of) = &mut self.demo {
+            of.fields_at = fields_at;
+            of.wish = wish.or(of.wish.take());
         }
     }
 

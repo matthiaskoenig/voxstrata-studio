@@ -10,6 +10,7 @@ use voxstrata_doc::builder::{Source, StudyDoc, scene_path};
 use voxstrata_doc::command::{At, Command, Edit, Part as Of};
 use web_time::{Instant, SystemTime};
 
+use super::demos::{Demo, Kept, OfDemo};
 use super::files::file_name;
 use super::memory::{Files, resolve};
 use super::{Builder, Place};
@@ -32,7 +33,7 @@ pub const MAX_NOTE: u64 = 2 << 20;
 
 /// What a draft begins with, and the version of what follows.
 const MAGIC: &[u8] = b"voxstrata-studio draft\n";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// A study that is not saved.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,9 +55,20 @@ pub struct Draft {
     now: [Part; 2],
     /// The files it names.
     files: BTreeMap<String, Part>,
+    /// The demo it is, where it is one.
+    demo: Option<Box<DemoKept>>,
     /// Whether it is only what was edited since the draft of the same number was kept, which has the
     /// rest.
     since: bool,
+}
+
+/// What a draft of a demo has beside its study.
+#[derive(Clone, Debug, PartialEq)]
+struct DemoKept {
+    demo: Demo,
+    inputs: Kept,
+    /// The study and its scene without the inputs of a link.
+    base: [Part; 2],
 }
 
 /// What a draft says of itself, before its bytes: these follow in this order.
@@ -71,7 +83,16 @@ struct Head {
     read: Option<[u64; 2]>,
     now: [u64; 2],
     files: Vec<(String, u64)>,
+    demo: Option<DemoHead>,
     since: bool,
+}
+
+/// The same of the demo it is.
+#[derive(Serialize, Deserialize)]
+struct DemoHead {
+    id: String,
+    inputs: Kept,
+    base: [u64; 2],
 }
 
 /// Takes `n` bytes off the start of `bytes`.
@@ -109,6 +130,12 @@ impl Draft {
             read: read(Of::Study).zip(read(Of::Scene)).map(Into::into),
             now: [Of::Study, Of::Scene].map(|of| doc.bytes(of).into()),
             files: held.chain(builder.mesh_files(files.study())).collect(),
+            demo: builder.demo.as_ref().map(|of| {
+                let (inputs, base) = of.kept();
+                let base = [Of::Study, Of::Scene].map(|part| base.bytes(part).into());
+                let demo = of.demo;
+                Box::new(DemoKept { demo, inputs, base })
+            }),
             since: false,
         })
     }
@@ -119,6 +146,7 @@ impl Draft {
         Draft {
             read: None,
             files: BTreeMap::new(),
+            demo: None,
             since: true,
             ..self
         }
@@ -153,8 +181,14 @@ impl Draft {
 
     /// How many bytes it holds.
     pub fn len(&self) -> u64 {
+        self.holds().map(|bytes| bytes.len() as u64).sum()
+    }
+
+    /// The bytes it holds, in their order.
+    fn holds(&self) -> impl Iterator<Item = &Part> {
         let two = self.read.iter().chain([&self.now]).flatten();
-        two.chain(self.files.values()).map(|b| b.len() as u64).sum()
+        let base = self.demo.iter().flat_map(|of| &of.base);
+        two.chain(self.files.values()).chain(base)
     }
 
     /// Whether it holds nothing, which none does.
@@ -178,6 +212,11 @@ impl Draft {
             files: files
                 .map(|(path, b)| (path.clone(), b.len() as u64))
                 .collect(),
+            demo: self.demo.as_ref().map(|of| DemoHead {
+                id: of.demo.id().into(),
+                inputs: of.inputs.clone(),
+                base: lengths(&of.base),
+            }),
             since: self.since,
         };
         let head = postcard::to_allocvec(&head).unwrap_or_default();
@@ -185,8 +224,7 @@ impl Draft {
         start.extend(VERSION.to_le_bytes());
         start.extend((head.len() as u64).to_le_bytes());
         start.extend(head);
-        let two = self.read.iter().chain([&self.now]).flatten();
-        let holds = two.chain(self.files.values()).cloned();
+        let holds = self.holds().cloned();
         [Part::from(start)].into_iter().chain(holds).collect()
     }
 
@@ -225,6 +263,17 @@ impl Draft {
             }
             files.insert(path, take(&mut rest, length)?.into());
         }
+        let demo = match head.demo {
+            Some(DemoHead { id, inputs, base }) => Some(Box::new(DemoKept {
+                demo: Demo::of(&id)?,
+                inputs,
+                base: [
+                    take(&mut rest, base[0])?.into(),
+                    take(&mut rest, base[1])?.into(),
+                ],
+            })),
+            None => None,
+        };
         let good = resolve("", &head.path, None).as_ref() == Ok(&head.path)
             && head.at_ms.is_finite()
             && rest.is_empty();
@@ -238,13 +287,14 @@ impl Draft {
             read,
             now,
             files,
+            demo,
             since: head.since,
         })
     }
 
-    /// The study, as it was opened with what was edited since as one step that can be undone; and
-    /// where it is kept.
-    pub(crate) fn open(self) -> Result<(StudyDoc, Place), String> {
+    /// The study, as it was opened with what was edited since as one step that can be undone; where
+    /// it is kept; and the demo it is, where it is one.
+    pub(crate) fn open(self) -> Result<(StudyDoc, Place, Option<OfDemo>), String> {
         let sentence = |why: String| {
             let why = super::files::with_stop(&why);
             format!("The draft of {} cannot be opened: {why}", self.name)
@@ -286,13 +336,20 @@ impl Draft {
         };
         doc.apply(restore, Instant::now())
             .map_err(|why| sentence(why.to_string()))?;
+        let demo = match &self.demo {
+            Some(of) => {
+                let (base, _) = source(&of.base).map_err(sentence)?;
+                Some(OfDemo::restored(of.demo, base, of.inputs.clone()))
+            }
+            None => None,
+        };
         let root = self.root.as_deref().and_then(|root| Url::parse(root).ok());
         let place = Place::Memory {
             name: self.name,
             files: Files::of(&self.path, root, self.files),
             address: self.address,
         };
-        Ok((doc, place))
+        Ok((doc, place, demo))
     }
 }
 

@@ -177,6 +177,13 @@ pub fn checks(
         "the_inputs_of_a_lobule_link_are_the_studys_and_stay_in_the_address",
         &|| inputs(base, out),
     );
+    run("the_demos_of_the_bundle_are_what_m2_ran", &|| {
+        recorded(base, out)
+    });
+    run(
+        "every_number_of_the_demos_form_takes_every_key_that_is_typed",
+        &|| typed(base, out),
+    );
     run(
         "a_hidden_page_follows_its_run_and_shows_the_newest_time_again",
         &|| hidden(base, out),
@@ -264,6 +271,95 @@ fn picture(out: &Path, name: &str) {
     let _ = axi(&["screenshot", &out.join(name).to_string_lossy()]);
 }
 
+/// the_demos_of_the_bundle_are_what_m2_ran: the study and the scene that a link of M2 opens are those
+/// M2 sent to the engine for it (`tests/m2_runs`), and the bundle's live inputs are the files that
+/// Studio's own tests read (`tests/live`).
+fn recorded(base: &str, out: &Path) -> Result<(), String> {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/voxstrata-studio/tests");
+    let read = |path: &Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    for name in ["demo.study.json", "slab_h75.scene.json", "slab.scene.json"] {
+        let held = read(&tests.join("live").join(name))?;
+        if held != read(&out.join("voxstrata/live").join(name))? {
+            return Err(format!(
+                "tests/live/{name} should be the bundle's: take the bundle's, and see that \
+                 tests/m2_runs still holds"
+            ));
+        }
+    }
+    for name in ["lobule2d", "lobule2d-changed", "slab3d", "slab3d150"] {
+        let was = read(&tests.join(format!("m2_runs/{name}.json")))?;
+        let was: Value = serde_json::from_slice(&was).map_err(|e| e.to_string())?;
+        let link = was["link"].as_str().ok_or("a recording without a link")?;
+        let s = demo(&format!("{base}?{link}"))?;
+        for part in ["study", "scene"] {
+            same(part, &was[part], &s["study"]["open"][part])
+                .map_err(|why| format!("{name} should be as M2 ran it: {why}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `a` and `b` are the same values, whole numbers written as `300` or as `300.0`; else where
+/// they differ.
+fn same(at: &str, a: &Value, b: &Value) -> Result<(), String> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) if x.as_f64() == y.as_f64() => Ok(()),
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+            let mut both = x.iter().zip(y).enumerate();
+            both.try_for_each(|(i, (x, y))| same(&format!("{at}/{i}"), x, y))
+        }
+        (Value::Object(x), Value::Object(y)) if x.len() == y.len() => x
+            .iter()
+            .try_for_each(|(key, x)| same(&format!("{at}/{key}"), x, &y[key])),
+        _ if a == b => Ok(()),
+        _ => Err(format!("{at}: {a} and {b}")),
+    }
+}
+
+/// every_number_of_the_demos_form_takes_every_key_that_is_typed: the keys of a keyboard, one after
+/// another, are all in the number that was clicked, though the first of them brings lines above it
+/// (what the link does not hold, what is wrong with another number).
+fn typed(base: &str, out: &Path) -> Result<(), String> {
+    for (name, keys, pointer) in [
+        ("lobule.radius", "250", "/mesh/lobule_radius_um"),
+        ("lobule.rings", "12", "/mesh/rings"),
+        ("lobule.jitter", "0.125", "/mesh/jitter"),
+        ("lobule.seed", "123", "/mesh/seed"),
+        ("lobule.central", "145", "/mesh/centre/radius_um"),
+        ("lobule.portal", "145", "/mesh/corner/radius_um"),
+        ("lobule.wall", "12.5", "/mesh/size/wall_um"),
+        ("lobule.interior", "100", "/mesh/size/interior_um"),
+        ("lobule.minutes", "45", "/time/end"),
+    ] {
+        let s = demo(&format!("{base}?scene=lobule2d&theme=light"))?;
+        let at = &s["study"]["open"]["demo"]["fields_at"][name];
+        let [x0, y0, x1, y1] = rect(at).ok_or_else(|| format!("no field {name}: {s}"))?;
+        point(0.5 * (x0 + x1), 0.5 * (y0 + y1), true)?;
+        std::thread::sleep(Duration::from_millis(300));
+        axi(&["press", "Control+a"])?;
+        for key in keys.chars() {
+            axi(&["press", &key.to_string()])?;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let open = &stats()?["study"]["open"];
+        let (part, scale) = match pointer {
+            "/time/end" => ("study", 60.0),
+            _ => ("scene", 1.0),
+        };
+        let want = scale * keys.parse::<f64>().map_err(|e| e.to_string())?;
+        let holds = open[part].pointer(pointer).and_then(Value::as_f64);
+        if holds != Some(want) {
+            return Err(format!(
+                "{name} should hold every key of {keys}: {pointer} is {holds:?} and not {want}"
+            ));
+        }
+        if name == "lobule.central" {
+            picture(out, "e2e-run-demo-typed.png");
+        }
+    }
+    Ok(())
+}
+
 /// a_lobule_run_fills_the_time_bar: the 2D lobule, isolated by the page's service worker, runs
 /// on more than one core; Studio opens its store at the mesh and follows it, the time bar
 /// filling to the end and the newest output time shown; a point pinned by the link has its
@@ -333,7 +429,7 @@ fn fills(base: &str, out: &Path) -> Result<(), String> {
     }
     let said = lines(&done);
     let is_told = |start: &str| said.iter().any(|line| line.starts_with(start));
-    if !is_told("Meshed in ") || !is_told("Cells ") {
+    if !is_told("Meshed in ") || !is_told("Cells\u{a0}") {
         return Err(format!(
             "the panel should say its mesh and its times: {said:?}"
         ));
@@ -650,6 +746,20 @@ fn holds(base: &str, out: &Path) -> Result<(), String> {
                      {placed} {opened}"
                 ));
             }
+            // (at 1280 px between the outline and the form, as the views are)
+            let across = |[x0, _, x1, _]: [f64; 4]| match name {
+                "390" => x0 <= 1.0 && x1 >= window - 1.0,
+                _ => {
+                    let views = opened["panels"].as_array().into_iter().flatten();
+                    let mut views = views.filter_map(rect);
+                    x1 - x0 > 0.5 * window && views.all(|v| x0 <= v[0] && x1 >= v[2])
+                }
+            };
+            if !rect(&opened["timeline"]).is_some_and(across) {
+                return Err(format!(
+                    "at {name} px ({theme}) the time bar should reach across the window: {opened}"
+                ));
+            }
         }
         slab_holds(base, name)?;
     }
@@ -732,6 +842,7 @@ pub(super) const COUNT_RUN_WORKERS: &str = "() => { \
     const end = Made.prototype.terminate; \
     Made.prototype.terminate = function () { \
       if (runs.has(this)) { runs.delete(this); add('e2e_run_ended'); } return end.call(this); }; \
+    window.e2e_terminate = end; \
     return 1 }";
 
 /// The run workers made and ended since [`COUNT_RUN_WORKERS`].
@@ -792,6 +903,23 @@ fn worker_ends(base: &str) -> Result<(), String> {
     if (made, ended) != (1, 1) {
         return Err(format!(
             "a run done should end its worker: {made} made, {ended} ended"
+        ));
+    }
+    // one that is stopped
+    let s = demo(&format!("{base}?scene=slab3d150"))?;
+    eval(COUNT_RUN_WORKERS)?;
+    click(&s, "run_at")?;
+    let s = wait("the slab's run", Duration::from_secs(60), |s| {
+        matches!(state(s), "meshing" | "running") && study_run(s)["stop_at"].is_array()
+    })?;
+    click(&s, "stop_at")?;
+    wait("the run stopped", Duration::from_secs(30), |s| {
+        state(s) == "stopped"
+    })?;
+    let (made, ended) = run_workers()?;
+    if (made, ended) != (1, 1) {
+        return Err(format!(
+            "a run stopped should end its worker: {made} made, {ended} ended"
         ));
     }
     // left while the slab meshes (some seconds): its worker ends as the page goes

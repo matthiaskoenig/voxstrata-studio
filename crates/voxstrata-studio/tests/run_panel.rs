@@ -5,6 +5,8 @@
 //!
 //! What M2 ran for a link is in `m2_runs/*.json`, recorded from its worker.
 
+#[path = "common/browser.rs"]
+mod browser;
 #[path = "common/build.rs"]
 mod build;
 mod common;
@@ -12,6 +14,8 @@ mod common;
 mod m2;
 #[path = "common/plain_store.rs"]
 mod plain_store;
+#[path = "common/archive.rs"]
+mod zips;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -19,6 +23,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use browser::{Browser, Folder};
 use build::{
     Window, assert_says, click, says, select, settle, type_into, unsaved, until, until_said,
 };
@@ -199,23 +204,24 @@ fn cells() -> String {
         )
 }
 
-/// The folder of voxstrata's live inputs: the study without its times, and the scenes of the slabs.
+/// A file of the live inputs of voxstrata's bundle, as it is in the bundle that is pinned: `cargo
+/// xtask web-e2e run` compares the two.
+fn of_the_bundle(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/live/{name}"));
+    std::fs::read(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()))
+}
+
+/// The folder of voxstrata's live inputs: the study, and the scenes of the slabs; its cells are the
+/// test's own.
 struct Live(BTreeMap<String, Vec<u8>>);
 
 impl Live {
     fn whole() -> Live {
-        let mut study = recorded("lobule2d")["study"].clone();
-        let time = study["time"].as_object_mut().unwrap();
-        time.shift_remove("end");
-        time.shift_remove("outputs");
-        let scene = |name| recorded(name)["scene"].to_string().into_bytes();
-        let files = [
-            ("demo.study.json", study.to_string().into_bytes()),
-            ("slab_h75.scene.json", scene("slab3d")),
-            ("slab.scene.json", scene("slab3d150")),
-            ("spt_liver_cell.xml", cells().into_bytes()),
-        ];
-        Live(files.map(|(name, bytes)| (name.to_owned(), bytes)).into())
+        let names = ["demo.study.json", "slab_h75.scene.json", "slab.scene.json"];
+        let files = names.map(|name| (name.to_owned(), of_the_bundle(name)));
+        let mut files = BTreeMap::from(files);
+        files.insert("spt_liver_cell.xml".into(), cells().into_bytes());
+        Live(files)
     }
 }
 
@@ -241,6 +247,16 @@ impl Shelf for Live {
     }
 }
 
+/// The channel's study with its scene, in an archive.
+fn a_study() -> Vec<u8> {
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../voxstrata-doc/tests/studies/channel/scene.json");
+    zips::zip(&[
+        zips::entry("scene.json", &std::fs::read(scene).unwrap()),
+        zips::entry("study.json", build::study::study().as_bytes()),
+    ])
+}
+
 /// The archives a page downloaded: their names.
 type Saved = Arc<Mutex<Vec<String>>>;
 
@@ -251,6 +267,10 @@ struct Page {
     isolation: Isolation,
     keep_bytes: u64,
     size: [f32; 2],
+    /// The drafts the browser keeps.
+    browser: Browser,
+    /// The store the page's link names, opened before its window.
+    store: Option<String>,
 }
 
 impl Default for Page {
@@ -264,6 +284,8 @@ impl Default for Page {
             isolation: Isolation::found(true, "isolated"),
             keep_bytes: KEEP_BYTES,
             size: [1280.0, 800.0],
+            browser: Browser::default(),
+            store: None,
         }
     }
 }
@@ -285,20 +307,27 @@ impl Page {
             isolation,
             keep_bytes,
             size,
+            browser,
+            store,
         } = self;
         worker.post(RunEvent::Settled(isolation));
         let link = PageLink::read(link);
         let (runner, archives) = (worker.clone(), saved.clone());
         let h = build::harness(size, move |cc| {
             let studies = PageStudies {
-                pick_archive: Box::new(|| Box::pin(std::future::ready(None))),
-                folder: Box::new(|_| Arc::new(Live(BTreeMap::new()))),
+                pick_archive: Box::new(|| {
+                    Box::pin(std::future::ready(Some(Ok((
+                        "doses.zip".into(),
+                        a_study(),
+                    )))))
+                }),
+                folder: Box::new(|path| Arc::new(Folder(path))),
                 save_archive: Arc::new(move |name, _| {
                     archives.lock().unwrap().push(name);
                     Box::pin(std::future::ready(Ok(())))
                 }),
-                drafts: None,
-                when: |_| String::new(),
+                drafts: Some(Rc::new(browser)),
+                when: |_| "10:42".into(),
             };
             let runs = PageRuns {
                 make: Box::new(move |_| Box::new(runner)),
@@ -307,7 +336,20 @@ impl Page {
                 pick_mesh: Box::new(|| Box::pin(std::future::ready(None))),
                 demos: Some(Arc::new(live)),
             };
-            let app = StudioApp::start(cc, None).expect("the window");
+            let app = match store {
+                Some(store) => {
+                    let open = voxstrata_studio::Dataset::open_current(&store, None, None);
+                    StudioApp::new(cc, pollster::block_on(open).expect("the store"))
+                }
+                None => StudioApp::start(cc, None),
+            };
+            let app = app.expect("the window").with_folder_picker(Box::new(|_| {
+                let folder = concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../voxstrata-doc/tests/studies/channel"
+                );
+                Box::pin(std::future::ready(Some(folder.into())))
+            }));
             app.with_page_studies(studies)
                 .with_page_runs(runs)
                 .with_view(link, None)
@@ -399,18 +441,32 @@ fn number(h: &Window, name: &str) -> String {
     field.value().unwrap_or_default()
 }
 
-/// Types `text` into the number `name` of the form.
+/// Types `text` into the number `name` of the form as a user does: a key at a time, each drawn
+/// before the next.
 fn types(h: &mut Window, name: &str, text: &str) {
+    focuses(h, name);
+    type_keys(h, text);
+    h.key_press(Key::Enter);
+    h.step();
+    settle(h);
+}
+
+/// Gives the number `name` of the form the focus, all it holds selected.
+fn focuses(h: &mut Window, name: &str) {
     h.get_by_role_and_label(Role::SpinButton, name).focus();
     h.step();
     h.step();
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
     h.step();
-    h.event(egui::Event::Text(text.into()));
-    h.step();
-    h.key_press(Key::Enter);
-    h.step();
-    settle(h);
+}
+
+/// Types the keys of `text` into what has the focus, each drawn before the next.
+fn type_keys(h: &mut Window, text: &str) {
+    for key in text.chars() {
+        h.event(egui::Event::Text(key.into()));
+        h.step();
+        h.step();
+    }
 }
 
 /// Whether `a` and `b` are the same values, whole numbers written as `300` or as `300.0`; else where
@@ -588,6 +644,39 @@ fn a_radius_of_the_form_is_the_radius_of_the_scene_and_undoes() {
     assert_eq!(named(&h).radius_um, Some(400.0));
 }
 
+/// Every number of the form keeps the focus while a line comes or goes above it: what the link does
+/// not hold is told over them all, and what is wrong with one of them over those below.
+#[test]
+fn a_number_of_the_form_takes_every_key_that_is_typed() {
+    for (name, text, pointer) in [
+        ("Radius (µm)", "250", "/mesh/lobule_radius_um"),
+        ("Rings", "12", "/mesh/rings"),
+        ("Jitter", "0.125", "/mesh/jitter"),
+        ("Seed", "123", "/mesh/seed"),
+        ("Central vein (µm)", "145", "/mesh/centre/radius_um"),
+        ("Portal veins (µm)", "145", "/mesh/corner/radius_um"),
+        ("Wall size (µm)", "12.5", "/mesh/size/wall_um"),
+        ("Interior size (µm)", "100", "/mesh/size/interior_um"),
+        ("Duration (min)", "45", "/time/end"),
+    ] {
+        let (mut h, _) = opens("scene=lobule2d");
+        types(&mut h, name, text);
+        let (part, typed) = match pointer {
+            "/time/end" => (Part::Study, 60.0 * text.parse::<f64>().unwrap()),
+            _ => (Part::Scene, text.parse().unwrap()),
+        };
+        assert_eq!(at(&h, part, pointer).as_f64(), Some(typed), "{name}");
+        // and an arrow steps it, the line still above
+        focuses(&mut h, name);
+        h.key_press(Key::ArrowDown);
+        settle(&mut h);
+        let now = at(&h, part, pointer).as_f64().unwrap();
+        assert!(now < typed, "{name}: {now} after a step down");
+        let field = h.get_by_role_and_label(Role::SpinButton, name);
+        assert!(field.accesskit_node().is_focused(), "{name}");
+    }
+}
+
 /// Each input is checked as the builder checks it, and says at its place what is wrong.
 #[test]
 fn the_lobules_form_says_what_is_wrong_at_its_input() {
@@ -624,7 +713,12 @@ fn the_lobules_form_says_what_is_wrong_at_its_input() {
     }
     // what is no number changes nothing
     for text in ["nan", "inf", "-inf", "1e999", "a"] {
-        types(&mut h, "Radius (µm)", text);
+        focuses(&mut h, "Radius (µm)");
+        // (pasted: of `1e999`, a key at a time, `1e99` is a number)
+        h.event(egui::Event::Paste(text.into()));
+        h.step();
+        h.key_press(Key::Enter);
+        settle(&mut h);
         assert_eq!(number(&h, "Radius (µm)"), "300", "{text}");
         assert!(!unsaved(&h), "{text}");
     }
@@ -810,7 +904,6 @@ fn the_start_page_of_the_web_lists_the_demos() {
     assert!(!says(&h, "Demos"));
 }
 
-/// The study of a demo that cannot be read is said, and its link stays for a reload.
 #[test]
 fn a_narrow_window_shows_the_views_once_the_demo_has_a_result() {
     let page = Page {
@@ -822,6 +915,10 @@ fn a_narrow_window_shows_the_views_once_the_demo_has_a_result() {
     assert!(says(&h, "Radius (µm)"));
     // (the panel of the run is on another tab)
     assert!(!says(&h, "Target"));
+    // (its bar has room for the word)
+    h.step();
+    let stop = h.get_by_role_and_label(Role::Button, "Stop").rect();
+    assert!(stop.width() > 48.0, "{stop:?}");
     click(&mut h, "Stop");
     ended(&mut h);
     assert_eq!(worker.stops(), 1);
@@ -849,6 +946,160 @@ fn a_link_of_a_study_and_a_demo_opens_the_study_and_says_so() {
     assert_eq!(query(&h), study);
 }
 
+/// With a store the store opens alone, as it did when the demos had a panel of their own.
+#[test]
+fn a_store_of_a_link_opens_alone_and_its_scene_is_said() {
+    const LEFT: &str = "scene is left out: its store opens alone.";
+    let root = tempfile::tempdir().unwrap();
+    voxstrata_io::testing::Result5Builder::new([16, 8, 4], 1.0, &[0.0, 1.0])
+        .field("c", "mM", |_, x, _, _| x as f32)
+        .write(&root.path().join("result.zarr"));
+    let host = voxstrata_devhost::serve(root.path().to_owned(), 0).unwrap();
+    let store = host.url("/result.zarr");
+    for scene in [
+        "scene=lobule2d&lobule.radius=250",
+        "scene=hcc",
+        "scene=liver",
+    ] {
+        let page = Page {
+            store: Some(store.clone()),
+            ..Page::default()
+        };
+        let (mut h, worker, _) = page.window(&format!("store={store}&{scene}"));
+        until_said(&mut h, &format!("The link's {LEFT}"));
+        assert!(!says(&h, "so the 2D lobule is shown"), "{scene}");
+        settle(&mut h);
+        assert!(h.state().builder().is_none(), "{scene}");
+        assert!(h.state().store_name().is_some(), "{scene}");
+        // (a reload does not say it again)
+        assert_eq!(PageLink::read(&query(&h)).view.run, Default::default());
+        assert!(query(&h).contains("store=http"), "{}", query(&h));
+        assert_eq!(worker.started(), 0);
+    }
+    // a store that is gone is still what the link opens
+    let (h, ..) = Page::default().window(&format!("store={store}&scene=lobule2d"));
+    assert!(h.state().builder().is_none());
+    // a store that is opened beside the demo: its link is the store's, and says what is not in it
+    let (mut h, _) = opens("scene=lobule2d&lobule.radius=250");
+    let open = voxstrata_studio::Dataset::open_current(&store, None, None);
+    let dataset = pollster::block_on(open).unwrap();
+    h.state_mut().open_store(dataset, None);
+    settle(&mut h);
+    assert!(h.state().builder().is_some());
+    assert_eq!(PageLink::read(&query(&h)).view.run, Default::default());
+    build::palette(&mut h, "Copy link of this view");
+    until_said(
+        &mut h,
+        "The demo is not in it: the link of a store opens the store alone.",
+    );
+}
+
+/// The demo with its radius at 250, which its link holds, in a page of `browser`.
+fn an_edited_demo(browser: &Browser) -> Window {
+    let page = Page {
+        browser: browser.clone(),
+        ..Page::default()
+    };
+    let (mut h, ..) = page.opens("scene=lobule2d");
+    types(&mut h, "Radius (µm)", "250");
+    until(&mut h, "the draft", |_| browser.keeps());
+    h
+}
+
+/// A demo that was edited is a study with changes that are not saved, whatever its link holds.
+#[test]
+fn an_edited_demo_is_asked_about_wherever_it_is_replaced() {
+    type Replace = fn(&mut Window);
+    let ways: [(&str, Replace); 6] = [
+        ("A new study is begun in its place.", |h| {
+            build::palette(h, "New study")
+        }),
+        ("other is opened in its place.", |h| {
+            // (there is none at that address: the demo stays)
+            h.state_mut()
+                .open_study_at("http://127.0.0.1:1/other/study.json");
+        }),
+        ("3D slab 75 µm is opened in its place.", |h| {
+            h.get_by_label("3D 75 µm").click()
+        }),
+        ("doses is opened in its place.", |h| {
+            build::palette(h, "Open a study ZIP")
+        }),
+        ("channel is opened in its place.", |h| {
+            build::palette(h, "Open a study folder")
+        }),
+        ("The draft of 2D lobule is opened in its place.", |h| {
+            click(h, "Restore the study 2D lobule of 10:42")
+        }),
+    ];
+    for (told, replace) in ways {
+        let browser = Browser::default();
+        if told.starts_with("The draft") {
+            // (of a page before)
+            drop(an_edited_demo(&browser));
+        }
+        let mut h = an_edited_demo(&browser);
+        replace(&mut h);
+        until_said(&mut h, "Save the changes to 2D lobule?");
+        assert_says(&h, told);
+        click(&mut h, "Cancel");
+        settle(&mut h);
+        assert_eq!(number(&h, "Radius (µm)"), "250", "{told}");
+        assert!(browser.keeps(), "{told}");
+        // given up, it is replaced, and its draft goes
+        replace(&mut h);
+        until_said(&mut h, "Save the changes to 2D lobule?");
+        // (the bar that offers a draft has one of its own, above)
+        let discards = h.query_all_by_role_and_label(Role::Button, "Discard");
+        let of_question = discards.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        of_question.unwrap().click();
+        h.step();
+        settle(&mut h);
+        let stays = told.starts_with("The draft") || told.starts_with("other");
+        assert_eq!(browser.keeps(), stays, "{told}");
+    }
+    // one that was not edited is asked about nowhere, whatever its link names
+    let (mut h, _) = opens("scene=lobule2d&lobule.radius=250");
+    build::palette(&mut h, "New study");
+    settle(&mut h);
+    assert!(!says(&h, "Save the changes"));
+    assert_eq!(h.state().builder().unwrap().name(), "New study");
+}
+
+/// A draft of a demo is the demo: its form, its link and its scenes.
+#[test]
+fn a_draft_of_a_demo_restores_as_the_demo() {
+    let browser = Browser::default();
+    let mut h = an_edited_demo(&browser);
+    h.state_mut()
+        .edit_study(change(Part::Study, "/fields/0/diffusion", json!(500)));
+    settle(&mut h);
+    h.state_mut().keep_draft();
+    settle(&mut h);
+    drop(h);
+    let page = Page {
+        browser: browser.clone(),
+        ..Page::default()
+    };
+    // (Back, to the page as it was opened)
+    let (mut h, worker, _) = page.opens("scene=lobule2d");
+    assert_eq!(number(&h, "Radius (µm)"), "300");
+    click(&mut h, "Restore the study 2D lobule of 10:42");
+    settle(&mut h);
+    assert_eq!(number(&h, "Radius (µm)"), "250");
+    assert_eq!(at(&h, Part::Study, "/fields/0/diffusion"), json!(500));
+    assert_eq!(query(&h), "scene=lobule2d&lobule.radius=250");
+    assert_says(&h, "The link does not hold every change made here.");
+    assert!(unsaved(&h));
+    build::palette(&mut h, "Undo");
+    settle(&mut h);
+    assert_eq!(query(&h), "scene=lobule2d");
+    assert!(!unsaved(&h) && !says(&h, "The link does not hold"));
+    run(&mut h);
+    assert_eq!(worker.started(), 1);
+}
+
+/// The study of a demo that cannot be read is said, and its link stays for a reload.
 #[test]
 fn a_demo_that_is_not_there_is_said() {
     let link = "scene=slab3d&lobule.minutes=90";
@@ -939,7 +1190,7 @@ fn the_lobule_runs_inputs_are_in_the_address_and_a_reload_restores_them() {
     );
     settle(&mut h);
     assert_eq!(query(&h), "scene=slab3d&lobule.minutes=90");
-    assert_eq!(at(&h, Part::Scene, "/mesh/lobule_radius_um"), json!(300));
+    assert_eq!(number(&h, "Radius (µm)"), "300");
 }
 
 // --- an element's attributes --------------------------------------------------------------------
@@ -980,6 +1231,25 @@ fn an_attribute_change_takes_only_the_inputs_it_changed_and_keeps_the_readers_ed
     // an attribute taken away: its input back at the demo's
     let less = [("scene", "lobule2d"), ("lobule.radius", "250")];
     assert_eq!(shows(&less), (Some(250.0), Some(1), None));
+}
+
+#[test]
+fn an_elements_changed_lobule_attributes_are_the_next_runs() {
+    let (mut h, worker) = opens("scene=lobule2d");
+    // the same scene, shown in place, its inputs taken
+    let changed = attributes(&[
+        ("scene", "lobule2d"),
+        ("lobule.radius", "250"),
+        ("lobule.minutes", "45"),
+    ]);
+    assert!(h.state_mut().show_link(changed));
+    settle(&mut h);
+    let asked = named(&h);
+    assert_eq!((asked.radius_um, asked.minutes), (Some(250.0), Some(45)));
+    run(&mut h);
+    let sent = worker.sent();
+    assert_eq!(sent.scene["mesh"]["lobule_radius_um"], 250);
+    assert_eq!(sent.study["time"]["end"], 45 * 60);
 }
 
 #[test]
@@ -1057,7 +1327,10 @@ fn the_panel_runs_and_stops_a_fake_run_keeping_its_frames() {
     written(&mut h, 2);
     until(&mut h, "the newest frame", |h| h.state().time() == 1);
     assert_says(&h, "2 of 4 times");
-    assert_says(&h, "Cells 0.2 s · Transport 0.4 s · Total 1.3 s");
+    assert_says(
+        &h,
+        "Cells\u{a0}0.2\u{a0}s · Transport\u{a0}0.4\u{a0}s · Total\u{a0}1.3\u{a0}s",
+    );
     // the blood which flows in through the portal veins, over the lobule's thickness in 2D
     assert_says(&h, "Portal inflow 5\u{202f}950\u{a0}µm²/s");
     assert_says(&h, "8 cores");
@@ -1088,8 +1361,8 @@ fn a_run_stopped_between_messages_keeps_its_frames() {
     // stopped between an output time's progress and its chunks: the panel claims no more than the
     // store holds. Stopped between those and how far it is written: the store holds that time, and
     // the panel says so.
-    let first = "Cells 0.1 s · Transport 0.2 s · Total 0.9 s";
-    let second = "Cells 0.2 s · Transport 0.4 s · Total 1.3 s";
+    let first = "Cells\u{a0}0.1\u{a0}s · Transport\u{a0}0.2\u{a0}s · Total\u{a0}0.9\u{a0}s";
+    let second = "Cells\u{a0}0.2\u{a0}s · Transport\u{a0}0.4\u{a0}s · Total\u{a0}1.3\u{a0}s";
     for (parts, times, at, last) in [(1, 1, "0", first), (2, 2, "60", second)] {
         let (mut h, worker) = started(LOBULE);
         worker.meshed();
@@ -1209,7 +1482,8 @@ fn a_run_which_would_keep_more_than_the_page_holds_is_refused() {
     };
     settle(&mut h);
     assert!(message.contains("The run would keep 1.2 KiB"), "{message}");
-    assert!(message.contains("Give fewer output times"), "{message}");
+    let less = "Give a shorter duration, fewer rings or a coarser mesh.";
+    assert!(message.contains(less), "{message}");
     assert_says(&h, &message);
     assert_eq!(worker.stops(), 1, "its worker ends");
     assert_eq!(h.state().times_written(), None, "nothing of it opens");
@@ -1219,6 +1493,84 @@ fn a_run_which_would_keep_more_than_the_page_holds_is_refused() {
     worker.post(RunEvent::Meshed(worker.mesh(2)));
     until(&mut h, "its mesh", |h| says(h, "Meshed in 0.4 s"));
     assert!(goes(&h));
+}
+
+/// The form of a slab holds its lobule and its mesh: a refusal names what can be changed there.
+#[test]
+fn a_slab_which_would_keep_more_than_the_page_holds_says_what_to_change() {
+    for (link, less) in [
+        ("scene=slab3d", "of a run. Give a shorter duration."),
+        (
+            "scene=slab3d150",
+            "of a run. Take the 75 µm slab, or give a shorter duration.",
+        ),
+    ] {
+        let page = Page {
+            keep_bytes: 1000,
+            ..Page::default()
+        };
+        let (mut h, worker, _) = page.opens(link);
+        run(&mut h);
+        worker.post(RunEvent::Meshed(worker.mesh(3)));
+        let RunEnd::Failed { message, .. } = ended(&mut h) else {
+            panic!("{link}: it is refused");
+        };
+        settle(&mut h);
+        assert!(message.contains(less), "{message}");
+        assert!(!message.contains("coarser"), "{message}");
+        assert_says(&h, &message);
+        assert_eq!(worker.stops(), 1, "its worker ends");
+        // and there it is changed
+        types(&mut h, "Duration (min)", "1");
+        run(&mut h);
+        worker.post(RunEvent::Meshed(worker.mesh(3)));
+        until_said(&mut h, "Meshed in 0.4 s");
+        assert!(goes(&h), "{link}");
+    }
+}
+
+/// Whatever ends a run that goes in the page ends its worker, once. A run that its worker ends (done,
+/// failed, its worker gone) is ended by the page's runner, of which `cargo xtask web-e2e` counts the
+/// workers.
+#[test]
+fn a_run_that_the_window_ends_ends_its_worker() {
+    type End = fn(&mut Window, &Worker);
+    type Is = fn(&RunEnd) -> bool;
+    let ends: [(&str, End, Is); 3] = [
+        (
+            "stopped",
+            |h, _| click(h, "Stop"),
+            |end| matches!(end, RunEnd::Stopped),
+        ),
+        (
+            "failed",
+            |_, worker| {
+                let bytes_per_time = u64::MAX;
+                worker.post(RunEvent::Meshed(Meshed {
+                    bytes_per_time,
+                    ..worker.mesh(2)
+                }));
+            },
+            |end| matches!(end, RunEnd::Failed { .. }),
+        ),
+        (
+            "broken",
+            |_, worker| {
+                worker.meshed();
+                worker.post(RunEvent::Written(3));
+            },
+            |end| matches!(end, RunEnd::Broken(_)),
+        ),
+    ];
+    for (name, end, is_so) in ends {
+        let (mut h, worker) = started(LOBULE);
+        assert_eq!(worker.stops(), 0, "{name}");
+        end(&mut h, &worker);
+        let ended = ended(&mut h);
+        assert!(is_so(&ended), "{name}: {ended:?}");
+        settle(&mut h);
+        assert_eq!(worker.stops(), 1, "{name}");
+    }
 }
 
 #[test]
@@ -1668,47 +2020,69 @@ fn the_totals_legend_goes_under_the_lanes_where_the_pane_is_too_narrow_for_both(
 
 // --- pictures -----------------------------------------------------------------------------------
 
+/// Each picture is of the state it is named after, which is asserted before it is taken.
 #[test]
 fn the_demo_in_pictures() {
+    const TOLD: &str = "The link does not hold every change made here.";
     let mut results = SnapshotResults::new();
+    let mut picture = |h: &mut Window, name: &str, theme: &str, shows: &[&str]| {
+        settle(h);
+        for part in shows {
+            assert_says(h, part);
+        }
+        build::snapshot(h, &mut results, &format!("lobule_{name}{theme}"));
+    };
     for theme in ["dark", "light"] {
         let link = format!("{LOBULE}&theme={theme}");
         let (mut h, worker) = opens(&link);
-        build::snapshot(&mut h, &mut results, &format!("lobule_{theme}"));
+        let rest = ["Radius (µm)", "Nothing was run yet", "No errors"];
+        picture(&mut h, "", theme, &rest);
+        assert!(!says(&h, TOLD));
         run(&mut h);
         worker.all(2.0);
         ended(&mut h);
         written(&mut h, 4);
-        build::snapshot(&mut h, &mut results, &format!("lobule_done_{theme}"));
+        let total = "Total\u{a0}2.1\u{a0}s";
+        picture(
+            &mut h,
+            "done_",
+            theme,
+            &["Done in", total, "Totals over time"],
+        );
         // the notice and what is wrong with an input
         h.state_mut()
             .edit_study(change(Part::Study, "/fields/0/diffusion", json!(500)));
         types(&mut h, "Wall size (µm)", "0");
-        build::snapshot(&mut h, &mut results, &format!("lobule_told_{theme}"));
+        assert_eq!(number(&h, "Wall size (µm)"), "0");
+        let builder = h.state().builder().unwrap();
+        let wrong = &builder.current().unwrap().messages;
+        let wrong = wrong.iter().find(|m| m.at.pointer == "/mesh/size/wall_um");
+        let wrong = wrong.expect("the size of nothing is wrong").text.clone();
+        let of_run = "The result is of the study as it was at Run.";
+        picture(&mut h, "told_", theme, &[TOLD, &wrong, "1 error", of_run]);
         let (mut h, _) = opens(&format!("scene=slab3d&theme={theme}"));
-        build::snapshot(&mut h, &mut results, &format!("lobule_slab_{theme}"));
-        for (link, name) in [("scene=lobule2d", "narrow"), ("", "start")] {
-            let page = Page {
-                size: if name == "narrow" {
-                    [480.0, 860.0]
-                } else {
-                    [1280.0, 800.0]
-                },
-                ..Page::default()
-            };
-            let (mut h, worker, _) = page.opens(&format!("{link}&theme={theme}"));
-            build::snapshot(&mut h, &mut results, &format!("lobule_{name}_{theme}"));
-            if name == "narrow" {
-                // (as it goes, with Stop in the bar)
-                run(&mut h);
-                worker.meshed();
-                worker.frame(0, 3);
-                written(&mut h, 1);
-                settle_views(&mut h);
-                let going = format!("lobule_narrow_going_{theme}");
-                build::snapshot(&mut h, &mut results, &going);
-            }
-        }
+        picture(&mut h, "slab_", theme, &["32,035 tetrahedra", "No errors"]);
+        let (mut h, _) = opens(&format!("theme={theme}"));
+        picture(&mut h, "start_", theme, &["Demos", "3D slab 75 µm"]);
+        let page = Page {
+            size: [480.0, 860.0],
+            ..Page::default()
+        };
+        let (mut h, worker, _) = page.opens(&format!("scene=lobule2d&theme={theme}"));
+        picture(&mut h, "narrow_", theme, &["Radius (µm)"]);
+        // (as it goes, with Stop in the bar)
+        run(&mut h);
+        worker.meshed();
+        worker.frame(0, 3);
+        written(&mut h, 1);
+        settle_views(&mut h);
+        assert!(goes(&h));
+        picture(
+            &mut h,
+            "narrow_going_",
+            theme,
+            &["Stop", "Totals over time"],
+        );
     }
     build::compare(results);
 }

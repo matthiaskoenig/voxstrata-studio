@@ -562,11 +562,18 @@ fn run_button(
     }
 }
 
-/// Stop, in the room of Run.
+/// The room that the word of Stop leaves enough of to the study's name and the other buttons, points.
+const STOP_WORD: f32 = 250.0;
+
+/// Stop, in the room of Run: with its word where the bar has room for it.
 fn stop_button(ui: &mut Ui, asks: &mut Vec<Ask>) {
     let size = ui.data(|d| d.get_temp::<egui::Rect>(run_place()));
     let size = size.map_or(egui::Vec2::ZERO, |run| run.size());
-    let button = ui.add(egui::Button::new(icons::STOP).min_size(size));
+    let label = match ui.available_width() >= STOP_WORD {
+        true => format!("{}  Stop", icons::STOP),
+        false => icons::STOP.to_owned(),
+    };
+    let button = ui.add(egui::Button::new(label).min_size(size));
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
     ui.data_mut(|d| d.insert_temp(stop_place(), button.rect));
     if button.on_hover_text("Stop the run").clicked() {
@@ -1023,12 +1030,16 @@ impl StudioApp {
             files: read.files,
             address: None,
         };
+        self.show_study_of(read.doc, place, OfDemo::new(asked, read.base));
+    }
+
+    /// Shows the study `doc` of `place`, which is `demo`.
+    pub(super) fn show_study_of(&mut self, doc: StudyDoc, place: Place, demo: OfDemo) {
         // (the view of the page's link is that of a run of any of its demos)
         let view = self.link_store.take();
-        self.show_study(read.doc, place);
+        self.show_study(doc, place);
         self.link_store = view;
-        let builder = self.builder.take();
-        self.builder = builder.map(|b| b.with_demo(OfDemo::new(asked, read.base)));
+        self.builder = self.builder.take().map(|b| b.with_demo(demo));
     }
 
     /// Where a dialog for a file or a folder of a study starts.

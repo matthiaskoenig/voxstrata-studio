@@ -101,15 +101,17 @@ pub fn click(h: &mut Window, name: &str) {
     h.step();
 }
 
-/// Types `text` into the field `name`, in place of what it holds.
+/// Types `text` into the field `name`, in place of what it holds: a key at a time, each drawn before
+/// the next, for a line that comes above the field may take the focus from it.
 pub fn type_into(h: &mut Window, name: &str, text: &str) {
     h.get_by_role_and_label(Role::TextInput, name).focus();
     h.step();
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.step();
-    h.get_by_role_and_label(Role::TextInput, name)
-        .type_text(text);
-    h.step();
+    for key in text.chars() {
+        h.event(egui::Event::Text(key.into()));
+        h.step();
+    }
     h.step();
 }
 

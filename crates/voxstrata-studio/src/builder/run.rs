@@ -194,9 +194,15 @@ impl BuilderRun {
     }
 
     /// Starts the run `request` of the study `of` in the page, which keeps `most` bytes of its output
-    /// times. None goes.
-    pub(crate) fn start_in_page(&mut self, request: RunRequest, of: RunOf, most: u64) {
-        let live = Live::new(&request, most);
+    /// times. None goes. `less`: what the reader can change to have fewer, where it is a demo.
+    pub(crate) fn start_in_page(
+        &mut self,
+        request: RunRequest,
+        of: RunOf,
+        most: u64,
+        less: Option<&'static str>,
+    ) {
+        let live = Live::new(&request, most, less);
         self.start(request, of);
         self.live = Some(live);
     }
@@ -424,8 +430,8 @@ impl BuilderRun {
             && let Some(of) = &self.of
         {
             let word = match of.document == builder.document() {
-                true => "of the study as it was at Run".to_owned(),
-                false => format!("of {}, which is not open now", of.name),
+                true => "The result is of the study as it was at Run.".to_owned(),
+                false => format!("The result is of {}, which is not open now.", of.name),
             };
             line_under(ui, (icons::INFO, p.muted), &word, p.muted);
         }

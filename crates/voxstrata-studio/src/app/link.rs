@@ -540,8 +540,27 @@ impl StudioApp {
                 let said = format!("{of} scene is left out: its builder names the study.");
                 self.note(&self.base.ctx.clone(), ToastKind::Warning, said);
             }
-        } else if self.run.is_none() {
-            self.take_demo(&link.view.run, link.given.of());
+        } else if self.run.is_none() && link.view.run.scene.is_some() {
+            let alone = match link.opens() {
+                Opens::Store(_) if link.view.source.is_none() => Some("geometry"),
+                Opens::Store(_) | Opens::StoreOfServer(..) => Some("store"),
+                Opens::Server(_) => Some("server"),
+                Opens::Run(_) | Opens::Synthetic | Opens::Nothing => None,
+            };
+            let has_demos = self
+                .running
+                .page
+                .as_ref()
+                .is_some_and(|p| p.demos().is_some());
+            match alone {
+                Some(alone) if has_demos => {
+                    let of = link.given.of();
+                    let said = format!("{of} scene is left out: its {alone} opens alone.");
+                    self.note(&self.base.ctx.clone(), ToastKind::Warning, said);
+                }
+                Some(_) => {}
+                None => self.take_demo(&link.view.run, link.given.of()),
+            }
         }
         let reduced = self.reduced_motion;
         let ctx = self.base.ctx.clone();
@@ -678,13 +697,12 @@ impl StudioApp {
     pub(super) fn link_document(&self) -> Document {
         let mut d = self.view_document();
         d.builder = self.builder_link();
-        // (a store's link keeps what it held of a run)
+        // (a store's link opens the store alone)
         let page = self.running.page.as_ref();
         if self.run.is_none() && page.is_some_and(|page| page.demos().is_some()) {
             match self.demo_run() {
-                Some(run) => d.run = run,
-                None if d.source.is_none() => d.run = BrowserRun::default(),
-                None => {}
+                Some(run) if d.source.is_none() => d.run = run,
+                _ => d.run = BrowserRun::default(),
             }
         }
         d
@@ -702,7 +720,7 @@ impl StudioApp {
     }
 
     /// The same without the study.
-    fn view_document(&self) -> Document {
+    pub(super) fn view_document(&self) -> Document {
         match &self.studio {
             Some(s) if !self.showing_server => s.link_document(),
             None if let Some(waiting) = &self.link_store => {

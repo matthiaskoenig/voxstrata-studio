@@ -580,16 +580,18 @@ pub fn keep_refusal(study: &Value, scene: &Value, most: u64) -> Option<Message> 
     Some(refused(Part::Study, "/time/outputs", text))
 }
 
-/// The same for a run on a mesh, whose size is known once it is made.
-pub fn mesh_keep_refusal(meshed: &Meshed, most: u64) -> Option<Message> {
+/// The same for a run on a mesh, whose size is known once it is made. `less` says, in a sentence, what
+/// to change for fewer; none: what does so in any study.
+pub fn mesh_keep_refusal(meshed: &Meshed, most: u64, less: Option<&str>) -> Option<Message> {
     let kept = meshed.bytes_per_time.checked_mul(meshed.times.into());
     if kept.is_some_and(|kept| kept <= most) {
         return None;
     }
     let kept = kept.map_or("more than can be counted".to_owned(), gib);
+    let less = less.unwrap_or("Give fewer output times, or make the mesh coarser.");
     let text = format!(
-        "The run would keep {kept} of output times, and the browser keeps {} of a run. Give fewer \
-         output times, or make the mesh coarser.{ELSEWHERE}",
+        "The run would keep {kept} of output times, and the browser keeps {} of a run. \
+         {less}{ELSEWHERE}",
         gib(most)
     );
     Some(refused(Part::Study, "/time/outputs", text))

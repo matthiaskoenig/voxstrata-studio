@@ -267,9 +267,15 @@ impl MeshBuild {
         }
         if let (Some(of), true) = (of, goes) {
             if !self.is_of(builder) {
-                note(ui, &format!("of {}, which is not open now", of.name));
+                note(
+                    ui,
+                    &format!("The mesh is of {}, which is not open now.", of.name),
+                );
             } else if !is_of_now {
-                note(ui, "of the scene as it was when the build began");
+                note(
+                    ui,
+                    "The mesh is of the scene as it was when the build began.",
+                );
             }
         }
         // (that of a mesh of an earlier scene says nothing of this one)

@@ -415,11 +415,10 @@ impl Builder {
     }
 
     /// Whether something the user did is lost where the study is left: not so for a new one that
-    /// was not touched, nor for a demo whose link holds what was changed.
+    /// was not touched.
     pub(crate) fn loses_work(&self) -> bool {
         let new = self.doc.on_disk(Part::Study).is_none();
-        let is_linked = || self.demo_link().is_some_and(|(.., holds)| holds);
-        self.unsaved() && !(new && self.doc.revision() == 0) && !is_linked()
+        self.unsaved() && !(new && self.doc.revision() == 0)
     }
 
     pub(crate) fn document(&self) -> u64 {

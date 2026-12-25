@@ -48,6 +48,8 @@ pub(crate) struct Live {
     scene: Value,
     /// The most bytes of output times that are kept.
     most: u64,
+    /// What makes the output times fewer, where it is a demo.
+    less: Option<&'static str>,
     started: f64,
     plan: Option<Arc<VoxelPlan>>,
     writer: Option<VoxelStore>,
@@ -88,8 +90,9 @@ fn chunk_bytes(bytes: &[u8]) -> Result<Option<u64>, &'static str> {
 }
 
 impl Live {
-    /// The run `request`, of whose output times `most` bytes are kept.
-    pub(crate) fn new(request: &RunRequest, most: u64) -> Live {
+    /// The run `request`, of whose output times `most` bytes are kept; `less`: what makes them fewer,
+    /// a sentence ([`mesh_keep_refusal`]).
+    pub(crate) fn new(request: &RunRequest, most: u64, less: Option<&'static str>) -> Live {
         let times = request.study["time"]["outputs"].as_array();
         let times = times.into_iter().flatten().filter_map(Value::as_f64);
         Live {
@@ -107,6 +110,7 @@ impl Live {
             study: request.study.clone(),
             scene: request.scene.clone(),
             most,
+            less,
             started: now_s(),
             plan: None,
             writer: None,
@@ -129,7 +133,7 @@ impl Live {
                 if meshed.times as usize != self.times.len() {
                     return Err(broken("it computes other output times than the study's"));
                 }
-                if let Some(refused) = mesh_keep_refusal(&meshed, self.most) {
+                if let Some(refused) = mesh_keep_refusal(&meshed, self.most, self.less) {
                     return Err(RunEnd::Failed {
                         message: refused.text,
                         at: Some(refused.at),

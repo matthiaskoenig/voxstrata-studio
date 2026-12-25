@@ -692,7 +692,7 @@ fn an_edit_between_the_click_and_the_start_never_runs_unchecked() {
     assert_eq!(sent[0].study["time"]["dt"], 0.5);
     assert_eq!(json_of(&bench.study)["time"]["dt"], 0.5);
     assert_eq!(value(&h, "/time/dt"), -1);
-    assert_says(&h, "of the study as it was at Run");
+    assert_says(&h, "The result is of the study as it was at Run.");
 }
 
 #[test]
@@ -1120,7 +1120,7 @@ fn an_edit_during_a_run_is_not_of_the_run() {
     run(&mut h);
     until(&mut h, "the run", |_| kept.started().len() == 1);
     settle(&mut h);
-    let word = "of the study as it was at Run";
+    let word = "The result is of the study as it was at Run.";
     assert!(!says(&h, word));
     set_run(&mut h, "/time/dt", json!(0.5));
     assert_says(&h, word);
