@@ -4,6 +4,8 @@
 use voxstrata_compute::serve::testing::{self, FakeServe};
 use voxstrata_compute::serve::{self, ServeMessage};
 
+use egui::Modifiers;
+
 use super::*;
 
 const TOKEN: &str = "s3cret";
@@ -42,6 +44,14 @@ fn ready(fake: &FakeServe) -> (Bench, Window) {
     assert_eq!(field(&h, "Study"), "study.json", "a key was lost");
     assert_eq!(run_is_on(&h), Ok(()));
     (bench, h)
+}
+
+/// The folder a run gets where none is typed: what the empty field shows.
+fn free_folder(h: &Window) -> String {
+    assert_eq!(field(h, "Output"), "", "one is typed");
+    let output = h.get_by_role_and_label(Role::TextInput, "Output");
+    let free = output.accesskit_node().placeholder().map(str::to_owned);
+    free.expect("a folder")
 }
 
 /// The requests to `fake` that begin with `method`.
@@ -83,7 +93,7 @@ fn a_study_on_the_server_runs_and_its_store_opens() {
         &h,
         "The server runs the file it has. Studio cannot send it this study.",
     );
-    assert_eq!(field(&h, "Output"), "runs/channel");
+    assert_eq!(free_folder(&h), "runs/channel");
     type_into(&mut h, "Study", "study.json");
     run(&mut h);
     until(&mut h, "the run", |_| !fake.runs().is_empty());
@@ -102,7 +112,7 @@ fn a_study_on_the_server_runs_and_its_store_opens() {
     until_said(&mut h, "4 of 4 times");
     settle(&mut h);
     // the next one has a folder of its own
-    assert_eq!(field(&h, "Output"), "runs/channel-2");
+    assert_eq!(free_folder(&h), "runs/channel-2");
     assert_eq!(run_is_on(&h), Ok(()));
     // nothing was started or written here
     assert!(bench.subs().is_empty());
@@ -142,6 +152,122 @@ fn the_server_gets_the_path_and_nothing_of_the_study() {
         assert!(!all.contains("123.5") && !all.contains(&here), "{all}");
         assert!(asked.body.is_empty() || asked.what == "POST /api/runs");
     }
+}
+
+/// Empties the field `name` with Backspace, then types `text` a key at a time.
+fn retype(h: &mut Window, name: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, name).focus();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.key_press(Key::Backspace);
+    h.step();
+    h.step();
+    assert_eq!(field(h, name), "", "{name} was filled again");
+    for (i, key) in text.char_indices() {
+        h.event(egui::Event::Text(key.into()));
+        h.step();
+        let typed = &text[..i + key.len_utf8()];
+        assert_eq!(field(h, name), typed, "{name} holds something else");
+    }
+    // the keys that take one away
+    h.key_press(Key::Backspace);
+    h.step();
+    let last = text.chars().last().unwrap();
+    assert_eq!(field(h, name), text.strip_suffix(last).unwrap());
+    h.event(egui::Event::Text(last.into()));
+    h.step();
+    assert_eq!(field(h, name), text);
+}
+
+#[test]
+fn every_field_can_be_emptied_and_typed_anew() {
+    let fake = FakeServe::start(Vec::new(), None);
+    let (_bench, mut h) = ready(&fake);
+    h.get_by_role_and_label(Role::ComboBox, "Engine").click();
+    settle(&mut h);
+    h.get_by_label("Voxels").click();
+    settle(&mut h);
+    retype(&mut h, "Output", "runs/b");
+    retype(&mut h, "Study", "study.json");
+    retype(&mut h, "Voxel edge", "20");
+    retype(&mut h, "Threads", "4");
+    retype(&mut h, "Address", fake.base().as_str());
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    run(&mut h);
+    running(&mut h);
+    let posts = requests(&fake, "POST");
+    let body: Value = serde_json::from_str(&posts[0].body).unwrap();
+    assert_eq!(body["out"], "runs/b");
+}
+
+#[test]
+fn an_address_that_is_missing_is_asked_for_in_one_wording() {
+    let fake = FakeServe::start(Vec::new(), None);
+    let bench = Bench::new(json!({}));
+    let mut h = bench.channel();
+    choose(&mut h, "A server");
+    let why = "Give the address of the server.";
+    assert_eq!(why_off(&h), why);
+    assert_says(&h, why);
+    assert!(!says(&h, "Press Enter"), "{:?}", words(&h));
+    type_into(&mut h, "Address", fake.base().as_str());
+    let why = "Press Enter in the address to ask the server.";
+    assert_eq!(why_off(&h), why);
+    assert_says(&h, why);
+}
+
+#[test]
+fn a_failure_on_the_server_is_told_as_one_of_its_file() {
+    let fake = FakeServe::start(Vec::new(), None);
+    let (_bench, mut h) = ready(&fake);
+    run(&mut h);
+    running(&mut h);
+    until(&mut h, "who listens", |_| fake.connections() > 0);
+    tell(&fake, |run| {
+        run.state = serve::RunState::Failed;
+        run.exit = Some(1);
+        run.log_tail = vec!["error: fields[1].diffusion must be > 0, got -1".into()];
+    });
+    assert!(matches!(ended(&mut h), RunEnd::Failed { .. }));
+    settle(&mut h);
+    // (which field that is there, nobody here knows: it is told by its number)
+    let said = "In the server's file: Field 2 \u{203a} diffusion. fields[1].diffusion must be > 0, \
+                got -1";
+    assert_says(&h, said);
+    // it leads nowhere in the study that is open
+    let links = h.query_all_by_label_contains("must be > 0");
+    let links = links.filter(|node| node.accesskit_node().role() == Role::Button);
+    assert_eq!(links.count(), 0);
+    assert!(!says(&h, "Field P \u{203a} diffusion"), "{:?}", words(&h));
+}
+
+#[test]
+fn a_folder_that_was_typed_is_not_wrong_after_its_own_run() {
+    let fake = FakeServe::start(vec![testing::store("runs/old", 4, 4)], None);
+    let (_bench, mut h) = ready(&fake);
+    type_into(&mut h, "Output", "runs/a");
+    run(&mut h);
+    running(&mut h);
+    until(&mut h, "who listens", |_| fake.connections() > 0);
+    tell(&fake, |run| run.state = serve::RunState::Stopped);
+    assert_eq!(ended(&mut h), RunEnd::Stopped);
+    settle(&mut h);
+    let own = "The output of the last run is in runs/a. Another run needs another folder.";
+    assert_says(&h, own);
+    let taken = "The server has a result in runs/a already. Name another folder.";
+    assert!(!says(&h, taken) || why_off(&h) == taken);
+    let shown = h.query_all_by_label(taken).count();
+    assert_eq!(shown, 0, "it is told as an error of the run");
+    // the next run is not started there
+    assert_eq!(why_off(&h), taken);
+    // that of another is taken
+    type_into(&mut h, "Output", "runs/old");
+    settle(&mut h);
+    let why = "The server has a result in runs/old already. Name another folder.";
+    assert!(h.query_all_by_label(why).count() > 0, "{:?}", words(&h));
+    assert!(!says(&h, "of the last run"), "{:?}", words(&h));
 }
 
 #[test]
@@ -360,7 +486,7 @@ fn a_page_runs_a_study_on_a_server() {
     let mut h = page.opens("avascular");
     choose(&mut h, "A server");
     asks(&mut h, fake.base().as_str());
-    assert_eq!(field(&h, "Output"), "runs/avascular");
+    assert_eq!(free_folder(&h), "runs/avascular");
     type_into(&mut h, "Study", "study.json");
     // (an address has another word for some of a path)
     let out = "runs/50% of \u{b5}";
@@ -420,7 +546,7 @@ fn a_run_on_a_server_in_pictures() {
             );
         };
         choose(&mut h, "A server");
-        assert_says(&h, "Press Enter to ask the server.");
+        assert_says(&h, "Give the address of the server.");
         picture(&mut h, "start");
         asks(&mut h, fake.base().as_str());
         type_into(&mut h, "Study", "studies/channel.json");

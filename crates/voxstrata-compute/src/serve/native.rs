@@ -4,7 +4,9 @@
 use std::io::Read;
 use std::time::Duration;
 
-use super::{Ended, SENT_ON, ServeClient, ServeError, Sink, SseParser, StreamEvent, after};
+use super::{
+    BROKE_OFF, Ended, SENT_ON, ServeClient, ServeError, Sink, SseParser, StreamEvent, after,
+};
 use voxstrata_data::Credential;
 
 /// The longest a request may take.
@@ -186,10 +188,10 @@ fn connect(client: &ServeClient, sink: &Sink) -> Ended {
                     };
                 }
             }
-            Err(e) => {
+            Err(_) => {
                 return Ended {
                     opened: true,
-                    error: ServeError::Network(e.to_string()),
+                    error: ServeError::Network(BROKE_OFF.to_owned()),
                 };
             }
         }

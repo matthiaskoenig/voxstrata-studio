@@ -86,6 +86,8 @@ pub(super) struct ServerPart {
     /// What is typed of the run. Its folder is empty until one is typed: then it is
     /// [`ServerPart::out`].
     fields: RunFields,
+    /// The folder of the last run, and its server.
+    last: Option<(Url, String)>,
     /// The document Run was asked for.
     wish: Option<u64>,
     off: Option<Off>,
@@ -107,6 +109,11 @@ fn free_folder(name: &str, taken: &HashSet<String>) -> String {
     let others = (2..).map(|n| format!("{first}-{n}"));
     let mut all = std::iter::once(first.clone()).chain(others);
     all.find(|folder| !taken.contains(folder)).unwrap_or(first)
+}
+
+/// Why no run is started in the folder `out`, where the server has a result.
+fn taken(out: &str) -> String {
+    format!("The server has a result in {out} already. Name another folder.")
 }
 
 /// Asks the server of `client` what it is, and what it has.
@@ -185,9 +192,14 @@ impl ServerPart {
 
     /// The folder of the result: the one that was typed, else the first that is free.
     fn out(&self, builder: &Builder) -> String {
-        if !self.fields.out.trim().is_empty() {
-            return self.fields.out.clone();
+        match self.fields.out.trim().is_empty() {
+            true => self.free(builder),
+            false => self.fields.out.clone(),
         }
+    }
+
+    /// The first folder for the study that is free on the server, as far as that is known.
+    fn free(&self, builder: &Builder) -> String {
         let none = HashSet::new();
         let taken = match &self.server {
             Server::Here(known) => &known.taken,
@@ -196,8 +208,8 @@ impl ServerPart {
         free_folder(&builder.name(), taken)
     }
 
-    /// The run as it is typed; or what is wrong with it.
-    fn options(&self, builder: &Builder) -> Result<ServerOptions, String> {
+    /// The run as it is typed, whether its folder is free or not; or what is wrong with it.
+    fn typed(&self, builder: &Builder) -> Result<ServerOptions, String> {
         let mut fields = self.fields.clone();
         fields.out = self.out(builder);
         if fields.engine != Some(voxstrata_doc::builder::check::Engine::Voxel) {
@@ -205,22 +217,43 @@ impl ServerPart {
             fields.voxel_um.clear();
         }
         let address = self.base.as_ref().map_or("", |base| base.as_str());
-        let options = fields.options(address, self.credential.clone())?;
-        if let Server::Here(known) = &self.server
-            && known.taken.contains(&options.out)
-        {
-            let out = &options.out;
-            return Err(format!(
-                "The server has a result in {out} already. Name another folder."
-            ));
-        }
-        Ok(options)
+        fields.options(address, self.credential.clone())
     }
 
-    /// Why no run can be started on the server, as far as it answered; none: it takes runs.
+    /// Whether the server has a result in the folder `out`.
+    fn is_taken(&self, out: &str) -> bool {
+        matches!(&self.server, Server::Here(known) if known.taken.contains(out))
+    }
+
+    /// Whether the last run wrote to the folder `out` of the server.
+    fn is_of_last(&self, out: &str) -> bool {
+        let last = self.last.as_ref();
+        last.is_some_and(|(server, last)| Some(server) == self.base.as_ref() && last == out)
+    }
+
+    /// The run to be started; or why it is not.
+    fn options(&self, builder: &Builder) -> Result<ServerOptions, String> {
+        let options = self.typed(builder)?;
+        match self.is_taken(&options.out) {
+            true => Err(taken(&options.out)),
+            false => Ok(options),
+        }
+    }
+
+    /// Why no run can be started on the server, as far as it was asked and answered; none: it takes
+    /// runs.
     fn refused(&self) -> Option<Off> {
+        if self.meant.is_some() {
+            return Some(Off::soon("Studio asks the server."));
+        }
+        if self.address.trim().is_empty() {
+            return Some(Off::now("Give the address of the server."));
+        }
+        if self.is_typed() {
+            return Some(Off::now("Press Enter in the address to ask the server."));
+        }
         Some(Off::now(match &self.server {
-            Server::None => "Give the address of the server under Run.".to_owned(),
+            Server::None => "Give the address of the server.".to_owned(),
             Server::NoAddress => {
                 "The address is not one of a server: that starts with http:// or https://."
                     .to_owned()
@@ -242,12 +275,6 @@ impl ServerPart {
     fn off_now(&self, builder: &Builder) -> Option<Off> {
         if let Some(off) = study_off(builder, self.goes()) {
             return Some(off);
-        }
-        if self.meant.is_some() {
-            return Some(Off::soon("Studio asks the server."));
-        }
-        if self.is_typed() {
-            return Some(Off::now("Press Enter in the address to ask that server."));
         }
         self.refused()
             .or_else(|| self.options(builder).err().map(Off::now))
@@ -336,6 +363,7 @@ impl ServerPart {
                 Phase::Ended(RunEnd::Broken(broken)) => Some(format!("{broken:?}")),
                 _ => None,
             }),
+            "log": run.map(|run| &run.log),
             "off": self.state().err(),
             "server": asks,
             "asks_token": self.token.open,
@@ -465,6 +493,10 @@ impl StudioApp {
         part.wish = None;
         match (request, &mut part.run) {
             (Ok((request, of)), Some(run)) => {
+                if let TargetOptions::Server(options) = &request.options {
+                    let server = part.base.clone();
+                    part.last = server.map(|server| (server, options.out.clone()));
+                }
                 run.start(request, of);
                 part.opens = Opens::of(run);
                 // (its panel is where it is stopped)

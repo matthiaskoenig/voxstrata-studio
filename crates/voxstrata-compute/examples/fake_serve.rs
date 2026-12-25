@@ -2,9 +2,9 @@
 //! origin may read it, it asks for a token, and a run it is asked for is the store it was given.
 //!
 //! `cargo run -p voxstrata-compute --features testing --example fake_serve -- <dir> <store> <origin>
-//! <token>`: it has the study `s/a.json`, and serves the runs in `<dir>`, each a copy of `<store>` (of two output times). Its first
-//! line is its address. Once its input ends it writes all it was asked, a request in a line of JSON,
-//! and ends.
+//! <token>`: it has the study `s/a.json`, and serves the runs in `<dir>`, each a copy of `<store>`
+//! (of two output times). While a run goes its events break off once. Its first line is its
+//! address. Once its input ends it writes all it was asked, a request in a line of JSON, and ends.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
@@ -73,8 +73,16 @@ mod native {
             let Some(mut run) = fake.runs().into_iter().nth(done) else {
                 continue;
             };
-            // (somebody listens to it by now)
-            std::thread::sleep(Duration::from_millis(500));
+            // its events break off once somebody listens, who comes again
+            let listens = |times: usize| {
+                while fake.connections() < times && !ends.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            };
+            listens(2 * done + 1);
+            fake.drop_streams();
+            listens(2 * done + 2);
             copy(store, &dir.join(&run.out).join("result.zarr"))?;
             fake.event(&ServeMessage::Store(testing::store(&run.out, TIMES, TIMES)));
             run.state = RunState::Done;

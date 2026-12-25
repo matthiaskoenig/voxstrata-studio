@@ -89,7 +89,8 @@ fn click(s: &Value, name: &str) -> Result<(), String> {
 /// a_page_runs_a_study_on_a_server_of_another_origin: a page whose target is a server asks it once
 /// Enter is pressed in its address, with the token of the address alone, which is not left to be
 /// read; sends the path of the study there and nothing of the one that is open; and opens the store
-/// of the run from the server, though the page is isolated.
+/// of the run from the server, though the page is isolated. The events of the run break off once,
+/// which the log tells in words.
 pub(super) fn runs_there(base: &str, out: &Path) -> Result<(), String> {
     let limit = Duration::from_secs(60);
     let dir = out.join("on-a-server");
@@ -141,6 +142,14 @@ pub(super) fn runs_there(base: &str, out: &Path) -> Result<(), String> {
     if !store.starts_with(&fake.base) || !study_run(&s)["shown"].is_null() {
         return Err(format!("the store should be the server's: {s}"));
     }
+    // its events broke off once, which is told in words
+    let log = on_server(&s)["log"].as_array().cloned().unwrap_or_default();
+    let log: Vec<&str> = log.iter().filter_map(Value::as_str).collect();
+    let lost = log.iter().find(|line| line.contains("was lost"));
+    let is_told = lost.is_some_and(|line| line.ends_with("the connection broke off."));
+    if !is_told || !log.contains(&"The server answers again.") {
+        return Err(format!("that the events broke off should be told: {log:?}"));
+    }
     let address = eval("() => location.href")?;
     if address.as_str().is_none_or(|a| a.contains(TOKEN)) {
         return Err(format!(
@@ -150,6 +159,11 @@ pub(super) fn runs_there(base: &str, out: &Path) -> Result<(), String> {
     // (the browser logs a file that is not there as an error: which those are is checked below)
     let mut errors = console_errors()?;
     errors.retain(|e| !e.contains("status of 404"));
+    // (and the stream that broke off, the one time it did)
+    let broken = |e: &String| e.contains("net::ERR_INCOMPLETE_CHUNKED_ENCODING");
+    if let Some(i) = errors.iter().position(broken) {
+        errors.remove(i);
+    }
     if !errors.is_empty() {
         return Err(format!("the console: {errors:?}"));
     }

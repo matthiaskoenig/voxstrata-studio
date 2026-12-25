@@ -11,7 +11,7 @@ use voxstrata_ui::{icons, theme_in};
 use super::Builder;
 use super::editors::word;
 use super::list::{Heights, Row, list};
-use super::outline::{section_name, section_of};
+use super::outline::{section_name, section_name_elsewhere, section_of};
 
 /// Between the parts of a place.
 const INSIDE: &str = " \u{203a} ";
@@ -19,11 +19,23 @@ const INSIDE: &str = " \u{203a} ";
 /// `at` in words: its section and what follows in it, an item by its number from 1 as the forms
 /// give it. A message on the whole study has no place. (A name of any length is cut.)
 pub(crate) fn place_name(doc: &StudyDoc, at: &At) -> String {
+    name_in(Some(doc), at)
+}
+
+/// [`place_name`] of a study that is not here: a field is told by its number.
+pub(crate) fn place_elsewhere(at: &At) -> String {
+    name_in(None, at)
+}
+
+fn name_in(doc: Option<&StudyDoc>, at: &At) -> String {
     let section = section_of(at);
     if section.part == Part::Study && section.pointer.is_empty() && at.pointer.is_empty() {
         return String::new();
     }
-    let mut name = cut(&section_name(doc, &section));
+    let mut name = cut(&match doc {
+        Some(doc) => section_name(doc, &section),
+        None => section_name_elsewhere(&section),
+    });
     // (the study's own `scene` is in the section of the scene, whose place is no part of its)
     let inside = at.pointer.strip_prefix(&section.pointer);
     let inside = inside.unwrap_or(&at.pointer);

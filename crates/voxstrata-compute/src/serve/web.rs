@@ -6,7 +6,9 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{ReadableStreamDefaultReader, Request, RequestInit, Response};
 
-use super::{Ended, SENT_ON, ServeClient, ServeError, Sink, SseParser, StreamEvent, after};
+use super::{
+    BROKE_OFF, Ended, SENT_ON, ServeClient, ServeError, Sink, SseParser, StreamEvent, after,
+};
 use voxstrata_data::Credential;
 
 /// The origin of the page.
@@ -58,7 +60,7 @@ fn new_request(
         init.set_body(&JsValue::from_str(body));
     }
     let request = Request::new_with_str_and_init(url, &init)
-        .map_err(|e| ServeError::Network(format!("{e:?}")))?;
+        .map_err(|_| ServeError::Network("the browser asks nothing of such an address".into()))?;
     let headers = request.headers();
     if body.is_some() {
         let _ = headers.set("Content-Type", "application/json");
@@ -87,7 +89,7 @@ pub(super) async fn request(
     let status = answer.status();
     let text = JsFuture::from(answer.text().map_err(lost)?)
         .await
-        .map_err(|e| ServeError::Network(format!("{e:?}")))?
+        .map_err(|_| ServeError::Network(BROKE_OFF.to_owned()))?
         .as_string()
         .unwrap_or_default();
     Ok((status, text))
@@ -188,10 +190,10 @@ async fn connect(client: &ServeClient, sink: &Sink) -> Ended {
     loop {
         let chunk = match JsFuture::from(reader.read()).await {
             Ok(c) => c,
-            Err(e) => {
+            Err(_) => {
                 return Ended {
                     opened: true,
-                    error: ServeError::Network(format!("{e:?}")),
+                    error: ServeError::Network(BROKE_OFF.to_owned()),
                 };
             }
         };

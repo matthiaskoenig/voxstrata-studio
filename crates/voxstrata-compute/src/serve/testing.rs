@@ -119,8 +119,8 @@ struct State {
     asked: Vec<Asked>,
     /// The origin whose pages may read it, if any.
     cors: Option<String>,
-    /// The address every request is sent on to, if any.
-    sends_on: Option<String>,
+    /// The part of the paths that are sent on, and the address they are sent on to, if any.
+    sends_on: Option<(String, String)>,
 }
 
 /// A fake `voxstrata serve`, serving until the test ends.
@@ -186,9 +186,10 @@ impl FakeServe {
         self
     }
 
-    /// Send every request from now on to `address`, by a redirect.
-    pub fn send_on(&self, address: &str) {
-        self.state.lock().expect("the fake").sends_on = Some(address.to_owned());
+    /// Send every request from now on of a path with `part` in it to `address`, by a redirect.
+    pub fn send_on(&self, part: &str, address: &str) {
+        let sends_on = Some((part.to_owned(), address.to_owned()));
+        self.state.lock().expect("the fake").sends_on = sends_on;
     }
 
     /// All it was asked so far.
@@ -389,9 +390,11 @@ fn serve(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
                  Access-Control-Allow-Headers: authorization, range, content-type\r\n"
             )
         });
-        (cors.unwrap_or_default(), state.sends_on.clone())
+        let sends_on = state.sends_on.clone();
+        let sends_on = sends_on.filter(|(part, _)| request.path.contains(part));
+        (cors.unwrap_or_default(), sends_on)
     };
-    if let Some(address) = sends_on {
+    if let Some((_, address)) = sends_on {
         let _ = write!(
             stream,
             "HTTP/1.1 307 X\r\nLocation: {address}\r\n{cors}Content-Length: 0\r\n\
@@ -580,6 +583,12 @@ fn serve_file(stream: &mut Reply, state: &Arc<Mutex<State>>, file: &str, range: 
     let _ = stream.write_all(part);
 }
 
+/// Sends `text` as a chunk of an answer.
+fn chunk(stream: &mut Reply, text: &str) -> std::io::Result<()> {
+    write!(stream, "{:x}\r\n{text}\r\n", text.len())?;
+    stream.flush()
+}
+
 /// The stores and runs now, then what the test sends, until it drops the connection.
 fn events(mut stream: Reply, state: &Arc<Mutex<State>>) {
     let (sender, receiver): (Sender<Option<String>>, Receiver<Option<String>>) = channel();
@@ -594,22 +603,20 @@ fn events(mut stream: Reply, state: &Arc<Mutex<State>>) {
             .chain(s.runs.iter().cloned().map(ServeMessage::Run))
             .collect()
     };
+    // (in chunks, as the server has them: a stream without its last chunk is one that broke off)
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{}\
-         Connection: close\r\n\r\n:keepalive\n\n",
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
         stream.cors.clone()
     );
+    let _ = chunk(&mut stream, ":keepalive\n\n");
     for m in snapshot {
-        let _ = write!(
-            stream,
-            "data: {}\n\n",
-            serde_json::to_string(&m).expect("a message")
-        );
+        let data = serde_json::to_string(&m).expect("a message");
+        let _ = chunk(&mut stream, &format!("data: {data}\n\n"));
     }
-    let _ = stream.flush();
     while let Ok(Some(data)) = receiver.recv() {
-        if write!(stream, "data: {data}\n\n").is_err() || stream.flush().is_err() {
+        if chunk(&mut stream, &format!("data: {data}\n\n")).is_err() {
             return;
         }
     }

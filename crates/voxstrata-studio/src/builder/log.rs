@@ -42,8 +42,9 @@ pub(crate) enum LogHeight {
 
 /// Draws the `log` called `name`: lines of one height, of which those in sight are laid out. Their
 /// text can be selected. It shows its end as that comes, unless it was scrolled away from there. It
-/// is as high as `most` says. `widest` is how long the longest line drawn so far is, points: where all fit, there is no room left for a bar under them. Returns
-/// where [`LOG_SHOWN`] of the lines end.
+/// is as high as `most` says. `widest` is how long the longest line drawn so far is, points: where
+/// all fit, there is no room left for a bar under them. Returns where [`LOG_SHOWN`] of the lines
+/// end.
 pub(crate) fn log_ui(
     ui: &mut Ui,
     log: &VecDeque<String>,

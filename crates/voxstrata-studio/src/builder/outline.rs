@@ -50,14 +50,19 @@ pub(super) fn section_of(at: &At) -> At {
 
 /// The name of the section `at`: a field's is its id, or its number while it has none.
 pub(super) fn section_name(doc: &StudyDoc, at: &At) -> String {
+    match field_index(at).and_then(|_| field_id(doc, at)) {
+        Some(id) => format!("Field {id}"),
+        None => section_name_elsewhere(at),
+    }
+}
+
+/// [`section_name`] in a study that is not here: a field's is its number.
+pub(super) fn section_name_elsewhere(at: &At) -> String {
     if at.part == Part::Scene {
         return "Scene".into();
     }
     if let Some(i) = field_index(at) {
-        return match field_id(doc, at) {
-            Some(id) => format!("Field {id}"),
-            None => format!("Field {}", i + 1),
-        };
+        return format!("Field {}", i + 1);
     }
     let key = at.pointer.trim_start_matches('/');
     let section = SECTIONS.iter().find(|(known, _)| *known == key);

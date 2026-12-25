@@ -310,6 +310,32 @@ fn a_run_starts_from_the_form_and_stop_says_so() {
     );
     h.get_by_role_and_label(Role::Button, "New run").click();
     settle(&mut h);
+    // each field can be emptied and typed anew, a key at a time
+    for (name, text) in [
+        ("Study", "a.json"),
+        ("Output", "runs/b"),
+        ("Voxel edge (µm)", "20"),
+        ("Threads", "4"),
+    ] {
+        type_into(&mut h, name, "old");
+        for _ in 0.."old".len() {
+            h.key_press(egui::Key::Backspace);
+            h.step();
+        }
+        h.step();
+        let mut typed = String::new();
+        for key in text.chars() {
+            h.event(egui::Event::Text(key.into()));
+            h.step();
+            typed.push(key);
+            let field = h.get_by_role_and_label(Role::TextInput, name);
+            assert_eq!(field.value().unwrap_or_default(), typed, "{name}");
+        }
+        for _ in text.chars() {
+            h.key_press(egui::Key::Backspace);
+            h.step();
+        }
+    }
     type_into(&mut h, "Study", "nope.json");
     type_into(&mut h, "Output", "out");
     let mut results = SnapshotResults::new();

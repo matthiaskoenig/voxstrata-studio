@@ -7,7 +7,7 @@ use voxstrata_ui::widgets::form::{TextField, line_under};
 use voxstrata_ui::widgets::section;
 use voxstrata_ui::{icons, theme_in};
 
-use super::{Server, ServerPart};
+use super::{Server, ServerPart, taken};
 use crate::app::build::Ask;
 use crate::builder::Builder;
 use crate::builder::run::{Target, pick, row};
@@ -127,11 +127,9 @@ impl ServerPart {
         let hint = "studies/liver.json";
         let study = field(ui, "Study", hint, None, &mut self.fields.study);
         self.places.study = Some(study.rect);
-        let mut out = self.out(builder);
-        let output = field(ui, "Output", "", None, &mut out);
-        if output.changed() {
-            self.fields.out = out;
-        }
+        // (the folder that is taken where none is typed is what the empty field shows)
+        let free = self.free(builder);
+        field(ui, "Output", &free, None, &mut self.fields.out);
         let engine = ENGINES.iter().position(|(e, _)| *e == self.fields.engine);
         let names = ENGINES.map(|(_, name)| name);
         if let Some(picked) = pick(ui, "Engine", engine.unwrap_or(0), &names) {
@@ -145,16 +143,28 @@ impl ServerPart {
         field(ui, "Threads", "the server's", None, threads);
         // what is wrong with them, once there is a server they are for
         let is_here = matches!(&self.server, Server::Here(known) if known.runs);
-        if is_here
-            && !self.goes()
-            && let Err(why) = self.options(builder)
-        {
-            // (a path that is not given yet is nothing wrong)
-            let (icon, color) = match self.fields.study.trim().is_empty() {
-                true => (icons::INFO, p.muted),
-                false => (icons::WARNING_CIRCLE, p.error),
-            };
-            line_under(ui, (icon, color), &why, p.text);
+        if is_here && !self.goes() {
+            let info = (icons::INFO, p.muted);
+            let wrong = (icons::WARNING_CIRCLE, p.error);
+            match self.typed(builder) {
+                // (a path that is not given yet is nothing wrong)
+                Err(why) if self.fields.study.trim().is_empty() => {
+                    line_under(ui, info, &why, p.text);
+                }
+                Err(why) => line_under(ui, wrong, &why, p.text),
+                // (nor is what the last run wrote, though the next cannot go there)
+                Ok(options) if self.is_taken(&options.out) && self.is_of_last(&options.out) => {
+                    let word = format!(
+                        "The output of the last run is in {}. Another run needs another folder.",
+                        options.out
+                    );
+                    line_under(ui, info, &word, p.muted);
+                }
+                Ok(options) if self.is_taken(&options.out) => {
+                    line_under(ui, wrong, &taken(&options.out), p.text);
+                }
+                Ok(_) => {}
+            }
         }
     }
 
@@ -165,8 +175,8 @@ impl ServerPart {
             line_under(ui, (icon, color), word, text);
         };
         if self.is_typed() || self.server == Server::None {
-            let word = "Press Enter to ask the server.";
-            return said(ui, icons::INFO, p.muted, word, p.muted);
+            let word = self.refused().map(|off| off.why).unwrap_or_default();
+            return said(ui, icons::INFO, p.muted, &word, p.muted);
         }
         match &self.server {
             Server::Asked => {

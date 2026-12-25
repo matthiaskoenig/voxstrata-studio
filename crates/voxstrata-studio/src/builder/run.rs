@@ -16,7 +16,7 @@ use super::Builder;
 use super::files::file_name;
 pub use super::log::LOG_LINES;
 use super::log::{LogHeight, keep_line, log_ui};
-use super::messages::place_name;
+use super::messages::{place_elsewhere, place_name};
 use super::run_page::Live;
 use crate::dataset::Dataset;
 use crate::run_panel::{clause, inflow_text, meshed_text, timings_text};
@@ -366,7 +366,8 @@ impl BuilderRun {
     }
 
     /// Draws what is known of the run, its log in the height that is left; whether Stop was
-    /// pressed. A failure that names a place of `builder` leads there.
+    /// pressed. A failure that names a place of `builder` leads there, but for one on a server,
+    /// which runs a file of its own.
     pub(crate) fn show(&mut self, ui: &mut Ui, builder: &mut Builder) -> bool {
         let t = theme_in(ui);
         let p = t.palette;
@@ -399,7 +400,16 @@ impl BuilderRun {
                 line_under(ui, (icons::INFO, p.muted), word, p.muted);
             }
         }
-        if let Phase::Ended(RunEnd::Failed { message, at }) = &self.state {
+        let on_server = self.target == Target::Server;
+        if let Phase::Ended(RunEnd::Failed { message, at }) = &self.state
+            && on_server
+            && let Some(at) = at
+        {
+            // (its file may be another than the study that is open: the place is no link into that)
+            let place = place_elsewhere(at);
+            let why = format!("In the server's file: {place}. {message}");
+            line_under(ui, (icons::WARNING_CIRCLE, p.error), &why, p.text);
+        } else if let Phase::Ended(RunEnd::Failed { message, at }) = &self.state {
             let of = self.of.as_ref().map(|of| of.document);
             let at = at.as_ref().filter(|_| of == Some(builder.document()));
             if let Some(at) = show_failure(ui, builder, message, at) {

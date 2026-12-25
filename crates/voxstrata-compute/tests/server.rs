@@ -281,10 +281,44 @@ fn the_token_of_another_server_is_not_sent() {
 fn a_redirect_is_not_followed() {
     let fake = FakeServe::start(Vec::new(), None);
     let other = FakeServe::start(Vec::new(), None);
-    fake.send_on(other.base().join("api/runs").unwrap().as_str());
+    fake.send_on("", other.base().join("api/runs").unwrap().as_str());
     let why = failure(ended(&mut started(options(&fake))));
     assert!(why.contains("another address"), "{why}");
     assert_eq!(other.asked().len(), 0);
+}
+
+#[test]
+fn events_that_are_sent_on_to_another_address_are_not_followed() {
+    let fake = FakeServe::start(Vec::new(), None);
+    let other = FakeServe::start(Vec::new(), None);
+    fake.send_on(
+        "/api/events",
+        other.base().join("api/events").unwrap().as_str(),
+    );
+    let mut runner = started(options(&fake));
+    let is_lost = |events: &[RunEvent]| logs(events).iter().any(|line| line.contains("was lost"));
+    let events = told(&mut runner, is_lost);
+    let logs = logs(&events);
+    let why = logs.last().unwrap();
+    assert!(why.contains("another address"), "{why}");
+    assert_eq!(other.asked().len(), 0);
+}
+
+#[test]
+fn events_that_break_off_are_told_in_words() {
+    let fake = FakeServe::start(Vec::new(), None);
+    let mut runner = started(options(&fake));
+    until_running(&mut runner);
+    listens(&fake);
+    fake.drop_streams();
+    let is_back = |events: &[RunEvent]| logs(events).contains(&"The server answers again.");
+    let events = told(&mut runner, is_back);
+    let server = format!("127.0.0.1:{}", fake.base().port().unwrap());
+    let why = format!(
+        "The server was lost, and is asked again. The server at {server} could not be asked: the \
+         connection broke off."
+    );
+    assert_eq!(logs(&events), [why.as_str(), "The server answers again."]);
 }
 
 #[test]
@@ -337,13 +371,7 @@ fn a_failure_leads_to_its_place_and_not_by_a_path_of_the_server() {
         panic!("it failed");
     };
     assert!(message.contains("got -1"), "{message}");
-    let at = at.expect("a place");
-    assert_eq!(at.part, Part::Study);
-    assert!(
-        At::new(Part::Study, "/fields/1/diffusion").pointer == at.pointer
-            || at.pointer == "/fields/1",
-        "{at:?}"
-    );
+    assert_eq!(at, Some(At::new(Part::Study, "/fields/1/diffusion")));
     // without a word of its own, how it ended
     let mut runner = started(ServerOptions {
         out: "runs/b".into(),

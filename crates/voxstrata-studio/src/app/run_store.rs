@@ -49,8 +49,8 @@ impl Opens {
 }
 
 impl StudioApp {
-    /// Shows the store of the run in sight once it holds a time, and says how much of it is written. From
-    /// then on it is read again as any other that grows.
+    /// Shows the store of the run in sight once it holds a time, and says how much of it is
+    /// written. From then on it is read again as any other that grows.
     pub(super) fn follow_run_store(&mut self, ctx: &egui::Context, ended: bool) {
         let Some(run) = self.running.watched() else {
             return;
