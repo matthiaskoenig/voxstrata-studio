@@ -454,7 +454,14 @@ impl Making {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
         let mut tries = TRIES;
         loop {
-            std::fs::create_dir_all(store)?;
+            match std::fs::create_dir_all(store) {
+                // (it was there as this made it, and taken away before this looked at it)
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries > 0 => {
+                    tries -= 1;
+                    continue;
+                }
+                made => made?,
+            }
             // (a name nobody had before: a process may have the number of one that is gone)
             let time = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
             let name = format!(
