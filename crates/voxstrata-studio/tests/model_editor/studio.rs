@@ -217,13 +217,19 @@ fn change(h: &mut Window) {
     assert!(unsaved(h));
 }
 
+/// How many buttons are called `title`: the window may have one of a command's name.
+fn buttons(h: &Window, title: &str) -> usize {
+    h.query_all_by_role_and_label(Role::Button, title).count()
+}
+
 fn has_command(h: &mut Window, title: &str) -> bool {
+    let before = buttons(h, title);
     h.key_press_modifiers(Modifiers::COMMAND, Key::K);
     h.step();
     h.event(egui::Event::Text(title.into()));
     h.step();
     // (its line, and not the words typed)
-    let there = button(h, title);
+    let there = buttons(h, title) > before;
     h.key_press(Key::Escape);
     settle(h);
     there
@@ -231,11 +237,12 @@ fn has_command(h: &mut Window, title: &str) -> bool {
 
 /// Whether the palette has the command `title`. (Without waiting: a question may be on its way.)
 fn lists(h: &mut Window, title: &str) -> bool {
+    let before = buttons(h, title);
     h.key_press_modifiers(Modifiers::COMMAND, Key::K);
     h.step();
     h.event(egui::Event::Text(title.into()));
     h.step();
-    let there = button(h, title);
+    let there = buttons(h, title) > before;
     h.key_press(Key::Escape);
     h.step();
     there
@@ -611,6 +618,33 @@ fn a_result_that_is_not_here_is_said_and_not_opened() {
     editor.nothing_is_left(count);
 }
 
+/// "Stop" and "Start again" end a simulation with the service: the dialog says that one runs, and
+/// what becomes of it, as the question of a window that closes does.
+#[test]
+fn the_dialog_says_that_a_simulation_runs() {
+    let editor = Editor::whole();
+    let said = "A simulation of the model editor is running.";
+    let mut h = editor.window(None);
+    let page = Page::open(&mut h);
+    super::open(&mut h);
+    h.step();
+    assert!(!says(&h, said));
+    let _answer = page.simulate();
+    until_simulating(&mut h);
+    h.step();
+    assert_says(
+        &h,
+        "A simulation of the model editor is running. \"Stop\" and \"Start again\" end it, and \
+         nothing of its result is kept.",
+    );
+    std::fs::write(editor.go(), "").unwrap();
+    until(&mut h, "its end", |h| !h.state().model_editor_simulates());
+    h.step();
+    assert!(!says(&h, said));
+    drop(h);
+    editor.nothing_is_left(1);
+}
+
 #[test]
 fn closing_during_a_simulation_asks() {
     let editor = Editor::whole();
@@ -732,17 +766,28 @@ fn edit_the_model_opens_its_composition() {
     assert_eq!(composition_at(&address).as_deref(), Some(CHANNEL));
     assert!(!says(&h, "The service runs at"), "a dialog is in the way");
     drop(h);
-    // a window that has the study alone starts the service for it, and opens that one page
+    // a window that has the study alone starts the service for it, and opens that one page: by the
+    // button over the study's outline, which is in sight without a search
     let mut h = editor.window(Some(&study));
     settle(&mut h);
-    palette(&mut h, "Edit the model");
+    let button_at = h
+        .get_by_role_and_label(Role::Button, "Edit the model")
+        .rect();
+    let outline = h.get_by_role_and_label(Role::ListItem, "Time").rect();
+    assert!(button_at.bottom() <= outline.top() && button_at.left() < outline.right());
+    click(&mut h, "Edit the model");
     let address = opens(&mut h);
     assert_eq!(composition_at(&address).as_deref(), Some(CHANNEL));
+    // in a narrow window it is on the tab of the outline
+    h.set_size(Vec2::new(700.0, 800.0));
+    settle(&mut h);
+    assert!(button(&h, "Edit the model"));
     drop(h);
-    // a study that says nothing of a composition has no such command
+    // a study that says nothing of a composition has no such command, and no button
     let mut h = editor.window(Some(&editor.bench.study));
     settle(&mut h);
     assert!(!has_command(&mut h, "Edit the model"));
+    assert!(!button(&h, "Edit the model"));
     drop(h);
     editor.nothing_is_left(2);
 }
@@ -1393,6 +1438,14 @@ fn model_editor_entry() {
         if theme == "light" {
             h.state_mut().set_light();
         }
+        settle(&mut h);
+        // the way back, over the outline of a study that came from the editor; and in a narrow
+        // window
+        picture(&mut h, "way_back");
+        h.set_size(Vec2::new(390.0, 760.0));
+        settle(&mut h);
+        picture(&mut h, "way_back_narrow");
+        h.set_size(Vec2::new(1440.0, 900.0));
         settle(&mut h);
         palette(&mut h, "Edit the model");
         until_said(&mut h, "The composition was never saved");

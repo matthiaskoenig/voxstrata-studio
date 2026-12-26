@@ -785,6 +785,33 @@ pub fn dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     )
 }
 
+/// A row of controls that ends at the right edge of `ui` (which is laid from the right), laid in
+/// itself from the left: the keyboard goes through controls in the order they are made in, and
+/// that is then the order they read in. Its size is that of the frame before; one that changes is
+/// drawn anew before it is shown.
+pub fn from_the_left<R>(ui: &mut Ui, salt: &str, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.scope_id().with(("from-the-left", salt));
+    let known: Option<egui::Vec2> = ui.data(|d| d.get_temp(id));
+    let room = ui.available_width();
+    // (not known yet: from the left edge, in a pass that is not shown)
+    let size = match known {
+        Some(known) => vec2(known.x.min(room), known.y),
+        None => vec2(room, ui.spacing().interact_size.y),
+    };
+    let from_left = egui::Layout::left_to_right(egui::Align::Center);
+    let row = ui.allocate_ui_with_layout(size, from_left, |ui| {
+        let inner = content(ui);
+        (inner, ui.min_rect().size())
+    });
+    let (inner, taken) = row.inner;
+    if known.is_none_or(|known| (known - taken).abs().max_elem() > 0.25) {
+        ui.data_mut(|d| d.insert_temp(id, taken));
+        ui.ctx()
+            .request_discard("a row at the right takes its size");
+    }
+    inner
+}
+
 /// A control `response` which is off: `why` its hover text and its description for assistive
 /// technology (a disabled control's hover text alone is said by none).
 pub fn off_because(response: Response, why: &str) -> Response {

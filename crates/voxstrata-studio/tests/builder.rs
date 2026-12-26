@@ -734,7 +734,76 @@ fn view_goes_back_to_the_store_with_the_study_kept() {
     assert_eq!(value(&h, "/time/dt"), json!(0.5));
 }
 
+/// A store opens by itself (that of a run, at its first time): a message said just before is not
+/// cut off by it, and one of the store that is replaced is neither.
+#[test]
+fn a_message_stays_when_a_store_opens() {
+    let (_root, path) = a_channel();
+    let mut h = opened(&path);
+    h.state_mut().edit_study(set("/time/dt", json!(0.5)));
+    settle(&mut h);
+    save_keys(&mut h);
+    until_said(&mut h, "Saved.");
+    let before = h.state().messages_shown();
+    for n in [2, 3] {
+        let store = Dataset::synthetic(32, 1, n);
+        h.state_mut().open_store(store, None);
+        h.step();
+        assert_says(&h, "Saved.");
+        assert_eq!(h.state().messages_shown(), before, "it is the same message");
+    }
+}
+
+/// The Run of the views is off, and says where a study is run: with one open, in Build.
+#[test]
+fn run_study_says_where_the_study_open_is_run() {
+    let (_root, path) = a_channel();
+    let mut h = harness([1440.0, 900.0], |cc| {
+        StudioApp::new(cc, Dataset::synthetic(32, 1, 2)).expect("the window")
+    });
+    settle(&mut h);
+    let why = |h: &Window| {
+        // (its label begins with its icon)
+        let run = h.get_by_label_contains("Run study");
+        assert!(run.accesskit_node().is_disabled());
+        run.accesskit_node().description().unwrap_or_default()
+    };
+    assert!(why(&h).contains("open one, or begin one"), "{}", why(&h));
+    h.state_mut().open_study(path);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    settle(&mut h);
+    assert_eq!(
+        why(&h),
+        "A study is run where it is built: go to Build to run it"
+    );
+}
+
 // --- the keyboard, and small windows ------------------------------------------------------------
+
+/// Buttons are laid from the right in the bar and in a question: the keyboard still goes through
+/// them as they read, from the left.
+#[test]
+fn tab_goes_through_buttons_as_they_read() {
+    let (_root, path) = a_channel();
+    let mut h = opened(&path);
+    h.state_mut().edit_study(set("/time/dt", json!(0.5)));
+    settle(&mut h);
+    // (those that are on: nothing is to redo, and no simulator is there to run with)
+    let bar = ["Undo", "Save", "Model editor", "Search commands"];
+    assert_tab_goes_from_the_left(&mut h, &bar);
+    palette(&mut h, "New study");
+    settle(&mut h);
+    assert_says(&h, "Save the changes");
+    assert_tab_goes_from_the_left(&mut h, &["Save", "Discard", "Cancel"]);
+    drop(h);
+    // and in the bar of the views
+    let mut h = harness([1440.0, 900.0], |cc| {
+        StudioApp::new(cc, Dataset::synthetic(32, 1, 2)).expect("the window")
+    });
+    settle(&mut h);
+    assert_tab_goes_from_the_left(&mut h, &["Model editor", "Copy link", "Settings"]);
+}
 
 #[test]
 fn the_outline_is_used_by_the_keyboard() {
@@ -926,4 +995,32 @@ fn the_question_before_a_study_is_left_in_a_picture() {
     h.state_mut().open_study(path);
     snapshot(&mut h, &mut results, "builder_unsaved");
     compare(results);
+}
+
+/// A check that drives the window by its keys waits for what the window says of them, and not for
+/// a time: whether the palette is open and what was typed into it, whether a field has the
+/// keyboard, and whether a field asked for is still on its way.
+#[test]
+fn the_window_tells_where_its_keys_go() {
+    let (_root, path) = a_channel();
+    let mut h = opened(&path);
+    let keys = |h: &Window| h.state().report()["keys"].clone();
+    let reveals = |h: &Window| h.state().report()["study"]["open"]["reveals"].clone();
+    assert_eq!(keys(&h), json!({"palette": null, "field": false}));
+    assert_eq!(reveals(&h), false);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.step();
+    assert_eq!(keys(&h)["palette"], "");
+    h.event(egui::Event::Text("Sav".into()));
+    h.step();
+    assert_eq!(keys(&h)["palette"], "Sav");
+    h.key_press(Key::Escape);
+    h.step();
+    assert_eq!(keys(&h)["palette"], json!(null));
+    // a field that is asked for
+    h.state_mut().show_in_study_at("/time/end");
+    assert_eq!(reveals(&h), true);
+    settle(&mut h);
+    assert_eq!(reveals(&h), false);
+    assert_eq!(keys(&h)["field"], true);
 }

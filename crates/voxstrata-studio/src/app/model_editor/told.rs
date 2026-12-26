@@ -577,10 +577,7 @@ impl StudioApp {
             let why = format!("{at} is no full path of a folder on this machine.");
             return self.editor_result_failed(ctx, &why);
         }
-        self.start_open(ctx, address, None);
-        if let Some(opening) = &mut self.opening {
-            opening.of_editor = Some(Box::new(view));
-        }
+        self.start_open_of_editor(ctx, address, view);
     }
 
     /// Shows a result of the editor that was read, in `view`, or says why it was not. A study that is

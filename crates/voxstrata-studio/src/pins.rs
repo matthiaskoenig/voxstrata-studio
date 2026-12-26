@@ -155,6 +155,8 @@ pub fn marker(painter: &Painter, centre: Pos2, number: u8, colour: Color32, holl
             voxstrata_ui::tokens::MARK_SCRIM,
             Stroke::new(2.0, colour),
         );
+        // (light on the view, where the disc's number is dark on its colour)
+        let font = voxstrata_ui::font_over_view(painter.ctx(), font);
         painter.text(
             centre,
             egui::Align2::CENTER_CENTER,

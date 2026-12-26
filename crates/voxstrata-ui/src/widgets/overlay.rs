@@ -178,7 +178,9 @@ fn laid_out<R>(
                 offset: [0, 4],
                 blur: 14,
                 spread: 0,
-                color: p.shadow,
+                // (it lies on a view, which is dark in every theme: the shadow of a dark ground,
+                // so that the same words stand on the same ground in both themes)
+                color: t.on_overlay().palette.shadow,
             })
             .show(ui, |ui| {
                 on_dark(ui);

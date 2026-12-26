@@ -3,8 +3,8 @@
 use egui::{RichText, Stroke, Ui, vec2};
 use voxstrata_doc::ViewKind as PanelView;
 use voxstrata_ui::widgets::{
-    Timeline, TimelineAction, format_value, icon_button, kbd, pill, primary_button, section,
-    segmented,
+    Timeline, TimelineAction, format_value, from_the_left, icon_button, kbd, off_because, pill,
+    primary_button, section, segmented,
 };
 use voxstrata_ui::{ThemeKind, icons, set_theme, text, theme_in, weight};
 
@@ -144,45 +144,53 @@ impl Studio {
                 self.palette.open = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let gear = icon_button(ui, icons::GEAR_SIX, "Settings", None);
-                let copy = icon_button(ui, icons::LINK, "Copy link", None);
-                self.marks.copy_link = copy.rect;
-                if copy.clicked() {
-                    self.copy_asked = true;
-                }
-                if editor {
-                    ask = ask.take().or(build::model_editor_button(ui));
-                }
-                egui::Popup::menu(&gear).show(|ui| {
-                    ui.set_width(320.0);
-                    section(ui, "Theme");
-                    let mut index = ThemeKind::ALL
-                        .iter()
-                        .position(|k| *k == self.theme_kind)
-                        .unwrap_or(0);
-                    let labels: Vec<&str> = ThemeKind::ALL.iter().map(|k| k.label()).collect();
-                    if segmented(ui, &mut index, &labels, None).changed() {
-                        self.theme_kind = ThemeKind::ALL[index];
-                        self.doc.shared.theme = Some(link::theme_of(self.theme_kind));
-                        set_theme(ui.ctx(), self.theme_kind);
+                // (in the order they read in, for the keyboard)
+                from_the_left(ui, "title-bar-buttons", |ui| {
+                    // a run in this page has its own Run, in its panel
+                    if !self.dataset.live {
+                        let why = match study {
+                            true => "A study is run where it is built: go to Build to run it",
+                            false => {
+                                "A study is run where it is built: open one, or begin one, from \
+                                 the commands (Ctrl K)"
+                            }
+                        };
+                        ui.add_enabled_ui(false, |ui| {
+                            let run = primary_button(ui, &format!("{}  Run study", icons::PLAY));
+                            off_because(run, why);
+                        });
                     }
-                    // (a page has no other settings)
-                    if cfg!(not(target_arch = "wasm32")) {
-                        ui.separator();
-                        if ui.button("Open settings").clicked() {
-                            ask = Some(build::Ask::Settings);
+                    if editor {
+                        ask = ask.take().or(build::model_editor_button(ui));
+                    }
+                    let copy = icon_button(ui, icons::LINK, "Copy link", None);
+                    self.marks.copy_link = copy.rect;
+                    if copy.clicked() {
+                        self.copy_asked = true;
+                    }
+                    let gear = icon_button(ui, icons::GEAR_SIX, "Settings", None);
+                    egui::Popup::menu(&gear).show(|ui| {
+                        ui.set_width(320.0);
+                        section(ui, "Theme");
+                        let mut index = ThemeKind::ALL
+                            .iter()
+                            .position(|k| *k == self.theme_kind)
+                            .unwrap_or(0);
+                        let labels: Vec<&str> = ThemeKind::ALL.iter().map(|k| k.label()).collect();
+                        if segmented(ui, &mut index, &labels, None).changed() {
+                            self.theme_kind = ThemeKind::ALL[index];
+                            self.doc.shared.theme = Some(link::theme_of(self.theme_kind));
+                            set_theme(ui.ctx(), self.theme_kind);
                         }
-                    }
-                });
-                // a run in this page has its own Run, in its panel
-                if !self.dataset.live {
-                    let why = "A study is run where it is built: open one, or begin one, from the \
-                               commands (Ctrl K)";
-                    ui.add_enabled_ui(false, |ui| {
-                        primary_button(ui, &format!("{}  Run study", icons::PLAY))
-                            .on_disabled_hover_text(why);
+                        // (a page has no other settings)
+                        if cfg!(not(target_arch = "wasm32")) {
+                            ui.separator();
+                            if ui.button("Open settings").clicked() {
+                                ask = Some(build::Ask::Settings);
+                            }
+                        }
                     });
-                }
+                });
             });
         });
         ask

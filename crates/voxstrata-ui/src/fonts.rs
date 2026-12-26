@@ -110,11 +110,11 @@ pub fn definitions() -> FontDefinitions {
 /// How much heavier regular text is over the views in the light theme, by the pixels per point:
 /// the nearest are taken.
 const STEPS: [(f32, f32); 5] = [
-    (1.0, 300.0),
-    (1.25, 265.0),
-    (1.5, 245.0),
-    (2.0, 205.0),
-    (3.0, 140.0),
+    (1.0, 240.0),
+    (1.25, 212.0),
+    (1.5, 196.0),
+    (2.0, 164.0),
+    (3.0, 112.0),
 ];
 
 /// The one of [`STEPS`] for `ppp` pixels per point.

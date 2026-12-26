@@ -396,6 +396,12 @@ fn the_way_to_a_tab_is_there_but_for_studios_own_page() {
             true,
         ),
         (EditorLoads::OwnOrigin, "a page of Studio's own host", false),
+        // (not "did not load", which is said of a service that may not be running)
+        (
+            EditorLoads::Failed,
+            "This browser made no frame for the model editor",
+            true,
+        ),
     ] {
         let shown = loads == EditorLoads::Loaded;
         for size in [[1280.0, 800.0], [390.0, 700.0]] {

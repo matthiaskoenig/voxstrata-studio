@@ -20,7 +20,9 @@ use voxstrata_compute::compose::host::Host;
 use voxstrata_compute::compose::rpc::Core;
 use voxstrata_compute::compose::service::{Service, ServiceLaunch, ServiceState};
 use voxstrata_compute::find::{self, Stop};
-use voxstrata_ui::widgets::{ToastKind, dialog, icon_button, primary_button, secondary_button};
+use voxstrata_ui::widgets::{
+    ToastKind, dialog, from_the_left, icon_button, primary_button, secondary_button,
+};
 use voxstrata_ui::{icons, text, theme, theme_in, weight};
 
 use self::edit::Editing;
@@ -142,6 +144,11 @@ impl ModelEditorPart {
     pub(super) fn simulates(&self) -> bool {
         let stops = self.service.as_ref().is_some_and(Service::stopping);
         self.lives() && !stops && self.core.as_ref().is_some_and(|core| core.simulating())
+    }
+
+    /// Whether the study open has a way back to its model: whether that can be gone now.
+    pub(super) fn way_back(&self) -> Option<bool> {
+        self.editing.way_back()
     }
 
     /// Whether its dialog is open.
@@ -285,6 +292,23 @@ impl ModelEditorPart {
                 RichText::new(why).color(p.warning),
             );
         }
+        if self.simulates() {
+            // (the two buttons end it with the service, and ask nothing)
+            let ends = match own {
+                true => "\"Stop\" and \"Start again\" end it",
+                // (the service goes on with it, and the page that waits for it is cut off)
+                false => "\"Ask again\" cuts it off",
+            };
+            let what = format!(
+                "A simulation of the model editor is running. {ends}, and nothing of its result \
+                 is kept."
+            );
+            line(
+                ui,
+                (icons::WARNING, p.warning),
+                RichText::new(what).color(p.warning),
+            );
+        }
         let mut act = None;
         if let Status::Running(_) = status {
             act = self.page_ui(ui);
@@ -306,37 +330,40 @@ impl ModelEditorPart {
         }
         ui.add_space(14.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let start = match (&status, own) {
-                (Status::Ended(_), _) | (Status::Running(_), true) => "Start again",
-                (Status::Running(_), false) => "Ask again",
-                _ => "Start",
-            };
-            match status {
-                Status::Off | Status::Ended(_) => {
-                    if primary_button(ui, start).clicked() {
-                        act = Some(Act::Start);
+            // (from the left in here: the keyboard goes in the order they are laid in)
+            from_the_left(ui, "model-editor-buttons", |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if secondary_button(ui, "Settings", 72.0).clicked() {
+                    act = Some(Act::Settings);
+                }
+                let start = match (&status, own) {
+                    (Status::Ended(_), _) | (Status::Running(_), true) => "Start again",
+                    (Status::Running(_), false) => "Ask again",
+                    _ => "Start",
+                };
+                match status {
+                    Status::Off | Status::Ended(_) => {
+                        if primary_button(ui, start).clicked() {
+                            act = Some(Act::Start);
+                        }
+                    }
+                    Status::Running(_) => {
+                        if secondary_button(ui, start, 72.0).clicked() {
+                            act = Some(Act::Start);
+                        }
+                        if own && secondary_button(ui, "Stop", 72.0).clicked() {
+                            act = Some(Act::Stop);
+                        }
+                    }
+                    Status::Starting | Status::Stopping => {
+                        let on = matches!(status, Status::Starting);
+                        let stop = ui.add_enabled_ui(on, |ui| secondary_button(ui, "Stop", 72.0));
+                        if stop.inner.clicked() {
+                            act = Some(Act::Stop);
+                        }
                     }
                 }
-                Status::Running(_) => {
-                    if own && secondary_button(ui, "Stop", 72.0).clicked() {
-                        act = Some(Act::Stop);
-                    }
-                    if secondary_button(ui, start, 72.0).clicked() {
-                        act = Some(Act::Start);
-                    }
-                }
-                Status::Starting | Status::Stopping => {
-                    let on = matches!(status, Status::Starting);
-                    let stop = ui.add_enabled_ui(on, |ui| secondary_button(ui, "Stop", 72.0));
-                    if stop.inner.clicked() {
-                        act = Some(Act::Stop);
-                    }
-                }
-            }
-            if secondary_button(ui, "Settings", 72.0).clicked() {
-                act = Some(Act::Settings);
-            }
+            });
         });
         act
     }

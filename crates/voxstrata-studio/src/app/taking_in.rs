@@ -14,7 +14,7 @@ use super::build::{FilePicker, Next, Question, Where};
 use super::model_editor::Entry;
 use super::start::FolderFor;
 use crate::builder::Builder;
-use crate::builder::take_in::{Left, Origin, OriginService, TakeInError, left_in};
+use crate::builder::take_in::{Left, ORIGIN_FILE, Origin, OriginService, TakeInError, left_in};
 use crate::reads::Reads;
 use crate::unzip::Limits;
 
@@ -54,6 +54,9 @@ pub(super) struct TakingIn {
     /// The one a folder is asked for.
     archive: Option<Archive>,
     taken: Reads<Taken>,
+    /// What came of one while the window waited to close, or asked before it does: it is taken once
+    /// the window stays.
+    kept: Vec<Taken>,
     /// Asked: whether these files of the folder are replaced.
     exists: Option<Exists>,
     /// Told: what a Studio that was killed left in the folder of the study.
@@ -81,7 +84,7 @@ impl TakingIn {
 
     /// Whether an archive is being chosen, read or taken in.
     pub(super) fn busy(&self) -> bool {
-        !self.settled() || self.archive.is_some() || self.exists.is_some()
+        !self.settled() || self.archive.is_some() || self.exists.is_some() || !self.kept.is_empty()
     }
 }
 
@@ -205,10 +208,15 @@ impl StudioApp {
                 Ok(archive) => self.ask_folder_of(ctx, archive),
             }
         }
-        for (archive, folder, left, taken) in self.taking_in.taken.take() {
+        let mut all = std::mem::take(&mut self.taking_in.kept);
+        all.extend(self.taking_in.taken.take());
+        // (a window that closes opens no study and asks nothing of one; it may stay after all)
+        let closes = self.awaits_writes() || self.build.asks_to_close();
+        for (archive, folder, left, taken) in all {
             match taken {
-                // (it is there, or nothing of it: the window closes)
-                Ok(_) | Err(TakeInError::Exists(_)) if self.awaits_writes() => {}
+                Ok(_) | Err(TakeInError::Exists(_)) if closes => {
+                    self.taking_in.kept.push((archive, folder, left, taken));
+                }
                 Ok(study) => {
                     self.taking_in.opens = Some(study.clone());
                     self.taking_in.left = left;
@@ -333,38 +341,58 @@ impl StudioApp {
     /// Asks what is to be asked about an archive, over whatever the window shows.
     pub(super) fn take_in_dialogs(&mut self, ctx: &egui::Context) {
         if let Some(Exists {
+            archive,
             folder,
             names,
             left,
-            ..
         }) = &self.taking_in.exists
         {
-            let one = names.len() == 1;
-            let mut list = names.iter().take(NAMED).cloned().collect::<Vec<_>>();
+            // (the file that says where a study came from is never one of the archive: the one
+            // there is of the study there, and is written anew or goes)
+            let (origin, names): (Vec<_>, Vec<_>) =
+                names.iter().partition(|name| *name == ORIGIN_FILE);
+            let (one, all) = (names.len() == 1, names.len() + origin.len());
+            let mut list: Vec<String> = names.iter().take(NAMED).map(|n| (*n).clone()).collect();
             if names.len() > NAMED {
                 list.push(format!("{} more", names.len() - NAMED));
             }
+            let holds = (!names.is_empty()).then(|| {
+                format!(
+                    "{} already holds {} of the archive: {}.",
+                    folder.display(),
+                    if one { "a file" } else { "files" },
+                    list.join(", ")
+                )
+            });
+            let lost = holds.as_ref().map(|_| match one {
+                true => "What it holds is lost.".to_owned(),
+                false => "What they hold is lost.".to_owned(),
+            });
+            let origin = origin.first().map(|_| {
+                let begins = match holds {
+                    Some(_) => "It also holds".to_owned(),
+                    None => format!("{} already holds", folder.display()),
+                };
+                let then = match archive.origin {
+                    Some(_) => "It is written anew for this archive.",
+                    None => "It is removed: this archive does not say where it came from.",
+                };
+                format!(
+                    "{begins} {ORIGIN_FILE}, which says where the study in that folder came \
+                     from. {then}"
+                )
+            });
             let question = Question {
                 id: "take-in-over",
-                title: match one {
-                    true => "Replace the file?".into(),
-                    false => "Replace the files?".into(),
+                title: match all {
+                    1 => "Replace the file?".into(),
+                    _ => "Replace the files?".into(),
                 },
-                body: vec![
-                    format!(
-                        "{} already holds {} of the archive: {}.",
-                        folder.display(),
-                        if one { "a file" } else { "files" },
-                        list.join(", ")
-                    ),
-                    match one {
-                        true => "What it holds is lost.".into(),
-                        false => "What they hold is lost.".into(),
-                    },
-                ]
-                .into_iter()
-                .chain(told(left))
-                .collect(),
+                body: [holds, lost, origin]
+                    .into_iter()
+                    .flatten()
+                    .chain(told(left))
+                    .collect(),
                 buttons: &["Replace", "Cancel"],
                 focus: 1,
             };

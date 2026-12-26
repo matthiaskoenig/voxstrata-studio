@@ -58,6 +58,18 @@ pub(super) enum FolderFor {
     },
 }
 
+/// The view a result of the model editor is to open in; a page opens none.
+#[cfg(not(target_arch = "wasm32"))]
+type OfEditor = Option<Box<PageLink>>;
+#[cfg(target_arch = "wasm32")]
+struct OfEditor;
+
+/// A store that is no result of the model editor.
+#[cfg(not(target_arch = "wasm32"))]
+const NOT_OF_EDITOR: OfEditor = None;
+#[cfg(target_arch = "wasm32")]
+const NOT_OF_EDITOR: OfEditor = OfEditor;
+
 /// A store on its way.
 pub(super) struct Opening {
     /// Its address: a URL, or a directory.
@@ -68,7 +80,7 @@ pub(super) struct Opening {
     pub(super) again: bool,
     /// The view it is to open in, where it is a result of the model editor.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) of_editor: Option<Box<PageLink>>,
+    pub(super) of_editor: OfEditor,
     /// The store, or why it did not open.
     pub(super) answer: mpsc::Receiver<Result<Dataset, OpenError>>,
 }
@@ -369,7 +381,19 @@ impl StudioApp {
         address: String,
         path: Option<String>,
     ) {
-        self.open_off_thread(ctx, address, path, false);
+        self.open_off_thread(ctx, address, path, false, NOT_OF_EDITOR);
+    }
+
+    /// [`StudioApp::start_open`] for a result of the model editor, which is shown in `view`: the
+    /// opening is marked as that from its start.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn start_open_of_editor(
+        &mut self,
+        ctx: &egui::Context,
+        address: String,
+        view: PageLink,
+    ) {
+        self.open_off_thread(ctx, address, None, false, Some(Box::new(view)));
     }
 
     /// Open the store shown again: it was made again since. Its view stays, on the server's
@@ -378,7 +402,7 @@ impl StudioApp {
         let Some(address) = self.studio.as_ref().and_then(|s| s.dataset.address.clone()) else {
             return;
         };
-        self.open_off_thread(ctx, address, self.open_path.clone(), true);
+        self.open_off_thread(ctx, address, self.open_path.clone(), true, NOT_OF_EDITOR);
     }
 
     fn open_off_thread(
@@ -387,7 +411,10 @@ impl StudioApp {
         address: String,
         path: Option<String>,
         again: bool,
+        of_editor: OfEditor,
     ) {
+        #[cfg(target_arch = "wasm32")]
+        let OfEditor = of_editor;
         let token = self.credential_for(&address);
         let (sender, answer) = mpsc::channel();
         let wake = ctx.clone();
@@ -419,7 +446,7 @@ impl StudioApp {
             path,
             again,
             #[cfg(not(target_arch = "wasm32"))]
-            of_editor: None,
+            of_editor,
             answer,
         });
     }

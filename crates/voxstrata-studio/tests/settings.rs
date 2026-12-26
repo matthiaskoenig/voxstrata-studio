@@ -299,27 +299,53 @@ fn settings_that_cannot_be_written_say_so_and_are_used() {
     assert_eq!(std::fs::read(&folder).unwrap(), b"");
 }
 
+/// Lets nothing be written into `folder` from now on; the permissions it had.
+#[cfg(unix)]
+fn no_writes(folder: &Path) -> std::fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+    let before = std::fs::metadata(folder).unwrap().permissions();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    before
+}
+
+/// A file that a Studio which was killed left on its way does not keep the settings from being
+/// written: the next free name is taken.
 #[test]
-fn a_file_that_cannot_be_read_stays_in_its_place_when_the_new_one_is_not_written() {
+fn a_file_left_on_its_way_does_not_hold_up_the_settings() {
     let root = tempfile::tempdir().unwrap();
-    let file = root.path().join(FILE);
-    std::fs::write(&file, "{").unwrap();
-    // (the new one is written under this name first, and it is taken)
     let taken = format!(".{FILE}.{}.tmp", std::process::id());
     std::fs::write(root.path().join(&taken), "").unwrap();
     let mut h = settled(root.path(), vec![]);
     open_dialog(&mut h);
     type_into(&mut h, "Folder of runs", "/b");
+    until(&mut h, "the settings", |_| root.path().join(FILE).exists());
+    settle(&mut h);
+    assert!(!says(&h, "The settings are not saved"));
+    assert_eq!(kept(root.path()), json!({"runs": "/b"}));
+    assert_eq!(files(root.path()), [taken.as_str(), FILE]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_stays_in_its_place_when_the_new_one_is_not_written() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(FILE);
+    std::fs::write(&file, "{").unwrap();
+    // (the new one is written beside it first, and nothing is written there)
+    let writable = no_writes(root.path());
+    let mut h = settled(root.path(), vec![]);
+    open_dialog(&mut h);
+    type_into(&mut h, "Folder of runs", "/b");
     until_said(&mut h, "The settings are not saved");
     settle(&mut h);
-    assert_eq!(files(root.path()), [taken.as_str(), FILE]);
+    assert_eq!(files(root.path()), [FILE]);
     assert_eq!(std::fs::read(&file).unwrap(), b"{");
     assert_says(
         &h,
         &format!("The file that could not be read is still {}", text(&file)),
     );
     // once it can be written it is, and the old one is beside it
-    std::fs::remove_file(root.path().join(&taken)).unwrap();
+    std::fs::set_permissions(root.path(), writable).unwrap();
     type_into(&mut h, "Folder of runs", "/c");
     until_said(&mut h, "settings.unreadable.json");
     settle(&mut h);
@@ -327,16 +353,17 @@ fn a_file_that_cannot_be_read_stays_in_its_place_when_the_new_one_is_not_written
     assert_eq!(files(root.path()), [FILE, "settings.unreadable.json"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_change_that_was_not_saved_and_is_taken_back_leaves_nothing_to_say() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join(FILE), r#"{"runs": "/a"}"#).unwrap();
-    let taken = format!(".{FILE}.{}.tmp", std::process::id());
-    std::fs::write(root.path().join(taken), "").unwrap();
+    let writable = no_writes(root.path());
     let mut h = settled(root.path(), vec![]);
     open_dialog(&mut h);
     type_into(&mut h, "Folder of runs", "/b");
     until_said(&mut h, "The settings are not saved");
+    std::fs::set_permissions(root.path(), writable).unwrap();
     // (what the toast said is gone with it)
     click(&mut h, "Close");
     settle(&mut h);
@@ -694,6 +721,38 @@ fn a_field_that_is_left_asks_the_program_for_its_version() {
     settle(&mut h);
     assert_says(&h, "voxstrata 9.9.9");
     assert_eq!(starts(&dir), 1);
+}
+
+/// Leaving the dialog is no way of meaning the program that was typed: nothing is started by
+/// Escape or by Close.
+#[test]
+fn a_dialog_that_is_left_after_typing_starts_no_program() {
+    for by_key in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, program) = simulator(json!({"version": "9.9.9"}));
+        let mut h = settled(root.path(), vec![]);
+        open_dialog(&mut h);
+        type_into(&mut h, "Simulator", &text(&program));
+        settle(&mut h);
+        assert_says(&h, ASKS);
+        let shown = |h: &Window| {
+            let field = h.query_by_role_and_label(Role::TextInput, "Simulator");
+            field.is_some()
+        };
+        while shown(&h) {
+            match by_key {
+                // (the first leaves the field)
+                true => h.key_press(Key::Escape),
+                false => click(&mut h, "Close"),
+            }
+            settle(&mut h);
+        }
+        // (longer than a check would wait)
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        settle(&mut h);
+        assert_eq!(starts(&dir), 0, "started by leaving, by the key: {by_key}");
+        assert!(!says(&h, "voxstrata 9.9.9"));
+    }
 }
 
 #[test]

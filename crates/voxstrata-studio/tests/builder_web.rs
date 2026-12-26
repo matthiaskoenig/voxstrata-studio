@@ -971,6 +971,64 @@ fn one_of_several_studies_is_chosen() {
     assert_eq!(study_name(&h), "4nM");
 }
 
+/// The page of a study is isolated when it is loaded, so that a run has all cores: its address says
+/// that a study is open also where no link names the study (a new one, one of an archive), with a
+/// bare `builder`. The link, which is handed on, has none of it.
+#[test]
+fn the_address_of_a_study_without_a_link_says_that_a_study_is_open() {
+    let written = |h: &mut build::Window, query: &str| {
+        build::until(h, query, |h| h.state().address() == query);
+    };
+    let page = Page::default().picks("channel.zip", zipped(str::to_owned));
+    let mut h = page.opens("theme=light");
+    written(&mut h, "theme=light");
+    build::click(&mut h, "New study");
+    written(&mut h, "theme=light&builder");
+    assert!(
+        !h.state().link().contains("builder"),
+        "{}",
+        h.state().link()
+    );
+    build::palette(&mut h, "Open a study ZIP");
+    build::until(&mut h, "the study", |h| study_name(h) == "channel");
+    build::settle(&mut h);
+    assert_eq!(h.state().address(), "theme=light&builder");
+    drop(h);
+    // (alone, where the link says nothing)
+    let mut h = page.opens("");
+    build::click(&mut h, "New study");
+    written(&mut h, "builder");
+}
+
+/// What is edited is asked about once: not again when one of several studies is chosen.
+#[test]
+fn a_study_given_up_for_one_of_several_is_asked_about_once() {
+    let study = build::study::study();
+    let scene = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../voxstrata-doc/tests/studies/channel/scene.json"
+    );
+    let mut entries = vec![zips::entry("scene.json", &std::fs::read(scene).unwrap())];
+    for name in ["0nM.study.json", "4nM.study.json"] {
+        entries.push(zips::entry(name, study.as_bytes()));
+    }
+    let page = Page::default().picks("doses.zip", zips::zip(&entries));
+    let mut h = page.opens("");
+    build::click(&mut h, "New study");
+    build::settle(&mut h);
+    edit(&mut h, 5.0);
+    build::palette(&mut h, "Open a study ZIP");
+    build::until_said(&mut h, "Save the changes to New study?");
+    build::settle(&mut h);
+    build::click(&mut h, "Discard");
+    build::until_said(&mut h, "Which study?");
+    build::settle(&mut h);
+    build::click(&mut h, "4nM.study.json");
+    build::settle(&mut h);
+    assert!(!build::says(&h, "Save the changes"), "it was answered");
+    build::until(&mut h, "the study", |h| study_name(h) == "4nM");
+}
+
 #[test]
 fn an_archive_is_asked_for_again_where_the_browser_told_no_answer() {
     let page = Page::default().picks("channel.zip", zipped(str::to_owned));

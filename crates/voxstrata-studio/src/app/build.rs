@@ -12,8 +12,8 @@ use voxstrata_doc::builder::StudyDoc;
 use voxstrata_doc::command::Command as Edit;
 use voxstrata_doc::lobule::LobuleRun;
 use voxstrata_ui::widgets::{
-    Command, ToastKind, dialog, icon_button, off_because, pill, primary_button, scroll_bar_room,
-    secondary_button, segmented,
+    Command, ToastKind, dialog, from_the_left, icon_button, off_because, pill, primary_button,
+    scroll_bar_room, secondary_button, segmented,
 };
 use voxstrata_ui::{icons, text, theme, theme_in, weight};
 
@@ -312,7 +312,6 @@ impl BuildMode {
     }
 
     /// What was given up for a study that does not come is not given up.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn give_nothing_up(&mut self) {
         self.discarded = None;
     }
@@ -327,6 +326,12 @@ impl BuildMode {
     /// How many checks the page's worker did; none where none is asked.
     pub(super) fn checked_by_worker(&self) -> Option<u64> {
         self.checks.as_ref().and_then(|checks| checks.by_worker())
+    }
+
+    /// Whether the user is asked about the study before the window closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn asks_to_close(&self) -> bool {
+        matches!(self.leaving, Some(Next::Close))
     }
 
     /// Whether a question waits for its answer.
@@ -521,28 +526,31 @@ pub(super) fn title_bar(
                 asks.extend(mode_switch(ui, true));
                 // the buttons first: the name has the room they leave
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let search = icon_button(
-                        ui,
-                        icons::MAGNIFYING_GLASS,
-                        "Search commands",
-                        Some("Ctrl K"),
-                    );
-                    if search.clicked() {
-                        asks.push(Ask::Search);
-                    }
-                    // (a narrow window has it among its commands)
-                    if editor && !narrow {
-                        asks.extend(model_editor_button(ui));
-                    }
-                    // (the panel of the run is on another tab of a narrow window)
-                    let stops = goes && narrow;
-                    match stops {
-                        true => stop_button(ui, &mut asks),
-                        false => run_button(ui, builder, run, narrow, &mut asks),
-                    }
-                    if !builder.doc.read_only() {
-                        edit_buttons(ui, builder, saving, &mut asks);
-                    }
+                    // (in the order they read in, for the keyboard)
+                    from_the_left(ui, "title-bar-buttons", |ui| {
+                        if !builder.doc.read_only() {
+                            edit_buttons(ui, builder, saving, &mut asks);
+                        }
+                        // (the panel of the run is on another tab of a narrow window)
+                        let stops = goes && narrow;
+                        match stops {
+                            true => stop_button(ui, &mut asks),
+                            false => run_button(ui, builder, run, narrow, &mut asks),
+                        }
+                        // (a narrow window has it among its commands)
+                        if editor && !narrow {
+                            asks.extend(model_editor_button(ui));
+                        }
+                        let search = icon_button(
+                            ui,
+                            icons::MAGNIFYING_GLASS,
+                            "Search commands",
+                            Some("Ctrl K"),
+                        );
+                        if search.clicked() {
+                            asks.push(Ask::Search);
+                        }
+                    });
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         name_label(ui, builder);
                     });
@@ -599,17 +607,12 @@ fn run_button(
     }
 }
 
-/// The room that the word of Stop leaves enough of to the study's name and the other buttons, points.
-const STOP_WORD: f32 = 250.0;
-
-/// Stop, in the room of Run: with its word where the bar has room for it.
+/// Stop, in the room of Run: its icon alone, as Run is there, so that nothing in the bar moves as a
+/// run starts.
 fn stop_button(ui: &mut Ui, asks: &mut Vec<Ask>) {
     let size = ui.data(|d| d.get_temp::<egui::Rect>(run_place()));
     let size = size.map_or(egui::Vec2::ZERO, |run| run.size());
-    let label = match ui.available_width() >= STOP_WORD {
-        true => format!("{}  Stop", icons::STOP),
-        false => icons::STOP.to_owned(),
-    };
+    let label = icons::STOP;
     let button = ui.add(egui::Button::new(label).min_size(size));
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
     ui.data_mut(|d| d.insert_temp(stop_place(), button.rect));
@@ -618,8 +621,35 @@ fn stop_button(ui: &mut Ui, asks: &mut Vec<Ask>) {
     }
 }
 
-/// Save, Redo and Undo, from the right.
+/// Undo, Redo and Save, from the left.
 fn edit_buttons(ui: &mut Ui, builder: &Builder, saving: bool, asks: &mut Vec<Ask>) {
+    for (name, icon, keys, label, ask) in [
+        (
+            "Undo",
+            icons::ARROW_U_UP_LEFT,
+            "Ctrl Z",
+            builder.doc.can_undo(),
+            Ask::Undo,
+        ),
+        (
+            "Redo",
+            icons::ARROW_U_UP_RIGHT,
+            "Ctrl Shift Z",
+            builder.doc.can_redo(),
+            Ask::Redo,
+        ),
+    ] {
+        let button = ui.add_enabled_ui(label.is_some(), |ui| {
+            icon_button(ui, icon, name, Some(keys))
+        });
+        let button = match label {
+            Some(label) => button.inner.on_hover_text(label),
+            None => off_because(button.inner, &format!("Nothing to {}", name.to_lowercase())),
+        };
+        if button.clicked() {
+            asks.push(ask);
+        }
+    }
     let can_save = builder.unsaved() && !saving;
     // (a surface has one primary action, and that is Run)
     let save = ui.add_enabled_ui(can_save, |ui| secondary_button(ui, "Save", 56.0));
@@ -634,33 +664,6 @@ fn edit_buttons(ui: &mut Ui, builder: &Builder, saving: bool, asks: &mut Vec<Ask
     };
     if save.clicked() {
         asks.push(Ask::Save);
-    }
-    for (name, icon, keys, label, ask) in [
-        (
-            "Redo",
-            icons::ARROW_U_UP_RIGHT,
-            "Ctrl Shift Z",
-            builder.doc.can_redo(),
-            Ask::Redo,
-        ),
-        (
-            "Undo",
-            icons::ARROW_U_UP_LEFT,
-            "Ctrl Z",
-            builder.doc.can_undo(),
-            Ask::Undo,
-        ),
-    ] {
-        let button = ui.add_enabled_ui(label.is_some(), |ui| {
-            icon_button(ui, icon, name, Some(keys))
-        });
-        let button = match label {
-            Some(label) => button.inner.on_hover_text(label),
-            None => off_because(button.inner, &format!("Nothing to {}", name.to_lowercase())),
-        };
-        if button.clicked() {
-            asks.push(ask);
-        }
     }
 }
 
@@ -697,11 +700,46 @@ pub(super) struct Under<'a> {
     /// Whether what it says scrolls: it does not grow with it by itself then.
     pub(super) scrolls: bool,
     pub(super) show: &'a mut dyn FnMut(&mut Ui, &mut Builder),
+    /// The way back to the model editor, where the study came from there: whether it can be gone
+    /// now, and whether it is asked for.
+    pub(super) way_back: Option<(bool, &'a mut bool)>,
+}
+
+/// The button over the outline of a study that came from the model editor, which leads back to its
+/// model; whether it is pressed.
+fn way_back(ui: &mut Ui, on: bool) -> bool {
+    let label = format!("{}  Edit the model", icons::GRAPH);
+    let button = ui.add_enabled_ui(on, |ui| {
+        let button = ui.add(egui::Button::new(label));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, "Edit the model"));
+        button
+    });
+    let button = match on {
+        true => button
+            .inner
+            .on_hover_text("Open the model this study came from in the model editor"),
+        false => off_because(
+            button.inner,
+            "The model editor is being asked for the model",
+        ),
+    };
+    button.clicked()
 }
 
 /// The outline, and `under` it the panel of the run in the height it needs, or was given.
 fn outline(ui: &mut Ui, builder: &mut Builder, under: Under) {
+    let above = |ui: &mut Ui, back: Option<(bool, &mut bool)>| {
+        let Some((on, asked)) = back else {
+            return;
+        };
+        let height = ui.spacing().interact_size.y + 8.0;
+        let panel = Panel::top("outline-way-back").exact_size(height);
+        panel.frame(Frame::new()).show(ui, |ui| {
+            ui.horizontal(|ui| *asked = way_back(ui, on));
+        });
+    };
     let Some(needed) = under.height else {
+        above(ui, under.way_back);
         return builder.outline(ui);
     };
     let p = theme_in(ui).palette;
@@ -730,6 +768,7 @@ fn outline(ui: &mut Ui, builder: &mut Builder, under: Under) {
     panel
         .frame(Frame::new().fill(p.panel).inner_margin(margin))
         .show(ui, |ui| (under.show)(ui, builder));
+    above(ui, under.way_back);
     builder.outline(ui);
 }
 
@@ -1021,7 +1060,6 @@ impl StudioApp {
     }
 
     /// Whether the user gave up what is not saved of the study open, as it is now.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn given_up(&self) -> bool {
         let open = self.builder.as_ref();
         let present = open.map(|b| (b.document(), b.doc.revision()));
@@ -1433,6 +1471,8 @@ impl StudioApp {
                     let next = match (got, from) {
                         (Got::Several(several), _) => {
                             self.build.several = Some(several);
+                            // (what was given up for the archive is given up for its study)
+                            self.build.discarded = discarded;
                             continue;
                         }
                         (Got::Study(doc, place), from) => Next::Show(from, doc, place),
@@ -1624,6 +1664,10 @@ impl StudioApp {
         let (saving, run) = (self.saving(), self.running.state());
         let goes = self.running.goes();
         let editor = self.has_model_editor();
+        #[cfg(not(target_arch = "wasm32"))]
+        let way_back = self.model_editor.way_back();
+        #[cfg(target_arch = "wasm32")]
+        let way_back: Option<bool> = None;
         let Some(builder) = &mut self.builder else {
             return;
         };
@@ -1633,14 +1677,17 @@ impl StudioApp {
         let running = &mut self.running;
         let (idle, height, scrolls) = (running.idle(), running.height(), running.scrolls());
         let mut show = |ui: &mut Ui, builder: &mut Builder| asked = running.panel(ui, builder);
+        let mut back = false;
         let under = Under {
             idle,
             height,
             scrolls,
             show: &mut show,
+            way_back: way_back.map(|on| (on, &mut back)),
         };
         let views = panels(ui, builder, under);
         asks.extend(asked);
+        asks.extend(back.then_some(Ask::EditModel));
         if views {
             let opening = opening.map(String::as_str);
             let (scene, base) = (&mut self.build.scene, &self.base);
@@ -1850,21 +1897,24 @@ impl Question {
             ui.add_space(14.0);
             let mut focus = None;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for (i, label) in self.buttons.iter().enumerate() {
-                    let button = if i == 0 {
-                        primary_button(ui, label)
-                    } else {
-                        let size = vec2(72.0, t.sizes.control_large);
-                        ui.add(egui::Button::new(*label).min_size(size))
-                    };
-                    if button.clicked() {
-                        pressed = Some(i);
+                // (the primary one stands last, at the right)
+                from_the_left(ui, self.id, |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (i, label) in self.buttons.iter().enumerate().rev() {
+                        let button = if i == 0 {
+                            primary_button(ui, label)
+                        } else {
+                            let size = vec2(72.0, t.sizes.control_large);
+                            ui.add(egui::Button::new(*label).min_size(size))
+                        };
+                        if button.clicked() {
+                            pressed = Some(i);
+                        }
+                        if i == self.focus {
+                            focus = Some(button);
+                        }
                     }
-                    if i == self.focus {
-                        focus = Some(button);
-                    }
-                }
+                });
             });
             // the keyboard is in the question from its start
             if let Some(button) = focus

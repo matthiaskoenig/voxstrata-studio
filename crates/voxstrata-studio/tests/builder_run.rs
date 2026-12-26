@@ -381,6 +381,42 @@ fn a_folder_that_holds_a_study_is_asked_about_and_untouched_until_then() {
 }
 
 #[test]
+fn the_file_of_where_a_study_came_from_is_not_called_a_file_of_the_archive() {
+    // (the archive holds none: the one in the folder says where another study came from, and goes)
+    let bench = Bench::new(json!({}));
+    let folder = new_folder(&bench, "there");
+    std::fs::write(folder.join("voxstrata-studio.json"), "older").unwrap();
+    let mut h = takes_in(&bench, None, &[&folder, &folder]);
+    click(&mut h, "Take in an archive");
+    until_said(&mut h, "Replace the file?");
+    let goes = "voxstrata-studio.json, which says where the study in that folder came from. It \
+        is removed: this archive does not say where it came from.";
+    assert_says(&h, &format!("{} already holds {goes}", folder.display()));
+    assert!(!says(&h, "of the archive"));
+    assert!(!says(&h, "What it holds is lost."));
+    click(&mut h, "Cancel");
+    settle(&mut h);
+    // beside a file of the archive it is told apart from it
+    std::fs::write(folder.join("study.json"), "mine").unwrap();
+    palette(&mut h, "Take in a study archive");
+    until_said(&mut h, "Replace the files?");
+    let holds = format!(
+        "{} already holds a file of the archive: study.json.",
+        folder.display()
+    );
+    assert_says(&h, &holds);
+    assert_says(&h, "What it holds is lost.");
+    assert_says(&h, &format!("It also holds {goes}"));
+    // (the question is laid out anew for what it holds now)
+    settle_drawn(&mut h);
+    click(&mut h, "Replace");
+    until(&mut h, "the study", |h| {
+        is_at(h, &folder.join("study.json"))
+    });
+    assert!(!folder.join("voxstrata-studio.json").exists());
+}
+
+#[test]
 fn what_a_studio_that_was_killed_left_in_the_folder_is_told() {
     let bench = Bench::new(json!({}));
     let folder = new_folder(&bench, "there");
@@ -1003,6 +1039,32 @@ fn a_view_at_the_newest_time_ends_at_the_last_one() {
     assert_eq!(h.state().time(), TIMES.len() - 1, "and stays shown");
 }
 
+/// In a narrow window Stop stands where Run stood, in its size: nothing in the bar moves as a run
+/// starts.
+#[test]
+fn stop_takes_the_room_of_run_in_a_narrow_window() {
+    let bench = Bench::gated(json!({}));
+    let mut h = bench.channel();
+    h.set_size(egui::vec2(700.0, 800.0));
+    settle(&mut h);
+    let in_bar = |h: &Window, name: &str| {
+        let all = h.query_all_by_role_and_label(Role::Button, name);
+        let mut all = all.map(|node| node.rect()).filter(|rect| rect.top() < 40.0);
+        all.next().unwrap_or_else(|| panic!("no {name} in the bar"))
+    };
+    let (run_at, save_at) = (in_bar(&h, "Run"), in_bar(&h, "Save"));
+    run(&mut h);
+    let stops = |h: &Window| h.query_all_by_role_and_label(Role::Button, "Stop").count();
+    until(&mut h, "Stop", |h| stops(h) > 0);
+    settle(&mut h);
+    assert_eq!(in_bar(&h, "Stop"), run_at);
+    assert_eq!(in_bar(&h, "Save"), save_at);
+    let stop = h.query_all_by_role_and_label(Role::Button, "Stop").next();
+    stop.unwrap().click();
+    h.step();
+    assert_eq!(ended(&mut h), RunEnd::Stopped);
+}
+
 #[test]
 fn a_run_that_is_stopped_says_where_and_keeps_its_store() {
     let bench = Bench::gated(json!({}));
@@ -1455,6 +1517,47 @@ fn closing_waits_until_an_archive_is_taken_in() {
     assert!(!says(&h, "Taking in the archive"));
     assert!(step(&mut h).is_empty());
     assert!(close(&mut h).is_empty(), "nothing holds it");
+}
+
+/// What was taken in while the window waited to close is not lost where the window stays after
+/// all: the study is opened as it would have been.
+#[test]
+fn an_archive_taken_in_while_the_window_closes_is_opened_where_it_stays() {
+    let (bench, disk) = (Bench::new(json!({})), Arc::new(Slow::default()));
+    let folder = new_folder(&bench, "taken");
+    let zip = bench.dir.path().join("channel.zip");
+    std::fs::write(&zip, archive_of(&bench.study, None)).unwrap();
+    let (with, given) = (bench.app(), disk.clone());
+    let (zips, folders) = (picks(&[&zip]), picks(&[&folder]));
+    let mut h = bench.window(Some(&bench.study.clone()), |app| {
+        with(app)
+            .with_files(given)
+            .with_archive_picker(Box::new(zips))
+            .with_folder_picker(Box::new(folders))
+    });
+    let go = disk.hold();
+    palette(&mut h, "Take in a study archive");
+    until(&mut h, "the disk", |_| disk.held.lock().unwrap().is_none());
+    assert_eq!(close(&mut h), [ViewportCommand::CancelClose]);
+    wait(&mut h);
+    assert_says(&h, "Taking in the archive");
+    // the study open is edited while the window waits (as by undoing with the keyboard)
+    h.state_mut().edit_study(set("/time/dt", json!(0.5)));
+    h.step();
+    go.send(()).unwrap();
+    until_said(&mut h, "Save the changes");
+    settle_drawn(&mut h);
+    click(&mut h, "Cancel");
+    // the window stays, and the study that was taken in comes as it would have
+    until_said(&mut h, "Save the changes");
+    settle_drawn(&mut h);
+    click(&mut h, "Discard");
+    let taken = folder.join("study.json");
+    until(&mut h, "the study that was taken in", |h| {
+        let builder = h.state().builder();
+        builder.is_some_and(|b| b.place == Place::Disk(taken.clone()))
+    });
+    assert!(step(&mut h).is_empty(), "the window stays");
 }
 
 #[test]

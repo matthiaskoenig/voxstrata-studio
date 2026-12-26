@@ -916,7 +916,7 @@ fn text_over_a_view_looks_the_same_in_both_themes() {
             for (((what, _), (a, ra)), (b, rb)) in OVER_VIEWS.iter().zip(dark).zip(light) {
                 let (ratio, wider) = (b / a, rb.width() / ra.width());
                 println!("{at} x{ppp} {what}: ink {ratio:.3}, width {wider:.4}");
-                if !(0.9..=1.1).contains(&ratio) {
+                if !(0.93..=1.08).contains(&ratio) {
                     wrong.push(format!("{what} on {at} at {ppp}: ink {ratio:.3}"));
                 }
                 if (wider - 1.0).abs() > 0.04 || (ra.height() - rb.height()).abs() > 0.01 {

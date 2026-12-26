@@ -49,6 +49,8 @@ pub enum EditorLoads {
     /// Its address led to a page of Studio's own origin, which no policy kept out
     /// ([`EditorAddress::frame_policy`]): it is taken away.
     OwnOrigin,
+    /// The browser made no frame for it, or took none into the page: its console says why.
+    Failed,
 }
 
 /// The frame of the page that holds the editor.
@@ -375,8 +377,8 @@ impl EditorPane {
             EditorLoads::Unsupported => say(
                 ui,
                 "This browser does not show the model editor here",
-                "The page of a study or of a run is isolated from other hosts, and this browser \
-                 shows none of their pages in it. The editor works in a new tab.",
+                "This page is isolated from other hosts, as a run on all cores needs it, and \
+                 this browser shows none of their pages in it. The editor works in a new tab.",
             ),
             EditorLoads::Elsewhere => say(
                 ui,
@@ -389,6 +391,12 @@ impl EditorPane {
                 "The model editor is not shown",
                 "Its address leads on to a page of Studio's own host. Give the address of one on \
                  another host or port.",
+            ),
+            EditorLoads::Failed => say(
+                ui,
+                "The model editor is not shown",
+                "This browser made no frame for the model editor: its console says why. The \
+                 editor works in a new tab.",
             ),
         }
     }

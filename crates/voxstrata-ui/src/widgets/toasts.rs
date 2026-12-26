@@ -67,6 +67,21 @@ impl Toasts {
         ctx.request_repaint();
     }
 
+    /// Takes over what `other` shows and counts, each toast with the time it has left: for a
+    /// window whose messages change their owner (a store that opens has its own), so that none is
+    /// cut off or told twice.
+    pub fn take_from(&mut self, other: &mut Toasts) {
+        let other = std::mem::take(other);
+        self.added += other.added;
+        self.told.extend(other.told);
+        let excess = self.told.len().saturating_sub(Self::TOLD_KEPT);
+        self.told.drain(..excess);
+        self.toasts.extend(other.toasts);
+        self.toasts.sort_by(|a, b| a.shown.total_cmp(&b.shown));
+        let excess = self.toasts.len().saturating_sub(Self::MAX);
+        self.toasts.drain(..excess);
+    }
+
     /// The number of toasts added so far (also those merged or gone).
     pub fn added(&self) -> usize {
         self.added

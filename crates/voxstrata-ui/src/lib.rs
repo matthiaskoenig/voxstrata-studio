@@ -103,6 +103,19 @@ pub fn font_in(ui: &egui::Ui, font: egui::FontId) -> egui::FontId {
     }
 }
 
+/// [`font_in`] for what is painted on a view itself, with no `Ui` of an overlay: views are dark in
+/// every theme, and text that is light on them is heavier in the light theme.
+pub fn font_over_view(ctx: &egui::Context, font: egui::FontId) -> egui::FontId {
+    if theme(ctx).kind == ThemeKind::GraphiteLight {
+        egui::FontId::new(
+            font.size,
+            fonts::over_views(font.family, ctx.pixels_per_point()),
+        )
+    } else {
+        font
+    }
+}
+
 /// Whether text in `ui` takes a heavier weight: it is light on a dark view, in the theme that
 /// draws its glyphs as they are (egui makes those of a dark theme heavier, for all text of a
 /// theme alike).

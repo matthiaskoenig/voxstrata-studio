@@ -248,6 +248,7 @@ fn the_service_is_started_from_the_settings_when_it_is_asked_for() {
     assert_eq!(editor.lines("pids.txt").len(), 1);
     // stopped, it is not spoken of any more
     settle(&mut h);
+    assert_tab_goes_from_the_left(&mut h, &["Stop", "Start again"]);
     click(&mut h, "Stop");
     until_said(&mut h, "The service does not run.");
     // (the bar is drawn before the dialog: a service that ends between the two is still in it)
@@ -288,10 +289,14 @@ fn a_service_that_ends_says_its_last_lines_and_starts_again() {
 
 #[test]
 fn an_end_is_told_where_the_dialog_is_closed() {
-    let editor = Editor::new(json!({"exit": 4}));
+    // (it ends once the dialog is closed: one that ends before that is said in the dialog)
+    let editor = Editor::new(json!({"exit": 4, "exit_until": "go"}));
     let mut h = editor.window(None);
     open(&mut h);
+    until(&mut h, "the dialog", |h| button(h, "Close"));
     h.key_press(Key::Escape);
+    until(&mut h, "no dialog", |h| !button(h, "Close"));
+    std::fs::write(editor.bench.dir.path().join("service/go"), "").unwrap();
     until_said(&mut h, "The model editor's service ended with code 4.");
     assert!(!button(&h, "Start again"));
     is(&mut h, "ended");

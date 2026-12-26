@@ -314,9 +314,21 @@ impl StudioApp {
         let Some(Several { name, shelf, .. }) = self.build.several.take() else {
             return;
         };
-        if let Some(study) = chosen {
-            let study = Some(study);
-            self.leave(Next::Open(Where::Shelf { name, shelf, study }));
+        match chosen {
+            Some(study) => {
+                let next = Next::Open(Where::Shelf {
+                    name,
+                    shelf,
+                    study: Some(study),
+                });
+                // (what was given up for the archive was asked about before it was read)
+                match self.given_up() {
+                    true => self.go(next),
+                    false => self.leave(next),
+                }
+            }
+            // (the study that was given up for it stays)
+            None => self.build.give_nothing_up(),
         }
         ctx.request_repaint();
     }
@@ -457,6 +469,8 @@ impl StudioApp {
                 })),
                 "files": files,
                 "panels": [b.outline_shown, b.form_shown, b.messages_shown],
+                // a field asked for that the form has not shown yet
+                "reveals": b.reveals(),
             })
         });
         let seen = self.scene_seen();

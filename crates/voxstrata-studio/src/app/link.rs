@@ -900,6 +900,24 @@ impl StudioApp {
         }
     }
 
+    /// The query of the page's address where that of the window's link is `link`: the same, and a
+    /// bare `builder` where a study is open that no link names (a new one, one of an archive or of
+    /// a folder; not a demo, which its `scene` names). The page of a study is isolated as it is loaded, for a run on all cores
+    /// (`index.html`), and a page that was opened for a store is not: with this it is, once it is
+    /// loaded again. A bare `builder` opens nothing.
+    fn address_of(&self, link: &str) -> String {
+        // (a demo is named by its `scene`, which isolates the page as well)
+        let demo = link.split('&').any(|part| part.starts_with("scene="));
+        let named = demo || self.builder_link().is_some();
+        if !self.in_page() || self.builder.is_none() || named {
+            return link.to_owned();
+        }
+        match link.is_empty() {
+            true => "builder".to_owned(),
+            false => format!("{link}&builder"),
+        }
+    }
+
     /// Write the window's link to its address where it changed: not while the link's own work
     /// is under way (its store, points, geometry and slide opened, its session's ranges read),
     /// nor while a pointer drags, nor more often than [`WRITE_EVERY`].
@@ -907,7 +925,8 @@ impl StudioApp {
         if self.opening.is_some() || self.studio.as_deref().is_some_and(Studio::link_pending) {
             return;
         }
-        let query = self.link_query();
+        let link = self.link_query();
+        let query = self.address_of(&link);
         if self.address.written.as_deref() == Some(query.as_str()) {
             return;
         }
@@ -925,7 +944,7 @@ impl StudioApp {
             write(&query);
         }
         let document = self.told_document();
-        self.tell_view(&query, document);
+        self.tell_view(&link, document);
         self.address = Address {
             written: Some(query),
             at: now,

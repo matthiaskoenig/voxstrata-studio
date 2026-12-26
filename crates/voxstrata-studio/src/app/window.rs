@@ -239,14 +239,21 @@ impl StudioApp {
         let running = &mut self.running;
         let (idle, height, scrolls) = (running.idle(), running.height(), running.scrolls());
         let mut show = |ui: &mut Ui, b: &mut Builder| asked = running.panel(ui, b);
+        #[cfg(not(target_arch = "wasm32"))]
+        let way_back = self.model_editor.way_back();
+        #[cfg(target_arch = "wasm32")]
+        let way_back: Option<bool> = None;
+        let mut back = false;
         let under = build::Under {
             idle,
             height,
             scrolls,
             show: &mut show,
+            way_back: way_back.map(|on| (on, &mut back)),
         };
         let views = study.is_none_or(|b| build::panels(ui, b, under));
         asks.extend(asked);
+        asks.extend(back.then_some(build::Ask::EditModel));
         // a store of no times and no slice to move (a slide's geometry) has no timeline
         if views && (!s.times.is_empty() || s.presenter.slice_bar(&s.doc).is_some()) {
             let shown = Panel::bottom("timeline")
@@ -571,9 +578,12 @@ impl StudioApp {
             .studio
             .as_ref()
             .map_or(self.theme_kind, |s| s.theme_kind);
-        if let Some(old) = &self.studio {
+        // (the messages of the window and of the store before go on in the store that comes)
+        let mut said = std::mem::take(&mut self.toasts);
+        if let Some(old) = &mut self.studio {
             self.session.keep(&old.doc, old.dataset.mesh().is_some());
             self.theme_choice = old.doc.shared.theme;
+            said.take_from(&mut old.toasts);
         }
         // the last store's GPU memory goes before the next takes its own
         self.studio = None;
@@ -581,6 +591,7 @@ impl StudioApp {
         let label = self.server.as_ref().map(|v| v.label().to_owned());
         self.tell_opened(&dataset);
         let mut studio = Studio::new(&self.base, dataset, theme_kind, label);
+        studio.toasts.take_from(&mut said);
         studio.refresh.set_every(self.refresh_every);
         // (a server which answered as one: an address no server answers at names none)
         studio.from_server = self

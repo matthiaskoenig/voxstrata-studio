@@ -80,6 +80,11 @@ impl Editing {
         self.origin.is_some() && self.wanted.is_none()
     }
 
+    /// Whether the study open has a way back to its model: whether that can be gone now.
+    pub(super) fn way_back(&self) -> Option<bool> {
+        self.origin.is_some().then(|| self.is_on())
+    }
+
     /// Whether the service is being asked for the composition.
     pub(super) fn is_asking(&self) -> bool {
         self.asked.in_flight() > 0

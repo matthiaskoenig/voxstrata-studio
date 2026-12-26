@@ -178,26 +178,32 @@ impl Studio {
             .show(ui.ctx(), |ui| {
                 Frame::new()
                     .fill(p.overlay)
-                    .stroke(Stroke::new(1.0, p.error))
+                    // (the red of a dark ground, as that of its icon)
+                    .stroke(Stroke::new(1.0, t.on_overlay().palette.error))
                     .corner_radius(t.radii.popover)
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_max_width((area.width() - 48.0).max(200.0));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(icons::WARNING).color(p.error).size(16.0));
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("{}: {why}", crate::refresh::FAILED))
-                                        .color(p.overlay_text),
-                                )
-                                .wrap(),
-                            );
-                            if ui.button("Retry").clicked() {
-                                self.refresh.ask();
-                            }
+                        // (on the views, which are dark in every theme: its words and its button
+                        // are those of an overlay)
+                        over_view(ui, egui::UiBuilder::new(), |ui| {
+                            self.refresh_failed_words(ui, why);
                         });
                     });
             });
+    }
+
+    /// What the notice says, and its button.
+    fn refresh_failed_words(&mut self, ui: &mut Ui, why: &str) {
+        let p = theme_in(ui).palette;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icons::WARNING).color(p.error).size(16.0));
+            let words = RichText::new(format!("{}: {why}", crate::refresh::FAILED));
+            ui.add(egui::Label::new(words.color(p.text)).wrap());
+            if ui.button("Retry").clicked() {
+                self.refresh.ask();
+            }
+        });
     }
 
     /// Read the store again when due; at more times written, drop what the views hold of them

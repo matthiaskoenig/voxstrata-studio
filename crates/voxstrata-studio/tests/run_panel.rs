@@ -893,6 +893,9 @@ fn the_start_page_of_the_web_lists_the_demos() {
         settle(&mut h);
         assert_eq!(h.state().builder().unwrap().name(), name);
         assert_eq!(query(&h), format!("scene={scene}"));
+        // (the page's address is the link: its scene says already that a study is open)
+        let address = format!("scene={scene}");
+        until(&mut h, "the address", |h| h.state().address() == address);
     }
     click(&mut h, "New study");
     settle(&mut h);
@@ -915,10 +918,8 @@ fn a_narrow_window_shows_the_views_once_the_demo_has_a_result() {
     assert!(says(&h, "Radius (µm)"));
     // (the panel of the run is on another tab)
     assert!(!says(&h, "Target"));
-    // (its bar has room for the word)
+    // (Stop is its icon in the room of Run, `stop_takes_the_room_of_run_in_a_narrow_window`)
     h.step();
-    let stop = h.get_by_role_and_label(Role::Button, "Stop").rect();
-    assert!(stop.width() > 48.0, "{stop:?}");
     click(&mut h, "Stop");
     ended(&mut h);
     assert_eq!(worker.stops(), 1);

@@ -109,7 +109,10 @@ impl StudioApp {
             None => {}
             Some(0) => {
                 self.running.closing = Closing::Stopping;
-                self.stop_run();
+                // what the question named, and no more: a run on a server goes on there
+                if let Some(run) = self.running.run.as_mut().filter(|run| run.goes()) {
+                    run.runner.stop();
+                }
                 self.stop_mesh();
                 // (together with these, while the window still draws)
                 if self.model_editor.simulates() {

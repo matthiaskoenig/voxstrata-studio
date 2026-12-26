@@ -117,6 +117,47 @@ fn a_growing_mesh_is_followed_at_its_last_time_and_not_before_it() {
     assert_eq!(h.state().time(), 0);
 }
 
+/// How much is drawn in `rect` of `picture` over its darkest pixel.
+fn ink(picture: &image::RgbaImage, rect: egui::Rect) -> f32 {
+    let (xs, ys) = (rect.x_range(), rect.y_range());
+    let xs = (xs.min as u32)..(xs.max as u32);
+    let pixels = xs.flat_map(|x| ((ys.min as u32)..(ys.max as u32)).map(move |y| (x, y)));
+    let light = |(x, y)| {
+        picture.get_pixel(x, y).0[..3]
+            .iter()
+            .map(|c| f32::from(*c))
+            .sum()
+    };
+    let pixels: Vec<f32> = pixels.map(light).collect();
+    let floor = pixels.iter().copied().fold(f32::INFINITY, f32::min);
+    pixels.iter().map(|l| l - floor).sum()
+}
+
+/// The notice stands over the views, which are dark in every theme: its words are as strong in the
+/// light theme as in the dark one, as all text there.
+#[test]
+fn the_notice_of_a_failed_refresh_is_as_strong_in_both_themes() {
+    let of = |theme: &str| {
+        let (_dir, path) = written(&cubes().written(1));
+        let mut h = window(&path, &format!("&theme={theme}"));
+        std::fs::write(path.join("zarr.json"), "{").unwrap();
+        h.state_mut().refresh();
+        until(&mut h, "the failure", |a| a.refresh_failed().is_some());
+        settle(&mut h);
+        let words = h.get_by_label_contains(voxstrata_studio::refresh::FAILED);
+        let rect = words.rect();
+        let picture = h.render().expect("a picture");
+        (ink(&picture, rect), rect)
+    };
+    let ((dark, at), (light, at_light)) = (of("dark"), of("light"));
+    assert!((at.height() - at_light.height()).abs() < 0.01);
+    let ratio = light / dark;
+    assert!(
+        (0.9..=1.1).contains(&ratio),
+        "light against dark: {ratio:.3}"
+    );
+}
+
 #[test]
 fn a_failed_refresh_of_a_mesh_is_said_until_one_succeeds() {
     let (_dir, path) = written(&cubes().written(1));
