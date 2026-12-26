@@ -642,12 +642,18 @@ fn wasm_tests() -> Result<(), String> {
         println!("     {result}");
         Ok(())
     } else {
-        let failed: Vec<&str> = text
+        let mut failed: Vec<&str> = text
             .lines()
             .filter(|l| l.contains("FAILED") || l.contains("panicked") || l.starts_with("error"))
             .take(12)
             .collect();
-        Err(format!("{result} {failed:?}"))
+        if failed.is_empty() {
+            // (it ended without a result, as where the driver or the browser did not start: its
+            // last lines say why)
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            failed = lines[lines.len().saturating_sub(12)..].to_vec();
+        }
+        Err(format!("{result} {} {failed:?}", out.status))
     }
 }
 
