@@ -14,15 +14,6 @@ const ANSWER_LIMIT: u64 = 256 << 20;
 /// The longest it may take until the service takes a connection.
 const CONNECT: Duration = Duration::from_secs(10);
 
-/// How a file of the editor is asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Method {
-    /// The whole file.
-    Get,
-    /// Only what is said of it.
-    Head,
-}
-
 /// An answer to a request for a file of the editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
@@ -37,9 +28,18 @@ pub struct Page {
 /// Why the service gave no answer that can be passed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum UpstreamError {
-    /// Nothing answers at its address, or not in time, or the answer broke off.
+    /// Nothing answers at its address, or the answer broke off.
     #[error("The model editor's service does not answer. Restart it in Studio.")]
     Gone,
+    /// It took the call and gave no answer in the time a call may take.
+    #[error(
+        "The model editor's service gave no answer within {seconds} s. It may still be at work: \
+         try again later, or restart it in Studio."
+    )]
+    TimedOut {
+        /// The time a call may take, in s.
+        seconds: u64,
+    },
     /// The answer is larger than Studio reads.
     #[error("The model editor's service answered with more than {} MiB, the most Studio reads.", ANSWER_LIMIT >> 20)]
     TooLarge,
@@ -51,7 +51,7 @@ pub trait Upstream: Send + Sync {
     fn post(&self, body: &[u8]) -> Result<(u16, Vec<u8>), UpstreamError>;
 
     /// The file of the editor at `path` (with its query, `/` first).
-    fn page(&self, method: Method, path: &str) -> Result<Page, UpstreamError>;
+    fn page(&self, path: &str) -> Result<Page, UpstreamError>;
 }
 
 /// The service at an address.
@@ -59,6 +59,8 @@ pub struct HttpUpstream {
     /// The address without a `/` at its end.
     base: String,
     agent: ureq::Agent,
+    /// The time an answer may take.
+    within: Duration,
 }
 
 impl HttpUpstream {
@@ -85,6 +87,7 @@ impl HttpUpstream {
         HttpUpstream {
             base: base.as_str().trim_end_matches('/').to_owned(),
             agent,
+            within,
         }
     }
 }
@@ -96,36 +99,42 @@ impl Upstream for HttpUpstream {
             .post(format!("{}/rpc", self.base))
             .header("Content-Type", "application/json")
             .send(body);
-        let page = read(answer)?;
+        let page = self.read(answer)?;
         Ok((page.status, page.body))
     }
 
-    fn page(&self, method: Method, path: &str) -> Result<Page, UpstreamError> {
+    fn page(&self, path: &str) -> Result<Page, UpstreamError> {
         // (what follows a host without a `/` would be read as part of it)
         let url = format!("{}/{}", self.base, path.strip_prefix('/').unwrap_or(path));
-        read(match method {
-            Method::Get => self.agent.get(url).call(),
-            Method::Head => self.agent.head(url).call(),
-        })
+        self.read(self.agent.get(url).call())
     }
 }
 
-/// The whole of `answer`.
-fn read(
-    answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<Page, UpstreamError> {
-    let mut answer = answer.map_err(|_| UpstreamError::Gone)?;
-    let content_type = answer.headers().get("content-type");
-    let content_type = content_type.and_then(|kind| kind.to_str().ok());
-    let content_type = content_type.map(str::to_owned);
-    let body = answer.body_mut().with_config().limit(ANSWER_LIMIT);
-    let body = body.read_to_vec().map_err(|e| match e {
-        ureq::Error::BodyExceedsLimit(_) => UpstreamError::TooLarge,
-        _ => UpstreamError::Gone,
-    })?;
-    Ok(Page {
-        status: answer.status().as_u16(),
-        content_type,
-        body,
-    })
+impl HttpUpstream {
+    /// The whole of `answer`.
+    fn read(
+        &self,
+        answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<Page, UpstreamError> {
+        let failed = |e: ureq::Error| match e {
+            ureq::Error::BodyExceedsLimit(_) => UpstreamError::TooLarge,
+            // (the time to reach it is not the time of a call: nothing took the call then)
+            ureq::Error::Timeout(ureq::Timeout::Connect) => UpstreamError::Gone,
+            ureq::Error::Timeout(_) => UpstreamError::TimedOut {
+                seconds: self.within.as_secs(),
+            },
+            _ => UpstreamError::Gone,
+        };
+        let mut answer = answer.map_err(failed)?;
+        let content_type = answer.headers().get("content-type");
+        let content_type = content_type.and_then(|kind| kind.to_str().ok());
+        let content_type = content_type.map(str::to_owned);
+        let body = answer.body_mut().with_config().limit(ANSWER_LIMIT);
+        let body = body.read_to_vec().map_err(failed)?;
+        Ok(Page {
+            status: answer.status().as_u16(),
+            content_type,
+            body,
+        })
+    }
 }

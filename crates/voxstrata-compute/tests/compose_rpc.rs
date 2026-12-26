@@ -7,14 +7,15 @@ mod supervised;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use supervised::BOUND;
 use voxstrata_compute::compose::rpc::{Answer, Asked, BODY_LIMIT, Core};
-use voxstrata_compute::compose::upstream::{HttpUpstream, Method, UpstreamError};
+use voxstrata_compute::compose::upstream::{HttpUpstream, UpstreamError};
 use voxstrata_compute::serve::Url;
 use voxstrata_devhost::compose::{FakeCompose, Heard};
 use voxstrata_io::testing::Result5Builder;
@@ -95,7 +96,7 @@ fn listing(store: &Path) -> Value {
 }
 
 #[test]
-fn a_call_studio_does_not_know_passes_byte_for_byte() {
+fn the_answer_to_a_call_studio_does_not_know_passes_byte_for_byte() {
     // (its spaces, its numbers and its characters as they stand)
     let answer =
         "{\"jsonrpc\": \"2.0\",  \"id\": 1, \"result\": [1.50, 1e2, \"\\u00b5m\", \"\u{b5}m\"]}\n";
@@ -111,7 +112,9 @@ fn a_call_studio_does_not_know_passes_byte_for_byte() {
         let got = bench.core.answer(request.as_bytes());
         assert_eq!((got.status, got.body), (200, answer.as_bytes().to_vec()));
         let heard = heard(&fake.asked);
-        assert_eq!(heard.body, request.as_bytes());
+        // (the call itself is written out again from what the core read)
+        let read: Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(heard.body, read.to_string().as_bytes());
         assert!(heard.head.starts_with("POST /rpc "), "{}", heard.head);
         let head = heard.head.to_ascii_lowercase();
         assert!(
@@ -122,14 +125,13 @@ fn a_call_studio_does_not_know_passes_byte_for_byte() {
             assert!(!head.contains(header), "{head}");
         }
     }
-    // an error of the service, one of no method, and what is no JSON
+    // an error of the service and one of no method
     let refused = bench.call("composition.open", json!({"path": "none"}));
     assert_eq!(
         refused["error"],
         json!({"code": 1, "message": "It is not there."})
     );
     assert_eq!(bench.call("no.such", json!({}))["error"]["code"], -32601);
-    assert_eq!(json(&bench.core.answer(b"{"))["error"]["code"], -32700);
     // a notification has no answer
     let notification = json!({"jsonrpc": "2.0", "method": "library.list"}).to_string();
     let got = bench.core.answer(notification.as_bytes());
@@ -155,6 +157,101 @@ fn a_batch_or_a_call_too_large_does_not_reach_the_service() {
     }
     assert_eq!(bench.core.answer(&vec![b' '; BODY_LIMIT + 1]).status, 413);
     assert!(fake.asked.try_recv().is_err());
+}
+
+/// `text` as UTF-16, the low byte first, behind its mark.
+fn utf16(text: &str) -> Vec<u8> {
+    let units = std::iter::once(0xfeff).chain(text.encode_utf16());
+    units.flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn what_the_core_cannot_read_as_one_call_never_reaches_the_service() {
+    // (a reader that takes more than Studio's, as the service's does, would open a result in a
+    // window of its own, or simulate, unheard)
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCompose::start(&listing(&result(dir.path())));
+    let bench = Bench::new(&fake.address);
+    let open = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"runs.open\",\
+        \"params\":{\"id\":\"run-1\",\"field\":\"S\",\"time\":0.1,\"depth\":0}}";
+    let simulate =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"composition.simulate\",\"params\":{}}";
+    let with = |params: &str| open.replace("\"depth\":0", &format!("\"depth\":0,{params}"));
+    let deep = with(&format!("\"x\":{}{}", "[".repeat(200), "]".repeat(200)));
+    let no_json: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a mark before a call",
+            [b"\xef\xbb\xbf", open.as_bytes()].concat(),
+        ),
+        (
+            "a mark before a batch",
+            format!("\u{feff}[{open},{simulate}]").into_bytes(),
+        ),
+        ("UTF-16", utf16(open)),
+        ("UTF-16 of a batch", utf16(&format!("[{simulate}]"))),
+        ("NaN", with("\"x\":NaN").into_bytes()),
+        ("Infinity", with("\"x\":-Infinity").into_bytes()),
+        ("half a pair", with("\"x\":\"\\ud800\"").into_bytes()),
+        ("200 levels", deep.into_bytes()),
+        (
+            "a second call behind the first",
+            format!("{open}{simulate}").into_bytes(),
+        ),
+        ("text behind the call", format!("{simulate} x").into_bytes()),
+        (
+            "bytes that are no text",
+            [open.as_bytes(), b"\xff"].concat(),
+        ),
+        ("half a call", b"{".to_vec()),
+        ("nothing", Vec::new()),
+    ];
+    let no_call: Vec<(&str, Vec<u8>)> = vec![
+        ("a batch", format!("[{open}]").into_bytes()),
+        (
+            "a batch behind spaces",
+            format!(" \t\r\n[{simulate}]").into_bytes(),
+        ),
+        ("an empty batch", b"[]".to_vec()),
+        ("a text", b"\"runs.open\"".to_vec()),
+        ("a number", b"1".to_vec()),
+        ("null", b"null".to_vec()),
+    ];
+    let cases = no_json
+        .iter()
+        .map(|case| (-32700, case))
+        .chain(no_call.iter().map(|case| (-32600, case)));
+    for (code, (name, body)) in cases {
+        let got = bench.core.answer(body);
+        assert_eq!(got.status, 200, "{name}");
+        let got = json(&got);
+        assert_eq!(
+            (&got["jsonrpc"], &got["id"], &got["error"]["code"]),
+            (&json!("2.0"), &Value::Null, &json!(code)),
+            "{name}: {got}"
+        );
+        assert!(!bench.core.simulating(), "{name}");
+        let reached = fake.asked.try_recv().map(|heard| heard.body);
+        assert!(reached.is_err(), "{name} reached the service: {reached:?}");
+        assert!(bench.told().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn the_service_hears_the_call_as_the_core_read_it() {
+    let fake = FakeCompose::start(&json!({"results": {"library.list": ["one"]}}));
+    let bench = Bench::new(&fake.address);
+    // of a key written twice both readers keep the last: the service gets no first to weigh
+    let twice = "{\"method\":\"runs.open\",\"params\":{\"field\":\"S\"},\"jsonrpc\":\"2.0\",\
+        \"id\":1, \"method\":\"library.list\",\"params\":{\"x\":1.50,\"unit\":\"\\u00b5m\"}}";
+    let got = bench.core.answer(twice.as_bytes());
+    assert_eq!(json(&got)["result"], json!(["one"]));
+    let heard = heard(&fake.asked);
+    assert_eq!(
+        String::from_utf8(heard.body).unwrap(),
+        "{\"method\":\"library.list\",\"params\":{\"x\":1.5,\"unit\":\"\u{b5}m\"},\
+         \"jsonrpc\":\"2.0\",\"id\":1}"
+    );
+    assert!(bench.told().is_empty());
 }
 
 #[test]
@@ -394,7 +491,7 @@ fn the_editors_files_pass_with_their_type() {
         "/assets/a.css": {"type": "text/css", "text": "a { color: red }"},
     }}));
     let bench = Bench::new(&fake.address);
-    let css = bench.core.page(Method::Get, "/assets/a.css?v=1").unwrap();
+    let css = bench.core.page("/assets/a.css?v=1").unwrap();
     assert_eq!(
         (css.status, css.content_type.as_deref()),
         (200, Some("text/css"))
@@ -403,20 +500,16 @@ fn the_editors_files_pass_with_their_type() {
     let asked = heard(&fake.asked).head;
     assert!(asked.starts_with("GET /assets/a.css?v=1 "), "{asked}");
     assert!(!asked.to_ascii_lowercase().contains("\ncookie:"), "{asked}");
-    let index = bench.core.page(Method::Get, "/").unwrap();
+    let index = bench.core.page("/").unwrap();
     assert_eq!(index.content_type.as_deref(), Some("text/html"));
     heard(&fake.asked);
-    // the service answers no HEAD: its status passes too
-    let head = bench.core.page(Method::Head, "/").unwrap();
-    assert_eq!((head.status, head.body), (501, Vec::new()));
-    assert!(heard(&fake.asked).head.starts_with("HEAD / "));
     // no path leads to another host
     for path in [
         "//example.invalid/a",
         "@example.invalid/a",
         "http://example.invalid/a",
     ] {
-        assert_eq!(bench.core.page(Method::Get, path).unwrap().status, 200);
+        assert_eq!(bench.core.page(path).unwrap().status, 200);
         heard(&fake.asked);
     }
 }
@@ -444,10 +537,13 @@ fn saved_results_offer_open_in_studio() {
 
 #[test]
 fn a_service_that_is_gone_is_said() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let gone = |address: &str| {
+    // one that ends each call as it comes (the port of a listener that is dropped may be another
+    // test's by the time it is asked)
+    let ending = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", ending.local_addr().unwrap());
+    std::thread::spawn(move || ending.incoming().for_each(drop));
+    // and one nothing listens at (no program may listen on port 1 without the system's leave)
+    for address in [address.as_str(), "http://127.0.0.1:1"] {
         let bench = Bench::new(address);
         let error = json!({"code": -32603, "message": GONE});
         assert_eq!(bench.call("library.list", json!({}))["error"], error);
@@ -458,19 +554,55 @@ fn a_service_that_is_gone_is_said() {
         assert!(!bench.core.simulating());
         let open = json!({"id": "run-1", "field": "S", "time": 0, "depth": 0});
         assert_eq!(bench.call("runs.open", open)["error"], error);
-        let page = bench.core.page(Method::Get, "/").unwrap_err();
+        let page = bench.core.page("/").unwrap_err();
         assert_eq!(
             (&page, page.to_string().as_str()),
             (&UpstreamError::Gone, GONE)
         );
         assert!(bench.told().is_empty());
+    }
+}
+
+#[test]
+fn a_service_that_takes_too_long_is_said_to_be_at_work_and_not_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let done = dir.path().join("done");
+    let fake = FakeCompose::start(&json!({
+        "results": {"composition.simulate": {}},
+        "held": {"composition.simulate": done},
+    }));
+    let upstream = HttpUpstream::within(Url::parse(&fake.address).unwrap(), Duration::from_secs(1));
+    let core = Core::new(Arc::new(upstream), Arc::new(|_| {}));
+    let request = json!({"jsonrpc": "2.0", "id": 7, "method": "composition.simulate"});
+    let answer = json(&core.answer(request.to_string().as_bytes()));
+    assert_eq!(
+        answer["error"],
+        json!({"code": -32603, "message": "The model editor's service gave no answer within 1 s. \
+            It may still be at work: try again later, or restart it in Studio."})
+    );
+    assert!(!core.simulating());
+    std::fs::write(&done, "").unwrap();
+}
+
+#[test]
+fn a_simulation_counts_until_studio_is_told_of_its_result() {
+    // (the window asks before it closes over a simulation: between the answer of the service
+    // and the telling there is the reading of up to 256 MiB)
+    let store = Path::new("/results/run-1/result.zarr");
+    let fake = FakeCompose::start(&json!({"results": {
+        "composition.simulate": {"times": [0.5], "saved": saved("run-1", store)}}}));
+    let core: Arc<OnceLock<Arc<Core>>> = Arc::default();
+    let (seen, at_the_telling) = channel();
+    let own = core.clone();
+    let told = move |_| {
+        let _ = seen.send(own.get().unwrap().simulating());
     };
-    gone(&address);
-    // one that ends while it is asked
-    let ending = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", ending.local_addr().unwrap());
-    std::thread::spawn(move || ending.incoming().for_each(drop));
-    gone(&address);
+    let upstream = HttpUpstream::new(Url::parse(&fake.address).unwrap());
+    let made = core.get_or_init(|| Arc::new(Core::new(Arc::new(upstream), Arc::new(told))));
+    let request = json!({"jsonrpc": "2.0", "id": 7, "method": "composition.simulate"});
+    assert_eq!(made.answer(request.to_string().as_bytes()).status, 200);
+    assert_eq!(at_the_telling.try_recv(), Ok(true));
+    assert!(!made.simulating());
 }
 
 /// Runs only where `VOXSTRATA_COMPOSE_PYTHON` names a Python with the real service.

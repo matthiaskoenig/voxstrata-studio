@@ -40,7 +40,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use super::rpc::{BODY_LIMIT, Core};
-use super::upstream::{self, CALL_TIMEOUT};
+use super::upstream::CALL_TIMEOUT;
 
 /// How long a ticket opens the host.
 pub const TICKET_LIFE: Duration = Duration::from_secs(60);
@@ -442,7 +442,7 @@ impl Connection {
         let Some(place) = self.place() else {
             return too_many();
         };
-        let page = self.pass(place, move |core| core.page(upstream::Method::Get, &path));
+        let page = self.pass(place, move |core| core.page(&path));
         match page.await {
             Some(Ok(page)) => {
                 let kind = page.content_type.as_deref();

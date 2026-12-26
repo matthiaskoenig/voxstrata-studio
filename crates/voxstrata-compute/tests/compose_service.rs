@@ -17,7 +17,7 @@ use supervised::BOUND;
 use supervised::nothing_is_left_of;
 use tempfile::TempDir;
 use voxstrata_compute::compose::service::{START_LIMIT, Service, ServiceLaunch, ServiceState};
-use voxstrata_compute::compose::upstream::{HttpUpstream, Method, Upstream, UpstreamError};
+use voxstrata_compute::compose::upstream::{HttpUpstream, Upstream, UpstreamError};
 use voxstrata_compute::process::Wake;
 use voxstrata_compute::serve::Url;
 use voxstrata_devhost::compose::FakeCompose;
@@ -369,7 +369,7 @@ fn a_named_service_that_is_gone_is_seen_when_it_is_asked() {
     serves.join().unwrap();
     std::thread::sleep(QUIET);
     assert!(!bench.service.state().is_over());
-    assert_eq!(upstream.page(Method::Get, "/"), Err(UpstreamError::Gone));
+    assert_eq!(upstream.page("/"), Err(UpstreamError::Gone));
     assert_eq!(
         bench.end().unwrap(),
         format!("No service answers at http://{at}/.")
@@ -407,14 +407,14 @@ fn a_call_that_fails_does_not_end_a_service_of_studios_own() {
     let mut bench = fake.start();
     bench.address();
     let upstream = bench.service.upstream().unwrap();
-    assert_eq!(upstream.page(Method::Get, "/"), Err(UpstreamError::Gone));
+    assert_eq!(upstream.page("/"), Err(UpstreamError::Gone));
     assert!(!bench.service.asking());
     std::thread::sleep(QUIET);
     assert!(!bench.service.state().is_over());
     // the upstream does not keep the service
     drop(bench);
     fake.nothing_is_left(1);
-    assert_eq!(upstream.page(Method::Get, "/"), Err(UpstreamError::Gone));
+    assert_eq!(upstream.page("/"), Err(UpstreamError::Gone));
 }
 
 #[test]

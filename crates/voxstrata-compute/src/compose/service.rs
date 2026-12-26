@@ -22,10 +22,9 @@ use url::Url;
 
 use crate::serve::is_loopback;
 
-use super::upstream::{HttpUpstream, Method, Page, Upstream, UpstreamError};
-use crate::find::plain;
+use super::upstream::{HttpUpstream, Page, Upstream, UpstreamError};
 use crate::process::{
-    Ended, KEPT_LINES, KILL_AFTER, Launch, Process, ProcessEvent, StartError, Stream, Wake,
+    Ended, KEPT_LINES, KILL_AFTER, Launch, Process, ProcessEvent, StartError, Stream, Wake, plain,
 };
 use crate::said::cut_at;
 
@@ -139,8 +138,8 @@ impl Upstream for Watched {
         self.seen(self.http.post(body))
     }
 
-    fn page(&self, method: Method, path: &str) -> Result<Page, UpstreamError> {
-        self.seen(self.http.page(method, path))
+    fn page(&self, path: &str) -> Result<Page, UpstreamError> {
+        self.seen(self.http.page(path))
     }
 }
 

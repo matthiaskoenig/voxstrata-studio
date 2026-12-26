@@ -6,7 +6,13 @@
 //!   Studio is told what came ([`Asked`]).
 //! - The saved results of `runs.list`, `runs.open` and `composition.simulate` say that Studio is
 //!   there, so the editor offers to open them.
-//! - All else passes byte for byte.
+//! - All else passes, and its answer comes back byte for byte.
+//!
+//! The service reads a call with another reader than Studio, one that takes more: a mark before
+//! the text, UTF-16, `NaN`, half a pair of a character. So the core refuses whatever it cannot
+//! read strictly as one JSON object and never passes it, and what it passes is the call written
+//! out again from what it read, never the bytes as they came: the service cannot hear a call the
+//! core did not.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,7 +24,7 @@ use base64::prelude::BASE64_STANDARD;
 use contracts::{RESULT_VOXEL_CONTRACT, VoxelResultMeta};
 use serde_json::{Value, json};
 
-use super::upstream::{Method, Page, Upstream, UpstreamError};
+use super::upstream::{Page, Upstream, UpstreamError};
 use crate::said::cut_at;
 
 /// The largest call taken, as the service has it.
@@ -36,6 +42,8 @@ const SIMULATE: &str = "composition.simulate";
 
 /// The code of what a method refuses, as the service has it.
 const REFUSED: i32 = 1;
+/// The code of what is no JSON (JSON-RPC 2.0).
+const PARSE_ERROR: i32 = -32700;
 /// The code of what is no call (JSON-RPC 2.0).
 const INVALID_REQUEST: i32 = -32600;
 /// The code of a failure behind the call (JSON-RPC 2.0).
@@ -85,7 +93,8 @@ pub type Told = Arc<dyn Fn(Asked) + Send + Sync>;
 pub struct Answer {
     /// Its HTTP status.
     pub status: u16,
-    /// Its body: JSON, or empty with the status 204.
+    /// Its body. With the status 200 it is JSON, with 204 it is empty; with any other status it
+    /// is what the service said, which may be plain text.
     pub body: Vec<u8>,
 }
 
@@ -114,8 +123,8 @@ impl Core {
     }
 
     /// The file of the editor at `path` (with its query, `/` first), as the service has it.
-    pub fn page(&self, method: Method, path: &str) -> Result<Page, UpstreamError> {
-        self.upstream.page(method, path)
+    pub fn page(&self, path: &str) -> Result<Page, UpstreamError> {
+        self.upstream.page(path)
     }
 
     /// The answer to the call `body`. It blocks until the service answered, for a simulation
@@ -128,19 +137,16 @@ impl Core {
                 ..refusal(&Value::Null, INVALID_REQUEST, &message)
             };
         }
-        if body.trim_ascii_start().starts_with(b"[") {
-            // (what is in one would pass unheard)
-            let message = "Studio takes one call at a time, no batch.";
-            return refusal(&Value::Null, INVALID_REQUEST, message);
-        }
-        let call = Call::read(body);
+        let call = match Call::read(body) {
+            Ok(call) => call,
+            Err(refused) => return refused,
+        };
         if call.method == "runs.open" && call.params.get("field").is_some() {
             return call.answered(self.open(&call.params));
         }
-        let simulating = (call.method == SIMULATE).then(|| Waiting::new(&self.simulations));
-        let answer = self.upstream.post(body);
-        drop(simulating);
-        match answer {
+        // (counted until Studio is told of its result: reading that takes its time)
+        let _simulating = (call.method == SIMULATE).then(|| Waiting::new(&self.simulations));
+        match self.upstream.post(call.read.to_string().as_bytes()) {
             Ok((200, body)) => Answer {
                 status: 200,
                 body: self.heard(&call, body),
@@ -242,32 +248,41 @@ impl Core {
 }
 
 /// A call as far as Studio reads it.
-#[derive(Default)]
 struct Call {
     /// Its id; none for a notification, which gets no answer.
     id: Option<Value>,
     /// Its method; empty where it is no call of JSON-RPC 2.0, which the service then says.
     method: String,
     params: Value,
+    /// The whole of it as it was read: what the service is sent.
+    read: Value,
 }
 
 impl Call {
-    /// The call in `body`.
-    fn read(body: &[u8]) -> Call {
-        let Ok(Value::Object(mut call)) = serde_json::from_slice(body) else {
-            // (JSON-RPC 2.0 answers what it cannot read with the id null)
-            return Call {
-                id: Some(Value::Null),
-                ..Call::default()
+    /// The call in `body`, or the answer to what is none: only one JSON object is a call, read as
+    /// strictly as the standard has it.
+    fn read(body: &[u8]) -> Result<Call, Answer> {
+        // (JSON-RPC 2.0 answers what it cannot read with the id null)
+        let read = serde_json::from_slice::<Value>(body).map_err(|_| {
+            let message = "The call is no JSON that Studio reads.";
+            refusal(&Value::Null, PARSE_ERROR, message)
+        })?;
+        let Value::Object(call) = &read else {
+            let message = match read {
+                // (what is in one would pass unheard)
+                Value::Array(_) => "Studio takes one call at a time, no batch.",
+                _ => "The call is no JSON object.",
             };
+            return Err(refusal(&Value::Null, INVALID_REQUEST, message));
         };
         let is_call = call.get("jsonrpc").is_some_and(|version| version == "2.0");
         let method = call.get("method").and_then(Value::as_str);
-        Call {
+        Ok(Call {
             method: method.filter(|_| is_call).unwrap_or_default().to_owned(),
-            id: call.remove("id"),
-            params: call.remove("params").unwrap_or_default(),
-        }
+            id: call.get("id").cloned(),
+            params: call.get("params").cloned().unwrap_or_default(),
+            read,
+        })
     }
 
     /// Its answer where Studio gives it.
