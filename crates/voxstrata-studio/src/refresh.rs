@@ -109,9 +109,9 @@ impl StoreRefresh {
         self.asked = true;
     }
 
-    /// Whether a read is running.
+    /// Whether a read is running or asked for.
     pub fn busy(&self) -> bool {
-        self.reads.in_flight() > 0
+        self.asked || self.reads.in_flight() > 0
     }
 
     /// Whether the store was found made again since the last call: what is shown is gone, and
@@ -177,7 +177,7 @@ impl StoreRefresh {
             self.ticker = None;
             self.due = None;
         }
-        if self.asked && !self.busy() {
+        if self.asked && self.reads.in_flight() == 0 {
             self.asked = false;
             self.due = Some(now + self.every.as_secs_f64());
             let before = store.written();

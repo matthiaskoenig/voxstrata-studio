@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bench::{Bench, run_until};
+use bench::{Bench, TIMES, run_until};
 use build::*;
 use egui::accesskit::Role;
 use egui::{Key, ViewportCommand, ViewportId};
@@ -969,6 +969,38 @@ fn a_failure_of_another_study_leads_nowhere() {
         })
     };
     assert!(!leads(&h));
+}
+
+#[test]
+fn a_view_at_the_newest_time_ends_at_the_last_one() {
+    let bench = Bench::gated(json!({}));
+    let app = bench.app();
+    // (the store is not read again between: the last times are found as the run ends)
+    let mut h = bench.window(Some(&bench.study.clone()), |start| {
+        app(start).with_refresh_every(Duration::from_secs(3600))
+    });
+    run(&mut h);
+    for gate in 0..=2 {
+        bench.open(gate);
+    }
+    until(&mut h, "the store", |h| {
+        h.state().store_name() == Some("channel-001")
+    });
+    settle(&mut h);
+    let written = h.state().times_written().unwrap() as usize;
+    assert_eq!(h.state().time() + 1, written, "the view is at the newest");
+    for gate in 3..=TIMES.len() + 2 {
+        bench.open(gate);
+    }
+    assert!(matches!(ended(&mut h), RunEnd::Done { .. }));
+    until_said(&mut h, "4 of 4 times");
+    settle(&mut h);
+    assert_eq!(h.state().time(), TIMES.len() - 1, "the last time is shown");
+    // (and what the simulator writes last is there: the store was opened once more)
+    until(&mut h, "the totals", |h| {
+        !h.state().totals_shown().is_empty()
+    });
+    assert_eq!(h.state().time(), TIMES.len() - 1, "and stays shown");
 }
 
 #[test]
