@@ -2,13 +2,18 @@ name: web-e2e
 
 # The web app in a browser: `cargo xtask web-e2e` builds it, serves it and drives it in headless
 # Chrome through every check (the views, the runs, the builder, the model editor's frame, the
-# page's isolation, drafts, the element). ci.yml runs it for a pull request and for main;
-# pages.yml runs it before the page is deployed.
+# page's isolation, drafts, the element).
+#
+# It is started by hand only, and gates neither a pull request nor the page. A hosted runner has
+# no graphics card: Chrome draws WebGPU in software there (lavapipe), the run takes about two
+# hours, and the checks which bound frames and times fail (110 minutes and 10 of 117 checks failed
+# the one time it ran so, docs/results/m3-rulings.md). The checks are run with
+# `cargo xtask web-e2e` on a machine with a graphics card before a release.
 
 on:
-  workflow_call:
+  workflow_dispatch:
 
-# (it reads the checkout and nothing more, whoever calls it)
+# (it reads the checkout and nothing more)
 permissions:
   contents: read
 

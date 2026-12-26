@@ -102,8 +102,3 @@ jobs:
       # the element's work in headless Chrome (the runner's Chrome and its chromedriver), as
       # `cargo xtask web-e2e` runs it first
       - run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked --target wasm32-unknown-unknown -p voxstrata-studio-web --test element
-
-  # The web app driven in a pinned headless Chrome through every check of `cargo xtask web-e2e`
-  # (web-e2e.yml, which pages.yml runs too before it deploys).
-  web-e2e:
-    uses: ./.github/workflows/web-e2e.yml
