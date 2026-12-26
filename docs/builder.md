@@ -135,7 +135,12 @@ closes; "Stop" ends it.
 
 ## The settings
 
-Open them with the gear in the title bar, or with Ctrl+K and "Settings".
+Open them with Ctrl+K and "Settings". That works in every window of Studio on the desktop. While a result
+is viewed, the title bar also has a gear: its menu has the theme, and "Open settings". The title bar of
+Build mode and of the start page has no gear, and a very narrow window has none either. In the dialog of
+the model editor the button "Settings" leads there too.
+
+In the browser there are no such settings; the gear's menu has the theme only.
 
 ![The settings](results/m3-pictures/settings-dark.webp)
 

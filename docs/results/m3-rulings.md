@@ -122,6 +122,9 @@ Decisions of taste have their own page with pictures:
 - A study of another version is taken in and refused when it is opened.
 - Leaving a table field after undoing a part of the typing ends redo.
 - A scene that was never valid shows no list of its maps.
+- The legend and the panel of maps lie over the view and can cover a part of the mesh or the map, as in the
+  pictures of the scene `polygons` and of a map under a scene. The view can be moved and zoomed. If wrong:
+  the first view leaves them room.
 
 ## Open items
 
@@ -135,7 +138,7 @@ Decisions of taste have their own page with pictures:
    until a webview may be installed.
 4. **`cargo xtask web-e2e` is not in CI.** CI builds the page and tests the element in headless Chrome.
    The other checks in a browser run by hand only.
-5. **What is left of `app.rs`**: 2263 lines, and beside it `app/build.rs` (1876), `app/link.rs` (1481),
+5. **What is left of `app.rs`**: 2263 lines, and beside it `app/build.rs` (1881), `app/link.rs` (1481),
    `app/views.rs` (1163), `app/points.rs` (958), `app/start.rs` (915) and `app/access.rs` (873), whose name
    says little: it holds construction, accessors, screenshots and a few actions.
 6. **Not verified by anybody**: the list is in [m3-builder.md](m3-builder.md#not-verified).
@@ -146,8 +149,17 @@ Decisions of taste have their own page with pictures:
 9. **A view that is turned with a flick and switched to 2D in the same half second may never rest**: its
    turning slows down only while it is drawn in 3D. Found by reading and with a measuring program; not
    reproduced by hand. The window would draw without pause until the view is 3D again.
-10. **One frame of 80 to 107 ms while typing on the desktop**, about once in ten seconds. See
-    [the performance page](m3-performance.md). The cause was not looked for.
+10. **One frame of 81 to 98 ms while typing on the desktop**, about once in ten seconds. A key pressed in it
+    waits: the longest time from a key to its message was 120 ms. See
+    [the performance page](m3-performance.md#typing-beside-a-result). The cause was not looked for.
+11. **The first picture of the large study in 3D took 1.509 s in Chrome**, with the study open beside it. That
+    is 0.009 s over the 1.5 s that were set for the channel, in the one run that was made. The channel took
+    1.45 s in the same place, so there is little room. See
+    [the performance page](m3-performance.md#first-picture).
+12. **Build mode and the start page show no way to the settings.** They open there with Ctrl+K and "Settings",
+    and with a button in the model editor's dialog, whose name does not say so. A window narrower than 720
+    points shows none in View mode either. Proposal: the gear of View mode, with the same menu, in both title
+    bars, left of the search; in a narrow window the command stays the only way, as for the model editor.
 
 ## Small faults, still open
 
@@ -160,7 +172,9 @@ Most are for one pass of fixes over the whole branch. **First** marks those to f
 - **First.** A parameter without a value, which nothing sets, is refused by both engines and passes.
 - **First.** A cell model with 32 000 long attribute names on one element takes 31 s to read, and one with
   1.5 million species 2.1 GB (`io/src/sbml.rs`). The limits have to be lower.
-- **First.** One digit typed in a study with two tables of 40 321 points holds the window for 65 ms.
+- **First.** One digit typed in a study with two tables of 40 321 points holds the window for about 50 to
+  70 ms, and its message comes after 87 to 89 ms (median). See
+  [the performance page](m3-performance.md#from-a-key-press-to-its-message).
 - **First.** A tag with a backslash is written `a\b` in the message and `a\\b` in the box.
 - **First.** For a damaged piece of a map the decoder's reason is lost; the message after a panic repeats
   itself; "0.00001 to infinity" is said as "0 to infinity".
@@ -256,6 +270,10 @@ Most are for one pass of fixes over the whole branch. **First** marks those to f
   again. `is_alone` and one stand-in wait without a limit.
 - `compose_service.rs` compares a count with itself. The engine's refusal "without uptake or release" is held
   only against the engine's source text.
+- Not tested: the limit on the size of a store in a folder chosen in the page; the sentence "the browser
+  asks nothing of such an address" (`compute/src/serve/web.rs`), which the check of the address before it
+  leaves almost out of reach; a study that turns read-only while something of it is dragged.
+- No picture shows the model editor's dialog in the smallest window.
 - No picture shows the colours of volumes in 3D. The paths of Windows are tested on Unix only.
 - For several parts the tests were written after the code (parts of the maps, the meshes, the web page).
 - The example `write_voxels.rs` writes over an earlier store without removing it; the picture tests leave an

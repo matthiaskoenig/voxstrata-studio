@@ -10,14 +10,18 @@ rest, on the same GPU. They were left alone.
 
 | | Target | Desktop | Chrome |
 |---|---|---|---|
-| First picture of the finished channel | < 1 s, web < 1.5 s | **0.27 to 0.34 s** | **1.26 to 1.38 s** |
+| First picture of the finished channel | < 1 s, web < 1.5 s | **0.27 to 0.34 s** | **1.26 to 1.38 s**; 1.45 s with its study open beside it |
+| The same of the large study in 3D, its study open beside it | the same | not measured | **1.51 s**: 0.01 s over |
 | Frames while typing beside a result, 1440p | 30 fps | **124 to 138 fps**; 70 to 91 with the view turning | **60 fps** |
 | Key press to its message, channel | none set; above 200 ms is an open item | **21 to 23 ms**, longest 120 | **49 to 50 ms**, longest 60 |
 | Click on Run to the first time drawn | none set | **0.56 to 0.58 s** (channel) | **0.90 to 1.18 s** (2D lobule) |
 | Memory, largest study at hand | M2's budgets | **432 to 451 MiB** | **524 MiB** (the page) |
 
-All targets are met. Nothing here became an open item for being slow; one single long frame did, see
-[below](#typing-beside-a-result).
+The target of the first picture was set for the channel, and the channel meets it. **One run was slower
+than 1.5 s**: the first picture of the large study in 3D in Chrome, with the study open beside it, took
+1.509 s. It was measured once. It is [an open item](m3-rulings.md#open-items). The targets for frames and
+memory are met. So is the limit of 200 ms for a key press. One single long frame while typing is an open
+item too, see [below](#typing-beside-a-result).
 
 ## The studies
 
@@ -44,10 +48,18 @@ larger cell model, which is what a key press waits for.
 
 ## First picture
 
-From the start of the process, or of the page's load, to the first whole picture of the channel's
-result: 0.34, 0.27, 0.27 s on the desktop; 1.30, 1.38, 1.26, 1.28 s in Chrome, and 1.42 to 1.45 s with the
-study open beside it. In Chrome the program was in the browser's cache. A first visit, which has to
-download 24 MB, was not measured.
+In seconds, from the start of the process, or of the page's load, to the first whole picture of the
+result. Each number is one run.
+
+| Result | Desktop, the result alone | Chrome, the result alone | Chrome, its study open beside it |
+|---|---|---|---|
+| channel | 0.34, 0.27, 0.27 | 1.30, 1.38, 1.26, 1.28 | 1.45, 1.45 |
+| block | | | 1.42 |
+| large, a slice | | | 1.45 |
+| large, in 3D | | | **1.51** (1.509) |
+
+In Chrome the program was in the browser's cache. A first visit was not measured. It has to download the
+program, a file of 24.0 MB before any compression by the server.
 
 ## Typing beside a result
 
@@ -56,12 +68,12 @@ Every key changes the study, which is checked.
 
 | Study | Desktop, fps | Frame p50 / p90 / p99 / max, ms | With the 3D view turning, fps | Chrome, fps |
 |---|---|---|---|---|
-| channel | 134, 135, 130 | 6.5 / 8.4 / 20 / 96 | (one voxel thick: no 3D view) | 60 |
-| block | 124, 138, 134 | 6.9 / 8.8 / 21 / 96 | 91, 70, 72 | 60 |
+| channel | 134, 135, 130 | 6.8 / 8.5 / 20 / 96 | (one voxel thick: no 3D view) | 60 |
+| block | 124, 138, 134 | 6.9 / 8.8 / 21 / 95 | 91, 70, 72 | 60 |
 | large | 128, 130, 136 | 6.8 / 8.7 / 21 / 97 | 70, 71, 70 | 60 |
 
-(The frame times are the worst of the three runs.) On the desktop each phase of ten seconds had a longest
-frame of 80 to 98 ms. A key pressed in it is answered late; that is where the longest times of the next
+(Each frame time is the worst of the three runs.) On the desktop each phase of ten seconds had a longest
+frame of 81 to 98 ms. A key pressed in it is answered late; that is where the longest times of the next
 table come from. It is seen without typing too: the runs that only open a store have one of 81 to 83 ms.
 The cause was not looked for, and it is [an open item](m3-rulings.md#open-items). Chrome's longest frame was
 35 ms.
@@ -75,28 +87,37 @@ key to the end of the frame that shows the new result of the check.
 |---|---|---|
 | channel | 23 / 38 / 96, 21 / 26 / 37, 23 / 37 / 120 | 50 / 53 / 59, 49 / 54 / 60 |
 | block | 20 / 26 / 94, 20 / 36 / 88, 20 / 35 / 97 | 49 / 53 / 58 |
-| large | 22 / 38 / 107, 20 / 38 / 96, 20 / 38 / 95 | 50 / 55 / 57 |
+| large | 22 / 38 / 107, 20 / 38 / 96, 20 / 38 / 95 | 50 / 55 / 57; in 3D 49 / 54 / 59 |
 
-The size of the tissue does not matter, only that of the study's text and cell model. A study with long tables
-is slower: with two tables of 40 321 points one digit holds the window for 65 ms (measured earlier in M3).
+The size of the tissue does not matter, only that of the study's text and cell model. A study with long
+tables is slower. Measured on the desktop with a 2D lobule scene, whose field has a table for its decay and
+one for its source:
+
+| Points in each table | Key to message p50 / p90 / max, ms | Frames while typing, fps | Frame p50 / p90 / p99, ms |
+|---|---|---|---|
+| 3 | 26 / 41 / 50 | 95 | 8 / 19 / 20 |
+| 40 321 | 89 / 105 / 161, 87 / 103 / 108 | 60, 58 | 9 / 47 / 66, 11 / 48 / 63 |
+
+About one frame in six has a key in it, and those are the slow ones: a digit holds the window for about
+50 ms, up to about 70 ms.
 
 ## From Run to the first time in the views
 
 Desktop, in seconds after the click. "The simulator alone" is `voxstrata run` without Studio, from its start to
-the first time in its store.
+the first time in its store, timed by [`m3-simulator-time.py`](m3-simulator-time.py).
 
 | Study | The simulator alone | Studio: process started | first time drawn | Studio's share |
 |---|---|---|---|---|
-| channel | 0.08 to 0.12 | 0.01 | 0.57, 0.56, 0.58 | about 0.5 s |
-| block | 0.11 to 0.14 | 0.01 to 0.02 | 0.57, 0.56, 0.57 | about 0.4 s |
-| large | 3.38 | 0.01 | 4.07, 3.78, 4.02 | 0.4 to 0.7 s |
+| channel | 0.08 to 0.12 | 0.01 | 0.57, 0.56, 0.58 | 0.4 to 0.5 s |
+| block | 0.10 to 0.14 | 0.01 to 0.02 | 0.57, 0.56, 0.57 | 0.4 to 0.5 s |
+| large | 3.35, 3.38 | 0.01 | 4.07, 3.78, 4.02 | 0.4 to 0.7 s |
 
 Studio's share is mostly waiting: it tries to open the new store every quarter of a second. The channel and the
-block had ended by then, so their first picture is already that of the last time. While a long run goes, Studio
+block had ended by then, but for one run of the block, so their first picture is already that of the last time. While a long run goes, Studio
 looks for new times every 3 s.
 
 The simulator compiles the cell model the first time it sees it. With an empty cache the channel took
-0.36 s in all instead of 0.20 to 0.25 s (0.66 s in an earlier try, whose output was not kept).
+0.35 to 0.37 s in all instead of 0.20 to 0.25 s.
 
 In the browser the channel is refused, so two other studies stand for it, in seconds after the click:
 
@@ -111,8 +132,14 @@ The engine's start (its worker, its workers for each core, the mesh) is in the f
 
 | | channel | block | large | Budget of M2 |
 |---|---|---|---|---|
-| Desktop, the most it held (VmHWM) | 321 to 324 MiB | 337 to 340 MiB | 432 to 451 MiB | 1 GiB for the bricks on the GPU and 2 GiB for those in memory |
-| Chrome, the page (PSS) | | | 524 MiB, and 127 MiB in the GPU process | about 1.5 GiB for the page's own memory |
+| Desktop, the most it held (VmHWM) | 321 to 324 MiB | 337 to 340 MiB | 432 to 451 MiB | 512 MiB for the bricks on this GPU and 2 GiB for those in memory |
+| Chrome, the page (PSS) | | | 524 MiB, and 127 MiB in the GPU process | 512 MiB on the GPU and 1 GiB in memory |
 
-With the lobule run and its result shown the page held 649 MiB and the GPU process 205 MiB. The desktop's M2 peaks were 247
-to 333 MiB, without a study open. The integrated GPU has no memory of its own, so its share is not told apart.
+The budgets are those of [M2's plan](../plans/2026-12-20-m2.md#global-constraints) ("Budgets
+(defaults)"): 1 GiB on the GPU and 2 GiB in memory on the desktop, 512 MiB and 1 GiB on the web. An
+integrated GPU gets half of the first, 512 MiB (`Budgets::for_caps` in
+`crates/voxstrata-render/src/budgets.rs`). They limit the bricks, not the whole process, so a process
+below their sum is a weak check.
+
+With the lobule run and its result shown the page held 649 MiB and the GPU process 205 MiB. The desktop's peaks in
+[M2](m2-performance.md) were 247 to 333 MiB, without a study open. The integrated GPU has no memory of its own, so its share is not told apart.
