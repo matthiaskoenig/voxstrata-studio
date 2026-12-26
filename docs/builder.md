@@ -101,7 +101,8 @@ Studio starts `voxstrata run` in a new folder.
 - **What it needs**: the simulator (see [The settings](#the-settings)). A study with cells also needs
   a compiler, because the simulator compiles the cell model: C++ (`$CXX` or `c++`) for the voxel
   engine, C (`$CC` or `cc`) for finite elements. Studio looks for both first and says what is missing.
-- **What it refuses**: the exclusive cell model with `dynamic` coupling, a CUDA device for tissue
+- **What it refuses**: the exclusive cell model with `dynamic` coupling (the browser runs it), a CUDA
+  device for tissue
   without vessels or for a study with `initial_states` or `cell_outputs`, and an engine, a voxel edge
   or a device that does not go with the study.
 - **Where it lies**: Studio asks once for a folder of runs. Each run gets its own folder in it,
@@ -117,11 +118,21 @@ Only on the web. The browser runs a part of what the simulator can:
 
 - `lobules`, in 2D and 3D, without maps from files;
 - `polygons`, `gmsh` and `vessels`, if you give it the `mesh.json` that `voxstrata mesh` made;
-- `avascular` with one field, which passes the cells unchanged, and at most 128 voxels along an axis.
+- `avascular`, a box without vessels, if the study has all of these: one field; a flow through the
+  box (`perfusion` with a pressure on two opposite faces); a cell model (`cells`) with one species
+  linked to the field and with `cells.volumes.blood`; a `voxel` section, which may be empty; a fixed
+  time step (`adaptive` off); and at most 128 voxels along an axis. The exclusive cell model runs
+  there too, with a concentration on both pressure faces.
 
-It never runs `voxels`. The channel is refused, because it has two fields and a reaction. Each reason
-is listed under the target, with its field. The result is in the page's memory: "Download the result"
-keeps it.
+It never runs `voxels`. The channel is refused, because it has two fields and a reaction. A study
+from "New study" does not run as it is made: it has one field in a small box, and no flow, no cells
+and no `voxel` section. Add these three, and Run is on. Each reason is listed under the target, with
+its field. The result is in the page's memory: "Download the result" keeps it.
+
+A run uses all cores of the machine where the page is cross-origin isolated. Studio's page is,
+unless it was opened to show a store (`store`, `server` or `synthetic` in its address): a study
+opened on such a page runs on one core, and the
+panel says what helps (save the study, reload the page, open the study again).
 
 ### A server
 
@@ -166,7 +177,8 @@ page with a service behind it. Studio starts the service and shows the page in y
 1. **Install** voxstrata-models for a Python, and name that Python in the first line of "Command", for
    example `/home/me/voxstrata-models/.venv/bin/python`. Set "Working folder" to the folder of
    voxstrata-models.
-2. **Start** it with the "Model editor" button in the title bar. The dialog shows what the service
+2. **Start** it with the "Model editor" button in the title bar (in a Build window narrower than 720
+   points the button has no room: press Ctrl+K and choose "Model editor"). The dialog shows what the service
    says, and "Open in the browser" opens the page. "Copy the address" is for a browser that does not
    open by itself; an address works once, within a minute.
 3. **Look at a result**: "Open in Studio" in the editor shows it in this window, at the same field,
@@ -175,7 +187,9 @@ page with a service behind it. Studio starts the service and shows the page in y
    the model editor: channel" with "Take into the builder". Choose a folder; Studio writes the study
    there and opens it. For a study with vessel trees it enters the folder "Vessels" of the settings.
    An archive you downloaded is taken in with "Take in an archive".
-5. **Go back** with "Edit the model": it opens the composition the study came from. A composition that
+5. **Go back** with "Edit the model": it opens the composition the study came from. The button is in
+   Build mode, above the outline of a study that came from the editor; the same command is in the
+   palette there (Ctrl+K, "Edit the model"). A study from elsewhere has neither. A composition that
    was never saved in the editor cannot be found again, and Studio says so.
 
 The service ends with Studio. A service you started yourself, named in "Service address", is used and
@@ -189,9 +203,12 @@ left running.
   Edge from a folder. The start page also lists the demos.
 - **Saving** downloads a ZIP, which opens again here and as a folder on the desktop. Until then the
   browser keeps a draft, which the page offers after a reload.
-- **Running**: in the browser, or on a server. Not on this machine.
+- **Running**: in the browser, or on a server. Not on this machine. A new study does not run in the
+  browser as it is made ([The browser](#the-browser) says what to add).
 - **Meshes** are not built in a page. For the formats that need one, give it a `mesh.json`.
 - **The model editor** is a pane beside the views, opened by its address (`?editor=https://...`). It
-  is only shown: a study comes from it as the ZIP it downloads, with "Open a ZIP".
+  is only shown: a study comes from it as the ZIP it downloads, with "Open a ZIP". On every page but
+  one that shows a store the editor starts without the cookies and the storage the browser
+  keeps for its host, so a sign-in there is not known in the pane.
 
 A link names a study by its address, never the changes you made. [url.md](url.md) has the details.

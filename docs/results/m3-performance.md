@@ -15,7 +15,7 @@ rest, on the same GPU. They were left alone.
 | Frames while typing beside a result, 1440p | 30 fps | **124 to 138 fps**; 70 to 91 with the view turning | **60 fps** |
 | Key press to its message, channel | none set; above 200 ms is an open item | **21 to 23 ms**, longest 120 | **49 to 50 ms**, longest 60 |
 | Click on Run to the first time drawn | none set | **0.56 to 0.58 s** (channel) | **0.90 to 1.18 s** (2D lobule) |
-| Memory, largest study at hand | M2's budgets | **432 to 451 MiB** | **524 MiB** (the page) |
+| Memory, largest study at hand | M2's budgets | **432 to 451 MiB**; 450 and 460 MiB with the long tables | **524 MiB** (the page) |
 
 The target of the first picture was set for the channel, and the channel meets it. **One run was slower
 than 1.5 s**: the first picture of the large study in 3D in Chrome, with the study open beside it, took
@@ -59,7 +59,8 @@ result. Each number is one run.
 | large, in 3D | | | **1.51** (1.509) |
 
 In Chrome the program was in the browser's cache. A first visit was not measured. It has to download the
-program, a file of 24.0 MB before any compression by the server.
+program, a file of 24.0 MB before any compression by the server. It was built without `wasm-opt`,
+which was not installed, so it was not made smaller by it.
 
 ## Typing beside a result
 
@@ -93,13 +94,17 @@ The size of the tissue does not matter, only that of the study's text and cell m
 tables is slower. Measured on the desktop with a 2D lobule scene, whose field has a table for its decay and
 one for its source:
 
-| Points in each table | Key to message p50 / p90 / max, ms | Frames while typing, fps | Frame p50 / p90 / p99, ms |
+| Points in each table | Key to message p50 / p90 / max, ms | Frames while typing, fps | Frame p50 / p90 / p99 / max, ms |
 |---|---|---|---|
-| 3 | 26 / 41 / 50 | 95 | 8 / 19 / 20 |
-| 40 321 | 89 / 105 / 161, 87 / 103 / 108 | 60, 58 | 9 / 47 / 66, 11 / 48 / 63 |
+| 3 | 26 / 41 / 50 | 95 | 8 / 19 / 20 / 86 |
+| 40 321 | 89 / 105 / 161, 87 / 103 / 108 | 60, 58 | 9 / 47 / 66 / 139, 11 / 48 / 63 / 132 |
 
 About one frame in six has a key in it, and those are the slow ones: a digit holds the window for about
-50 ms, up to about 70 ms.
+50 ms, one frame in 100 takes more than 63 to 66 ms, and the longest took 139 ms. Studio held 450 and
+460 MiB with this study.
+
+After these numbers were taken, an edit was changed to copy, compare and check only the file of the
+study it touches, which is the work a digit costs here. The long tables were not measured again.
 
 ## From Run to the first time in the views
 

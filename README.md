@@ -34,7 +34,9 @@ start window begins one, and "Take in an archive" unpacks one of the model edito
 
 - **this machine**: `voxstrata run` in a folder of its own. It needs the `voxstrata` program, named in
   the settings, by `VOXSTRATA_BIN` or on the `PATH`;
-- **the browser**, on the web: lobules, a mesh you supply, and simple tissue without vessels;
+- **the browser**, on the web: lobules, a mesh you supply, and a box without vessels with a flow
+  through it and a cell model (a new study has neither yet: [docs/builder.md](docs/builder.md#the-browser)
+  says what to add);
 - **a `voxstrata serve` server**, which runs the file it has: Studio sends it the path of the study
   in its served directory, and never the study.
 

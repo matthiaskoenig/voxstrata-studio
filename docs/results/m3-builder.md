@@ -2,7 +2,8 @@
 
 M3 makes Studio build and run studies, not only show results. This page goes through what
 [the design](../specs/2026-12-23-m3-model-builder-design.md) promised: its six goals, its sixteen
-calls and its eight settled answers. For each it says what was built, which tests show it, and where
+calls and its eight settled answers (settled by the builders of M3 while the owner was away, and his
+to confirm). For each it says what was built, which tests show it, and where
 it differs from the design. [The guide](../builder.md) says how to use it,
 [the performance page](m3-performance.md) how fast it is, [the rulings](m3-rulings.md) what was
 decided on the way and what is open.
@@ -23,7 +24,7 @@ Tests are named by their function. Those of `voxstrata-studio` are in
 | 2 | The scene drawn before a run; what is picked there is selected in the forms | `builder/scene_view.rs`, `mesh_view.rs` | `a_click_on_a_face_selects_its_boundary`, `a_click_on_the_wall_of_a_vein_selects_its_boundary`, `the_walls_of_a_3d_mesh_are_picked_on_its_faces`, `a_region_is_dragged_by_its_sides`, `a_dragged_ellipsoid_is_one_step_of_undo` | Boundaries, regions and start shapes are picked. The areas of a mesh have colours and names, and a click on one selects nothing. A field has no place of its own in the drawing. |
 | 3 | A check as the user types, in plain words, each message leading to its field | `voxstrata_doc::builder::check`, on a thread, in the page in a worker | `typing_goes_on_while_a_check_is_slow`, `a_message_leads_to_its_field`; doc: `each_contract_message_leads_to_its_field_or_section`, `every_schema_error_is_told_with_its_pointer`; in the page: `typing_goes_on_while_the_worker_checks` | The contracts give one error at a time, so of the rules only they know the first is shown. Some faults only the simulator finds; the failed run then leads to the field. |
 | 4 | Runs on this machine, in the browser, on a server; the result opens by itself and fills | `voxstrata_compute::run` with three runners | compute: `the_real_simulator_runs_the_channel_study`, `the_channel_runs_on_the_real_server`; `the_channel_study_runs_on_the_real_simulator`, `a_lobule_fills_as_its_times_come`, `a_view_at_the_newest_time_ends_at_the_last_one`; in the page: `a_lobule_study_runs_from_the_builder_and_fills`, `a_box_of_voxels_runs_from_the_builder` | None. `a_view_at_the_newest_time_ends_at_the_last_one` is new, see [Found while closing](#found-while-closing). |
-| 5 | The model editor started, shown and stopped from Studio, its results opened, its study taken in | `voxstrata_compute::compose`, `app/model_editor`, `app/editor_pane.rs` | `compose_take_in_edit_run_and_watch`, `the_service_is_started_from_the_settings_when_it_is_asked_for`, `closing_stops_the_service_while_the_window_draws`, `open_in_studio_shows_the_field_time_and_slice`, `edit_the_model_opens_its_composition`; compute: `the_real_service_starts_and_stops`, `the_real_service_lists_its_compositions` | The whole way was tested with a stand-in for the service. The real service was started, asked for its list and stopped, no more. |
+| 5 | The model editor started, shown and stopped from Studio, its results opened, its study taken in | `voxstrata_compute::compose`, `app/model_editor`, `app/editor_pane.rs` | `compose_take_in_edit_run_and_watch`, `the_service_is_started_from_the_settings_when_it_is_asked_for`, `closing_stops_the_service_while_the_window_draws`, `open_in_studio_shows_the_field_time_and_slice`, `edit_the_model_opens_its_composition`; compute: `the_real_service_starts_and_stops`, `the_real_service_lists_its_compositions` | The whole way was tested with a stand-in for the service. By the tests the real service was started, asked for its list and stopped. By hand, in Chrome through Studio's host, the real editor's page was opened, compositions were loaded, a result was opened with "Open in Studio" (its folder laid in by hand) and "Edit the model" was used (its origin file written by hand). Composing, exporting and simulating there were not seen. |
 | 6 | The warning on an early token in `url.md`, and a check of the token's binding in CI | `docs/url.md`, `voxstrata-studio-web/tests/element.rs` | studio-web: `an_early_token_is_bound_to_the_first_server_of_the_markup`, `a_geometry_written_before_the_store_does_not_take_its_token`, `a_token_does_not_follow_a_store_set_to_another_host`, run by CI in headless Chrome | None. |
 
 ## The sixteen calls
@@ -105,9 +106,12 @@ The meshes of the desktop pictures were made by the real simulator through "Buil
 
 ## The gates
 
-Of 2026-12-26, on this machine (Linux 7.0), on the code of this commit. The two last rows, with the
-real simulator and the real service, were run before the gear of the title bar got its entry for the
-settings, and not again:
+Of 2026-12-26, on this machine (Linux 7.0), on the code of commit `07f9fe7` ("fix(web): a study that no
+link names runs on all cores, and the checks in a browser run in CI"), the last one that changes code:
+what follows it changes documents only. The two last rows, with the real simulator and the real
+service, were run on the same code. The rows of the workspace also count the tests that need a real
+simulator or a real service: without one they print a line, do nothing and pass, so the two last rows
+are the only ones in which they ran.
 
 | Gate | Result |
 |---|---|
@@ -115,10 +119,10 @@ settings, and not again:
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
 | clippy for wasm32 with SIMD, the ten crates of the page and the page's tests | clean |
 | `cargo xtask check-deps` | passes |
-| `cargo test --workspace --locked` on llvmpipe | 1899 passed, 0 failed, 2 ignored (measurements) |
-| the same on the Intel UHD 770 | 1899 passed, 0 failed, 2 ignored |
-| `cargo xtask web-e2e`, whole, in headless Chrome 159 | 116 checks, all passed |
-| `cargo xtask pictures --workspace --no-fail-fast`, the pinned container | 1899 passed, 0 failed, 2 ignored |
+| `cargo test --workspace --locked` on llvmpipe | 1941 passed, 0 failed, 2 ignored (measurements) |
+| the same on the Intel UHD 770 | 1941 passed, 0 failed, 2 ignored |
+| `cargo xtask web-e2e`, whole, in headless Chrome 159 | 117 checks, all passed |
+| `cargo xtask pictures --workspace --no-fail-fast`, the pinned container | 1941 passed, 0 failed, 2 ignored |
 | with the real simulator (voxstrata 0.3.0-rc.1): its version, the channel run, a mesh, a run on `voxstrata serve`, and the run and the mesh through the window | 6 of 6 passed |
 | with the real service of voxstrata-models: started, its list, stopped | 2 of 2 passed |
 
@@ -134,4 +138,8 @@ Nobody has seen these work yet:
 - the real page of voxstrata-models in the web pane, and a ZIP downloaded from it;
 - "Open in the browser" with a real desktop browser;
 - anything of M3 on Windows or macOS, among it Cmd+Q on macOS while the editor's service runs;
-- the web Studio in Safari.
+- the web Studio in Safari;
+- the CI job for `cargo xtask web-e2e` on a hosted runner (open item 4 of
+  [the rulings](m3-rulings.md#open-items));
+- in a browser: the sentence of the run panel on a page that is not served safely, and the pane's
+  sentence for a frame the browser could not make. Both are tested with stand-ins.

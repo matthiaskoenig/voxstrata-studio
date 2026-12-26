@@ -10,6 +10,7 @@ number of written times was first seen (written_s), and the end (end_s). The fol
 import json
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -34,18 +35,22 @@ def main() -> None:
         written = next((v for k, v in within.items() if "writ" in k), None)
         found["written_s"].setdefault(str(written), now)
 
-    run = subprocess.Popen(
-        [voxstrata, "run", study, "--out", out],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    while run.poll() is None:
+    # (what the simulator says goes to a file: a pipe that nobody reads until the end would hold a
+    # simulator that says much)
+    with tempfile.TemporaryFile() as said:
+        run = subprocess.Popen(
+            [voxstrata, "run", study, "--out", out],
+            stdout=subprocess.DEVNULL,
+            stderr=said,
+        )
+        while run.poll() is None:
+            look()
+            time.sleep(0.002)
+        found["end_s"] = round(time.perf_counter() - start, 3)
         look()
-        time.sleep(0.002)
-    found["end_s"] = round(time.perf_counter() - start, 3)
-    look()
-    if run.returncode:
-        sys.exit(run.stderr.read().decode())
+        if run.returncode:
+            said.seek(0)
+            sys.exit(said.read().decode(errors="replace"))
     print(json.dumps(found))
 
 

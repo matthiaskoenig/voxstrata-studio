@@ -218,8 +218,8 @@ These names belong to the page, not to the view. They are kept in its address be
 - `render=main` draws the panels on the page's thread, not in a render worker.
 - `synthetic=<edge>` shows a synthetic field of that edge, where the link opens no store. (An
   element without a store shows one of 256.)
-- `coi=0` leaves the page of a run in the browser, or of a study, as the server sends it, not
-  cross-origin isolated: a run is on one core. It is Studio's page's alone: an element does not take it.
+- `coi=0` leaves the page as the server sends it, not cross-origin isolated: a run is on one core.
+  It is Studio's page's alone: an element does not take it.
 - `editor=https://…/` shows the page of a model editor ([builder.md](builder.md#the-model-editor))
   in a pane beside the views, or in a tab where the window is too narrow for both. It is Studio's page's alone, as `coi` is, and stays
   in the page's address (percent-encode an `&` or `#` in it):
@@ -246,9 +246,12 @@ These names belong to the page, not to the view. They are kept in its address be
     editor leads on to a page of a third host, the pane shows it; if it leads on to Studio's origin,
     the frame is taken away only once that page has loaded, and its scripts may have run. Give such
     an editor by another name of its host, or by its IPv4 address (`127.0.0.1`).
-  - **With a study or a run** the page is isolated, and the frame is `credentialless`: the editor
-    starts without the cookies and the storage the browser keeps for its host, so a sign-in there
-    is not known here. A browser without such frames says so and offers the new tab.
+  - **On an isolated page** (every page of Studio but one that shows a store alone, see
+    [below](#a-run-in-the-browser)) the frame is `credentialless`: the editor starts without the
+    cookies and the storage the browser keeps for its host, so a sign-in there is not known here. A
+    browser without such frames says so and offers the new tab. On a page that shows a store, and
+    with `coi=0`, the frame is an ordinary one and the editor is the one the browser knows.
+    A frame the browser could not make is said as that, with the new tab as the way on.
 
 ## A study
 
@@ -278,7 +281,9 @@ says. The same study is the same archive, byte for byte, and it opens again as t
 What is not saved is kept as a draft in the browser (its IndexedDB): a quarter of a second after the
 last edit, or 2 s where the study's files are more than 4 MiB. What was edited since is written down
 as the page is left (in the tab's `sessionStorage`), so an edit is there after a reload at any
-moment; where it cannot be written down, the browser asks whether to leave. After a reload the page
+moment; where it cannot be written down, the browser asks whether to leave. That note lasts as long
+as its tab: an edit made less than a quarter of a second (2 s for the larger studies) before the tab
+is closed is lost. After a reload the page
 offers "Restore the study <name> of <time>" and "Discard", the newest draft first and then the next.
 An offer stays until it is answered, also while another study is edited. The page keeps the five
 newest drafts for each address it is served at. A study of more than 64 MiB with its files has no
@@ -286,8 +291,10 @@ draft, and saving it lets the draft go. An element keeps none.
 
 A link names a study only where others can open it. The link of a study from an address holds that
 address, without the changes made since; one from an archive, a folder or a new one is in no link.
-"Copy link" says both. The page of a link with `builder` is made cross-origin isolated, as that of a
-run is.
+"Copy link" says both. While a study that no link names is open, the page's address holds a bare
+`builder`, which opens nothing: it only says that the page is one of a study, so that it is made
+cross-origin isolated when it is loaded ([A run in the browser](#a-run-in-the-browser)). "Copy link"
+leaves it out.
 
 In Build mode Ctrl+S, Ctrl+Z, Ctrl+Shift+Z, Ctrl+B, Ctrl+I, Ctrl+J and Ctrl+K (Cmd on a Mac) are
 Studio's in a browser as well: the browser does not do what it does with them elsewhere.
@@ -343,12 +350,19 @@ amount in mol and what flows in of the first (the substrate) through the portal 
 before the first output time.
 
 The run's kernel workers need a cross-origin isolated page. Studio's page is made one by its
-service worker (`coi.js`), which it registers for a run (and for a study) and then loads once more.
-The service worker answers only the navigation to such a page and the scripts of its workers; every other request
+service worker (`coi.js`), which it registers and then loads once more, the first time a browser
+opens it: for a run (`scene`), for a study (`builder`), and for every page that names none of
+`store`, `server` and `synthetic`, which is where a study is begun or opened from a ZIP archive or a
+folder. A page that shows a store alone is left as its host sends it. A study opened on such a page
+runs on one core, and the panel says what helps: save the study, reload the page (its address holds
+`builder` since the study was opened, so it is isolated now) and open the study again.
+The service worker answers only the navigation to a page it isolates and the scripts of its workers; every other request
 (a store's or a slide's reads of ranges) passes it by as if it were not there. Where the page
-cannot be isolated (`coi=0`, a browser without service workers, a service worker which did not
-start, or a pool which did not start), the run is on one core and the panel says why; a pool
-which did not start is tried again by the next run. An element runs with its page's isolation:
+cannot be isolated (`coi=0`, a page not served over https or from this machine, a browser without
+service workers, a service worker which did not start, or a pool which did not start), the run is on
+one core and the panel says why; a pool which did not start is tried again by the next run. A page
+that is not served safely has no way either to hear that a run's worker died: such a run says that
+it is running until Stop. An element runs with its page's isolation:
 it never isolates its page itself.
 
 ## The HCC demo
