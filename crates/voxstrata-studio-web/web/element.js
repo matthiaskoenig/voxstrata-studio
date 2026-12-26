@@ -72,10 +72,12 @@ const compile = () =>
 //
 // `window.__voxstrataStudioCode` is the tests' alone (tests/element.rs): a function in place of
 // this import, set before this script runs and read once, here. With it the element's own work
-// is checked without the wasm and without WebGPU. It is no option of a page.
+// is checked without the wasm and without WebGPU. It is no option of a page: only a function is
+// taken (an element of the page with this id is `window`'s property of this name too).
 let made = 0;
+const testCode = window.__voxstrataStudioCode;
 const studioCode =
-  window.__voxstrataStudioCode ??
+  typeof testCode === "function" ? testCode :
   (async () => {
     const module = await compile();
     made += 1;

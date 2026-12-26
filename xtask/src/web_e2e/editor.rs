@@ -109,8 +109,8 @@ impl Editor {
         Ok(())
     }
 
-    /// The page was loaded once, and knows nothing of who holds it: no message, no cookie and not
-    /// the address of Studio.
+    /// The page was loaded once, and knows nothing of who holds it: no message, and not the address
+    /// of Studio.
     fn is_alone(&mut self) -> Result<(), String> {
         let loaded = self.asked("GET / ");
         if loaded != 1 || self.asked("GET /told?runs ") != 1 {
@@ -122,12 +122,42 @@ impl Editor {
         if self.asked("GET /told?heard") != 0 {
             return Err("a message was sent to the editor".to_owned());
         }
-        let first = self.asked.iter().find(|r| r.starts_with("GET / "));
-        let first = first.map(|r| r.to_ascii_lowercase()).unwrap_or_default();
-        match first.contains("referer:") || first.contains("cookie:") {
-            true => Err(format!("the editor should not be told of Studio: {first}")),
+        match self.loads().iter().any(|r| r.contains("referer:")) {
+            true => Err(format!(
+                "the editor should not be told of Studio: {:?}",
+                self.loads()
+            )),
             false => Ok(()),
         }
+    }
+
+    /// The requests for the editor's page so far, in lower case.
+    fn loads(&mut self) -> Vec<String> {
+        self.asked("GET / ");
+        let loads = self.asked.iter().filter(|r| r.starts_with("GET / "));
+        loads.map(|r| r.to_ascii_lowercase()).collect()
+    }
+
+    /// Visits the editor by itself, in the tab, where it sets its cookie as a sign-in does: the
+    /// browser sends it to the editor's host from then on, wherever it may.
+    fn known(&mut self) -> Result<(), String> {
+        open(&self.host.url("/known.html"))?;
+        self.until("GET /known.html ")
+    }
+
+    /// Whether the last load of the editor's page came with the cookie of [`Editor::known`].
+    fn was_known(&mut self) -> Result<bool, String> {
+        let last = self.loads().pop().ok_or("the editor was not loaded")?;
+        let cookie = voxstrata_devhost::editor::COOKIE;
+        Ok(last
+            .lines()
+            .any(|l| l.starts_with("cookie:") && l.contains(cookie)))
+    }
+
+    /// Has the browser let the cookie go: no check after this one has it.
+    fn forget(&mut self) -> Result<(), String> {
+        open(&self.host.url("/forget.html"))?;
+        self.until("GET /forget.html ")
     }
 }
 
@@ -211,11 +241,20 @@ pub(super) fn makes_way(base: &str, out: &Path) -> Result<(), String> {
         blank("1600x900x1")?;
         let mut editor = Editor::start(out)?;
         let address = editor.host.url("/");
+        // (a page that shows a store is not isolated: the frame is an ordinary one, and the editor
+        // in it is the one the browser knows)
+        editor.known()?;
         open(&format!(
             "{base}?synthetic=64&theme={theme}&editor={address}"
         ))?;
         let s = wait_for("the editor shows", SOON, shows)?;
         let [x0, y0, x1, y1] = stands(&s, false)?;
+        if !editor.was_known()? {
+            return Err(format!(
+                "an ordinary frame should come with the editor's cookie: {:?}",
+                editor.loads()
+            ));
+        }
         if x1 - x0 < 400.0 || y1 - y0 < 400.0 {
             return Err(format!("the pane is small: {}", of(&s)));
         }
@@ -268,6 +307,7 @@ pub(super) fn makes_way(base: &str, out: &Path) -> Result<(), String> {
         address_once("the editor stays in the address", |q| q.contains("editor="))?;
         editor.is_alone()?;
         no_errors()?;
+        editor.forget()?;
     }
     viewport("1280x800x1")
 }
@@ -277,6 +317,8 @@ pub(super) fn makes_way(base: &str, out: &Path) -> Result<(), String> {
 pub(super) fn isolated(base: &str, study: &str, out: &Path) -> Result<(), String> {
     blank("1600x900x1")?;
     let mut editor = Editor::start(out)?;
+    // (the browser knows the editor: its cookie goes to every frame that may have it)
+    editor.known()?;
     let link = format!("{base}?builder={study}&editor={}", editor.host.url("/"));
     open(&format!("{link}&theme=light"))?;
     let ready = |s: &Value| shows(s) && s["study"]["open"]["errors"] == 0;
@@ -296,7 +338,6 @@ pub(super) fn isolated(base: &str, study: &str, out: &Path) -> Result<(), String
     let unsaved = |s: &Value| s["study"]["open"]["unsaved"] == true;
     wait_for("the study is changed", SOON, |s| shows(s) && unsaved(s))?;
     palette("New study")?;
-    std::thread::sleep(Duration::from_secs(1));
     hidden("the study's changes are asked about")?;
     picture(out, "e2e-editor-dialog.png");
     axi(&["press", "Escape"])?;
@@ -316,12 +357,37 @@ pub(super) fn isolated(base: &str, study: &str, out: &Path) -> Result<(), String
     )?;
     let (x, y) = centre(rect(&of(&s)["open_zip_at"]).ok_or("no Open a ZIP")?);
     point(x, y, true)?;
-    std::thread::sleep(Duration::from_millis(500));
-    if eval("() => window.asked")? != 1 {
-        return Err("Open a ZIP should ask for a file".to_owned());
-    }
+    page_says(
+        "Open a ZIP asks for a file, once",
+        "() => window.asked",
+        &json!(1),
+    )?;
     editor.is_alone()?;
+    // the frame starts without what the browser keeps for the editor's host
+    if editor.was_known()? {
+        return Err(format!(
+            "the frame of an isolated page should come without the editor's cookie: {:?}",
+            editor.loads()
+        ));
+    }
     no_errors()?;
+    // (which the browser does keep, and sends where the editor is visited by itself: so the frame
+    // could have had it)
+    open(&editor.host.url("/"))?;
+    let start = Instant::now();
+    while editor.asked("GET / ") < 2 {
+        if start.elapsed() > SOON {
+            return Err("the editor did not load in the tab".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !editor.was_known()? {
+        return Err(format!(
+            "the browser should keep the editor's cookie, or the check says nothing: {:?}",
+            editor.loads()
+        ));
+    }
+    editor.forget()?;
 
     // a browser which has no such frames (the pane is behind a tab until that is so here)
     blank("390x700x1")?;
@@ -366,7 +432,11 @@ pub(super) fn not_read(base: &str, out: &Path) -> Result<(), String> {
     let before = told(&wait_for("the window rests", SOON, shows)?);
     let search = eval("() => location.search")?;
     let spoken = editor.asked("GET /told?spoke ");
+    let start = Instant::now();
     while editor.asked("GET /told?spoke ") < spoken + 3 {
+        if start.elapsed() > SOON {
+            return Err(format!("the editor stopped speaking: {:?}", editor.asked));
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
     let after = told(&wait_for("the window rests", SOON, shows)?);
@@ -407,20 +477,54 @@ fn opens_a_tab(s: &Value, address: &str) -> Result<(), String> {
     let at = rect(&of(s)["open_tab_at"]).ok_or_else(|| format!("no new tab: {}", of(s)))?;
     let (x, y) = centre(at);
     point(x, y, true)?;
-    std::thread::sleep(Duration::from_millis(500));
-    let opened = eval("() => window.opened ?? null")?;
-    match opened == json!([address, "_blank", "noopener,noreferrer"]) {
-        true => Ok(()),
-        false => Err(format!("the tab should open the address: {opened}")),
+    let how = json!([address, "_blank", "noopener,noreferrer"]);
+    page_says(
+        "the tab opens the address",
+        "() => window.opened ?? null",
+        &how,
+    )
+}
+
+/// Waits until `js` gives `wanted` in the page, and for a moment more that it stays so.
+fn page_says(what: &str, js: &str, wanted: &Value) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        let said = eval(js)?;
+        if said == *wanted {
+            break;
+        }
+        if start.elapsed() > SOON {
+            return Err(format!("{what}: the page says {said}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    // (a second click, or a second tab, would come at once)
+    std::thread::sleep(Duration::from_millis(300));
+    let said = eval(js)?;
+    match said == *wanted {
+        true => Ok(()),
+        false => Err(format!("{what}: the page says {said}")),
+    }
+}
+
+/// A port of this machine that refuses every connection for as long as the socket is kept.
+fn refusing() -> std::io::Result<(socket2::Socket, u16)> {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+    let any: std::net::SocketAddr = ([127, 0, 0, 1], 0).into();
+    socket.bind(&any.into())?;
+    let port = socket.local_addr()?.as_socket().map(|at| at.port());
+    let port = port.ok_or_else(|| std::io::Error::other("the socket has no port"))?;
+    Ok((socket, port))
 }
 
 /// An editor whose service does not run: the browser shows its own page of that in the frame, which
 /// no page can tell from an editor, and the pane has the way to a tab above it.
 pub(super) fn down(base: &str, out: &Path) -> Result<(), String> {
-    // (a port that was free a moment ago)
-    let free = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
-    let address = format!("http://{}/", free.map_err(|e| e.to_string())?);
+    // (a port that is held to the end of the check and refuses: bound, and not listening; one that
+    // was only free a moment ago could be another program's by now)
+    let refusing = refusing().map_err(|e| format!("no port that refuses: {e}"))?;
+    let address = format!("http://127.0.0.1:{}/", refusing.1);
     for (size, theme) in [("1600x900x1", "light"), ("390x700x1", "dark")] {
         blank(size)?;
         open(&format!("{base}?theme={theme}&editor={address}"))?;
@@ -526,4 +630,21 @@ fn says(s: &Value, part: &str) -> bool {
 fn port_of(address: &str) -> &str {
     let host = address.trim_end_matches('/');
     host.rsplit(':').next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    /// The port of an editor that is down refuses, and is no other program's while the check runs.
+    #[test]
+    fn a_port_that_is_held_refuses() {
+        let (held, port) = super::refusing().unwrap();
+        for _ in 0..3 {
+            let refused = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+        }
+        // (nobody else gets it meanwhile)
+        let taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse);
+        drop(held);
+    }
 }

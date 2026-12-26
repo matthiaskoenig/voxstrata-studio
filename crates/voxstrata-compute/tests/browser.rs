@@ -522,10 +522,23 @@ fn a_mesh_the_engine_refuses_is_not_taken() {
 #[test]
 fn a_page_that_is_not_isolated_says_why_and_what_helps() {
     use voxstrata_compute::run::browser::Isolation;
-    // a study begun or opened on Studio's first page, which nothing tried to isolate
+    // (a study opened on the page of a store: its address has `builder` since then, so the page is
+    // isolated once it is loaded again; no link is needed, and none could be made of such a study)
     let why = Isolation::found(false, "none").why.unwrap();
-    assert!(why.contains("opened by its link"), "{why}");
-    assert!(!why.contains("reload"), "{why}");
+    assert_eq!(
+        why,
+        "this page was opened to show a store and is not cross-origin isolated; save the study, \
+         reload the page and open the study again for all cores"
+    );
+    // a page read over http from another machine: no service worker, and no Web Locks either, by
+    // which the page hears that a run's worker is gone
+    let why = Isolation::found(false, "insecure").why.unwrap();
+    assert_eq!(
+        why,
+        "this page is not served safely (over https, or from this machine), so the browser does \
+         not isolate it; it does not tell either when the run's worker dies: the run then says \
+         that it is running until Stop"
+    );
     let why = Isolation::found(false, "failed").why.unwrap();
     assert!(why.contains("reload to try again"), "{why}");
     assert_eq!(Isolation::found(true, "none").why, None);

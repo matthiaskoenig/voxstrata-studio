@@ -320,7 +320,8 @@ impl Shared {
     }
 
     /// Ends the run `number` once its worker is gone, which gives its lock free. (Nothing says that
-    /// where the browser has no locks, as in a page that is not served safely.)
+    /// where the browser has no locks, as in a page that is not served safely: the panel says so
+    /// there, with why the run is on one core, [`Isolation::found`].)
     fn wait_for_its_end(self: &Rc<Self>, number: u32) {
         let locks = field(&field(&js_sys::global(), "navigator"), "locks");
         let Ok(request) = field(&locks, "request").dyn_into::<Function>() else {

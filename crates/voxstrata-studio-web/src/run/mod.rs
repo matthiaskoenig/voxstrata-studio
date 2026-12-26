@@ -3,10 +3,8 @@
 //! a pool of kernel workers, and posts what it computes as the keys of a `result/4` store
 //! ([`LiveRun`], the [`Runner`] of the page's run panel).
 //!
-//! What the worker is asked is the scene's ([`lobule`]: the lobule demo); what it posts is the
-//! same for any scene: `meshing`, `meshed`, then per output time `progress`, its `chunks` and
-//! `written`, and at the end `done`, or `failed` with voxstrata's message. The HCC demo
-//! ([`hcc`]) runs voxels: the page reads the bundle's study and makes the run of the form's
+//! The panel runs the HCC demo alone ([`hcc`]); a study, the lobule demo among them, is run from
+//! the builder ([`study`]). The demo runs voxels: the page reads the bundle's study and makes the run of the form's
 //! settings before the worker starts, and the worker posts `setting-up`, `voxels`, and one
 //! `frame` per output time, which the panel writes into its `result/5` store. The worker compiles
 //! voxstrata's modules once and hands them to the page, which gives them to the next worker: a
@@ -17,7 +15,6 @@
 //! panel says why ([`Isolation`]).
 
 pub mod hcc;
-pub mod lobule;
 pub mod study;
 
 use std::cell::{Cell, RefCell};
@@ -263,8 +260,10 @@ impl Runner for LiveRun {
         self.generation.set(generation);
         self.posted.borrow_mut().plan = None;
         if !request.scene.is_hcc() {
-            let message = lobule::message(request, &self.bundle);
-            *self.running.borrow_mut() = post_run(&self.script, &self.posted, message);
+            // (the page opens this panel for the HCC demo alone, `embed`)
+            let why = "this panel runs the HCC demo alone; a study is run where it is built";
+            let broken = RunMessage::Broken(Broken::Worker(why.to_owned()));
+            self.posted.borrow_mut().messages.push_back(broken);
             return;
         }
         // the study is read and made first: a stop meanwhile ends the run before its worker

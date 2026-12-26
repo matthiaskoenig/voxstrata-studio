@@ -1,12 +1,16 @@
 // The service worker of Studio's page, scoped to its folder: it makes the page of a run in the
-// browser (a query with `scene`) and that of a study (`builder`) cross-origin isolated, which a
-// static host (GitHub Pages) cannot do by itself. An isolated page has SharedArrayBuffer, which the run's kernel workers
-// need to share the cells' work over the cores.
+// browser (a query with `scene`), that of a study (`builder`) and the page that shows no store (no
+// `store`, `server` or `synthetic`), where a study is begun or opened from a ZIP archive or a
+// folder, cross-origin isolated,
+// which a static host (GitHub Pages) cannot do by itself. An isolated page has SharedArrayBuffer,
+// which the run's kernel workers need to share the cells' work over the cores.
 //
 // The page registers it for these (index.html) and loads once more when it takes control
 // (guarded in sessionStorage, so a page it cannot isolate stays on one core and never loads in a
-// loop). `coi=0` in the page's query leaves the page as the server sends it, not isolated. Other
-// pages of the folder (a store, a server) are left as they are too, and their requests pass by.
+// loop). `coi=0` in the page's query leaves the page as the server sends it, not isolated. The
+// pages that show a store alone are left as they are too, and their requests pass by; a
+// study opened on one puts a bare `builder` into its address, so that it is isolated when it is
+// loaded again.
 //
 // Each resource of an isolated page must be of its origin or opt in: Cross-Origin-Embedder-Policy
 // require-corp blocks a resource of another origin which sends neither CORP nor CORS. The frame of a
@@ -34,10 +38,23 @@ function isolated(response) {
   });
 }
 
-/** Whether the page of `url` is to be isolated: `scene` or `builder` in its query, not `coi=0`. */
+/** Whether `url` is Studio's own page: the folder this worker serves, or its index.html. */
+function isStudio(url) {
+  const folder = new URL(self.registration.scope).pathname;
+  return url.pathname === folder || url.pathname === `${folder}index.html`;
+}
+
+/**
+ * Whether the page of `url` is to be isolated: `scene` or `builder` in its query, or Studio's own
+ * page with none of `store`, `server` and `synthetic`; not with `coi=0`. (The same rule as
+ * index.html has: isolation. Another page of the folder, one with a `<voxstrata-studio>` in it, is
+ * left as it is: an element never isolates its page.)
+ */
 function isIsolated(url) {
   const query = url.searchParams;
-  return (query.has("scene") || query.has("builder")) && query.get("coi") !== "0";
+  const views = ["store", "server", "synthetic"].some((name) => query.has(name));
+  const study = query.has("scene") || query.has("builder") || (isStudio(url) && !views);
+  return study && query.get("coi") !== "0";
 }
 
 /**

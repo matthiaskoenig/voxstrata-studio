@@ -12,6 +12,18 @@ use std::time::{Duration, SystemTime};
 /// of one whose run was killed.
 const IDLE: Duration = Duration::from_secs(30 * 60);
 
+/// Names the release of chrome-devtools-axi a run drives its browser with (`0.1.46`), where the
+/// newest is not to be taken: the checks of a commit are then the same on another day.
+const AXI_VERSION: &str = "VOXSTRATA_WEB_E2E_AXI";
+
+/// The package npx runs: chrome-devtools-axi, of the release `version` where one is named.
+fn package(version: Option<&str>) -> String {
+    match version.map(str::trim).filter(|version| !version.is_empty()) {
+        Some(version) => format!("chrome-devtools-axi@{version}"),
+        None => "chrome-devtools-axi".to_owned(),
+    }
+}
+
 /// A session of chrome-devtools-axi.
 pub(super) struct Session {
     name: String,
@@ -25,7 +37,7 @@ impl Session {
     /// process comes again, with a time that is another.)
     fn of(pid: u32, began: Duration) -> Session {
         Session {
-            name: format!("voxstrata-web-e2e-{pid}-{:x}", began.as_millis()),
+            name: format!("{NAME}{pid}-{:x}", began.as_millis()),
             port: free_port(),
         }
     }
@@ -48,7 +60,7 @@ impl Session {
     pub(super) fn axi(&self, args: &[&str]) -> Command {
         let mut command = Command::new("npx");
         command
-            .args(["-y", "chrome-devtools-axi"])
+            .args(["-y", &package(std::env::var(AXI_VERSION).ok().as_deref())])
             .args(args)
             .env("CHROME_DEVTOOLS_AXI_SESSION", &self.name)
             .env(
@@ -67,6 +79,32 @@ impl Session {
     fn state(&self) -> Option<PathBuf> {
         let kept = std::env::home_dir()?.join(".chrome-devtools-axi/sessions");
         Some(kept.join(&self.name))
+    }
+}
+
+/// What every session's name begins with.
+const NAME: &str = "voxstrata-web-e2e-";
+
+/// How long what a run served is left alone: no run takes that long, and one that was killed took
+/// nothing of it away.
+const LEFT_ALONE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes from `served` (where each run serves a web build of its own, in a directory of its
+/// session's name) those that no run touched for [`LEFT_ALONE`] before `now`: a run that was
+/// killed leaves its own for good.
+pub(super) fn sweep(served: &std::path::Path, now: SystemTime) {
+    let entries = std::fs::read_dir(served).into_iter().flatten().flatten();
+    for entry in entries {
+        let name = entry.file_name();
+        let is_a_run = name.to_string_lossy().starts_with(NAME) && entry.path().is_dir();
+        let touched = entry.metadata().and_then(|m| m.modified()).ok();
+        let age = touched.and_then(|touched| now.duration_since(touched).ok());
+        if is_a_run && age.is_some_and(|age| age > LEFT_ALONE) {
+            match std::fs::remove_dir_all(entry.path()) {
+                Ok(()) => println!("     (removed what a run left: {})", entry.path().display()),
+                Err(e) => eprintln!("{}: {e}", entry.path().display()),
+            }
+        }
     }
 }
 
@@ -101,6 +139,34 @@ mod tests {
         let mut all = command.get_envs();
         let value = all.find(|(n, _)| *n == name)?.1?;
         Some(value.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn what_a_killed_run_left_is_removed_after_a_day() {
+        let dir = std::env::temp_dir().join(format!("xtask-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = dir.join(Session::of(1, Duration::from_millis(1)).name());
+        let other = dir.join("pictures-of-mine");
+        for made in [&old, &other] {
+            std::fs::create_dir_all(made.join("web")).unwrap();
+        }
+        std::fs::write(dir.join("e2e-opened.png"), b"").unwrap();
+        // within the day everything stays
+        let now = SystemTime::now();
+        sweep(&dir, now + Duration::from_secs(23 * 60 * 60));
+        assert!(old.is_dir());
+        // after it the run's directory goes, and nothing else
+        sweep(&dir, now + Duration::from_secs(25 * 60 * 60));
+        assert!(!old.exists());
+        assert!(other.is_dir() && dir.join("e2e-opened.png").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_release_that_is_named_is_the_one_that_runs() {
+        assert_eq!(package(None), "chrome-devtools-axi");
+        assert_eq!(package(Some(" ")), "chrome-devtools-axi");
+        assert_eq!(package(Some("0.1.46")), "chrome-devtools-axi@0.1.46");
     }
 
     #[test]

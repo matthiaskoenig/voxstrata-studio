@@ -144,12 +144,18 @@ impl EditorFrame for Frame {
             Ok(Some(frame)) => {
                 self.frame = Some(frame.clone());
                 self.lay(at);
+                // (said as what it is: a frame that waits is said to be late, of its service)
                 if let Err(why) = self.container.append_child(&frame) {
                     web_sys::console::warn_1(&why);
+                    self.frame = None;
+                    self.loads.set(EditorLoads::Failed);
                 }
             }
             Ok(None) => self.loads.set(EditorLoads::Unsupported),
-            Err(why) => web_sys::console::warn_1(&why),
+            Err(why) => {
+                web_sys::console::warn_1(&why);
+                self.loads.set(EditorLoads::Failed);
+            }
         }
     }
 

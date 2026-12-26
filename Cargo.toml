@@ -1,6 +1,23 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# What `cargo build` at the root builds: what is shipped. The stand-ins of the tests
+# (voxstrata-devhost: fake-voxstrata, fake-compose) and the workspace's own tool (xtask) are built
+# where they are asked for (`-p`, `--workspace`), so a release directory that is packed holds none
+# of them. (xtask's tests hold this list to the crates there are.)
+default-members = [
+    "crates/voxstrata-batch",
+    "crates/voxstrata-compute",
+    "crates/voxstrata-data",
+    "crates/voxstrata-doc",
+    "crates/voxstrata-io",
+    "crates/voxstrata-kernels",
+    "crates/voxstrata-pipeline",
+    "crates/voxstrata-render",
+    "crates/voxstrata-studio",
+    "crates/voxstrata-studio-web",
+    "crates/voxstrata-ui",
+]
 
 [workspace.package]
 version = "0.1.0"

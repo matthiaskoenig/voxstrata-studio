@@ -46,8 +46,12 @@ jobs:
         with:
           path: target/web
 
+  # What is deployed is what the checks in a browser passed (web-e2e.yml).
+  web-e2e:
+    uses: ./.github/workflows/web-e2e.yml
+
   deploy:
-    needs: build
+    needs: [build, web-e2e]
     runs-on: ubuntu-24.04
     environment:
       name: github-pages

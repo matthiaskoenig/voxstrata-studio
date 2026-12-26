@@ -13,7 +13,8 @@
 //! server which sends its reader to another host); one under `/silent/` is never answered. A path
 //! of no file whose `.json` is one is answered with that, and whose `.events` is one with its
 //! server-sent events, the stream then held open: a static stand-in of a server's API
-//! (`api.json`, `api/events.events`). The requests are told as they come ([`Served::asked`]).
+//! (`api.json`, `api/events.events`). A file with a `<file>.cookie` beside it is answered with
+//! that cookie set. The requests are told as they come ([`Served::asked`]).
 //!
 //! Beside the host, for tests: stand-ins of the programs Studio starts ([`fakes`]), of the
 //! model editor's service ([`compose`]) and of the page of an editor ([`editor`]).
@@ -307,7 +308,15 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
             to.trim()
         );
     }
-    let (status, body, kind) = match (inside, std::fs::read(&file)) {
+    // (a file which sets a cookie, as a page with a sign-in does: `<file>.cookie` holds it; it is
+    // itself none to read)
+    let mut cookie = file.clone().into_os_string();
+    cookie.push(".cookie");
+    let is_cookie = file.extension().is_some_and(|e| e == "cookie");
+    if let (true, Ok(cookie)) = (inside, std::fs::read_to_string(&cookie)) {
+        headers.push_str(&format!("Set-Cookie: {}\r\n", cookie.trim()));
+    }
+    let (status, body, kind) = match (inside && !is_cookie, std::fs::read(&file)) {
         (true, Ok(body)) => {
             let kind = match file.extension().and_then(|e| e.to_str()) {
                 Some("html") => "text/html; charset=utf-8",

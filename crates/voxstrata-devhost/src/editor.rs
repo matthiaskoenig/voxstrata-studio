@@ -10,6 +10,11 @@
 //! | `GET /told?heard` | a message came to it from a page |
 //! | `GET /told?leads` | it leads itself to `<address>`, with `#leads=<address>` in its own |
 //! | `GET /told?spoke` | it sent its messages to the page that holds it |
+//!
+//! Beside it are two pages for a visit of the editor by itself, in a tab: `known.html` sets the
+//! cookie [`COOKIE`], as a sign-in does, and `forget.html` lets it go. The browser then sends the
+//! cookie with every request to the editor's host that may know of it (each is told with its
+//! headers), so a check sees whether a frame of the editor does.
 
 use std::path::Path;
 
@@ -55,9 +60,27 @@ pub const PAGE: &str = r##"<!DOCTYPE html>
 </html>
 "##;
 
+/// The cookie `known.html` sets: its name and its value.
+pub const COOKIE: &str = "voxstrata_editor=known";
+
+/// A page that says `what`.
+fn plain(what: &str) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>An editor\
+         </title></head>\n<body><p>{what}</p></body>\n</html>\n"
+    )
+}
+
 /// Puts the page into `dir`, to be served there ([`crate::serve`]).
 pub fn put(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join("index.html"), PAGE)?;
+    std::fs::write(dir.join("known.html"), plain("The editor knows you."))?;
+    let known = format!("{COOKIE}; Path=/; SameSite=Lax");
+    std::fs::write(dir.join("known.html.cookie"), known)?;
+    std::fs::write(dir.join("forget.html"), plain("The editor forgot you."))?;
+    let name = COOKIE.split('=').next().unwrap_or_default();
+    let forgotten = format!("{name}=; Path=/; Max-Age=0");
+    std::fs::write(dir.join("forget.html.cookie"), forgotten)?;
     std::fs::write(dir.join("told"), "")
 }

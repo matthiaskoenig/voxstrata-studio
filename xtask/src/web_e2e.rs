@@ -105,6 +105,17 @@ fn with_port(given: Option<String>, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_run_that_made_no_check_did_not_pass() {
+        // (a name that is no check's: `cargo xtask web-e2e builder a_typo`)
+        let (said, passed) = super::verdict_of(&[], 0);
+        assert!(!passed && said.contains("no check ran"), "{said}");
+        let all = ("web-e2e: all checks passed (3)".to_owned(), true);
+        assert_eq!(super::verdict_of(&[], 3), all);
+        let (said, passed) = super::verdict_of(&["opens".to_owned()], 3);
+        assert!(!passed && said.ends_with("failed: opens"), "{said}");
+    }
+
+    #[test]
     fn the_browser_is_always_given_a_debugging_port() {
         // the download check speaks to the browser there, whatever the environment asks
         assert_eq!(
@@ -344,7 +355,16 @@ struct Measured {
     geometry_ms: [f64; 2],
 }
 
+/// Says that the check `name` is left out, and `why`: a check that does not run is never silent.
+fn skipped(name: &str, why: &str) {
+    println!("skip {name}: {why}");
+}
+
+/// How many checks this run made.
+static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
+    CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     match result {
         Ok(()) => println!("ok   {name}"),
         Err(why) => {
@@ -360,9 +380,21 @@ struct Served(PathBuf);
 
 impl Drop for Served {
     fn drop(&mut self) {
-        let pictures = std::fs::read_dir(&self.0).into_iter().flatten().flatten();
-        for picture in pictures.filter(|file| file.path().extension() == Some("png".as_ref())) {
-            if let Some(kept) = self.0.parent() {
+        let is_picture = |file: &std::fs::DirEntry| {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("e2e-") && name.ends_with(".png")
+        };
+        let pictures_in = |dir: &Path| {
+            let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            files.filter(is_picture).collect::<Vec<_>>()
+        };
+        if let Some(kept) = self.0.parent() {
+            // (those of the run before: one that this run did not take would be looked at as its own)
+            for old in pictures_in(kept) {
+                let _ = std::fs::remove_file(old.path());
+            }
+            for picture in pictures_in(&self.0) {
                 let _ = std::fs::rename(picture.path(), kept.join(picture.file_name()));
             }
         }
@@ -380,6 +412,10 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     let only_hcc = args.iter().any(|a| a == "hcc");
     // (the checks write into what is served: each run has that of its own too)
     let own = format!("web-e2e/{}", Session::own().name());
+    session::sweep(
+        &crate::web::target_dir().join("web-e2e"),
+        std::time::SystemTime::now(),
+    );
     let Some(out) = crate::web::build_into(&own) else {
         return ExitCode::FAILURE;
     };
@@ -549,12 +585,26 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
 
 /// What the run says of its checks `failed`, and its exit.
 fn verdict(failed: &[String]) -> ExitCode {
-    if failed.is_empty() {
-        println!("web-e2e: all checks passed");
-        ExitCode::SUCCESS
-    } else {
-        println!("web-e2e: failed: {}", failed.join(", "));
-        ExitCode::FAILURE
+    let (said, passed) = verdict_of(failed, CHECKS.load(std::sync::atomic::Ordering::Relaxed));
+    println!("{said}");
+    match passed {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    }
+}
+
+/// What a run of `checks` checks says, of which `failed` did, and whether it passed. A run that
+/// made no check did not pass: the name it was asked for is no check's.
+fn verdict_of(failed: &[String], checks: usize) -> (String, bool) {
+    if !failed.is_empty() {
+        return (format!("web-e2e: failed: {}", failed.join(", ")), false);
+    }
+    match checks {
+        0 => {
+            let said = "web-e2e: no check ran: no check's name holds what was asked for";
+            (said.to_owned(), false)
+        }
+        _ => (format!("web-e2e: all checks passed ({checks})"), true),
     }
 }
 
@@ -852,6 +902,23 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             mesh_flow(base, out, m),
             failed,
         );
+    } else {
+        // (each check that the vessel store carries, by its name)
+        for name in [
+            "a_mesh_worker_which_hangs_is_started_again",
+            "a_mesh_worker_busy_but_alive_is_not_started_again",
+            "a_mesh_worker_which_stops_while_idle_is_given_the_store_again",
+            "a_mesh_worker_alive_but_never_answering_is_asked_again_then_fails",
+            "a_mesh_worker_which_stops_twice_fails_what_it_was_asked_twice_and_says_so",
+            "the_volume_of_a_mesh_is_drawn_from_bricks_its_worker_makes",
+            "a_mesh_worker_which_hangs_making_bricks_is_started_again",
+            "the_volume_of_a_mesh_orbits_at_1440p",
+            "a_drag_orbits_the_view",
+            "the_probe_reads_a_mesh_and_a_pin_s_course_appears",
+            "the_perfusion_and_the_vessels_of_a_mesh_are_drawn",
+        ] {
+            skipped(name, &format!("no vessel store at {VESSELS}"));
+        }
     }
     Ok(())
 }
@@ -1527,7 +1594,10 @@ const GENERATION: &str = "0123456789ab";
 /// on a new one; WebGPU refuses no shader.
 fn mesh(base: &str, out: &Path) -> Result<(), String> {
     if !Path::new(VESSELS).exists() {
-        println!("     (no vessel store at {VESSELS}: skipped)");
+        skipped(
+            "a_mesh_is_made_in_its_worker",
+            &format!("no vessel store at {VESSELS}"),
+        );
         return Ok(());
     }
     let link = out.join("vessels.zarr");

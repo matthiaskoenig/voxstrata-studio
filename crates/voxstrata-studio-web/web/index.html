@@ -26,15 +26,20 @@
   <script type="module">
     import init, { start, bench_bricks } from "./voxstrata_studio_web.js";
     const status = document.getElementById("status");
-    // A run in the browser (`scene` in the query) and a study (`builder`) are made cross-origin
-    // isolated by the page's service worker, coi.js, which a run's kernel workers need: what was
-    // found, which Studio says where the run is on one core ("isolated", "off" with coi=0,
-    // "unsupported" without service workers, "failed" where the worker did not isolate the page;
-    // "none": neither).
+    // A run in the browser (`scene` in the query), a study (`builder`) and Studio's page that shows
+    // no store (no `store`, `server` or `synthetic`: where a study is begun, or opened from a ZIP
+    // archive or a folder) are made
+    // cross-origin isolated by the page's service worker, coi.js, which a run's kernel workers
+    // need: what was found, which Studio says where the run is on one core ("isolated", "off" with
+    // coi=0, "insecure" where the page is not served safely, "unsupported" without service
+    // workers, "failed" where the worker did not isolate the page; "none": a page that shows a
+    // store alone, which is left as the server sends it).
+    // (The same rule as coi.js has: isIsolated.)
     async function isolation() {
       const query = new URLSearchParams(location.search);
       const guard = "voxstrata-studio-isolating";
-      if (!query.has("scene") && !query.has("builder")) return "none";
+      const views = ["store", "server", "synthetic"].some((name) => query.has(name));
+      if (!query.has("scene") && !query.has("builder") && views) return "none";
       // (a browser that keeps nothing of the page throws: without the guard it is not loaded again)
       try {
         sessionStorage.getItem(guard);
@@ -46,6 +51,7 @@
         return "isolated";
       }
       if (query.get("coi") === "0") return "off";
+      if (!self.isSecureContext) return "insecure";
       if (!("serviceWorker" in navigator)) return "unsupported";
       // loaded once more as the worker takes the page, never twice in a row
       if (sessionStorage.getItem(guard)) {

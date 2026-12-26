@@ -94,6 +94,9 @@ pub fn checks(
     run("a_run_ends_with_its_worker_and_with_its_page", &|| {
         run_ends(base, out)
     });
+    run("a_study_that_no_link_names_runs_on_all_cores", &|| {
+        without_a_link(base, out)
+    });
     run("a_page_that_cannot_be_isolated_is_loaded_once", &|| {
         not_isolated(base, &study, out)
     });
@@ -718,8 +721,12 @@ pub(super) fn until_kept(want: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Takes the picture `name` of the page; one that could not be taken is said. (An older one of its
+/// name does not stay: the pictures of a run take the place of all of the run before.)
 pub(super) fn picture(out: &Path, name: &str) {
-    let _ = axi(&["screenshot", &out.join(name).to_string_lossy()]);
+    if let Err(why) = axi(&["screenshot", &out.join(name).to_string_lossy()]) {
+        println!("     (no picture {name}: {why})");
+    }
 }
 
 /// The study is open and checked.
@@ -736,22 +743,34 @@ fn unsaved(s: &Value) -> bool {
     s["study"]["open"]["unsaved"] == true
 }
 
-/// Does `command` by its words in the palette.
+/// Does `command` by its words in the palette: each step once the window says that the one before
+/// is done (a time that is waited is too short on a machine that is busy, and the words then go
+/// into a field of the form).
 pub(super) fn palette(command: &str) -> Result<(), String> {
+    let typed = |s: &Value| s["keys"]["palette"].clone();
     axi(&["press", "Control+k"])?;
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for("the palette opens", SOON, |s| typed(s) == "")?;
     axi(&["type", command])?;
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for("the command is typed", SOON, |s| typed(s) == command)?;
     axi(&["press", "Enter"])?;
+    wait_for("the palette closes", SOON, |s| typed(s).is_null())?;
+    Ok(())
+}
+
+/// Shows the field at `pointer` of the study, and waits until it has the keyboard.
+pub(super) fn field_at(pointer: &str) -> Result<(), String> {
+    eval(&format!(
+        "() => {{ window.studio.show_in_study('{pointer}'); return 1 }}"
+    ))?;
+    wait_for(&format!("{pointer} has the keyboard"), SOON, |s| {
+        s["study"]["open"]["reveals"] == false && s["keys"]["field"] == true
+    })?;
     Ok(())
 }
 
 /// Shows the field at `pointer` of the study, and types `text` over what it holds.
 pub(super) fn type_at(pointer: &str, text: &str) -> Result<(), String> {
-    eval(&format!(
-        "() => {{ window.studio.show_in_study('{pointer}'); return 1 }}"
-    ))?;
-    std::thread::sleep(Duration::from_millis(700));
+    field_at(pointer)?;
     axi(&["press", "Control+a"])?;
     axi(&["type", text])?;
     Ok(())
@@ -898,8 +917,11 @@ fn edited_restored_saved(base: &str, link: &str, out: &Path) -> Result<(), Strin
     if s["study"]["open"]["study"] != study || s["study"]["open"]["name"] != "channel" {
         return Err(format!("the archive opens as {}", s["study"]));
     }
-    let query = eval("() => location.search")?;
-    if query.as_str().is_some_and(|q| q.contains("builder")) {
+    // (its address says only that a study is open, for the page's isolation: a bare `builder`)
+    let query = address_once("the address says that a study is open", |q| {
+        q.split(['?', '&']).any(|part| part == "builder")
+    })?;
+    if query.contains("builder=") {
         return Err(format!("no link holds a study of an archive: {query}"));
     }
     picture(out, "e2e-builder-archive-light.png");
@@ -1134,8 +1156,7 @@ fn keys(link: &str) -> Result<(), String> {
     for field in [false, true] {
         for (key, panel) in [("Control+j", 2), ("Control+b", 0), ("Control+i", 1)] {
             if field {
-                eval("() => { window.studio.show_in_study('/time/end'); return 1 }")?;
-                std::thread::sleep(Duration::from_millis(700));
+                field_at("/time/end")?;
                 // (it shows the form it is in)
                 panels = stats()?["study"]["open"]["panels"].clone();
             }
@@ -1228,6 +1249,88 @@ fn folder(base: &str, out: &Path) -> Result<(), String> {
     {
         true => no_errors(),
         false => Err(format!("the study of the folder: {}", s["study"])),
+    }
+}
+
+/// Opens the case `name` from a folder of this machine, as the browser's picker gives one: a study
+/// that no link names (a new one and one of a ZIP archive are the same to the page).
+fn case_from_a_folder(out: &Path, name: &str) -> Result<(), String> {
+    let files = serde_json::to_string(&serve_case(out, name)?).map_err(|e| e.to_string())?;
+    let made = eval(&format!(
+        "async () => {{ const root = await navigator.storage.getDirectory(); \
+         await root.removeEntry('case', {{ recursive: true }}).catch(() => null); \
+         const dir = await root.getDirectoryHandle('case', {{ create: true }}); \
+         for (const file of {files}) {{ \
+           const w = await (await dir.getFileHandle(file, {{ create: true }})).createWritable(); \
+           await w.write(await (await fetch('/studies/cases/{name}/' + file)).arrayBuffer()); \
+           await w.close(); }} \
+         window.showDirectoryPicker = async () => dir; return 1 }}"
+    ))?;
+    if made != 1 {
+        return Err(format!("the folder was not made: {made}"));
+    }
+    palette("Open a study folder")?;
+    wait_for("Run is on", SOON, may_run)?;
+    Ok(())
+}
+
+/// A study that no link names runs on all cores: Studio's page without a store is isolated as it
+/// is opened. On the page of a store, which is not, the panel says what helps, and that helps: the
+/// address says that a study is open, so the page is isolated once it is loaded again.
+fn without_a_link(base: &str, out: &Path) -> Result<(), String> {
+    let isolated = || eval("() => self.crossOriginIsolated");
+    open(&format!("{base}?theme=light"))?;
+    wait_for("the form shows", SOON, |s| {
+        s["address_field"].is_array() && settled(s)
+    })?;
+    let cores = eval("() => navigator.hardwareConcurrency")?;
+    if isolated()? != true {
+        return Err("Studio's page without a store should be isolated".to_owned());
+    }
+    case_from_a_folder(out, "lobule")?;
+    palette("Run")?;
+    let s = all_of_it()?;
+    if run_of(&s)["cores"] != cores {
+        return Err(format!("it should be on {cores} cores: {}", run_of(&s)));
+    }
+    no_errors()?;
+
+    // the page of a store (one that is not there will do: the page is the same)
+    open(&format!("{base}?store={base}none.zarr&theme=dark"))?;
+    wait_for("the form shows", SOON, |s| {
+        s["address_field"].is_array() && settled(s)
+    })?;
+    if isolated()? != false {
+        return Err("the page of a store should be left as it is served".to_owned());
+    }
+    case_from_a_folder(out, "lobule")?;
+    address_once("the address says that a study is open", |q| {
+        q.split(['?', '&']).any(|part| part == "builder")
+    })?;
+    palette("Run")?;
+    let s = all_of_it()?;
+    let alone = run_of(&s)["alone"].to_string();
+    if run_of(&s)["cores"] != 1 || !alone.contains("reload the page and open the study again") {
+        return Err(format!(
+            "it should be on one core and say what helps: {}",
+            run_of(&s)
+        ));
+    }
+    picture(out, "e2e-builder-run-one-core-dark.png");
+    // what it says helps
+    reload(|s| s["address_field"].is_array() && settled(s))?;
+    if isolated()? != true {
+        return Err("the page should be isolated once it is loaded again".to_owned());
+    }
+    case_from_a_folder(out, "lobule")?;
+    palette("Run")?;
+    let s = all_of_it()?;
+    match run_of(&s)["cores"] == cores {
+        true => Ok(()),
+        false => Err(format!(
+            "it should be on {cores} cores after the reload: {}",
+            run_of(&s)
+        )),
     }
 }
 

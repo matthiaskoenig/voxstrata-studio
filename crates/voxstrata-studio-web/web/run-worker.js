@@ -19,9 +19,9 @@
 // a frame into its store and counts it at once, so a stop between two messages keeps every
 // frame posted.
 //
-// A study of the builder is asked with either type too, and then holds its values and not where
-// they are: "study", "scene" and "mesh" (the text of a mesh.json, where the scene is meshed
-// elsewhere) and "sbml" as bytes. Nothing of it is fetched. Such an ask names a "lock", which this
+// An ask of either type holds its values and not where they are: "study", "scene" and "mesh" (the
+// text of a mesh.json, where the scene is meshed elsewhere) and "sbml" as bytes. Nothing of it is
+// fetched but voxstrata's bundle. A study of the builder names a "lock", which this
 // worker holds while it lives, and the page then waits for: a worker that is gone says nothing.
 // "started" is its first word, and a failure before voxstrata was loaded says stage "bundle".
 //
@@ -135,14 +135,6 @@ function extent(values) {
   return lo <= hi ? [lo, hi] : [NaN, NaN];
 }
 
-/** The output times of a study which ends at `end`, one each `every` s from 0. */
-function outputs(end, every) {
-  const times = [];
-  for (let t = 0; t < end - 1e-9; t += every) times.push(t);
-  times.push(end);
-  return times;
-}
-
 /** voxstrata's modules: those the page kept from the last run, else compiled here. */
 async function compiled(bundle, kept) {
   if (kept) return kept;
@@ -155,13 +147,6 @@ async function compiled(bundle, kept) {
   const modules = { voxstrata, compiler, mathlib };
   post({ type: "compiled", modules });
   return modules;
-}
-
-/** The text at `url`, or why not. */
-async function fetched(url, how) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url} could not be read (${response.status})`);
-  return how === "json" ? response.json() : response.text();
 }
 
 /**
@@ -191,19 +176,6 @@ async function pooled(api, bundle, workers, fail, options = {}) {
   }
 }
 
-/** What a demo's run is of, read from the bundle. */
-async function ofBundle(api, ask) {
-  const [demo, sbml, sceneOf] = await Promise.all([
-    fetched(ask.study.url, "json"),
-    fetched(ask.sbml, "text"),
-    ask.scene.url ? fetched(ask.scene.url, "json") : null,
-  ]);
-  const scene = sceneOf ?? api.lobuleScene(ask.scene.lobule, ask.scene.tags);
-  const { end, every } = ask.study;
-  const study = { ...demo, time: { ...demo.time, end, outputs: outputs(end, every) } };
-  return { study, scene, sbml };
-}
-
 /** What a run of the page's own values is of. */
 function ofPage(ask) {
   const values = { study: ask.study, scene: ask.scene, sbml: given(ask.sbml) };
@@ -220,7 +192,7 @@ async function run(ask) {
   const api = await import(`${bundle}/voxstrata.mjs`);
   const modules = await compiled(bundle, ask.modules);
   running.loaded = true;
-  const { study, scene, ...values } = ask.study.url ? await ofBundle(api, ask) : ofPage(ask);
+  const { study, scene, ...values } = ofPage(ask);
   post({ type: "meshing" });
   const { pool, cores, why } = await pooled(api, bundle, ask.workers, ask.failPool === true);
   running.pool = pool;

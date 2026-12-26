@@ -92,17 +92,28 @@ pub struct Isolation {
 
 impl Isolation {
     /// The isolation of a page that is `isolated` or not, by what it `found` of it (its
-    /// `index.html`): `off` (the link's `coi=0`), `unsupported` (no service workers), `element`
-    /// (a `<voxstrata-studio>` in a page not isolated), else its service worker did not start.
+    /// `index.html`): `off` (the link's `coi=0`), `insecure` (a page not served safely, which has
+    /// neither service workers nor Web Locks), `unsupported` (no service workers), `element`
+    /// (a `<voxstrata-studio>` in a page not isolated), `none` (the page of a store or a server,
+    /// which is not isolated as it is opened), else its service worker did not start.
     pub fn found(isolated: bool, found: &str) -> Isolation {
         let why = match found {
             "off" => "the link turns cross-origin isolation off (coi=0)",
             "unsupported" => "this browser cannot isolate the page (it has no service workers)",
+            // (a page read over http from another machine has no Web Locks either, by which the
+            // page hears that a run's worker is gone)
+            "insecure" => {
+                "this page is not served safely (over https, or from this machine), so the \
+                 browser does not isolate it; it does not tell either when the run's worker \
+                 dies: the run then says that it is running until Stop"
+            }
             "element" => "the page this view is in is not cross-origin isolated",
-            // (Studio's first page: only the page of a link to a study or a run is isolated)
+            // (the page of a store or a server, on which a study was opened: its address has
+            // `builder` since then, so it is isolated once it is loaded again; the study is not
+            // in the address, so it is opened again from where it was saved)
             "none" => {
-                "this page is not cross-origin isolated; that of a study opened by its link is, \
-                 and it runs on all cores"
+                "this page was opened to show a store and is not cross-origin isolated; save \
+                 the study, reload the page and open the study again for all cores"
             }
             _ => {
                 "the page could not be isolated (its service worker did not start); reload to \

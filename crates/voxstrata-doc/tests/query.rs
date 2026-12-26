@@ -365,6 +365,17 @@ fn addresses_are_escaped_and_read_back() {
     );
 }
 
+/// A bare `builder` names no study: the page of a study that no link names has it in its address,
+/// so that it is isolated when it is loaded again. It is read as nothing, and said nothing of.
+#[test]
+fn a_builder_without_an_address_names_no_study() {
+    for query in ["builder", "builder=", "builder&theme=light"] {
+        let (d, notes) = notes_of(query);
+        assert_eq!(d.builder, None, "{query}");
+        assert_eq!(notes, [""; 0], "{query}");
+    }
+}
+
 #[test]
 fn builder_is_read_and_written_in_the_link() {
     let (d, notes) = notes_of("builder=https://h/studies/liver/study.json");

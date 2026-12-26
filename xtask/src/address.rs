@@ -153,7 +153,7 @@ mod tests {
             "run-worker.js",
             "coi.js",
             // a module's folder too
-            "lobule.rs",
+            "study.rs",
         ] {
             assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
         }
