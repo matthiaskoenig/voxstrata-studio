@@ -313,7 +313,10 @@ impl Page {
         worker.post(RunEvent::Settled(isolation));
         let link = PageLink::read(link);
         let (runner, archives) = (worker.clone(), saved.clone());
-        let h = build::harness(size, move |cc| {
+        // (a store is read by the clock of the wall: the note of its link, shown for six seconds
+        // of the window's clock, was gone on a slow machine before the test looked)
+        let step = if store.is_some() { 1.0 / 60.0 } else { 0.25 };
+        let h = build::harness_stepping(size, step, move |cc| {
             let studies = PageStudies {
                 pick_archive: Box::new(|| {
                     Box::pin(std::future::ready(Some(Ok((

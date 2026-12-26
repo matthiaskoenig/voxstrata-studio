@@ -30,9 +30,22 @@ pub fn harness(
     size: [f32; 2],
     build: impl FnOnce(&mut eframe::CreationContext<'_>) -> StudioApp + 'static,
 ) -> Window {
+    harness_stepping(size, 0.25, build)
+}
+
+/// [`harness`], whose clock goes on by `step` seconds in each pass (a quarter of a second as a
+/// rule). A window that waits for something read by the clock of the wall, as a store, draws
+/// many passes meanwhile on a slow machine: with a small step what is shown for some seconds is
+/// still there after them.
+pub fn harness_stepping(
+    size: [f32; 2],
+    step: f32,
+    build: impl FnOnce(&mut eframe::CreationContext<'_>) -> StudioApp + 'static,
+) -> Window {
     Harness::builder()
         .with_size(size)
         .with_max_steps(64)
+        .with_step_dt(step)
         .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
         .build_eframe(build)
 }

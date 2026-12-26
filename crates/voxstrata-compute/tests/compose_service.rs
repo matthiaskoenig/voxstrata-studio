@@ -400,13 +400,15 @@ fn answer_a_list(stream: &mut std::net::TcpStream) {
 
 #[test]
 fn a_call_that_fails_does_not_end_a_service_of_studios_own() {
-    // (it says that it listens, and nobody is there: only its process tells of its end)
+    // (it says that it listens, and nobody is there: only its process tells of its end. The port
+    // is held until the fake has one of its own: Windows gives one that was let go to the next
+    // who asks)
     let gone = TcpListener::bind("127.0.0.1:0").unwrap();
     let line = format!("Serving /a on http://{}", gone.local_addr().unwrap());
-    drop(gone);
     let fake = Fake::new(json!({"lines": [line], "silent": true}));
     let mut bench = fake.start();
     bench.address();
+    drop(gone);
     let upstream = bench.service.upstream().unwrap();
     assert_eq!(upstream.page("/"), Err(UpstreamError::Gone));
     assert!(!bench.service.asking());
