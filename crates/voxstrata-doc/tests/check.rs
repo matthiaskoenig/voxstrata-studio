@@ -870,6 +870,34 @@ fn a_species_the_model_lacks_is_named_with_those_it_has() {
     assert_eq!(checked.messages[0].layer, Layer::Study);
 }
 
+/// The list is of what can be chosen there: not a species the next message would refuse.
+#[test]
+fn a_species_the_model_lacks_is_named_with_those_that_can_be_exchanged() {
+    let said = |model: CellModel| {
+        let (mut study, scene) = channel();
+        edit(&mut study, "/cells/species/0/species", json!("Sext"));
+        let checked = check(&(study, scene), &facts(model));
+        assert_eq!(errors(&checked)[0], "study/cells/species/0/species");
+        checked.messages[0].text.clone()
+    };
+    let mut some = model();
+    some.species[0].boundary = true;
+    some.species[3].rule = Some(Rule::Assignment);
+    assert_eq!(
+        said(some),
+        "The cell model has no species 'Sext'. It has P_ext, S. Its others cannot be exchanged \
+         with a field."
+    );
+    let mut none = model();
+    for species in &mut none.species {
+        species.constant = true;
+    }
+    assert_eq!(
+        said(none),
+        "The cell model has no species 'Sext'. It has none that can be exchanged with a field."
+    );
+}
+
 #[test]
 fn a_species_that_cannot_be_exchanged_is_an_error() {
     let of = |change: fn(&mut Species), pair: Pair| {

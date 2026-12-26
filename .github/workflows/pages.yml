@@ -47,7 +47,10 @@ jobs:
           path: target/web
 
   # What is deployed is what the checks in a browser passed (web-e2e.yml).
+  # (it only reads the checkout: the rights to deploy are the deploy job's alone)
   web-e2e:
+    permissions:
+      contents: read
     uses: ./.github/workflows/web-e2e.yml
 
   deploy:

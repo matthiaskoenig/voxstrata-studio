@@ -460,6 +460,11 @@ pub(super) fn silent(base: &str, out: &Path) -> Result<(), String> {
     let begun = Instant::now();
     open(&format!("{base}?theme=light&editor={address}"))?;
     wait_for("it is asked", SOON, |s| of(s)["asked"] == true)?;
+    // (a page opened for the editor alone is left as it is served: nothing runs there, and the
+    // frame is an ordinary one in every browser)
+    if eval("() => self.crossOriginIsolated")? != false {
+        return Err("a page opened for the editor alone should not be isolated".to_owned());
+    }
     std::thread::sleep(Duration::from_secs(5));
     picture(out, "e2e-editor-loading.png");
     let s = wait_for("it is late", SOON, |s| of(s)["late"] == true)?;

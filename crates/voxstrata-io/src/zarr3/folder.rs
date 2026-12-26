@@ -163,7 +163,7 @@ fn answered<T>(what: &str, answer: Result<T, JsValue>) -> Result<Option<T>, Data
             }),
             None => Err(DataError::Store {
                 what: what.to_owned(),
-                message: format!("{e:?}"),
+                message: super::http::thrown(&e),
             }),
         },
     }

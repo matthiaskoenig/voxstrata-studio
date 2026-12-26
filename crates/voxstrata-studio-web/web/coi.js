@@ -1,5 +1,5 @@
 // The service worker of Studio's page, scoped to its folder: it makes the page of a run in the
-// browser (a query with `scene`), that of a study (`builder`) and the page that shows no store (no
+// browser (a query with `scene`), that of a study (`builder`) and the page opened for nothing else (no
 // `store`, `server` or `synthetic`), where a study is begun or opened from a ZIP archive or a
 // folder, cross-origin isolated,
 // which a static host (GitHub Pages) cannot do by itself. An isolated page has SharedArrayBuffer,
@@ -46,14 +46,15 @@ function isStudio(url) {
 
 /**
  * Whether the page of `url` is to be isolated: `scene` or `builder` in its query, or Studio's own
- * page with none of `store`, `server` and `synthetic`; not with `coi=0`. (The same rule as
- * index.html has: isolation. Another page of the folder, one with a `<voxstrata-studio>` in it, is
- * left as it is: an element never isolates its page.)
+ * page with none of `store`, `server`, `synthetic` and `editor`; not with `coi=0`. (The same rule
+ * as index.html has: isolation. Another page of the folder, one with a `<voxstrata-studio>` in it,
+ * is isolated only where its own query has `scene` or `builder`: the element asks for nothing, and
+ * a query without them leaves such a page as it is.)
  */
 function isIsolated(url) {
   const query = url.searchParams;
-  const views = ["store", "server", "synthetic"].some((name) => query.has(name));
-  const study = query.has("scene") || query.has("builder") || (isStudio(url) && !views);
+  const shows = ["store", "server", "synthetic", "editor"].some((name) => query.has(name));
+  const study = query.has("scene") || query.has("builder") || (isStudio(url) && !shows);
   return study && query.get("coi") !== "0";
 }
 

@@ -527,7 +527,7 @@ fn a_page_that_is_not_isolated_says_why_and_what_helps() {
     let why = Isolation::found(false, "none").why.unwrap();
     assert_eq!(
         why,
-        "this page was opened to show a store and is not cross-origin isolated; save the study, \
+        "this page was not opened for a study and is not cross-origin isolated; save the study, \
          reload the page and open the study again for all cores"
     );
     // a page read over http from another machine: no service worker, and no Web Locks either, by

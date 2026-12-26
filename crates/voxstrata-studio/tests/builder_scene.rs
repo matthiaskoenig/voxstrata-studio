@@ -1339,11 +1339,11 @@ fn a_map_with_a_broken_chunk_is_said_at_its_path() {
     let mut h = opened(&path);
     // (with what the reader found of it behind the advice)
     let said = "maps/fat.zarr cannot be read: its chunk c/0/0 is damaged. Write the map again \
-        (the reader says: ";
+        (the reader says: c/0/0: the bytes cannot be read as zstd).";
     let [(Level::Error, text)] = &levels_at_the_path(&h)[..] else {
         panic!("{:?}", levels_at_the_path(&h));
     };
-    assert!(text.starts_with(said) && text.ends_with(")."), "{text}");
+    assert_eq!(text, said);
     assert_says(
         &h,
         &format!(

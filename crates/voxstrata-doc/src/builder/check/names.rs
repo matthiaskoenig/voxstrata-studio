@@ -240,7 +240,28 @@ impl<'a> Names<'a> {
                 Some((field["id"].as_str()?, phase))
             })
             .collect();
-        let all = listed(self.model.species.iter().map(|s| &s.id));
+        // The voxel engine exchanges amounts, whatever changes them.
+        let held = |species: &Species| {
+            let by_rate = self.engine == Some(Engine::Fem) || !species.amount;
+            match species.rule {
+                Some(Rule::Assignment) => Some("an assignment rule of the model sets it"),
+                Some(Rule::Rate) if by_rate => Some("a rate rule of the model sets it"),
+                Some(Rule::Rate) => None,
+                None if species.boundary => Some("it is a boundary species of the model"),
+                None if species.constant => Some("it is constant in the model"),
+                None => None,
+            }
+        };
+        // (those that can be chosen there: not one the next message would refuse)
+        let free = || self.model.species.iter().filter(|s| held(s).is_none());
+        let has = match (free().count(), self.model.species.len()) {
+            (0, 1..) => "It has none that can be exchanged with a field.".to_owned(),
+            (some, all) if some < all => format!(
+                "It has {}. Its others cannot be exchanged with a field.",
+                listed(free().map(|s| &s.id))
+            ),
+            _ => format!("It has {}.", listed(free().map(|s| &s.id))),
+        };
         let mut linked = HashMap::new();
         for (i, link) in items(&self.cells["species"]) {
             let Some(id) = link["species"].as_str() else {
@@ -250,9 +271,7 @@ impl<'a> Names<'a> {
             let shown = cut(id);
             let mut wrong = |text| say(Level::Error, at.clone(), text);
             let Some(Of::Species(species)) = self.entities.get(id).map(|entity| entity.of) else {
-                wrong(format!(
-                    "The cell model has no species '{shown}'. It has {all}."
-                ));
+                wrong(format!("The cell model has no species '{shown}'. {has}"));
                 continue;
             };
             let first = *linked.entry(id).or_insert(i);
@@ -264,17 +283,7 @@ impl<'a> Names<'a> {
                 ));
                 continue;
             }
-            // The voxel engine exchanges amounts, whatever changes them.
-            let by_rate = self.engine == Some(Engine::Fem) || !species.amount;
-            let held = match species.rule {
-                Some(Rule::Assignment) => Some("an assignment rule of the model sets it"),
-                Some(Rule::Rate) if by_rate => Some("a rate rule of the model sets it"),
-                Some(Rule::Rate) => None,
-                None if species.boundary => Some("it is a boundary species of the model"),
-                None if species.constant => Some("it is constant in the model"),
-                None => None,
-            };
-            if let Some(why) = held {
+            if let Some(why) = held(species) {
                 wrong(format!(
                     "The species '{shown}' cannot be exchanged with a field: {why}. Choose one the \
                      reactions change."

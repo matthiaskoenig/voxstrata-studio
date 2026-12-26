@@ -878,6 +878,9 @@ impl TotalsView {
                             .show(ui, |ui| {
                                 legend_ui(ui, &plotted, at, false, &mut highlighted);
                             });
+                    // (its totals are as high as their names are long: one the room cuts fades
+                    // out, which says that the legend goes on and scrolls)
+                    voxstrata_ui::widgets::scroll_fades(ui, &output, p.panel);
                     self.drawn_legend = Some(output.inner_rect);
                 });
             });

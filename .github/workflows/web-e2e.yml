@@ -8,6 +8,10 @@ name: web-e2e
 on:
   workflow_call:
 
+# (it reads the checkout and nothing more, whoever calls it)
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # The browser and what drives it are the same on every day: a check that fails then fails for
@@ -54,6 +58,11 @@ jobs:
           sudo ln -sf "${{ steps.chrome.outputs.chrome-path }}" /usr/bin/google-chrome
           google-chrome --version
           "${{ steps.chrome.outputs.chromedriver-path }}" --version
+      # Ubuntu 24.04 lets only programs with an AppArmor profile make user namespaces, and a Chrome
+      # outside /opt/google has none: its sandbox would not start ("No usable sandbox"). The
+      # restriction is lifted on this runner, and Chrome keeps its sandbox.
+      - name: Chrome may make its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo xtask web-e2e
         env:
           VOXSTRATA_WASM_CACHE: ${{ runner.temp }}/voxstrata-wasm

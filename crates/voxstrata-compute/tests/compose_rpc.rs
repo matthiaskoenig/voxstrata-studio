@@ -236,6 +236,24 @@ fn what_the_core_cannot_read_as_one_call_never_reaches_the_service() {
     }
 }
 
+/// A call is written out again from what was read of it, and a number may be longer then.
+#[test]
+fn a_call_that_is_too_large_as_it_is_sent_on_does_not_reach_the_service() {
+    let fake = FakeCompose::start(&json!({"results": {"library.list": ["one"]}}));
+    let bench = Bench::new(&fake.address);
+    // (`1e9` is sent on as `1000000000.0`)
+    let numbers = vec!["1e9"; 4_000_000].join(",");
+    let call = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"library.list\",\"params\":[{numbers}]}}"
+    );
+    assert!(call.len() <= BODY_LIMIT);
+    let got = bench.core.answer(call.as_bytes());
+    assert_eq!(got.status, 413);
+    assert_eq!(json(&got)["id"], json!(1));
+    assert!(fake.asked.try_recv().is_err());
+    assert!(bench.told().is_empty());
+}
+
 #[test]
 fn the_service_hears_the_call_as_the_core_read_it() {
     let fake = FakeCompose::start(&json!({"results": {"library.list": ["one"]}}));
@@ -246,11 +264,25 @@ fn the_service_hears_the_call_as_the_core_read_it() {
     let got = bench.core.answer(twice.as_bytes());
     assert_eq!(json(&got)["result"], json!(["one"]));
     let heard = heard(&fake.asked);
-    assert_eq!(
-        String::from_utf8(heard.body).unwrap(),
-        "{\"method\":\"library.list\",\"params\":{\"x\":1.5,\"unit\":\"\u{b5}m\"},\
-         \"jsonrpc\":\"2.0\",\"id\":1}"
-    );
+    // (written out from what was read: each key once, in whatever order, a number as it is
+    // written again, a letter as itself)
+    let sent = String::from_utf8(heard.body).unwrap();
+    for part in [
+        "\"method\":\"library.list\"",
+        "\"x\":1.5",
+        "\"unit\":\"\u{b5}m\"",
+        "\"jsonrpc\":\"2.0\"",
+        "\"id\":1",
+    ] {
+        assert_eq!(sent.matches(part).count(), 1, "{part} in {sent}");
+    }
+    for part in ["runs.open", "field", "1.50", "\\u00b5", ", "] {
+        assert!(!sent.contains(part), "{part} in {sent}");
+    }
+    let read: Value = serde_json::from_str(&sent).unwrap();
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "library.list",
+        "params": {"x": 1.5, "unit": "\u{b5}m"}});
+    assert_eq!(read, call);
     assert!(bench.told().is_empty());
 }
 

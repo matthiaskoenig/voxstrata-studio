@@ -737,6 +737,15 @@ fn a_broken_map_is_said_in_words() {
                 !reason.is_empty() && reason.chars().count() <= 100 && !reason.contains('\n'),
                 "{reason:?}"
             );
+            // (in words: not as a program prints one of its errors)
+            let printed = |word: &str| {
+                let inner = word.chars().skip(1).any(char::is_uppercase);
+                inner && word.chars().any(char::is_lowercase)
+            };
+            assert!(
+                !reason.contains(['(', '{']) && !reason.split([' ', ':']).any(printed),
+                "{reason:?}"
+            );
             assert_eq!(tile, survey);
         }
     }

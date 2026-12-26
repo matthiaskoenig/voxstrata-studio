@@ -167,7 +167,7 @@ impl Compressor {
             Compressor::None => Ok(bytes),
             Compressor::Zlib => {
                 miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&bytes, size)
-                    .map_err(|e| meta_error(what, format!("zlib: {e:?}")))
+                    .map_err(|_| meta_error(what, unread_as("zlib")))
             }
             Compressor::Gzip => gunzip(&bytes, size).map_err(|e| meta_error(what, e)),
             Compressor::Zstd => unzstd(&bytes, size).map_err(|e| meta_error(what, e)),
@@ -186,12 +186,19 @@ pub fn decode_compressed(id: &str, bytes: &[u8], size: usize) -> Result<Vec<u8>,
         .map_err(|e| e.to_string())
 }
 
+/// What is said of bytes a decoder of `codec` refused. In words: what the decoder's library says
+/// of it is how a program prints an error (`BadMagicNumber(1663070062)`), and it reaches the
+/// window where a map or a store is damaged.
+fn unread_as(codec: &str) -> String {
+    format!("the bytes cannot be read as {codec}")
+}
+
 /// The bytes of a zstd frame which decompresses to `size` bytes.
 pub(crate) fn unzstd(bytes: &[u8], size: usize) -> Result<Vec<u8>, String> {
     let mut out = vec![0u8; size];
     let n = ruzstd::decoding::FrameDecoder::new()
         .decode_all(bytes, &mut out)
-        .map_err(|e| format!("zstd: {e}"))?;
+        .map_err(|_| unread_as("zstd"))?;
     out.truncate(n);
     Ok(out)
 }
@@ -230,8 +237,7 @@ pub(crate) fn gunzip(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
     let body = bytes
         .get(at..bytes.len().saturating_sub(8))
         .ok_or_else(short)?;
-    miniz_oxide::inflate::decompress_to_vec_with_limit(body, limit)
-        .map_err(|e| format!("gzip: {e:?}"))
+    miniz_oxide::inflate::decompress_to_vec_with_limit(body, limit).map_err(|_| unread_as("gzip"))
 }
 
 /// An array of a Zarr v2 store: its shape, chunking, element type and compressor.
@@ -488,11 +494,11 @@ pub mod blosc {
         let n = match code {
             // lz4 and lz4hc: a raw lz4 block
             1 => lz4_flex::block::decompress_into(stream, into)
-                .map_err(|e| format!("blosc lz4: {e}"))?,
+                .map_err(|_| super::unread_as("lz4 in blosc"))?,
             3 => {
                 let bytes =
                     miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(stream, into.len())
-                        .map_err(|e| format!("blosc zlib: {e:?}"))?;
+                        .map_err(|_| super::unread_as("zlib in blosc"))?;
                 let n = bytes.len().min(into.len());
                 into[..n].copy_from_slice(&bytes[..n]);
                 bytes.len()

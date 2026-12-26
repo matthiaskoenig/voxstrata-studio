@@ -31,10 +31,23 @@ pub const REDIRECT_WITH_TOKEN: &str = "its server sends the reader on to another
      (a redirect). A read with a token follows none, so that the token reaches no other \
      server. Give the address the store is at now.";
 
-fn error(what: &str, e: impl std::fmt::Debug) -> DataError {
+/// What the browser threw, in its words: the message of an error, or the text that was thrown.
+/// Never as a program prints the value (`JsValue(TypeError: ...)`): it reaches the window.
+pub(crate) fn thrown(e: &JsValue) -> String {
+    let message = match e.dyn_ref::<js_sys::Error>() {
+        Some(error) => String::from(error.message()),
+        None => e.as_string().unwrap_or_default(),
+    };
+    match message.trim() {
+        "" => "the browser gave no reason".to_owned(),
+        message => message.to_owned(),
+    }
+}
+
+fn error(what: &str, e: JsValue) -> DataError {
     DataError::Store {
         what: what.to_owned(),
-        message: format!("{e:?}"),
+        message: thrown(&e),
     }
 }
 

@@ -680,11 +680,14 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
         .ctx()
         .animate_bool_with_time(response.id, *on, t.motion.fast);
     let fill = p.raised.lerp_to_gamma(p.accent, k);
+    // While off, the track is told from its ground by its edge: a hairline where the panel is
+    // dark, and the colour of quiet text where it is light, on which a hairline is lost.
+    let around = if t.is_dark() { p.line } else { p.muted };
     ui.painter().rect(
         rect,
         CornerRadius::same(255),
         fill,
-        Stroke::new(1.0, with_alpha(p.line, 1.0 - k)),
+        Stroke::new(1.0, with_alpha(around, 1.0 - k)),
         StrokeKind::Inside,
     );
     let x = egui::lerp(rect.left() + 8.0..=rect.right() - 8.0, k);

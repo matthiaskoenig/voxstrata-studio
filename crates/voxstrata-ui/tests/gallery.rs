@@ -1027,6 +1027,44 @@ fn a_disabled_play_button_reads_on_a_light_panel() {
 }
 
 #[test]
+fn a_switch_that_is_off_is_seen_on_the_grounds_of_the_light_theme() {
+    // its track is as light as the ground it lies on: its edge is what is seen of it
+    for ground in [0, 1] {
+        let place = std::sync::Arc::new(std::sync::Mutex::new(egui::Rect::NOTHING));
+        let seen = place.clone();
+        let mut h = Harness::builder()
+            .with_size([120.0, 40.0])
+            .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteLight))
+            .wgpu()
+            .build_ui(move |ui| {
+                let p = voxstrata_ui::theme(ui.ctx()).palette;
+                let fill = [p.panel, p.bg][ground];
+                ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, fill);
+                let mut on = false;
+                *seen.lock().unwrap() = voxstrata_ui::widgets::switch(ui, &mut on, "off").rect;
+            });
+        h.run();
+        let track = *place.lock().unwrap();
+        let picture = h.render().expect("a picture");
+        let ppp = h.ctx.pixels_per_point();
+        let px = |x: f32, y: f32| picture.get_pixel((x * ppp) as u32, (y * ppp) as u32).0;
+        let around = px(track.right() + 6.0, track.center().y);
+        // the upper edge, right of the knob, where the track is straight
+        let x = track.right() - 9.0;
+        let mut edge = 1.0f32;
+        let mut y = track.top() - 1.0;
+        while y < track.top() + 2.0 {
+            edge = edge.max(contrast(px(x, y), around));
+            y += 0.25;
+        }
+        assert!(
+            edge >= 3.0,
+            "ground {ground}: the edge of the track: {edge}"
+        );
+    }
+}
+
+#[test]
 fn timeline_labels_keep_apart_where_the_first_is_wide() {
     // a run which starts late: five digits a label, the first held at the rail's left end
     let times: Vec<f64> = (0..40).map(|k| 10_000.0 + 100.0 * f64::from(k)).collect();

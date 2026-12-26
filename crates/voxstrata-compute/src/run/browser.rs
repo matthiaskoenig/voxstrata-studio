@@ -94,8 +94,8 @@ impl Isolation {
     /// The isolation of a page that is `isolated` or not, by what it `found` of it (its
     /// `index.html`): `off` (the link's `coi=0`), `insecure` (a page not served safely, which has
     /// neither service workers nor Web Locks), `unsupported` (no service workers), `element`
-    /// (a `<voxstrata-studio>` in a page not isolated), `none` (the page of a store or a server,
-    /// which is not isolated as it is opened), else its service worker did not start.
+    /// (a `<voxstrata-studio>` in a page not isolated), `none` (a page opened to show a store or
+    /// the model editor, which is not isolated as it is opened), else its service worker did not start.
     pub fn found(isolated: bool, found: &str) -> Isolation {
         let why = match found {
             "off" => "the link turns cross-origin isolation off (coi=0)",
@@ -108,11 +108,12 @@ impl Isolation {
                  dies: the run then says that it is running until Stop"
             }
             "element" => "the page this view is in is not cross-origin isolated",
-            // (the page of a store or a server, on which a study was opened: its address has
+            // (a page opened to show a store or the model editor, on which a study was opened; a
+            // page that a reload would not isolate has another reason. Its address has
             // `builder` since then, so it is isolated once it is loaded again; the study is not
             // in the address, so it is opened again from where it was saved)
             "none" => {
-                "this page was opened to show a store and is not cross-origin isolated; save \
+                "this page was not opened for a study and is not cross-origin isolated; save \
                  the study, reload the page and open the study again for all cores"
             }
             _ => {

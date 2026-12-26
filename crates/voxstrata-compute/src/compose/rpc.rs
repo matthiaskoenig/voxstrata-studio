@@ -130,12 +130,15 @@ impl Core {
     /// The answer to the call `body`. It blocks until the service answered, for a simulation
     /// minutes: call it on a thread for each call.
     pub fn answer(&self, body: &[u8]) -> Answer {
-        if body.len() > BODY_LIMIT {
+        let too_large = |id: &Value| {
             let message = format!("The call is larger than {} MiB.", BODY_LIMIT >> 20);
-            return Answer {
+            Answer {
                 status: 413,
-                ..refusal(&Value::Null, INVALID_REQUEST, &message)
-            };
+                ..refusal(id, INVALID_REQUEST, &message)
+            }
+        };
+        if body.len() > BODY_LIMIT {
+            return too_large(&Value::Null);
         }
         let call = match Call::read(body) {
             Ok(call) => call,
@@ -144,9 +147,14 @@ impl Core {
         if call.method == "runs.open" && call.params.get("field").is_some() {
             return call.answered(self.open(&call.params));
         }
+        // (the call as it is sent on may be longer than as it came: a number is written again)
+        let sent = call.read.to_string();
+        if sent.len() > BODY_LIMIT {
+            return too_large(call.id.as_ref().unwrap_or(&Value::Null));
+        }
         // (counted until Studio is told of its result: reading that takes its time)
         let _simulating = (call.method == SIMULATE).then(|| Waiting::new(&self.simulations));
-        match self.upstream.post(call.read.to_string().as_bytes()) {
+        match self.upstream.post(sent.as_bytes()) {
             Ok((200, body)) => Answer {
                 status: 200,
                 body: self.heard(&call, body),
