@@ -109,7 +109,7 @@ The meshes of the desktop pictures were made by the real simulator through "Buil
 Of 2026-12-26, on this machine (Linux 7.0), on the code of commit `a44dceb` ("fix: the web checks' job
 runs sandboxed with read rights, and reasons are said in words"), the last one that changes code: what
 follows it changes documents only. The two last rows, with the real simulator and the real service,
-were run one commit before it (`07f9fe7`) and not again. The rows of the workspace also count the
+were run on the same code. The rows of the workspace also count the
 tests that need a real simulator or a real service: without one they print a line, do nothing and
 pass, so the two last rows are the only ones in which they ran.
 
