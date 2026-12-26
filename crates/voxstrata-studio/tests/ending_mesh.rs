@@ -26,7 +26,7 @@ fn a_deaf_mesher_leaves_nothing_as_studio_ends() {
         fakes::simulator(&script, dir.path()),
         json!({}),
         store.join("0".repeat(64)),
-        Box::new(|_, _| Ok(())),
+        Box::new(|_, _, _| Ok(())),
         Arc::new(move || {
             let _ = wake.send(());
         }),

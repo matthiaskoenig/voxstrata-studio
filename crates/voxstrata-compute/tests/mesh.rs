@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use supervised::{BOUND, appears};
 use tempfile::TempDir;
+use voxstrata_compute::find::{self, FindError};
 use voxstrata_compute::mesh::{self, Check, MESHES, MeshEvent, MeshRun};
 use voxstrata_devhost::fakes;
 
@@ -61,7 +62,7 @@ impl Bench {
     }
 
     fn start_killing(&self, key: &str, kill_after: Duration) -> Build {
-        self.start_checked(key, kill_after, Box::new(|_, _| Ok(())))
+        self.start_checked(key, kill_after, Box::new(|_, _, _| Ok(())))
     }
 
     fn start_checked(&self, key: &str, kill_after: Duration, check: Check) -> Build {
@@ -276,7 +277,7 @@ fn a_mesh_gets_its_place_only_when_it_is_that_of_its_key() {
     let long = Duration::from_secs(100);
     let folder = bench.meshes().join(KEY);
     let place = folder.clone();
-    let check: Check = Box::new(move |made, goes_on| {
+    let check: Check = Box::new(move |made, goes_on, _| {
         assert!(goes_on() && made.join("mesh.json").is_file());
         assert!(!place.exists(), "it has no name of a key yet");
         Err("A file changed.".to_owned())
@@ -287,7 +288,7 @@ fn a_mesh_gets_its_place_only_when_it_is_that_of_its_key() {
 
     // one that another window made meanwhile stays as it is
     let place = folder.clone();
-    let check: Check = Box::new(move |_, _| {
+    let check: Check = Box::new(move |_, _, _| {
         std::fs::create_dir(&place).unwrap();
         std::fs::write(place.join("mesh.json"), "that of another window").unwrap();
         Err("A file changed.".to_owned())
@@ -304,7 +305,7 @@ fn a_mesh_gets_its_place_only_when_it_is_that_of_its_key() {
 fn a_build_is_stopped_while_its_mesh_is_looked_at() {
     let bench = Bench::new(json!({"frames": "frames"}));
     let (looks, looked) = channel();
-    let check: Check = Box::new(move |_, goes_on| {
+    let check: Check = Box::new(move |_, goes_on, _| {
         looks.send(()).unwrap();
         let end = Instant::now() + BOUND;
         while goes_on() {
@@ -317,6 +318,29 @@ fn a_build_is_stopped_while_its_mesh_is_looked_at() {
     looked.recv_timeout(BOUND).expect("it looks");
     build.run.stop();
     assert_eq!(build.end(), MeshEvent::Stopped);
+    assert_eq!(bench.stored(), [""; 0]);
+    bench.nothing_is_left();
+}
+
+/// The check asks programs too, as the simulator for its version: a stop ends the one it waits for.
+#[test]
+fn a_stop_ends_the_program_the_look_at_the_mesh_waits_for() {
+    let bench = Bench::new(json!({"frames": "frames", "version_ms": LIVES_MS}));
+    let (looks, looked) = channel();
+    let simulator = bench.simulator.clone();
+    let check: Check = Box::new(move |_, _, stop| {
+        looks.send(()).unwrap();
+        let long = Duration::from_millis(LIVES_MS);
+        let said = find::simulator_within(Some(&simulator), &|_| None, long, stop);
+        assert_eq!(said, Err(FindError::Stopped));
+        Ok(())
+    });
+    let mut build = bench.start_checked(KEY, Duration::from_secs(100), check);
+    looked.recv_timeout(BOUND).expect("it looks");
+    let stopped = Instant::now();
+    build.run.stop();
+    assert_eq!(build.end(), MeshEvent::Stopped);
+    assert!(stopped.elapsed() < BOUND, "the program was waited for");
     assert_eq!(bench.stored(), [""; 0]);
     bench.nothing_is_left();
 }
@@ -502,7 +526,7 @@ fn the_real_mesher_makes_a_mesh() {
             simulator.into(),
             serde_json::from_str(scene).unwrap(),
             folder.clone(),
-            Box::new(|_, _| Ok(())),
+            Box::new(|_, _, _| Ok(())),
             Arc::new(move || {
                 let _ = wake.send(());
             }),

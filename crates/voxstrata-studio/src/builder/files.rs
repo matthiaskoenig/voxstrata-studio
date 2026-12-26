@@ -320,13 +320,28 @@ impl Temporary {
         bytes: &[u8],
         rights: Option<fs::Permissions>,
     ) -> Result<Temporary, String> {
-        let name = format!(".{}.{}.tmp", file_name(target), std::process::id());
-        let path = target.with_file_name(name);
-        let new = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path);
-        let mut file = new.map_err(|e| e.to_string())?;
+        // (one that a Studio left which was killed may be there, whose number this one has now:
+        // it is not this one's to write over, so the next free name is taken)
+        let named = |n: u32| {
+            let (of, id) = (file_name(target), std::process::id());
+            target.with_file_name(match n {
+                0 => format!(".{of}.{id}.tmp"),
+                n => format!(".{of}.{id}.{n}.tmp"),
+            })
+        };
+        let mut tried = 0..;
+        let (path, mut file) = loop {
+            let path = named(tried.next().unwrap_or_default());
+            let new = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path);
+            match new {
+                Ok(file) => break (path, file),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        };
         let temporary = Temporary(path);
         let done = file.write_all(bytes).and_then(|()| {
             if let Some(rights) = rights {
@@ -341,8 +356,27 @@ impl Temporary {
     /// Puts it in the place of `target`, whole.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn take_place(self, target: &Path) -> std::io::Result<()> {
-        fs::rename(&self.0, target)
+        fs::rename(&self.0, target)?;
+        sync_folder_of(target);
+        Ok(())
     }
+}
+
+/// Has the system write down the folder of `path`: the new name of a file that was moved there is
+/// kept in the folder, and after a loss of power the old file would be back without it. As far as
+/// the system does it: what fails here has no remedy, and the file is in its place.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn sync_folder_of(path: &Path) {
+    #[cfg(unix)]
+    if let Some(folder) = path.parent() {
+        let folder = match folder.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => folder,
+        };
+        let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 impl Drop for Temporary {
@@ -439,5 +473,24 @@ mod tests {
         // nothing else is left
         let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
         assert_eq!((left.len(), fs::read(&a).unwrap()), (1, b"new".to_vec()));
+    }
+
+    #[test]
+    fn a_file_on_its_way_that_a_killed_studio_left_does_not_hold_up_a_save() {
+        // (a later Studio may have the number of the one that was killed)
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("study.json");
+        let left = root
+            .path()
+            .join(format!(".study.json.{}.tmp", std::process::id()));
+        fs::write(&left, "half").unwrap();
+        for text in ["one", "two"] {
+            let written = Temporary::write(&target, text.as_bytes()).expect("it is written");
+            written.take_place(&target).unwrap();
+            assert_eq!(fs::read_to_string(&target).unwrap(), text);
+        }
+        // what was left is not Studio's to remove, and nothing more is there
+        assert_eq!(fs::read_to_string(&left).unwrap(), "half");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
     }
 }

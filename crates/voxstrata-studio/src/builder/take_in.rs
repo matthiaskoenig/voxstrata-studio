@@ -141,7 +141,9 @@ struct OriginFile<'a> {
 /// Why an archive was not taken in. The folder is as it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TakeInError {
-    /// The folder holds these files of the archive already, by their paths in it.
+    /// The folder holds these files already, by their paths in it: files of the archive, and
+    /// [`ORIGIN_FILE`] where one is there. That one is never of the archive: the one in the folder
+    /// says where the study there came from, and is written anew or removed.
     Exists(Vec<String>),
     /// The archive is no study of the model editor, or no archive that Studio reads: why, in a
     /// sentence.
@@ -188,6 +190,19 @@ type Files = Vec<(String, Option<Vec<u8>>)>;
 fn files(archive: &[u8], origin: Option<&Origin>) -> Result<Files, TakeInError> {
     let mut files = unzip(archive, Limits::default()).map_err(TakeInError::Refused)?;
     files.retain(|(name, _)| !same_name(name, ORIGIN_FILE, NO_CASE));
+    // (in any letters: on some systems they are one name)
+    let own = |name: &str| {
+        let first = name.split('/').next().unwrap_or_default();
+        let start = first.get(..ON_THE_WAY.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(ON_THE_WAY))
+    };
+    if let Some((name, _)) = files.iter().find(|(name, _)| own(name)) {
+        return Err(TakeInError::Refused(format!(
+            "The archive cannot be taken in: {} is a name Studio keeps for the files on their \
+             way. Give that file or folder another name in the archive.",
+            name.split('/').next().unwrap_or_default()
+        )));
+    }
     let refused = |why: String| {
         let why = format!("The archive is no study of the model editor: {why}");
         TakeInError::Refused(why)
@@ -453,6 +468,17 @@ fn write(
         }
         if bytes.is_some() {
             moves.go(&ours.join(name), &path, &path)?;
+        }
+    }
+    // (their names are kept in their folders: see `sync_folder_of`)
+    let mut folders: Vec<&Path> = Vec::new();
+    for done in &moves.done {
+        let (Done::Made(place) | Done::Moved { to: place, .. }) = done;
+        if let Some(folder) = place.parent()
+            && !folders.contains(&folder)
+        {
+            files::sync_folder_of(place);
+            folders.push(folder);
         }
     }
     moves.done.clear();

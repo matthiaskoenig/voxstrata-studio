@@ -287,8 +287,8 @@ struct Ends {
 impl Ends {
     fn of(range: [f64; 2]) -> Ends {
         let [least, most] = range;
-        let size = [most - least, most.abs(), 1.0];
-        // (one value everywhere: to a thousandth of that)
+        // (one value everywhere: to a thousandth of that; an infinite end: of the other one)
+        let size = [most - least, most.abs(), least.abs(), 1.0];
         let size = size
             .into_iter()
             .find(|size| *size > 0.0 && size.is_finite());
@@ -391,6 +391,10 @@ mod tests {
         assert_eq!(of(&[9.0; 1000], map).len(), MAX_MARKED);
     }
 
+    fn is_outside_of(v: f64, range: [f64; 2]) -> bool {
+        Ends::of(range).is_outside(v)
+    }
+
     /// What is said of a range tells why a point is outside it.
     #[test]
     fn the_ends_of_a_range_are_said_to_the_digits_that_matter() {
@@ -405,8 +409,12 @@ mod tests {
         assert_eq!(said(0.0, 4998.0), "0 to 4998");
         assert_eq!(said(f64::NEG_INFINITY, 2.5), "-infinity to 2.5");
         assert_eq!(said(1.0, f64::INFINITY), "1 to infinity");
+        // (where one end is infinite the other gives the digits: a small one is not 0)
+        assert_eq!(said(0.00001, f64::INFINITY), "0.00001 to infinity");
+        assert_eq!(said(f64::NEG_INFINITY, -2.5e-7), "-infinity to -2.5e-7");
+        assert!(is_outside_of(0.000_001, [0.00001, f64::INFINITY]));
         let _ = said(-f64::MAX, f64::MAX);
-        let is_outside = |v: f64, range| Ends::of(range).is_outside(v);
+        let is_outside = is_outside_of;
         assert!(!is_outside(0.7, [0.1, 0.699_98]));
         assert!(is_outside(1000.1, [1000.2, 1000.9]));
         // (a run samples infinite values, which are beyond every point)

@@ -1689,6 +1689,11 @@ fn outputs_that_are_missing_are_filled_in_one_step() {
         });
         let mut h = show(&path, "Time");
         let before = value(&h, "").to_string();
+        // it looks as every list that is missing: the word in the column of the controls, and
+        // the plus at the end of the row, in line with the buttons that remove the values above
+        let add = h.get_by_role_and_label(Role::Button, "Add outputs").rect();
+        assert!((add.width() - add.height()).abs() < 0.5, "{add:?}");
+        assert_says(&h, "missing");
         fill(&mut h, "5");
         assert_eq!(outputs(&h), [0.0, 5.0, 10.0]);
         assert_eq!(field(&h, "outputs 3"), "10");

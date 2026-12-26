@@ -916,6 +916,59 @@ fn a_window_that_closes_asks_about_a_mesh_that_is_built() {
     assert_eq!(stored(&bench), [""; 0]);
 }
 
+/// "Stop and close" stops what its question names. A run on a server is none of it: it goes on
+/// there when the window closes.
+#[test]
+fn a_window_that_closes_over_a_mesh_leaves_the_run_on_a_server_alone() {
+    use voxstrata_compute::run::RunState;
+    use voxstrata_compute::serve::testing::FakeServe;
+    let fake = FakeServe::start(Vec::new(), None);
+    let script = json!({"lines": ["meshing: adapted"], "half_until": "go"});
+    let bench = gmsh(script, "vein");
+    let mut h = window(&bench);
+    until(&mut h, "the button to be on", |h| is_on(h).is_ok());
+    h.get_by_role_and_label(Role::ComboBox, "Target").click();
+    settle(&mut h);
+    h.query_all_by_label("A server").last().unwrap().click();
+    settle(&mut h);
+    type_into(&mut h, "Address", fake.base().as_str());
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    type_into(&mut h, "Study", "study.json");
+    until(&mut h, "Run to be on", |h| {
+        let run = h.get_by_role_and_label(Role::Button, "Run");
+        !run.accesskit_node().is_disabled()
+    });
+    click(&mut h, "Run");
+    run_until(&mut h, "the run on the server", |run| {
+        run.state == Phase::Going(RunState::Running)
+    });
+    settle(&mut h);
+    build(&mut h);
+    until_said(&mut h, "meshing: adapted");
+    settle(&mut h);
+    assert!(close(&mut h).contains(&ViewportCommand::CancelClose));
+    until_said(&mut h, "Stop the mesh and close?");
+    assert!(!says(&h, "is running on this machine"));
+    click(&mut h, "Stop and close");
+    let started = Instant::now();
+    let closes = |h: &Window| {
+        let output = &h.output().viewport_output[&ViewportId::ROOT];
+        output.commands.contains(&ViewportCommand::Close)
+    };
+    while !closes(&h) {
+        common::step(&mut h);
+        assert!(started.elapsed() < Duration::from_secs(20), "it stays open");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(h);
+    let stops = fake.asked().into_iter();
+    let stops: Vec<_> = stops.filter(|a| a.what.starts_with("DELETE")).collect();
+    assert_eq!(stops.len(), 0, "the server was asked to stop its run");
+    assert_eq!(fake.runs().len(), 1);
+    nothing_is_left(&bench);
+}
+
 #[test]
 fn a_mesh_and_a_run_go_together() {
     // (the run has no `half_until` of its own here: it waits at its first frame)
@@ -978,6 +1031,32 @@ fn a_study_opened_again_while_its_mesh_is_built_shows_it() {
         fem(h).is_some_and(|fem| fem.opacity == 1.0)
     });
     assert_eq!(meshers(&bench), 1);
+    drop(h);
+    nothing_is_left(&bench);
+}
+
+/// And of an end that is a failure, with why.
+#[test]
+fn a_study_opened_again_while_its_mesh_is_built_hears_that_it_failed() {
+    let script = json!({
+        "lines": ["meshing: adapted"], "half_until": "go", "exit": 1,
+        "stderr": "error: the mesher gave up",
+    });
+    let bench = gmsh(script, "vein");
+    let mut h = window(&bench);
+    build(&mut h);
+    until_said(&mut h, "meshing: adapted");
+    palette(&mut h, "New study");
+    settle(&mut h);
+    h.state_mut().open_study(bench.study.clone());
+    until(&mut h, "the study", |h| {
+        button(h, "Stop") && !says(h, "which is not open now")
+    });
+    std::fs::write(bench.simulator.with_file_name("go"), "").unwrap();
+    until(&mut h, "its end", |h| !button(h, "Stop"));
+    settle(&mut h);
+    assert_says(&h, "Failed");
+    assert_says(&h, "the mesher gave up");
     drop(h);
     nothing_is_left(&bench);
 }

@@ -10,8 +10,15 @@ use voxstrata_devhost::compose::{self, FakeCompose};
 use voxstrata_devhost::fakes::{self, CHILD_LIVES, SCRIPT};
 
 /// The keys a script may have beside those of the answers.
-const KEYS: [&str; 7] = [
-    "lines", "stderr", "child", "record", "pids", "exit", "silent",
+const KEYS: [&str; 8] = [
+    "lines",
+    "stderr",
+    "child",
+    "record",
+    "pids",
+    "exit",
+    "exit_until",
+    "silent",
 ];
 
 /// The options of the real service; each takes a value.
@@ -54,6 +61,9 @@ fn play() -> Result<u8, String> {
         eprintln!("{text}");
     }
     if let Some(code) = script["exit"].as_u64() {
+        if let Some(file) = script["exit_until"].as_str() {
+            fakes::wait_for(&dir.join(file))?;
+        }
         return u8::try_from(code).map_err(|_| format!("\"exit\" is at most 255, not {code}"));
     }
     if script["silent"] == true {

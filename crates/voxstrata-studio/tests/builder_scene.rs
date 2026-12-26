@@ -991,6 +991,65 @@ fn gated(path: &std::path::Path, gate: &Arc<AtomicBool>) -> Window {
     })
 }
 
+/// The files of this machine, whose maps fail Studio as they are read.
+struct Failing;
+
+struct FailingStore;
+
+impl Store for FailingStore {
+    fn get<'a>(
+        &'a self,
+        _: &'a str,
+        _: ByteRange,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        panic!("the disk is upside down");
+    }
+}
+
+impl Files for Failing {
+    fn open(&self, path: std::path::PathBuf) -> BoxFuture<'static, Result<StudyDoc, String>> {
+        Disk.open(path)
+    }
+
+    fn save(
+        &self,
+        files: Vec<(std::path::PathBuf, Vec<u8>)>,
+        read: Vec<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), SaveError>> {
+        Disk.save(files, read)
+    }
+
+    fn facts(&self, files: Vec<(SideFile, std::path::PathBuf)>) -> BoxFuture<'static, Facts> {
+        Disk.facts(files)
+    }
+
+    fn map(&self, _: std::path::PathBuf) -> Option<Arc<dyn Store>> {
+        Some(Arc::new(FailingStore))
+    }
+}
+
+/// A fault of Studio's own while a map is read is said as one, with what it was, and not as a
+/// fault of the map with advice that would not help.
+#[test]
+fn a_read_of_a_map_that_fails_studio_is_said_as_studios_fault() {
+    let (_root, path) = mapped(&small());
+    let shown = path.display().to_string();
+    let mut h = harness([1440.0, 900.0], move |cc| {
+        let app = StudioApp::launch(cc, Some(&shown), None).expect("the window opens");
+        app.with_files(Arc::new(Failing))
+    });
+    settle(&mut h);
+    until(&mut h, "the fault", |h| !levels_at_the_path(h).is_empty());
+    settle(&mut h);
+    let said = "Studio cannot draw maps/fat.zarr: Studio failed while it read the map: the disk \
+        is upside down.";
+    let [(Level::Warning, text)] = &levels_at_the_path(&h)[..] else {
+        panic!("{:?}", levels_at_the_path(&h));
+    };
+    assert!(text.starts_with(said), "{text}");
+    assert!(!text.contains("Write the map again"), "{text}");
+}
+
 /// The files of this machine without its maps, as a page has none.
 struct NoMaps;
 
@@ -1285,7 +1344,13 @@ fn a_map_with_a_broken_chunk_is_said_at_its_path() {
         panic!("{:?}", levels_at_the_path(&h));
     };
     assert!(text.starts_with(said) && text.ends_with(")."), "{text}");
-    assert_says(&h, &format!("Its chunk c/0/0{}", &text[text.find(" is damaged").unwrap()..]));
+    assert_says(
+        &h,
+        &format!(
+            "Its chunk c/0/0{}",
+            &text[text.find(" is damaged").unwrap()..]
+        ),
+    );
     write_map(&path, "fat", &small());
     h.event(Event::WindowFocused(true));
     settle(&mut h);

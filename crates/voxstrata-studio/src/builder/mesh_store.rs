@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use voxstrata_compute::find::{Stop, VERSION_WITHIN, simulator_within};
+use voxstrata_compute::find::{FindError, VERSION_WITHIN, simulator_within};
 use voxstrata_compute::mesh::{Check, MESH, MESHES, discard};
 use voxstrata_doc::builder::Role;
 use voxstrata_io::mesh_json;
@@ -177,7 +177,7 @@ pub(crate) async fn open(dir: &Path) -> Result<Option<MeshView>, String> {
 /// its place in the store: that the files of the scene and the simulator are still those the key is
 /// of, and that it is a mesh. All is read again, whatever its size and its time say.
 pub(crate) fn check(key: String, of: KeyOf, simulator: PathBuf, env: Environment) -> Check {
-    Box::new(move |made, go_on| {
+    Box::new(move |made, go_on, stop| {
         let is_same = match look(&of, None, None, true, go_on) {
             Looked::Key(now, ..) => now == key,
             Looked::Another | Looked::Not(_) => false,
@@ -196,9 +196,11 @@ pub(crate) fn check(key: String, of: KeyOf, simulator: PathBuf, env: Environment
         })?;
         mesh_json::read(&bytes).map_err(|why| why.to_string())?;
         drop(bytes);
-        let now = simulator_within(Some(&simulator), &*env, VERSION_WITHIN, &Stop::default());
+        let now = simulator_within(Some(&simulator), &*env, VERSION_WITHIN, stop);
         match now {
             Ok(now) if now.version == of.by.version => Ok(()),
+            // (the build says that it was stopped)
+            Err(FindError::Stopped) => Ok(()),
             Ok(_) => Err(
                 "The simulator changed while the mesh was built, so the mesh is not kept. Build it \
                  again."

@@ -88,7 +88,7 @@ fn finish_ends_every_process_of_studio() {
         fakes::simulator(&script, dir.path()),
         json!({}),
         store.join("0".repeat(64)),
-        Box::new(|_, _| Ok(())),
+        Box::new(|_, _, _| Ok(())),
         Arc::new(move || {
             let _ = wake.send(());
         }),

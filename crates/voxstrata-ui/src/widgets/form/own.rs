@@ -174,21 +174,26 @@ pub fn unseen(c: char) -> bool {
 }
 
 /// `name` on one line, that no two names look alike for what is not seen: that is written as an
-/// escape, and so is the sign that begins one.
+/// escape. A backslash is written as it is, but where it would read as the beginning of an escape
+/// (before `n`, `r`, `t`, `u`, another backslash, or what is itself written as an escape): there
+/// it is doubled.
 pub fn one_line(name: &str) -> Cow<'_, str> {
     let breaks = |c: char| c == '\\' || unseen(c);
     if !name.contains(breaks) {
         return name.into();
     }
+    let begins_an_escape = |next: Option<&char>| {
+        next.is_some_and(|next| matches!(next, 'n' | 'r' | 't' | 'u' | '\\') || unseen(*next))
+    };
     let mut line = String::new();
-    for c in name.chars() {
-        if breaks(c) {
-            match c {
-                '\\' | '\n' | '\r' | '\t' => line.extend(c.escape_default()),
-                _ => line.extend(c.escape_unicode()),
-            }
-        } else {
-            line.push(c);
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if begins_an_escape(chars.peek()) => line.push_str("\\\\"),
+            '\\' => line.push(c),
+            '\n' | '\r' | '\t' => line.extend(c.escape_default()),
+            c if unseen(c) => line.extend(c.escape_unicode()),
+            c => line.push(c),
         }
     }
     line.into()

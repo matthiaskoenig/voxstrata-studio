@@ -181,6 +181,27 @@ fn an_archive_that_leaves_its_folder_is_refused() {
 }
 
 #[test]
+fn an_archive_with_a_file_in_studios_own_folder_of_the_way_is_refused() {
+    // (the folder the files are written into before they take their places: a file the archive
+    // names there would be moved into it and go with it, without a word)
+    let own = "is a name Studio keeps for the files on their way";
+    let id = std::process::id();
+    for name in [
+        format!(".take-in.{id}.0.tmp/new/x"),
+        format!(".take-in.{id}.0.tmp"),
+        ".take-in.x".to_owned(),
+        ".TAKE-IN.1.2.tmp/x".to_owned(),
+    ] {
+        refused(&with(entry(&name, b"x")), own);
+    }
+    // below another folder such a name is a name like any other
+    let folder = tempfile::tempdir().unwrap();
+    let inner = with(entry("maps/.take-in.1.0.tmp", b"x"));
+    take(&zip(&inner), folder.path(), false).unwrap();
+    assert!(names(folder.path()).contains(&"maps/.take-in.1.0.tmp".to_owned()));
+}
+
+#[test]
 fn an_archive_without_its_study_or_its_scene_is_refused() {
     refused(&without("study.json"), "holds no study.json");
     refused(&without("scene.json"), "holds no scene.json");

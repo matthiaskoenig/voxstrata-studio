@@ -209,17 +209,16 @@ impl Maps {
         for (_, i, answer) in answers {
             self.answered(i, answer);
         }
-        // (why is on the standard error: words for who writes Studio)
-        if !self.reads.panics().is_empty() {
+        if let Some(why) = self.reads.panics().pop() {
             // (which of them it was is not known: the answer of another one is still taken)
             self.changed = true;
             let due = &self.due;
             let begun = self.all.iter_mut().enumerate();
             for (_, map) in begun.filter(|(i, map)| map.state == State::Reading && !due.contains(i))
             {
-                let why = "Studio failed while it read the map. Write the map again, or open the \
-                           study again."
-                    .to_owned();
+                // (as of the other files: the fault is Studio's, and nothing done to the map
+                // helps)
+                let why = format!("Studio failed while it read the map: {why}.");
                 map.fault = Some(MapFault::NotDrawn(why.clone()));
                 map.state = State::Not(why, MapFact::Failed);
                 map.drawn = None;

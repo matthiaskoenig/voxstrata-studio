@@ -230,6 +230,32 @@ impl Field<'_> {
         )
     }
 
+    /// Draws the row of a field that has no value as the form draws one of a list or a group: the
+    /// word for that in the column of the controls, the button that adds the value at the end of
+    /// the row, and its messages under them. Returns that button, where the field can be edited.
+    pub fn absent_row(&self, ui: &mut Ui) -> Option<Response> {
+        let description = self.description();
+        let side = match self.read_only {
+            true => Side::None,
+            false => Side::Add,
+        };
+        let word = self.absent(None);
+        let (_, button) = self.line(ui, description.as_deref(), false, side, |ui| {
+            let t = theme_in(ui);
+            let (muted, room) = (t.palette.muted, ui.max_rect());
+            // (where a heading has its summary)
+            let font = FontId::proportional(t.text.body);
+            let width = (room.width() - 6.0).max(0.0);
+            let g = galley_within(ui, &word, font, muted, weight::REGULAR, width);
+            let at = pos2(room.left() + 6.0, room.center().y - g.size().y / 2.0);
+            ui.painter().galley(at, g, muted);
+            let said = ui.allocate_rect(room, Sense::hover());
+            info(ui, &said, Role::Label, &word);
+        });
+        self.show_notes(ui);
+        button
+    }
+
     /// Draws the messages of the field.
     pub fn show_notes(&self, ui: &mut Ui) {
         for note in &self.notes {

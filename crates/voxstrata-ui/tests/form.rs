@@ -1762,6 +1762,37 @@ fn a_name_in_a_list_is_one_line_cut_to_a_greatest_width() {
     assert!(tip.len() > 500 && tip.ends_with("(20000 characters)"));
 }
 
+/// A backslash is written as it is, as the heading and the messages of a form write a name, but
+/// where it would read as the beginning of an escape: no two names are written alike.
+#[test]
+fn a_backslash_is_escaped_only_where_it_reads_as_an_escape() {
+    use voxstrata_ui::widgets::form::one_line;
+    for (name, line) in [
+        ("a\\b", "a\\b"),
+        ("C:\\data\\wall", "C:\\data\\wall"),
+        ("end\\", "end\\"),
+        // (what an escape begins with)
+        ("in\\nlet", "in\\\\nlet"),
+        ("a\\u{7}", "a\\\\u{7}"),
+        ("a\\\\b", "a\\\\\\b"),
+        ("a\\\nb", "a\\\\\\nb"),
+        ("in\nlet", "in\\nlet"),
+    ] {
+        assert_eq!(one_line(name), line, "{name:?}");
+    }
+    // no two of these are written alike
+    let names = [
+        "a\\nb", "a\nb", "a\\\nb", "a\\\\nb", "a\\\\\nb", "a\\b", "a\\\\b",
+    ];
+    let mut lines: Vec<String> = names
+        .iter()
+        .map(|name| one_line(name).into_owned())
+        .collect();
+    lines.sort();
+    lines.dedup();
+    assert_eq!(lines.len(), names.len(), "{lines:?}");
+}
+
 #[test]
 fn names_that_look_alike_are_told_apart_in_a_list() {
     let marks = [

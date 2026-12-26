@@ -324,6 +324,12 @@ impl Draft {
             None => StudyDoc::blank(),
         };
         let [study, scene] = values().ok_or_else(|| sentence("it does not read as JSON".into()))?;
+        // (a study that is read only takes no command, also none that changes nothing: its draft
+        // holds what was supplied for it, and the study as it was read)
+        let as_read = doc.read_only()
+            && [(Of::Study, &study), (Of::Scene, &scene)]
+                .iter()
+                .all(|(of, value)| doc.value(*of) == *value);
         let edits = [(Of::Study, study), (Of::Scene, scene)];
         let edits = edits.map(|(of, value)| Edit::Set {
             at: At::new(of, ""),
@@ -334,8 +340,10 @@ impl Draft {
             edits: edits.into(),
             merge: None,
         };
-        doc.apply(restore, Instant::now())
-            .map_err(|why| sentence(why.to_string()))?;
+        if !as_read {
+            doc.apply(restore, Instant::now())
+                .map_err(|why| sentence(why.to_string()))?;
+        }
         let demo = match &self.demo {
             Some(of) => {
                 let (base, _) = source(&of.base).map_err(sentence)?;
@@ -651,5 +659,56 @@ fn files_of(builder: &Builder) -> u64 {
             held.chain(mesh).sum()
         }
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// The draft of the study `study` with `now` in place of it, as a page kept it.
+    fn kept(study: &Value, now: &Value) -> Draft {
+        let scene = json!({"version": "scene/1", "dimension": 3, "units": {"length": "um"},
+            "mesh": {"format": "avascular", "voxel_um": 100,
+                "bounds_um": [[0, 0, 0], [800, 100, 100]]}});
+        let part = |value: &Value| -> Part { value.to_string().into_bytes().into() };
+        Draft {
+            id: 1,
+            name: "channel".into(),
+            at_ms: 0.0,
+            address: None,
+            path: "study.json".into(),
+            root: None,
+            read: Some([part(study), part(&scene)]),
+            now: [part(now), part(&scene)],
+            files: BTreeMap::new(),
+            demo: None,
+            since: false,
+        }
+    }
+
+    fn study() -> Value {
+        json!({"version": "study/1", "scene": "scene.json",
+            "fields": [{"id": "S", "diffusion": 1, "boundaries": []}],
+            "time": {"dt": 0.25, "end": 20, "outputs": [0, 20]}})
+    }
+
+    /// A study that is read only has a draft too, as soon as a mesh is supplied for it: it is
+    /// restored as it was read, with no step, and not refused for the edit it does not hold.
+    #[test]
+    fn the_draft_of_a_read_only_study_is_restored() {
+        let mut unknown = study();
+        unknown["later"] = json!(1);
+        let (doc, _, _) = kept(&unknown, &unknown).open().expect("it is restored");
+        assert!(doc.read_only());
+        assert_eq!((doc.value(Of::Study), doc.can_undo()), (&unknown, None));
+        // one that can be edited has its edit as one step
+        let mut edited = study();
+        edited["time"]["end"] = json!(30);
+        let (doc, _, _) = kept(&study(), &edited).open().unwrap();
+        assert_eq!(doc.value(Of::Study), &edited);
+        assert_eq!(doc.can_undo(), Some("Restore the draft"));
     }
 }

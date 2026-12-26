@@ -410,6 +410,41 @@ fn a_pin_off_the_slice_is_drawn_hollow() {
     common::try_snapshot(&mut harness, "pin_markers").unwrap();
 }
 
+/// The number in a hollow pin stands on the view, light on dark: in the light theme it takes the
+/// heavier weight that all text over a view takes there.
+#[test]
+fn the_number_of_a_hollow_pin_is_as_strong_in_both_themes() {
+    let ink = |kind: voxstrata_ui::ThemeKind| {
+        let mut harness = Harness::builder()
+            .with_size([40.0, 40.0])
+            .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+            .build_ui(move |ui| {
+                voxstrata_ui::install(ui.ctx(), kind);
+                let painter = ui.painter();
+                painter.rect_filled(ui.max_rect(), 0.0, egui::Color32::from_gray(20));
+                let colour = Pins::colour(2, true);
+                voxstrata_studio::pins::marker(painter, egui::pos2(20.0, 20.0), 2, colour, true);
+            });
+        harness.run();
+        let picture = harness.render().expect("a picture");
+        // (inside the ring)
+        let pixels = (16..24).flat_map(|x| (15..25).map(move |y| (x, y)));
+        let light = |(x, y)| -> f32 {
+            let pixel = picture.get_pixel(x, y).0;
+            pixel[..3].iter().map(|c| f32::from(*c)).sum()
+        };
+        let pixels: Vec<f32> = pixels.map(light).collect();
+        let floor = pixels.iter().copied().fold(f32::INFINITY, f32::min);
+        pixels.iter().map(|l| l - floor).sum::<f32>()
+    };
+    let dark = ink(voxstrata_ui::ThemeKind::GraphiteDark);
+    let ratio = ink(voxstrata_ui::ThemeKind::GraphiteLight) / dark;
+    assert!(
+        (0.9..=1.1).contains(&ratio),
+        "light against dark: {ratio:.3}"
+    );
+}
+
 #[test]
 fn the_legend_by_keyboard() {
     let mut pins = Pins::default();

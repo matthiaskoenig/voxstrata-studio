@@ -257,20 +257,14 @@ impl BuilderEditors<'_> {
         if field.read_only || field.value.is_some_and(|value| !value.is_null()) {
             return None;
         }
-        let muted = theme_in(ui).palette.muted;
         // (a null is not removed but replaced)
         let mut row = field.clone();
         row.required = true;
-        let (add, _) = row.row(ui, |ui| {
-            let add = ui.button("Add");
-            add.ctx.accesskit_node_builder(add.id, |node| {
-                node.set_label(format!("Add {}", field.title));
-            });
-            field.shown_at(ui, &add);
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("missing").color(muted));
-            add.clicked()
-        });
+        let add = row.absent_row(ui);
+        if let Some(add) = &add {
+            field.shown_at(ui, add);
+        }
+        let add = add.is_some_and(|add| add.clicked());
         let begun = add.then(|| field.give(json!([])));
         let filled = field.indented(ui, |ui| self.fill_row(ui, field));
         Some(begun.or(filled).into_iter().collect())

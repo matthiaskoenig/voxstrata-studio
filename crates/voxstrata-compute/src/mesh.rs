@@ -33,6 +33,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
+use crate::find::Stop;
 use crate::process::{
     Ended, KEPT_LINES, Launch, Process, ProcessEvent, StartError, Stream, Wake, plain,
 };
@@ -75,8 +76,9 @@ pub enum MeshEvent {
 /// Looks whether what a simulator made is the mesh of its key: it gets the folder in which that was
 /// made, and is asked on the thread of the build once the simulator ended well. A sentence says why
 /// it is not. What takes long asks the second argument, and gives up once that says no: the build is
-/// stopped then, whatever it returns.
-pub type Check = Box<dyn FnOnce(&Path, &dyn Fn() -> bool) -> Result<(), String> + Send>;
+/// stopped then, whatever it returns. A program it waits for is asked with the third, which a stop
+/// of the build ends.
+pub type Check = Box<dyn FnOnce(&Path, &dyn Fn() -> bool, &Stop) -> Result<(), String> + Send>;
 
 /// The build of one mesh. Dropping it stops it and returns at once.
 pub struct MeshRun(Arc<Shared>);
@@ -86,6 +88,8 @@ struct Shared {
     /// Told when the thread of the build is to look again.
     changed: Condvar,
     wake: Wake,
+    /// Ends the program the look at the mesh waits for.
+    looking: Stop,
 }
 
 #[derive(Default)]
@@ -131,6 +135,7 @@ impl MeshRun {
             state: Mutex::default(),
             changed: Condvar::new(),
             wake,
+            looking: Stop::default(),
         });
         let build = shared.clone();
         let going = Going::begin();
@@ -192,6 +197,7 @@ impl Shared {
         if let Some(process) = process {
             process.stop();
         }
+        self.looking.stop();
     }
 
     fn stopping(&self) -> bool {
@@ -323,8 +329,9 @@ fn make(
         Err(e) => return said(store, e),
     };
     let ended = run(shared, simulator, scene, &making.folder, kill_after);
+    let goes_on = || !shared.stopping();
     let ended =
-        ended.map(|ended| ended.and_then(|()| check(&making.folder, &|| !shared.stopping())));
+        ended.map(|ended| ended.and_then(|()| check(&making.folder, &goes_on, &shared.looking)));
     let ended = match ended {
         _ if shared.stopping() => MeshEvent::Stopped,
         Some(Err(why)) => {

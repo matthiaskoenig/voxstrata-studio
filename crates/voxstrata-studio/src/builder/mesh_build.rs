@@ -145,10 +145,9 @@ impl MeshBuild {
     }
 
     /// Whether the panel says something of it while `builder` is open: always while it goes, and
-    /// then of the study it was for.
+    /// then of the study it was for, also where that was opened again meanwhile.
     fn is_told(&self, builder: &Builder) -> bool {
-        let of = self.of.as_ref().map(|of| of.document);
-        self.goes() || of == Some(builder.document())
+        self.goes() || self.is_of(builder)
     }
 
     /// Whether there is anything to draw with `builder` open.

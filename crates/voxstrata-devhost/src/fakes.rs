@@ -39,6 +39,7 @@
 //! | Key | Meaning |
 //! | --- | --- |
 //! | `exit` | the code it ends with at once, without listening |
+//! | `exit_until` | a file: it ends with `exit` once this file is there, and not before |
 //! | `silent` | whether it neither listens nor prints its line, and does not end (for [`CHILD_LIVES`] at the most) |
 
 use std::collections::HashMap;

@@ -145,6 +145,10 @@ pub(crate) struct Source {
 
 /// What a key is worked out of.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(dead_code, reason = "a page builds no mesh")
+)]
 pub(crate) struct KeyOf {
     pub(crate) scene: Arc<Value>,
     pub(crate) files: Vec<Source>,
@@ -163,6 +167,10 @@ pub(crate) struct Known {
 pub(crate) type Stamp = (u64, Option<std::time::SystemTime>);
 
 /// What was found of a scene.
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(dead_code, reason = "a page builds no mesh")
+)]
 pub(crate) enum Looked {
     /// A file is another one than was read for the last key: that takes a while to read.
     Another,
@@ -182,6 +190,10 @@ struct Shown {
 
 /// How the mesh of the scene is, for who builds it and who says so.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(dead_code, reason = "a page builds no mesh")
+)]
 pub(crate) enum MeshState {
     /// It is being found out.
     Looking,
@@ -199,6 +211,10 @@ pub(crate) enum MeshState {
 
 /// What is known of the mesh of the scene.
 #[derive(Default)]
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(dead_code, reason = "a page builds no mesh")
+)]
 pub(super) struct SceneMesh {
     /// The folder of runs, beside which meshes are kept.
     runs: Option<PathBuf>,
@@ -250,7 +266,6 @@ impl SceneMesh {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl Builder {
     /// Whether the scene is one that is meshed.
     pub(crate) fn has_mesh(&self) -> bool {
@@ -260,6 +275,10 @@ impl Builder {
     }
 
     /// Takes the folder of runs in which the meshes are kept.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn keep_meshes_in(&mut self, runs: Option<&PathBuf>) {
         if self.mesh.runs.as_ref() != runs {
             self.mesh.runs = runs.cloned();
@@ -269,6 +288,10 @@ impl Builder {
 
     /// Takes what makes meshes now, or why nothing does; none while that is looked for. Without it
     /// no mesh has a key.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn mesh_with(&mut self, by: Option<Result<Mesher, String>>) {
         if self.mesh.by != by {
             self.mesh.by = by;
@@ -277,17 +300,29 @@ impl Builder {
     }
 
     /// Looks again whether the mesh is kept: something was done to the store.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn look_for_mesh(&mut self) {
         self.mesh.due = true;
         self.mesh.read = None;
     }
 
     /// Notes whether a mesh is being built for this study.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn mesh_is_built(&mut self, building: bool) {
         self.mesh.building = building;
     }
 
     /// How the mesh of the scene is.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn mesh_state(&self) -> MeshState {
         let part = &self.mesh;
         if let Some(shown) = part.current() {
@@ -306,6 +341,10 @@ impl Builder {
     }
 
     /// Whether what is known of the mesh is of the scene as it is now.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn mesh_is_looked_at(&self) -> bool {
         self.mesh.revision == Some(self.doc.revision())
             && !self.mesh.due
@@ -313,24 +352,40 @@ impl Builder {
     }
 
     /// Why the mesh that is kept for the scene was not read.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn mesh_refused(&self) -> Option<&str> {
         let (key, why) = self.mesh.refused.as_ref()?;
         (self.mesh.key.as_ref() == Some(&Ok(key.clone()))).then_some(why)
     }
 
     /// The key of the scene, with what it is of; none while it has none.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn mesh_key(&self) -> Option<(String, KeyOf)> {
         let key = self.mesh.key.as_ref()?.as_ref().ok()?;
         Some((key.clone(), self.mesh.of.clone()?))
     }
 
     /// Whether the scene has the key `key` now.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn mesh_has_key(&self, key: &str) -> bool {
         matches!(&self.mesh.key, Some(Ok(now)) if now == key)
     }
 
     /// The scene as the mesher gets it: with absolute paths, and without its maps, which are no
     /// part of a mesh.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn scene_to_mesh(&self) -> Result<Value, PathNotText> {
         let folder = |part| self.folder_of(part).unwrap_or_default();
         let absolute = self
@@ -340,6 +395,10 @@ impl Builder {
     }
 
     /// Takes in the mesh `made` with the key `key`, which was built for this study `by` that mesher.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     pub(crate) fn mesh_made(&mut self, key: String, by: Mesher, made: MeshView) {
         let part = &mut self.mesh;
         let is_current = part.key.as_ref() == Some(&Ok(key.clone()));
@@ -394,6 +453,10 @@ impl Builder {
     }
 
     /// The files the scene makes its mesh of; or why one of them is nowhere.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page builds no mesh")
+    )]
     fn mesh_sources(&self) -> Result<Vec<Source>, String> {
         let files = self.doc.side_files().into_iter();
         let files = files.filter(|file| {

@@ -96,6 +96,35 @@ pub fn button(h: &Window, name: &str) -> bool {
     h.query_by_role_and_label(Role::Button, name).is_some()
 }
 
+/// Asserts that Tab goes through the buttons `names` in the order in which they stand in their
+/// row, from the left.
+#[allow(dead_code, reason = "not every test asks")]
+pub fn assert_tab_goes_from_the_left(h: &mut Window, names: &[&str]) {
+    // (of two of a name the one drawn last: that of a question over the window)
+    let last = |h: &Window, name: &str| {
+        let all = h.query_all_by_role_and_label(Role::Button, name);
+        all.last().map(|node| node.rect().left())
+    };
+    let left = |h: &Window, name: &str| last(h, name).unwrap_or_else(|| panic!("no {name}"));
+    let mut row: Vec<&str> = names.to_vec();
+    row.sort_by(|a, b| left(h, a).total_cmp(&left(h, b)));
+    let first = h.query_all_by_role_and_label(Role::Button, row[0]).last();
+    first.expect("the first").focus();
+    h.step();
+    let mut gone = vec![row[0].to_owned()];
+    for _ in 1..row.len() {
+        h.key_press(Key::Tab);
+        h.step();
+        let focused = h.query_all_by_role(Role::Button);
+        let mut focused = focused.filter(|node| node.accesskit_node().is_focused());
+        let label = focused
+            .next()
+            .and_then(|node| node.accesskit_node().label());
+        gone.push(label.unwrap_or_default());
+    }
+    assert_eq!(gone, row, "Tab goes another way than the row reads");
+}
+
 pub fn click(h: &mut Window, name: &str) {
     h.get_by_role_and_label(Role::Button, name).click();
     h.step();

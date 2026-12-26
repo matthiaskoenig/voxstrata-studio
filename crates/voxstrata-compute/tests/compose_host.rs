@@ -568,7 +568,11 @@ fn a_body_above_the_limit_is_refused() {
     let mut body = call("x");
     body.resize(BODY_LIMIT, b' ');
     assert_eq!(bench.post(&headers, &body).status, 200);
-    assert_eq!(bench.fake.asked.recv_timeout(BOUND).unwrap().body, body);
+    // (the service hears the call as the core read it: without what pads it)
+    assert_eq!(
+        bench.fake.asked.recv_timeout(BOUND).unwrap().body,
+        call("x")
+    );
     body.push(b' ');
     assert_eq!(bench.post(&headers, &body).status, 413);
     // said beforehand, it is refused before it comes

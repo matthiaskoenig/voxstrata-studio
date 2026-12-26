@@ -18,18 +18,15 @@ mod list;
 pub(crate) mod log;
 pub(crate) mod maps;
 mod memory;
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub mod mesh;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod mesh_build;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod mesh_store;
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) mod mesh_view;
 mod messages;
 mod order;
 mod outline;
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub mod run;
 pub(crate) mod run_page;
 pub mod scene_view;
@@ -532,6 +529,12 @@ impl Builder {
         self.note_picked(&at);
         self.reveal = Some(at);
         self.follow_selected = true;
+    }
+
+    /// Whether a field asked for ([`Builder::go_to`]) is still on its way: its form is not drawn
+    /// yet.
+    pub(crate) fn reveals(&self) -> bool {
+        self.reveal.is_some()
     }
 
     /// Shows the form of `section`.
