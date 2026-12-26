@@ -188,6 +188,16 @@ pub fn nothing_is_left_of(group: i32) {
     }
 }
 
+/// Wait until `path` holds a whole line: a file is there before its program wrote into it, and a
+/// program stopped in between leaves it empty.
+pub fn holds_a_line(path: &Path) {
+    let end = Instant::now() + BOUND;
+    while !std::fs::read_to_string(path).is_ok_and(|text| text.ends_with('\n')) {
+        assert!(Instant::now() < end, "{} holds no line", path.display());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// Wait until `path` is there.
 pub fn appears(path: &Path) {
     let end = Instant::now() + BOUND;
