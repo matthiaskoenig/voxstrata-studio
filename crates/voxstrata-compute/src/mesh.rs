@@ -491,7 +491,14 @@ impl Making {
                 Ok(Some(making)) => return Ok(making),
                 // (the lock was another's: with the next name)
                 Ok(None) => {}
-                Err(e) if taken_away(&e) && tries > 0 => tries -= 1,
+                Err(e) if taken_away(&e) && tries > 0 => {
+                    tries -= 1;
+                    // (Windows keeps a folder that is being removed for a moment, and refuses
+                    // what is made in it)
+                    if cfg!(windows) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -530,11 +537,13 @@ impl Making {
 }
 
 /// Whether `error` is what a system says of a folder that was taken away while something was made
-/// in it: that it is not there, that it is there (made by this, and gone before this looked), or,
-/// on macOS, that the argument is not valid.
+/// in it: that it is not there, that it is there (made by this, and gone before this looked), on
+/// macOS that the argument is not valid, and on Windows that it is not allowed.
 fn taken_away(error: &std::io::Error) -> bool {
-    use std::io::ErrorKind::{AlreadyExists, InvalidInput, NotFound};
-    matches!(error.kind(), NotFound | AlreadyExists | InvalidInput)
+    use std::io::ErrorKind::{AlreadyExists, InvalidInput, NotFound, PermissionDenied};
+    let kind = error.kind();
+    matches!(kind, NotFound | AlreadyExists | InvalidInput)
+        || (cfg!(windows) && kind == PermissionDenied)
 }
 
 impl Drop for Making {
