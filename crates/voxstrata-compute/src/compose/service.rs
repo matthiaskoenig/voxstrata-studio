@@ -162,6 +162,17 @@ struct Inner {
     process: Option<Arc<Process>>,
 }
 
+impl Inner {
+    /// It is over with `state`, unless it was before: the first state that is over stays. Its
+    /// process is given to be dropped once the lock is, which stops it (after a panic).
+    fn over(&mut self, state: ServiceState) -> Option<Arc<Process>> {
+        if !self.state.is_over() {
+            self.state = state;
+        }
+        self.process.take()
+    }
+}
+
 impl Service {
     /// Start one. `wake` is called, from any thread, when its state is another or it said something;
     /// it must return soon.
@@ -363,12 +374,11 @@ impl Shared {
         let thread = std::thread::Builder::new().name("model editor".to_owned());
         let asked = thread.spawn(move || {
             let found = catch_unwind(AssertUnwindSafe(|| probe(address)));
-            if let Ok(left @ ServiceState::Ended { .. }) = found {
-                of.leave(left);
-            }
-            // (after its end: who waits for this sees that)
-            of.lock().asking = false;
-            (of.wake)();
+            let left = match found {
+                Ok(left @ ServiceState::Ended { .. }) => Some(left),
+                _ => None,
+            };
+            of.answered(left);
         });
         if asked.is_err() {
             // (there is no thread for it now: the next call asks again)
@@ -385,11 +395,19 @@ impl Shared {
     fn leave(&self, state: ServiceState) {
         let process = {
             let mut inner = self.lock();
-            if !inner.state.is_over() {
-                inner.state = state;
-            }
-            // (after a panic this stops it)
-            inner.process.take()
+            inner.over(state)
+        };
+        drop(process);
+        (self.wake)();
+    }
+
+    /// The answer of one that was asked again: `left` where it has ended. Its end and that it is
+    /// asked no more come in one step: who waits for either sees the other.
+    fn answered(&self, left: Option<ServiceState>) {
+        let process = {
+            let mut inner = self.lock();
+            inner.asking = false;
+            left.and_then(|left| inner.over(left))
         };
         drop(process);
         (self.wake)();
