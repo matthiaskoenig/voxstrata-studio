@@ -5,6 +5,7 @@
 mod supervised;
 
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

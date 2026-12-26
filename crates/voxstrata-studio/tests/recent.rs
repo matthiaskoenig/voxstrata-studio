@@ -82,12 +82,15 @@ fn a_study_is_kept_by_the_path_it_has_on_the_disk() {
     let root = root.path().canonicalize().unwrap();
     let study = a_study(&root, "in");
     std::fs::create_dir(root.join("other")).unwrap();
-    let mut ways = vec![root.join("other/../in/channel/study.json")];
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(root.join("in"), root.join("link")).unwrap();
-        ways.push(root.join("link/channel/study.json"));
-    }
+    let ways = vec![
+        root.join("other/../in/channel/study.json"),
+        // (a link to a folder: Windows makes one only for an administrator or a developer)
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("in"), root.join("link")).unwrap();
+            root.join("link/channel/study.json")
+        },
+    ];
     for way in &ways {
         let settings = tempfile::tempdir().unwrap();
         let mut h = window(settings.path());

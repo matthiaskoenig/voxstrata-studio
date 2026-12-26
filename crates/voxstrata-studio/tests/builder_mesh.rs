@@ -23,6 +23,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2, ViewportCommand, ViewportId};
 use egui_kittest::SnapshotResults;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use supervised::nothing_is_left_of;
 use voxstrata_doc::builder::check::Level;
 use voxstrata_doc::command::{At, Command, Edit, Part};
@@ -171,8 +172,13 @@ fn meshers(bench: &Bench) -> usize {
         .count()
 }
 
+/// Nothing is left of the simulators the bench started. (Asked of their groups, which only unix
+/// has: Windows ends the simulator and not what it started, an open item of the rulings.)
 fn nothing_is_left(bench: &Bench) {
+    #[cfg(unix)]
     bench.pids().into_iter().for_each(nothing_is_left_of);
+    #[cfg(not(unix))]
+    let _ = bench;
 }
 
 /// What is in the store of meshes.
