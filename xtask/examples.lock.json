@@ -1,0 +1,31 @@
+{
+  "stores": [
+    {
+      "name": "lobule-2d",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/v0.2.0/voxstrata-showcase-0.2.0.tar",
+      "sha256": "2eb2a8cfb2f0b2a93158489eda14baf58c6973e882ccdda3ad704b42137f7fca",
+      "member": "lobule-2d.result.zarr.tar",
+      "format": "result/4"
+    },
+    {
+      "name": "lobule-3d",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/v0.2.0/voxstrata-showcase-0.2.0.tar",
+      "sha256": "2eb2a8cfb2f0b2a93158489eda14baf58c6973e882ccdda3ad704b42137f7fca",
+      "member": "lobule-3d.result.zarr.tar",
+      "format": "result/4"
+    },
+    {
+      "name": "vessels-ged",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/example-vessels-ged-624d00c/vessels-ged-624d00c.result.zarr.tar",
+      "sha256": "28d67df9a493d0a8d41aaf53be28490ebcd30ea5fafa8d5714499f2f5824d9bb",
+      "format": "result/4"
+    },
+    {
+      "name": "voxel-bile-1000um",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/v0.2.0/voxstrata-showcase-0.2.0.tar",
+      "sha256": "2eb2a8cfb2f0b2a93158489eda14baf58c6973e882ccdda3ad704b42137f7fca",
+      "member": "voxel-bile-1000um.result.zarr.tar",
+      "format": "result/5"
+    }
+  ]
+}

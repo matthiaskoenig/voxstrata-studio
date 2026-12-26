@@ -4,6 +4,7 @@
 mod address;
 mod bundle;
 mod deps;
+mod examples;
 mod pictures;
 mod retried;
 mod web;
@@ -15,13 +16,15 @@ fn main() -> ExitCode {
     let task = std::env::args().nth(1).unwrap_or_default();
     match task.as_str() {
         "check-deps" => check_deps(),
+        "examples" => examples::examples(&std::env::args().skip(2).collect::<Vec<_>>()),
         "pictures" => pictures::pictures(&std::env::args().skip(2).collect::<Vec<_>>()),
         "tests" => retried::tests(&std::env::args().skip(2).collect::<Vec<_>>()),
         "web" => web::web(&std::env::args().skip(2).collect::<Vec<_>>()),
         "web-e2e" => web_e2e::web_e2e(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
             eprintln!(
-                "usage: cargo xtask check-deps | {} | {} | web [--serve <port>] | web-e2e [element [<name>] | run [<name>] | builder [<name>] | hcc [<name>]]",
+                "usage: cargo xtask check-deps | {} | {} | {} | web [--serve <port>] | web-e2e [element [<name>] | run [<name>] | builder [<name>] | hcc [<name>]]",
+                examples::USAGE,
                 pictures::USAGE,
                 retried::USAGE
             );
