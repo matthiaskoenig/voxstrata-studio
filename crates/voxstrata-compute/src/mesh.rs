@@ -485,49 +485,56 @@ impl Making {
     /// Makes both in the `store`, and that where it is not there. Another window that removes the
     /// meshes takes an empty store away, up to the moment a lock is in it: it is made again then.
     fn begin(store: &Path) -> std::io::Result<Making> {
-        static NUMBER: AtomicU64 = AtomicU64::new(0);
         let mut tries = TRIES;
         loop {
-            match std::fs::create_dir_all(store) {
-                // (it was there as this made it, and taken away before this looked at it)
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries > 0 => {
-                    tries -= 1;
-                    continue;
-                }
-                made => made?,
+            match Making::once(store) {
+                Ok(Some(making)) => return Ok(making),
+                // (the lock was another's: with the next name)
+                Ok(None) => {}
+                Err(e) if taken_away(&e) && tries > 0 => tries -= 1,
+                Err(e) => return Err(e),
             }
-            // (a name nobody had before: a process may have the number of one that is gone)
-            let time = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-            let name = format!(
-                "{MAKING}{}-{}-{}",
-                std::process::id(),
-                time.as_nanos(),
-                NUMBER.fetch_add(1, Ordering::Relaxed)
-            );
-            let (folder, lock) = (store.join(&name), store.join(name + LOCK));
-            let file = match File::create_new(&lock) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && tries > 0 => {
-                    tries -= 1;
-                    continue;
-                }
-                file => file?,
-            };
-            match file.try_lock() {
-                // Another build took it for one left behind, before it was locked.
-                Err(TryLockError::WouldBlock) => continue,
-                Ok(()) if !lock.exists() => continue,
-                // (a disk that knows no locks has none that says it is left behind either)
-                Ok(()) | Err(TryLockError::Error(_)) => {}
-            }
-            let making = Making {
-                folder,
-                lock,
-                _file: file,
-            };
-            std::fs::create_dir(&making.folder)?;
-            return Ok(making);
         }
     }
+
+    /// Makes both in the `store`; none where another build took the lock for one left behind,
+    /// before it was locked.
+    fn once(store: &Path) -> std::io::Result<Option<Making>> {
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(store)?;
+        // (a name nobody had before: a process may have the number of one that is gone)
+        let time = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let name = format!(
+            "{MAKING}{}-{}-{}",
+            std::process::id(),
+            time.as_nanos(),
+            NUMBER.fetch_add(1, Ordering::Relaxed)
+        );
+        let (folder, lock) = (store.join(&name), store.join(name + LOCK));
+        let file = File::create_new(&lock)?;
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Ok(()) if !lock.exists() => return Ok(None),
+            // (a disk that knows no locks has none that says it is left behind either)
+            Ok(()) | Err(TryLockError::Error(_)) => {}
+        }
+        // (from here on it is removed with the lock where the folder cannot be made)
+        let making = Making {
+            folder,
+            lock,
+            _file: file,
+        };
+        std::fs::create_dir(&making.folder)?;
+        Ok(Some(making))
+    }
+}
+
+/// Whether `error` is what a system says of a folder that was taken away while something was made
+/// in it: that it is not there, that it is there (made by this, and gone before this looked), or,
+/// on macOS, that the argument is not valid.
+fn taken_away(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{AlreadyExists, InvalidInput, NotFound};
+    matches!(error.kind(), NotFound | AlreadyExists | InvalidInput)
 }
 
 impl Drop for Making {

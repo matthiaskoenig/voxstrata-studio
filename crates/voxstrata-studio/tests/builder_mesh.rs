@@ -847,7 +847,8 @@ fn a_mesher_that_fails_says_why_with_its_log() {
     build(&mut h);
     until_said(&mut h, "the size field is too coarse");
     assert_says(&h, "meshing: background box");
-    assert_eq!(is_on(&h), Ok(()));
+    // (its line is shown as it comes, its end a moment later)
+    until(&mut h, "the button", |h| is_on(h) == Ok(()));
     assert_eq!(stored(&bench), [""; 0]);
     drop(h);
     nothing_is_left(&bench);
