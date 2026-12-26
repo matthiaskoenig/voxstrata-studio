@@ -132,7 +132,7 @@ each push of the pull request (`ci.yml`: `lint`, `pictures`, `test` on macos-15 
 them, and what the tests leave out on each system, is in
 [the rulings](m3-rulings.md#after-the-first-run-of-ci) (54 to 58). `cargo xtask web-e2e` is no
 job of CI any more (ruling 54): after these changes it was run here again, whole, on the Intel
-UHD 770, and all 117 checks passed; the workspace's tests on llvmpipe are 1945 now, all passed.
+UHD 770, and all 117 checks passed; the workspace's tests on llvmpipe are 1950 now, all passed.
 
 ## Not verified
 

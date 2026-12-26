@@ -83,6 +83,14 @@ jobs:
         run: ci/windows/warp.ps1
       # every failure of a system in one run
       - run: cargo test --workspace --locked --no-fail-fast
+        if: runner.os != 'Windows'
+        env:
+          VOXSTRATA_GOLDEN: skip
+      # The same on Windows, and once more a test program that died of an access violation: it
+      # dies in WARP now and then, before one of its tests has ended (xtask/src/retried.rs). A
+      # test that fails is not run again.
+      - run: cargo xtask tests
+        if: runner.os == 'Windows'
         env:
           VOXSTRATA_GOLDEN: skip
 

@@ -193,6 +193,13 @@ Decisions of taste have their own page with pictures:
       `a_port_that_is_held_refuses` runs elsewhere; an ignored signal is open item 13; and
       `closing_stops_the_service_while_the_window_draws` asks for 10 frames there in place of 20.
     What it costs: these behaviours are not held by a test on that system.
+59. On Windows CI runs the tests with `cargo xtask tests`: `cargo test` of the workspace, and
+    once more each test program that died of an access violation (open item 15). A test that
+    fails is not run again, a program that dies twice fails the job, and so does any other
+    death. The log says which program was run again. Without it about every second run of the
+    job failed for a death that no test caused. What it costs: a fault of memory in a library
+    that shows itself rarely is passed over by CI, and stands in the log only. If wrong: the step
+    is `cargo test --workspace --locked --no-fail-fast` again, as on macOS.
 
 ## Accepted limits
 
@@ -284,13 +291,14 @@ Decisions of taste have their own page with pictures:
 14. **On Windows a program found on `PATH` is named with the ending in capitals** (`python.EXE`),
     as `PATHEXT` or Studio's own list writes it, and not as the file is named. It starts the same
     file. To name it as the folder does, the folder has to be read for it.
-15. **On Windows in CI the test program `builder` of voxstrata-studio died once of an access
-    violation** (`0xc0000005`), before one of its 38 tests had ended, so no test is named. The
-    same program passed in the runs before, and every other test of that run passed. The
-    workspace has no `unsafe` code, so it died in a library below it; the tests draw on WARP
-    there, whose older release died the same way in the mesh kernels (`ci/windows/warp.ps1`).
-    Nobody has seen where: it needs a Windows machine, or a job that keeps the dump of the
-    program. Until then a run of CI may fail for it, and the job is run again.
+15. **On Windows in CI a test program of voxstrata-studio dies now and then of an access
+    violation** (`0xc0000005`), before one of its tests has ended, so no test is named: `builder`
+    in one run and `input` in another, of four runs. The same programs passed in the other runs.
+    The workspace has no `unsafe` code, so they die in a library below it; the tests draw on
+    WARP there, whose older release died the same way in the mesh kernels
+    (`ci/windows/warp.ps1`). Nobody has seen where: it needs a Windows machine, or a job that
+    keeps the dump of the program. Until then CI runs such a program once more
+    ([ruling 59](#after-the-first-run-of-ci)).
 
 ## Small faults, still open
 
