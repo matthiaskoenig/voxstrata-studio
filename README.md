@@ -58,13 +58,14 @@ and Edge from a folder of this machine. A store of
 `voxstrata serve --cors https://matthiaskoenig.github.io` opens with
 `?store=<url of the store>&p1.var=<name>&time=<seconds>#token=<token>`.
 
-The site carries four example stores (`xtask/examples.lock.json` pins them among voxstrata's
+The site carries the example stores (`xtask/examples.lock.json` pins them among voxstrata's
 release assets, `cargo xtask examples` puts them beside the built page):
 
 - a lobule in 2D: https://matthiaskoenig.github.io/voxstrata-studio/?store=examples/lobule-2d/result.zarr
 - a lobule in 3D: https://matthiaskoenig.github.io/voxstrata-studio/?store=examples/lobule-3d/result.zarr&p1.view=3d
 - vessel trees in a mesh: https://matthiaskoenig.github.io/voxstrata-studio/?store=examples/vessels-ged/result.zarr&p1.view=3d
 - voxels with vessels and bile: https://matthiaskoenig.github.io/voxstrata-studio/?store=examples/voxel-bile-1000um/result.zarr
+- vessel trees grown into a cube (`cube-quad-10` to `cube-quad-100000`): https://matthiaskoenig.github.io/voxstrata-studio/?store=examples/cube-quad-1000/geometry.zarr
 
 ## Crates
 

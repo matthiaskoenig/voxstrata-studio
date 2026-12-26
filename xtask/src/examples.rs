@@ -1,14 +1,16 @@
 //! `cargo xtask examples [<site>]`: the example stores of Studio's site, put beside the built web
-//! app as `<site>/examples/<name>/result.zarr` (`<site>`: `web` in the target directory), so that
-//! `?store=examples/<name>/result.zarr` opens one from the page's own host.
+//! app as `<site>/examples/<name>/result.zarr` (a geometry store: `geometry.zarr`; `<site>`: `web`
+//! in the target directory), so that `?store=examples/<name>/result.zarr` opens one from the
+//! page's own host.
 //!
 //! The stores are release assets of voxstrata, pinned in `xtask/examples.lock.json`: each by the
 //! address of its tar, the tar's sha256, the format the store must have, and `member` where the
 //! tar is an archive of stores (the showcase archive of a release, which holds each store as
-//! `<name>.result.zarr.tar`) and not the store's own tar (which holds `result.zarr`). Each address
+//! `<name>.result.zarr.tar`) and not the store's own tar (which holds `result.zarr` or
+//! `geometry.zarr`). Each address
 //! is downloaded once into a cache (`VOXSTRATA_EXAMPLES_CACHE`, else `<target>/voxstrata-examples`,
 //! never the repository) and a download whose sha256 is not the pinned one is refused. A tar is
-//! unpacked by its members: regular files and directories of `result.zarr` only, a link or a
+//! unpacked by its members: regular files and directories of the store only, a link or a
 //! path which leaves the store is refused, and the owners and modes it names are not taken over.
 //! The site with its stores must fit GitHub Pages, which publishes at most 1 GB.
 
@@ -34,8 +36,8 @@ const DOWNLOAD_LIMIT: u64 = 1 << 30;
 /// How often a download is tried.
 const ATTEMPTS: u32 = 3;
 
-/// The folder of a store in its tar and on the site.
-const STORE: &str = "result.zarr";
+/// The folder of a store in its tar and on the site: a result's, a geometry's.
+const STORES: [&str; 2] = ["result.zarr", "geometry.zarr"];
 
 /// A store as the lock pins it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,19 +200,24 @@ fn inside(path: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// Unpack the `result.zarr` of the tar `from` into `into` (as `into/result.zarr`): how many files.
-/// Members outside `result.zarr` are passed by. A member of it which is no regular file or
-/// directory (a link, a device) is refused, and so is one whose path leaves the folder. Files are
-/// written anew: the owners, modes and times of the tar are not taken over.
-fn unpack_store(from: impl Read, into: &Path) -> Result<usize, String> {
+/// Unpack the store of the tar `from` (its `result.zarr`, or its `geometry.zarr`) into `into`,
+/// as the folder it is in the tar: that folder. Members outside the store are passed by. A
+/// member of it which is no regular file or directory (a link, a device) is refused, and so is
+/// one whose path leaves the folder, and a tar of two stores. Files are written anew: the
+/// owners, modes and times of the tar are not taken over.
+fn unpack_store(from: impl Read, into: &Path) -> Result<&'static str, String> {
     let mut archive = tar::Archive::new(from);
+    let mut store: Option<&'static str> = None;
     let mut files = 0;
     for entry in archive.entries().map_err(|e| e.to_string())? {
         let mut entry = entry.map_err(|e| e.to_string())?;
         let listed = entry.path().map_err(|e| e.to_string())?.into_owned();
         let path = inside(&listed)?;
-        if !path.starts_with(STORE) {
+        let Some(folder) = STORES.into_iter().find(|folder| path.starts_with(folder)) else {
             continue;
+        };
+        if *store.get_or_insert(folder) != folder {
+            return Err(format!("the tar holds two stores, {} too", path.display()));
         }
         let kind = entry.header().entry_type();
         let to = into.join(&path);
@@ -232,14 +239,15 @@ fn unpack_store(from: impl Read, into: &Path) -> Result<usize, String> {
             ));
         }
     }
-    if files == 0 {
-        return Err(format!("the tar holds no {STORE}"));
+    match store {
+        Some(store) if files > 0 => Ok(store),
+        _ => Err(format!("the tar holds no {}", STORES.join(" or "))),
     }
-    Ok(files)
 }
 
 /// Unpack the stores of the tar `from` into `into`: each of `wanted` (the store's name by the
-/// tar's member which holds its own tar) as `into/<name>/result.zarr`. Without a member, the tar
+/// tar's member which holds its own tar) as `into/<name>/result.zarr` (a geometry:
+/// `geometry.zarr`). Without a member, the tar
 /// is the store's own. A member the tar does not hold is said.
 fn unpack(from: impl Read, wanted: &[(Option<&str>, &str)], into: &Path) -> Result<(), String> {
     if let [(None, name)] = wanted {
@@ -268,7 +276,17 @@ fn unpack(from: impl Read, wanted: &[(Option<&str>, &str)], into: &Path) -> Resu
     }
 }
 
-/// The format of the store `store` (a `result.zarr`), as its root's attributes name it.
+/// The store unpacked in `dir`: its `result.zarr` or `geometry.zarr`.
+fn store_in(dir: &Path) -> Result<PathBuf, String> {
+    STORES
+        .into_iter()
+        .map(|folder| dir.join(folder))
+        .find(|store| store.is_dir())
+        .ok_or_else(|| format!("{}: no store", dir.display()))
+}
+
+/// The format of the store `store`, as its root's attributes name it: `voxstrata.contract` of
+/// result/5, `voxstrata.format` of geometry/1, `version` of result/4.
 fn format_of(store: &Path) -> Result<String, String> {
     let path = store.join("zarr.json");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -277,6 +295,7 @@ fn format_of(store: &Path) -> Result<String, String> {
     let attributes = &root["attributes"];
     attributes["voxstrata"]["contract"]
         .as_str()
+        .or_else(|| attributes["voxstrata"]["format"].as_str())
         .or_else(|| attributes["version"].as_str())
         .map(str::to_owned)
         .ok_or_else(|| format!("{}: names no format", path.display()))
@@ -341,7 +360,7 @@ fn put(
             .map_err(|e| format!("{url}: {e}"))?;
     }
     for pin in pins {
-        let format = format_of(&staged.join(&pin.name).join(STORE))?;
+        let format = format_of(&store_in(&staged.join(&pin.name))?)?;
         if format != pin.format {
             return Err(format!(
                 "{}: its format is {format}, not the {} of xtask/{LOCK}",
@@ -473,14 +492,25 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_pins_the_four_stores_of_the_site() {
+    fn the_lock_pins_the_stores_of_the_site() {
         let text = include_str!("../examples.lock.json");
         let pins = pins(text).unwrap();
         let names: Vec<&str> = pins.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(
             names,
-            ["lobule-2d", "lobule-3d", "vessels-ged", "voxel-bile-1000um"]
+            [
+                "lobule-2d",
+                "lobule-3d",
+                "vessels-ged",
+                "voxel-bile-1000um",
+                "cube-quad-10",
+                "cube-quad-100",
+                "cube-quad-1000",
+                "cube-quad-10000",
+                "cube-quad-100000",
+            ]
         );
+        assert!(pins[4..].iter().all(|p| p.format == "geometry/1"));
         // the store's own tar has no member; the stores of an archive name theirs
         assert_eq!(pins[2].member, None);
         assert_eq!(pins[0].member.as_deref(), Some("lobule-2d.result.zarr.tar"));
@@ -590,6 +620,27 @@ mod tests {
     }
 
     #[test]
+    fn a_geometry_is_unpacked_as_geometry_zarr_and_names_its_format() {
+        let dir = scratch("geometry");
+        let root = br#"{"attributes":{"voxstrata":{"format":"geometry/1"}}}"#;
+        let tar = tar_of(&[
+            ("geometry.zarr/", DIR, b""),
+            ("geometry.zarr/zarr.json", FILE, root),
+        ]);
+        assert_eq!(unpack_store(&tar[..], &dir).unwrap(), "geometry.zarr");
+        let store = store_in(&dir).unwrap();
+        assert_eq!(store, dir.join("geometry.zarr"));
+        assert_eq!(format_of(&store).unwrap(), "geometry/1");
+        // a result/5 names its contract
+        let five = dir.join("five");
+        std::fs::create_dir_all(&five).unwrap();
+        let root = br#"{"attributes":{"voxstrata":{"contract":"result/5"}}}"#;
+        std::fs::write(five.join("zarr.json"), root).unwrap();
+        assert_eq!(format_of(&five).unwrap(), "result/5");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_tar_whose_member_leaves_the_store_is_refused() {
         let dir = scratch("leaves");
         let into = dir.join("site");
@@ -613,8 +664,15 @@ mod tests {
         let none = tar_of(&[("other/zarr.json", FILE, b"{}")]);
         assert_eq!(
             unpack_store(&none[..], &into).unwrap_err(),
-            "the tar holds no result.zarr"
+            "the tar holds no result.zarr or geometry.zarr"
         );
+        // a tar of two stores
+        let two = tar_of(&[
+            ("result.zarr/zarr.json", FILE, b"{}"),
+            ("geometry.zarr/zarr.json", FILE, b"{}"),
+        ]);
+        let why = unpack_store(&two[..], &into).unwrap_err();
+        assert!(why.contains("two stores"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

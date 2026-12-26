@@ -4,7 +4,8 @@ name: pages
 # (the synthetic field without a store; ?store=<url>#token=<token> opens a store of
 # `voxstrata serve --cors https://matthiaskoenig.github.io`; ?scene=lobule2d runs the lobule
 # demo in the browser, voxstrata's @voxstrata/wasm bundle beside the page under voxstrata/), with
-# the example stores under examples/ (?store=examples/<name>/result.zarr), which
+# the example stores under examples/ (?store=examples/<name>/result.zarr, a geometry's
+# geometry.zarr), which
 # xtask/examples.lock.json pins among voxstrata's release assets.
 
 on:

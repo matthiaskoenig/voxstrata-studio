@@ -19,6 +19,7 @@ rewritten once, by the tables below.
 | `showcase/app3d/` | a 3D lobule (result/4), opened in 3D | `?store=examples/lobule-3d/result.zarr&p1.view=3d` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/lobule-3d/result.zarr" p1.view="3d">` |
 | `showcase/vessels/` | the vessel tree example (result/4) | `?store=examples/vessels-ged/result.zarr&p1.view=3d` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/vessels-ged/result.zarr" p1.view="3d">` |
 | `showcase/voxel/` | the voxel example (result/5) | `?store=examples/voxel-bile-1000um/result.zarr` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/voxel-bile-1000um/result.zarr">` |
+| `showcase/trees/` | the cube trees (geometry/1), five sets of 10 to 100,000 terminals a tree | `?store=examples/cube-quad-1000/geometry.zarr` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/cube-quad-1000/geometry.zarr">` |
 | `showcase/lobule/`, `showcase/lobule-demo/` | the lobule demo, run in the browser | `?scene=lobule2d`, `?scene=slab3d`, `?scene=slab3d150` | `<voxstrata-studio scene="lobule2d">` |
 | `showcase/hcc/`, `showcase/hcc-demo/` | the HCC demo, run in the browser | `?scene=hcc` | `<voxstrata-studio scene="hcc">` |
 | `showcase/app/?store=<server>#token=<token>` | the stores of `voxstrata serve` | `?server=<server>#token=<token>` | the `server` attribute and the element's `token` property |
@@ -38,7 +39,7 @@ elsewhere it runs on one core and says why. Studio's own page isolates itself.
 
 ### The example stores
 
-Studio's site carries the four example stores of the viewer's site, under `examples/`:
+Studio's site carries the example stores of the viewer's site, under `examples/`:
 
 | Store | Format | Its address | Opened by |
 |---|---|---|---|
@@ -46,6 +47,7 @@ Studio's site carries the four example stores of the viewer's site, under `examp
 | `lobule-3d` | result/4 | `S/examples/lobule-3d/result.zarr` | `S/?store=examples/lobule-3d/result.zarr&p1.view=3d` |
 | `vessels-ged` | result/4 | `S/examples/vessels-ged/result.zarr` | `S/?store=examples/vessels-ged/result.zarr&p1.view=3d` |
 | `voxel-bile-1000um` | result/5 | `S/examples/voxel-bile-1000um/result.zarr` | `S/?store=examples/voxel-bile-1000um/result.zarr` |
+| `cube-quad-10`, `-100`, `-1000`, `-10000`, `-100000` | geometry/1 | `S/examples/cube-quad-<n>/geometry.zarr` | `S/?store=examples/cube-quad-<n>/geometry.zarr` |
 
 `S/` is `https://matthiaskoenig.github.io/voxstrata-studio/`. In a link of Studio's own page
 the store is named relative to the page, as above: the page reads it from its own host, and is
@@ -54,11 +56,13 @@ not cross-origin isolated while it shows a store
 element in a page of another site names the store by its whole address, because an address
 relative to that page would name that page's host.
 
-The stores are the release assets of voxstrata which the viewer's `showcase.lock.json` pinned,
-now pinned in `xtask/examples.lock.json` (address, sha256, format). The `pages` workflow puts
+The stores are the release assets of voxstrata which the viewer's `showcase.lock.json` pins at
+its `main` (the showcase archive of v0.3.0-rc.1, the vessel tree example of 624d00c, the cube
+trees of 8db7f98), now pinned in `xtask/examples.lock.json` (address, sha256, format): the site
+serves what the viewer's site served. The `pages` workflow puts
 them into the built site with `cargo xtask examples`, which downloads each tar once, refuses one
 whose sha256 is not the pinned one and holds the site to the 1 GB GitHub Pages publishes (it is
-0.42 GB). Nothing of them is in the repository.
+0.53 GB). Nothing of them is in the repository.
 
 ### What was decided
 
