@@ -25,6 +25,7 @@ pub const NAMES: &[&str] = &[
     "server",
     "geometry",
     "slide",
+    "builder",
     "scene",
     "workers",
     "time",
@@ -614,6 +615,7 @@ fn read_shared(
         }
         "geometry" => d.geometry = Some(value.to_owned()),
         "slide" => d.slide = Some(value.to_owned()),
+        "builder" => d.builder = Some(value.to_owned()),
         "scene" => d.run.scene = Some(value.to_owned()),
         "workers" => match value
             .parse::<u32>()
@@ -1044,6 +1046,9 @@ impl Document {
         }
         if let Some(s) = &self.slide {
             put("slide", s.clone());
+        }
+        if let Some(b) = &self.builder {
+            put("builder", b.clone());
         }
         if let Some(scene) = &self.run.scene {
             put("scene", scene.clone());

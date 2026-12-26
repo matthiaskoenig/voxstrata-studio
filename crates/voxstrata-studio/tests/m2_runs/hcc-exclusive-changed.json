@@ -1,0 +1,177 @@
+{
+ "link": "scene=hcc&hcc.model=exclusive&hcc.grid=15&hcc.axes=700,450,550&hcc.rotation=10,20,40&hcc.dose=8&hcc.pressure=90&hcc.days=14&hcc.seed=7&hcc.events=120&hcc.init=dense&hcc.memory=2048&hcc.keep=512",
+ "study": {
+  "version": "study/1",
+  "scene": "scene.json",
+  "fields": [
+   {
+    "id": "lenvatinib",
+    "diffusion": 100,
+    "porosity": 0.2,
+    "initial": 0,
+    "advection": true,
+    "boundaries": [
+     {
+      "tag": "x_min",
+      "dirichlet": 8e-06
+     },
+     {
+      "tag": "x_max",
+      "dirichlet": 0
+     }
+    ]
+   }
+  ],
+  "cells": {
+   "model": "hcc_exclusive.xml",
+   "time_unit_s": 60,
+   "species": [
+    {
+     "species": "lvn_ext",
+     "field": "lenvatinib"
+    }
+   ],
+   "volumes": {
+    "blood": "Vext",
+    "cells": "Vli",
+    "voxel": "Vvoxel"
+   },
+   "parameters": [
+    {
+     "id": "kg_tumor",
+     "value": 1.995818057244304e-06
+    },
+    {
+     "id": "kd_tumor",
+     "value": 0.00028651090647357444
+    },
+    {
+     "id": "k_clear_tumor",
+     "value": 2.2643450649531113e-05
+    },
+    {
+     "id": "Emax_growth_tumor",
+     "value": 3.3401954212488336
+    },
+    {
+     "id": "IC50_lvn",
+     "value": 4e-06
+    },
+    {
+     "id": "phi_ext",
+     "value": 0.2
+    },
+    {
+     "id": "k_resistance_tumor",
+     "value": 0
+    }
+   ],
+   "split_step": 7200,
+   "rtol": 1e-08,
+   "atol": 1e-12,
+   "outputs": []
+  },
+  "voxel": {
+   "cell_outputs": [
+    "f_voxel_ext",
+    "f_voxel_liver",
+    "f_voxel_sensitive",
+    "f_voxel_resistant",
+    "f_voxel_dead",
+    "f_voxel_vacant",
+    "is_liver",
+    "is_sensitive",
+    "is_resistant",
+    "is_dead",
+    "is_vacant",
+    "phi_mobile",
+    "I_lvn"
+   ],
+   "fluxes": [
+    "lenvatinib"
+   ],
+   "exclusive": {
+    "version": "exclusive/1",
+    "seed": 7,
+    "step_s": 7200,
+    "tumor_fraction": 1,
+    "resistant_fraction": 0.35323324459385824,
+    "center_um": [
+     1500,
+     1500,
+     1500
+    ],
+    "semiaxes_um": [
+     700,
+     450,
+     550
+    ],
+    "rotation_deg": [
+     10,
+     20,
+     40
+    ]
+   }
+  },
+  "time": {
+   "end": 1209600,
+   "dt": 3600,
+   "adaptive": false,
+   "outputs": [
+    0,
+    21600,
+    86400,
+    172800,
+    259200,
+    345600,
+    432000,
+    518400,
+    604800,
+    691200,
+    777600,
+    864000,
+    950400,
+    1036800,
+    1123200,
+    1209600
+   ]
+  },
+  "perfusion": {
+   "viscosity": 0.001,
+   "k_across": 0.001,
+   "boundaries": [
+    {
+     "tag": "x_min",
+     "pressure": 90
+    },
+    {
+     "tag": "x_max",
+     "pressure": 0
+    }
+   ]
+  }
+ },
+ "scene": {
+  "version": "scene/1",
+  "dimension": 3,
+  "units": {
+   "length": "um"
+  },
+  "mesh": {
+   "format": "avascular",
+   "bounds_um": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     3000,
+     3000,
+     3000
+    ]
+   ],
+   "voxel_um": 200
+  }
+ }
+}

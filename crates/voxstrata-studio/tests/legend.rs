@@ -1094,6 +1094,59 @@ fn a_low_time_course_pane_cuts_no_row_of_its_hint() {
     }
 }
 
+/// The rows of the text drawn that starts with `start`, each with its width.
+fn rows_of(h: &Harness<'static, StudioApp>, start: &str) -> Vec<(String, f32)> {
+    fn walk(shape: &egui::Shape, start: &str, rows: &mut Vec<(String, f32)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, start, rows)),
+            egui::Shape::Text(t) if t.galley.text().starts_with(start) => {
+                rows.extend(t.galley.rows.iter().map(|r| (r.text(), r.rect().width())));
+            }
+            _ => {}
+        }
+    }
+    let mut rows = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, start, &mut rows);
+    }
+    rows
+}
+
+#[test]
+fn the_hint_of_the_time_courses_leaves_no_word_alone() {
+    let (_dir, path) = store(&["glucose"]);
+    for width in [320.0, 360.0, 390.0, 430.0, 600.0, 760.0, 900.0] {
+        let mut h = window(&path, [width, 844.0]);
+        settle(&mut h);
+        let rows = rows_of(&h, "Click a point of a view");
+        assert!(!rows.is_empty(), "at {width}: the hint");
+        let widest = rows.iter().map(|r| r.1).fold(0.0, f32::max);
+        let last = rows.last().unwrap().1;
+        assert!(last >= 0.6 * widest, "at {width}: {rows:?}");
+    }
+}
+
+#[test]
+fn the_chips_keep_clear_of_the_view_buttons() {
+    let names = ["glucose", "oxygen", "lactate"];
+    let (_dir, path) = store(&names);
+    let mut near = Vec::new();
+    for width in (320..=640).step_by(10) {
+        let mut h = window(&path, [width as f32, 844.0]);
+        settle(&mut h);
+        panels(&mut h, &names);
+        let button = h.get_by_label("Show all panels in 2D").rect();
+        for name in names {
+            let chip = h.get_by_label(&format!("Variable {name}")).rect();
+            let x = h.get_by_label(&format!("Remove {name}")).rect();
+            if x.right() + 8.0 > button.left() || (x.center().y - chip.center().y).abs() > 1.0 {
+                near.push(format!("at {width}: {name} {chip:?} {x:?}, 2D {button:?}"));
+            }
+        }
+    }
+    assert!(near.is_empty(), "{near:#?}");
+}
+
 #[test]
 fn a_narrow_time_course_labels_its_first_and_last_time() {
     // a run's output times (0 to 1750 s, 29.2 min) in a narrow time course: the time axis

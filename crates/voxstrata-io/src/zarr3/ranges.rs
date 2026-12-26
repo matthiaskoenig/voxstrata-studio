@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use super::ByteRange;
+use super::{ByteRange, too_large};
 use voxstrata_data::DataError;
 
 /// The head of an answer, and its body to read.
@@ -40,8 +40,14 @@ pub(super) trait Transport {
         range: Option<String>,
     ) -> Result<Answer<Self::Body>, DataError>;
 
-    /// The bytes of the body of the answer for `key`.
-    async fn bytes(&self, key: &str, body: Self::Body) -> Result<Vec<u8>, DataError>;
+    /// The bytes of the body of the answer for `key`; none where they are more than `most`, which
+    /// are not read on.
+    async fn bytes(
+        &self,
+        key: &str,
+        body: Self::Body,
+        most: u64,
+    ) -> Result<Option<Vec<u8>>, DataError>;
 
     /// The URL of `key`.
     fn url(&self, key: &str) -> String;
@@ -112,17 +118,28 @@ pub(super) async fn read<T: Transport>(
     range: ByteRange,
 ) -> Result<Option<Vec<u8>>, DataError> {
     match range {
-        ByteRange::All => {
-            let answer = t.send("GET", key, None).await?;
-            match answer.status {
-                200 => t.bytes(key, answer.body).await.map(Some),
-                404 => Ok(None),
-                status => Err(refused(t.url(key), status)),
-            }
-        }
+        ByteRange::All => whole(t, key, u64::MAX).await,
         ByteRange::At { len: 0, .. } | ByteRange::Suffix(0) => Ok(Some(Vec::new())),
         ByteRange::At { start, len } => part(t, key, start, len).await,
         ByteRange::Suffix(n) => end(t, key, n).await,
+    }
+}
+
+/// All of `key`, of at most `most` bytes; none where the host has no such file.
+pub(super) async fn whole<T: Transport>(
+    t: &T,
+    key: &str,
+    most: u64,
+) -> Result<Option<Vec<u8>>, DataError> {
+    let answer = t.send("GET", key, None).await?;
+    match answer.status {
+        200 if answer.length.is_some_and(|length| length > most) => Err(too_large(key, most)),
+        200 => match t.bytes(key, answer.body, most).await? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => Err(too_large(key, most)),
+        },
+        404 => Ok(None),
+        status => Err(refused(t.url(key), status)),
     }
 }
 
@@ -141,7 +158,7 @@ async fn part<T: Transport>(
             if first.is_some_and(|(first, _)| first.is_some_and(|f| f != start)) {
                 return Err(DataError::NoRanges { at: t.url(key) });
             }
-            t.bytes(key, answer.body).await.map(Some)
+            t.bytes(key, answer.body, u64::MAX).await
         }
         200 => Err(DataError::NoRanges { at: t.url(key) }),
         404 => Ok(None),
@@ -177,7 +194,7 @@ async fn by_suffix<T: Transport>(
 ) -> Result<Option<Option<Vec<u8>>>, DataError> {
     let answer = t.send("GET", key, Some(format!("bytes=-{n}"))).await?;
     match answer.status {
-        206 => t.bytes(key, answer.body).await.map(|b| Some(Some(b))),
+        206 => t.bytes(key, answer.body, u64::MAX).await.map(Some),
         404 => Ok(Some(None)),
         // the whole file, or a refusal of the range: the host takes no suffix
         200 | 400 | 416 | 501 => Ok(None),
@@ -231,7 +248,7 @@ async fn by_length<T: Transport>(
             if total.is_some_and(|total| total != length) {
                 return Ok(None);
             }
-            t.bytes(key, answer.body).await.map(|b| Some(Some(b)))
+            t.bytes(key, answer.body, u64::MAX).await.map(Some)
         }
         404 => Ok(Some(None)),
         200 | 400 | 416 | 501 => Ok(None),

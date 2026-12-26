@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "It lacks the field 'edges'.",
+    "says": "the mesh is not a mesh.json: missing field `edges`"
+  }
+}

@@ -663,3 +663,48 @@ fn a_tile_larger_than_the_gpu_textures_is_said() {
     };
     assert!(!r.upload_slide_tile(&tight, SLIDE, key, &tile_of(&p, key, &|_, _| [9, 9, 9])));
 }
+
+/// A pixel of a tile may be clear, as where a map has no value: what is behind shows there, and the
+/// colours beside it stay what they are up to the edge, however it is filtered.
+#[test]
+fn a_clear_pixel_shows_what_is_behind_and_darkens_no_other() {
+    let gpu = common::gpu();
+    let p = pyramid([64, 64], 32, 1);
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    for px_per_um in [16.0, 1.6] {
+        let mut r = Renderer::new(&gpu);
+        r.add_slide(SLIDE, p.clone());
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let key = TileKey {
+                level: 0,
+                tile: [row, col],
+            };
+            let mut tile = tile_of(&p, key, &|_, _| [200, 200, 0]);
+            for (i, pixel) in tile.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                // (its lower half)
+                if row * 32 + i as u32 / 32 >= 32 {
+                    pixel.fill(0);
+                }
+            }
+            assert!(r.upload_slide_tile(&gpu, SLIDE, key, &tile));
+        }
+        // the edge between the halves is in the middle of the view
+        let size = (32, 32);
+        let edge = 31.5 * UM_PER_PX;
+        let mut s = slide_scene(
+            view_2d([edge, edge], size, px_per_um),
+            slide_layer(0.0, 1.0, 1.0),
+        );
+        s.views[0].background = blue;
+        let img = pollster::block_on(r.capture(&gpu, &s, 1, size));
+        assert_eq!(rgb(&img, 16, 4), [200, 200, 0], "{px_per_um}");
+        assert_eq!(rgb(&img, 16, 28), [0, 0, 255], "{px_per_um}");
+        for y in 0..32 {
+            // (between the two there is a mix of them, and nothing darker)
+            let [red, green, b] = rgb(&img, 16, y);
+            assert_eq!(red, green);
+            let whole = common::linear(red) / common::linear(200) + common::linear(b);
+            assert!((whole - 1.0).abs() < 0.05, "{px_per_um} at {y}: {red} {b}");
+        }
+    }
+}

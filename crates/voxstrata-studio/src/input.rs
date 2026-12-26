@@ -149,3 +149,33 @@ pub fn two_fingers(ui: &Ui, response: &Response) -> Option<(f32, Vec2)> {
         .is_pointer_button_down_on()
         .then_some((gesture.zoom_delta, gesture.translation_delta))
 }
+/// Whether a browser leaves the press of `key` (as it names keys) to the window: a shortcut of the
+/// window with Ctrl or Cmd (`command`) which eframe does not keep from it. With Shift that is redo
+/// alone, and with Alt none: the others are the browser's (Ctrl+Shift+I opens its developer tools).
+pub fn is_the_windows(key: &str, command: bool, shift: bool, alt: bool) -> bool {
+    // (with Shift, or caps lock, it is a capital)
+    let key = key.to_ascii_lowercase();
+    let keys: &[&str] = match shift {
+        true => &["z"],
+        false => &["b", "i", "j", "k", "s", "z"],
+    };
+    command && !alt && keys.contains(&key.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn the_windows_keys_are_its_exact_chords() {
+        for key in ["b", "i", "j", "k", "s", "z", "J"] {
+            assert!(super::is_the_windows(key, true, false, false), "{key}");
+            assert!(!super::is_the_windows(key, false, false, false), "{key}");
+            assert!(!super::is_the_windows(key, true, false, true), "{key}");
+            assert!(!super::is_the_windows(key, true, true, true), "{key}");
+            let redo = key == "z";
+            let capital = key.to_uppercase();
+            assert_eq!(super::is_the_windows(&capital, true, true, false), redo);
+        }
+        assert!(!super::is_the_windows("t", true, false, false));
+    }
+}

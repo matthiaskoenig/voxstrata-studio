@@ -199,3 +199,34 @@ fn modules_of_javascript_are_served_as_javascript() {
         );
     }
 }
+
+/// A file with a `<file>.cookie` beside it is answered with that cookie set, as a page with a
+/// sign-in does; the stand-in of an editor has a page that sets one and a page that lets it go.
+#[test]
+fn a_file_with_a_cookie_beside_it_sets_the_cookie() {
+    let dir = tempfile::tempdir().unwrap();
+    voxstrata_devhost::editor::put(dir.path()).unwrap();
+    let host = voxstrata_devhost::serve(dir.path().to_path_buf(), 0).unwrap();
+    let head = |path: &str| {
+        ask(
+            host.port,
+            &format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n"),
+        )
+        .0
+    };
+    let cookie = voxstrata_devhost::editor::COOKIE;
+    let known = head("/known.html");
+    assert!(
+        known.contains(&format!("Set-Cookie: {cookie}; Path=/; SameSite=Lax\r\n")),
+        "{known}"
+    );
+    let forgotten = head("/forget.html");
+    let name = cookie.split('=').next().unwrap();
+    assert!(
+        forgotten.contains(&format!("Set-Cookie: {name}=; Path=/; Max-Age=0\r\n")),
+        "{forgotten}"
+    );
+    // the editor's page itself sets none, and the cookie's own file is none to read
+    assert!(!head("/").contains("Set-Cookie"), "{}", head("/"));
+    assert!(head("/known.html.cookie").starts_with("HTTP/1.1 404"));
+}

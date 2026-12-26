@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Level 3 version 1, its elements with a prefix. Every way a value is set: by a rate rule, by an
+     assignment rule, by an initial assignment, by its attribute, by nothing. The algebraic rule
+     names no variable. The units of the species are the model's. What "unsaid" is not given has
+     no default at this level. -->
+<s:sbml xmlns:s="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <s:model id="rules" substanceUnits="mmole" volumeUnits="litre" areaUnits="m2">
+    <s:listOfCompartments>
+      <s:compartment id="cell" spatialDimensions="3" size="1e-12" constant="true"/>
+      <s:compartment id="membrane" spatialDimensions="2" size="1e-10" constant="true"/>
+      <s:compartment id="swells" size="1e-12" constant="false"/>
+      <s:compartment id="filled" constant="true"/>
+      <s:compartment id="follower" constant="false"/>
+      <s:compartment id="unsaid_size"/>
+    </s:listOfCompartments>
+    <s:listOfSpecies>
+      <s:species id="grows" compartment="cell" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <s:species id="follows" compartment="membrane" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <s:species id="free" compartment="cell" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </s:listOfSpecies>
+    <s:listOfParameters>
+      <s:parameter id="state" value="0" units="dimensionless" constant="false"/>
+      <s:parameter id="output" value="NaN" units="dimensionless" constant="false"/>
+      <s:parameter id="start" constant="true"/>
+      <s:parameter id="given" value=" 1.5e-3 " constant=" 1 "/>
+      <s:parameter id="unsaid" value="1"/>
+    </s:listOfParameters>
+    <s:listOfInitialAssignments>
+      <s:initialAssignment symbol="start">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>given</ci></math>
+      </s:initialAssignment>
+      <s:initialAssignment symbol="filled">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>given</ci></math>
+      </s:initialAssignment>
+    </s:listOfInitialAssignments>
+    <s:listOfRules>
+      <s:rateRule variable="state">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>given</ci></math>
+      </s:rateRule>
+      <s:assignmentRule variable="output">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>state</ci></math>
+      </s:assignmentRule>
+      <s:rateRule variable="grows">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>given</ci></math>
+      </s:rateRule>
+      <s:assignmentRule variable="follows">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>grows</ci></math>
+      </s:assignmentRule>
+      <s:rateRule variable="swells">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>given</ci></math>
+      </s:rateRule>
+      <s:assignmentRule variable="follower">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>swells</ci></math>
+      </s:assignmentRule>
+      <s:algebraicRule>
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><minus/><ci>free</ci><ci>grows</ci></apply>
+        </math>
+      </s:algebraicRule>
+    </s:listOfRules>
+  </s:model>
+</s:sbml>

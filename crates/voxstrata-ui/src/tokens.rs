@@ -202,13 +202,13 @@ impl Theme {
                 accent: ACCENT,
                 accent_soft: with_alpha(ACCENT, 0.12),
                 on_accent: Color32::WHITE,
-                overlay: Color32::from_rgba_unmultiplied(16, 17, 20, 190),
+                overlay: Color32::from_rgba_unmultiplied(20, 21, 24, 200),
                 overlay_line: with_alpha(Color32::WHITE, 0.10),
                 overlay_text: rgb(0xe9ecf0),
                 overlay_muted: rgb(0x9aa3ad),
                 overlay_control: rgb(0x2a2e34),
                 success: rgb(0x2f9e44),
-                warning: rgb(0xb7791f),
+                warning: rgb(0x835310),
                 error: rgb(0xd12f35),
                 shadow: Color32::from_black_alpha(40),
             },
@@ -367,6 +367,10 @@ pub const TOTAL_INKS: (Color32, Color32) = (Color32::WHITE, Color32::from_rgb(11
 /// theme).
 pub const VIEW_BOUNDS: Color32 = rgb(0x5a616a);
 
+/// The body of a mesh that has no values yet, on the views' dark background (in either theme): the
+/// walls in their colours and the edges of its triangles read on it.
+pub const MESH_BODY: Color32 = rgb(0x6f7882);
+
 /// The dark line around a mark drawn over a view (a pinned point's marker, the ring where the
 /// probe reads), which keeps it apart from bright data under it.
 pub const MARK_HALO: Color32 = Color32::from_black_alpha(160);
@@ -386,6 +390,20 @@ pub const TAG_COLOURS: [Color32; 8] = [
     Color32::from_rgb(120, 255, 120),
     Color32::from_rgb(255, 110, 80),
     Color32::from_rgb(190, 190, 190),
+];
+
+/// The colours of a scene's mesh by area (in 3D by volume), of which the faces take a half and
+/// [`MESH_BODY`] the other: told apart as they are then, from each other, from that and from the
+/// accent colour, on the views' background (dark in either theme).
+pub const AREA_COLOURS: [Color32; 8] = [
+    rgb(0x0000ff),
+    rgb(0xffcc00),
+    rgb(0x00cc00),
+    rgb(0x00ffff),
+    rgb(0xff00ff),
+    rgb(0x9999ff),
+    rgb(0xffccff),
+    rgb(0x99ff00),
 ];
 
 /// The totals' colours by letter (a categorical set apart from the points'), (light, dark).

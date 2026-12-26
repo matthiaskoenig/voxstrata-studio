@@ -1,0 +1,9 @@
+{
+  "runs": false,
+  "check": [
+    {
+      "part": "study",
+      "pointer": "/cells/volumes/blood"
+    }
+  ]
+}

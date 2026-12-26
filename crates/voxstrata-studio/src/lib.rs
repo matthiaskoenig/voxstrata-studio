@@ -8,11 +8,13 @@ pub mod about;
 mod app;
 pub mod axes;
 pub mod bridge;
+pub mod builder;
 pub mod categories;
 pub mod chips;
 pub mod courses;
 mod dataset;
 pub mod decode_pool;
+pub mod ending;
 pub mod flow;
 pub mod flow_ui;
 pub mod frame_times;
@@ -42,7 +44,11 @@ pub mod run_panel;
 mod samples;
 pub mod server_view;
 pub mod session;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod settings;
 pub mod settings_popover;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod signals;
 pub mod slice_bar;
 pub mod slide;
 pub mod slide_bar;
@@ -53,6 +59,7 @@ pub mod ticker;
 pub mod tiles;
 pub mod token;
 pub mod totals;
+pub mod unzip;
 pub mod vessels;
 mod views;
 #[cfg(not(target_arch = "wasm32"))]
@@ -61,12 +68,13 @@ pub mod watchdog;
 mod web;
 pub mod zip;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use app::native_options;
 pub use app::{
-    FileSaver, FolderPicker, Marker, Opens, PAGE_OPTIONS, PageLink, PanelChrome, STUDIO_PAGE,
-    StudioApp, Told, element_attributes, is_link,
+    ArchivePicker, ArchiveSaver, EditorAddress, EditorFrame, EditorLoads, FilePicker, FileSaver,
+    FolderPicker, MakePageRunner, Marker, Opens, PAGE_OPTIONS, PageLink, PageRuns, PageStudies,
+    PanelChrome, PickedArchive, STUDIO_PAGE, StudioApp, Told, element_attributes, is_link,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use app::{MakeRunner, native_options};
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::{SETTLE_WITHIN, gave_up_waiting};
 pub use app::{
@@ -81,8 +89,9 @@ pub use loader::IN_FLIGHT;
 pub use loader::{ReadFn, set_reader, unset_reader};
 pub use server_view::credential_of;
 pub use tiles::{TileReadFn, set_tile_reader, unset_tile_reader};
+pub use voxstrata_compute as compute;
 pub use voxstrata_compute::serve::Url;
-pub use voxstrata_data::{Credential, Keyring};
+pub use voxstrata_data::{BoxFuture, Credential, Keyring};
 pub use voxstrata_doc::said;
 /// The folders of the reader's machine a page holds.
 #[cfg(target_arch = "wasm32")]

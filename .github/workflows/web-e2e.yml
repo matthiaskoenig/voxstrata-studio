@@ -1,0 +1,82 @@
+name: web-e2e
+
+# The web app in a browser: `cargo xtask web-e2e` builds it, serves it and drives it in headless
+# Chrome through every check (the views, the runs, the builder, the model editor's frame, the
+# page's isolation, drafts, the element).
+#
+# It is started by hand only, and gates neither a pull request nor the page. A hosted runner has
+# no graphics card: Chrome draws WebGPU in software there (lavapipe), the run takes about two
+# hours, and the checks which bound frames and times fail (110 minutes and 10 of 117 checks failed
+# the one time it ran so, docs/results/m3-rulings.md). The checks are run with
+# `cargo xtask web-e2e` on a machine with a graphics card before a release.
+
+on:
+  workflow_dispatch:
+
+# (it reads the checkout and nothing more)
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The browser and what drives it are the same on every day: a check that fails then fails for
+  # the commit. Chrome for Testing of this version, and this release of chrome-devtools-axi.
+  CHROME_VERSION: 159.0.8154.112
+  VOXSTRATA_WEB_E2E_AXI: 0.1.46
+
+jobs:
+  web-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: wasm-bindgen of Cargo.lock
+        id: bindgen
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+      # the @voxstrata/wasm bundle of the pinned voxstrata tag, as pages.yml fetches it
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/voxstrata-wasm
+          key: voxstrata-wasm-${{ hashFiles('xtask/wasm-bundle.sha256', 'Cargo.toml') }}
+      # WebGPU without a graphics card: Chrome draws on lavapipe, Mesa's Vulkan in software
+      - name: lavapipe
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+        with:
+          chrome-version: ${{ env.CHROME_VERSION }}
+          install-chromedriver: true
+          install-dependencies: true
+      # The runner has a Chrome of its own, of another version, where chromedriver and the checks
+      # look for one (`google-chrome`): the pinned one takes its place.
+      - name: The pinned Chrome is the one that is found
+        run: |
+          sudo ln -sf "${{ steps.chrome.outputs.chrome-path }}" /usr/bin/google-chrome
+          google-chrome --version
+          "${{ steps.chrome.outputs.chromedriver-path }}" --version
+      # Ubuntu 24.04 lets only programs with an AppArmor profile make user namespaces, and a Chrome
+      # outside /opt/google has none: its sandbox would not start ("No usable sandbox"). The
+      # restriction is lifted on this runner, and Chrome keeps its sandbox.
+      - name: Chrome may make its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo xtask web-e2e
+        env:
+          VOXSTRATA_WASM_CACHE: ${{ runner.temp }}/voxstrata-wasm
+          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
+          CHROME_DEVTOOLS_AXI_EXECUTABLE_PATH: ${{ steps.chrome.outputs.chrome-path }}
+      # the pictures the checks took of the page (those of a check that failed among them)
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: web-e2e-pictures
+          path: target/web-e2e/*.png
+          if-no-files-found: ignore

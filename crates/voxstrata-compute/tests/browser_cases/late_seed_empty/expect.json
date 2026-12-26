@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "no seeded tumor voxels at this grid resolution",
+    "part": "study",
+    "pointer": "/voxel/exclusive"
+  }
+}

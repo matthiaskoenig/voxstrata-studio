@@ -76,9 +76,14 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
 }
 
 impl CommandPalette {
+    /// What is typed into it.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     /// Open or close it on Ctrl/Cmd-K; draw it when open. Returns the id of the command chosen.
     pub fn show(&mut self, ctx: &Context, commands: &[Command]) -> Option<String> {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+        if crate::keys::take(ctx, Modifiers::COMMAND, Key::K) {
             self.open = !self.open;
             self.query.clear();
             self.highlighted = 0;
@@ -179,6 +184,14 @@ impl CommandPalette {
                     for (i, (_, c)) in matches.iter().enumerate() {
                         let (rect, r) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                true,
+                                i == self.highlighted,
+                                &c.title,
+                            )
+                        });
                         if r.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                             self.highlighted = i;
                         }

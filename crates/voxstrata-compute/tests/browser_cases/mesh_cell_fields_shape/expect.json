@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "Its field 'cell_fields' is not a list of names, each with its numbers.",
+    "says": "the mesh is not a mesh.json: invalid type: map, expected a sequence"
+  }
+}

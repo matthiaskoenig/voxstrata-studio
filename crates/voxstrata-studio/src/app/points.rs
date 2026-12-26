@@ -720,7 +720,7 @@ impl Studio {
                 ui.available_width(),
             );
             job.wrap.max_rows = rows;
-            ui.label(job);
+            ui.label(voxstrata_ui::widgets::balanced(ui, job));
             return;
         }
         if points.steady_only {

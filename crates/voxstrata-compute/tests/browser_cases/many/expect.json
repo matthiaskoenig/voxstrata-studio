@@ -1,0 +1,56 @@
+{
+  "refused": [
+    {
+      "part": "scene",
+      "pointer": "/mesh/voxel_um"
+    },
+    {
+      "part": "study",
+      "pointer": "/fields/1"
+    },
+    {
+      "part": "study",
+      "pointer": "/time/adaptive"
+    },
+    {
+      "part": "study",
+      "pointer": "/voxel/images"
+    },
+    {
+      "part": "study",
+      "pointer": "/voxel/mri"
+    },
+    {
+      "part": "study",
+      "pointer": "/voxel/ct"
+    },
+    {
+      "part": "study",
+      "pointer": "/voxel/regions"
+    },
+    {
+      "part": "study",
+      "pointer": "/voxel/curve_dt"
+    },
+    {
+      "part": "study",
+      "pointer": "/voxel/neighborhoods"
+    },
+    {
+      "part": "study",
+      "pointer": "/cells/solver"
+    },
+    {
+      "part": "study",
+      "pointer": "/cells/species/1"
+    },
+    {
+      "part": "study",
+      "pointer": "/cells/species/0/species"
+    },
+    {
+      "part": "study",
+      "pointer": "/cells/areas"
+    }
+  ]
+}

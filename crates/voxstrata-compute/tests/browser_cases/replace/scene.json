@@ -1,0 +1,35 @@
+{
+  "version": "scene/1",
+  "dimension": 3,
+  "units": {
+    "length": "um"
+  },
+  "mesh": {
+    "format": "avascular",
+    "voxel_um": 100,
+    "bounds_um": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        800,
+        400,
+        400
+      ]
+    ]
+  },
+  "maps": [
+    {
+      "id": "stain",
+      "path": "stain.tif",
+      "units": "1",
+      "um_per_px": 2,
+      "origin_um": [
+        0,
+        0
+      ]
+    }
+  ]
+}

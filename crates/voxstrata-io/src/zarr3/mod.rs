@@ -60,6 +60,23 @@ pub trait Store: Send + Sync {
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>>;
 
+    /// All of `key`, of at most `most` bytes: a longer one is refused, no more of it read than that.
+    /// `None` where the key does not exist.
+    fn whole<'a>(
+        &'a self,
+        key: &'a str,
+        most: u64,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        Box::pin(async move {
+            // (of what is in memory already)
+            let bytes = self.get(key, ByteRange::All).await?;
+            match bytes {
+                Some(bytes) if bytes.len() as u64 > most => Err(too_large(key, most)),
+                bytes => Ok(bytes),
+            }
+        })
+    }
+
     /// The directory the keys are files of, where they are (a store on this machine's disk).
     fn local_dir(&self) -> Option<&std::path::Path> {
         None
@@ -140,12 +157,24 @@ fn meta_error(what: &str, message: impl std::fmt::Display) -> DataError {
     DataError::Metadata(format!("{what}: {message}"))
 }
 
+/// The most bytes read of a document of metadata, of a store or a slide: as JSON they take up to
+/// forty times that in memory. (Those of a result of some thousand times are 10 MB.)
+pub const MAX_METADATA_BYTES: u64 = 32 << 20;
+
+/// What is said of `key`, of which more than `most` bytes are not read.
+pub(crate) fn too_large(key: &str, most: u64) -> DataError {
+    let most = most >> 20;
+    DataError::Failed(format!(
+        "{key} is larger than {most} MiB, the most Studio reads of it"
+    ))
+}
+
 /// Read and parse `<path>/zarr.json`; without that of the root (`path` empty) there is no store
 /// ([`DataError::NoStore`]).
 pub async fn metadata(store: &dyn Store, path: &str) -> Result<Value, DataError> {
     let key = join(path, "zarr.json");
     let bytes = store
-        .get(&key, ByteRange::All)
+        .whole(&key, MAX_METADATA_BYTES)
         .await?
         .ok_or_else(|| match store.place() {
             Some(at) if key == "zarr.json" => DataError::NoStore { at },
@@ -156,8 +185,17 @@ pub async fn metadata(store: &dyn Store, path: &str) -> Result<Value, DataError>
 
 /// Read and parse `<path>/zarr.json`; `None` where the node does not exist.
 pub async fn metadata_if_any(store: &dyn Store, path: &str) -> Result<Option<Value>, DataError> {
+    metadata_within(store, path, MAX_METADATA_BYTES).await
+}
+
+/// The same of at most `most` bytes.
+pub async fn metadata_within(
+    store: &dyn Store,
+    path: &str,
+    most: u64,
+) -> Result<Option<Value>, DataError> {
     let key = join(path, "zarr.json");
-    match store.get(&key, ByteRange::All).await? {
+    match store.whole(&key, most).await? {
         None => Ok(None),
         Some(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
@@ -394,7 +432,8 @@ pub struct Array {
     /// The shape of a stored chunk (a shard when sharded).
     chunk: Vec<u64>,
     dtype: DataType,
-    fill: f32,
+    /// The fill value, as the array's elements hold it.
+    fill: f64,
     /// The fill value of an array of unsigned integers.
     fill_u64: u64,
     /// The key of chunk (0, 0): `c/0/0` (default) or `0.0` (v2), with its separator.
@@ -466,19 +505,29 @@ impl<K: Clone + Eq + Hash> Drop for Gate<'_, K> {
 type ShardIndex = Arc<Option<Vec<Option<(u64, u64)>>>>;
 
 /// A decoded chunk; `None` for one that does not exist (fill value).
-type Decoded = Option<Arc<Vec<f32>>>;
+type Decoded<T> = Option<Arc<Vec<T>>>;
 
 /// Decoded chunks, least recently used out first, within a budget of elements.
 #[derive(Debug, Default)]
-struct ChunkCache {
-    chunks: HashMap<Vec<u64>, (Decoded, u64)>,
+pub(crate) struct ChunkCache<T = f32> {
+    chunks: HashMap<Vec<u64>, (Decoded<T>, u64)>,
     tick: u64,
     elements: usize,
     budget: usize,
 }
 
-impl ChunkCache {
-    fn get(&mut self, coords: &[u64]) -> Option<Decoded> {
+impl<T> ChunkCache<T> {
+    /// A cache of at most `budget` elements, but of one chunk at least.
+    pub(crate) fn new(budget: usize) -> ChunkCache<T> {
+        ChunkCache {
+            chunks: HashMap::new(),
+            tick: 0,
+            elements: 0,
+            budget,
+        }
+    }
+
+    pub(crate) fn get(&mut self, coords: &[u64]) -> Option<Decoded<T>> {
         self.tick += 1;
         let tick = self.tick;
         self.chunks.get_mut(coords).map(|(v, t)| {
@@ -487,12 +536,17 @@ impl ChunkCache {
         })
     }
 
+    /// The elements of the chunks kept.
+    pub(crate) fn elements(&self) -> usize {
+        self.elements
+    }
+
     /// Forget the chunks read as missing.
     fn forget_missing(&mut self) {
         self.chunks.retain(|_, (v, _)| v.is_some());
     }
 
-    fn insert(&mut self, coords: Vec<u64>, values: Decoded) {
+    pub(crate) fn insert(&mut self, coords: Vec<u64>, values: Decoded<T>) {
         if self.budget == 0 {
             return;
         }
@@ -666,17 +720,37 @@ fn shape(v: &Value, what: &str, key: &str) -> Result<Vec<u64>, DataError> {
         .ok_or_else(|| meta_error(what, format!("{key} is not a list of sizes")))
 }
 
-fn fill_value(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
-        Value::String(s) => match s.as_str() {
-            "NaN" => f32::NAN,
-            "Infinity" => f32::INFINITY,
-            "-Infinity" => f32::NEG_INFINITY,
-            _ => f32::NAN,
+/// The fill value `v` of an array of `dtype`, as its elements hold it; none where it is no number.
+fn fill_value(v: &Value, dtype: DataType) -> Option<f64> {
+    let fill = match v {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => match (s.as_str(), dtype) {
+            ("NaN", _) => f64::NAN,
+            ("Infinity", _) => f64::INFINITY,
+            ("-Infinity", _) => f64::NEG_INFINITY,
+            // (the bits of a float)
+            (s, DataType::F32) => {
+                let bits = u32::from_str_radix(s.strip_prefix("0x")?, 16);
+                f64::from(f32::from_bits(bits.ok()?))
+            }
+            (s, DataType::F64) => {
+                let bits = u64::from_str_radix(s.strip_prefix("0x")?, 16);
+                f64::from_bits(bits.ok()?)
+            }
+            _ => return None,
         },
-        _ => 0.0,
-    }
+        _ => return None,
+    };
+    Some(match dtype {
+        DataType::F32 => f64::from(fill as f32),
+        _ => fill,
+    })
+}
+
+/// Whether `v` is a number that an array of the data type `name` can hold; not for a type that is not
+/// read.
+pub(crate) fn is_fill_value(name: &str, v: &Value) -> bool {
+    DataType::parse(name).is_some_and(|dtype| fill_value(v, dtype).is_some())
 }
 
 impl Array {
@@ -688,7 +762,7 @@ impl Array {
 
     /// The array at `path` described by `meta` (its `zarr.json`).
     pub fn from_metadata(path: &str, meta: &Value) -> Result<Array, DataError> {
-        let what = path;
+        let what = if path.is_empty() { "zarr.json" } else { path };
         if meta["zarr_format"].as_u64() != Some(3) || meta["node_type"].as_str() != Some("array") {
             return Err(meta_error(what, "not a Zarr v3 array"));
         }
@@ -767,7 +841,11 @@ impl Array {
             shape: shape_,
             chunk,
             dtype,
-            fill: fill_value(&meta["fill_value"]),
+            // (one that is none is only met where a chunk is not there)
+            fill: fill_value(&meta["fill_value"], dtype).unwrap_or(match meta["fill_value"] {
+                Value::String(_) => f64::NAN,
+                _ => 0.0,
+            }),
             fill_u64: meta["fill_value"].as_u64().unwrap_or(0),
             prefix,
             separator,
@@ -775,20 +853,14 @@ impl Array {
             sharding,
             indices: Mutex::new(IndexCache::new(DEFAULT_INDEX_CACHE)),
             reading: Gates::default(),
-            decoded: Mutex::new(ChunkCache {
-                budget: DEFAULT_CHUNK_CACHE / 4,
-                ..ChunkCache::default()
-            }),
+            decoded: Mutex::new(ChunkCache::new(DEFAULT_CHUNK_CACHE / 4)),
         })
     }
 
     /// Keep up to `bytes` of decoded chunks (0: none).
     pub fn set_chunk_cache(&self, bytes: usize) {
         let mut cache = self.decoded.lock().expect("the chunk cache");
-        *cache = ChunkCache {
-            budget: bytes / 4,
-            ..ChunkCache::default()
-        };
+        *cache = ChunkCache::new(bytes / 4);
     }
 
     /// Keep up to `bytes` of shard indices.
@@ -820,6 +892,22 @@ impl Array {
     /// The shape of the chunks read one at a time (inner chunks when sharded).
     pub fn read_chunk_shape(&self) -> &[u64] {
         self.sharding.as_ref().map_or(&self.chunk, |s| &s.inner)
+    }
+
+    /// The file which the read chunk at `coords` is in: its own, or that of its shard.
+    pub(crate) fn file_of(&self, coords: &[u64]) -> String {
+        match &self.sharding {
+            None => self.key(coords),
+            Some(s) => {
+                let per = self
+                    .chunk
+                    .iter()
+                    .zip(&s.inner)
+                    .map(|(chunk, inner)| chunk / inner);
+                let shard: Vec<u64> = coords.iter().zip(per).map(|(c, per)| c / per).collect();
+                self.key(&shard)
+            }
+        }
     }
 
     fn key(&self, chunk: &[u64]) -> String {
@@ -908,6 +996,26 @@ impl Array {
             .read_chunk_bytes(store, coords)
             .await?
             .map(|(bytes, little)| self.dtype.to_f32(&bytes, little)))
+    }
+
+    /// The same as `f64`, exactly (but a `uint64` beyond 2^53); not kept.
+    pub(crate) async fn read_chunk_f64(
+        &self,
+        store: &dyn Store,
+        coords: &[u64],
+    ) -> Result<Option<Vec<f64>>, DataError> {
+        let read = self.read_chunk_bytes(store, coords).await?;
+        Ok(read.map(|(bytes, little)| self.dtype.to_f64(&bytes, little)))
+    }
+
+    /// Whether the `fill_value` of `meta`, its `zarr.json`, is a number its elements can hold.
+    pub(crate) fn has_fill_value(&self, meta: &Value) -> bool {
+        fill_value(&meta["fill_value"], self.dtype).is_some()
+    }
+
+    /// The value of the elements never written.
+    pub(crate) fn fill(&self) -> f64 {
+        self.fill
     }
 
     /// The decoded bytes of the read chunk at `coords` with their endianness (little: true).
@@ -1016,7 +1124,7 @@ impl Array {
             futures_util::future::join_all(chunks.iter().map(|c| self.read_chunk_cached(store, c)))
                 .await;
         let extent: Vec<u64> = (0..lo.len()).map(|a| hi[a] - lo[a]).collect();
-        let mut out = room(&extent, self.fill, &self.path)?;
+        let mut out = room(&extent, self.fill as f32, &self.path)?;
         let cs = self.read_chunk_shape();
         for (chunk, values) in chunks.iter().zip(decoded) {
             let Some(values) = values? else {
@@ -1036,7 +1144,7 @@ impl Array {
         hi: &[u64],
     ) -> Result<Vec<f64>, DataError> {
         let dtype = self.dtype;
-        self.read_region_as(store, lo, hi, f64::from(self.fill), |bytes, little| {
+        self.read_region_as(store, lo, hi, self.fill, |bytes, little| {
             Ok(dtype.to_f64(bytes, little))
         })
         .await

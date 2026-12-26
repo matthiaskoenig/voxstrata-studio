@@ -1,6 +1,6 @@
 [package]
 name = "voxstrata-doc"
-description = "The view/1 document of voxstrata-studio: sources, pipeline, layers and their visual mapping, views, time; commands, undo and patches"
+description = "The view/1 document of voxstrata-studio: sources, pipeline, layers and their visual mapping, views, time; the study being built; commands, undo and patches"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,10 +13,15 @@ voxstrata-render.workspace = true
 voxstrata-data.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error = "0.1"
 schemars.workspace = true
+contracts.workspace = true
+lobules.workspace = true
+jsonschema = { version = "0.30", default-features = false }
+thiserror.workspace = true
+web-time.workspace = true
 
 [dev-dependencies]
-jsonschema = { version = "0.30", default-features = false }
 voxstrata-io = { workspace = true, features = ["testing"] }
 pollster.workspace = true
 tempfile.workspace = true

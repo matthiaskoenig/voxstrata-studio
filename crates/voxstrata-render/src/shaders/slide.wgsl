@@ -51,8 +51,13 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
     // texels per device pixel, at most 1: a minified texture is filtered bilinearly
     let w = clamp(fwidth(s), vec2f(1e-6), vec2f(1.0));
     let g = clamp((f - 0.5) / w + 0.5, vec2f(0.0), vec2f(1.0));
-    let stored = textureSampleLevel(tile, tile_sampler, (i + g + 0.5) / size, 0.0).rgb;
+    let texel = textureSampleLevel(tile, tile_sampler, (i + g + 0.5) / size, 0.0);
+    // a clear texel holds no colour (0, 0, 0, 0): of what is filtered the rest is taken alone
+    if texel.a <= 0.0 {
+        discard;
+    }
+    let stored = texel.rgb / texel.a;
     let adjusted = clamp((stored - 0.5) * u.look.y + 0.5 + u.look.x, vec3f(0.0), vec3f(1.0));
-    let opacity = clamp(u.look.z, 0.0, 1.0);
+    let opacity = clamp(u.look.z, 0.0, 1.0) * texel.a;
     return vec4f(to_linear(adjusted) * opacity, opacity);
 }

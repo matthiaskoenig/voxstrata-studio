@@ -30,6 +30,16 @@ use native as transport;
 #[cfg(target_arch = "wasm32")]
 use web as transport;
 
+/// Whether only this machine reaches `address`.
+pub fn is_loopback(address: &Url) -> bool {
+    match address.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    }
+}
+
 /// Why a request to a server failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ServeError {
@@ -55,6 +65,13 @@ pub enum ServeError {
     #[error("{0}")]
     Network(String),
 }
+
+/// What is said of a server that answers with a redirect.
+const SENT_ON: &str = "it sends the reader on to another address (a redirect), and Studio follows \
+     none, so that the token and the run reach no other server. Give the address it is at now";
+
+/// What is said of an answer whose connection ended before all of it was read.
+const BROKE_OFF: &str = "the connection broke off";
 
 /// What an event stream brings.
 #[derive(Debug, Clone, PartialEq)]

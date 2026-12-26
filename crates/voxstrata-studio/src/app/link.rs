@@ -5,9 +5,12 @@
 
 use std::collections::BTreeMap;
 
+use voxstrata_compute::serve::{Url, is_loopback};
 use voxstrata_data::Credential;
 use voxstrata_doc::query::{Given, MAX_PANELS, NAMES, PANEL_NAMES, is_name, pairs_of, query_of};
-use voxstrata_doc::{Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var};
+use voxstrata_doc::{
+    BrowserRun, Document, Note, Source, Theme, ViewKind, nearest_time, resolve_var,
+};
 use voxstrata_ui::ThemeKind;
 use voxstrata_ui::widgets::ToastKind;
 
@@ -29,8 +32,9 @@ const WRITE_EVERY: f64 = 0.25;
 pub const PAGE_OPTIONS: &[&str] = &["render", "synthetic"];
 
 /// The options of Studio's own page alone, which an element does not take: `coi=0` (a run in
-/// the browser without cross-origin isolation, on one core).
-pub const PAGE_ONLY_OPTIONS: &[&str] = &["coi"];
+/// the browser without cross-origin isolation, on one core) and `editor=<url>` (the model editor
+/// beside the views: the author of another page cannot place one there).
+pub const PAGE_ONLY_OPTIONS: &[&str] = &["coi", "editor"];
 
 /// Whether `name` is an option of a page ([`PAGE_OPTIONS`], [`PAGE_ONLY_OPTIONS`]).
 fn is_page_option(name: &str) -> bool {
@@ -56,7 +60,8 @@ pub fn element_attributes() -> Vec<String> {
         .collect()
 }
 
-/// What of the link `d` names a directory of this machine: `store`, `geometry`, `slide`.
+/// What of the link `d` names a directory of this machine (`store`, `geometry`, `slide`), or a file
+/// of it (`study`).
 fn local_parts(d: &Document) -> Vec<&'static str> {
     let store = match &d.source {
         Some(Source::Store { url, .. }) => Some(url),
@@ -66,6 +71,7 @@ fn local_parts(d: &Document) -> Vec<&'static str> {
         ("store", store),
         ("geometry", d.geometry.as_ref()),
         ("slide", d.slide.as_ref()),
+        ("study", d.builder.as_ref()),
     ]
     .into_iter()
     .filter(|(_, a)| a.is_some_and(|a| !is_http(a)))
@@ -73,14 +79,20 @@ fn local_parts(d: &Document) -> Vec<&'static str> {
     .collect()
 }
 
-/// What Copy link says of a link of which `parts` ([`local_parts`]) are directories of this
-/// machine.
+/// What Copy link says of a link of which `parts` ([`local_parts`]) are on this machine.
 fn copied_said(parts: &[&str]) -> String {
     let its: Vec<String> = parts.iter().map(|p| format!("its {p}")).collect();
     let (named, is) = match its.as_slice() {
         [] => return "The link of this view is copied.".to_owned(),
+        [_] if parts == ["study"] => ("its study".to_owned(), "is a file"),
         [one] => (one.clone(), "is a directory"),
-        [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "are directories"),
+        [rest @ .., last] => {
+            let are = match parts.contains(&"study") {
+                true => "are",
+                false => "are directories",
+            };
+            (format!("{} and {last}", rest.join(", ")), are)
+        }
     };
     let mut named = named;
     named.replace_range(..1, "I");
@@ -204,6 +216,21 @@ impl PageLink {
             .map(|(_, v)| v.as_str())
     }
 
+    /// The address of the model editor that the page at `page` is to show beside its views (its
+    /// option `editor`), or why it does not show that one; none: none is given. The option of one
+    /// that is refused is dropped, for the page's address is written again with what is kept.
+    pub fn take_editor(&mut self, page: &str) -> Option<Result<EditorAddress, String>> {
+        let given = self.option("editor")?.trim();
+        if given.is_empty() {
+            return None;
+        }
+        let read = EditorAddress::read(given, page);
+        if read.is_err() {
+            self.page.retain(|(name, _)| name.trim() != "editor");
+        }
+        Some(read)
+    }
+
     /// The page's query of a window's link `query` (its [`StudioApp::address`]): the view's,
     /// then the page's own options (without its `?`).
     pub fn page_query(&self, query: &str) -> String {
@@ -235,6 +262,66 @@ impl PageLink {
             }
         }
         out
+    }
+}
+
+/// The address of a model editor that a page may show beside its views.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorAddress(Url);
+
+impl EditorAddress {
+    /// The address `given`, where the page at `page` may show it; else why not, in a sentence that
+    /// does not repeat it (it may hold a password).
+    fn read(given: &str, page: &str) -> Result<EditorAddress, String> {
+        let why = |why: &str| Err(format!("The model editor of the link is left out: {why}"));
+        let url = Url::parse(given)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"));
+        let Some(url) = url else {
+            return why("its address has to be a whole one, with http:// or https://.");
+        };
+        if !url.username().is_empty() || url.password().is_some() {
+            return why("its address holds a user name or a password. Give it without them.");
+        }
+        let page = Url::parse(page).ok();
+        // (a frame of Studio's own origin could take off its sandbox)
+        if page.as_ref().is_none_or(|p| p.origin() == url.origin()) {
+            return why("its address is on Studio's own host. Give one on another host or port.");
+        }
+        let secure = page.is_some_and(|p| p.scheme() == "https");
+        if secure && url.scheme() == "http" && !is_loopback(&url) {
+            return why(
+                "this page is read over https, and shows an editor read over http only from this \
+                 machine (localhost). Give an https address.",
+            );
+        }
+        Ok(EditorAddress(url))
+    }
+
+    /// The address.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The Content-Security-Policy by which a page lets its frames show pages of this address's
+    /// origin alone, also where the address leads on by a redirect; none: such a policy cannot name
+    /// the host. By its grammar (`host-part`) that is labels of letters, digits and `-` between
+    /// single dots, with or without one more dot at the end: no IPv6 address, and no `my_host`.
+    pub fn frame_policy(&self) -> Option<String> {
+        let host = self.0.host_str()?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let mut labels = host.strip_suffix('.').unwrap_or(host).split('.');
+        let named = labels.all(|label| !label.is_empty() && label.chars().all(plain));
+        named.then(|| format!("frame-src {}", self.0.origin().ascii_serialization()))
+    }
+
+    /// Its host, with the port where it names one.
+    pub fn host(&self) -> String {
+        let host = self.0.host_str().unwrap_or_default();
+        match self.0.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        }
     }
 }
 
@@ -523,6 +610,35 @@ impl StudioApp {
             self.keep_credential(token);
         }
         self.theme_choice = link.view.shared.theme;
+        if let Some(builder) = &link.view.builder {
+            self.take_builder(builder, link.given.of());
+            if link.view.run.scene.is_some() && self.run.is_none() {
+                let of = link.given.of();
+                let said = format!("{of} scene is left out: its builder names the study.");
+                self.note(&self.base.ctx.clone(), ToastKind::Warning, said);
+            }
+        } else if self.run.is_none() && link.view.run.scene.is_some() {
+            let alone = match link.opens() {
+                Opens::Store(_) if link.view.source.is_none() => Some("geometry"),
+                Opens::Store(_) | Opens::StoreOfServer(..) => Some("store"),
+                Opens::Server(_) => Some("server"),
+                Opens::Run(_) | Opens::Synthetic | Opens::Nothing => None,
+            };
+            let has_demos = self
+                .running
+                .page
+                .as_ref()
+                .is_some_and(|p| p.demos().is_some());
+            match alone {
+                Some(alone) if has_demos => {
+                    let of = link.given.of();
+                    let said = format!("{of} scene is left out: its {alone} opens alone.");
+                    self.note(&self.base.ctx.clone(), ToastKind::Warning, said);
+                }
+                Some(_) => {}
+                None => self.take_demo(&link.view.run, link.given.of()),
+            }
+        }
         let reduced = self.reduced_motion;
         let ctx = self.base.ctx.clone();
         for note in &link.notes {
@@ -571,6 +687,12 @@ impl StudioApp {
     /// natively [`STUDIO_PAGE`].
     pub fn with_link_base(mut self, base: &str) -> StudioApp {
         self.link_base = base.to_owned();
+        self
+    }
+
+    /// The window, which says `why` as it opens: something its page was asked for is left out.
+    pub fn with_warning(mut self, why: String) -> StudioApp {
+        self.note(&self.base.ctx.clone(), ToastKind::Warning, why);
         self
     }
 
@@ -656,6 +778,32 @@ impl StudioApp {
     /// The document of the window's link: the store's; the link's whose store waits for its
     /// server; or the server's whose stores it lists.
     pub(super) fn link_document(&self) -> Document {
+        let mut d = self.view_document();
+        d.builder = self.builder_link();
+        // (a store's link opens the store alone)
+        let page = self.running.page.as_ref();
+        if self.run.is_none() && page.is_some_and(|page| page.demos().is_some()) {
+            match self.demo_run() {
+                Some(run) if d.source.is_none() => d.run = run,
+                _ => d.run = BrowserRun::default(),
+            }
+        }
+        d
+    }
+
+    /// The view of the link of a page that opened no store, for the first there is.
+    pub(super) fn link_view(&mut self) -> Option<PageLink> {
+        let is_view = |waiting: &mut LinkStore| waiting.store.is_empty();
+        self.link_store.take_if(is_view).map(|waiting| waiting.link)
+    }
+
+    /// The page's link is not that of the study any more: neither is its view.
+    pub(super) fn forget_link_view(&mut self) {
+        self.link_view();
+    }
+
+    /// The same without the study.
+    pub(super) fn view_document(&self) -> Document {
         match &self.studio {
             Some(s) if !self.showing_server => s.link_document(),
             None if let Some(waiting) = &self.link_store => {
@@ -752,14 +900,33 @@ impl StudioApp {
         }
     }
 
+    /// The query of the page's address where that of the window's link is `link`: the same, and a
+    /// bare `builder` where a study is open that no link names (a new one, one of an archive or of
+    /// a folder; not a demo, which its `scene` names). The page of a study is isolated as it is loaded, for a run on all cores
+    /// (`index.html`), and a page that was opened for a store is not: with this it is, once it is
+    /// loaded again. A bare `builder` opens nothing.
+    fn address_of(&self, link: &str) -> String {
+        // (a demo is named by its `scene`, which isolates the page as well)
+        let demo = link.split('&').any(|part| part.starts_with("scene="));
+        let named = demo || self.builder_link().is_some();
+        if !self.in_page() || self.builder.is_none() || named {
+            return link.to_owned();
+        }
+        match link.is_empty() {
+            true => "builder".to_owned(),
+            false => format!("{link}&builder"),
+        }
+    }
+
     /// Write the window's link to its address where it changed: not while the link's own work
     /// is under way (its store, points, geometry and slide opened, its session's ranges read),
     /// nor while a pointer drags, nor more often than [`WRITE_EVERY`].
     pub(super) fn follow_address(&mut self, ctx: &egui::Context) {
-        if self.opening.is_some() || self.studio.as_ref().is_some_and(Studio::link_pending) {
+        if self.opening.is_some() || self.studio.as_deref().is_some_and(Studio::link_pending) {
             return;
         }
-        let query = self.link_query();
+        let link = self.link_query();
+        let query = self.address_of(&link);
         if self.address.written.as_deref() == Some(query.as_str()) {
             return;
         }
@@ -777,7 +944,7 @@ impl StudioApp {
             write(&query);
         }
         let document = self.told_document();
-        self.tell_view(&query, document);
+        self.tell_view(&link, document);
         self.address = Address {
             written: Some(query),
             at: now,
@@ -792,13 +959,16 @@ impl StudioApp {
             .as_ref()
             .and_then(|s| s.dataset.address.as_deref())
             .is_some_and(is_folder);
-        let said = if folder && !self.showing_server {
+        let mut said = if folder && !self.showing_server {
             "The link of this view is copied. It cannot name the store, a folder of this \
              machine: open the link, then open the folder there."
                 .to_owned()
         } else {
             copied_said(&local_parts(&self.link_document()))
         };
+        if let Some(more) = self.study_said() {
+            said = format!("{said} {more}");
+        }
         self.note(ctx, ToastKind::Success, said);
     }
 }

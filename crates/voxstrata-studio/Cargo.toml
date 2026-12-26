@@ -29,28 +29,41 @@ postcard.workspace = true
 web-time.workspace = true
 sha2.workspace = true
 crc32fast.workspace = true
+miniz_oxide.workspace = true
+futures-util.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dunce.workspace = true
 voxstrata-batch.workspace = true
 image.workspace = true
 pollster.workspace = true
 rfd.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+signal-hook.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ctrlc.workspace = true
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = ["Window", "WorkerGlobalScope"] }
-futures-util.workspace = true
 js-sys.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
+base64.workspace = true
 image.workspace = true
 voxstrata-io = { workspace = true, features = ["testing"] }
 voxstrata-compute = { workspace = true, features = ["testing"] }
 voxstrata-devhost.workspace = true
 tempfile.workspace = true
 pollster.workspace = true
+ruzstd.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

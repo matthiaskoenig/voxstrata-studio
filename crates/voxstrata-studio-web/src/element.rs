@@ -267,7 +267,7 @@ pub async fn start_element(
     let token = voxstrata_studio::credential_of_element(token.as_deref(), token_for.as_deref());
     let shown = status.clone();
     let base = base.trim_end_matches('/').to_owned();
-    let hooks = move |app: StudioApp| {
+    let hooks = move |app: StudioApp, _: &eframe::CreationContext<'_>| {
         app.with_teller(Box::new(move |told| {
             let (kind, detail) = detail_of(&told);
             if let Err(why) = tell.call2(&JsValue::NULL, &kind.into(), &detail) {
@@ -296,6 +296,8 @@ pub async fn start_element(
         // the page itself (that is the page's, coi.js)
         isolation: crate::run::isolation(crate::run::isolated(), "element"),
         form: false,
+        // (the page is another's: nothing of a study is left in it)
+        drafts: None,
         hooks: Box::new(hooks),
     })
     .await?;

@@ -1,7 +1,7 @@
 //! A fake `voxstrata serve` on `127.0.0.1:0` for tests (native, feature `testing`): it answers
 //! as serve-1 does (its info, stores and runs, starting and stopping runs, its events), checks a
 //! token if given one, and serves the files of a directory below `stores/` and `g/<gen>/stores/`
-//! with `Range`.
+//! with `Range`. It keeps what it was asked, and answers the pages of an origin if it is given one.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -39,8 +39,33 @@ pub fn store(path: &str, written: u32, times: u32) -> StoreEntry {
             StoreState::Done
         },
         generation: GENERATION.to_owned(),
-        href: format!("g/{GENERATION}/stores/{path}/result.zarr"),
+        href: format!("g/{GENERATION}/stores/{}/result.zarr", encoded(path)),
     }
+}
+
+/// `path` as an address has it, as the server encodes it.
+fn encoded(path: &str) -> String {
+    let mut out = String::new();
+    for byte in path.bytes() {
+        match byte {
+            b'/' | b'-' | b'.' | b'_' | b'~' => out.push(byte.into()),
+            _ if byte.is_ascii_alphanumeric() => out.push(byte.into()),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The path that `encoded` is of; none where it is no encoding, or not of a text.
+fn decoded(encoded: &str) -> Option<String> {
+    let mut parts = encoded.split('%');
+    let mut out = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let (byte, rest) = part.split_at_checked(2)?;
+        out.push(u8::from_str_radix(byte, 16).ok()?);
+        out.extend_from_slice(rest.as_bytes());
+    }
+    String::from_utf8(out).ok()
 }
 
 /// A run of `study.json` into `out`, in `state`.
@@ -55,6 +80,17 @@ pub fn run(id: &str, state: RunState) -> RunRecord {
         exit: None,
         log_tail: Vec::new(),
     }
+}
+
+/// A request the fake was asked.
+#[derive(Clone, Debug)]
+pub struct Asked {
+    /// Its method and its path.
+    pub what: String,
+    /// All of its headers, in lines.
+    pub headers: String,
+    /// Its body, as text.
+    pub body: String,
 }
 
 #[derive(Default)]
@@ -77,6 +113,14 @@ struct State {
     held: Option<String>,
     /// The status and words of the refusal of every run asked for, if any.
     refuses_runs: Option<(u16, String)>,
+    /// The studies it has, beside `study.json`.
+    studies: Vec<String>,
+    /// All it was asked, in its order.
+    asked: Vec<Asked>,
+    /// The origin whose pages may read it, if any.
+    cors: Option<String>,
+    /// The part of the paths that are sent on, and the address they are sent on to, if any.
+    sends_on: Option<(String, String)>,
 }
 
 /// A fake `voxstrata serve`, serving until the test ends.
@@ -118,8 +162,44 @@ impl FakeServe {
 
     /// Serve the files of `dir`: store `p` is `dir/p/result.zarr`.
     pub fn with_files(self, dir: impl Into<PathBuf>) -> FakeServe {
+        self.serves(dir);
+        self
+    }
+
+    /// Serve the files of `dir` from now on.
+    pub fn serves(&self, dir: impl Into<PathBuf>) -> &FakeServe {
         self.state.lock().expect("the fake").files = Some(dir.into());
         self
+    }
+
+    /// Have the study `path` too.
+    pub fn with_study(self, path: &str) -> FakeServe {
+        let mut state = self.state.lock().expect("the fake");
+        state.studies.push(path.to_owned());
+        drop(state);
+        self
+    }
+
+    /// Let the pages of `origin` read it (`--cors`).
+    pub fn with_cors(self, origin: &str) -> FakeServe {
+        self.state.lock().expect("the fake").cors = Some(origin.to_owned());
+        self
+    }
+
+    /// Send every request from now on of a path with `part` in it to `address`, by a redirect.
+    pub fn send_on(&self, part: &str, address: &str) {
+        let sends_on = Some((part.to_owned(), address.to_owned()));
+        self.state.lock().expect("the fake").sends_on = sends_on;
+    }
+
+    /// All it was asked so far.
+    pub fn asked(&self) -> Vec<Asked> {
+        self.state.lock().expect("the fake").asked.clone()
+    }
+
+    /// The runs it has.
+    pub fn runs(&self) -> Vec<RunRecord> {
+        self.state.lock().expect("the fake").runs.clone()
     }
 
     /// Take the server down, or up again: down it closes every connection without an answer, its
@@ -167,6 +247,12 @@ impl FakeServe {
                 None => state.stores.push(entry.clone()),
             }
         }
+        if let ServeMessage::Run(run) = message {
+            match state.runs.iter_mut().find(|r| r.id == run.id) {
+                Some(r) => *r = run.clone(),
+                None => state.runs.push(run.clone()),
+            }
+        }
         state.streams.retain(|s| s.send(Some(data.clone())).is_ok());
     }
 
@@ -194,17 +280,34 @@ impl FakeServe {
     }
 }
 
-fn answer(stream: &mut TcpStream, status: u16, message: &ServeMessage) {
+/// The stream of a request, and the header lines its answer has for the page that asks.
+struct Reply {
+    stream: TcpStream,
+    cors: String,
+}
+
+impl Write for Reply {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn answer(stream: &mut Reply, status: u16, message: &ServeMessage) {
     let body = serde_json::to_string(message).expect("a message");
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}\
          Connection: close\r\n\r\n{body}",
-        body.len()
+        body.len(),
+        stream.cors.clone()
     );
 }
 
-fn error(stream: &mut TcpStream, status: u16, message: &str) {
+fn error(stream: &mut Reply, status: u16, message: &str) {
     answer(
         stream,
         status,
@@ -269,6 +372,43 @@ fn serve(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
     let Some(request) = read_request(&stream) else {
         return;
     };
+    let (cors, sends_on) = {
+        let mut state = state.lock().expect("the fake");
+        let line = |(name, value): &(String, String)| format!("{name}: {value}\n");
+        state.asked.push(Asked {
+            what: format!("{} {}", request.method, request.path),
+            headers: request.headers.iter().map(line).collect(),
+            body: String::from_utf8_lossy(&request.body).into_owned(),
+        });
+        let origin = request.header("origin");
+        let cors = state.cors.as_deref().filter(|cors| Some(*cors) == origin);
+        let cors = cors.map(|origin| {
+            format!(
+                "Access-Control-Allow-Origin: {origin}\r\n\
+                 Access-Control-Expose-Headers: content-range, content-length\r\n\
+                 Access-Control-Allow-Methods: GET, POST, DELETE\r\n\
+                 Access-Control-Allow-Headers: authorization, range, content-type\r\n"
+            )
+        });
+        let sends_on = state.sends_on.clone();
+        let sends_on = sends_on.filter(|(part, _)| request.path.contains(part));
+        (cors.unwrap_or_default(), sends_on)
+    };
+    if let Some((_, address)) = sends_on {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 307 X\r\nLocation: {address}\r\n{cors}Content-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        );
+        return;
+    }
+    let mut stream = Reply { stream, cors };
+    // (a browser asks first whether it may, without the token)
+    if request.method == "OPTIONS" && !stream.cors.is_empty() {
+        let lines = stream.cors.clone();
+        let _ = write!(stream, "HTTP/1.1 204 X\r\n{lines}Connection: close\r\n\r\n");
+        return;
+    }
     let held = || {
         let held = state.lock().expect("the fake").held.clone();
         held.is_some_and(|part| request.path.contains(&part))
@@ -348,7 +488,7 @@ fn broadcast(state: &Arc<Mutex<State>>, message: &ServeMessage) {
     }
 }
 
-fn start_run(stream: &mut TcpStream, state: &Arc<Mutex<State>>, body: &[u8]) {
+fn start_run(stream: &mut Reply, state: &Arc<Mutex<State>>, body: &[u8]) {
     let refusal = state.lock().expect("the fake").refuses_runs.clone();
     if let Some((status, message)) = refusal {
         return error(stream, status, &message);
@@ -357,12 +497,21 @@ fn start_run(stream: &mut TcpStream, state: &Arc<Mutex<State>>, body: &[u8]) {
         Ok(ServeMessage::RunRequest(r)) => r,
         _ => return error(stream, 400, "not a run request"),
     };
-    if request.study != "study.json" {
+    let has = |study: &String| {
+        let state = state.lock().expect("the fake");
+        study == "study.json" || state.studies.contains(study)
+    };
+    if !has(&request.study) {
         return error(stream, 400, &format!("no study {}", request.study));
     }
     let record = {
         let mut s = state.lock().expect("the fake");
-        let record = run(&format!("r{}", s.runs.len() + 1), RunState::Running);
+        let record = RunRecord {
+            study: request.study,
+            store: Some(request.out.clone()),
+            out: request.out,
+            ..run(&format!("r{}", s.runs.len() + 1), RunState::Running)
+        };
         s.runs.push(record.clone());
         record
     };
@@ -370,7 +519,7 @@ fn start_run(stream: &mut TcpStream, state: &Arc<Mutex<State>>, body: &[u8]) {
     answer(stream, 201, &ServeMessage::Run(record));
 }
 
-fn stop_run(stream: &mut TcpStream, state: &Arc<Mutex<State>>, id: &str) {
+fn stop_run(stream: &mut Reply, state: &Arc<Mutex<State>>, id: &str) {
     let record = {
         let mut s = state.lock().expect("the fake");
         let Some(r) = s.runs.iter_mut().find(|r| r.id == id) else {
@@ -385,7 +534,7 @@ fn stop_run(stream: &mut TcpStream, state: &Arc<Mutex<State>>, id: &str) {
 }
 
 /// A file of the served directory, `range` (`bytes=a-b` or `bytes=-n`) of it.
-fn serve_file(stream: &mut TcpStream, state: &Arc<Mutex<State>>, file: &str, range: Option<&str>) {
+fn serve_file(stream: &mut Reply, state: &Arc<Mutex<State>>, file: &str, range: Option<&str>) {
     let root = {
         let mut s = state.lock().expect("the fake");
         s.file_requests += 1;
@@ -393,6 +542,9 @@ fn serve_file(stream: &mut TcpStream, state: &Arc<Mutex<State>>, file: &str, ran
     };
     let Some(root) = root else {
         return error(stream, 404, "no files");
+    };
+    let Some(file) = decoded(file) else {
+        return error(stream, 404, "not found");
     };
     if file.split('/').any(|c| c == ".." || c.is_empty()) {
         return error(stream, 404, "not found");
@@ -423,15 +575,22 @@ fn serve_file(stream: &mut TcpStream, state: &Arc<Mutex<State>>, file: &str, ran
     };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n{headers}\
+        "HTTP/1.1 {status} X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n{headers}{}\
          Connection: close\r\n\r\n",
-        part.len()
+        part.len(),
+        stream.cors.clone()
     );
     let _ = stream.write_all(part);
 }
 
+/// Sends `text` as a chunk of an answer.
+fn chunk(stream: &mut Reply, text: &str) -> std::io::Result<()> {
+    write!(stream, "{:x}\r\n{text}\r\n", text.len())?;
+    stream.flush()
+}
+
 /// The stores and runs now, then what the test sends, until it drops the connection.
-fn events(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
+fn events(mut stream: Reply, state: &Arc<Mutex<State>>) {
     let (sender, receiver): (Sender<Option<String>>, Receiver<Option<String>>) = channel();
     let snapshot: Vec<ServeMessage> = {
         let mut s = state.lock().expect("the fake");
@@ -444,23 +603,22 @@ fn events(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
             .chain(s.runs.iter().cloned().map(ServeMessage::Run))
             .collect()
     };
+    // (in chunks, as the server has them: a stream without its last chunk is one that broke off)
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\
-         Connection: close\r\n\r\n:keepalive\n\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{}\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        stream.cors.clone()
     );
+    let _ = chunk(&mut stream, ":keepalive\n\n");
     for m in snapshot {
-        let _ = write!(
-            stream,
-            "data: {}\n\n",
-            serde_json::to_string(&m).expect("a message")
-        );
+        let data = serde_json::to_string(&m).expect("a message");
+        let _ = chunk(&mut stream, &format!("data: {data}\n\n"));
     }
-    let _ = stream.flush();
     while let Ok(Some(data)) = receiver.recv() {
-        if write!(stream, "data: {data}\n\n").is_err() || stream.flush().is_err() {
+        if chunk(&mut stream, &format!("data: {data}\n\n")).is_err() {
             return;
         }
     }
-    let _ = stream.shutdown(std::net::Shutdown::Both);
+    let _ = stream.stream.shutdown(std::net::Shutdown::Both);
 }

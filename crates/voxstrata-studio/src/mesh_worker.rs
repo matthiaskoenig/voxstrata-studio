@@ -269,6 +269,19 @@ pub enum ToMesh {
         /// The page's run.
         run: u32,
     },
+    /// Check a study of the builder's: the JSON text of a
+    /// [`CheckAsk`](crate::builder::checks::CheckAsk) (postcard cannot read a JSON value back).
+    Check(Vec<u8>),
+    /// Read a `mesh.json` that is supplied for the scene of a study of the builder's, and make it
+    /// ready to be drawn ([`crate::builder::supplied`]).
+    Supplied {
+        /// Its bytes.
+        #[serde(with = "crate::bridge::whole")]
+        bytes: Arc<[u8]>,
+        /// The scene, as JSON.
+        #[serde(with = "crate::bridge::whole")]
+        of: Arc<[u8]>,
+    },
 }
 
 impl ToMesh {
@@ -609,6 +622,12 @@ pub enum FromMesh {
     /// When the store wrote its last output, s since 1970-01-01 UTC (none: it does not tell),
     /// or why it could not be read.
     WrittenAt(Result<Option<f64>, String>),
+    /// What a check found: the JSON text of a
+    /// [`CheckSaid`](crate::builder::checks::CheckSaid).
+    Checked(Vec<u8>),
+    /// The mesh that was supplied, as [`crate::builder::supplied`] reads it back, or why it is not
+    /// used.
+    Supplied(#[serde(with = "crate::bridge::whole")] Arc<[u8]>),
 }
 
 impl FromMesh {
@@ -625,6 +644,8 @@ impl FromMesh {
             FromMesh::Totals(_) => "the totals",
             FromMesh::Run(_) => "the record of the run",
             FromMesh::WrittenAt(_) => "the time of the last output",
+            FromMesh::Checked(_) => "a check",
+            FromMesh::Supplied(_) => "a mesh",
         }
     }
 }
@@ -1262,6 +1283,10 @@ impl MeshServer {
             ToMesh::CloseLive { run } => {
                 crate::live_voxels::close(run);
                 FromMesh::Done
+            }
+            ToMesh::Check(ask) => FromMesh::Checked(crate::builder::checks::answer(&ask)),
+            ToMesh::Supplied { bytes, of } => {
+                FromMesh::Supplied(crate::builder::supplied::answer(&bytes, &of).await)
             }
             // read on the CPU: no device to lose
             ToMesh::Points(want) => FromMesh::Points(self.volumes.read_points(&want).await),

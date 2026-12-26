@@ -527,22 +527,28 @@ pub(crate) fn input(
 }
 
 /// A row of the panel: `label`, then its input, at the row's right (read out as the input
-/// says itself).
+/// says itself). Its ids are of its label, which no other row of the form has: a line that comes
+/// or goes above it takes the focus from no field.
 pub(crate) fn row(
     ui: &mut Ui,
     label: &str,
     add: impl FnOnce(&mut Ui) -> egui::Response,
 ) -> egui::Response {
     let t = theme_in(ui);
-    ui.horizontal(|ui| {
-        ui.set_min_height(t.sizes.control);
-        ui.label(RichText::new(label).color(t.palette.muted));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_sized([72.0, t.sizes.control], |ui: &mut Ui| add(ui))
+    let id = ui.scope_id().with(("input", label));
+    let own = egui::UiBuilder::new().scope_id(id);
+    let row = |ui: &mut Ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(t.sizes.control);
+            ui.label(RichText::new(label).color(t.palette.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_sized([72.0, t.sizes.control], |ui: &mut Ui| add(ui))
+            })
+            .inner
         })
         .inner
-    })
-    .inner
+    };
+    ui.scope_builder(own, row).inner
 }
 
 /// That the run is the page's: it goes with the page.

@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "driving the target of an event assignment is not supported (D_blood)",
+    "part": "study",
+    "pointer": "/cells/species/0/species"
+  }
+}

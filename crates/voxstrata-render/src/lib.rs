@@ -22,11 +22,13 @@ mod slice;
 pub mod slide;
 mod tubes;
 pub mod volume;
+#[cfg(feature = "serde")]
+mod whole;
 
 pub use budgets::Budgets;
 pub use camera::{Camera, Projection};
 pub use context::{AdapterClass, Caps, Gpu, GpuError, GpuErrorHook, set_gpu_error_hook};
-pub use fem::FemError;
+pub use fem::{FemError, FemLayout};
 pub use pick::{Hit, PickFuture};
 pub use points::{MAX_LABELS, PointCloud, PointsDrawn};
 pub use renderer::{COLOR_FORMAT, DISPLAY_FORMAT, RenderedView, Renderer};

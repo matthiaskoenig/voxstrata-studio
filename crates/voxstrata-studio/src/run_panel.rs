@@ -27,6 +27,9 @@ use std::sync::Arc;
 
 use egui::{Color32, Rect, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
+pub use voxstrata_compute::run::browser::{
+    Broken, Isolation, KEEP_BYTES, Meshed, Mode, Progress, VoxelFrame,
+};
 use voxstrata_doc::BrowserRun;
 use voxstrata_doc::lobule::LobuleRun;
 use voxstrata_io::zarr3::MemoryStore;
@@ -37,9 +40,6 @@ use crate::about::format_bytes;
 use crate::app::PageLink;
 use crate::hcc_plan::{HccPlan, HccSettings, STATES};
 use crate::hcc_store::{FrameSummary, HccStore, InitialTumour, now_s};
-
-/// The bytes of output times a run in the browser keeps at most: the host budget of the web.
-pub const KEEP_BYTES: u64 = 1 << 30;
 
 /// The boundary tag of the portal veins in every scene of a run: its totals show what flows in
 /// through it.
@@ -259,100 +259,6 @@ pub struct RunRequest {
     pub hcc: HccSettings,
 }
 
-/// Whether the page is cross-origin isolated, which the kernel workers need, and why not.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Isolation {
-    /// Whether it is.
-    pub isolated: bool,
-    /// Why not, in a few words.
-    pub why: Option<String>,
-}
-
-impl Isolation {
-    /// The isolation of a page that is `isolated` or not, by what it `found` of it (its
-    /// `index.html`): `off` (the link's `coi=0`), `unsupported` (no service workers), `element`
-    /// (a `<voxstrata-studio>` in a page not isolated), else its service worker did not start.
-    pub fn found(isolated: bool, found: &str) -> Isolation {
-        let why = match found {
-            "off" => "the link turns cross-origin isolation off (coi=0)",
-            "unsupported" => "this browser cannot isolate the page (it has no service workers)",
-            "element" => "the page this view is in is not cross-origin isolated",
-            _ => {
-                "the page could not be isolated (its service worker did not start); reload to \
-                 try again"
-            }
-        };
-        Isolation {
-            isolated,
-            why: (!isolated).then(|| why.to_owned()),
-        }
-    }
-}
-
-/// The cores a run is on, and why only one where it could be on more.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Mode {
-    /// The cores: the run's worker and its kernel workers.
-    pub cores: u32,
-    /// Why one core where more were asked for.
-    pub why: Option<String>,
-}
-
-impl Mode {
-    /// "4 cores", "1 core: why".
-    pub fn line(&self) -> String {
-        let cores = if self.cores == 1 {
-            "1 core".to_owned()
-        } else {
-            format!("{} cores", self.cores)
-        };
-        match &self.why {
-            Some(why) => format!("{cores}: {why}"),
-            None => cores,
-        }
-    }
-}
-
-/// The run's mesh, made.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Meshed {
-    /// Its triangles or tetrahedra.
-    pub elements: u64,
-    /// 2 or 3.
-    pub dimension: u8,
-    /// Its quality: the smallest angle of a triangle, or the smallest dihedral angle of a
-    /// tetrahedron, degrees.
-    pub quality_deg: f64,
-    /// Since the run started, s.
-    pub seconds: f64,
-    /// The bytes the store keeps of an output time.
-    pub bytes_per_time: u64,
-    /// The output times.
-    pub times: u32,
-    /// The cores it runs on.
-    pub mode: Mode,
-}
-
-/// An output time computed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Progress {
-    /// Its index.
-    pub index: u32,
-    /// Its time, s.
-    pub time_s: f64,
-    /// The wall time of the run in the cells so far, s.
-    pub cells_s: f64,
-    /// The wall time of the run in the transport so far, s.
-    pub transport_s: f64,
-    /// Since the run started, s.
-    pub seconds: f64,
-    /// The flow into the lobule through its portal veins ([`PORTAL_TAG`]), steady over the run:
-    /// um^2/s in 2D (per um of the lobule's thickness), um^3/s in 3D; none without a perfusion.
-    pub portal_inflow: Option<f64>,
-    /// The cores it runs on.
-    pub mode: Mode,
-}
-
 /// A voxel run set up (the HCC demo's): what its store holds and what the engine took.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoxelSetup {
@@ -374,41 +280,6 @@ pub struct VoxelSetup {
     pub seconds: f64,
     /// The cores it runs on.
     pub mode: Mode,
-}
-
-/// An output time of a voxel run, whole.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VoxelFrame {
-    /// Its index.
-    pub index: u32,
-    /// Its time, s.
-    pub time_s: f64,
-    /// The values of each image of the plan, in its order (x fastest).
-    pub images: Vec<Vec<f32>>,
-    /// The exact lineage of each id of the plan, in its order.
-    pub lineage: Vec<Vec<u32>>,
-    /// The exclusive model's events since the output time before (none: `[]`).
-    pub events: Value,
-    /// The exclusive model's balance of material and fluid (none: `null`).
-    pub balance: Value,
-    /// The bytes of the engine's memory now.
-    pub memory_bytes: u64,
-    /// The wall time of the simulation's steps so far, s.
-    pub simulation_s: f64,
-    /// Since the run started, s.
-    pub seconds: f64,
-    /// The cores it runs on.
-    pub mode: Mode,
-}
-
-/// Why a run could not go on which is not voxstrata's (whose errors are
-/// [`RunMessage::Failed`]): each its own advice.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Broken {
-    /// The demo's files of the bundle could not be read, or are not what Studio reads.
-    Bundle(String),
-    /// The run's worker could not be started, took no message, or stopped.
-    Worker(String),
 }
 
 /// What a run's worker posted, in its order.
@@ -549,6 +420,9 @@ pub struct RunPanel {
     lobule: Lobule,
     minutes: u32,
     cores: u32,
+    /// The cores a link named, while they are the choice: its link keeps them, also where they
+    /// are all this machine has (another machine has more).
+    named_cores: Option<u32>,
     max_cores: u32,
     /// The machine's hardware threads: the cores of a run where the link names none.
     threads: u32,
@@ -602,7 +476,7 @@ pub struct RunPanel {
 
 /// The number of the next run in this page (in this process): each past every earlier one's,
 /// whichever panel runs it, so that what the page holds of a run is never taken for another's.
-fn next_run() -> u32 {
+pub(crate) fn next_run() -> u32 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -645,7 +519,7 @@ fn trimmed(v: f64) -> String {
 }
 
 /// `n` with a comma between its thousands.
-fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {
@@ -714,6 +588,40 @@ fn held_by_the_page(
     held
 }
 
+/// What a run says of its mesh, a sentence.
+pub(crate) fn meshed_text(meshed: &Meshed) -> String {
+    let (shape, angle) = match meshed.dimension {
+        2 => ("triangles", "the smallest angle"),
+        _ => ("tetrahedra", "the smallest dihedral angle"),
+    };
+    format!(
+        "Meshed in {:.1} s: {} {shape}, {angle} {:.1}°.",
+        meshed.seconds,
+        grouped(meshed.elements),
+        meshed.quality_deg
+    )
+}
+
+/// The wall times of a run in its cells, in the transport and in all, s: a line of them breaks
+/// between two and never within one.
+pub(crate) fn timings_text([cells, transport, total]: [f64; 3]) -> String {
+    if transport.is_nan() {
+        // a voxel run's steps, cells and transport together
+        return format!("Simulation\u{a0}{cells:.1}\u{a0}s · Total\u{a0}{total:.1}\u{a0}s");
+    }
+    format!(
+        "Cells\u{a0}{cells:.1}\u{a0}s · Transport\u{a0}{transport:.1}\u{a0}s · \
+         Total\u{a0}{total:.1}\u{a0}s"
+    )
+}
+
+/// What flows in through the portal veins of a run in `dimension` dimensions, in um^2/s or um^3/s.
+pub(crate) fn inflow_text(inflow: f64, dimension: u8) -> String {
+    let units = if dimension == 3 { "um^3/s" } else { "um^2/s" };
+    let inflow = voxstrata_doc::format::format_quantity(inflow, units, 3);
+    format!("Portal inflow {inflow}")
+}
+
 /// `message` as the end of a sentence: no stop of its own.
 pub(crate) fn clause(message: &str) -> &str {
     message.trim().trim_end_matches('.')
@@ -752,6 +660,7 @@ impl RunPanel {
             lobule: Lobule::of(&link.view.run.lobule),
             minutes: link.view.run.lobule.minutes.unwrap_or(DEMO_MINUTES),
             cores,
+            named_cores: link.view.run.workers.map(|_| cores),
             max_cores: threads.max(cores),
             threads,
             isolation: None,
@@ -836,15 +745,17 @@ impl RunPanel {
     }
 
     /// The workers of the next run's pool as a link names them (`workers=`, 0 for a run on
-    /// one core): none where the cores are the machine's.
+    /// one core): none where the cores are the machine's and no link named them.
     pub fn workers(&self) -> Option<u32> {
-        (self.cores != self.threads).then(|| self.cores.saturating_sub(1))
+        let named = self.named_cores == Some(self.cores);
+        (named || self.cores != self.threads).then(|| self.cores.saturating_sub(1))
     }
 
     /// Choose the cores of the next run, as the Cores input does (at least one, at most the
     /// machine's or the link's).
     pub fn choose_cores(&mut self, cores: u32) {
         self.cores = cores.clamp(1, self.max_cores);
+        self.named_cores = None;
         if !self.phase.running() {
             self.mode = self.planned();
         }
@@ -868,29 +779,14 @@ impl RunPanel {
     /// The wall time of the run in the cells, in the transport and in all; empty before the
     /// first output time.
     pub fn timings_line(&self) -> String {
-        self.timings
-            .map_or(String::new(), |[cells, transport, total]| {
-                if transport.is_nan() {
-                    // a voxel run's steps, cells and transport together
-                    format!("Simulation {cells:.1} s · Total {total:.1} s")
-                } else {
-                    format!("Cells {cells:.1} s · Transport {transport:.1} s · Total {total:.1} s")
-                }
-            })
+        self.timings.map_or(String::new(), timings_text)
     }
 
     /// What flows into the lobule through its portal veins; empty before the first output time.
     pub fn inflow_line(&self) -> String {
-        self.portal_inflow.map_or(String::new(), |inflow| {
-            let units = match self.meshed.as_ref().map(|m| m.dimension) {
-                Some(3) => "um^3/s",
-                _ => "um^2/s",
-            };
-            format!(
-                "Portal inflow {}",
-                voxstrata_doc::format::format_quantity(inflow, units, 3)
-            )
-        })
+        let dimension = self.meshed.as_ref().map_or(2, |m| m.dimension);
+        let inflow = self.portal_inflow;
+        inflow.map_or(String::new(), |inflow| inflow_text(inflow, dimension))
     }
 
     /// What the link held that the panel does not know, once: to say in the window.
@@ -1159,17 +1055,7 @@ impl RunPanel {
                     ));
                     return;
                 }
-                let (shape, angle) = if meshed.dimension == 2 {
-                    ("triangles", "the smallest angle")
-                } else {
-                    ("tetrahedra", "the smallest dihedral angle")
-                };
-                self.status = format!(
-                    "Meshed in {:.1} s: {} {shape}, {angle} {:.1}°. Running…",
-                    meshed.seconds,
-                    grouped(meshed.elements),
-                    meshed.quality_deg
-                );
+                self.status = format!("{} Running…", meshed_text(&meshed));
                 self.phase = Phase::Running;
                 self.progress = Some((0, meshed.times));
                 self.mode = self.why_kept(meshed.mode.clone());

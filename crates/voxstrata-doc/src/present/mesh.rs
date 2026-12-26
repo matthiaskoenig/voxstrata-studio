@@ -1712,6 +1712,7 @@ impl Presenter {
                             width_px: OUTLINE_PX,
                             halo: Some((look.background, OUTLINE_HALO_PX)),
                             opacity: 1.0,
+                            on_top: false,
                         }),
                     });
                 }

@@ -179,6 +179,18 @@ fn an_address_that_is_no_server_says_so_once() {
 }
 
 #[test]
+fn an_answer_that_ends_early_is_said_in_studios_words() {
+    // (not in those of the library that reads it)
+    let half = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 400\r\n\
+        Connection: close\r\n\r\n{\"type\":\"info\",";
+    let ending = ServeClient::new(answering(half.to_owned()), None);
+    assert_eq!(
+        pollster::block_on(ending.info()),
+        Err(ServeError::Network("the connection broke off".to_owned()))
+    );
+}
+
+#[test]
 fn an_address_nothing_answers_at_is_not_reached() {
     // nothing listens on the port, or the connection closes without an answer
     let down = FakeServe::start(Vec::new(), None);

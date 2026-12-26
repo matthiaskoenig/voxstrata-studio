@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "It has no cell.",
+    "says": "cannot load the mesh: the mesh has no cells"
+  }
+}

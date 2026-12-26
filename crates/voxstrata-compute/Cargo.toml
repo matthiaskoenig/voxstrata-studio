@@ -12,25 +12,42 @@ testing = []
 
 [dependencies]
 voxstrata-data.workspace = true
+voxstrata-doc.workspace = true
 contracts.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 url.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 pollster.workspace = true
+tokio.workspace = true
 ureq.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "RequestRedirect", "Response", "ResponseType", "Window", "WorkerGlobalScope"] }
+web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "ResponseType", "Window", "WorkerGlobalScope"] }
 
 [dev-dependencies]
+voxstrata-io = { workspace = true, features = ["testing"] }
 voxstrata-compute = { path = ".", features = ["testing"] }
+voxstrata-devhost.workspace = true
 pollster.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
+
+[[example]]
+name = "fake_serve"
+required-features = ["testing"]
 
 [lints]
 workspace = true

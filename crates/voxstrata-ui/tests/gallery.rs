@@ -7,9 +7,9 @@ mod picture;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotResults};
-use voxstrata_ui::gallery::{GalleryState, gallery};
+use voxstrata_ui::gallery::{FormGallery, GalleryState, form_gallery, gallery};
 use voxstrata_ui::widgets::{format_value, fuzzy_score};
-use voxstrata_ui::{ThemeKind, install};
+use voxstrata_ui::{ThemeKind, install, text_in, weight};
 
 fn harness(kind: ThemeKind) -> Harness<'static, GalleryState> {
     let mut state = GalleryState::default();
@@ -60,6 +60,71 @@ fn the_gallery_in_every_theme() {
         let mut h = harness(kind);
         h.run();
         let picture = h.render().expect("the gallery");
+        results.add(picture::compare(&picture, name));
+        results.extend_harness(&mut h);
+    }
+    check(results);
+}
+
+/// The gallery's form in columns of the widths `columns`, the second one read only.
+fn form(kind: ThemeKind, columns: &'static [f32], height: f32) -> Harness<'static, FormGallery> {
+    let width = columns.iter().map(|w| w + 24.0).sum();
+    let mut h = Harness::builder()
+        .with_size([width, height])
+        .with_max_steps(64)
+        .with_context_setup(move |ctx| install(ctx, kind))
+        .wgpu()
+        .build_ui_state(
+            |ui, s: &mut FormGallery| {
+                let window = ui.ctx().content_rect();
+                let panel = voxstrata_ui::theme(ui.ctx()).palette.panel;
+                ui.ctx()
+                    .layer_painter(egui::LayerId::background())
+                    .rect_filled(window, 0.0, panel);
+                let mut left = window.left() + 12.0;
+                for (i, width) in columns.iter().enumerate() {
+                    let room = egui::Rect::from_min_size(
+                        egui::pos2(left, window.top() + 12.0),
+                        egui::vec2(*width, window.height() - 24.0),
+                    );
+                    let builder = egui::UiBuilder::new().id_salt(i).max_rect(room);
+                    ui.scope_builder(builder, |ui| form_gallery(ui, s, i == 1));
+                    left += width + 24.0;
+                }
+            },
+            FormGallery::default(),
+        );
+    h.run();
+    // a number half typed and left, the last condition open, the focus on a field
+    let number = |h: &Harness<'static, FormGallery>, text: Option<&str>| {
+        let all: Vec<_> = h
+            .query_all_by_role_and_label(Role::TextInput, "initial")
+            .collect();
+        match text {
+            Some(text) => all[0].type_text(text),
+            None => all[0].focus(),
+        }
+    };
+    number(&h, None);
+    h.run();
+    number(&h, Some("1e"));
+    h.run();
+    h.state_mut().reveal = Some("/diffusion".into());
+    h.run();
+    h
+}
+
+#[test]
+fn the_form_in_light_and_dark_and_narrow() {
+    let mut results = SnapshotResults::new();
+    let wide: &[f32] = &[340.0, 300.0];
+    for (kind, columns, height, name) in [
+        (ThemeKind::GraphiteLight, wide, 1420.0, "form_light"),
+        (ThemeKind::GraphiteDark, wide, 1420.0, "form_dark"),
+        (ThemeKind::GraphiteDark, &[200.0], 1920.0, "form_narrow"),
+    ] {
+        let mut h = form(kind, columns, height);
+        let picture = h.render().expect("the form");
         results.add(picture::compare(&picture, name));
         results.extend_harness(&mut h);
     }
@@ -571,6 +636,132 @@ fn contrast(a: [u8; 4], b: [u8; 4]) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+/// The pairs of single glyphs that `font` kerns, and how many pairs of classes.
+fn kerning(font: &[u8]) -> (Vec<(u32, u32)>, usize) {
+    use read_fonts::tables::gpos::{PairPos, PositionSubtables};
+    use read_fonts::{FontRef, TableProvider};
+    let gpos = FontRef::new(font).unwrap().gpos().unwrap();
+    let (mut single, mut classes) = (Vec::new(), 0);
+    for lookup in gpos.lookup_list().unwrap().lookups().iter() {
+        let PositionSubtables::Pair(tables) = lookup.unwrap().subtables().unwrap() else {
+            continue;
+        };
+        for table in tables.iter() {
+            match table.unwrap() {
+                PairPos::Format1(table) => {
+                    let firsts = table.coverage().unwrap();
+                    for (first, set) in firsts.iter().zip(table.pair_sets().iter()) {
+                        for pair in set.unwrap().pair_value_records().iter() {
+                            let second = pair.unwrap().second_glyph();
+                            single.push((first.to_u32(), second.to_u32()));
+                        }
+                    }
+                }
+                PairPos::Format2(table) => {
+                    for row in table.class1_records().iter() {
+                        for pair in row.unwrap().class2_records().iter() {
+                            let by = pair.unwrap().value_record1().x_advance();
+                            classes += usize::from(by.is_some_and(|by| by != 0));
+                        }
+                    }
+                }
+                _ => panic!("a format of kerning that public_sans_spaces.py does not know"),
+            }
+        }
+    }
+    (single, classes)
+}
+
+#[test]
+fn the_font_kerns_no_space_with_a_dash() {
+    use read_fonts::{FontRef, TableProvider};
+    let font = include_bytes!("../assets/fonts/public-sans-latin.ttf");
+    let cmap = FontRef::new(font).unwrap().cmap().unwrap();
+    let glyph = |c: char| cmap.map_codepoint(c).expect("a glyph").to_u32();
+    let (single, classes) = kerning(font);
+    let space = glyph(' ');
+    for dash in ['-', '\u{ad}', '\u{2013}'] {
+        let dash = glyph(dash);
+        for pair in [(space, dash), (dash, space)] {
+            assert!(
+                !single.contains(&pair),
+                "a new font: run assets/fonts/public_sans_spaces.py on it"
+            );
+        }
+    }
+    // and all the others are there, as the script counts them
+    assert_eq!((single.len(), classes), (227, 557));
+}
+
+#[test]
+fn a_space_beside_a_minus_or_a_dash_keeps_its_width() {
+    let h = harness(ThemeKind::GraphiteDark);
+    let width = |text: &str, weight: Option<f32>, size: f32| {
+        let font = egui::FontId::proportional(size);
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text.to_owned(), font, egui::Color32::WHITE);
+        if let Some(weight) = weight {
+            for section in &mut job.sections {
+                section.format.coords.push(b"wght", weight);
+            }
+        }
+        h.ctx.fonts_mut(|f| f.layout_job(job)).size().x
+    };
+    // (large, where a rounded advance is small against the space)
+    for weight in [None, Some(400.0), Some(600.0)] {
+        let width = |text: &str| width(text, weight, 100.0);
+        let space = width("n n") - width("nn");
+        for dash in ["-", "\u{2013}"] {
+            for with in [format!(" {dash}"), format!("{dash} ")] {
+                let kept = width(&format!("n{with}n")) - width(&format!("n{}n", with.trim()));
+                assert!(
+                    kept > 0.9 * space,
+                    "{with:?} at {weight:?}: {kept} of {space}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn text_of_no_stated_weight_is_regular() {
+    // the font file's own default is its thinnest
+    let h = harness(ThemeKind::GraphiteDark);
+    let width = |weight: Option<f32>| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            "missing, not set".to_owned(),
+            egui::FontId::proportional(100.0),
+            egui::Color32::WHITE,
+        );
+        if let Some(weight) = weight {
+            job.sections[0].format.coords.push(b"wght", weight);
+        }
+        h.ctx.fonts_mut(|f| f.layout_job(job)).size().x
+    };
+    let regular = width(Some(voxstrata_ui::weight::REGULAR));
+    assert_eq!(width(None), regular);
+    assert!(width(Some(voxstrata_ui::weight::SEMIBOLD)) > regular);
+}
+
+#[test]
+fn warnings_read_as_small_text_on_every_surface_of_the_light_theme() {
+    let p = voxstrata_ui::Theme::new(ThemeKind::GraphiteLight).palette;
+    // a pill's own wash is over the panel
+    let wash = |over: egui::Color32| over.lerp_to_gamma(p.warning, 0.14);
+    for (name, surface) in [
+        ("panel", p.panel),
+        ("window", p.bg),
+        ("raised", p.raised),
+        ("control", p.control),
+        ("pill", wash(p.panel)),
+        ("pill on the window", wash(p.bg)),
+    ] {
+        let ratio = contrast(p.warning.to_array(), surface.to_array());
+        println!("{name}: {ratio:.2}");
+        assert!(ratio >= 4.5, "{name}: {ratio:.2}");
+    }
+}
+
 #[test]
 fn thumbs_and_a_disabled_primary_read_on_a_light_panel() {
     let mut h = Harness::builder()
@@ -651,44 +842,90 @@ fn ink(picture: &image::RgbaImage, r: egui::Rect, ppp: f32) -> f32 {
     pixels.iter().map(|l| l - floor).sum()
 }
 
-#[test]
-fn overlay_text_reads_as_well_in_the_light_theme() {
-    // the views are dark in every theme, and so are the overlays on them: their labels, light on
-    // dark, are as strong in the light theme as in the dark one
-    let mut inks = Vec::new();
-    for kind in [ThemeKind::GraphiteDark, ThemeKind::GraphiteLight] {
-        let mut h = Harness::builder()
-            .with_size([260.0, 80.0])
-            .with_context_setup(move |ctx| install(ctx, kind))
-            .wgpu()
-            .build_ui(|ui| {
-                let view = ui.max_rect();
-                ui.painter()
-                    .rect_filled(view, 0.0, voxstrata_ui::theme(ui.ctx()).palette.view);
-                voxstrata_ui::widgets::overlay(
-                    ui,
-                    view,
-                    voxstrata_ui::widgets::Corner::TopLeft,
-                    ui.scope_id().with("o"),
-                    |ui| {
-                        ui.label(egui::RichText::new("pressure").weak());
-                        ui.label(egui::RichText::new("792 Pa").monospace().strong());
-                    },
-                );
+/// The text over a view whose ink is compared between the themes: what it is, and its words.
+const OVER_VIEWS: [(&str, &str); 9] = [
+    ("regular", "Opening glucose"),
+    ("muted", "pressure"),
+    ("semibold", "trees.terminals"),
+    ("medium", "Cutaway"),
+    ("strong mono", "792.5 Pa"),
+    ("small", "Panel 1 glucose"),
+    ("small muted", "log over 6 decades"),
+    ("small mono", "100 \u{00b5}m"),
+    ("caption muted", "glucose [mM]"),
+];
+
+/// The ink and the rect of each of [`OVER_VIEWS`] on an overlay over a view of `ground`, at
+/// `ppp` pixels a point.
+fn over_view_inks(kind: ThemeKind, ground: egui::Color32, ppp: f32) -> Vec<(f32, egui::Rect)> {
+    use egui::RichText;
+    let mut h = Harness::builder()
+        .with_size([260.0, 320.0])
+        .with_pixels_per_point(ppp)
+        .with_context_setup(move |ctx| install(ctx, kind))
+        .wgpu()
+        .build_ui(move |ui| {
+            let view = ui.max_rect();
+            let scale = voxstrata_ui::theme(ui.ctx()).text;
+            ui.painter().rect_filled(view, 0.0, ground);
+            let corner = voxstrata_ui::widgets::Corner::TopLeft;
+            voxstrata_ui::widgets::overlay(ui, view, corner, ui.scope_id().with("o"), |ui| {
+                ui.vertical(|ui| {
+                    for (what, words) in OVER_VIEWS {
+                        let plain = RichText::new(words);
+                        ui.label(match what {
+                            "regular" => plain,
+                            "muted" => plain.weak(),
+                            "semibold" => text_in(ui, words, weight::SEMIBOLD),
+                            "medium" => text_in(ui, words, weight::MEDIUM),
+                            "strong mono" => plain.monospace().strong(),
+                            "small" => plain.size(scale.small),
+                            "small muted" => plain.weak().size(scale.small),
+                            "small mono" => plain.monospace().size(scale.small),
+                            _ => plain.weak().size(scale.caption),
+                        });
+                    }
+                });
             });
-        h.run();
-        let picture = h.render().expect("a picture");
-        let ppp = h.ctx.pixels_per_point();
-        let weak = ink(&picture, h.get_by_label("pressure").rect(), ppp);
-        let strong = ink(&picture, h.get_by_label("792 Pa").rect(), ppp);
-        inks.push((kind, weak, strong));
+        });
+    h.run();
+    let picture = h.render().expect("a picture");
+    OVER_VIEWS
+        .iter()
+        .map(|(_, words)| {
+            let rect = h.get_by_label(words).rect();
+            (ink(&picture, rect, ppp), rect)
+        })
+        .collect()
+}
+
+#[test]
+fn text_over_a_view_looks_the_same_in_both_themes() {
+    // the views are dark in every theme, and so are the overlays on them: the same words have
+    // the same strength there. egui makes the glyphs of a dark theme heavier (one setting for all
+    // text of a theme), and the light theme takes a heavier weight of the font over the views,
+    // whose letters are a little wider (the numbers' are not)
+    let dark = voxstrata_ui::Theme::new(ThemeKind::GraphiteDark)
+        .palette
+        .view;
+    let mut wrong = Vec::new();
+    for (ground, at) in [(dark, "dark"), (egui::Color32::from_gray(235), "a slide")] {
+        for ppp in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let of = |kind| over_view_inks(kind, ground, ppp);
+            let (dark, light) = (of(ThemeKind::GraphiteDark), of(ThemeKind::GraphiteLight));
+            for (((what, _), (a, ra)), (b, rb)) in OVER_VIEWS.iter().zip(dark).zip(light) {
+                let (ratio, wider) = (b / a, rb.width() / ra.width());
+                println!("{at} x{ppp} {what}: ink {ratio:.3}, width {wider:.4}");
+                if !(0.93..=1.08).contains(&ratio) {
+                    wrong.push(format!("{what} on {at} at {ppp}: ink {ratio:.3}"));
+                }
+                if (wider - 1.0).abs() > 0.04 || (ra.height() - rb.height()).abs() > 0.01 {
+                    wrong.push(format!("{what} at {ppp}: {ra:?} and {rb:?}"));
+                }
+            }
+        }
     }
-    let (_, dark_weak, dark_strong) = inks[0];
-    let (_, light_weak, light_strong) = inks[1];
-    assert!(
-        light_weak >= 0.9 * dark_weak && light_strong >= 0.9 * dark_strong,
-        "the labels' ink, light against dark: {inks:?}"
-    );
+    assert!(wrong.is_empty(), "light against dark: {wrong:#?}");
 }
 
 #[test]
@@ -790,6 +1027,44 @@ fn a_disabled_play_button_reads_on_a_light_panel() {
 }
 
 #[test]
+fn a_switch_that_is_off_is_seen_on_the_grounds_of_the_light_theme() {
+    // its track is as light as the ground it lies on: its edge is what is seen of it
+    for ground in [0, 1] {
+        let place = std::sync::Arc::new(std::sync::Mutex::new(egui::Rect::NOTHING));
+        let seen = place.clone();
+        let mut h = Harness::builder()
+            .with_size([120.0, 40.0])
+            .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteLight))
+            .wgpu()
+            .build_ui(move |ui| {
+                let p = voxstrata_ui::theme(ui.ctx()).palette;
+                let fill = [p.panel, p.bg][ground];
+                ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, fill);
+                let mut on = false;
+                *seen.lock().unwrap() = voxstrata_ui::widgets::switch(ui, &mut on, "off").rect;
+            });
+        h.run();
+        let track = *place.lock().unwrap();
+        let picture = h.render().expect("a picture");
+        let ppp = h.ctx.pixels_per_point();
+        let px = |x: f32, y: f32| picture.get_pixel((x * ppp) as u32, (y * ppp) as u32).0;
+        let around = px(track.right() + 6.0, track.center().y);
+        // the upper edge, right of the knob, where the track is straight
+        let x = track.right() - 9.0;
+        let mut edge = 1.0f32;
+        let mut y = track.top() - 1.0;
+        while y < track.top() + 2.0 {
+            edge = edge.max(contrast(px(x, y), around));
+            y += 0.25;
+        }
+        assert!(
+            edge >= 3.0,
+            "ground {ground}: the edge of the track: {edge}"
+        );
+    }
+}
+
+#[test]
 fn timeline_labels_keep_apart_where_the_first_is_wide() {
     // a run which starts late: five digits a label, the first held at the rail's left end
     let times: Vec<f64> = (0..40).map(|k| 10_000.0 + 100.0 * f64::from(k)).collect();
@@ -805,4 +1080,49 @@ fn timeline_labels_keep_apart_where_the_first_is_wide() {
             );
         }
     }
+}
+
+/// Draws `content` alone.
+fn alone(size: [f32; 2], content: impl FnMut(&mut egui::Ui) + 'static) -> Harness<'static> {
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_context_setup(|ctx| install(ctx, ThemeKind::GraphiteDark))
+        .wgpu()
+        .build_ui(content);
+    h.run();
+    h
+}
+
+#[test]
+fn a_list_row_says_its_messages_and_shows_the_focus() {
+    use egui_kittest::kittest::NodeT;
+    use voxstrata_ui::widgets::ListRow;
+    let mut h = alone([240.0, 40.0], |ui| {
+        ListRow::new("Cells").messages(2, 1).show(ui);
+    });
+    let row = h.get_by_role_and_label(Role::ListItem, "Cells");
+    let said = row.accesskit_node().description();
+    assert_eq!(said.as_deref(), Some("2 errors, 1 warning"));
+    let before = h.render().unwrap();
+    h.get_by_role_and_label(Role::ListItem, "Cells").focus();
+    h.run();
+    assert!(before != h.render().unwrap(), "the focus is not shown");
+}
+
+#[test]
+fn a_message_is_a_button_that_grows_with_its_text() {
+    use voxstrata_ui::widgets::{MessageKind, message_row};
+    let long = "The boundary names no tag. The scene has x_min, x_max, y_min. ".repeat(6);
+    let h = alone([400.0, 400.0], move |ui| {
+        message_row(ui, MessageKind::Error, "Field S", "It is wrong.");
+        message_row(ui, MessageKind::Warning, "Perfusion", &long);
+    });
+    let short = h.get_by_role_and_label(Role::Button, "Error, Field S: It is wrong.");
+    let long = h.get_by(|n| {
+        n.label()
+            .is_some_and(|l| l.starts_with("Warning, Perfusion: "))
+    });
+    assert!(long.rect().height() > short.rect().height() + 30.0);
+    assert!(long.rect().top() >= short.rect().bottom());
+    assert!(long.rect().right() <= 400.0);
 }

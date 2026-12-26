@@ -1,0 +1,8 @@
+{
+  "refused": [
+    {
+      "part": "scene",
+      "pointer": "/mesh/path"
+    }
+  ]
+}

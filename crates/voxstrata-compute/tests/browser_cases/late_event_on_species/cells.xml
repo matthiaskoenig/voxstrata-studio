@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Level 3 version 1, written for these cases: a drug the cells take up. -->
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <model id="cells" substanceUnits="mmole" timeUnits="min" volumeUnits="litre" extentUnits="mmole">
+    <listOfUnitDefinitions>
+      <unitDefinition id="mmole"><listOfUnits><unit kind="mole" exponent="1" scale="-3" multiplier="1"/></listOfUnits></unitDefinition>
+      <unitDefinition id="min"><listOfUnits><unit kind="second" exponent="1" scale="0" multiplier="60"/></listOfUnits></unitDefinition>
+      <unitDefinition id="per_min"><listOfUnits><unit kind="second" exponent="-1" scale="0" multiplier="60"/></listOfUnits></unitDefinition>
+    </listOfUnitDefinitions>
+    <listOfCompartments>
+      <compartment id="V_blood" spatialDimensions="3" size="2e-10" units="litre" constant="true"/>
+      <compartment id="V_cells" spatialDimensions="3" size="8e-10" units="litre" constant="true"/>
+      <compartment id="V_voxel" spatialDimensions="3" size="1e-09" units="litre" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="D_blood" compartment="V_blood" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="D" compartment="V_cells" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k_uptake" value="0.25" units="per_min" constant="true"/>
+      <parameter id="position" value="0.5" units="dimensionless" constant="true"/>
+    </listOfParameters>
+    <listOfReactions>
+      <reaction id="uptake" reversible="false" fast="false"><listOfReactants><speciesReference species="D_blood" stoichiometry="1" constant="true"/></listOfReactants><listOfProducts><speciesReference species="D" stoichiometry="1" constant="true"/></listOfProducts><kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><ci>k_uptake</ci><ci>V_blood</ci><ci>D_blood</ci></apply></math></kineticLaw></reaction>
+    </listOfReactions>
+    <listOfEvents>
+      <event useValuesFromTriggerTime="true"><trigger initialValue="true" persistent="true"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><gt/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>1</cn></apply></math></trigger><listOfEventAssignments><eventAssignment variable="D_blood"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>0</cn></math></eventAssignment></listOfEventAssignments></event>
+    </listOfEvents>
+  </model>
+</sbml>

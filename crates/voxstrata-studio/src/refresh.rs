@@ -72,8 +72,9 @@ pub struct StoreRefresh {
     /// When (s, the window's clock) the next read is due.
     due: Option<f64>,
     asked: bool,
-    /// The read running: the times written before it, and the store it reads.
-    reads: Reads<(u32, Result<u32, DataError>)>,
+    /// The read running: the store it reads (its identity), the times written before it, and
+    /// those after it.
+    reads: Reads<(usize, u32, Result<u32, DataError>)>,
     /// The store read (its identity): a read of another one is forgotten.
     store: Option<usize>,
     failed: Option<String>,
@@ -109,9 +110,9 @@ impl StoreRefresh {
         self.asked = true;
     }
 
-    /// Whether a read is running.
+    /// Whether a read is running or asked for.
     pub fn busy(&self) -> bool {
-        self.reads.in_flight() > 0
+        self.asked || self.reads.in_flight() > 0
     }
 
     /// Whether the store was found made again since the last call: what is shown is gone, and
@@ -152,7 +153,11 @@ impl StoreRefresh {
             self.due = None;
         }
         let mut grew = None;
-        for (before, result) in self.reads.take() {
+        for (of, before, result) in self.reads.take() {
+            // (of a store that was shown before: it says nothing of this one)
+            if of != identity {
+                continue;
+            }
             match result {
                 Ok(after) => {
                     self.failed = None;
@@ -177,15 +182,72 @@ impl StoreRefresh {
             self.ticker = None;
             self.due = None;
         }
-        if self.asked && !self.busy() {
+        if self.asked && self.reads.in_flight() == 0 {
             self.asked = false;
             self.due = Some(now + self.every.as_secs_f64());
             let before = store.written();
             self.reads.spawn(async move {
                 let result = store.refresh().await;
-                (before, result.map(|()| store.written()))
+                (identity, before, result.map(|()| store.written()))
             });
         }
         grew
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use voxstrata_io::testing::Result5Builder;
+    use voxstrata_io::zarr3::FsStore;
+
+    use super::*;
+
+    /// A store of three times in `dir`, `written` of them written.
+    fn write(dir: &Path, written: u32) {
+        Result5Builder::new([2, 2, 2], 10.0, &[0.0, 1.0, 2.0])
+            .field("S", "mM", |_, _, _, _| 1.0)
+            .written(written)
+            .write(dir);
+    }
+
+    fn open(dir: &Path) -> Followed {
+        let store = pollster::block_on(ResultStore::open(Arc::new(FsStore::new(dir)))).unwrap();
+        Followed::Voxels(Arc::new(store))
+    }
+
+    /// What the polls of `store` find until the read that was asked for is over.
+    fn read(refresh: &mut StoreRefresh, ctx: &egui::Context, store: &Followed) -> Vec<(u32, u32)> {
+        let mut found = Vec::new();
+        for _ in 0..2000 {
+            found.extend(refresh.poll(ctx, Some(store.clone()), 0.0));
+            if !refresh.busy() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the read did not end");
+    }
+
+    #[test]
+    fn the_read_of_a_store_that_is_no_longer_shown_says_nothing_of_the_next() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write(first.path(), 1);
+        write(second.path(), 3);
+        let (growing, whole) = (open(first.path()), open(second.path()));
+        let ctx = egui::Context::default();
+        let mut refresh = StoreRefresh::default();
+        // a read of the store that is shown tells what it found
+        write(first.path(), 2);
+        refresh.ask();
+        assert_eq!(refresh.poll(&ctx, Some(growing.clone()), 0.0), None);
+        assert_eq!(read(&mut refresh, &ctx, &growing), [(1, 2)]);
+        // one that is under way as another store takes its place tells nothing of that one
+        write(first.path(), 3);
+        refresh.ask();
+        assert_eq!(refresh.poll(&ctx, Some(growing.clone()), 0.0), None);
+        assert_eq!(read(&mut refresh, &ctx, &whole), []);
+        assert!(!refresh.take_made_again() && refresh.failed().is_none());
     }
 }

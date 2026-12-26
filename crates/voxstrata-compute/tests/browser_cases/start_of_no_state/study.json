@@ -1,0 +1,84 @@
+{
+  "version": "study/1",
+  "scene": "scene.json",
+  "perfusion": {
+    "viscosity": 0.001,
+    "k_across": 0.001,
+    "boundaries": [
+      {
+        "tag": "x_min",
+        "pressure": 8
+      },
+      {
+        "tag": "x_max",
+        "pressure": 0
+      }
+    ]
+  },
+  "fields": [
+    {
+      "id": "D",
+      "diffusion": 100,
+      "porosity": 0.2,
+      "advection": true,
+      "boundaries": [
+        {
+          "tag": "x_min",
+          "dirichlet": 1
+        }
+      ]
+    }
+  ],
+  "time": {
+    "dt": 30,
+    "end": 600,
+    "outputs": [
+      0,
+      300,
+      600
+    ]
+  },
+  "voxel": {
+    "cell_outputs": [
+      "alive"
+    ],
+    "fluxes": [
+      "D"
+    ],
+    "initial_states": [
+      {
+        "id": "near",
+        "center_um": [
+          400,
+          200,
+          200
+        ],
+        "radius_um": 150,
+        "inside": 0.5,
+        "outside": 0
+      }
+    ]
+  },
+  "cells": {
+    "model": "cells.xml",
+    "time_unit_s": 60,
+    "species": [
+      {
+        "field": "D",
+        "species": "D_blood"
+      }
+    ],
+    "volumes": {
+      "blood": "V_blood",
+      "cells": "V_cells",
+      "voxel": "V_voxel"
+    },
+    "parameters": [
+      {
+        "id": "k_dead",
+        "value": 0.05
+      }
+    ],
+    "split_step": 60
+  }
+}

@@ -43,6 +43,8 @@ pub const ARROW_WIDTH_PX: f32 = 1.5;
 /// The pipeline drawing segments.
 pub(crate) struct Glyphs {
     pipeline: wgpu::RenderPipeline,
+    /// The same without the depth test, for what is drawn on top.
+    on_top: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     colormaps: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -55,6 +57,7 @@ struct Look {
     colour: LineColour,
     width_px: f32,
     opacity: f32,
+    on_top: bool,
 }
 
 impl Glyphs {
@@ -100,44 +103,46 @@ impl Glyphs {
             immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::include_wgsl!("shaders/glyphs.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("glyphs"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Instance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x3,
-                        4 => Float32x3, 5 => Float32x3
-                    ],
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::renderer::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::COLOR_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |depth_compare| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("glyphs"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x3,
+                            4 => Float32x3, 5 => Float32x3
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::renderer::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(depth_compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::COLOR_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("glyphs colour maps"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -145,7 +150,8 @@ impl Glyphs {
             ..Default::default()
         });
         Glyphs {
-            pipeline,
+            pipeline: pipeline(wgpu::CompareFunction::LessEqual),
+            on_top: pipeline(wgpu::CompareFunction::Always),
             layout,
             colormaps: crate::volume::gpu::colormap_texture(gpu),
             sampler,
@@ -193,6 +199,7 @@ impl Glyphs {
                     colour: LineColour::Fixed(colour),
                     width_px,
                     opacity: layer.opacity,
+                    on_top: layer.on_top,
                 },
                 camera,
                 size,
@@ -207,6 +214,7 @@ impl Glyphs {
                 colour: layer.colour,
                 width_px: layer.width_px,
                 opacity: layer.opacity,
+                on_top: layer.on_top,
             },
             camera,
             size,
@@ -253,6 +261,7 @@ impl Glyphs {
                 },
                 width_px: ARROW_WIDTH_PX,
                 opacity: layer.opacity,
+                on_top: false,
             },
             camera,
             size,
@@ -323,7 +332,11 @@ impl Glyphs {
                 },
             ],
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if look.on_top {
+            &self.on_top
+        } else {
+            &self.pipeline
+        });
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_vertex_buffer(0, instances.slice(..));
         pass.draw(0..6, 0..count as u32);

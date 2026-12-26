@@ -394,7 +394,7 @@ pub fn key_ui(
     const INSIDE: f32 = 4.0;
     const BETWEEN: f32 = 8.0;
     let t = voxstrata_ui::theme_in(ui);
-    let font = egui::FontId::proportional(t.text.small);
+    let font = voxstrata_ui::font_in(ui, egui::FontId::proportional(t.text.small));
     let widths: Vec<f32> = key
         .entries
         .iter()

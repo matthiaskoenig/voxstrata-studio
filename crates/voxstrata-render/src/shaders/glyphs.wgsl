@@ -106,8 +106,24 @@ fn vs_main(
     // the quad's corners: along (0 or 1), aside (-1 or 1)
     let along = select(0.0, 1.0, vertex == 1u || vertex == 2u || vertex == 4u);
     let aside = select(-1.0, 1.0, vertex == 2u || vertex == 4u || vertex == 5u);
-    let pa = u.view_proj * vec4<f32>(a, 1.0);
-    let pb = u.view_proj * vec4<f32>(b, 1.0);
+    var pa = u.view_proj * vec4<f32>(a, 1.0);
+    var pb = u.view_proj * vec4<f32>(b, 1.0);
+    // an end behind the near plane has no place on the screen: the line starts at the plane, and
+    // goes on into nothing there
+    let cut_a = pa.z < 0.0 && pb.z > 0.0;
+    let cut_b = pb.z < 0.0 && pa.z > 0.0;
+    let near = pa.z / (pa.z - pb.z);
+    let at_near = mix(pa, pb, near);
+    var from_a = a;
+    var from_b = b;
+    if cut_a {
+        pa = at_near;
+        from_a = mix(a, b, near);
+    }
+    if cut_b {
+        pb = at_near;
+        from_b = mix(a, b, near);
+    }
     let sa = on_screen(pa);
     let sb = on_screen(pb);
     var d = direction(sb - sa);
@@ -116,7 +132,10 @@ fn vs_main(
     }
     let n = vec2<f32>(-d.y, d.x);
     let half = 0.5 * u.viewport.z + 1.0;
-    let on = vec4<f32>(towards(sa, before), towards(sb, after));
+    let on = vec4<f32>(
+        select(towards(sa, before), vec2<f32>(0.0), cut_a),
+        select(towards(sb, after), vec2<f32>(0.0), cut_b),
+    );
     var p = mix(pa, pb, along);
     // past an end which goes on, for the bend
     let bends = select(any(on.xy != vec2<f32>(0.0)), any(on.zw != vec2<f32>(0.0)), along > 0.5);
@@ -124,7 +143,7 @@ fn vs_main(
     // a pixel is 2 / size in normalized device units, y up
     let off = (n * aside * half + d * past) * vec2<f32>(2.0, -2.0) / u.viewport.xy;
     let ndc = p.xy / p.w + off;
-    let end = select(a, b, along > 0.5);
+    let end = select(from_a, from_b, along > 0.5);
     p = vec4<f32>(ndc * p.w, depth_on(ndc, end, p, normal) * p.w, p.w);
     // in front of the surface the line lies on
     p.z = p.z - 2e-5 * p.w;

@@ -233,7 +233,7 @@ pub enum LineColour {
 
 /// Segments `width_px` pixels wide (antialiased), over a halo (a colour, a width in pixels)
 /// beneath them; depth tested against what is opaque, drawn just in front of a surface they lie
-/// on (a slice's plane, a cut face).
+/// on (a slice's plane, a cut face). Those `on_top` are drawn over everything else instead.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinesLayer {
@@ -247,6 +247,9 @@ pub struct LinesLayer {
     pub halo: Option<([f32; 4], f32)>,
     /// Their opacity, 0 to 1.
     pub opacity: f32,
+    /// Whether they are drawn last and whole, also where something is in front of them.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub on_top: bool,
 }
 
 /// The id of a set of tubes the host added to the renderer.
@@ -369,13 +372,17 @@ pub const FEM_TAGS: u32 = 32;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FemGeometry {
     /// The points the triangles span (a mesh's vertices, or a cut's points), world units.
+    #[cfg_attr(feature = "serde", serde(with = "crate::whole"))]
     pub positions: Vec<[f32; 3]>,
     /// The triangles, indices into `positions`, wound counterclockwise seen from the side they
     /// face.
+    #[cfg_attr(feature = "serde", serde(with = "crate::whole"))]
     pub triangles: Vec<[u32; 3]>,
     /// The mesh cell of each triangle: what its cell value is and what a pick names.
+    #[cfg_attr(feature = "serde", serde(with = "crate::whole"))]
     pub cell_of: Vec<u32>,
     /// The tags of each triangle: bit `k` for the wall of tag `k` (below [`FEM_TAGS`]).
+    #[cfg_attr(feature = "serde", serde(with = "crate::whole"))]
     pub tags: Vec<u32>,
     /// The triangles of the boundary: the first `boundary` of `triangles`, always drawn. Those
     /// after it are walls inside the mesh, each face twice (wound out of the cell on each of its
@@ -384,6 +391,7 @@ pub struct FemGeometry {
     pub boundary: u32,
     /// The edges [`EdgeStyle::Boundary`] draws, each a pair of indices into `positions` which
     /// is a side of a triangle: a surface's feature edges, a cut's outline.
+    #[cfg_attr(feature = "serde", serde(with = "crate::whole"))]
     pub edges: Vec<[u32; 2]>,
 }
 

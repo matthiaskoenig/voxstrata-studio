@@ -289,7 +289,7 @@ fn names_not_known_are_said_and_left_out() {
     // every name the grammar knows reads a value of its type without a note
     for name in NAMES {
         let value = match *name {
-            "store" | "server" | "geometry" | "slide" => "http://h/a.zarr",
+            "store" | "server" | "geometry" | "slide" | "builder" => "http://h/a.zarr",
             "scene" => "lobule",
             "workers" | "budget" => "4",
             "time" | "speed" => "2.5",
@@ -363,6 +363,52 @@ fn addresses_are_escaped_and_read_back() {
         Document::from_query("?p1.var=a+b").0.panels[0].variable,
         "a b"
     );
+}
+
+/// A bare `builder` names no study: the page of a study that no link names has it in its address,
+/// so that it is isolated when it is loaded again. It is read as nothing, and said nothing of.
+#[test]
+fn a_builder_without_an_address_names_no_study() {
+    for query in ["builder", "builder=", "builder&theme=light"] {
+        let (d, notes) = notes_of(query);
+        assert_eq!(d.builder, None, "{query}");
+        assert_eq!(notes, [""; 0], "{query}");
+    }
+}
+
+#[test]
+fn builder_is_read_and_written_in_the_link() {
+    let (d, notes) = notes_of("builder=https://h/studies/liver/study.json");
+    assert!(notes.is_empty(), "{notes:?}");
+    let address = "https://h/studies/liver/study.json";
+    assert_eq!(d.builder.as_deref(), Some(address));
+    assert_eq!(d.source, None);
+    assert_eq!(d.to_query(), format!("builder={address}"));
+
+    // beside a store, after it
+    let (d, notes) = notes_of("builder=/home/a/study.json&store=http://h/result.zarr");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(
+        d.to_query(),
+        "store=http://h/result.zarr&builder=/home/a/study.json"
+    );
+
+    // escaped as a store's address is
+    let path = "/home/a b/x&y#z/study.json?v=1+2";
+    let d = Document {
+        builder: Some(path.into()),
+        ..Document::new(None)
+    };
+    let query = d.to_query();
+    assert_eq!(query, "builder=/home/a%20b/x%26y%23z/study.json?v%3D1%2B2");
+    assert_eq!(notes_of(&query), (d, Vec::new()));
+
+    // none and an empty one are the same, and a document written before the name was reads
+    assert_eq!(notes_of("builder=").0.builder, None);
+    let mut value = serde_json::to_value(Document::new(None)).unwrap();
+    value.as_object_mut().unwrap().remove("builder");
+    let old: Document = serde_json::from_value(value).unwrap();
+    assert_eq!(old, Document::new(None));
 }
 
 #[test]
@@ -519,6 +565,7 @@ fn random_document(rng: &mut fastrand::Rng) -> Document {
     };
     let mut d = Document::new(source);
     d.geometry = maybe(rng);
+    d.builder = maybe(rng);
     d.slide = maybe(rng);
     d.run.scene = rng.bool().then(|| name(rng));
     // the valid range of workers, its two ends drawn often

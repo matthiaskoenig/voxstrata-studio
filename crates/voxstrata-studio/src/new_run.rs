@@ -1,9 +1,14 @@
-//! The form that starts a run on a server: the study and the output directory (relative to the
-//! served directory), and optionally the engine, the voxel edge and the threads. Enter starts,
-//! Escape closes; what the server refused shows under the form.
+//! What is typed to run a study on a server, and the form of the server's view that starts a run:
+//! the study and the output directory (relative to the served directory), and optionally the
+//! engine, the voxel edge and the threads. Enter starts, Escape closes; what the server refused
+//! shows under the form. Build mode asks for the same in its panel of the run (`app/server_runs`),
+//! and what is sent is made of `RunFields` for both.
 
 use egui::RichText;
-use voxstrata_compute::serve::{RunEngine, RunRequest};
+use voxstrata_compute::run::ServerOptions;
+use voxstrata_compute::run::server::refusal;
+use voxstrata_compute::serve::{Credential, RunRequest, Url};
+use voxstrata_doc::builder::check::Engine;
 use voxstrata_ui::widgets::{icon_button, primary_button};
 use voxstrata_ui::{icons, text, theme, weight};
 
@@ -14,22 +19,56 @@ pub const TITLE: &str = "New run";
 pub const TOKEN_REFUSED: &str = "The server did not take the token.";
 
 /// The engines offered: the study's own, or one named.
-const ENGINES: [(Option<RunEngine>, &str); 3] = [
+pub(crate) const ENGINES: [(Option<Engine>, &str); 3] = [
     (None, "The study's"),
-    (Some(RunEngine::Voxel), "Voxels"),
-    (Some(RunEngine::Fem), "Finite elements"),
+    (Some(Engine::Voxel), "Voxels"),
+    (Some(Engine::Fem), "Finite elements"),
 ];
+
+/// What is typed to run a study on a server.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RunFields {
+    /// The study's file and the folder of the result, as paths in the served directory.
+    pub(crate) study: String,
+    pub(crate) out: String,
+    pub(crate) engine: Option<Engine>,
+    /// The voxel edge, um, and the threads; empty where they are left to the study and the server.
+    pub(crate) voxel_um: String,
+    pub(crate) threads: String,
+}
+
+impl RunFields {
+    /// The run on the server at `address`, asked with `token`; or what is wrong with it, and what to
+    /// do.
+    pub(crate) fn options(
+        &self,
+        address: &str,
+        token: Option<Credential>,
+    ) -> Result<ServerOptions, String> {
+        let (edge, threads) = (self.voxel_um.trim(), self.threads.trim());
+        let options = ServerOptions {
+            address: address.to_owned(),
+            token,
+            study: self.study.trim().to_owned(),
+            out: self.out.trim().to_owned(),
+            engine: self.engine,
+            // (what is no number is refused as one that is none of an edge or of threads)
+            voxel_um: (!edge.is_empty()).then(|| edge.parse().unwrap_or(f64::NAN)),
+            threads: (!threads.is_empty()).then(|| threads.parse().unwrap_or(0)),
+        };
+        match refusal(&options) {
+            Some(why) => Err(why),
+            None => Ok(options),
+        }
+    }
+}
 
 /// The form, kept between openings.
 #[derive(Default)]
 pub struct NewRunForm {
     /// Whether it shows.
     pub open: bool,
-    study: String,
-    out: String,
-    engine: Option<RunEngine>,
-    voxel_um: String,
-    threads: String,
+    fields: RunFields,
     /// Why the run did not start: the form's own check or the server's refusal.
     refusal: Option<String>,
     /// Whether the server is asked.
@@ -77,41 +116,8 @@ impl NewRunForm {
         self.starting
     }
 
-    /// The run the form describes, or what is wrong with it.
-    fn request(&self) -> Result<RunRequest, String> {
-        let study = self.study.trim();
-        let out = self.out.trim();
-        if study.is_empty() {
-            return Err("Name the study file.".to_owned());
-        }
-        if out.is_empty() {
-            return Err("Name the output directory.".to_owned());
-        }
-        let voxel_um = match self.voxel_um.trim() {
-            "" => None,
-            v => match v.parse::<f64>() {
-                Ok(x) if x > 0.0 && x.is_finite() => Some(x),
-                _ => return Err("The voxel edge is a length in µm, more than 0.".to_owned()),
-            },
-        };
-        let threads = match self.threads.trim() {
-            "" => None,
-            v => match v.parse::<u32>() {
-                Ok(n) if n >= 1 => Some(n),
-                _ => return Err("The threads are a whole number, at least 1.".to_owned()),
-            },
-        };
-        Ok(RunRequest {
-            study: study.to_owned(),
-            out: out.to_owned(),
-            engine: self.engine,
-            voxel_um,
-            threads,
-        })
-    }
-
-    /// The form, when open.
-    pub fn show(&mut self, ctx: &egui::Context) -> NewRunAction {
+    /// The form, when open, for the server at `server`.
+    pub fn show(&mut self, ctx: &egui::Context, server: &Url) -> NewRunAction {
         if !self.open {
             return NewRunAction::None;
         }
@@ -158,31 +164,41 @@ impl NewRunForm {
                                 ui.end_row();
                                 r
                             };
-                        first = Some(line(ui, "Study", &mut self.study, "studies/liver.json"));
-                        line(ui, "Output", &mut self.out, "runs/liver");
+                        first = Some(line(
+                            ui,
+                            "Study",
+                            &mut self.fields.study,
+                            "studies/liver.json",
+                        ));
+                        line(ui, "Output", &mut self.fields.out, "runs/liver");
                         ui.label(RichText::new("Engine").color(p.muted));
                         let shown = ENGINES
                             .iter()
-                            .find(|(e, _)| *e == self.engine)
+                            .find(|(e, _)| *e == self.fields.engine)
                             .map_or("The study's", |(_, l)| l);
                         let combo = egui::ComboBox::from_id_salt("new-run-engine")
                             .selected_text(shown)
                             .width(field)
                             .show_ui(ui, |ui| {
                                 for (engine, label) in ENGINES {
-                                    ui.selectable_value(&mut self.engine, engine, label);
+                                    ui.selectable_value(&mut self.fields.engine, engine, label);
                                 }
                             });
                         combo.response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Engine")
                         });
                         ui.end_row();
-                        line(ui, "Voxel edge (µm)", &mut self.voxel_um, "the study's");
-                        line(ui, "Threads", &mut self.threads, "the server's");
+                        line(
+                            ui,
+                            "Voxel edge (µm)",
+                            &mut self.fields.voxel_um,
+                            "the study's",
+                        );
+                        line(ui, "Threads", &mut self.fields.threads, "the server's");
                     });
                 if let Some(first) = first
                     && ui.memory(|m| m.focused().is_none())
-                    && self.study.is_empty()
+                    && self.fields.study.is_empty()
                 {
                     first.request_focus();
                 }
@@ -212,11 +228,11 @@ impl NewRunForm {
             self.open = false;
         }
         if self.open && submit && !self.starting {
-            match self.request() {
-                Ok(request) => {
+            match self.fields.options(server.as_str(), None) {
+                Ok(options) => {
                     self.refusal = None;
                     self.starting = true;
-                    action = NewRunAction::Start(request);
+                    action = NewRunAction::Start(options.request());
                 }
                 Err(why) => self.refusal = Some(why),
             }
