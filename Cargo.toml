@@ -1,9 +1,26 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# What `cargo build` at the root builds: what is shipped. The stand-ins of the tests
+# (voxstrata-devhost: fake-voxstrata, fake-compose) and the workspace's own tool (xtask) are built
+# where they are asked for (`-p`, `--workspace`), so a release directory that is packed holds none
+# of them. (xtask's tests hold this list to the crates there are.)
+default-members = [
+    "crates/voxstrata-batch",
+    "crates/voxstrata-compute",
+    "crates/voxstrata-data",
+    "crates/voxstrata-doc",
+    "crates/voxstrata-io",
+    "crates/voxstrata-kernels",
+    "crates/voxstrata-pipeline",
+    "crates/voxstrata-render",
+    "crates/voxstrata-studio",
+    "crates/voxstrata-studio-web",
+    "crates/voxstrata-ui",
+]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/matthiaskoenig/voxstrata-studio"
@@ -28,8 +45,10 @@ voxstrata-devhost = { path = "crates/voxstrata-devhost" }
 wgpu = "30"
 # The WGSL front end wgpu uses (the shaders' tests read them as it does).
 naga = { version = "30", features = ["wgsl-in"] }
+# (a path as Windows writes it, where the standard library gives `\\?\C:\...`)
+dunce = "1"
 egui = "0.38.1"
-eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "default_fonts", "wayland", "x11", "persistence"] }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "default_fonts", "wayland", "x11", "persistence", "links"] }
 egui-wgpu = "0.38.1"
 egui_tiles = "0.19"
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
@@ -42,17 +61,36 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
 contracts = { git = "https://github.com/matthiaskoenig/voxstrata", tag = "v0.3.0-rc.1", package = "contracts" }
+# The simulator's own outlines of parametric lobules, of the same release.
+lobules = { git = "https://github.com/matthiaskoenig/voxstrata", tag = "v0.3.0-rc.1", package = "lobules" }
 
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.33", features = ["bytemuck"] }
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
-serde_json = "1"
+# The order of the keys is kept: a study is written with its keys as its author ordered them
+# (crates/voxstrata-doc/src/builder). Its numbers are read exactly, so that they are written with
+# the value they had.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 web-time = "1"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 # HTTP of the native client of voxstrata serve (the browser uses fetch).
 ureq = "3.6"
 url = "2"
+# The archives in the answers of the model editor's service.
+base64 = "0.23"
+# The host of the model editor's page on the loopback (native only). hyper and hyper-util are what
+# axum serves with: used directly, a connection has a limit on its head, its time and its number.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+getrandom = "0.4"
+# The process groups of the programs Studio starts: signals and waiting without `unsafe` (Unix).
+rustix = { version = "1.1", features = ["process"] }
+# The signals that end Studio, handled on a thread of its own without unsafe code; Ctrl+C on Windows.
+signal-hook = "0.4"
+ctrlc = { version = "3.5", features = ["termination"] }
 zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }
 rayon = "1"
 tempfile = "3"
@@ -73,6 +111,8 @@ sha2 = "0.10"
 # Rust for both targets; blosc's framing and shuffles are decoded in voxstrata-io.
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 miniz_oxide = "0.8"
+# The XML of SBML cell models, pure Rust (the engine reads them with it too).
+roxmltree = "0.21"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"

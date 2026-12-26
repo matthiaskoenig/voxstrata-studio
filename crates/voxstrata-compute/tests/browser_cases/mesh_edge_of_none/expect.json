@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "Edge 1 is on no triangle.",
+    "says": "cannot load the mesh: PETSc error 62: invalid mesh: the tagged edge [0, 2] is no edge of a triangle"
+  }
+}

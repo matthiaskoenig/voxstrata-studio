@@ -516,6 +516,7 @@ impl Presenter {
                         width_px: CHAIN_PX,
                         halo: Some(CHAIN_HALO),
                         opacity: 1.0,
+                        on_top: false,
                     }),
                 );
                 areas += 1;
@@ -533,6 +534,7 @@ impl Presenter {
                         width_px: CHAIN_PX,
                         halo: Some(CHAIN_HALO),
                         opacity: 1.0,
+                        on_top: false,
                     }),
                 );
                 chains += 1;

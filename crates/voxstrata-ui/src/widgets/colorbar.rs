@@ -6,7 +6,7 @@ use egui::{
 
 use super::galley;
 use crate::tokens::with_alpha;
-use crate::{theme_in, weight};
+use crate::{font_in, theme_in, weight};
 
 /// Paint the colour map `sample` (t in 0..1 to a colour) across `rect` with rounded ends.
 fn paint_ramp(ui: &Ui, rect: Rect, radius: u8, sample: &dyn Fn(f32) -> Color32) {
@@ -157,6 +157,7 @@ impl Colorbar<'_> {
         let p = t.palette;
         let font = FontId::monospace(t.text.caption);
         let size = |text: &str, font: FontId| {
+            let font = font_in(ui, font);
             ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, p.text))
                 .size()
         };

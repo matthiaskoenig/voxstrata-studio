@@ -12,7 +12,7 @@ use voxstrata_ui::widgets::{ToastKind, icon_button, section};
 use voxstrata_ui::{icons, text, theme, theme_in, weight};
 
 use super::link::PageLink;
-use super::{Base, NARROW, Studio, StudioApp, empty_state};
+use super::{Base, NARROW, Studio, StudioApp, editor_pane, empty_state};
 use crate::dataset::Dataset;
 use crate::run_panel::{Phase, RunAction, RunPanel, Scene, clause};
 
@@ -480,22 +480,21 @@ impl StudioApp {
         let open = !narrow || run.narrow_open;
         run.side(ui, narrow, open, None);
         // (its words kept off the window's edges on a phone)
-        egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(p.bg)
-                    .inner_margin(egui::Margin::symmetric(20, 6)),
-            )
-            .show(ui, |ui| {
-                let what = if scene.is_hcc() {
-                    "Run sets up its voxels and simulates them in this browser: each output time \
+        let editor = self.editor_pane.as_deref_mut();
+        let margin = egui::Margin::symmetric(20, 6);
+        let (_, ask) = editor_pane::central(ui, editor, margin, |ui| {
+            let what = if scene.is_hcc() {
+                "Run sets up its voxels and simulates them in this browser: each output time \
                      shows here as it is computed."
-                } else {
-                    "Run meshes it and simulates it in this browser: each output time shows here \
+            } else {
+                "Run meshes it and simulates it in this browser: each output time shows here \
                      as it is computed."
-                };
-                empty_state(ui, icons::PLAY, &format!("The {}", scene.title()), what);
-            });
+            };
+            empty_state(ui, icons::PLAY, &format!("The {}", scene.title()), what);
+        });
+        if let Some(ask) = ask {
+            self.do_build(ask);
+        }
         self.toasts.show(&ctx);
     }
 }

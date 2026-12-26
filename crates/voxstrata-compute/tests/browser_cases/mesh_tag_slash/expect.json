@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "The tag 'a/b' has a / in its name.",
+    "says": "cannot load the mesh: PETSc error 62: tag: the tag 'a/b' holds '/': a tag names a node of a store (its tags, its totals)"
+  }
+}

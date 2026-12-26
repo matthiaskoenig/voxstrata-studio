@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use crate::reads::{PIECE, pause};
+
 /// A part of an archive: a header, or a file's bytes.
 pub type Part = Arc<[u8]>;
 
@@ -37,6 +39,37 @@ fn dos_time(seconds: f64) -> (u16, u16) {
 /// the Unix epoch: its parts, in order. Fails where it would need ZIP64 (more than 65,535
 /// files, or 4 GiB).
 pub fn archive(files: &[(String, Part)], seconds: f64) -> Result<Vec<Part>, String> {
+    let checksums = files.iter().map(|(_, bytes)| crc32fast::hash(bytes));
+    packed(files, &checksums.collect::<Vec<u32>>(), seconds)
+}
+
+/// The date of an archive that is the same whenever it is made: 1980-01-01, the first a ZIP
+/// holds, s since the Unix epoch.
+const NO_DATE: f64 = 315_532_800.0;
+
+/// The archive of `files` that is the same bytes for the same files: in the order of their paths
+/// and without a date. The page goes on while its checksums are worked out.
+pub async fn steady_archive(mut files: Vec<(String, Part)>) -> Result<Vec<Part>, String> {
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut checksums = Vec::with_capacity(files.len());
+    let mut since = 0;
+    for (_, bytes) in &files {
+        let mut checksum = crc32fast::Hasher::new();
+        for piece in bytes.chunks(PIECE) {
+            checksum.update(piece);
+            since += piece.len();
+            if since >= PIECE {
+                since = 0;
+                pause().await;
+            }
+        }
+        checksums.push(checksum.finalize());
+    }
+    packed(&files, &checksums, NO_DATE)
+}
+
+/// [`archive`] of `files` whose CRC-32 are `checksums`.
+fn packed(files: &[(String, Part)], checksums: &[u32], seconds: f64) -> Result<Vec<Part>, String> {
     if files.len() > MAX_FILES {
         return Err(format!(
             "{} files are more than a ZIP of this page holds ({MAX_FILES})",
@@ -49,10 +82,9 @@ pub fn archive(files: &[(String, Part)], seconds: f64) -> Result<Vec<Part>, Stri
     let mut offset: u64 = 0;
     let too_big =
         || "the archive would be larger than 4 GiB, more than a ZIP of this page holds".to_owned();
-    for (name, bytes) in files {
+    for ((name, bytes), &crc) in files.iter().zip(checksums) {
         let size = u32::try_from(bytes.len()).map_err(|_| too_big())?;
         let at = u32::try_from(offset).map_err(|_| too_big())?;
-        let crc = crc32fast::hash(bytes);
         let name = name.as_bytes();
         let mut local = Vec::with_capacity(30 + name.len());
         local.extend(0x0403_4b50u32.to_le_bytes());

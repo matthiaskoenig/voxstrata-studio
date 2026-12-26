@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "Triangle 1 is turned over: its corners go clockwise.",
+    "says": "perfusion: inverted element: cell 1 has Jacobian determinant -2500 (not positive)"
+  }
+}

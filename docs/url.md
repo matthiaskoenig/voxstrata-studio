@@ -44,6 +44,7 @@ attributes.
 | `server` | A server (`voxstrata serve`) whose stores and runs the window lists. With `store`: the server whose list the store was opened from (an address which answered as no server is not named). The window shows its list (asking for its token where the tab has none), then the store, and Back goes to the list. | none |
 | `geometry` | A geometry store (geometry/1) drawn over the store, in its um frame. Without a store, the geometry alone is the store. | none |
 | `slide` | An OME-Zarr slide drawn under the store, in its slide frame. | none |
+| `builder` | A study to edit (see [A study](#a-study)), by its `study.json`: on the web an `http` or `https` address, natively a path. It may stand with `store`: the study is shown, and the store beside it. Opening a link starts no run. | none |
 | `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. A store still being written opens at its last written time, so its link holds `time=0` where the first is shown. | of voxels, the time at which their first variable is the largest; else the first time (of a store still being written: its last written) |
 | `pins` | The pinned points, `x,y` or `x,y,z` in um, separated by `;`. At most 8 are kept. | none |
 | `slice` | The slice: the axis shown, `x`, `y` or `z`, with `:position` (um) after it or not, then the other axes' positions, `axis:position`, separated by `,`: `slice=y:40,x:12.5,z:-3`. Each axis keeps its own position. | `z`, each axis at its middle |
@@ -73,7 +74,7 @@ attributes.
 | `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |
 | `theme` | `light`, `dark` or `contrast`. | the system's |
 | `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |
-| `scene` | A run in the browser (see [A run in the browser](#a-run-in-the-browser)) of the lobule demo: `lobule2d` (the lobule in 2D, of the run panel's parameters), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high); or of the HCC demo: `hcc` (a tumour in a box of liver voxels, see [The HCC demo](#the-hcc-demo)). Without a store. | none |
+| `scene` | A run in the browser (see [A run in the browser](#a-run-in-the-browser)) of the lobule demo: `lobule2d` (the lobule in 2D, of the `lobule.*`), `slab3d` (a slab of one lobule 75 um high, in 3D) or `slab3d150` (150 um high); or of the HCC demo: `hcc` (a tumour in a box of liver voxels, see [The HCC demo](#the-hcc-demo)). Beside a store or a server, which opens alone, and beside a `builder` it is said and left out. | none |
 | `workers` | For a run in the browser: the kernel workers of its pool, 0 to 256; the run is on one core more (its own worker computes too), so `workers=0` runs on one core. | the machine's cores, less one |
 | `lobule.*` | The lobule demo's inputs (`scene=lobule2d`; a slab's lobule is fixed, so a slab takes `lobule.minutes` alone): see [A run in the browser](#a-run-in-the-browser). On another page they are said and left out. | the demo's |
 | `hcc.*` | The HCC demo's inputs (`scene=hcc`): see [The HCC demo](#the-hcc-demo). On another page they are said and left out. | the demo's |
@@ -217,22 +218,103 @@ These names belong to the page, not to the view. They are kept in its address be
 - `render=main` draws the panels on the page's thread, not in a render worker.
 - `synthetic=<edge>` shows a synthetic field of that edge, where the link opens no store. (An
   element without a store shows one of 256.)
-- `coi=0` leaves the page of a run in the browser as the server sends it, not cross-origin
-  isolated: the run is on one core. It is Studio's page's alone: an element does not take it.
+- `coi=0` leaves the page as the server sends it, not cross-origin isolated: a run is on one core.
+  It is Studio's page's alone: an element does not take it.
+- `editor=https://…/` shows the page of a model editor ([builder.md](builder.md#the-model-editor))
+  in a pane beside the views, or in a tab where the window is too narrow for both. It is Studio's page's alone, as `coi` is, and stays
+  in the page's address (percent-encode an `&` or `#` in it):
+  - **Which addresses.** `http` and `https`, without a user name or password. On an `https` page
+    an `http` address only of this machine (`localhost`, `127.0.0.1`, `[::1]`). Not one of
+    Studio's own origin, whose page could undo its sandbox. A refused address is said, and left
+    out of the page's address.
+  - **A study comes as its ZIP.** The editor downloads the Study ZIP, and "Open a ZIP" in the pane
+    opens it in the builder. Studio sends the editor nothing and reads no message of it.
+  - **The frame** is in a sandbox and gets no referrer. It is loaded once, when the pane is first in
+    sight, and hidden while a dialog, a menu or the palette is open. "Open in a new tab" is in the
+    pane's header. An editor that has not answered after 20 seconds is said, with its address. One
+    whose service does not run (a refused connection), or whose server forbids frames
+    (`X-Frame-Options`, `frame-ancestors`), shows the browser's own error in the pane: a page
+    cannot tell that from an editor, and the new tab is the way on.
+  - **One origin.** The page's policy (`Content-Security-Policy: frame-src`, set before the frame is
+    made) lets the frame show the address's own origin alone, http also led on to https. A redirect
+    or a link to any other host or port, Studio's own included, is not asked for: the pane says that
+    the editor leads on, and offers the new tab. The policy matters for Studio's own origin, because
+    the sandbox does not protect there: with `allow-scripts` and `allow-same-origin` a page of that
+    origin could reach into Studio's page, take off its sandbox and read what the browser keeps
+    for Studio. A policy can name only a host of letters, digits, `-` and single dots. One with
+    another character (`my_host`), or an IPv6 address (`[::1]`), is shown without a policy: if that
+    editor leads on to a page of a third host, the pane shows it; if it leads on to Studio's origin,
+    the frame is taken away only once that page has loaded, and its scripts may have run. Give such
+    an editor by another name of its host, or by its IPv4 address (`127.0.0.1`).
+  - **On an isolated page** (one of a run or of a study, see
+    [below](#a-run-in-the-browser)) the frame is `credentialless`: the editor starts without the
+    cookies and the storage the browser keeps for its host, so a sign-in there is not known here. A
+    browser without such frames says so and offers the new tab. On a page that is not isolated
+    (one that shows a store or the editor alone, and every page with `coi=0`) the frame is an
+    ordinary one and the editor is the one the browser knows.
+    A frame the browser could not make is said as that, with the new tab as the way on.
+
+## A study
+
+`?builder=https://…/study.json` opens a study to edit it ([builder.md](builder.md) is the guide to
+editing and running one; here is what the link does). The page reads the study, the scene it
+names, and the files they name (a cell model, a mesh, maps), by their paths from the study:
+
+- **Nothing goes along.** The study's server gets no token and no cookies of the reader. One that
+  answers 401 is not asked again: "The study needs a sign-in: download it and open it as a ZIP."
+- **One server, one folder.** A path that leads to another server or out of the study's folder, an
+  absolute path, and one with a backslash are not read; the study's check names each of them. A
+  redirect is not followed, wherever it leads: no other server hears of it, and the study or the
+  file is refused with a sentence. Give the address the study is at.
+- **Limits.** A study and a scene hold at most 32 MiB each, a cell model 16 MiB, the files together
+  512 MiB and 1000 files. The files of a map are found by its metadata, of at most 1 MiB; a folder of
+  vessels is not read from a server, which does not list it.
+- **CORS.** A server on another origin has to allow the page to read, as for a store (see
+  [What a server of a store needs](#what-a-server-of-a-store-needs)).
+
+Without a link the page opens a study from a ZIP archive, and in Chrome and Edge from a folder. Of
+several studies in it (`study.json` at its root is taken alone) the reader chooses one.
+
+A page has no disk: Save downloads `<name>.zip` with the study, its scene and its files, by their
+paths from the study. An absolute path is written there as the name of its file, which the message
+says. The same study is the same archive, byte for byte, and it opens again as the same.
+
+What is not saved is kept as a draft in the browser (its IndexedDB): a quarter of a second after the
+last edit, or 2 s where the study's files are more than 4 MiB. What was edited since is written down
+as the page is left (in the tab's `sessionStorage`), so an edit is there after a reload at any
+moment; where it cannot be written down, the browser asks whether to leave. That note lasts as long
+as its tab: an edit made less than a quarter of a second (2 s for the larger studies) before the tab
+is closed is lost. After a reload the page
+offers "Restore the study <name> of <time>" and "Discard", the newest draft first and then the next.
+An offer stays until it is answered, also while another study is edited. The page keeps the five
+newest drafts for each address it is served at. A study of more than 64 MiB with its files has no
+draft, and saving it lets the draft go. An element keeps none.
+
+A link names a study only where others can open it. The link of a study from an address holds that
+address, without the changes made since; one from an archive, a folder or a new one is in no link.
+"Copy link" says both. While a study that no link names is open, the page's address holds a bare
+`builder`, which opens nothing: it only says that the page is one of a study, so that it is made
+cross-origin isolated when it is loaded ([A run in the browser](#a-run-in-the-browser)). "Copy link"
+leaves it out.
+
+In Build mode Ctrl+S, Ctrl+Z, Ctrl+Shift+Z, Ctrl+B, Ctrl+I, Ctrl+J and Ctrl+K (Cmd on a Mac) are
+Studio's in a browser as well: the browser does not do what it does with them elsewhere.
 
 ## A run in the browser
 
-`?scene=lobule2d` (or `slab3d`, `slab3d150`) runs the lobule demo in the browser: voxstrata's
-live API (`@voxstrata/wasm`, of the voxstrata tag the workspace pins) in a worker of the page.
-The run panel, where the data panel is, holds the scene, the lobule's parameters (radius, rings,
-jitter, seed, the central and portal veins' radii), the mesh's sizes at the walls and inside, the
-duration in minutes and the cores; Run and Stop; and where the run is: `settling`, `ready`,
-`loading`, `meshing`, `running`, `done`, `stopped` or `failed`, with its progress, the cores it
-is on and the time its cells and its transport took. A slab's lobule is fixed.
+`?scene=lobule2d` (or `slab3d`, `slab3d150`) opens the lobule demo: a study of voxstrata's live
+inputs, which the page holds beside its engine, edited as any [study](#a-study) is. The start page
+lists the demos too. Run computes it in the browser: voxstrata's live API (`@voxstrata/wasm`, of the
+voxstrata tag the workspace pins) in a worker of the page. The demo's form is shown first. It holds
+the scene, the lobule's values (radius, rings, jitter, seed, the central and portal veins' radii),
+the mesh's sizes at the walls and inside, and the duration in minutes, with an output each minute.
+These are values of the study and of its scene: an edit is undone as any other, and shows in the
+forms of the study's parts too. A slab's lobule is fixed. The cores are chosen under Run, where the
+run says how far it is, its mesh, the cores it is on, and the time its cells and its transport took.
 
-Each input of the panel is a name of the link, written in the page's address while it is away
-from the demo's default, so that a reload (or the link copied) runs the same; a value out of
-bounds is said, and the default used:
+Each input of the form is a name of the link, written in the page's address while it is away
+from the demo's default, so that a reload (or the link copied) runs the same; a value of a link out
+of bounds is said, and the default used:
 
 | Name | Value | Default |
 |---|---|---|
@@ -249,7 +331,14 @@ bounds is said, and the default used:
 The lobule's own (all but `lobule.minutes`) are the 2D lobule's: a slab's page says them and
 leaves them out.
 
-The run's store opens once its mesh is made, and the view follows it as its output times come:
+The study takes more than these names hold: a radius of 250.5 um, an output every 30 s, another
+diffusion. The link then says so ("The link does not hold every change made here", and as it is
+copied): it names the inputs it can, and "Save the study" downloads the whole.
+
+A demo that was edited is a study with changes that are not saved, also where its link holds them all:
+what would replace it asks first, and the browser keeps its draft, which restores as the demo.
+
+The run's store opens with its first output time, and the view follows it as its output times come:
 the time bar fills, the newest time is shown (until the reader goes back to an earlier one), and
 a pinned point's course grows. Stop ends the run and keeps the times computed; a stop while
 voxstrata loads ends it with nothing. An error of voxstrata is shown with its message, and a new
@@ -262,12 +351,20 @@ amount in mol and what flows in of the first (the substrate) through the portal 
 before the first output time.
 
 The run's kernel workers need a cross-origin isolated page. Studio's page is made one by its
-service worker (`coi.js`), which it registers for a run and then loads once more. The service
-worker answers only the navigation to a run and the scripts of its workers; every other request
+service worker (`coi.js`), which it registers and then loads once more, the first time a browser
+opens it: for a run (`scene`), for a study (`builder`), and for every page that names none of
+`store`, `server`, `synthetic` and `editor`, which is where a study is begun or opened from a ZIP
+archive or a folder. A page that was opened to show a store or the model editor alone is left as its
+host sends it. A study opened on such a page
+runs on one core, and the panel says what helps: save the study, reload the page (its address holds
+`builder` since the study was opened, so it is isolated now) and open the study again.
+The service worker answers only the navigation to a page it isolates and the scripts of its workers; every other request
 (a store's or a slide's reads of ranges) passes it by as if it were not there. Where the page
-cannot be isolated (`coi=0`, a browser without service workers, a service worker which did not
-start, or a pool which did not start), the run is on one core and the panel says why; a pool
-which did not start is tried again by the next run. An element runs with its page's isolation:
+cannot be isolated (`coi=0`, a page not served over https or from this machine, a browser without
+service workers, a service worker which did not start, or a pool which did not start), the run is on
+one core and the panel says why; a pool which did not start is tried again by the next run. A page
+that is not served safely has no way either to hear that a run's worker died: such a run says that
+it is running until Stop. An element runs with its page's isolation:
 it never isolates its page itself.
 
 ## The HCC demo
@@ -404,6 +501,11 @@ Another page (a docs page) shows Studio with the `<voxstrata-studio>` element, w
   attributes as `element.js` defines it: a token set before that (by an inline script) is
   bound by them together, `server`, else `store`, else `geometry`, whatever their order in the
   markup.
+
+  After a token set early, wait for `customElements.whenDefined("voxstrata-studio")` before
+  changing `store`, `server` or `geometry` to another host. The element sees only the attributes
+  it has as it is defined, so a token set before such a change would be bound to the other host
+  and sent there.
 - **Its size:** the element is a block as wide as its container; where the page fits it to its
   content (a float, an inline block, a centred flex row), it is 640 px wide, at most the
   window's width less 64 px (so it fits a phone's column), and a flex row narrower than that
@@ -435,12 +537,17 @@ and a store URL with a query of its own (a presigned URL, its path that of a sto
 not a link, whatever the names of its query. An address whose query holds other names is a
 server's.
 
-A store, a geometry or a slide in a directory of this machine has no web link: no page can
+A store, a geometry or a slide in a directory of this machine, or a study in a file of it, has no
+web link: no page can
 read it. "Copy link" of such a view copies the query alone (`?store=/abs/path/run.zarr&…`), and
 says which of them is local and how to open it: "The link of this view is copied. Its geometry
 is a directory on this machine, so no web page can open it: paste it in quotes after
 voxstrata-studio in a terminal on this machine." A view of URLs alone copies the web page's
 link, as on the web.
+
+`builder` is a path natively. An address there is said and left out: download the study, and open its
+file. The start window offers the last five studies that were opened or saved, the newest as
+"Continue with <name>"; opening one starts nothing.
 
 ## The session
 

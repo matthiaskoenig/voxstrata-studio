@@ -308,7 +308,7 @@ impl Host {
                 // natively the slide is opened here; in the browser the decode workers read it
                 #[cfg(not(target_arch = "wasm32"))]
                 let slide = match pollster::block_on(crate::slide::open_spec(&spec)) {
-                    Ok(slide) => Some(Arc::new(slide)),
+                    Ok(slide) => Some(Arc::new(slide) as Arc<dyn crate::tiles::TileSource>),
                     Err(why) => {
                         let why = SlideRefusal::Unopened(why.to_string());
                         self.refused.push(FromWorker::SlideRefused {

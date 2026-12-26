@@ -43,6 +43,10 @@ const OLD_KEY: &str = "slidesim";
 /// each half the one before: a host which answers every path is not asked for ever).
 pub(crate) const MAX_LEVELS: usize = 32;
 
+/// The most bytes read of an input a store keeps: as many as Studio holds of all the files of a
+/// study together. A store on a server may say any size.
+pub const MAX_INPUT_BYTES: u64 = 512 << 20;
+
 /// An image open whose levels' holdings the store reads again as it grows: its group, the paths
 /// of its levels, its times and what they hold (gone with the image).
 #[derive(Clone)]
@@ -241,8 +245,14 @@ impl ResultStore {
     }
 
     /// The copy of an input of the run the store keeps at `stored` (`inputs/<copy>`, as its
-    /// record names it), its plain bytes.
+    /// record names it), its plain bytes: at most [`MAX_INPUT_BYTES`] of them.
     pub async fn input(&self, stored: &str) -> Result<Vec<u8>, IoError> {
+        self.input_within(stored, MAX_INPUT_BYTES).await
+    }
+
+    /// [`ResultStore::input`] of at most `most` bytes: a longer one is refused, and no more of it
+    /// read than that.
+    pub async fn input_within(&self, stored: &str, most: u64) -> Result<Vec<u8>, IoError> {
         let copy = stored
             .strip_prefix("inputs/")
             .filter(|c| !c.is_empty() && !c.starts_with('.') && !c.contains(['/', '\\', '\0']));
@@ -251,7 +261,7 @@ impl ResultStore {
                 "the record names {stored:?}, which is no input a store keeps"
             )));
         }
-        let bytes = self.store.get(stored, crate::zarr3::ByteRange::All).await?;
+        let bytes = self.store.whole(stored, most).await?;
         bytes.ok_or_else(|| IoError::Contract(format!("the store holds no {stored}")))
     }
 

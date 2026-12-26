@@ -67,19 +67,29 @@ let compiled;
 const compile = () =>
   (compiled ??= WebAssembly.compileStreaming(fetch(new URL("voxstrata_studio_web_bg.wasm", BASE))));
 
+// Studio's code, imported: a new instance of it, `{ glue, module }` (its functions, and the
+// compiled wasm its workers start from).
+//
+// `window.__voxstrataStudioCode` is the tests' alone (tests/element.rs): a function in place of
+// this import, set before this script runs and read once, here. With it the element's own work
+// is checked without the wasm and without WebGPU. It is no option of a page: only a function is
+// taken (an element of the page with this id is `window`'s property of this name too).
+let made = 0;
+const testCode = window.__voxstrataStudioCode;
+const studioCode =
+  typeof testCode === "function" ? testCode :
+  (async () => {
+    const module = await compile();
+    made += 1;
+    const glue = await import(new URL(`voxstrata_studio_web.js?instance=${made}`, BASE).href);
+    await glue.default({ module_or_path: module });
+    return { glue, module };
+  });
+
 // The instances let go, kept for the next element: a module imported is never freed by the
 // browser, so an instance is made only where none is free.
 const free = [];
-let made = 0;
-async function instance() {
-  const kept = free.pop();
-  if (kept) return kept;
-  const module = await compile();
-  made += 1;
-  const glue = await import(new URL(`voxstrata_studio_web.js?instance=${made}`, BASE).href);
-  await glue.default({ module_or_path: module });
-  return { glue, module };
-}
+const instance = async () => free.pop() ?? studioCode();
 
 // The names of Studio's attributes (the link's parser's), from the first instance: the element
 // follows a change of these alone.
@@ -121,8 +131,9 @@ const STYLE = `
     opacity: 0; transition: opacity 0.2s;
   }
   .hint.shown { opacity: 1; }
-  /* where a view leaves it little room: as Studio's small text and its overlays' margins */
-  .hint.compact { font-size: 11px; line-height: 1.25; padding: 4px 8px; }
+  /* where a view leaves it little room: as Studio's small text, a little closer to its edges than
+     its overlays (beside a phone's readout "scroll to zoom," has but a few pixels to spare) */
+  .hint.compact { font-size: 11px; line-height: 1.25; padding: 4px 6px; }
   /* over a low view's overlays, in the place Studio gives (under its tools, and under the
      probe's readout at its top or above it at its bottom): at that place's bottom */
   .hint[data-fit="over"] { margin: auto auto 0; }

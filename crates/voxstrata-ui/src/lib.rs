@@ -7,6 +7,7 @@
 
 pub mod fonts;
 pub mod gallery;
+pub mod keys;
 pub mod style;
 pub mod tokens;
 pub mod widgets;
@@ -79,7 +80,57 @@ pub fn theme_in(ui: &egui::Ui) -> Theme {
     }
 }
 
-/// `text` in the brand font at `weight` (see [`weight`]).
+/// The weight at which text of `family` and `weight` is drawn in `ui`: over a view in the light
+/// theme a heavier one, else itself.
+pub(crate) fn weight_in(ui: &egui::Ui, family: &egui::FontFamily, weight: f32) -> f32 {
+    if lifted(ui) {
+        fonts::over_views_weight(family, weight, ui.pixels_per_point())
+    } else {
+        weight
+    }
+}
+
+/// `font` as `ui` draws text that states no weight: what measures or paints a text itself takes
+/// its font from here, or it is laid out in another weight than the widgets beside it.
+pub fn font_in(ui: &egui::Ui, font: egui::FontId) -> egui::FontId {
+    if lifted(ui) {
+        egui::FontId::new(
+            font.size,
+            fonts::over_views(font.family, ui.pixels_per_point()),
+        )
+    } else {
+        font
+    }
+}
+
+/// [`font_in`] for what is painted on a view itself, with no `Ui` of an overlay: views are dark in
+/// every theme, and text that is light on them is heavier in the light theme.
+pub fn font_over_view(ctx: &egui::Context, font: egui::FontId) -> egui::FontId {
+    if theme(ctx).kind == ThemeKind::GraphiteLight {
+        egui::FontId::new(
+            font.size,
+            fonts::over_views(font.family, ctx.pixels_per_point()),
+        )
+    } else {
+        font
+    }
+}
+
+/// Whether text in `ui` takes a heavier weight: it is light on a dark view, in the theme that
+/// draws its glyphs as they are (egui makes those of a dark theme heavier, for all text of a
+/// theme alike).
+fn lifted(ui: &egui::Ui) -> bool {
+    let t = theme_in(ui);
+    t.on_overlay && t.kind == ThemeKind::GraphiteLight
+}
+
+/// [`text`] for what may stand over a view: in the light theme it is heavier there, as all text
+/// is.
+pub fn text_in(ui: &egui::Ui, text: impl Into<String>, weight: f32) -> egui::RichText {
+    self::text(text, weight_in(ui, &egui::FontFamily::Proportional, weight))
+}
+
+/// `text` in the brand font at `weight` (see [`weight`]); over a view it is [`text_in`].
 pub fn text(text: impl Into<String>, weight: f32) -> egui::RichText {
     egui::RichText::new(text).variation(b"wght", weight)
 }

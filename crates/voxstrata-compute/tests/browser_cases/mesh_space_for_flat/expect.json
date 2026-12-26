@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "It is a mesh in 3D, and the scene is in 2D.",
+    "says": "invalid inputs: the mesh of the inputs is 3D, the scene 2D"
+  }
+}

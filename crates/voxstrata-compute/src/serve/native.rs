@@ -4,7 +4,9 @@
 use std::io::Read;
 use std::time::Duration;
 
-use super::{Ended, ServeClient, ServeError, Sink, SseParser, StreamEvent, after};
+use super::{
+    BROKE_OFF, Ended, SENT_ON, ServeClient, ServeError, Sink, SseParser, StreamEvent, after,
+};
 use voxstrata_data::Credential;
 
 /// The longest a request may take.
@@ -19,9 +21,8 @@ fn agent(timeout: Option<Duration>) -> ureq::Agent {
         .timeout_global(timeout)
         .timeout_connect(Some(CONNECT))
         .timeout_recv_response(Some(CONNECT))
-        // (the default, said here because the token's safety rests on it: a redirect is
-        // followed without the token)
-        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
+        // (followed, another host would have what is asked)
+        .max_redirects(0)
         .build()
         .new_agent()
 }
@@ -74,10 +75,13 @@ pub(super) async fn request(
     };
     let mut answer = answer.map_err(lost)?;
     let status = answer.status().as_u16();
+    if (300..400).contains(&status) {
+        return Err(ServeError::Network(SENT_ON.to_owned()));
+    }
     let text = answer
         .body_mut()
         .read_to_string()
-        .map_err(|e| ServeError::Network(e.to_string()))?;
+        .map_err(|_| ServeError::Network(BROKE_OFF.to_owned()))?;
     Ok((status, text))
 }
 
@@ -137,6 +141,12 @@ fn connect(client: &ServeClient, sink: &Sink) -> Ended {
         }
     };
     let status = answer.status().as_u16();
+    if (300..400).contains(&status) {
+        return Ended {
+            opened: false,
+            error: ServeError::Network(SENT_ON.to_owned()),
+        };
+    }
     if !(200..300).contains(&status) {
         let mut answer = answer;
         let text = answer.body_mut().read_to_string().unwrap_or_default();
@@ -178,10 +188,10 @@ fn connect(client: &ServeClient, sink: &Sink) -> Ended {
                     };
                 }
             }
-            Err(e) => {
+            Err(_) => {
                 return Ended {
                     opened: true,
-                    error: ServeError::Network(e.to_string()),
+                    error: ServeError::Network(BROKE_OFF.to_owned()),
                 };
             }
         }

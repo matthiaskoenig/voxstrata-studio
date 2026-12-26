@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "a model with events in a kernel, which integrates ordinary differential equations without events, delays and algebraic rules (the engine integrates such a model) is not supported (cells)",
+    "part": "study",
+    "pointer": "/cells/model"
+  }
+}

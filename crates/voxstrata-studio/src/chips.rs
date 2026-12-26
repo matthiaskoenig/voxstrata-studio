@@ -90,15 +90,26 @@ pub fn show(ui: &mut Ui, doc: &mut Document, images: &[ImageInfo]) -> ChipAction
             ui.label(RichText::new(*name).weak().size(t.text.small));
             for i in members {
                 let variable = doc.panels[i].variable.clone();
+                let text = format!("{variable}  {}", icons::CARET_DOWN);
+                // a chip and its button go to the next row together: neither wraps by itself
+                let width = |text: &str| {
+                    let font = egui::FontId::proportional(t.text.body);
+                    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.into(), font, t.palette.text));
+                    g.size().x
+                };
+                let mut wide = width(&text) + 2.0 * ui.spacing().button_padding.x;
+                if !only {
+                    wide += ui.spacing().item_spacing.x + width(icons::X);
+                }
+                if wide > ui.available_size_before_wrap().x {
+                    ui.end_row();
+                }
                 let chip = ui
                     .push_id(chip_id(ui, i), |ui| {
                         ui.add(
-                            egui::Button::new(
-                                RichText::new(format!("{variable}  {}", icons::CARET_DOWN))
-                                    .size(t.text.body),
-                            )
-                            .corner_radius(12)
-                            .wrap_mode(egui::TextWrapMode::Extend),
+                            egui::Button::new(RichText::new(&text).size(t.text.body))
+                                .corner_radius(12)
+                                .wrap_mode(egui::TextWrapMode::Extend),
                         )
                     })
                     .inner;

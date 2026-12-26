@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "field 'D': PETSc error 75: Arguments are incompatible: You are attempting to use an explicit ODE integrator but provided an implicit function definition with TSSetIFunction()",
+    "part": "study",
+    "pointer": "/solver/petsc_options"
+  }
+}

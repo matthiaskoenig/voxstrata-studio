@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "PETSc options of the study which no solver read: -nonsense. They are set in the options database, so PETSc accepts them in silence and the fields are solved without them. The options of `solver.petsc_options` are written without the prefix of a field, which its problem adds (so `-ts_bdf_order 1`, not `-<field id>_ts_bdf_order 1`); a misspelt name, a name of another prefix, and an option of a solver these options did not build reach nothing either",
+    "part": "study",
+    "pointer": "/solver/petsc_options"
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "version": "study/1",
+  "scene": "scene.json",
+  "perfusion": {
+    "viscosity": 0.001,
+    "k_across": 0.001,
+    "boundaries": [
+      {
+        "tag": "x_min",
+        "pressure": 8
+      },
+      {
+        "tag": "x_max",
+        "pressure": 0
+      }
+    ]
+  },
+  "fields": [
+    {
+      "id": "D",
+      "diffusion": 100,
+      "porosity": 0.2,
+      "advection": true,
+      "boundaries": [
+        {
+          "tag": "x_min",
+          "dirichlet": 1
+        }
+      ]
+    }
+  ],
+  "time": {
+    "dt": 30,
+    "end": 600,
+    "outputs": [
+      0,
+      300,
+      600
+    ]
+  },
+  "voxel": {
+    "fluxes": [
+      "D"
+    ]
+  }
+}

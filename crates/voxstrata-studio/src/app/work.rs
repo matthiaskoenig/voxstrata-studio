@@ -34,15 +34,40 @@ impl Work {
 
 impl StudioApp {
     /// What the window waits for now, whatever answers it: a thread, a worker, a server, the
-    /// reader's choice of a folder.
+    /// reader's choice of a folder. Each part of the window answers for what it has under way
+    /// (its `settled`), and has its line here.
     fn waits(&self) -> Vec<&'static str> {
         let own = [
             ("a store opening", self.opening.is_some()),
             ("a run's store opening", self.run_opening()),
             ("a folder asked for", self.folders.in_flight() > 0),
             ("the server", self.server.as_ref().is_some_and(|v| v.busy())),
+            // a study: opened, saved, its file asked for, its scene drawn
+            ("a study's files or its picture", !self.build.settled()),
+            // checked, its files looked at, its shapes, maps and mesh read
+            (
+                "the study worked out",
+                self.builder.as_ref().is_some_and(|b| !b.settled()),
+            ),
+            // (a run or a mesh that goes is none of it: each may take hours)
+            ("a run or a mesh asked for", !self.running.settled()),
+            // a page's
+            (
+                "the draft",
+                self.page.as_ref().is_some_and(|page| !page.settled()),
+            ),
         ];
         let mut waits: Vec<_> = own.iter().filter(|(_, on)| *on).map(|(w, _)| *w).collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let machine = [
+                ("the settings", !self.settings.settled()),
+                ("the recent studies", !self.recent.settled()),
+                ("an archive taken in", !self.taking_in.settled()),
+                ("the model editor's service", !self.model_editor.settled()),
+            ];
+            waits.extend(machine.iter().filter(|(_, on)| *on).map(|(w, _)| *w));
+        }
         if let Some(s) = &self.studio {
             waits.extend(s.work().iter().filter(|w| w.waits).map(|w| w.what));
         }
@@ -59,7 +84,8 @@ impl StudioApp {
     pub fn unsettled(&self) -> String {
         let waits = self.waits().join(", ");
         let Some(s) = &self.studio else {
-            return format!("no store open; waits for [{waits}]");
+            let checked = self.builder.as_ref().is_none_or(|b| b.errors().is_some());
+            return format!("no store open; waits for [{waits}]; a study checked {checked}");
         };
         format!(
             "waits for [{waits}]; requests {}, opening {:?}, {}, atlas {}/{}, points ({}), \

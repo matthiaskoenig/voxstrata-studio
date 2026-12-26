@@ -37,10 +37,6 @@ fn widget(bg: Color32, stroke: Color32, fg: Color32, radius: u8, expansion: f32)
     }
 }
 
-/// The gamma of the glyphs' coverage in the light theme (1 is egui's for dark on light, about
-/// 0.5 its for light on dark).
-const LIGHT_TEXT_GAMMA: f32 = 0.6;
-
 /// The egui style of `theme`.
 pub fn style(theme: &Theme) -> Style {
     let p = &theme.palette;
@@ -114,13 +110,6 @@ pub fn style(theme: &Theme) -> Style {
     } else {
         Visuals::light()
     };
-    if !dark {
-        // the light theme's text is dark on light, but its overlays' text is light on the dark
-        // views (in every theme): the glyphs' coverage is taken to alpha between the two
-        // themes' ways, so that neither reads thin
-        v.text_options.color_transfer_function =
-            egui::epaint::FontColorTransferFunction::Gamma(LIGHT_TEXT_GAMMA);
-    }
     v.override_text_color = None;
     v.weak_text_color = Some(p.muted);
     v.hyperlink_color = p.accent;

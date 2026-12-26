@@ -9,7 +9,7 @@ use wgpu::util::DeviceExt;
 
 use crate::budgets::Ledger;
 use crate::cutaway::{Cutaways, Faces};
-use crate::fem::{FemError, Fems};
+use crate::fem::{FemError, FemLayout, Fems};
 use crate::glyphs::Glyphs;
 use crate::mesh::Meshes;
 use crate::pick::{DepthProbe, PickFuture};
@@ -333,7 +333,32 @@ impl Renderer {
         id: FemId,
         geometry: &FemGeometry,
     ) -> Result<(), FemError> {
-        let prepared = Fems::prepare(gpu, geometry)?;
+        self.take_fem(gpu, id, geometry, None)
+    }
+
+    /// The same of one that was laid out before: `layout` is that of `geometry`. One that does not
+    /// fit it ([`FemLayout::fits`]) is left, and the surface laid out here.
+    ///
+    /// # Errors
+    /// Those of [`Renderer::add_fem`].
+    pub fn add_fem_laid_out(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        geometry: &FemGeometry,
+        layout: &FemLayout,
+    ) -> Result<(), FemError> {
+        self.take_fem(gpu, id, geometry, Some(layout))
+    }
+
+    fn take_fem(
+        &mut self,
+        gpu: &Gpu,
+        id: FemId,
+        geometry: &FemGeometry,
+        layout: Option<&FemLayout>,
+    ) -> Result<(), FemError> {
+        let prepared = Fems::prepare(gpu, geometry, layout)?;
         let after = self.fems.bytes() - self.fems.bytes_of(id) + prepared.bytes();
         self.fem_budget(after)?;
         self.change_fems(gpu, after, |fems, ledger| {
@@ -1428,7 +1453,7 @@ fn draw(
     // faces, meshes and FEM surfaces, with depth; the flat slices; the volumes, writing the
     // depth of their first opacity; the lines, under the depth test; what is see-through last,
     // over all of it: a boundary's far side, then its near side, then see-through meshes and
-    // FEM surfaces
+    // FEM surfaces; and at the very last the lines that are on top
     let camera = &drawn.view.camera;
     let mut plans = Vec::new();
     if let Some((slides, view, frame)) = slides {
@@ -1515,7 +1540,9 @@ fn draw(
     // the lines and arrows over what is opaque, under the depth of its faces
     for layer in drawn.layers.iter().filter(|l| l.visible) {
         match &layer.kind {
-            LayerKind::Lines(l) => glyphs.draw_lines(gpu, &mut pass, l, camera, drawn.size),
+            LayerKind::Lines(l) if !l.on_top => {
+                glyphs.draw_lines(gpu, &mut pass, l, camera, drawn.size)
+            }
             LayerKind::Glyphs(g) => glyphs.draw_arrows(gpu, &mut pass, g, camera, drawn.size),
             _ => {}
         }
@@ -1542,6 +1569,13 @@ fn draw(
                 points.draw(gpu, &mut pass, p, Part::Whole, camera, drawn.size)
             }
             _ => {}
+        }
+    }
+    for layer in drawn.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Lines(l) = &layer.kind
+            && l.on_top
+        {
+            glyphs.draw_lines(gpu, &mut pass, l, camera, drawn.size);
         }
     }
     plans

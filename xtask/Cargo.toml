@@ -14,6 +14,8 @@ ureq.workspace = true
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 sha2 = "0.10"
+# A port that is held and refuses connections (bound, not listening), for the web checks.
+socket2 = "0.6"
 
 [lints]
 workspace = true

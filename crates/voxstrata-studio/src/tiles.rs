@@ -12,8 +12,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use voxstrata_data::DataError;
 use voxstrata_data::schedule::{Priority, Request, Scheduler};
+use voxstrata_data::{BoxFuture, DataError};
 use voxstrata_io::slide::Slide;
 use voxstrata_render::volume::BrickKey;
 use voxstrata_render::{Rgba8Tile, SlideId, TileKey};
@@ -76,10 +76,25 @@ pub fn unset_tile_reader() {
     TILE_READER.with(|r| r.set(None));
 }
 
+/// What the tiles of a slide are read from.
+pub trait TileSource: Send + Sync {
+    /// The tile `key`.
+    fn tile(&self, key: TileKey) -> BoxFuture<'_, Result<Rgba8Tile, DataError>>;
+}
+
+impl TileSource for Slide {
+    fn tile(&self, key: TileKey) -> BoxFuture<'_, Result<Rgba8Tile, DataError>> {
+        Box::pin(async move {
+            let tile = Slide::tile(self, key.level, key.tile).await;
+            tile.map_err(read_error)
+        })
+    }
+}
+
 /// A slide read: the slide itself (where it was opened here) and where another reader opens it.
 #[derive(Clone)]
 struct Source {
-    slide: Option<Arc<Slide>>,
+    slide: Option<Arc<dyn TileSource>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     spec: Option<SlideSpec>,
 }
@@ -126,7 +141,7 @@ fn finish(
 }
 
 /// A slide's read failure as the scheduler keeps it.
-fn read_error(e: voxstrata_io::IoError) -> DataError {
+pub(crate) fn read_error(e: voxstrata_io::IoError) -> DataError {
     match e {
         voxstrata_io::IoError::Data(e) => e,
         voxstrata_io::IoError::Contract(why) => DataError::Failed(why),
@@ -179,7 +194,12 @@ impl TileLoader {
 
     /// Read the tiles of slide `id`: `slide` where it is open here, `spec` where another reader
     /// opens it (the browser's decode workers).
-    pub fn add_slide(&self, id: SlideId, slide: Option<Arc<Slide>>, spec: Option<SlideSpec>) {
+    pub fn add_slide(
+        &self,
+        id: SlideId,
+        slide: Option<Arc<dyn TileSource>>,
+        spec: Option<SlideSpec>,
+    ) {
         let mut s = self.shared.0.lock().expect("the tile scheduler");
         s.scheduler.forget(id);
         s.slides.insert(id, Source { slide, spec });
@@ -309,7 +329,7 @@ impl TileLoader {
                             Some(Source {
                                 slide: Some(slide), ..
                             }),
-                        ) => slide.tile(key.level, key.tile).await.map_err(read_error),
+                        ) => slide.tile(key).await,
                         (_, Some(_)) => Err(DataError::Failed(
                             "this page has no reader of the slide's tiles; reload the page".into(),
                         )),
@@ -381,7 +401,7 @@ fn read_tiles(shared: &Arc<(Mutex<Shared>, Condvar)>, sender: &Sender<FetchedTil
             }
         };
         let key = tile_of(request.key);
-        let result = pollster::block_on(slide.tile(key.level, key.tile)).map_err(read_error);
+        let result = pollster::block_on(slide.tile(key));
         if sender
             .send(finish(shared, request.source, key, result))
             .is_err()

@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "element 0 at (50, 50, 50) um: the cell model failed from t = 0 s to t = 60 s at t = 0 s: its rejected steps (an error above the tolerances, values which are not finite or a singular Jacobian) made its step smaller than 0.0000000001 (in the time unit of the model), or too small to advance the time",
+    "part": "study",
+    "pointer": "/cells/model"
+  }
+}

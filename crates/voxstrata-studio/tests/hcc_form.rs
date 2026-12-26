@@ -662,6 +662,24 @@ fn the_zip_holds_exact_lineage_and_the_inputs() {
 }
 
 /// Whether a node of `h` reads `text`.
+#[test]
+fn the_workers_a_link_names_stay_in_it() {
+    // (the page has 8 threads: 7 workers are all of them, and are kept as they were named, since
+    // another machine has more)
+    for (link, kept) in [
+        ("scene=hcc&workers=3", Some(3)),
+        ("scene=hcc&workers=7", Some(7)),
+        ("scene=hcc", None),
+    ] {
+        let (mut h, _) = harness(link);
+        ready(&mut h);
+        assert_eq!(panel(&h).browser_run().workers, kept, "{link}");
+        let query = h.state().link();
+        let query = query.split_once('?').map_or("", |(_, query)| query);
+        assert_eq!(PageLink::read(query).view.run.workers, kept, "{link}");
+    }
+}
+
 fn shows(h: &Harness<'static, StudioApp>, text: &str) -> bool {
     h.query_all_by_label(text).next().is_some()
 }

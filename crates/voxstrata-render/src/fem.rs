@@ -143,12 +143,87 @@ impl Surface {
     }
 }
 
+/// How the triangles of a surface lie together: what lies across each side, and whether its boundary
+/// closes. It is most of the work of taking a surface ([`crate::Renderer::add_fem`]), so a large one
+/// is laid out where that holds nothing up, and taken with it
+/// ([`crate::Renderer::add_fem_laid_out`]).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FemLayout {
+    #[cfg_attr(feature = "serde", serde(with = "crate::whole"))]
+    info: Vec<u32>,
+    closes: bool,
+    /// How many positions and boundary triangles the surface has that it is of: with the number
+    /// of triangles, what is held against a surface it is given with.
+    of: [u32; 2],
+}
+
+impl FemLayout {
+    /// The layout of `geometry`; none of one that is not taken either.
+    pub fn of(geometry: &FemGeometry) -> Option<FemLayout> {
+        check(geometry).ok()?;
+        let boundary = geometry.boundary.min(geometry.triangles.len() as u32);
+        let (info, closes) = layout(geometry, boundary as usize);
+        Some(FemLayout {
+            info,
+            closes,
+            of: [geometry.positions.len() as u32, boundary],
+        })
+    }
+
+    /// Whether it can be that of `geometry`: as many triangles, positions and boundary triangles.
+    /// One of another surface would draw wrong neighbours without a word, so one that does not
+    /// fit is left and the surface laid out anew. (Two surfaces of the same three counts are
+    /// not told apart: that the layout is the surface's own stays the caller's to see to.)
+    pub fn fits(&self, geometry: &FemGeometry) -> bool {
+        let n = geometry.triangles.len();
+        let boundary = geometry.boundary.min(n as u32);
+        self.info.len() == INFO * n && self.of == [geometry.positions.len() as u32, boundary]
+    }
+}
+
+/// Whether the lists of `geometry` fit together.
+fn check(geometry: &FemGeometry) -> Result<(), FemError> {
+    let n = geometry.triangles.len();
+    if geometry.cell_of.len() != n {
+        return Err(FemError::Invalid(format!(
+            "{} cells for {n} triangles (one each)",
+            geometry.cell_of.len()
+        )));
+    }
+    if !(geometry.tags.is_empty() || geometry.tags.len() == n) {
+        return Err(FemError::Invalid(format!(
+            "{} tags for {n} triangles (one each, or none)",
+            geometry.tags.len()
+        )));
+    }
+    let vertices = geometry.positions.len();
+    if let Some(i) = geometry
+        .triangles
+        .iter()
+        .flatten()
+        .find(|&&i| i as usize >= vertices)
+    {
+        return Err(FemError::Invalid(format!(
+            "a triangle names position {i}, past the {vertices} given"
+        )));
+    }
+    // the sides are numbered below DOWN: three a triangle
+    if 3 * n as u64 >= u64::from(DOWN) {
+        return Err(FemError::Invalid(format!(
+            "{n} triangles, past the {} a surface may have",
+            (DOWN - 1) / 3
+        )));
+    }
+    Ok(())
+}
+
 /// A surface checked and laid out for the GPU, before it is uploaded (its positions those
 /// given).
 pub(crate) struct Prepared<'a> {
     positions: &'a [[f32; 3]],
     triangles: Vec<[u32; 4]>,
-    info: Vec<u32>,
+    info: std::borrow::Cow<'a, [u32]>,
     boundary: u32,
     wall_tags: u32,
     cells: u32,
@@ -164,7 +239,7 @@ impl Prepared<'_> {
         }
         (std::mem::size_of_val(self.positions)
             + std::mem::size_of_val(self.triangles.as_slice())
-            + std::mem::size_of_val(self.info.as_slice())) as u64
+            + std::mem::size_of_val(&*self.info)) as u64
     }
 }
 
@@ -329,46 +404,25 @@ impl Fems {
     pub(crate) fn prepare<'a>(
         gpu: &Gpu,
         geometry: &'a FemGeometry,
+        laid_out: Option<&'a FemLayout>,
     ) -> Result<Prepared<'a>, FemError> {
         if !gpu.caps.vertex_storage {
             return Err(FemError::NoVertexStorage {
                 adapter: gpu.caps.adapter_name.clone(),
             });
         }
+        check(geometry)?;
         let n = geometry.triangles.len();
-        if geometry.cell_of.len() != n {
-            return Err(FemError::Invalid(format!(
-                "{} cells for {n} triangles (one each)",
-                geometry.cell_of.len()
-            )));
-        }
-        if !(geometry.tags.is_empty() || geometry.tags.len() == n) {
-            return Err(FemError::Invalid(format!(
-                "{} tags for {n} triangles (one each, or none)",
-                geometry.tags.len()
-            )));
-        }
-        let vertices = geometry.positions.len();
-        if let Some(i) = geometry
-            .triangles
-            .iter()
-            .flatten()
-            .find(|&&i| i as usize >= vertices)
-        {
-            return Err(FemError::Invalid(format!(
-                "a triangle names position {i}, past the {vertices} given"
-            )));
-        }
-        // the sides are numbered below DOWN: three a triangle
-        if 3 * n as u64 >= u64::from(DOWN) {
-            return Err(FemError::Invalid(format!(
-                "{n} triangles, past the {} a surface may have",
-                (DOWN - 1) / 3
-            )));
-        }
         let boundary = geometry.boundary.min(n as u32);
         // laid out before the triangles are copied, so that its sides are dropped first
-        let (info, closes) = layout(geometry, boundary as usize);
+        let laid_out = laid_out.filter(|of| of.fits(geometry));
+        let (info, closes) = match laid_out {
+            Some(of) => ((&of.info).into(), of.closes),
+            None => {
+                let (info, closes) = layout(geometry, boundary as usize);
+                (info.into(), closes)
+            }
+        };
         let triangles: Vec<[u32; 4]> = geometry
             .triangles
             .iter()
@@ -400,10 +454,7 @@ impl Fems {
                 "triangles",
                 std::mem::size_of_val(prepared.triangles.as_slice()),
             ),
-            (
-                "triangle info",
-                std::mem::size_of_val(prepared.info.as_slice()),
-            ),
+            ("triangle info", std::mem::size_of_val(&*prepared.info)),
         ] {
             if bytes as u64 > limit {
                 return Err(FemError::TooLarge {
@@ -1109,6 +1160,32 @@ mod tests {
         // its twin: side 0 is 3-2 (an edge), side 1 is 2-0 (triangle 0 runs it the same way,
         // standing in), side 2 is 0-3
         assert_eq!(info[10..15], [1, WALL | 1, NONE, 0, NONE]);
+    }
+
+    #[test]
+    fn a_surface_is_laid_out_apart_from_the_renderer() {
+        let mut geometry = closed_box(3);
+        let made = FemLayout::of(&geometry).unwrap();
+        let (info, closes) = layout(&geometry, geometry.boundary as usize);
+        assert_eq!((made.info, made.closes), (info, closes));
+        // it is taken with its own surface, and not with one of as many triangles alone
+        let made = FemLayout::of(&geometry).unwrap();
+        assert!(made.fits(&geometry));
+        let mut another = geometry.clone();
+        another.positions.push([9.0, 9.0, 9.0]);
+        assert!(!made.fits(&another), "a position more");
+        another = geometry.clone();
+        another.boundary -= 1;
+        assert!(!made.fits(&another), "another boundary");
+        another = geometry.clone();
+        another.triangles.pop();
+        another.cell_of.pop();
+        assert!(!made.fits(&another), "a triangle less");
+        geometry.triangles[0][0] = u32::MAX;
+        assert_eq!(FemLayout::of(&geometry), None, "it names no position");
+        geometry = closed_box(3);
+        geometry.cell_of.pop();
+        assert_eq!(FemLayout::of(&geometry), None, "a triangle has no cell");
     }
 
     #[test]

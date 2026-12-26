@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "Edge 1 does not name its vertices from the lowest to the highest.",
+    "says": "cannot load the mesh: PETSc error 62: invalid mesh: the edge [5, 2] names a vertex which is not there, or is not ordered"
+  }
+}

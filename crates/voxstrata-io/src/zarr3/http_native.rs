@@ -89,14 +89,21 @@ impl Transport for HttpStore {
         })
     }
 
-    async fn bytes(&self, key: &str, mut body: ureq::Body) -> Result<Vec<u8>, DataError> {
+    async fn bytes(
+        &self,
+        key: &str,
+        mut body: ureq::Body,
+        most: u64,
+    ) -> Result<Option<Vec<u8>>, DataError> {
         let mut bytes = Vec::new();
-        body.with_config()
+        let read = body
+            .with_config()
             .limit(u64::MAX)
             .reader()
+            .take(most.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| failed(&self.url(key), e.to_string()))?;
-        Ok(bytes)
+        Ok((read as u64 <= most).then_some(bytes))
     }
 
     fn url(&self, key: &str) -> String {
@@ -170,6 +177,14 @@ impl Store for HttpStore {
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
         Box::pin(async move { self.get_blocking(key, range) })
+    }
+
+    fn whole<'a>(
+        &'a self,
+        key: &'a str,
+        most: u64,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        Box::pin(ranges::whole(self, key, most))
     }
 
     fn place(&self) -> Option<String> {

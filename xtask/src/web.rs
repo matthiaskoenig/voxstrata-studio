@@ -58,10 +58,27 @@ const WASM_FEATURES: [&str; 7] = [
     "--enable-multivalue",
 ];
 
-/// Build the web app; its directory.
+/// Build the web app; its directory (`web` in the target directory).
 pub fn build() -> Option<PathBuf> {
+    build_into("web")
+}
+
+/// Build the web app into `dir` of the target directory; that directory. One is built at a time:
+/// checkouts may share the target directory, and each takes the wasm cargo made for it.
+pub fn build_into(dir: &str) -> Option<PathBuf> {
     let target = target_dir();
-    let out = target.join("web");
+    let out = target.join(dir);
+    let lock = std::fs::create_dir_all(&out)
+        .and_then(|()| std::fs::File::create(target.join("web.lock")))
+        .and_then(|file| file.lock().map(|()| file));
+    // (it is held to the end of the build)
+    let _lock = match lock {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("{}: {e}", target.join("web.lock").display());
+            return None;
+        }
+    };
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     if !run(Command::new(&cargo).args([
         "build",

@@ -10,7 +10,14 @@ use voxstrata_data::DataError;
 /// inserts what a reader of a clone reads.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
-    keys: Arc<RwLock<HashMap<String, Kept>>>,
+    keys: Arc<RwLock<Keys>>,
+}
+
+/// The keys, and the bytes of them all together, which nothing has to walk them for.
+#[derive(Debug, Default)]
+struct Keys {
+    kept: HashMap<String, Kept>,
+    bytes: u64,
 }
 
 /// The bytes of a key and when they were set, s since 1970-01-01 UTC.
@@ -38,15 +45,20 @@ impl MemoryStore {
 
     /// Set the bytes of `key` (over what it held).
     pub fn insert(&self, key: &str, bytes: impl Into<Arc<[u8]>>) {
-        self.keys
-            .write()
-            .expect("the keys")
-            .insert(key.to_owned(), (bytes.into(), now()));
+        let bytes = bytes.into();
+        let mut keys = self.keys.write().expect("the keys");
+        keys.bytes += bytes.len() as u64;
+        if let Some((before, _)) = keys.kept.insert(key.to_owned(), (bytes, now())) {
+            keys.bytes -= before.len() as u64;
+        }
     }
 
     /// Remove `key`.
     pub fn remove(&self, key: &str) {
-        self.keys.write().expect("the keys").remove(key);
+        let mut keys = self.keys.write().expect("the keys");
+        if let Some((before, _)) = keys.kept.remove(key) {
+            keys.bytes -= before.len() as u64;
+        }
     }
 
     /// The bytes `key` holds now (none: no such key), read at once: what a writer of the store
@@ -55,6 +67,7 @@ impl MemoryStore {
         self.keys
             .read()
             .expect("the keys")
+            .kept
             .get(key)
             .map(|(bytes, _)| bytes.clone())
     }
@@ -65,6 +78,7 @@ impl MemoryStore {
             .keys
             .read()
             .expect("the keys")
+            .kept
             .iter()
             .map(|(k, (bytes, _))| (k.clone(), bytes.clone()))
             .collect();
@@ -74,18 +88,14 @@ impl MemoryStore {
 
     /// The bytes of every key, together.
     pub fn size(&self) -> u64 {
-        self.keys
-            .read()
-            .expect("the keys")
-            .values()
-            .map(|(bytes, _)| bytes.len() as u64)
-            .sum()
+        self.keys.read().expect("the keys").bytes
     }
 
     /// The bytes of `key` in `range`, read at once (none: no such key): what [`Store::get`]
     /// answers.
     pub fn read(&self, key: &str, range: ByteRange) -> Result<Option<Vec<u8>>, DataError> {
-        let Some((bytes, _)) = self.keys.read().expect("the keys").get(key).cloned() else {
+        let kept = self.keys.read().expect("the keys").kept.get(key).cloned();
+        let Some((bytes, _)) = kept else {
             return Ok(None);
         };
         let size = bytes.len() as u64;
@@ -125,7 +135,30 @@ impl MemoryStore {
         self.keys
             .read()
             .expect("the keys")
+            .kept
             .get(key)
             .map(|(_, at)| *at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_size_follows_what_is_set_again_and_removed() {
+        let store = MemoryStore::new();
+        let walked = |store: &MemoryStore| {
+            let entries = store.entries().into_iter();
+            entries.map(|(_, bytes)| bytes.len() as u64).sum::<u64>()
+        };
+        for (key, bytes) in [("a", 5), ("b", 7), ("a", 2), ("a", 9), ("c", 0)] {
+            store.clone().insert(key, vec![0; bytes]);
+            assert_eq!(store.size(), walked(&store), "{key} {bytes}");
+        }
+        assert_eq!(store.size(), 16);
+        store.remove("a");
+        store.remove("nothing");
+        assert_eq!((store.size(), walked(&store)), (7, 7));
     }
 }

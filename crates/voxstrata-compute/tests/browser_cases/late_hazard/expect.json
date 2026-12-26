@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "invalid SBML hazard increment",
+    "part": "study",
+    "pointer": "/cells/model"
+  }
+}

@@ -77,6 +77,11 @@ fn on_dark(ui: &mut Ui) {
         w.bg_stroke.color = line;
     }
     v.widgets.noninteractive.bg_stroke.color = o.line;
+    let mut styles = ui.style().text_styles.clone();
+    for font in styles.values_mut() {
+        *font = crate::font_in(ui, font.clone());
+    }
+    ui.style_mut().text_styles = styles;
 }
 
 /// What `content` draws over a view in the space `builder` gives, without an overlay's ground:
@@ -98,7 +103,19 @@ pub fn overlay<R>(
     id: Id,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    laid_out(ui, view, corner, id, true, content)
+    laid_out(ui, view, corner, id, Ground::Clear, content)
+}
+
+/// [`overlay`] on a ground through which nothing of the view is seen: for a list that lies over a
+/// picture with bright or busy parts.
+pub fn overlay_opaque<R>(
+    ui: &mut Ui,
+    view: Rect,
+    corner: Corner,
+    id: Id,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    laid_out(ui, view, corner, id, Ground::Opaque, content)
 }
 
 /// The room of the overlay `id` in `corner` of `view`, which is not drawn: `content` is laid
@@ -112,16 +129,26 @@ pub fn overlay_room<R>(
     id: Id,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    laid_out(ui, view, corner, id, false, content)
+    laid_out(ui, view, corner, id, Ground::Unseen, content)
 }
 
-/// [`overlay`], drawn or (not `seen`) laid out alone.
+/// What an overlay stands on.
+#[derive(Clone, Copy, PartialEq)]
+enum Ground {
+    /// The view is seen through it a little.
+    Clear,
+    Opaque,
+    /// Nothing is drawn: the overlay is laid out alone.
+    Unseen,
+}
+
+/// [`overlay`] on `ground`.
 fn laid_out<R>(
     ui: &mut Ui,
     view: Rect,
     corner: Corner,
     id: Id,
-    seen: bool,
+    ground: Ground,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let t = theme(ui.ctx());
@@ -136,11 +163,14 @@ fn laid_out<R>(
         .with_class(crate::ON_OVERLAY);
     let inner = ui.scope_builder(content_builder, |ui| {
         ui.set_clip_rect(view.intersect(ui.clip_rect()));
-        if !seen {
+        if ground == Ground::Unseen {
             ui.set_invisible();
         }
         Frame::new()
-            .fill(p.overlay)
+            .fill(match ground {
+                Ground::Opaque => p.overlay.to_opaque(),
+                Ground::Clear | Ground::Unseen => p.overlay,
+            })
             .stroke(Stroke::new(1.0, p.overlay_line))
             .corner_radius(CornerRadius::same(t.radii.control))
             .inner_margin(Margin::symmetric(8, 4))
@@ -148,7 +178,9 @@ fn laid_out<R>(
                 offset: [0, 4],
                 blur: 14,
                 spread: 0,
-                color: p.shadow,
+                // (it lies on a view, which is dark in every theme: the shadow of a dark ground,
+                // so that the same words stand on the same ground in both themes)
+                color: t.on_overlay().palette.shadow,
             })
             .show(ui, |ui| {
                 on_dark(ui);
@@ -232,6 +264,13 @@ pub fn scale_bar_backed(ui: &mut Ui, pixels: f32, label: &str) -> Response {
 
 /// A scale bar ([`scale_bar`]), `backed` on an overlay's backing ([`scale_bar_backed`]).
 fn bar(ui: &mut Ui, pixels: f32, label: &str, backed: bool) -> Response {
+    over_view(ui, UiBuilder::new(), |ui| {
+        bar_over(ui, pixels, label, backed)
+    })
+}
+
+/// What [`bar`] draws, over a view.
+fn bar_over(ui: &mut Ui, pixels: f32, label: &str, backed: bool) -> Response {
     let t = theme_in(ui);
     let p = t.palette;
     let g = galley(

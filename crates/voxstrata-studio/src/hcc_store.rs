@@ -73,7 +73,7 @@ pub struct HccStore {
 }
 
 /// The JSON bytes of `value`.
-fn bytes_of(value: &Value) -> Vec<u8> {
+pub(crate) fn bytes_of(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap_or_default()
 }
 
@@ -85,7 +85,7 @@ pub fn now_s() -> f64 {
 }
 
 /// The smallest and largest finite value of `values`.
-fn range_of(values: &[f32]) -> Option<[f32; 2]> {
+pub(crate) fn range_of(values: &[f32]) -> Option<[f32; 2]> {
     let (lo, hi) = values
         .iter()
         .filter(|v| v.is_finite())
@@ -96,7 +96,7 @@ fn range_of(values: &[f32]) -> Option<[f32; 2]> {
 }
 
 /// The record of input file `name` of `bytes`, stored as `inputs/<name>`.
-fn input_record(name: &str, bytes: &[u8]) -> contracts::InputFile {
+pub(crate) fn input_record(name: &str, bytes: &[u8]) -> contracts::InputFile {
     let digest = sha2::Sha256::digest(bytes);
     contracts::InputFile {
         name: name.to_owned(),
@@ -108,7 +108,7 @@ fn input_record(name: &str, bytes: &[u8]) -> contracts::InputFile {
 
 /// The OME time axis of `times`: its step and its first where they are uniform, else the
 /// index of the time (scale 1, translation 0, no unit).
-fn time_axis(times: &[f64]) -> (f64, f64, bool) {
+pub(crate) fn time_axis(times: &[f64]) -> (f64, f64, bool) {
     match times {
         [] => (1.0, 0.0, false),
         [t] => (1.0, *t, true),
@@ -507,7 +507,7 @@ impl HccStore {
 }
 
 /// The group of an image: `fields/<name>` at each time, else `properties/<name>`.
-fn image_path(timed: bool, name: &str) -> String {
+pub(crate) fn image_path(timed: bool, name: &str) -> String {
     if timed {
         format!("fields/{name}")
     } else {
@@ -517,7 +517,7 @@ fn image_path(timed: bool, name: &str) -> String {
 
 /// The metadata of a Zarr v3 array of `shape` in chunks of `chunks`, its values `dtype`
 /// little endian, uncompressed.
-fn array_meta(
+pub(crate) fn array_meta(
     shape: &[usize],
     chunks: &[usize],
     dtype: &str,

@@ -10,10 +10,18 @@
 //! the bearer token [`LOCKED_TOKEN`] (as `voxstrata serve` answers), else 401, and `/locked/open/`
 //! so to a page of another host too. A path under
 //! `/to/<port>/` is answered with a redirect to the rest of it on that port of 127.0.0.1 (a
-//! server which sends its reader to another host). A path of no file whose `.json` is one is answered with
-//! that, and whose `.events` is one with its server-sent events, the stream then held open: a
-//! static stand-in of a server's API (`api.json`, `api/events.events`). The requests are told
-//! as they come ([`Served::asked`]).
+//! server which sends its reader to another host); one under `/silent/` is never answered. A path
+//! of no file whose `.json` is one is answered with that, and whose `.events` is one with its
+//! server-sent events, the stream then held open: a static stand-in of a server's API
+//! (`api.json`, `api/events.events`). A file with a `<file>.cookie` beside it is answered with
+//! that cookie set. The requests are told as they come ([`Served::asked`]).
+//!
+//! Beside the host, for tests: stand-ins of the programs Studio starts ([`fakes`]), of the
+//! model editor's service ([`compose`]) and of the page of an editor ([`editor`]).
+
+pub mod compose;
+pub mod editor;
+pub mod fakes;
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -166,6 +174,11 @@ fn answer(mut stream: TcpStream, root: &Path, told: &Sender<String>) -> std::io:
         }
         asked.path = format!("/{rest}");
     }
+    if asked.path.starts_with("/silent/") {
+        // (until the client goes)
+        let mut rest = Vec::new();
+        return std::io::Read::read_to_end(&mut reader, &mut rest).map(|_| ());
+    }
     if let Some((port, rest)) = asked
         .path
         .strip_prefix("/to/")
@@ -284,7 +297,26 @@ fn answer_file(mut stream: TcpStream, root: &Path, asked: &Request) -> std::io::
         }
         file = file.with_extension("json");
     }
-    let (status, body, kind) = match (inside, std::fs::read(&file)) {
+    // (a file that is elsewhere: `<file>.redirect` holds the address it is sent on to)
+    let mut elsewhere = file.clone().into_os_string();
+    elsewhere.push(".redirect");
+    if let (true, Ok(to)) = (inside, std::fs::read_to_string(&elsewhere)) {
+        return write!(
+            stream,
+            "HTTP/1.1 302 Found\r\nLocation: {}\r\n{headers}Content-Length: 0\r\n\
+             Connection: close\r\n\r\n",
+            to.trim()
+        );
+    }
+    // (a file which sets a cookie, as a page with a sign-in does: `<file>.cookie` holds it; it is
+    // itself none to read)
+    let mut cookie = file.clone().into_os_string();
+    cookie.push(".cookie");
+    let is_cookie = file.extension().is_some_and(|e| e == "cookie");
+    if let (true, Ok(cookie)) = (inside, std::fs::read_to_string(&cookie)) {
+        headers.push_str(&format!("Set-Cookie: {}\r\n", cookie.trim()));
+    }
+    let (status, body, kind) = match (inside && !is_cookie, std::fs::read(&file)) {
         (true, Ok(body)) => {
             let kind = match file.extension().and_then(|e| e.to_str()) {
                 Some("html") => "text/html; charset=utf-8",

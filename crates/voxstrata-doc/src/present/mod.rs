@@ -884,7 +884,7 @@ impl Presenter {
         self.samples.get(name).is_some_and(open_in_log)
     }
 
-    /// A sample of the values of image `name` ([`voxstrata_pipeline::range::sample`]): it says
+    /// A sample of the values of image `name` ([`voxstrata_pipeline::range::Sample`]): it says
     /// whether the image opens in log, and where a log range from 0 starts.
     pub fn set_sample(&mut self, name: &str, sample: LogHistogram) {
         self.samples.insert(name.to_owned(), sample);

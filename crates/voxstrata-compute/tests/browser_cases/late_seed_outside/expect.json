@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "the seed contains no voxel centers",
+    "part": "study",
+    "pointer": "/voxel/exclusive"
+  }
+}

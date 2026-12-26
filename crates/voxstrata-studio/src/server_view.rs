@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use egui::{Color32, RichText, Ui};
+use voxstrata_compute::run::server::host_port;
 use voxstrata_compute::serve::{
     EventStream, RunRecord, RunState, ServeClient, ServeError, ServeInfo, ServeMessage, StoreEntry,
     StoreState, StreamEvent, Url,
@@ -100,15 +101,6 @@ pub struct ServerView {
     /// The store being opened.
     opening: Option<String>,
     stopping: HashSet<String>,
-}
-
-/// The server's address in words: host and port.
-fn host_port(url: &Url) -> String {
-    match (url.host_str(), url.port_or_known_default()) {
-        (Some(host), Some(port)) => format!("{host}:{port}"),
-        (Some(host), None) => host.to_owned(),
-        _ => url.to_string(),
-    }
 }
 
 impl ServerView {
@@ -451,7 +443,7 @@ impl ServerView {
             }
             TokenAction::Cancel | TokenAction::None => {}
         }
-        if let NewRunAction::Start(request) = self.form.show(ctx) {
+        if let NewRunAction::Start(request) = self.form.show(ctx, self.client.base()) {
             let client = self.client.clone();
             self.calls
                 .spawn(async move { Call::Started(client.start(request).await) });

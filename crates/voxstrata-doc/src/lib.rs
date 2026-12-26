@@ -1,15 +1,21 @@
-//! The view/1 document of voxstrata-studio: sources, pipeline, layers and their visual mapping,
-//! views, time; commands, undo and patches.
+//! The documents of voxstrata-studio: what a window shows (view/1) and the study being built.
 //!
 //! A [`Document`] is what a window shows of a store, panel by panel, and what its panels share.
 //! It is written as JSON (its [`schema`]) and as the query of a URL, Studio's own grammar
 //! ([`query`], `docs/url.md`: [`Document::from_query`], [`Document::to_query`]).
+//!
+//! A [`builder::StudyDoc`] is a study and its scene as they are written. It is changed by
+//! [`command`]s, each a step of undo.
 
+pub mod builder;
+pub mod command;
 mod document;
 mod flow;
 pub mod format;
 pub mod hcc;
 pub mod lobule;
+#[cfg(feature = "serde")]
+mod pairs;
 pub mod present;
 pub mod query;
 pub mod said;

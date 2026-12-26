@@ -151,6 +151,44 @@ fn load_again_from_the_cache(window: &web_sys::Window) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Keep the draft of a study as the page is hidden or left: it may not be shown again. What was
+/// edited last is written down at once; where that cannot be, the browser asks whether to leave.
+fn keep_the_draft_on_leaving(window: &web_sys::Window, handle: &WebHandle) -> Result<(), JsValue> {
+    let runner = handle.runner.clone();
+    let hide = Closure::<dyn FnMut()>::new(move || {
+        let document = web_sys::window().and_then(|w| w.document());
+        if document.is_some_and(|d| d.hidden())
+            && let Some(mut app) = runner.app_mut::<voxstrata_studio::StudioApp>()
+        {
+            app.leave_page();
+            app.keep_draft();
+        }
+    });
+    let of = handle.runner.clone();
+    let leave = Closure::<dyn FnMut()>::new(move || {
+        if let Some(mut app) = of.app_mut::<voxstrata_studio::StudioApp>() {
+            app.leave_page();
+        }
+    });
+    window.add_event_listener_with_callback("pagehide", leave.as_ref().unchecked_ref())?;
+    leave.forget();
+    let of = handle.runner.clone();
+    let ask = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        if let Some(mut app) = of.app_mut::<voxstrata_studio::StudioApp>()
+            && !app.leave_page()
+        {
+            event.prevent_default();
+        }
+    });
+    window.add_event_listener_with_callback("beforeunload", ask.as_ref().unchecked_ref())?;
+    ask.forget();
+    let document = window.document().ok_or("no document")?;
+    // (a reload hides the page as well)
+    document.add_event_listener_with_callback("visibilitychange", hide.as_ref().unchecked_ref())?;
+    hide.forget();
+    Ok(())
+}
+
 /// Start Studio on the canvas `canvas_id`; the wasm `module` (compiled once by the page)
 /// starts the workers. The page owns its address: the view is written to it as it changes
 /// (its token kept in the tab's history), and the workers stop as it goes into the
@@ -167,7 +205,8 @@ pub async fn start(
     crate::leaving::on_the_page(&window)?;
     load_again_from_the_cache(&window)?;
     let location = window.location();
-    let page = PageLink::read(&location.search()?);
+    let mut page = PageLink::read(&location.search()?);
+    let editor = page.take_editor(&location.href()?);
     let token = page_token(&window, &page)?;
     let canvas = window
         .document()
@@ -177,7 +216,8 @@ pub async fn start(
     // a link of the view opens this page
     let link_base = format!("{}{}", location.origin()?, location.pathname()?);
     let options = page.clone();
-    run(Embedding {
+    let under = canvas.clone();
+    let handle = run(Embedding {
         canvas,
         module,
         base: base_url(&window),
@@ -191,7 +231,26 @@ pub async fn start(
             isolation.as_deref().unwrap_or("failed"),
         ),
         form: true,
-        hooks: Box::new(move |app| {
+        // (another page of the origin keeps its own)
+        drafts: Some(std::rc::Rc::new(crate::drafts::Browser::new(
+            &location.pathname()?,
+        ))),
+        hooks: Box::new(move |app, cc| {
+            let app = match editor {
+                Some(Ok(address)) => match crate::editor::Frame::new(address.clone(), under, cc) {
+                    Ok(frame) => app.with_editor_pane(address, Box::new(frame)),
+                    Err(why) => {
+                        web_sys::console::warn_1(&why);
+                        app.with_warning(
+                            "The model editor of the link is not shown: this browser made no frame \
+                             for it. Its console says why."
+                                .to_owned(),
+                        )
+                    }
+                },
+                Some(Err(why)) => app.with_warning(why),
+                None => app,
+            };
             let app = match crate::folder::picker() {
                 Some(pick) => app.with_folder_picker(pick),
                 None => app,
@@ -203,5 +262,7 @@ pub async fn start(
                 }))
         }),
     })
-    .await
+    .await?;
+    keep_the_draft_on_leaving(&window, &handle)?;
+    Ok(handle)
 }

@@ -982,6 +982,7 @@ pub(crate) fn pressure_layer(segments: Arc<[Segment]>) -> (u64, LayerKind) {
             width_px: PRESSURE_CORE.1,
             halo: Some(PRESSURE_HALO),
             opacity: 1.0,
+            on_top: false,
         }),
     )
 }
@@ -1015,6 +1016,7 @@ pub(crate) fn lines_layer(segments: Arc<[Segment]>, speed: &SpeedPlan) -> (u64, 
             width_px: FLOW_LINE_PX,
             halo: None,
             opacity: 1.0,
+            on_top: false,
         }),
     )
 }
@@ -1085,6 +1087,7 @@ impl Flow {
                         width_px: OUTLINE_PX,
                         halo: Some((look.background, OUTLINE_HALO_PX)),
                         opacity: 1.0,
+                        on_top: false,
                     }),
                 )
             })

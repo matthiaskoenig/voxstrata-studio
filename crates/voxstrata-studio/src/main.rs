@@ -1,5 +1,6 @@
-//! `voxstrata-studio [<store> [<field>] | <link>]`: open a store, a link's view (`docs/url.md`:
-//! a link Copy link gave, or its query `?store=...&p1.var=...`), or the synthetic field with
+//! `voxstrata-studio [<store> [<field>] | <study.json> | <link>]`: open a store, a study in Build
+//! mode, a link's view (`docs/url.md`: a link Copy link gave, or its query
+//! `?store=...&p1.var=...`), or the synthetic field with
 //! `--synthetic <edge>`; without either the window offers to open one; `--screenshot <png>` saves the window once
 //! every brick arrived and closes it, or fails when the window did not open, or did not settle,
 //! within `--wait`. A store may be an address (`http://host:port/...`): of a store
@@ -9,6 +10,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
+    // no program Studio started outlives it, and no file stays half written, not after a panic either
+    let _finish = voxstrata_studio::ending::FinishOnDrop;
+    // nor after a signal, which unwinds nothing
+    if let Err(e) = voxstrata_studio::signals::watch() {
+        eprintln!("Studio does not watch for signals: {e}");
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut synthetic: Option<u32> = None;
     let mut screenshot: Option<std::path::PathBuf> = None;
@@ -56,10 +63,11 @@ fn main() -> eframe::Result {
             }
             "-h" | "--help" => {
                 println!(
-                    "voxstrata-studio [<store> [<field>] | <link>] [--synthetic <edge>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
-                     without a store or a link the window offers to open one\n\
+                    "voxstrata-studio [<store> [<field>] | <study.json> | <link>] [--synthetic <edge>] [--screenshot <png>] [--bench <s>] [--wait <s>] [--size <WxH>]\n\n\
+                     without a store, a study or a link the window offers to open one\n\
                      <store>: a directory, or the address of a store or of a server (voxstrata serve);\n\
                      \x20 a server's token: #token=<token> in its address, or VOXSTRATA_TOKEN\n\
+                     <study.json>: a study, opened to be edited (Build mode)\n\
                      <link>: a view's link (Copy link), or its query: '?store=<store>&p1.var=<field>'\n\
                      \x20 with the geometry, the slide, the time, the pins and the camera (docs/url.md)\n\
                      --screenshot: save the window once every brick arrived, then close\n\
@@ -88,6 +96,8 @@ fn main() -> eframe::Result {
             // the window said so itself when it gave up, and is closing
             if voxstrata_studio::gave_up_waiting().is_none() {
                 eprintln!("{why}");
+                // (an exit drops nothing)
+                voxstrata_studio::ending::finish();
                 std::process::exit(1);
             }
         });
@@ -128,6 +138,11 @@ fn main() -> eframe::Result {
             });
             let app = app.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             let app = app.settle_within(wait);
+            // (a picture and a measurement are the same whatever the user set)
+            let app = match voxstrata_studio::settings::folder() {
+                Some(folder) if !strict => app.with_settings(folder),
+                _ => app,
+            };
             let app = match pulse {
                 Some(pulse) => app.watched(pulse),
                 None => app,
@@ -142,6 +157,8 @@ fn main() -> eframe::Result {
             }))
         }),
     );
+    // (here too, since the exit below drops nothing; the window is closed: this may wait)
+    voxstrata_studio::ending::finish();
     if let Some(apart) = &apart {
         // (written when the window closes; a run which wrote none left none)
         let _ = std::fs::remove_file(apart);

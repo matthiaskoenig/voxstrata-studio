@@ -1,0 +1,76 @@
+{
+  "version": "study/1",
+  "scene": "scene.json",
+  "perfusion": {
+    "viscosity": 0.0024,
+    "k_across": 0.0175,
+    "boundaries": [
+      {
+        "tag": "portal",
+        "pressure": 390
+      },
+      {
+        "tag": "vein",
+        "pressure": 0
+      }
+    ]
+  },
+  "fields": [
+    {
+      "id": "D",
+      "diffusion": 700,
+      "porosity": 0.15,
+      "advection": true,
+      "boundaries": [
+        {
+          "tag": "portal",
+          "dirichlet": 1
+        }
+      ]
+    }
+  ],
+  "time": {
+    "dt": 5,
+    "end": 30,
+    "outputs": [
+      0,
+      10,
+      20,
+      30
+    ]
+  },
+  "cells": {
+    "model": "cells.xml",
+    "time_unit_s": 60,
+    "species": [
+      {
+        "field": "D",
+        "species": "D_blood"
+      }
+    ],
+    "volumes": {
+      "blood": "V_blood",
+      "cells": "V_cells"
+    },
+    "parameters": [
+      {
+        "id": "position",
+        "value": {
+          "map": "zonation",
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        }
+      }
+    ],
+    "split_step": 10,
+    "solver": "engine"
+  }
+}

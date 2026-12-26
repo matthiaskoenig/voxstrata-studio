@@ -1,0 +1,43 @@
+{
+  "version": "scene/1",
+  "dimension": 2,
+  "units": {
+    "length": "um"
+  },
+  "mesh": {
+    "format": "lobules",
+    "lobule_radius_um": 300,
+    "rings": 0,
+    "jitter": 0,
+    "seed": 0,
+    "centre": {
+      "radius_um": 30,
+      "tag": "vein"
+    },
+    "corner": {
+      "radius_um": 25,
+      "tag": "portal"
+    },
+    "outer_tag": "edge",
+    "area_tag": "tissue",
+    "size": {
+      "wall_um": 20,
+      "interior_um": 50
+    },
+    "zonation": {
+      "map": "zonation"
+    }
+  },
+  "maps": [
+    {
+      "id": "stain",
+      "path": "stain.tif",
+      "units": "1",
+      "um_per_px": 2,
+      "origin_um": [
+        0,
+        0
+      ]
+    }
+  ]
+}

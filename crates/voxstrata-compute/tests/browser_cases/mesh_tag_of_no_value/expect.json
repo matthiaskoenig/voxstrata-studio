@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "The tag 'portal' has no whole number as its value.",
+    "says": "the mesh is not a mesh.json: missing field `value`"
+  }
+}

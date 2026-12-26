@@ -31,10 +31,23 @@ pub const REDIRECT_WITH_TOKEN: &str = "its server sends the reader on to another
      (a redirect). A read with a token follows none, so that the token reaches no other \
      server. Give the address the store is at now.";
 
-fn error(what: &str, e: impl std::fmt::Debug) -> DataError {
+/// What the browser threw, in its words: the message of an error, or the text that was thrown.
+/// Never as a program prints the value (`JsValue(TypeError: ...)`): it reaches the window.
+pub(crate) fn thrown(e: &JsValue) -> String {
+    let message = match e.dyn_ref::<js_sys::Error>() {
+        Some(error) => String::from(error.message()),
+        None => e.as_string().unwrap_or_default(),
+    };
+    match message.trim() {
+        "" => "the browser gave no reason".to_owned(),
+        message => message.to_owned(),
+    }
+}
+
+fn error(what: &str, e: JsValue) -> DataError {
     DataError::Store {
         what: what.to_owned(),
-        message: format!("{e:?}"),
+        message: thrown(&e),
     }
 }
 
@@ -187,18 +200,32 @@ impl Transport for HttpStore {
         })
     }
 
-    async fn bytes(&self, key: &str, (response, signal): Self::Body) -> Result<Vec<u8>, DataError> {
+    async fn bytes(
+        &self,
+        key: &str,
+        (response, signal): Self::Body,
+        most: u64,
+    ) -> Result<Option<Vec<u8>>, DataError> {
         let url = self.url(key);
-        let buffer = JsFuture::from(response.array_buffer().map_err(|e| error(&url, e))?)
-            .await
-            .map_err(|e| {
-                if signal.aborted() {
-                    failed(&url, format!("no answer in {TIMEOUT_SECONDS} s"))
-                } else {
-                    error(&url, e)
-                }
-            })?;
-        Ok(Uint8Array::new(&buffer).to_vec())
+        let lost = |e: JsValue| {
+            if signal.aborted() {
+                failed(&url, format!("no answer in {TIMEOUT_SECONDS} s"))
+            } else {
+                error(&url, e)
+            }
+        };
+        if most < u64::MAX {
+            let mut left = most;
+            let room = |bytes: u64| {
+                let less = left.checked_sub(bytes);
+                left = less.unwrap_or(left);
+                less.is_some()
+            };
+            return crate::plain::body(&response, room).await.map_err(lost);
+        }
+        let buffer = response.array_buffer().map_err(|e| error(&url, e))?;
+        let buffer = JsFuture::from(buffer).await.map_err(lost)?;
+        Ok(Some(Uint8Array::new(&buffer).to_vec()))
     }
 
     fn url(&self, key: &str) -> String {
@@ -217,6 +244,14 @@ impl Store for HttpStore {
         range: ByteRange,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
         Box::pin(ranges::read(self, key, range))
+    }
+
+    fn whole<'a>(
+        &'a self,
+        key: &'a str,
+        most: u64,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, DataError>> {
+        Box::pin(ranges::whole(self, key, most))
     }
 
     fn place(&self) -> Option<String> {

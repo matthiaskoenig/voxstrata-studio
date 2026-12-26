@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Level 2, whose defaults a file may leave out. Every role a species has in a reaction: A is
+     used up, B is made, E only modifies, X is used up but held by the boundary condition, F is in
+     no reaction, C is constant. The parameter of the kinetic law is not one of the model. -->
+<sbml xmlns="http://www.sbml.org/sbml/level2/version4" level="2" version="4">
+  <model id="roles">
+    <listOfCompartments>
+      <compartment id="cell" size="1e-12"/>
+      <compartment id="outside" units="volume" constant="false"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="cell" initialConcentration="1"/>
+      <species id="B" name="the product" compartment="cell" initialConcentration="0"/>
+      <species id="E" compartment="cell" initialConcentration="1"/>
+      <species id="X" compartment="outside" initialConcentration="1" boundaryCondition="true"/>
+      <species id="F" compartment="outside" initialConcentration="1" boundaryCondition="false"/>
+      <species id="C" compartment="outside" initialConcentration="1" constant="true"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="Vmax" value="2"/>
+      <parameter id="free" value="3" constant="false"/>
+    </listOfParameters>
+    <listOfReactions>
+      <reaction id="r1">
+        <listOfReactants>
+          <speciesReference species="A"/>
+          <speciesReference species="X"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference species="B"/>
+        </listOfProducts>
+        <listOfModifiers>
+          <modifierSpeciesReference species="E"/>
+        </listOfModifiers>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci>k</ci><ci>E</ci><ci>A</ci><ci>X</ci></apply>
+          </math>
+          <listOfParameters>
+            <parameter id="k" value="1"/>
+          </listOfParameters>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>

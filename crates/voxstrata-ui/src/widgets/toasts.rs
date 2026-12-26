@@ -67,6 +67,21 @@ impl Toasts {
         ctx.request_repaint();
     }
 
+    /// Takes over what `other` shows and counts, each toast with the time it has left: for a
+    /// window whose messages change their owner (a store that opens has its own), so that none is
+    /// cut off or told twice.
+    pub fn take_from(&mut self, other: &mut Toasts) {
+        let other = std::mem::take(other);
+        self.added += other.added;
+        self.told.extend(other.told);
+        let excess = self.told.len().saturating_sub(Self::TOLD_KEPT);
+        self.told.drain(..excess);
+        self.toasts.extend(other.toasts);
+        self.toasts.sort_by(|a, b| a.shown.total_cmp(&b.shown));
+        let excess = self.toasts.len().saturating_sub(Self::MAX);
+        self.toasts.drain(..excess);
+    }
+
     /// The number of toasts added so far (also those merged or gone).
     pub fn added(&self) -> usize {
         self.added
@@ -77,6 +92,11 @@ impl Toasts {
     /// `error` event).
     pub fn take_told(&mut self) -> Vec<(ToastKind, String)> {
         std::mem::take(&mut self.told)
+    }
+
+    /// What the toasts showing say, the oldest first.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.toasts.iter().map(|toast| toast.text.as_str())
     }
 
     /// The number of toasts showing.
@@ -130,14 +150,18 @@ impl Toasts {
                             color: p.shadow,
                         })
                         .show(ui, |ui| {
-                            ui.set_max_width(320.0);
+                            // (with its margins and those of the window)
+                            let room = ui.ctx().content_rect().width() - 56.0;
+                            ui.set_max_width(room.clamp(0.0, 480.0));
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(icon)
                                         .font(FontId::proportional(16.0))
                                         .color(color),
                                 );
-                                ui.label(egui::RichText::new(&toast.text).color(p.text));
+                                // (words in a row do not wrap by themselves)
+                                let text = egui::RichText::new(&toast.text).color(p.text);
+                                ui.add(egui::Label::new(text).wrap());
                             });
                         });
                 }
@@ -166,6 +190,27 @@ impl Toasts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_message_stays_in_a_narrow_window() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+        let mut toasts = Toasts::default();
+        let long = format!("It is not in /{} any more.", "a-folder/".repeat(30));
+        toasts.add(&ctx, ToastKind::Error, long, 5.0);
+        // (its place is known from the second pass on)
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| toasts.show(ui.ctx()));
+            output.textures_delta.clear();
+        }
+        let shown = ctx.memory(|m| m.area_rect(Id::unique("voxstrata-ui-toasts")));
+        let shown = shown.expect("it is shown");
+        assert!(screen.contains_rect(shown), "{shown:?}");
+    }
 
     #[test]
     fn toasts_merge_repeats_and_keep_at_most_four() {

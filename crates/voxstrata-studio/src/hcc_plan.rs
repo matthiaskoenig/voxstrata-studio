@@ -7,6 +7,8 @@
 
 use contracts::{Derivation, ImageInfo, ImageKind};
 use serde_json::{Value, json};
+use voxstrata_compute::run::browser::EXCLUSIVE_CELLS;
+pub use voxstrata_compute::run::browser::{ImageRead, LINEAGE, PlannedImage, STATES, WASM32_PAGES};
 use voxstrata_doc::hcc::{
     AXIS_UM, DAYS, DOSE_NM, ENGINE_MIB, EVENT_MINUTES, GRIDS, HccFlow, HccInit, HccModel, HccRun,
     KEEP_MIB, PRESSURE_PA, ROTATION_DEG,
@@ -23,35 +25,6 @@ pub const DAY_S: f64 = 86_400.0;
 
 /// The drug, the study's field.
 pub const DRUG: &str = "lenvatinib";
-
-/// The names of the exclusive model's states, value `k` the `k`-th: the categories of its
-/// image `cells.state`.
-pub const STATES: [&str; 5] = [
-    "Liver",
-    "Sensitive tumour",
-    "Resistant tumour",
-    "Dead",
-    "Cleared",
-];
-
-/// The cell outputs of the exclusive model the run writes besides its study's: its state and
-/// lineage, the living cells' and the debris' share.
-const EXCLUSIVE_CELLS: [&str; 7] = [
-    "state",
-    "clone",
-    "parent",
-    "cell_id",
-    "birth_s",
-    "phi_cells",
-    "phi_debris",
-];
-
-/// The lineage of the exclusive model exported exactly (uint32, `diagnostics/<id>`): its
-/// images are float32 previews, exact only below 2^24.
-pub const LINEAGE: [&str; 3] = ["clone", "parent", "cell_id"];
-
-/// The most a wasm32 memory holds, in pages of 64 KiB (4 GiB): the engine's limit at most.
-pub const WASM32_PAGES: u32 = 65_536;
 
 /// The axes of the vectors, x y z.
 const AXES: [&str; 3] = ["x", "y", "z"];
@@ -266,35 +239,6 @@ impl HccSettings {
             times
         }
     }
-}
-
-/// How the run worker reads an image of the run at an output time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ImageRead {
-    /// A field of the study (`field(id)`).
-    Field(String),
-    /// A cell output (`cellValues(id)`).
-    Cell(String),
-    /// The pressure (`pressure`) or a component of the velocity (`vx`, `vy`, `vz`)
-    /// (`property(id)`).
-    Property(String),
-    /// A component of a field's flux (`flux(id, axis)`).
-    Flux(String, u8),
-}
-
-/// An image the run writes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlannedImage {
-    /// Its name in the store (`lenvatinib`, `cells.state`, `velocity_x`).
-    pub name: String,
-    /// How the worker reads it.
-    pub read: ImageRead,
-    /// Whether it is written at each output time (`fields/`), else once (`properties/`).
-    pub timed: bool,
-    /// What it is.
-    pub info: ImageInfo,
-    /// The names of its values, where they are categories.
-    pub categories: Vec<String>,
 }
 
 /// An input file of the run, kept in its store (`inputs/<name>`).

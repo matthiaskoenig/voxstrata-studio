@@ -3,6 +3,19 @@
 use super::StudioApp;
 
 impl StudioApp {
+    /// Where the keys go: what is typed into the palette (none: it is closed), and whether a field
+    /// has the keyboard. A check that types waits for these.
+    fn keys_report(&self) -> serde_json::Value {
+        let palette = match &self.studio {
+            Some(s) => &s.palette,
+            None => &self.palette,
+        };
+        serde_json::json!({
+            "palette": palette.open.then(|| palette.query()),
+            "field": !palette.open && self.base.ctx.egui_wants_keyboard_input(),
+        })
+    }
+
     /// What the window shows, for a page's tests (`window.studio.stats()`): whether it rests,
     /// where its panels are drawn and on which adapters, the time shown, the bricks read, the probe's reading and the
     /// pinned points with their time courses.
@@ -43,6 +56,11 @@ impl StudioApp {
                 .map_or(egui::Rect::NOTHING, |r| r.timeline);
             return serde_json::json!({
                 "store": null,
+                "study": self.study_report(),
+                "editor": self.editor_report(),
+                "keys": self.keys_report(),
+                // what the messages over the window say
+                "messages": self.toasts.texts().collect::<Vec<_>>(),
                 "run": run,
                 "places": { "timeline": page(timeline) },
                 "written": 0,
@@ -273,6 +291,10 @@ impl StudioApp {
             "cameras": s.views.iter().map(|v| v.state()).collect::<Vec<_>>(),
         });
         // what the layers show, and whether somebody moved the first panel's camera
+        report["study"] = self.study_report();
+        report["editor"] = self.editor_report();
+        report["keys"] = self.keys_report();
+        report["messages"] = s.toasts.texts().collect();
         report["shown"] = serde_json::json!({
             "data": s.doc.shared.data_shown,
             "bounds": s.doc.shared.bounds_shown,

@@ -400,6 +400,17 @@ fn layout_at_390_px_and_1280_px() {
     check(all);
 }
 
+#[test]
+fn layout_of_three_panels_at_760_px() {
+    // the narrowest: both side panels are open
+    let (_dir, path) = store(3);
+    let mut all = SnapshotResults::new();
+    for (dark, name) in [(true, "panels_760_dark"), (false, "panels_760_light")] {
+        all.extend(snapshot(&path, [760.0, 640.0], dark, name));
+    }
+    check(all);
+}
+
 /// The snapshots compared, unless the run compares none (a GPU other than the reference's).
 fn check(results: SnapshotResults) {
     if std::env::var("VOXSTRATA_GOLDEN").as_deref() == Ok("skip") {
@@ -974,6 +985,160 @@ fn the_title_and_the_readout_end_before_the_tools_in_a_narrow_panel() {
             !readout.intersects(tools.expand(2.0)),
             "{what}: the readout {readout:?} under the tools {tools:?} of {panel:?}"
         );
+    }
+}
+
+#[test]
+fn every_panel_is_named_however_narrow() {
+    // three fields in a window whose side panels leave little: where the tools leave no room
+    // beside them for a name, the panel's number is with them
+    use voxstrata_doc::ViewKind;
+    let (_dir, path) = store(3);
+    let names = ["glucose", "oxygen", "lactate"];
+    for size in [
+        [320.0, 700.0],
+        [390.0, 844.0],
+        [720.0, 640.0],
+        [760.0, 400.0],
+        [760.0, 800.0],
+        [1280.0, 800.0],
+    ] {
+        for (view, dark) in [
+            (ViewKind::TwoD, true),
+            (ViewKind::TwoD, false),
+            (ViewKind::ThreeD, true),
+        ] {
+            let mut h = harness_of(&path, size);
+            settle(&mut h);
+            if !dark {
+                h.state_mut().set_light();
+            }
+            h.state_mut().show_variables(&names);
+            for panel in &mut h.state_mut().document_mut().panels {
+                panel.settings.view = view;
+            }
+            settle(&mut h);
+            for (index, name) in names.iter().enumerate() {
+                let what = format!("{view:?} at {size:?}, dark {dark}, panel {index}");
+                let chrome = h.state().panel_chrome(index).expect("the panel");
+                let of = |key: &str| {
+                    let mut all = chrome.overlays.iter();
+                    all.find(|(k, _)| *k == key).map(|(_, r)| *r)
+                };
+                let tools = of("tr").expect("the tools");
+                assert!(chrome.panel.contains_rect(tools), "{what}: {tools:?}");
+                // its name, or where there is no room for it its number, which says it on hover
+                let (says, within, least) = match of("tl") {
+                    Some(title) => {
+                        assert!(!title.intersects(tools), "{what}: {title:?} {tools:?}");
+                        ((*name).to_owned(), title, 24.0)
+                    }
+                    None => (format!("Panel {} \u{00b7} {name}", index + 1), tools, 5.0),
+                };
+                // (the side panels name the field too)
+                let label = h
+                    .query_all_by_label(&says)
+                    .find(|n| within.contains_rect(n.rect()))
+                    .unwrap_or_else(|| panic!("{what}: no {says} in {within:?}"));
+                assert!(label.rect().width() >= least, "{what}: {:?}", label.rect());
+            }
+            // it stays as it is: whether the number is there does not hang on itself
+            let tools = |h: &Harness<'static, StudioApp>| {
+                let chrome = h.state().panel_chrome(0).expect("the panel");
+                chrome.overlays.clone()
+            };
+            let before = tools(&h);
+            for _ in 0..4 {
+                h.step();
+                assert_eq!(tools(&h), before, "{view:?} at {size:?}, dark {dark}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_number_of_a_narrow_panel_says_its_name_on_hover() {
+    let (_dir, path) = store(3);
+    let mut h = harness_of(&path, [760.0, 640.0]);
+    settle(&mut h);
+    h.state_mut()
+        .show_variables(&["glucose", "oxygen", "lactate"]);
+    settle(&mut h);
+    let named = "Panel 2 \u{00b7} oxygen";
+    let chrome = h.state().panel_chrome(1).expect("the panel");
+    let panel = chrome.panel;
+    let number = h
+        .query_all_by_label(named)
+        .map(|n| n.rect())
+        .find(|r| panel.contains_rect(*r))
+        .expect("its number");
+    let buttons = h.get_by_label("Settings of panel 2").rect();
+    let off = number.center().y - buttons.center().y;
+    assert!(off.abs() <= 1.0, "{off} beside the middle of its buttons");
+    let before = h.query_all_by_label(named).count();
+    h.hover_at(number.center());
+    for _ in 0..60 {
+        h.step();
+    }
+    assert_eq!(h.query_all_by_label(named).count(), before + 1, "a tooltip");
+}
+
+#[test]
+fn the_text_over_the_panels_is_heavier_in_the_light_theme() {
+    // all of it, whatever draws it: what takes the plain font there is thinner than the rest
+    let (_dir, path) = store(3);
+    for size in [[1280.0, 800.0], [760.0, 640.0]] {
+        for three_d in [false, true] {
+            let mut h = harness_of(&path, size);
+            h.state_mut().set_light();
+            settle(&mut h);
+            h.state_mut()
+                .show_variables(&["glucose", "oxygen", "pressure"]);
+            if three_d {
+                h.state_mut().set_all_3d();
+            }
+            settle(&mut h);
+            let center = h.state().panel_chrome(0).expect("the panel").panel.center();
+            probe_at(&mut h, center);
+            for _ in 0..3 {
+                h.step();
+            }
+            let mut seen = 0;
+            for index in 0..3 {
+                let chrome = h.state().panel_chrome(index).expect("the panel");
+                let over: Vec<egui::Rect> = chrome
+                    .overlays
+                    .iter()
+                    .chain(&chrome.floating)
+                    .map(|(_, r)| *r)
+                    .chain(chrome.scale_bar)
+                    .map(|r| r.intersect(chrome.panel))
+                    .collect();
+                for clipped in &h.output().shapes {
+                    let egui::Shape::Text(text) = &clipped.shape else {
+                        continue;
+                    };
+                    let job = &text.galley.job;
+                    let at = text.visual_bounding_rect();
+                    if !over.iter().any(|r| r.expand(1.0).contains_rect(at))
+                        || !job.text.chars().any(|c| c.is_ascii_alphanumeric())
+                    {
+                        continue;
+                    }
+                    seen += 1;
+                    for section in &job.sections {
+                        let stated = section.format.coords.as_ref().last().map(|(_, w)| *w);
+                        let family = format!("{:?}", section.format.font_id.family);
+                        assert!(
+                            stated.map_or(family.contains("over-views"), |w| w > 600.0),
+                            "{size:?}, 3D {three_d}: {:?} in {family} at {stated:?}",
+                            job.text
+                        );
+                    }
+                }
+            }
+            assert!(seen > 10, "{seen} texts over the panels");
+        }
     }
 }
 

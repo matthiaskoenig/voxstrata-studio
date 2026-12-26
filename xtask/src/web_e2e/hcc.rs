@@ -300,12 +300,18 @@ process.exit(0);
 
 /// A scratch folder, emptied as it is made and taken away as it goes (a check which fails
 /// leaves none).
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(dir: PathBuf) -> Scratch {
+    /// The folder `name` in `out`, what the run serves: no other run has it.
+    pub(super) fn new(out: &Path, name: &str) -> Scratch {
+        let dir = out.join("scratch").join(name);
         let _ = std::fs::remove_dir_all(&dir);
         Scratch(dir)
+    }
+
+    pub(super) fn dir(&self) -> &Path {
+        &self.0
     }
 }
 
@@ -317,7 +323,10 @@ impl Drop for Scratch {
 
 /// What the browser downloads as `save` runs, saved into the scratch folder `dir`: the file's
 /// path. The browser is told where over the DevTools protocol (Node speaks it).
-fn downloaded(dir: &Path, save: impl FnOnce() -> Result<(), String>) -> Result<PathBuf, String> {
+pub(super) fn downloaded(
+    dir: &Path,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<PathBuf, String> {
     use std::io::{BufRead, BufReader};
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut node = std::process::Command::new("node")
@@ -353,7 +362,7 @@ fn downloaded(dir: &Path, save: impl FnOnce() -> Result<(), String>) -> Result<P
 
 /// The names of the entries of the ZIP archive `bytes`, by its central directory (each entry's
 /// local header where the directory says), or why it does not open.
-fn zip_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+pub(super) fn zip_names(bytes: &[u8]) -> Result<Vec<String>, String> {
     let u16_at = |at: usize| {
         bytes
             .get(at..at + 2)
@@ -453,7 +462,7 @@ fn states(base: &str, out: &Path) -> Result<(), String> {
     // page's address and history as they were
     let before = eval("() => [location.href, history.length]")?;
     // (a scratch folder beside the served one, emptied first and taken away after)
-    let scratch = Scratch::new(out.with_file_name("web-e2e-downloads"));
+    let scratch = Scratch::new(out, "downloads");
     let dir = scratch.0.clone();
     let file = downloaded(&dir, || press(&drawn, "download"))?;
     let saved = wait("the archive saved", Duration::from_secs(60), |s| {

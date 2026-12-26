@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "late": {
+    "says": "perfusion: PETSc error 92: See https://petsc.org/release/overview/linear_solve_table/ for possible LU and Cholesky solvers: Could not locate a solver type for factorization type ICC and matrix type shell.",
+    "part": "study",
+    "pointer": "/solver/petsc_options"
+  }
+}

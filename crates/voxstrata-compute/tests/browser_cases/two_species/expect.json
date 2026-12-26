@@ -1,0 +1,12 @@
+{
+  "refused": [
+    {
+      "part": "study",
+      "pointer": "/fields/1"
+    },
+    {
+      "part": "study",
+      "pointer": "/cells/species/1"
+    }
+  ]
+}

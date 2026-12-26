@@ -89,6 +89,26 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// `cargo build` at the root builds every crate but the stand-ins of the tests, whose programs
+    /// (fake-voxstrata, fake-compose) are not to lie in a release directory.
+    #[test]
+    fn the_root_builds_every_crate_but_the_tests_stand_ins() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let list = manifest.split("default-members = [").nth(1).unwrap();
+        let list = list.split(']').next().unwrap();
+        let mut listed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        listed.sort_unstable();
+        let mut crates: Vec<String> = std::fs::read_dir(root.join("crates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "voxstrata-devhost")
+            .map(|name| format!("crates/{name}"))
+            .collect();
+        crates.sort_unstable();
+        assert_eq!(listed, crates);
+    }
+
     fn package(name: &str, deps: &[(&str, Option<&str>)]) -> serde_json::Value {
         let deps: Vec<_> = deps
             .iter()

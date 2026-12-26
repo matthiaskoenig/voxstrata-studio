@@ -127,6 +127,8 @@ pub struct Dataset {
     /// Whether it is the store of a run in this page, written as it is shown: it opens at its
     /// last output time written.
     pub live: bool,
+    /// The number of the run in this page that Build mode shows the store of.
+    pub page_run: Option<u32>,
 }
 
 /// Why the open of a run's store kept nothing: its run was let go while it opened (stopped and
@@ -159,6 +161,7 @@ impl Dataset {
             opens_in_3d: false,
             shows_most: 0,
             live: false,
+            page_run: None,
         }
     }
 
@@ -207,6 +210,7 @@ impl Dataset {
             opens_in_3d: false,
             shows_most: 0,
             live: false,
+            page_run: None,
         })
     }
 
@@ -333,6 +337,7 @@ impl Dataset {
             opens_in_3d: false,
             shows_most: 0,
             live: false,
+            page_run: None,
         })
     }
 
@@ -435,6 +440,7 @@ impl Dataset {
             opens_in_3d: false,
             shows_most: 0,
             live: false,
+            page_run: None,
             spec: Some(SourceSpec::Synthetic {
                 edge,
                 levels,

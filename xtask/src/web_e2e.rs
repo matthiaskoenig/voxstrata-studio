@@ -15,18 +15,24 @@
 //!
 //! Chrome gets WebGPU flags unless `CHROME_DEVTOOLS_AXI_CHROME_ARGS` says otherwise.
 
+mod builder;
+mod editor;
 mod element;
 mod hcc;
 mod opening;
 mod png;
 mod run;
+mod server;
+mod session;
 mod token;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+use session::{Ends, Session};
 
 /// The worst gap allowed between two of the render worker's frames, ms.
 const MAX_GAP_MS: f64 = 50.0;
@@ -58,8 +64,6 @@ const SYNTHETIC: (u32, u32, u32) = (256, 3, 16);
 const CHROME_ARGS: &str =
     "--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-features=Vulkan --use-angle=vulkan";
 
-const SESSION: &str = "voxstrata-web-e2e";
-
 /// The port of the session's browser for the DevTools protocol: the checks which need what
 /// chrome-devtools-axi does not say (where downloads go) speak to the browser there. The one
 /// `CHROME_DEVTOOLS_AXI_CHROME_ARGS` names (`--remote-debugging-port=`), else a free one,
@@ -73,15 +77,11 @@ fn debugging_port() -> u16 {
                 args.split_whitespace()
                     .find_map(|a| a.strip_prefix("--remote-debugging-port=")?.parse().ok())
             });
-        named.unwrap_or_else(|| {
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .and_then(|l| l.local_addr())
-                .map_or(9333, |a| a.port())
-        })
+        named.unwrap_or_else(|| session::free_port().unwrap_or(9333))
     })
 }
 
-/// The browser's arguments of this E2E's session: the environment's
+/// The browser's arguments of this run's session: the environment's
 /// (`CHROME_DEVTOOLS_AXI_CHROME_ARGS`) or [`CHROME_ARGS`], with the DevTools protocol's port
 /// ([`debugging_port`]) where they name none.
 fn chrome_args() -> String {
@@ -105,6 +105,17 @@ fn with_port(given: Option<String>, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_run_that_made_no_check_did_not_pass() {
+        // (a name that is no check's: `cargo xtask web-e2e builder a_typo`)
+        let (said, passed) = super::verdict_of(&[], 0);
+        assert!(!passed && said.contains("no check ran"), "{said}");
+        let all = ("web-e2e: all checks passed (3)".to_owned(), true);
+        assert_eq!(super::verdict_of(&[], 3), all);
+        let (said, passed) = super::verdict_of(&["opens".to_owned()], 3);
+        assert!(!passed && said.ends_with("failed: opens"), "{said}");
+    }
+
+    #[test]
     fn the_browser_is_always_given_a_debugging_port() {
         // the download check speaks to the browser there, whatever the environment asks
         assert_eq!(
@@ -120,15 +131,11 @@ mod tests {
     }
 }
 
-/// Runs chrome-devtools-axi in this E2E's own session.
+/// Runs chrome-devtools-axi in this run's own session ([`Session`]).
 fn axi(args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("npx");
-    command
-        .args(["-y", "chrome-devtools-axi"])
-        .args(args)
-        .env("CHROME_DEVTOOLS_AXI_SESSION", SESSION)
-        .env("CHROME_DEVTOOLS_AXI_CHROME_ARGS", chrome_args());
-    let out = command
+    let out = Session::own()
+        .axi(args)
+        .env("CHROME_DEVTOOLS_AXI_CHROME_ARGS", chrome_args())
         .output()
         .map_err(|e| format!("chrome-devtools-axi could not start (npx: {e})"))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -348,7 +355,16 @@ struct Measured {
     geometry_ms: [f64; 2],
 }
 
+/// Says that the check `name` is left out, and `why`: a check that does not run is never silent.
+fn skipped(name: &str, why: &str) {
+    println!("skip {name}: {why}");
+}
+
+/// How many checks this run made.
+static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
+    CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     match result {
         Ok(()) => println!("ok   {name}"),
         Err(why) => {
@@ -358,15 +374,52 @@ fn check(name: &str, result: Result<(), String>, failed: &mut Vec<String>) {
     }
 }
 
-/// `cargo xtask web-e2e [element [<name>] | run | hcc [<name>]]`: every check, or the element's,
+/// What a run serves, a directory of its own: it is gone with the run, but for the pictures, which
+/// go to `web-e2e` in the target directory (those of the run that ended last).
+struct Served(PathBuf);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let is_picture = |file: &std::fs::DirEntry| {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("e2e-") && name.ends_with(".png")
+        };
+        let pictures_in = |dir: &Path| {
+            let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            files.filter(is_picture).collect::<Vec<_>>()
+        };
+        if let Some(kept) = self.0.parent() {
+            // (those of the run before: one that this run did not take would be looked at as its own)
+            for old in pictures_in(kept) {
+                let _ = std::fs::remove_file(old.path());
+            }
+            for picture in pictures_in(&self.0) {
+                let _ = std::fs::rename(picture.path(), kept.join(picture.file_name()));
+            }
+        }
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("{}: {e}", self.0.display());
+        }
+    }
+}
+
+/// `cargo xtask web-e2e [element [<name>] | run | builder [<name>] | hcc [<name>]]`: every check, or the element's,
 /// the runs' or the HCC demo's alone (those whose name holds `<name>`, where it is given).
 pub fn web_e2e(args: &[String]) -> ExitCode {
     let only_element = args.iter().any(|a| a == "element");
     let only_runs = args.iter().any(|a| a == "run");
     let only_hcc = args.iter().any(|a| a == "hcc");
-    let Some(out) = crate::web::build() else {
+    // (the checks write into what is served: each run has that of its own too)
+    let own = format!("web-e2e/{}", Session::own().name());
+    session::sweep(
+        &crate::web::target_dir().join("web-e2e"),
+        std::time::SystemTime::now(),
+    );
+    let Some(out) = crate::web::build_into(&own) else {
         return ExitCode::FAILURE;
     };
+    let _served = Served(out.clone());
     let port = match crate::web::serve_in_background(out.clone(), 0) {
         Ok(port) => port,
         Err(e) => {
@@ -377,8 +430,7 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
     let base = format!("http://127.0.0.1:{port}/");
     let mut m = Measured::default();
     let mut failed = Vec::new();
-    // a browser of this run's own (its debugging port this run's)
-    let _ = axi(&["stop"]);
+    let _browser = Ends(Session::own());
     if only_hcc {
         // `hcc <part of a check's name>`: that check alone
         let only = args
@@ -387,7 +439,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
             .nth(1)
             .map(String::as_str);
         let result = hcc::checks(&base, &out, &mut failed, only);
-        let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");
             failed.push("hcc".to_owned());
@@ -402,10 +453,19 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
             .nth(1)
             .map(String::as_str);
         let result = opening::checks(&base, &out, &mut failed, only);
-        let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");
             failed.push("opening".to_owned());
+        }
+        return verdict(&failed);
+    }
+    if args.iter().any(|a| a == "builder") {
+        // `builder <part of a check's name>`: those checks alone
+        let only = args.iter().skip_while(|a| *a != "builder").nth(1);
+        let result = builder::checks(&base, &out, &mut failed, only.map(String::as_str));
+        if let Err(why) = result {
+            println!("FAIL the checks stopped: {why}");
+            failed.push("builder".to_owned());
         }
         return verdict(&failed);
     }
@@ -417,7 +477,6 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
             .nth(1)
             .map(String::as_str);
         let result = run::checks(&base, &out, &mut failed, only);
-        let _ = axi(&["stop"]);
         if let Err(why) = result {
             println!("FAIL the checks stopped: {why}");
             failed.push("run".to_owned());
@@ -438,15 +497,14 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
         );
     }
     let result = if only_element {
-        let _ = axi(&["stop"]);
         Ok(())
     } else {
         drive(&base, &out, &mut m, &mut failed)
             .and_then(|()| opening::checks(&base, &out, &mut failed, None))
+            .and_then(|()| builder::checks(&base, &out, &mut failed, None))
             .and_then(|()| run::checks(&base, &out, &mut failed, None))
     };
     let result = result.and_then(|()| element::checks(&base, &out, &mut failed, only));
-    let _ = axi(&["stop"]);
     if let Err(why) = result {
         println!("FAIL the run stopped: {why}");
         failed.push("run".to_owned());
@@ -527,12 +585,26 @@ pub fn web_e2e(args: &[String]) -> ExitCode {
 
 /// What the run says of its checks `failed`, and its exit.
 fn verdict(failed: &[String]) -> ExitCode {
-    if failed.is_empty() {
-        println!("web-e2e: all checks passed");
-        ExitCode::SUCCESS
-    } else {
-        println!("web-e2e: failed: {}", failed.join(", "));
-        ExitCode::FAILURE
+    let (said, passed) = verdict_of(failed, CHECKS.load(std::sync::atomic::Ordering::Relaxed));
+    println!("{said}");
+    match passed {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    }
+}
+
+/// What a run of `checks` checks says, of which `failed` did, and whether it passed. A run that
+/// made no check did not pass: the name it was asked for is no check's.
+fn verdict_of(failed: &[String], checks: usize) -> (String, bool) {
+    if !failed.is_empty() {
+        return (format!("web-e2e: failed: {}", failed.join(", ")), false);
+    }
+    match checks {
+        0 => {
+            let said = "web-e2e: no check ran: no check's name holds what was asked for";
+            (said.to_owned(), false)
+        }
+        _ => (format!("web-e2e: all checks passed ({checks})"), true),
     }
 }
 
@@ -570,12 +642,18 @@ fn wasm_tests() -> Result<(), String> {
         println!("     {result}");
         Ok(())
     } else {
-        let failed: Vec<&str> = text
+        let mut failed: Vec<&str> = text
             .lines()
             .filter(|l| l.contains("FAILED") || l.contains("panicked") || l.starts_with("error"))
             .take(12)
             .collect();
-        Err(format!("{result} {failed:?}"))
+        if failed.is_empty() {
+            // (it ended without a result, as where the driver or the browser did not start: its
+            // last lines say why)
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            failed = lines[lines.len().saturating_sub(12)..].to_vec();
+        }
+        Err(format!("{result} {} {failed:?}", out.status))
     }
 }
 
@@ -627,7 +705,6 @@ fn chromedriver() -> Result<String, String> {
 }
 
 fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> Result<(), String> {
-    let _ = axi(&["stop"]);
     open(&format!("{base}?synthetic={}", SYNTHETIC.0))?;
     let start = Instant::now();
 
@@ -831,6 +908,23 @@ fn drive(base: &str, out: &Path, m: &mut Measured, failed: &mut Vec<String>) -> 
             mesh_flow(base, out, m),
             failed,
         );
+    } else {
+        // (each check that the vessel store carries, by its name)
+        for name in [
+            "a_mesh_worker_which_hangs_is_started_again",
+            "a_mesh_worker_busy_but_alive_is_not_started_again",
+            "a_mesh_worker_which_stops_while_idle_is_given_the_store_again",
+            "a_mesh_worker_alive_but_never_answering_is_asked_again_then_fails",
+            "a_mesh_worker_which_stops_twice_fails_what_it_was_asked_twice_and_says_so",
+            "the_volume_of_a_mesh_is_drawn_from_bricks_its_worker_makes",
+            "a_mesh_worker_which_hangs_making_bricks_is_started_again",
+            "the_volume_of_a_mesh_orbits_at_1440p",
+            "a_drag_orbits_the_view",
+            "the_probe_reads_a_mesh_and_a_pin_s_course_appears",
+            "the_perfusion_and_the_vessels_of_a_mesh_are_drawn",
+        ] {
+            skipped(name, &format!("no vessel store at {VESSELS}"));
+        }
     }
     Ok(())
 }
@@ -1003,6 +1097,17 @@ fn geometry(base: &str, out: &Path, m: &mut Measured) -> Result<(), String> {
 
 /// Write the slide fixture `fixture` of voxstrata-io's tests at `dir` (by its example).
 fn write_slide(fixture: &str, dir: &Path) -> Result<(), String> {
+    write_fixture("write_slide", &[fixture], dir)
+}
+
+/// Write a small voxel result without a geometry at `dir` (by voxstrata-io's example).
+fn write_voxels(dir: &Path) -> Result<(), String> {
+    write_fixture("write_voxels", &[], dir)
+}
+
+/// Run voxstrata-io's `example`, which writes a store of its tests at `dir`: its `args`, then
+/// `dir`.
+fn write_fixture(example: &str, args: &[&str], dir: &Path) -> Result<(), String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .args([
@@ -1013,18 +1118,18 @@ fn write_slide(fixture: &str, dir: &Path) -> Result<(), String> {
             "--features",
             "testing",
             "--example",
-            "write_slide",
+            example,
             "--",
-            fixture,
         ])
+        .args(args)
         .arg(dir)
         .output()
-        .map_err(|e| format!("write_slide: {e}"))?;
+        .map_err(|e| format!("{example}: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
         Err(format!(
-            "write_slide {fixture}: {}",
+            "{example} {args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         ))
     }
@@ -1495,7 +1600,10 @@ const GENERATION: &str = "0123456789ab";
 /// on a new one; WebGPU refuses no shader.
 fn mesh(base: &str, out: &Path) -> Result<(), String> {
     if !Path::new(VESSELS).exists() {
-        println!("     (no vessel store at {VESSELS}: skipped)");
+        skipped(
+            "a_mesh_is_made_in_its_worker",
+            &format!("no vessel store at {VESSELS}"),
+        );
         return Ok(());
     }
     let link = out.join("vessels.zarr");

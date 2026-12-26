@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "A tag has no name.",
+    "says": "cannot load the mesh: PETSc error 62: tag: a tag must not be empty"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "runs": false,
+  "mesh": "mesh.json",
+  "mesh_refused": {
+    "studio": "The simulator keeps the name 'marker' for itself, so no tag has it.",
+    "says": "cannot load the mesh: PETSc error 62: tag: the tag 'marker' is reserved (a label PETSc or voxstrata creates itself)"
+  }
+}

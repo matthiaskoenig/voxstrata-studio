@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{
     DOUBLE_CLICK_MS, GEOMETRY, address_once, axi, centre, check, console_errors, eval, open, point,
-    rect, reload, settled, wait_for,
+    rect, reload, settled, skipped, wait_for,
 };
 
 /// A voxel result, a mesh result: the examples', where they are.
@@ -58,11 +58,16 @@ pub fn checks(
         run("a_store_on_object_storage_opens_with_range_reads", &|| {
             object_storage(base, &other, out)
         });
-    }
-    if Path::new(VOXELS).exists() {
         run("the_volumes_look_stays_after_a_reload", &|| {
             volumes_look(base, out)
         });
+    } else {
+        for name in [
+            "a_store_on_object_storage_opens_with_range_reads",
+            "the_volumes_look_stays_after_a_reload",
+        ] {
+            skipped(name, &format!("no voxel store at {VOXELS}"));
+        }
     }
     run("a_store_opens_from_a_local_folder", &|| {
         local_folder(base, out)
@@ -412,6 +417,9 @@ fn local_folder(base: &str, out: &Path) -> Result<(), String> {
         no_address()?;
         picture(out, "e2e-folder-mesh.png");
         console_clean()?;
+    } else {
+        let part = "a_store_opens_from_a_local_folder (its part with a mesh)";
+        skipped(part, &format!("no mesh store at {MESH}"));
     }
     Ok(())
 }
