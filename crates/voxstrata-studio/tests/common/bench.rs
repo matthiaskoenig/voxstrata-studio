@@ -184,7 +184,9 @@ impl Bench {
             let make = move |wake| {
                 let runner = LocalRunner::new(wake).with_kill_after(after);
                 let here = std::env::current_exe().unwrap();
-                Box::new(runner.with_env(Arc::new(move |_| Some(here.clone().into())))) as Box<_>
+                Box::new(runner.with_env(Arc::new(move |name| {
+                    matches!(name, "CC" | "CXX").then(|| here.clone().into())
+                }))) as Box<_>
             };
             with(app).with_runner(Box::new(make))
         }

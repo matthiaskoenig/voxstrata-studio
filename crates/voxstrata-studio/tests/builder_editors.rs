@@ -1472,7 +1472,7 @@ fn a_file_beside_the_study_is_written_relative() {
     let around = folder.join("models").join("..").join("cell.xml");
     for (chosen, written) in [
         (&below, "models/liver.xml".to_owned()),
-        (&elsewhere, elsewhere.display().to_string()),
+        (&elsewhere, whole(&elsewhere)),
         (&around, "cell.xml".to_owned()),
     ] {
         let mut h = picking(&path, chosen, "Cells");
@@ -1516,7 +1516,7 @@ fn a_path_of_the_scene_is_written_from_the_scenes_folder() {
             "Choose the mesh",
             path.with_file_name("b.msh"),
             "/mesh/path",
-            path.with_file_name("b.msh").display().to_string(),
+            whole(&path.with_file_name("b.msh")),
         ),
     ] {
         let mut h = picking(&path, &file, "Scene");
@@ -1524,6 +1524,12 @@ fn a_path_of_the_scene_is_written_from_the_scenes_folder() {
         until(&mut h, "the file", |h| scene(h, at) == json!(written));
     }
     drop(root);
+}
+
+/// A path as it is written whole in a study: with `/` on every system, as a study goes from one to
+/// another.
+fn whole(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 #[test]
@@ -1541,7 +1547,7 @@ fn a_file_of_a_new_study_is_written_whole() {
     click(&mut h, "Add cells");
     settle(&mut h);
     click(&mut h, "Choose the cell model");
-    let written = json!(file.display().to_string());
+    let written = json!(whole(&file));
     until(&mut h, "the file", |h| value(h, "/cells/model") == written);
 }
 

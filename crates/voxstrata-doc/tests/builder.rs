@@ -264,8 +264,14 @@ fn the_format_of_a_mesh_says_what_its_path_is() {
 #[test]
 fn the_copy_of_a_run_names_the_copied_scene_and_absolute_files() {
     let base = std::env::current_dir().unwrap();
-    let (study_dir, scene_dir) = (base.join("s"), base.join("s/scenes"));
-    let named = |dir: &Path, path: &str| json!(dir.join(path).to_str().unwrap());
+    let (study_dir, scene_dir) = (base.join("s"), base.join("s").join("scenes"));
+    // (part by part: the paths are written with the system's own separator)
+    let named = |dir: &Path, path: &str| {
+        let whole = path
+            .split('/')
+            .fold(dir.to_owned(), |at, part| at.join(part));
+        json!(whole.to_str().unwrap())
+    };
 
     let doc = open("channel/study.json");
     let (study, scene) = doc.absolute(&study_dir, &scene_dir).unwrap();

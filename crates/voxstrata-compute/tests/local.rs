@@ -57,9 +57,12 @@ struct Bench {
 }
 
 impl Bench {
-    /// One whose simulator follows `script`. Each lookup finds a compiler.
+    /// One whose simulator follows `script`. Each lookup of a compiler finds one. (Of nothing
+    /// else: `PATHEXT` is looked up too, on Windows.)
     fn new(script: Value) -> Bench {
-        Bench::with(script, |_| Some(std::env::current_exe().unwrap().into()))
+        Bench::with(script, |name| {
+            matches!(name, "CC" | "CXX").then(|| std::env::current_exe().unwrap().into())
+        })
     }
 
     /// One whose runner sees `env` as its environment.
@@ -397,7 +400,11 @@ fn held_then(
     let (go, gone) = channel::<()>();
     let (at, held) = channel();
     let gate = Mutex::new((gone, at));
-    let env = move |_: &str| {
+    let env = move |name: &str| {
+        // (the compiler alone: `PATHEXT` is looked up too, on Windows)
+        if !matches!(name, "CC" | "CXX") {
+            return None;
+        }
         let gate = gate.lock().unwrap();
         let _ = gate.1.send(());
         // (an error: the test let it go for good)
