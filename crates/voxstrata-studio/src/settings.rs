@@ -269,7 +269,7 @@ fn write(folder: &Path, settings: &Settings, known: &Settings) -> Result<Option<
     text.push('\n');
     if readable {
         // (where the file is a link, what it leads to is written)
-        let target = path.canonicalize().unwrap_or(path);
+        let target = dunce::canonicalize(&path).unwrap_or(path);
         let temporary =
             Temporary::write(&target, text.as_bytes()).map_err(|why| said(&target, &why))?;
         temporary

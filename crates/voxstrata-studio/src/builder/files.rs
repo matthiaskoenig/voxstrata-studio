@@ -277,7 +277,8 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 
 /// The file that `path` names: where it is a link, the file it leads to.
 fn target(path: &Path) -> Result<PathBuf, SaveError> {
-    match path.canonicalize() {
+    // (as a path is written by hand, also on Windows: it is said in what fails)
+    match dunce::canonicalize(path) {
         Ok(target) => return Ok(target),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(failed(path, e)),
@@ -285,7 +286,7 @@ fn target(path: &Path) -> Result<PathBuf, SaveError> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(failed(path, "it is no name of a file"));
     };
-    match folder.canonicalize() {
+    match dunce::canonicalize(folder) {
         Ok(folder) => Ok(folder.join(name)),
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let why = format!("there is no folder {}", folder.display());

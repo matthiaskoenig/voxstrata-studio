@@ -423,8 +423,12 @@ fn run(
 /// Give the folder `from` the name `to`. A whole mesh that is there meanwhile is of the same key
 /// and stays.
 fn put(from: &Path, to: &Path) -> std::io::Result<()> {
-    // (down to the disk: what has its name is whole)
-    File::open(from.join(MESH)).and_then(|file| file.sync_all())?;
+    // (down to the disk: what has its name is whole. Open to be written, which changes nothing of
+    // it: Windows writes down only such a file, and refuses one that is open to be read)
+    let mesh = std::fs::OpenOptions::new()
+        .write(true)
+        .open(from.join(MESH));
+    mesh.and_then(|file| file.sync_all())?;
     let Err(why) = std::fs::rename(from, to) else {
         return Ok(());
     };
