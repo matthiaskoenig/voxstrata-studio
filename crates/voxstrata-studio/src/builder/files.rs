@@ -275,10 +275,19 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
+/// Where `path` leads once its links are followed, written as a path is by hand: Windows has
+/// the form `\\?\` for it, which nobody types and not every program reads.
+pub(crate) fn followed(path: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return dunce::canonicalize(path);
+    // (a page has no disk)
+    #[cfg(target_arch = "wasm32")]
+    path.canonicalize()
+}
+
 /// The file that `path` names: where it is a link, the file it leads to.
 fn target(path: &Path) -> Result<PathBuf, SaveError> {
-    // (as a path is written by hand, also on Windows: it is said in what fails)
-    match dunce::canonicalize(path) {
+    match followed(path) {
         Ok(target) => return Ok(target),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(failed(path, e)),
@@ -286,7 +295,7 @@ fn target(path: &Path) -> Result<PathBuf, SaveError> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(failed(path, "it is no name of a file"));
     };
-    match dunce::canonicalize(folder) {
+    match followed(folder) {
         Ok(folder) => Ok(folder.join(name)),
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let why = format!("there is no folder {}", folder.display());

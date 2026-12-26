@@ -146,8 +146,7 @@ fn without_parents(file: &Path) -> PathBuf {
     if !file.components().any(parent) {
         return file.to_owned();
     }
-    // (as it is written by hand, not in the form `\\?\` that Windows has for it)
-    dunce::canonicalize(file).unwrap_or_else(|_| {
+    crate::builder::files::followed(file).unwrap_or_else(|_| {
         let mut plain = PathBuf::new();
         for part in file.components() {
             if part == Component::ParentDir {
