@@ -11,9 +11,9 @@ use voxstrata_data::sbml::{CellModel, Compartment, Parameter, Rule, Species, Sto
 /// The largest file that is read, in bytes.
 pub const MAX_BYTES: usize = 64 << 20;
 
-/// The longest name of units that is read, in bytes. The units of a model are written into each
-/// of its species.
-pub const MAX_UNITS: usize = 256;
+/// The longest name of units that is read, in bytes: an id is far shorter. The units of a model
+/// are written into each of its species, so a long one is held once for each of them.
+pub const MAX_UNITS: usize = 64;
 
 /// The most characters a message quotes from the file.
 const MAX_QUOTED: usize = 100;
@@ -27,6 +27,11 @@ const MAX_BINDINGS: usize = 32 << 20;
 
 /// The most pairs of attributes the parser may have to compare, twice over: about a second.
 const MAX_ATTRIBUTE_PAIRS: usize = 1 << 30;
+
+/// The most bytes of attribute names the parser may have to compare: about a second too. Names
+/// that begin alike are compared byte by byte, so few attributes with long names cost as much
+/// as many with short ones.
+const MAX_ATTRIBUTE_BYTES: usize = 1 << 30;
 
 /// Why a file is not read as a cell model.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -136,17 +141,40 @@ fn bound_parsing(text: &str) -> Result<(), SbmlError> {
             return Err(SbmlError::TooCostly("it declares too many XML namespaces"));
         }
     }
-    let mut pairs = 0_usize;
+    let (mut pairs, mut compared) = (0_usize, 0_usize);
     for element in text.split('<') {
         let attributes = element.bytes().filter(|&b| b == b'=').count();
         pairs = pairs.saturating_add(attributes.saturating_mul(attributes));
-        if pairs > MAX_ATTRIBUTE_PAIRS {
+        // Each attribute is held against the names before it, which are no longer than the tag
+        // together. (One attribute is compared with none.)
+        let tag = tag_of(element);
+        let named = tag.bytes().filter(|&b| b == b'=').count();
+        let others = named.saturating_sub(1);
+        compared = compared.saturating_add(others.saturating_mul(tag.len()));
+        if pairs > MAX_ATTRIBUTE_PAIRS || compared > MAX_ATTRIBUTE_BYTES {
             return Err(SbmlError::TooCostly(
                 "an element of it has too many attributes",
             ));
         }
     }
     Ok(())
+}
+
+/// What of `element`, the text behind a `<`, may be its tag: up to the first `>` that stands in
+/// no quoted value. The text after the tag has no names to compare. Where the quotes are not
+/// those of a tag (a comment, or XML that is refused anyway) more is taken, never less: up to
+/// where they stop pairing the parser reads them the same way.
+fn tag_of(element: &str) -> &str {
+    let mut quote = None;
+    for (at, byte) in element.bytes().enumerate() {
+        match (quote, byte) {
+            (None, b'>') => return &element[..at],
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (Some(open), _) if open == byte => quote = None,
+            _ => {}
+        }
+    }
+    element
 }
 
 /// Whether the model or one of its entries names units by more than [`MAX_UNITS`] bytes. No
@@ -232,6 +260,7 @@ fn names(model: Node, level_3: bool) -> CellModel {
                 name: text(p, "name"),
                 units: text(p, "units"),
                 value: number(p, "value"),
+                unsaid: attribute(p, "value").is_none(),
                 constant: flag(p, "constant").unwrap_or(!level_3),
                 rule: rule(&id),
                 assigned: assigned.contains(id.as_str()),
@@ -254,6 +283,9 @@ fn names(model: Node, level_3: bool) -> CellModel {
         compartments,
         parameters,
         stoichiometries,
+        algebraic: entries(model, "listOfRules", "algebraicRule")
+            .next()
+            .is_some(),
     }
 }
 

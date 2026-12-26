@@ -454,6 +454,44 @@ fn a_command_that_leaves_the_contract_is_refused() {
 }
 
 #[test]
+fn an_edit_of_one_file_takes_no_time_for_the_other() {
+    // (a study with long lists was copied, compared and written out for every digit typed into
+    // its scene, on the thread that draws)
+    let (mut study, scene) = (
+        open("channel/study.json").value(Part::Study).clone(),
+        open("channel/study.json").value(Part::Scene).clone(),
+    );
+    let outputs: Vec<f64> = (0..2_000_000).map(|i| f64::from(i) * 1e-5).collect();
+    study["time"]["outputs"] = outputs.into();
+    let mut doc = document(&study, &scene);
+    let began = Instant::now();
+    for step in 1..=50 {
+        let size = 100 + step;
+        doc.apply(set(Part::Scene, "/mesh/voxel_um", size), began)
+            .unwrap();
+        assert_eq!(doc.value(Part::Scene)["mesh"]["voxel_um"], size);
+        assert!(doc.changed(Part::Scene) && !doc.changed(Part::Study));
+    }
+    for _ in 0..50 {
+        doc.undo().unwrap();
+    }
+    assert!(!doc.changed(Part::Scene) && !doc.changed(Part::Study));
+    let took = began.elapsed();
+    assert!(took.as_secs_f64() < 1.0, "100 steps took {took:?}");
+    // the study is whole after all of it
+    assert_eq!(doc.value(Part::Study), &study);
+    // an edit that is refused leaves both as they were
+    let wrong = set(Part::Scene, "/version", "scene/0");
+    assert!(doc.apply(wrong, Instant::now()).is_err());
+    let missing = set(Part::Scene, "/none/there", 1);
+    assert!(doc.apply(missing, Instant::now()).is_err());
+    assert_eq!(
+        (doc.value(Part::Study), doc.value(Part::Scene)),
+        (&study, &scene)
+    );
+}
+
+#[test]
 fn a_command_that_changes_nothing_is_no_revision() {
     let mut doc = open("channel/study.json");
     doc.apply(set(Part::Study, "/time/end", 20), Instant::now())

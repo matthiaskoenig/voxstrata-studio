@@ -336,7 +336,8 @@ impl Renderer {
         self.take_fem(gpu, id, geometry, None)
     }
 
-    /// The same of one that was laid out before: `layout` is that of `geometry`.
+    /// The same of one that was laid out before: `layout` is that of `geometry`. One that does not
+    /// fit it ([`FemLayout::fits`]) is left, and the surface laid out here.
     ///
     /// # Errors
     /// Those of [`Renderer::add_fem`].

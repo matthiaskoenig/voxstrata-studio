@@ -16,11 +16,20 @@ static SCENE: LazyLock<Value> = LazyLock::new(contracts::schema_scene);
 
 /// The unknown fields of the two values, the study's first, each in the order of its file.
 pub(super) fn fields(study: &Value, scene: &Value) -> Vec<At> {
+    let mut unknown = fields_of(Part::Study, study);
+    unknown.append(&mut fields_of(Part::Scene, scene));
+    unknown
+}
+
+/// The unknown fields of the file `part` with the value `value`, in its order.
+pub(super) fn fields_of(part: Part, value: &Value) -> Vec<At> {
+    let schema = match part {
+        Part::Study => &*STUDY,
+        Part::Scene => &*SCENE,
+    };
     let mut unknown = Vec::new();
-    for (part, value, schema) in [(Part::Study, study, &*STUDY), (Part::Scene, scene, &*SCENE)] {
-        let walk = Walk { root: schema };
-        walk.value(value, &[schema], At::new(part, ""), &mut unknown);
-    }
+    let walk = Walk { root: schema };
+    walk.value(value, &[schema], At::new(part, ""), &mut unknown);
     unknown
 }
 

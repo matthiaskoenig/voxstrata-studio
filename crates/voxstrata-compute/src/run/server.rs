@@ -10,7 +10,6 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use serde_json::Value;
@@ -27,8 +26,7 @@ use crate::serve::{
     StreamEvent, Url,
 };
 
-/// Called when there is something to [`Runner::take`].
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
+pub use crate::Wake;
 
 /// What is said of a server that starts no runs.
 pub const RUNS_NONE: &str =

@@ -82,6 +82,7 @@ fn the_channel_model_gives_its_species_compartments_and_parameters() {
             name: Some("half saturation of the turnover".into()),
             units: Some("mM".into()),
             value: Some(0.5),
+            unsaid: false,
             constant: true,
             rule: None,
             assigned: false,
@@ -249,6 +250,11 @@ fn rate_and_assignment_rules_are_told_apart() {
             ("unsaid", Some(1.0), false, None, false),
         ]
     );
+    // a value that is no number is said, and one that is left out is not
+    let unsaid = model.parameters.iter().filter(|p| p.unsaid);
+    assert_eq!(unsaid.map(|p| &*p.id).collect::<Vec<_>>(), ["start"]);
+    assert!(model.algebraic);
+    assert!(!self::model(CHANNEL).algebraic);
     assert_eq!(species(&model, "grows").rule, Some(Rule::Rate));
     assert_eq!(species(&model, "follows").rule, Some(Rule::Assignment));
     assert_eq!(species(&model, "free").rule, None);
@@ -348,7 +354,13 @@ fn units_too_long_for_an_id_are_refused() {
     for sbml in [sbml(&long, "litre"), sbml("mole", &long)] {
         assert_eq!(read(sbml.as_bytes()), Err(SbmlError::LongUnits));
     }
-    let longest = "u".repeat(256);
+    // (also one just above an id's length: 1500000 species would hold 2 GB of them at 256 bytes)
+    let above = "u".repeat(65);
+    assert_eq!(
+        read(sbml(&above, "litre").as_bytes()),
+        Err(SbmlError::LongUnits)
+    );
+    let longest = "u".repeat(64);
     let model = model(&sbml(&longest, "litre"));
     assert_eq!(model.species[99].units, Some(format!("{longest}/litre")));
 }
@@ -387,6 +399,31 @@ fn an_element_with_very_many_attributes_is_refused() {
     assert!(matches!(error, SbmlError::TooCostly(_)), "{error}");
     assert!(error.to_string().contains("attributes"), "{error}");
     model(&sbml(1_000));
+}
+
+#[test]
+fn attributes_with_a_long_common_start_are_refused_before_they_are_compared() {
+    // (each is compared with those before it, byte by byte: fewer of them than the count alone
+    // would refuse take as long where their names are long)
+    let start = "a".repeat(500);
+    let attributes: String = (0..20_000).map(|i| format!(" {start}{i}=\"\"")).collect();
+    let sbml = document(&format!("<model{attributes}/>"));
+    let began = Instant::now();
+    let error = read(sbml.as_bytes()).expect_err("a refusal");
+    assert!(matches!(error, SbmlError::TooCostly(_)), "{error}");
+    assert!(error.to_string().contains("attributes"), "{error}");
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    // a model with long notes and many elements of a few attributes is far from the limit
+    let notes = format!("<notes>{}</notes>", "x = y; ".repeat(20_000));
+    let species = "<species id=\"s\" compartment=\"c\" substanceUnits=\"mole\"/>".repeat(50_000);
+    model(&document(&format!(
+        "<model>{notes}<listOfCompartments><compartment id=\"c\"/></listOfCompartments>\
+         <listOfSpecies>{species}</listOfSpecies></model>"
+    )));
 }
 
 #[test]

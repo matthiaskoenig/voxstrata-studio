@@ -19,6 +19,10 @@ pub struct CellModel {
     /// The stoichiometries of its reactions that have an id, which the simulator's finite
     /// elements take as parameters.
     pub stoichiometries: Vec<Stoichiometry>,
+    /// Whether it has an algebraic rule: one that names no variable, so that only its math says
+    /// which value it sets.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub algebraic: bool,
 }
 
 /// A species of the model.
@@ -98,6 +102,10 @@ pub struct Parameter {
     /// Its value, where the file gives one.
     #[cfg_attr(feature = "serde", serde(with = "crate::exact"))]
     pub value: Option<f64>,
+    /// Whether the file says nothing of its value. (One it gives as `NaN` is a value to the
+    /// simulator, and [`Parameter::value`] has none for it.)
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unsaid: bool,
     /// Whether it keeps its value over a run.
     pub constant: bool,
     /// The rule that sets it, if one does.

@@ -726,7 +726,17 @@ fn a_broken_map_is_said_in_words() {
             let tile = block_on(image.values(key(0, 0, 0)))
                 .unwrap_err()
                 .to_string();
-            assert_eq!(survey, "its chunk c/0/0 is damaged. Write the map again");
+            // (with what the reader found, which is all anyone learns of it)
+            let said = "its chunk c/0/0 is damaged. Write the map again (the reader says: ";
+            assert!(
+                survey.starts_with(said) && survey.ends_with(')'),
+                "{survey}"
+            );
+            let reason = &survey[said.len()..survey.len() - 1];
+            assert!(
+                !reason.is_empty() && reason.chars().count() <= 100 && !reason.contains('\n'),
+                "{reason:?}"
+            );
             assert_eq!(tile, survey);
         }
     }
@@ -748,7 +758,9 @@ fn a_broken_map_is_said_in_words() {
             let Some(Fault::Run(said)) = block_on(check(&FsStore::new(dir.path()))) else {
                 panic!("{name} {text}");
             };
-            assert_eq!(said, format!("its {name} is damaged. Write the map again"));
+            // (what the reader of the JSON found stands behind it where there is a reader)
+            let advice = format!("its {name} is damaged. Write the map again");
+            assert!(said.starts_with(&advice), "{said}");
         }
     }
 }

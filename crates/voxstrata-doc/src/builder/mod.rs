@@ -17,7 +17,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use web_time::Instant;
 
-use crate::command::{At, Command, EditError, History, Mark, Part, Patch, text};
+use crate::command::{At, Command, EditError, History, Mark, Part, Patch, is_text, text};
 pub use paths::{PathNotText, Role, SideFile};
 
 /// The name of the scene beside the study in a blank study and in the copy of a run.
@@ -111,20 +111,19 @@ fn check_version(value: &Value, expected: &str) -> Result<(), Option<String>> {
     }
 }
 
-/// Refuses values that Studio would not read again as a study to edit: of another version, or
-/// with fields the pinned contracts do not know.
-fn check(study: &Value, scene: &Value) -> Result<(), EditError> {
-    for (part, value, expected) in [
-        (Part::Study, study, contracts::STUDY_VERSION),
-        (Part::Scene, scene, contracts::SCENE_VERSION),
-    ] {
-        check_version(value, expected).map_err(|found| EditError::Version {
-            part,
-            found,
-            expected,
-        })?;
-    }
-    let unknown = unknown::fields(study, scene);
+/// Refuses a file that Studio would not read again as one of a study to edit: of another version,
+/// or with fields the pinned contracts do not know.
+fn check(part: Part, value: &Value) -> Result<(), EditError> {
+    let expected = match part {
+        Part::Study => contracts::STUDY_VERSION,
+        Part::Scene => contracts::SCENE_VERSION,
+    };
+    check_version(value, expected).map_err(|found| EditError::Version {
+        part,
+        found,
+        expected,
+    })?;
+    let unknown = unknown::fields_of(part, value);
     if unknown.is_empty() {
         Ok(())
     } else {
@@ -167,7 +166,7 @@ impl File {
 
     fn compare(&mut self, value: &Value) {
         self.changed = match &self.disk {
-            Some(disk) => disk.text != text(value),
+            Some(disk) => !is_text(value, &disk.text),
             None => true,
         };
     }
@@ -266,7 +265,7 @@ impl StudyDoc {
         }
         let patch = self.history.apply_checked(command, now, check)?;
         if !patch.inverse.is_empty() {
-            self.edited();
+            self.edited(&patch);
         }
         Ok(patch)
     }
@@ -274,14 +273,14 @@ impl StudyDoc {
     /// Takes the last step back; none when there is none.
     pub fn undo(&mut self) -> Option<Patch> {
         let patch = self.history.undo()?;
-        self.edited();
+        self.edited(&patch);
         Some(patch)
     }
 
     /// Does the step last undone again; none when there is none.
     pub fn redo(&mut self) -> Option<Patch> {
         let patch = self.history.redo()?;
-        self.edited();
+        self.edited(&patch);
         Some(patch)
     }
 
@@ -311,10 +310,16 @@ impl StudyDoc {
         self.history.can_redo()
     }
 
-    fn edited(&mut self) {
+    /// A new revision after `patch`. Only a file it touched is held against the one on disk.
+    fn edited(&mut self, patch: &Patch) {
         self.revision += 1;
-        self.study.compare(self.history.value(Part::Study));
-        self.scene.compare(self.history.value(Part::Scene));
+        let touched = |part| patch.touched.iter().any(|at| at.part == part);
+        if touched(Part::Study) {
+            self.study.compare(self.history.value(Part::Study));
+        }
+        if touched(Part::Scene) {
+            self.scene.compare(self.history.value(Part::Scene));
+        }
     }
 
     /// What to save as a file: the bytes read or last saved where it is not changed since,

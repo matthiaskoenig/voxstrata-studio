@@ -167,6 +167,7 @@ fn parameter(id: &str, units: &str, rule: Option<Rule>) -> Parameter {
         name: None,
         units: Some(units.into()),
         value: Some(1.0),
+        unsaid: false,
         constant: rule.is_none(),
         rule,
         assigned: false,
@@ -196,6 +197,7 @@ fn model() -> CellModel {
             id: "n".into(),
             rule: None,
         }],
+        algebraic: false,
     }
 }
 
@@ -1141,6 +1143,87 @@ fn a_refused_compartment_says_what_to_change() {
         "The voxel engine holds the compartment 'store', which has species in it, at the size the \
          cell model gives it: remove it here, or change the size in the model."
     );
+}
+
+/// The messages at `cells.model`.
+fn of_the_model(pair: &Pair, model: CellModel) -> Vec<(Level, String)> {
+    let at = At::new(Part::Study, "/cells/model");
+    let checked = check(pair, &facts(model));
+    let told = checked.messages.iter().filter(|m| m.at == at);
+    told.map(|m| (m.level, m.text.clone())).collect()
+}
+
+#[test]
+fn a_whole_voxel_that_a_rule_sets_is_an_error_where_the_study_names_none() {
+    // (the voxel engine then takes the compartment 'Vvoxel', and refuses one a rule sets)
+    let ruled = |rule| {
+        let mut model = model();
+        model.compartments[2].rule = rule;
+        model
+    };
+    let (mut unnamed, scene) = channel();
+    assert_eq!(unnamed["cells"]["volumes"]["voxel"], "Vvoxel");
+    remove(&mut unnamed, "/cells/volumes/voxel");
+    let unnamed = (unnamed, scene);
+    for rule in [Rule::Assignment, Rule::Rate] {
+        let text = "The voxel engine does not run this cell model: a rule sets the size of the \
+            compartment 'Vvoxel', which the engine takes for the whole voxel where the study \
+            names none. Give cells.volumes.voxel a compartment no rule sets.";
+        assert_eq!(
+            of_the_model(&unnamed, ruled(Some(rule))),
+            [(Level::Error, text.to_owned())]
+        );
+    }
+    assert_eq!(of_the_model(&unnamed, ruled(None)), []);
+    // one that is named has its message where it is named, and another takes its place
+    let named = channel();
+    assert_eq!(of_the_model(&named, ruled(Some(Rule::Rate))), []);
+    let (mut other, scene) = channel();
+    edit(&mut other, "/cells/volumes/voxel", json!("spare"));
+    let checked = check(&(other, scene), &facts(ruled(Some(Rule::Rate))));
+    assert_eq!(errors(&checked), [] as [&str; 0]);
+    // the finite elements take no whole voxel
+    assert_eq!(of_the_model(&fem_cells(), ruled(Some(Rule::Rate))), []);
+}
+
+#[test]
+fn a_parameter_without_a_value_that_nothing_sets_is_an_error() {
+    // (the simulator loads no such model, with either engine)
+    let valueless = |change: fn(&mut CellModel)| {
+        let mut model = model();
+        (model.parameters[0].value, model.parameters[0].unsaid) = (None, true);
+        change(&mut model);
+        model
+    };
+    let text = "The cell model gives its parameter 'Vmax' no value, and neither an initial \
+        assignment nor an assignment rule of it sets one: the simulator does not load such a \
+        model. Give the parameter a value in the model.";
+    for pair in [channel(), fem_cells()] {
+        assert_eq!(
+            of_the_model(&pair, valueless(|_| {})),
+            [(Level::Error, text.to_owned())]
+        );
+        // a rate needs a value to start from
+        let changing = valueless(|model| model.parameters[0].rule = Some(Rule::Rate));
+        assert_eq!(of_the_model(&pair, changing).len(), 1);
+        let assigned = valueless(|model| model.parameters[0].assigned = true);
+        assert_eq!(of_the_model(&pair, assigned), []);
+        let ruled = valueless(|model| model.parameters[0].rule = Some(Rule::Assignment));
+        assert_eq!(of_the_model(&pair, ruled), []);
+        // an algebraic rule may set it: which one it sets takes the model's math
+        let algebraic = valueless(|model| model.algebraic = true);
+        assert_eq!(of_the_model(&pair, algebraic), []);
+        // a value that is no number is one to the simulator
+        let no_number = valueless(|model| model.parameters[0].unsaid = false);
+        assert_eq!(of_the_model(&pair, no_number), []);
+        assert_eq!(of_the_model(&pair, model()), []);
+    }
+    // only the first of many is named
+    let mut many = model();
+    for parameter in &mut many.parameters[..2] {
+        (parameter.value, parameter.unsaid, parameter.rule) = (None, true, None);
+    }
+    assert_eq!(of_the_model(&channel(), many).len(), 1);
 }
 
 #[test]

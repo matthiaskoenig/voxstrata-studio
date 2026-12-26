@@ -33,8 +33,9 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
-use crate::find::plain;
-use crate::process::{Ended, KEPT_LINES, Launch, Process, ProcessEvent, StartError, Stream, Wake};
+use crate::process::{
+    Ended, KEPT_LINES, Launch, Process, ProcessEvent, StartError, Stream, Wake, plain,
+};
 use crate::run::local::write;
 use crate::said::{Said, how};
 

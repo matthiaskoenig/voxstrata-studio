@@ -28,6 +28,11 @@ pub enum Part {
     Scene,
 }
 
+impl Part {
+    /// Both files, the study first.
+    pub const ALL: [Part; 2] = [Part::Study, Part::Scene];
+}
+
 impl fmt::Display for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -110,6 +115,15 @@ pub enum Edit {
         /// The item or the key.
         at: At,
     },
+}
+
+impl Edit {
+    /// The place it names.
+    pub fn at(&self) -> &At {
+        match self {
+            Edit::Set { at, .. } | Edit::Insert { at, .. } | Edit::Remove { at } => at,
+        }
+    }
 }
 
 /// A change a user makes: its edits, done in their order, all or none.
@@ -221,6 +235,48 @@ pub(crate) fn text(value: &Value) -> String {
     value.to_string()
 }
 
+/// Whether [`text`] of `value` is `written`, without writing it out: it is compared as it comes
+/// and given up at the first difference.
+pub(crate) fn is_text(value: &Value, written: &str) -> bool {
+    struct Rest<'a>(&'a [u8]);
+    impl std::io::Write for Rest<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let rest = self.0.strip_prefix(bytes);
+            self.0 = rest.ok_or_else(|| std::io::Error::other("it differs"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut rest = Rest(written.as_bytes());
+    serde_json::to_writer(&mut rest, value).is_ok() && rest.0.is_empty()
+}
+
+/// Whether two values are written alike ([`text`]): the same keys in the same order, and each
+/// number of the same kind, so that `1` is not `1.0` and `0.0` is not `-0.0`.
+fn identical(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => {
+            let kind = |n: &serde_json::Number| (n.is_u64(), n.is_i64(), n.is_f64());
+            kind(a) == kind(b)
+                && a.as_u64() == b.as_u64()
+                && a.as_i64() == b.as_i64()
+                && a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| identical(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && (a.iter().zip(b)).all(|((key, a), (other, b))| key == other && identical(a, b))
+        }
+        (Value::Number(_) | Value::Array(_) | Value::Object(_), _) => false,
+        _ => a == b,
+    }
+}
+
 /// A step that can be undone or done again: the edits that do so.
 #[derive(Clone, Debug)]
 struct Step {
@@ -280,25 +336,47 @@ impl History {
         self.apply_checked(command, now, |_, _| Ok(()))
     }
 
-    /// [`History::apply`], refused with the error of `check` for the study and the scene as the
-    /// command would leave them.
+    /// [`History::apply`], refused with the error of `check` for a file as the command would
+    /// leave it. Only a file the command names is copied, compared and checked: the other costs
+    /// an edit nothing, however large it is.
     pub(crate) fn apply_checked(
         &mut self,
         command: Command,
         now: Instant,
-        check: impl FnOnce(&Value, &Value) -> Result<(), EditError>,
+        check: impl Fn(Part, &Value) -> Result<(), EditError>,
     ) -> Result<Patch, EditError> {
-        let mut values = self.values.clone();
-        let (inverse, touched) = values.edit(command.edits)?;
-        if values.same(&self.values) {
-            return Ok(Patch {
-                label: command.label,
-                inverse: Vec::new(),
-                touched: Vec::new(),
-            });
-        }
-        check(&values.study, &values.scene)?;
-        self.values = values;
+        let named = |part| command.edits.iter().any(|edit| edit.at().part == part);
+        let parts: Vec<Part> = (Part::ALL.into_iter())
+            .filter(|part| named(*part))
+            .collect();
+        // The files as they are, to go back to: of one the command leaves alone, nothing.
+        let before: Vec<(Part, Value)> = (parts.iter())
+            .map(|part| (*part, self.value(*part).clone()))
+            .collect();
+        let edited = self.values.edit(command.edits).and_then(|done| {
+            let same = |(part, old): &(Part, Value)| identical(old, self.value(*part));
+            if before.iter().all(same) {
+                return Ok(None);
+            }
+            for part in &parts {
+                check(*part, self.value(*part))?;
+            }
+            Ok(Some(done))
+        });
+        let (inverse, touched) = match edited {
+            Ok(Some(done)) => done,
+            unchanged => {
+                // (the same values, or a refusal: as they were, to the bit)
+                for (part, old) in before {
+                    *self.values.value_mut(part) = old;
+                }
+                return unchanged.map(|_| Patch {
+                    label: command.label,
+                    inverse: Vec::new(),
+                    touched: Vec::new(),
+                });
+            }
+        };
 
         let merges = matches!(
             (&self.merging, &command.merge),
@@ -442,8 +520,11 @@ struct Values {
 }
 
 impl Values {
-    fn same(&self, other: &Values) -> bool {
-        text(&self.study) == text(&other.study) && text(&self.scene) == text(&other.scene)
+    fn value_mut(&mut self, part: Part) -> &mut Value {
+        match part {
+            Part::Study => &mut self.study,
+            Part::Scene => &mut self.scene,
+        }
     }
 
     /// Does the edits in their order: the edits that take them back, in the order to do them, and

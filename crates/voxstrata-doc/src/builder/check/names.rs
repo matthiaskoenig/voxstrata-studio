@@ -216,7 +216,9 @@ impl<'a> Names<'a> {
         self.parameters(say);
         self.outputs(say);
         self.images_and_starts(say);
+        self.values(say);
         if self.engine == Some(Engine::Voxel) {
+            self.whole_voxel(say);
             self.sizes(say);
             self.neighborhoods(say);
         }
@@ -350,6 +352,39 @@ impl<'a> Names<'a> {
     /// names none.
     fn is_default_voxel(&self, id: &str) -> bool {
         id == WHOLE_VOXEL && self.cells["volumes"]["voxel"].is_null()
+    }
+
+    /// The compartment the voxel engine takes for the whole voxel where the study names none: as
+    /// one that is named, it is one no rule sets. (One that is named has its message there.)
+    fn whole_voxel(&self, say: Say) {
+        let ruled = |c: &Entity| c.rule.is_some();
+        if self.is_default_voxel(WHOLE_VOXEL) && self.compartment(WHOLE_VOXEL).is_some_and(ruled) {
+            let text = format!(
+                "The voxel engine does not run this cell model: a rule sets the size of the \
+                 compartment '{WHOLE_VOXEL}', which the engine takes for the whole voxel where \
+                 the study names none. Give cells.volumes.voxel a compartment no rule sets."
+            );
+            say(Level::Error, At::new(Part::Study, "/cells/model"), text);
+        }
+    }
+
+    /// The parameters the model leaves without a value. The simulator's reader refuses the model
+    /// for one that neither an initial assignment nor an assignment rule sets, with either
+    /// engine. Which value an algebraic rule sets takes its math, so a model with one is left to
+    /// the run.
+    fn values(&self, say: Say) {
+        let unset = |p: &&Parameter| {
+            p.unsaid && !p.assigned && p.rule != Some(Rule::Assignment) && !self.model.algebraic
+        };
+        if let Some(parameter) = self.model.parameters.iter().find(unset) {
+            let text = format!(
+                "The cell model gives its parameter '{}' no value, and neither an initial \
+                 assignment nor an assignment rule of it sets one: the simulator does not load \
+                 such a model. Give the parameter a value in the model.",
+                cut(&parameter.id)
+            );
+            say(Level::Error, At::new(Part::Study, "/cells/model"), text);
+        }
     }
 
     /// The compartments besides those of the tissue, which the voxel engine holds at the size the

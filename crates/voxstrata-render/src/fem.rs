@@ -153,6 +153,9 @@ pub struct FemLayout {
     #[cfg_attr(feature = "serde", serde(with = "crate::whole"))]
     info: Vec<u32>,
     closes: bool,
+    /// How many positions and boundary triangles the surface has that it is of: with the number
+    /// of triangles, what is held against a surface it is given with.
+    of: [u32; 2],
 }
 
 impl FemLayout {
@@ -161,7 +164,21 @@ impl FemLayout {
         check(geometry).ok()?;
         let boundary = geometry.boundary.min(geometry.triangles.len() as u32);
         let (info, closes) = layout(geometry, boundary as usize);
-        Some(FemLayout { info, closes })
+        Some(FemLayout {
+            info,
+            closes,
+            of: [geometry.positions.len() as u32, boundary],
+        })
+    }
+
+    /// Whether it can be that of `geometry`: as many triangles, positions and boundary triangles.
+    /// One of another surface would draw wrong neighbours without a word, so one that does not
+    /// fit is left and the surface laid out anew. (Two surfaces of the same three counts are
+    /// not told apart: that the layout is the surface's own stays the caller's to see to.)
+    pub fn fits(&self, geometry: &FemGeometry) -> bool {
+        let n = geometry.triangles.len();
+        let boundary = geometry.boundary.min(n as u32);
+        self.info.len() == INFO * n && self.of == [geometry.positions.len() as u32, boundary]
     }
 }
 
@@ -398,7 +415,7 @@ impl Fems {
         let n = geometry.triangles.len();
         let boundary = geometry.boundary.min(n as u32);
         // laid out before the triangles are copied, so that its sides are dropped first
-        let laid_out = laid_out.filter(|of| of.info.len() == INFO * n);
+        let laid_out = laid_out.filter(|of| of.fits(geometry));
         let (info, closes) = match laid_out {
             Some(of) => ((&of.info).into(), of.closes),
             None => {
@@ -1151,6 +1168,19 @@ mod tests {
         let made = FemLayout::of(&geometry).unwrap();
         let (info, closes) = layout(&geometry, geometry.boundary as usize);
         assert_eq!((made.info, made.closes), (info, closes));
+        // it is taken with its own surface, and not with one of as many triangles alone
+        let made = FemLayout::of(&geometry).unwrap();
+        assert!(made.fits(&geometry));
+        let mut another = geometry.clone();
+        another.positions.push([9.0, 9.0, 9.0]);
+        assert!(!made.fits(&another), "a position more");
+        another = geometry.clone();
+        another.boundary -= 1;
+        assert!(!made.fits(&another), "another boundary");
+        another = geometry.clone();
+        another.triangles.pop();
+        another.cell_of.pop();
+        assert!(!made.fits(&another), "a triangle less");
         geometry.triangles[0][0] = u32::MAX;
         assert_eq!(FemLayout::of(&geometry), None, "it names no position");
         geometry = closed_box(3);

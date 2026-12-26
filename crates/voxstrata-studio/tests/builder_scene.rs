@@ -1278,9 +1278,14 @@ fn a_map_with_a_broken_chunk_is_said_at_its_path() {
     drop(h);
     over_the_map(&path, json!(ONE));
     let mut h = opened(&path);
-    let said = "maps/fat.zarr cannot be read: its chunk c/0/0 is damaged. Write the map again.";
-    assert_eq!(levels_at_the_path(&h), [(Level::Error, said.to_owned())]);
-    assert_says(&h, "Its chunk c/0/0 is damaged. Write the map again.");
+    // (with what the reader found of it behind the advice)
+    let said = "maps/fat.zarr cannot be read: its chunk c/0/0 is damaged. Write the map again \
+        (the reader says: ";
+    let [(Level::Error, text)] = &levels_at_the_path(&h)[..] else {
+        panic!("{:?}", levels_at_the_path(&h));
+    };
+    assert!(text.starts_with(said) && text.ends_with(")."), "{text}");
+    assert_says(&h, &format!("Its chunk c/0/0{}", &text[text.find(" is damaged").unwrap()..]));
     write_map(&path, "fat", &small());
     h.event(Event::WindowFocused(true));
     settle(&mut h);

@@ -51,13 +51,15 @@ fn lines_come_as_they_are_written_and_the_end_follows_them() {
 #[test]
 fn stopping_twice_or_after_the_end_does_nothing() {
     let mut fake = Watched::fake(&json!({"lines": ["{pid}"], "step_ms": LIVES_MS}), NEVER);
-    fake.numbers();
+    let _number = fake.numbers()[0];
     fake.process.stop();
     fake.process.stop();
     assert_eq!(fake.end(), Ended::Stopped);
     fake.process.stop();
     fake.process.wait();
     assert_eq!(fake.process.take(), []);
+    #[cfg(unix)]
+    nothing_is_left_of(_number);
     // one that ended by itself keeps how it did
     let mut fake = Watched::fake(&json!({"lines": ["{pid}"], "exit": 4}), NEVER);
     fake.process.wait();
@@ -365,6 +367,30 @@ mod unix {
         assert_eq!(
             lines_of(&child.events, Stream::Stderr),
             ["a\u{fffd}b\u{fffd}", "windows", ""]
+        );
+        nothing_is_left_of(child.numbers()[0]);
+    }
+
+    #[test]
+    fn progress_drawn_over_itself_comes_piece_by_piece() {
+        // (a program that goes back to the start of its line without ending it: each state is a
+        // line here, and the end of a line of Windows is one end, not two)
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log.txt");
+        let mut launch =
+            shell("echo $$; printf 'step 1 of 3\\rstep 2 of 3\\rdone\\r\\nnext\\n\\rlast\\r' >&2");
+        launch.log = Some(log.clone());
+        let mut child = Watched::start(launch);
+        assert_eq!(child.end(), Ended::Code(0));
+        assert_eq!(
+            lines_of(&child.events, Stream::Stderr),
+            ["step 1 of 3", "step 2 of 3", "done", "next", "last"]
+        );
+        // the log has the bytes as they came
+        let written = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            written.contains("step 1 of 3\rstep 2 of 3\rdone\r\nnext\n\rlast\r"),
+            "{written:?}"
         );
         nothing_is_left_of(child.numbers()[0]);
     }

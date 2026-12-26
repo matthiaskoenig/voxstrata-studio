@@ -38,9 +38,9 @@ use super::{
     Device, LocalOptions, RunEnd, RunEvent, RunRequest, RunState, Runner, StoreAt, TargetOptions,
     place_named,
 };
-use crate::find::{self, plain};
+use crate::find;
 use crate::process::{
-    Ended, KEPT_LINES, KILL_AFTER, Launch, Process, ProcessEvent, StartError, Stream, Wake,
+    Ended, KEPT_LINES, KILL_AFTER, Launch, Process, ProcessEvent, StartError, Stream, Wake, plain,
 };
 use crate::said::{Said, how};
 

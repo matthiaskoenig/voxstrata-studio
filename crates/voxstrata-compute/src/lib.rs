@@ -15,3 +15,8 @@ pub mod process;
 pub mod run;
 mod said;
 pub mod serve;
+
+/// Called when there is something to take: of a process ([`process::Process::take`]) from a thread
+/// of it, or of a run ([`run::Runner::take`]). It must return soon, as a process may wait to
+/// write meanwhile.
+pub type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;

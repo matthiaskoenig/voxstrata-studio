@@ -37,7 +37,8 @@ pub const KILL_AFTER: Duration = Duration::from_secs(10);
 pub const KEPT_LINES: usize = 10_000;
 
 /// The most bytes of a line that are kept. A longer one comes as soon as it is longer, cut there,
-/// with a note that it was; the rest of it goes to the log only.
+/// with a note that it was; the rest of it goes to the log only. (A line also ends where the
+/// program goes back to its start with a `\r`, to draw over it.)
 pub const LINE_LIMIT: usize = 4096;
 
 /// How long the end waits for the outputs to close once the process and its group are gone. They
@@ -46,9 +47,7 @@ pub const LINE_LIMIT: usize = 4096;
 /// for each process.
 const OUTPUTS_CLOSE: Duration = Duration::from_secs(3);
 
-/// Called when there is something to [`take`](Process::take), from a thread of the process: it
-/// must return soon, as the process may wait to write meanwhile.
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
+pub use crate::Wake;
 
 /// A program to start.
 #[derive(Debug, Clone)]
@@ -581,6 +580,8 @@ struct Lines {
     line: Vec<u8>,
     /// Whether the line under way was cut: the rest of it is only for the log.
     cut: bool,
+    /// Whether the last byte was a `\r`: a `\n` right after it ends the same line.
+    returned: bool,
     /// The lines that came.
     whole: Vec<String>,
     /// The bytes for the log: whole lines (so those of the two outputs do not mix) and the parts
@@ -589,25 +590,36 @@ struct Lines {
 }
 
 impl Lines {
-    /// Take in `bytes`.
+    /// Take in `bytes`. A line ends at its `\n`, and what is shown of it also at a `\r` alone: a
+    /// program that draws its progress over itself goes back to the start of the line and never
+    /// ends it, and each of its states is a line here.
     fn feed(&mut self, bytes: &[u8]) {
-        for part in bytes.split_inclusive(|b| *b == b'\n') {
-            let ends = part.ends_with(b"\n");
+        for part in bytes.split_inclusive(|b| matches!(*b, b'\n' | b'\r')) {
+            let (ends, returns) = (part.ends_with(b"\n"), part.ends_with(b"\r"));
+            let over = ends || returns;
             if self.cut {
                 self.log.extend_from_slice(part);
-                self.cut = !ends;
+                (self.cut, self.returned) = (!over, returns);
                 continue;
             }
-            self.line
-                .extend_from_slice(&part[..part.len() - usize::from(ends)]);
+            let piece = &part[..part.len() - usize::from(over)];
+            let nothing = piece.is_empty() && self.line.is_empty();
+            // (the `\n` of a line of Windows, or a return on a line with nothing on it)
+            if nothing && (returns || (ends && self.returned)) {
+                self.log.extend_from_slice(part);
+                self.returned = returns;
+                continue;
+            }
+            self.returned = returns;
+            self.line.extend_from_slice(piece);
             self.cut = self.line.len() > LINE_LIMIT;
-            if !self.cut && !ends {
+            if !self.cut && !over {
                 continue;
             }
             self.whole.push(text(&self.line));
             self.log.append(&mut self.line);
-            if ends {
-                self.log.push(b'\n');
+            if over {
+                self.log.extend_from_slice(&part[part.len() - 1..]);
                 self.cut = false;
             }
         }
@@ -624,8 +636,7 @@ impl Lines {
 /// The text of the line `bytes`, cut at [`LINE_LIMIT`] (not within a letter) with a note.
 fn text(bytes: &[u8]) -> String {
     if bytes.len() <= LINE_LIMIT {
-        let line = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-        return String::from_utf8_lossy(line).into_owned();
+        return String::from_utf8_lossy(bytes).into_owned();
     }
     // a letter has at most 3 bytes after its first
     let end = (LINE_LIMIT - 3..=LINE_LIMIT)
@@ -636,4 +647,54 @@ fn text(bytes: &[u8]) -> String {
         "{} [the rest of this line is left out]",
         String::from_utf8_lossy(&bytes[..end])
     )
+}
+
+/// `line` as text alone: without what a terminal takes for a command (colours, titles, links), and
+/// without control characters. A tab is a space.
+pub(crate) fn plain(line: &str) -> String {
+    const ESCAPE: char = '\u{1b}';
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let command = match c {
+            ESCAPE => chars.next(),
+            // (the same as one character)
+            '\u{9b}' => Some('['),
+            '\u{9d}' => Some(']'),
+            '\t' => {
+                plain.push(' ');
+                continue;
+            }
+            c => {
+                if !c.is_control() {
+                    plain.push(c);
+                }
+                continue;
+            }
+        };
+        match command {
+            // its numbers, then a letter
+            Some('[') => {
+                chars.find(|c| ('@'..='~').contains(c));
+            }
+            // a text up to a bell or `ESC \`
+            Some(']' | 'P' | 'X' | '^' | '_') => {
+                while let Some(c) = chars.next() {
+                    if matches!(c, '\u{7}' | '\u{9c}') {
+                        break;
+                    }
+                    if c == ESCAPE {
+                        chars.next_if_eq(&'\\');
+                        break;
+                    }
+                }
+            }
+            // more of it, then its last
+            Some(' '..='/') => {
+                chars.find(|c| !(' '..='/').contains(c));
+            }
+            _ => {}
+        }
+    }
+    plain
 }

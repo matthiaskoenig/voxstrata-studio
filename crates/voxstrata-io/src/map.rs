@@ -164,11 +164,23 @@ fn damaged(name: &str) -> String {
     format!("its {name} is damaged. Write the map again")
 }
 
-/// Why the file `name` of a map could not be read, for who made the map: without the words of the
-/// decoder, which are of no use there.
+/// The most characters repeated of what a decoder said.
+const REASON: usize = 100;
+
+/// Why the file `name` of a map could not be read, for who made the map. What the decoder found
+/// stands behind the advice, on one line and cut: it helps no one to mend the file, and it is
+/// all anyone can learn of what is wrong with it.
 fn unread(name: &str, why: DataError) -> DataError {
     match why {
-        DataError::Metadata(_) => DataError::Failed(damaged(name)),
+        DataError::Metadata(reason) => {
+            let reason: String = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+            let reason: String = reason.chars().take(REASON).collect();
+            let said = damaged(name);
+            DataError::Failed(match reason.is_empty() {
+                true => said,
+                false => format!("{said} (the reader says: {reason})"),
+            })
+        }
         DataError::Store { message, .. } => {
             // (without the number of an error of the system: "Permission denied (os error 13)")
             let message = message.split(" (os error").next().unwrap_or_default();

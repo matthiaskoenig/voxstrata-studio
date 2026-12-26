@@ -94,6 +94,32 @@ fn a_result5_store_lists_its_images_with_names_units_and_kinds() {
 }
 
 #[test]
+fn a_kept_input_is_read_up_to_a_limit() {
+    // (a store on a server may say any size, and all of it would be held in the memory)
+    let dir = tempfile::tempdir().unwrap();
+    builder().write(dir.path());
+    std::fs::create_dir(dir.path().join("inputs")).unwrap();
+    std::fs::write(
+        dir.path().join("inputs/study.json"),
+        vec![b' '; (1 << 20) + 1],
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("inputs/cell.xml"), b"<sbml/>").unwrap();
+    for store in [open(dir.path()), open_plain(dir.path())] {
+        let small = pollster::block_on(store.input_within("inputs/cell.xml", 1 << 20));
+        assert_eq!(small.unwrap(), b"<sbml/>");
+        let large = pollster::block_on(store.input_within("inputs/study.json", 1 << 20));
+        // (a store on the disk names the whole path)
+        let large = large.unwrap_err().to_string();
+        let said = "inputs/study.json is larger than 1 MiB, the most Studio reads of it";
+        assert!(large.ends_with(said), "{large}");
+        assert!(pollster::block_on(store.input("inputs/study.json")).is_ok());
+        let none = pollster::block_on(store.input("inputs/none.json")).unwrap_err();
+        assert_eq!(none.to_string(), "the store holds no inputs/none.json");
+    }
+}
+
+#[test]
 fn another_contract_is_refused_naming_its_version() {
     let dir = tempfile::tempdir().unwrap();
     builder().write(dir.path());

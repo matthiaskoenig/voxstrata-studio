@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use voxstrata_doc::builder::check::Engine;
 
-use crate::process::{Ended, Launch, Process, ProcessEvent, Stream};
+use crate::process::{Ended, Launch, Process, ProcessEvent, Stream, plain};
 use crate::said::cut_at;
 
 /// Gives the value of a variable of the environment. Studio gives `std::env::var_os`.
@@ -388,56 +388,6 @@ fn version(program: &Path, within: Duration, stop: &Stop) -> Result<Option<Strin
             cut(&said)
         )),
     }
-}
-
-/// `line` as text alone: without what a terminal takes for a command (colours, titles, links), and
-/// without control characters. A tab is a space.
-pub(crate) fn plain(line: &str) -> String {
-    const ESCAPE: char = '\u{1b}';
-    let mut plain = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        let command = match c {
-            ESCAPE => chars.next(),
-            // (the same as one character)
-            '\u{9b}' => Some('['),
-            '\u{9d}' => Some(']'),
-            '\t' => {
-                plain.push(' ');
-                continue;
-            }
-            c => {
-                if !c.is_control() {
-                    plain.push(c);
-                }
-                continue;
-            }
-        };
-        match command {
-            // its numbers, then a letter
-            Some('[') => {
-                chars.find(|c| ('@'..='~').contains(c));
-            }
-            // a text up to a bell or `ESC \`
-            Some(']' | 'P' | 'X' | '^' | '_') => {
-                while let Some(c) = chars.next() {
-                    if matches!(c, '\u{7}' | '\u{9c}') {
-                        break;
-                    }
-                    if c == ESCAPE {
-                        chars.next_if_eq(&'\\');
-                        break;
-                    }
-                }
-            }
-            // more of it, then its last
-            Some(' '..='/') => {
-                chars.find(|c| !(' '..='/').contains(c));
-            }
-            _ => {}
-        }
-    }
-    plain
 }
 
 /// `line` without the space around it, cut where it is longer than anyone reads.

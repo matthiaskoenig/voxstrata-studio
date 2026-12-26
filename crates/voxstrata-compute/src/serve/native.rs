@@ -81,7 +81,7 @@ pub(super) async fn request(
     let text = answer
         .body_mut()
         .read_to_string()
-        .map_err(|e| ServeError::Network(e.to_string()))?;
+        .map_err(|_| ServeError::Network(BROKE_OFF.to_owned()))?;
     Ok((status, text))
 }
 
