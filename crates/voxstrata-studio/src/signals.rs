@@ -39,7 +39,9 @@ pub fn watch() -> io::Result<()> {
     Ok(())
 }
 
-/// Whether this process was started with `signal` ignored, as far as the system says it.
+/// Whether this process was started with `signal` ignored, as far as the system says it: Linux
+/// does, in `/proc`. Elsewhere (macOS) only `sigaction` would, which is `unsafe`: nothing counts
+/// as ignored there, and a Studio under `nohup` is still ended by SIGHUP.
 #[cfg(unix)]
 fn is_ignored(signal: i32) -> bool {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();

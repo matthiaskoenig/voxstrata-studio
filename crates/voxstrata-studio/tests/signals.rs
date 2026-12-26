@@ -265,6 +265,9 @@ fn a_signal_leaves_no_study_half_saved() {
     }
 }
 
+/// On Linux alone: what was ignored at the start is read from `/proc`, which the other systems do
+/// not have, and Studio is ended there by such a signal too (an open item of the rulings).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_signal_that_was_ignored_at_the_start_stays_ignored() {
     let folder = tempfile::tempdir().unwrap();

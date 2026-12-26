@@ -27,6 +27,14 @@ fn window_of(folder: &Path, study: Option<&Path>) -> build::Window {
     h
 }
 
+/// A folder of its own for a test, by the path it has on the disk: studies are kept by that one,
+/// and the system's folder for such is behind a link on macOS.
+fn folder() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dunce::canonicalize(dir.path()).unwrap();
+    (dir, path)
+}
+
 /// Another channel, in the folder `name` of `root`.
 fn a_study(root: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(root.join(name)).unwrap();
@@ -41,11 +49,11 @@ fn kept(folder: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn the_studies_opened_last_are_offered_after_a_restart() {
-    let (root, settings) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ((_dir, root), settings) = (folder(), tempfile::tempdir().unwrap());
     let studies: Vec<PathBuf> = (0..6)
         .map(|i| {
-            let path = a_study(root.path(), &format!("in{i}"));
-            let to = root.path().join(format!("study{i}"));
+            let path = a_study(&root, &format!("in{i}"));
+            let to = root.join(format!("study{i}"));
             std::fs::rename(path.parent().unwrap(), &to).unwrap();
             to.join("study.json")
         })
@@ -57,7 +65,7 @@ fn the_studies_opened_last_are_offered_after_a_restart() {
         build::settle(&mut h);
     }
     // the same by another way is the same
-    let again = root.path().join("study0/../study4/study.json");
+    let again = root.join("study0/../study4/study.json");
     h.state_mut().open_study(again);
     build::settle(&mut h);
     drop(h);
@@ -78,8 +86,7 @@ fn the_studies_opened_last_are_offered_after_a_restart() {
 
 #[test]
 fn a_study_is_kept_by_the_path_it_has_on_the_disk() {
-    let (root, settings) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let root = root.path().canonicalize().unwrap();
+    let ((_dir, root), settings) = (folder(), tempfile::tempdir().unwrap());
     let study = a_study(&root, "in");
     std::fs::create_dir(root.join("other")).unwrap();
     let ways = vec![
@@ -147,8 +154,8 @@ fn a_list_written_by_hand_is_cut_to_what_it_may_hold() {
 
 #[test]
 fn a_study_is_remembered_where_it_is_saved() {
-    let (root, settings) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let to = root.path().join("new");
+    let ((_dir, root), settings) = (folder(), tempfile::tempdir().unwrap());
+    let to = root.join("new");
     std::fs::create_dir(&to).unwrap();
     let (folder, there) = (settings.path().to_owned(), to.clone());
     let mut h = build::harness([1440.0, 900.0], move |cc| {
@@ -167,8 +174,8 @@ fn a_study_is_remembered_where_it_is_saved() {
 
 #[test]
 fn two_windows_keep_the_studies_of_both() {
-    let (root, settings) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (a, b) = (a_study(root.path(), "a"), a_study(root.path(), "b"));
+    let ((_dir, root), settings) = (folder(), tempfile::tempdir().unwrap());
+    let (a, b) = (a_study(&root, "a"), a_study(&root, "b"));
     let (mut one, mut two) = (window(settings.path()), window(settings.path()));
     one.state_mut().open_study(a.clone());
     build::settle(&mut one);
@@ -179,8 +186,7 @@ fn two_windows_keep_the_studies_of_both() {
 
 #[test]
 fn the_recent_studies_look_as_drawn() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let (_dir, root) = folder();
     let mut paths = Vec::new();
     for name in [
         "lobule",

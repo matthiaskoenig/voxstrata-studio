@@ -640,6 +640,9 @@ fn port_of(address: &str) -> &str {
 #[cfg(test)]
 mod tests {
     /// The port of an editor that is down refuses, and is no other program's while the check runs.
+    /// (Not on macOS: a connection to a port that is bound and does not listen is not refused on
+    /// the hosted runner, it runs out of time. The checks in a browser are run on Linux.)
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_port_that_is_held_refuses() {
         let (held, port) = super::refusing().unwrap();
