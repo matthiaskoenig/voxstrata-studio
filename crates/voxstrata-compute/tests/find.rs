@@ -266,7 +266,7 @@ fn a_program_whose_answer_is_not_wanted_any_more_is_ended() {
     };
     std::thread::scope(|scope| {
         let asking = scope.spawn(|| ask(&stop));
-        supervised::appears(&slow.dir.path().join("pids.txt"));
+        supervised::holds_a_line(&slow.dir.path().join("pids.txt"));
         stop.stop();
         asking.join().unwrap();
     });

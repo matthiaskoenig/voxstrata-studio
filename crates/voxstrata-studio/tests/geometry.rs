@@ -4,7 +4,9 @@
 
 mod common;
 
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::settle;
@@ -29,6 +31,54 @@ fn harness(dataset: impl FnOnce() -> Dataset + 'static) -> Harness<'static, Stud
             app.keep_drawn();
             app
         })
+}
+
+/// A door before a server: who connects to it waits until it is opened, and talks to the server
+/// from then on.
+struct Door {
+    /// Where it listens, as the start of an address.
+    address: String,
+    opened: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Door {
+    /// A shut door before the server at `url` (`http://host:port`).
+    fn before(url: &str) -> Door {
+        let server = url.trim_start_matches("http://").trim_end_matches('/');
+        let server = server.to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let opened = Arc::new((Mutex::new(false), Condvar::new()));
+        let waits = opened.clone();
+        std::thread::spawn(move || {
+            for near in listener.incoming().flatten() {
+                let (waits, server) = (waits.clone(), server.clone());
+                std::thread::spawn(move || {
+                    let (shut, opened) = &*waits;
+                    drop(opened.wait_while(shut.lock().unwrap(), |open| !*open));
+                    let Ok(far) = TcpStream::connect(&server) else {
+                        return;
+                    };
+                    let (mut asks, mut asked) =
+                        (near.try_clone().unwrap(), far.try_clone().unwrap());
+                    let (mut answers, mut answered) = (far, near);
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut asks, &mut asked);
+                        let _ = asked.shutdown(Shutdown::Write);
+                    });
+                    let _ = std::io::copy(&mut answers, &mut answered);
+                    let _ = answered.shutdown(Shutdown::Write);
+                });
+            }
+        });
+        Door { address, opened }
+    }
+
+    fn open(&self) {
+        let (shut, opened) = &*self.opened;
+        *shut.lock().unwrap() = true;
+        opened.notify_all();
+    }
 }
 
 fn of(path: PathBuf) -> Harness<'static, StudioApp> {
@@ -533,7 +583,12 @@ fn enter_adds_a_geometry_only_as_the_button_does() {
     let result = result_on(dir.path(), SLIDE_NAME, SLIDE_UM);
     let mut h = of(result);
     settle(&mut h);
-    let address = geometry_fixture(SLIDE).display().to_string();
+    // (read through a door that is shut: it is being added for as long as the test wants, and
+    // no row comes into the list while the test clicks in it)
+    let store = geometry_fixture(SLIDE);
+    let host = voxstrata_devhost::serve(store.parent().unwrap().to_owned(), 0).unwrap();
+    let door = Door::before(&host.url(""));
+    let address = format!("{}/{SLIDE}", door.address);
     // one being added: the button is off, and so is Enter
     h.state_mut().add_geometry(&address);
     h.get_by_role_and_label(Role::ListItem, "Add a geometry")
@@ -557,6 +612,8 @@ fn enter_adds_a_geometry_only_as_the_button_does() {
         h.query_by_role_and_label(Role::TextInput, "Add a geometry store")
             .is_some()
     );
+    assert!(h.state().geometry_name().is_none());
+    door.open();
     until(&mut h, "the first geometry", |s| {
         s.geometry_name().is_some()
     });

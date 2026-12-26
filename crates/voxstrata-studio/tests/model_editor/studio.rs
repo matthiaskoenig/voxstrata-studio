@@ -697,6 +697,8 @@ fn a_run_and_a_simulation_are_asked_about_together() {
     });
     click(&mut h, "Run");
     until_said(&mut h, "up");
+    // (the run is counted below by what it writes as it starts: after who said its version)
+    until(&mut h, "the run's start", |_| editor.bench.pids().len() > 1);
     assert_eq!(step(&mut h, true), [ViewportCommand::CancelClose]);
     settle(&mut h);
     assert_says(&h, "Stop the run and the simulation, and close?");
