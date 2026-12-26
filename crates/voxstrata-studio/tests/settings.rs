@@ -850,6 +850,71 @@ fn drawn_check() -> Check {
     })
 }
 
+/// The window of a small store, with the study at `path` beside it where one is given.
+fn beside_a_store(folder: &Path, study: Option<PathBuf>) -> Window {
+    let folder = folder.to_owned();
+    let mut h = harness(SIZE, |cc| {
+        StudioApp::new(cc, voxstrata_studio::Dataset::synthetic(16, 1, 1))
+            .expect("the window opens")
+            .with_settings(folder)
+            .with_environment(Arc::new(|_| None))
+    });
+    settle(&mut h);
+    if let Some(path) = study {
+        h.state_mut().open_study(path);
+        settle(&mut h);
+        h.get_by_role_and_label(Role::Tab, "View").click();
+        settle(&mut h);
+    }
+    h
+}
+
+#[test]
+fn the_gear_leads_to_the_dialog() {
+    let (_study, path) = a_channel();
+    for study in [None, Some(path)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut h = beside_a_store(root.path(), study);
+        for size in [SIZE, [960.0, 600.0]] {
+            h.set_size(size.into());
+            settle(&mut h);
+            click(&mut h, "Settings");
+            settle(&mut h);
+            // the theme is still chosen there
+            assert!(h.query_by_label("Theme").is_some());
+            click(&mut h, "Open settings");
+            settle(&mut h);
+            let first = h.get_by_role_and_label(Role::TextInput, "Simulator");
+            assert!(first.accesskit_node().is_focused());
+            // the menu is gone
+            assert!(h.query_by_label("Theme").is_none());
+            for _ in 0..2 {
+                h.key_press(Key::Escape);
+                settle(&mut h);
+            }
+            let simulator = h.query_by_role_and_label(Role::TextInput, "Simulator");
+            assert!(simulator.is_none());
+        }
+    }
+}
+
+#[test]
+fn settings_gear_menu() {
+    let mut results = SnapshotResults::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut h = beside_a_store(root.path(), None);
+    for theme in ["dark", "light"] {
+        palette(&mut h, &format!("Theme Graphite {theme}"));
+        settle(&mut h);
+        click(&mut h, "Settings");
+        settle(&mut h);
+        snapshot(&mut h, &mut results, &format!("settings_gear_{theme}"));
+        h.key_press(Key::Escape);
+        settle(&mut h);
+    }
+    compare(results);
+}
+
 #[test]
 fn settings_dialog() {
     let mut results = SnapshotResults::new();

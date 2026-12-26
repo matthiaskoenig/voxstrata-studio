@@ -154,7 +154,7 @@ impl Studio {
                     ask = ask.take().or(build::model_editor_button(ui));
                 }
                 egui::Popup::menu(&gear).show(|ui| {
-                    ui.set_min_width(260.0);
+                    ui.set_width(320.0);
                     section(ui, "Theme");
                     let mut index = ThemeKind::ALL
                         .iter()
@@ -165,6 +165,13 @@ impl Studio {
                         self.theme_kind = ThemeKind::ALL[index];
                         self.doc.shared.theme = Some(link::theme_of(self.theme_kind));
                         set_theme(ui.ctx(), self.theme_kind);
+                    }
+                    // (a page has no other settings)
+                    if cfg!(not(target_arch = "wasm32")) {
+                        ui.separator();
+                        if ui.button("Open settings").clicked() {
+                            ask = Some(build::Ask::Settings);
+                        }
                     }
                 });
                 // a run in this page has its own Run, in its panel

@@ -69,6 +69,8 @@ pub(super) enum Ask {
     TakeIn,
     /// Show the service of the model editor, started where none runs.
     ModelEditor,
+    /// Open the settings of the window.
+    Settings,
     /// Take in the study the model editor has.
     TakeStudy,
     /// Open the composition in the model editor that the study came from.
@@ -1561,6 +1563,8 @@ impl StudioApp {
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::ModelEditor, _) => self.open_model_editor(),
             #[cfg(not(target_arch = "wasm32"))]
+            (Ask::Settings, _) => self.settings.ask(),
+            #[cfg(not(target_arch = "wasm32"))]
             (Ask::TakeStudy, _) => self.take_study(),
             #[cfg(not(target_arch = "wasm32"))]
             (Ask::EditModel, _) => self.edit_model(),
@@ -1576,6 +1580,7 @@ impl StudioApp {
             (
                 Ask::TakeIn
                 | Ask::ModelEditor
+                | Ask::Settings
                 | Ask::TakeStudy
                 | Ask::EditModel
                 | Ask::OpenSimulated
