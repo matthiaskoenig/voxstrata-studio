@@ -429,7 +429,7 @@ fn put(from: &Path, to: &Path) -> std::io::Result<()> {
         .write(true)
         .open(from.join(MESH));
     mesh.and_then(|file| file.sync_all())?;
-    let Err(why) = std::fs::rename(from, to) else {
+    let Err(why) = rename(from, to) else {
         return Ok(());
     };
     if to.join(MESH).is_file() {
@@ -440,8 +440,38 @@ fn put(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     // what is left of one that was being removed
     std::fs::remove_dir_all(to)?;
+    rename(from, to)
+}
+
+/// Give the folder `from` the name `to`, which nothing has.
+#[cfg(not(windows))]
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
+
+/// Give the folder `from` the name `to`, which nothing has. Windows refuses it for as long as
+/// another program has a file of the folder open, as one that looks through new files does for a
+/// moment: it is asked again for [`RENAME_WITHIN`].
+#[cfg(windows)]
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let until = std::time::Instant::now() + RENAME_WITHIN;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && !to.exists()
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// For how long Windows is asked again to rename a folder that it refuses to.
+#[cfg(windows)]
+const RENAME_WITHIN: Duration = Duration::from_secs(2);
 
 /// A folder in which a mesh is made, with its lock. Dropping it removes both.
 struct Making {

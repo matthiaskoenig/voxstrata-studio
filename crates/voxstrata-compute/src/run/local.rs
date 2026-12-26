@@ -439,7 +439,11 @@ fn named(message: &str, study: &Value, scene: &Value, runs: &Path) -> Option<At>
     let message = known.iter().fold(message.to_owned(), |message, path| {
         message.replace(path, &root(path))
     });
-    let is_path = |word: &&str| Path::new(word.trim_start_matches(['\'', '"', '('])).is_absolute();
+    // (from a root: on Windows also one without a drive, as a simulator of another system says it)
+    let is_path = |word: &&str| {
+        let word = Path::new(word.trim_start_matches(['\'', '"', '(']));
+        word.is_absolute() || word.has_root()
+    };
     let words: Vec<&str> = message.split(' ').filter(|word| !is_path(word)).collect();
     let message = words.join(" ");
     place_named(&message, study, scene)

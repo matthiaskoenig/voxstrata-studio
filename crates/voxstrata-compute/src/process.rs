@@ -475,6 +475,15 @@ impl Supervised {
             .output_changed
             .wait_timeout_while(lock(&self.output), OUTPUTS_CLOSE, |output| output.open > 0)
             .unwrap_or_else(PoisonError::into_inner);
+        // Its log is closed before its end is told: Windows gives a folder no other name, and
+        // does not remove it, while a file in it is open, and who hears of the end does that
+        // with the folder of a mesh. (Where an output is still open, a program that outlived
+        // this one writes to it, and its log goes on.)
+        if output.open == 0 {
+            drop(output);
+            *lock(&self.log) = None;
+            output = lock(&self.output);
+        }
         output.events.push_back(ProcessEvent::Ended(ended));
         output.ended = true;
         self.output_changed.notify_all();
