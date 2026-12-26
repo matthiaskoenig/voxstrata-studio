@@ -552,6 +552,11 @@ fn what_is_not_there_is_said_under_its_field() {
             "bin/python is not a full path.".into(),
         ),
     ] {
+        // (Windows takes a name with a space at its end for the name without it: the folder
+        // is there)
+        if cfg!(windows) && said == "It ends with a space." {
+            continue;
+        }
         type_into(&mut h, name, &typed);
         settle(&mut h);
         assert_says(&h, &said);
@@ -796,7 +801,10 @@ fn the_command_of_the_model_editor_is_looked_for_and_never_started() {
     std::fs::rename(made, dir.path().join(&python)).unwrap();
     let mut h = settled(root.path(), vec![("PATH", dir.path().into())]);
     open_dialog(&mut h);
-    let found = format!("Starts {}", text(&dir.path().join(&python)));
+    // (Windows names the file with the ending as its list of endings writes it, which is the
+    // same file there. An open item of the rulings)
+    let python = if cfg!(windows) { "python.EXE" } else { &python };
+    let found = format!("Starts {}", text(&dir.path().join(python)));
     assert_says(&h, &found);
     type_into(&mut h, "Command", "python\n-c\nprint()");
     settle(&mut h);

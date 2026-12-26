@@ -135,7 +135,7 @@ impl Editor {
 
     /// The folder of the compositions. (It is spoken of without a link in its path.)
     fn root(&self) -> PathBuf {
-        let dir = self.bench.dir.path().canonicalize().unwrap();
+        let dir = dunce::canonicalize(self.bench.dir.path()).unwrap();
         dir.join("compositions")
     }
 
@@ -884,7 +884,7 @@ fn a_service_started_again_with_the_same_root_is_the_same() {
 fn the_path_goes_to_no_other_service_than_its_own() {
     let editor = Editor::whole();
     let named = FakeCompose::start(&editor.answers());
-    let elsewhere = editor.folder("elsewhere").canonicalize().unwrap();
+    let elsewhere = dunce::canonicalize(editor.folder("elsewhere")).unwrap();
     let started = json!({"kind": "started", "root": elsewhere});
     let of_named = json!({"kind": "named", "address": named.address});
     let own = |compose: &mut Value| compose["address"] = Value::Null;
@@ -1004,7 +1004,7 @@ fn a_path_is_opened_only_by_the_answer_to_its_own_question() {
 fn a_service_of_another_program_or_folder_is_another() {
     let editor = Editor::whole();
     let [here, there] = ["here", "there"].map(|name| {
-        let folder = editor.folder(name).canonicalize().unwrap();
+        let folder = dunce::canonicalize(editor.folder(name)).unwrap();
         folder.display().to_string()
     });
     let taken = editor.folder("taken");

@@ -45,7 +45,9 @@ fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
         for there in std::fs::read_dir(dir).unwrap() {
             let path = there.unwrap().path();
+            // (with `/` between its parts on every system)
             let name = path.strip_prefix(root).unwrap().display().to_string();
+            let name = name.replace(std::path::MAIN_SEPARATOR, "/");
             if path.is_dir() {
                 out.push((name, Vec::new()));
                 walk(root, &path, out);

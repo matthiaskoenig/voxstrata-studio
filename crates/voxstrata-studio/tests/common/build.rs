@@ -26,6 +26,16 @@ use voxstrata_studio::builder::checks::{CheckId, Checks};
 
 pub type Window = Harness<'static, StudioApp>;
 
+/// The path of `name` in a folder that is not there, from the root of the disk as this system
+/// writes one; the folder itself for no name.
+pub fn nowhere(name: &str) -> String {
+    let root = if cfg!(windows) { "C:\\" } else { "/" };
+    let path = Path::new(root).join("nowhere").join(name);
+    // (no name leaves the separator after the folder)
+    let path: PathBuf = path.components().collect();
+    path.display().to_string()
+}
+
 pub fn harness(
     size: [f32; 2],
     build: impl FnOnce(&mut eframe::CreationContext<'_>) -> StudioApp + 'static,

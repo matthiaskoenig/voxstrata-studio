@@ -142,7 +142,7 @@ fn a_study_that_is_gone_is_shown_as_gone_and_can_be_removed() {
 fn a_list_written_by_hand_is_cut_to_what_it_may_hold() {
     let settings = tempfile::tempdir().unwrap();
     let mut paths: Vec<String> = (0..50)
-        .map(|i| format!("/nowhere/{i}/study.json"))
+        .map(|i| build::nowhere(&format!("{i}/study.json")))
         .collect();
     paths.insert(0, "relative/study.json".into());
     let text = json!({ "recent": paths }).to_string();

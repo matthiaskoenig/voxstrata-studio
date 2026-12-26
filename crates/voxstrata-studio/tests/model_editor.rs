@@ -310,24 +310,26 @@ fn an_end_is_told_where_the_dialog_is_closed() {
 #[test]
 fn what_the_settings_name_wrongly_leads_to_them() {
     let editor = Editor::new(json!({}));
+    let (python, folder) = (nowhere("python"), nowhere(""));
     let cases = [
         (
             "command",
-            json!(["/nowhere/python", "-m"]),
-            "There is no file /nowhere/python. Change \"Command\" in the Settings.",
+            json!([python, "-m"]),
+            format!("There is no file {python}. Change \"Command\" in the Settings."),
         ),
         (
             "root",
-            json!("/nowhere"),
-            "There is no folder /nowhere. Change \"Compositions\" in the Settings.",
+            json!(folder),
+            format!("There is no folder {folder}. Change \"Compositions\" in the Settings."),
         ),
         (
             "address",
             json!("127.0.0.1"),
-            "Change \"Service address\" in the Settings.",
+            "Change \"Service address\" in the Settings.".to_owned(),
         ),
     ];
     for (key, value, why) in cases {
+        let why = &why;
         let kept = editor.bench.kept();
         editor.set(|compose| compose[key] = value);
         let mut h = editor.window(None);
@@ -629,6 +631,9 @@ fn an_address_is_opened_only_where_it_is_still_wanted() {
     open(&mut h);
     is(&mut h, "starting");
     assert_says(&h, "The editor opens in your browser once it runs.");
+    // (it is counted below by what it writes as it starts, which a stop at once would not
+    // wait for)
+    until(&mut h, "its start", |_| editor.lines("pids.txt").len() == 1);
     // the window goes on meanwhile; given up, nothing opens, also not with the next service
     click(&mut h, "Stop");
     until_said(&mut h, "The service does not run.");
@@ -806,8 +811,10 @@ fn model_editor_states() {
         drop(h);
         // no simulator, and more lines than are in sight
         let kept = editor.bench.kept();
-        let gone = json!("/nowhere/voxstrata");
-        editor.bench.set(|settings| settings["simulator"] = gone);
+        let gone = nowhere("voxstrata");
+        editor
+            .bench
+            .set(|settings| settings["simulator"] = json!(gone));
         let asked = (1..=20).map(|i| format!("request {i} answered with 200"));
         let lines: Vec<_> = [SAYS.to_owned()].into_iter().chain(asked).collect();
         editor.script(json!({"lines": lines, "silent": true}));
@@ -816,10 +823,7 @@ fn model_editor_states() {
         is(&mut h, "running");
         until_said(&mut h, "request 20 answered");
         settle(&mut h);
-        assert_says(
-            &h,
-            "cannot run a study. There is no file /nowhere/voxstrata.",
-        );
+        assert_says(&h, &format!("cannot run a study. There is no file {gone}."));
         picture(&mut h, "no_simulator");
         drop(h);
         editor.bench.set(|settings| *settings = kept);

@@ -568,7 +568,8 @@ fn two_runs_of_one_study_do_not_share_a_folder() {
     outs.sort();
     let expected: Vec<_> = (1..=8)
         .map(|n| {
-            runs.join(format!("channel-{n:03}/out"))
+            runs.join(format!("channel-{n:03}"))
+                .join("out")
                 .to_str()
                 .unwrap()
                 .to_owned()

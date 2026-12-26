@@ -311,11 +311,13 @@ impl Page {
             store,
         } = self;
         worker.post(RunEvent::Settled(isolation));
+        // (a store and a study at an address are read by the clock of the wall: the note of
+        // their link, shown for six seconds of the window's clock, was gone on a slow machine
+        // before the test looked)
+        let waits = store.is_some() || link.contains("builder=http");
+        let step = if waits { 1.0 / 60.0 } else { 0.25 };
         let link = PageLink::read(link);
         let (runner, archives) = (worker.clone(), saved.clone());
-        // (a store is read by the clock of the wall: the note of its link, shown for six seconds
-        // of the window's clock, was gone on a slow machine before the test looked)
-        let step = if store.is_some() { 1.0 / 60.0 } else { 0.25 };
         let h = build::harness_stepping(size, step, move |cc| {
             let studies = PageStudies {
                 pick_archive: Box::new(|| {

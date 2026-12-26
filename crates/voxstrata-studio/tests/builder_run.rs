@@ -1422,8 +1422,11 @@ fn the_window_draws_while_a_run_is_stopping() {
         assert!(stopped.elapsed() < Duration::from_secs(20), "it stays open");
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(stopped.elapsed() >= after, "it did not wait for the kill");
-    assert!(frames > 20, "{frames} frames");
+    // (Windows has no way to ask that a program could refuse: it is ended at once there)
+    if cfg!(unix) {
+        assert!(stopped.elapsed() >= after, "it did not wait for the kill");
+        assert!(frames > 20, "{frames} frames");
+    }
     assert!(slowest < Duration::from_secs(1), "a frame took {slowest:?}");
     bench.nothing_is_left();
 }
