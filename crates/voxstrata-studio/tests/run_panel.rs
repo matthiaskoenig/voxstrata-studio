@@ -1128,6 +1128,8 @@ fn the_link_names_the_scene_and_the_cores_of_the_run() {
         // more than the machine has threads are kept
         ("scene=slab3d150&workers=15", 16, Some(15)),
         ("scene=lobule2d&workers=0", 1, Some(0)),
+        // as many as this machine has threads are kept as they were named: another has more
+        ("scene=lobule2d&workers=7", 8, Some(7)),
         // none named: the machine's, which the link leaves out
         ("scene=lobule2d", 8, None),
     ] {
@@ -1157,6 +1159,12 @@ fn a_run_on_one_core_is_kept_in_the_link() {
     // the page loaded again from its link runs on one core
     let (_, worker) = started(&query(&h));
     assert_eq!(worker.cores(), 1);
+    // all the machine has is no choice, and the link says nothing of it
+    h.get_by_role_and_label(Role::ComboBox, "Cores").click();
+    settle(&mut h);
+    h.get_by_label("8").click();
+    settle(&mut h);
+    assert_eq!(query(&h), "scene=lobule2d");
 }
 
 #[test]

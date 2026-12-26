@@ -420,6 +420,9 @@ pub struct RunPanel {
     lobule: Lobule,
     minutes: u32,
     cores: u32,
+    /// The cores a link named, while they are the choice: its link keeps them, also where they
+    /// are all this machine has (another machine has more).
+    named_cores: Option<u32>,
     max_cores: u32,
     /// The machine's hardware threads: the cores of a run where the link names none.
     threads: u32,
@@ -657,6 +660,7 @@ impl RunPanel {
             lobule: Lobule::of(&link.view.run.lobule),
             minutes: link.view.run.lobule.minutes.unwrap_or(DEMO_MINUTES),
             cores,
+            named_cores: link.view.run.workers.map(|_| cores),
             max_cores: threads.max(cores),
             threads,
             isolation: None,
@@ -741,15 +745,17 @@ impl RunPanel {
     }
 
     /// The workers of the next run's pool as a link names them (`workers=`, 0 for a run on
-    /// one core): none where the cores are the machine's.
+    /// one core): none where the cores are the machine's and no link named them.
     pub fn workers(&self) -> Option<u32> {
-        (self.cores != self.threads).then(|| self.cores.saturating_sub(1))
+        let named = self.named_cores == Some(self.cores);
+        (named || self.cores != self.threads).then(|| self.cores.saturating_sub(1))
     }
 
     /// Choose the cores of the next run, as the Cores input does (at least one, at most the
     /// machine's or the link's).
     pub fn choose_cores(&mut self, cores: u32) {
         self.cores = cores.clamp(1, self.max_cores);
+        self.named_cores = None;
         if !self.phase.running() {
             self.mode = self.planned();
         }

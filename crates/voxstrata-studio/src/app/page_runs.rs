@@ -226,11 +226,11 @@ impl PagePart {
         self.demos.as_ref()
     }
 
-    /// The kernel workers of a run, one less than its cores, as a link names them; none where it is
-    /// on all the machine has.
+    /// The kernel workers of a run, one less than its cores, as a link names them; none where
+    /// nothing was chosen: it is on all the machine has. (Those a link named stay, also where they
+    /// are all this machine has: another machine has more.)
     pub(super) fn workers(&self) -> Option<u32> {
-        let cores = self.cores.filter(|cores| *cores != self.threads);
-        cores.map(|cores| cores - 1)
+        self.cores.map(|cores| cores.saturating_sub(1))
     }
 
     /// Takes the workers a link asks for, more than the machine has threads too; none: all it has.
@@ -325,7 +325,9 @@ impl PagePart {
             let names: Vec<String> = (1..=self.most_cores).map(|n| n.to_string()).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             if let Some(picked) = pick(ui, "Cores", cores as usize - 1, &names) {
-                self.cores = Some(picked as u32 + 1);
+                // (all the machine has is no choice: the link says nothing of it)
+                let picked = picked as u32 + 1;
+                self.cores = (picked != self.threads).then_some(picked);
             }
         }
         let names = ENGINE_MIB.map(|mib| match mib {
