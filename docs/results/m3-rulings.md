@@ -284,6 +284,13 @@ Decisions of taste have their own page with pictures:
 14. **On Windows a program found on `PATH` is named with the ending in capitals** (`python.EXE`),
     as `PATHEXT` or Studio's own list writes it, and not as the file is named. It starts the same
     file. To name it as the folder does, the folder has to be read for it.
+15. **On Windows in CI the test program `builder` of voxstrata-studio died once of an access
+    violation** (`0xc0000005`), before one of its 38 tests had ended, so no test is named. The
+    same program passed in the runs before, and every other test of that run passed. The
+    workspace has no `unsafe` code, so it died in a library below it; the tests draw on WARP
+    there, whose older release died the same way in the mesh kernels (`ci/windows/warp.ps1`).
+    Nobody has seen where: it needs a Windows machine, or a job that keeps the dump of the
+    program. Until then a run of CI may fail for it, and the job is run again.
 
 ## Small faults, still open
 
