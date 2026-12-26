@@ -106,12 +106,12 @@ The meshes of the desktop pictures were made by the real simulator through "Buil
 
 ## The gates
 
-Of 2026-12-26, on this machine (Linux 7.0), on the code of commit `07f9fe7` ("fix(web): a study that no
-link names runs on all cores, and the checks in a browser run in CI"), the last one that changes code:
-what follows it changes documents only. The two last rows, with the real simulator and the real
-service, were run on the same code. The rows of the workspace also count the tests that need a real
-simulator or a real service: without one they print a line, do nothing and pass, so the two last rows
-are the only ones in which they ran.
+Of 2026-12-26, on this machine (Linux 7.0), on the code of commit `a44dceb` ("fix: the web checks' job
+runs sandboxed with read rights, and reasons are said in words"), the last one that changes code: what
+follows it changes documents only. The two last rows, with the real simulator and the real service,
+were run one commit before it (`07f9fe7`) and not again. The rows of the workspace also count the
+tests that need a real simulator or a real service: without one they print a line, do nothing and
+pass, so the two last rows are the only ones in which they ran.
 
 | Gate | Result |
 |---|---|
@@ -119,10 +119,10 @@ are the only ones in which they ran.
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
 | clippy for wasm32 with SIMD, the ten crates of the page and the page's tests | clean |
 | `cargo xtask check-deps` | passes |
-| `cargo test --workspace --locked` on llvmpipe | 1941 passed, 0 failed, 2 ignored (measurements) |
-| the same on the Intel UHD 770 | 1941 passed, 0 failed, 2 ignored |
+| `cargo test --workspace --locked` on llvmpipe | 1944 passed, 0 failed, 2 ignored (measurements) |
+| the same on the Intel UHD 770 | 1944 passed, 0 failed, 2 ignored |
 | `cargo xtask web-e2e`, whole, in headless Chrome 159 | 117 checks, all passed |
-| `cargo xtask pictures --workspace --no-fail-fast`, the pinned container | 1941 passed, 0 failed, 2 ignored |
+| `cargo xtask pictures --workspace --no-fail-fast`, the pinned container | 1944 passed, 0 failed, 2 ignored |
 | with the real simulator (voxstrata 0.3.0-rc.1): its version, the channel run, a mesh, a run on `voxstrata serve`, and the run and the mesh through the window | 6 of 6 passed |
 | with the real service of voxstrata-models: started, its list, stopped | 2 of 2 passed |
 

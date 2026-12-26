@@ -130,7 +130,8 @@ and no `voxel` section. Add these three, and Run is on. Each reason is listed un
 its field. The result is in the page's memory: "Download the result" keeps it.
 
 A run uses all cores of the machine where the page is cross-origin isolated. Studio's page is,
-unless it was opened to show a store (`store`, `server` or `synthetic` in its address): a study
+unless it was opened to show a store or the model editor alone (`store`, `server`, `synthetic` or
+`editor` in its address, and neither `scene` nor `builder`): a study
 opened on such a page runs on one core, and the
 panel says what helps (save the study, reload the page, open the study again).
 

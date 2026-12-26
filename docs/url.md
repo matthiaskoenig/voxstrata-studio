@@ -246,11 +246,12 @@ These names belong to the page, not to the view. They are kept in its address be
     editor leads on to a page of a third host, the pane shows it; if it leads on to Studio's origin,
     the frame is taken away only once that page has loaded, and its scripts may have run. Give such
     an editor by another name of its host, or by its IPv4 address (`127.0.0.1`).
-  - **On an isolated page** (every page of Studio but one that shows a store alone, see
+  - **On an isolated page** (one of a run or of a study, see
     [below](#a-run-in-the-browser)) the frame is `credentialless`: the editor starts without the
     cookies and the storage the browser keeps for its host, so a sign-in there is not known here. A
-    browser without such frames says so and offers the new tab. On a page that shows a store, and
-    with `coi=0`, the frame is an ordinary one and the editor is the one the browser knows.
+    browser without such frames says so and offers the new tab. On a page that is not isolated
+    (one that shows a store or the editor alone, and every page with `coi=0`) the frame is an
+    ordinary one and the editor is the one the browser knows.
     A frame the browser could not make is said as that, with the new tab as the way on.
 
 ## A study
@@ -352,8 +353,9 @@ before the first output time.
 The run's kernel workers need a cross-origin isolated page. Studio's page is made one by its
 service worker (`coi.js`), which it registers and then loads once more, the first time a browser
 opens it: for a run (`scene`), for a study (`builder`), and for every page that names none of
-`store`, `server` and `synthetic`, which is where a study is begun or opened from a ZIP archive or a
-folder. A page that shows a store alone is left as its host sends it. A study opened on such a page
+`store`, `server`, `synthetic` and `editor`, which is where a study is begun or opened from a ZIP
+archive or a folder. A page that was opened to show a store or the model editor alone is left as its
+host sends it. A study opened on such a page
 runs on one core, and the panel says what helps: save the study, reload the page (its address holds
 `builder` since the study was opened, so it is isolated now) and open the study again.
 The service worker answers only the navigation to a page it isolates and the scripts of its workers; every other request

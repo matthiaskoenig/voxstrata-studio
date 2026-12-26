@@ -76,9 +76,12 @@ Decisions of taste have their own page with pictures:
 25. No redirect is followed for a study or its files, not even inside its folder: a page cannot see
     where one leads. A study behind a DOI or a release link needs its final address.
 26. Only the exact key chords are Studio's. Ctrl+Shift+S no longer saves.
-27. Every page of Studio that names none of `store`, `server` and `synthetic` is cross-origin isolated, so a
+27. Every page of Studio that names none of `store`, `server`, `synthetic` and `editor` is cross-origin
+    isolated, so a
     study that is begun there, or opened from a ZIP archive or a folder, runs on all cores. The first
-    visit of a browser loads such a page twice (its service worker has to take it). A page that shows a store is left as its host sends it; a study opened there runs on one core, the page's address
+    visit of a browser loads such a page twice (its service worker has to take it). A page
+    that was opened to show a store or the model editor alone is left as its host sends it (the editor
+    then stands in an ordinary frame, in every browser); a study opened there runs on one core, the page's address
     then holds a bare `builder`, and the panel says what helps: save, reload, open the study again. If
     wrong: the rule is one line in `index.html` and the same line in `coi.js`. What it costs: on an
     isolated page the model editor's frame is `credentialless`, so the editor starts there without the
@@ -136,6 +139,13 @@ Decisions of taste have their own page with pictures:
     and not `xtask`.
 50. The page's old run panel runs the HCC demo alone. Its lobule branch in the page and in the run worker
     is removed; the lobule's inputs in the panel itself stay, with M2's tests of them, until Task 20.
+51. No error is shown in the window as a program prints it. A decoder that refuses a chunk is said as
+    "the bytes cannot be read as zstd" (or the codec it is), not in the words of its library.
+52. A page that was opened to show the model editor alone (`editor`, and neither `scene` nor
+    `builder`) is not isolated, as a page that shows a store is not: nothing runs there, and the
+    editor stands in an ordinary frame in every browser.
+53. A switch that is off has, in the light theme, an edge in the colour of quiet text. A hairline is
+    lost on a light ground.
 
 ## Accepted limits
 
@@ -170,7 +180,9 @@ Decisions of taste have their own page with pictures:
    deploys only after it. The branch was not pushed, so nobody has seen it on a hosted runner. To expect
    there: the checks that time frames (a gap of 50 ms, 15 fps at 1440p) were made for a real GPU and may
    fail on a runner's software Vulkan; the pinned Chrome is put in the place of the runner's own with a
-   symbolic link, which may need another path; the job may take longer than its 120 minutes. The first
+   symbolic link, which may need another path; that Chrome has no AppArmor profile, so the job lifts
+   Ubuntu's restriction of user namespaces for it to keep its sandbox, and nobody has seen that this is
+   enough; the job may take longer than its 120 minutes. The first
    push has to be watched, and the timing checks left out by name there if they do not hold.
 5. **What is left of `app.rs`**: 2263 lines, and beside it `app/build.rs` (1881), `app/link.rs` (1481),
    `app/views.rs` (1163), `app/points.rs` (958), `app/start.rs` (915) and `app/access.rs` (873), whose name
@@ -259,6 +271,10 @@ left, each with why.
   program can take one in between; the run then fails at its first check. Chrome could choose the port
   itself (`--remote-debugging-port=0`), but chrome-devtools-axi starts the browser and has to be told the
   port before. Left as it is.
+- Two runs of `web-e2e` at once take each other's pictures: a run removes the `e2e-*.png` of the run
+  before from the folder they share.
+- What a browser throws at a read of a store is said by its message, no longer as the program prints
+  the value. No test: it is the page's code alone, and no check makes a browser throw there.
 - The element's script takes its tests' stand-in only where it is a function (an element of the host page
   with that id was taken for it before). No test: the element's tests all run with the stand-in.
 - A page that is not served safely says in the run panel that the end of a run's worker is not noticed
@@ -323,7 +339,7 @@ left, each with why.
 - **The real page of voxstrata-models in the web pane, with a ZIP downloaded from it, was tried by
   nobody.** It is the pane's one purpose. To try by hand: whether the service lets its page be shown in a
   frame at all, whether the page works in a `credentialless` frame (it starts without its storage on
-  every page but a store's, ruling 27), and whether Chrome lets the sandboxed frame start the download.
+  a page of a run or of a study, ruling 27), and whether Chrome lets the sandboxed frame start the download.
 - **Whether the pane asks before it shows a link's editor.** A link `?editor=https://any.host/` puts that
   host's page beside the views under "Model editor" with no question. Decide whether a first "Show the
   editor of this host?" is wanted.
