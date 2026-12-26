@@ -427,10 +427,9 @@ fn a_named_address_that_is_no_service_says_so() {
         let mut bench = Bench::of(|wake| Service::named(address, wake));
         bench.end().expect("it is not used")
     };
-    // nothing listens there any more
-    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", gone.local_addr().unwrap());
-    drop(gone);
+    // nothing listens there (a port that was given back may be another test's by now, which
+    // answers in its own time: this one no system gives out)
+    let address = "http://127.0.0.1:1".to_string();
     assert_eq!(why(&address), format!("No service answers at {address}/."));
     // it refuses, in its own words
     let error = json!({"code": 1, "message": "The library is locked."});
